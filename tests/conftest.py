@@ -45,11 +45,21 @@ def _isolated_home(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
-    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    # These would point a test back at the real config, state, or harness homes.
+    for var in (
+        "XDG_DATA_HOME",
+        "MISE_STATE_DIR",
+        "MISE_CONFIG_DIR",
+        "MISE_GLOBAL_CONFIG_FILE",
+        "MISE_CONFIG_FILE",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+    ):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("MISE_DATA_DIR", _REAL_DATA)
     monkeypatch.setenv("MISE_CACHE_DIR", _REAL_CACHE)
     trusted = os.environ.get("MISE_TRUSTED_CONFIG_PATHS", "")
     monkeypatch.setenv(
         "MISE_TRUSTED_CONFIG_PATHS",
-        ":".join(p for p in (str(REPO_ROOT), trusted) if p),
+        os.pathsep.join(p for p in (str(REPO_ROOT), trusted) if p),
     )
