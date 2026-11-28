@@ -196,6 +196,8 @@ mise trust "${wt_dir}"
 if command -v repotools >/dev/null 2>&1; then
 	(cd "${root}" && repotools trust)
 fi
+# agy trusts exact folders only: list the new worktree so harnesses open it without a prompt.
+mise -C "${HOME}" run -q host:trust </dev/null || echo "warn: host:trust failed; run 'mise run host:trust'" >&2
 
 doc_out="$(cd "${wt_dir}" && env -u PWF_PLAN_ROOT PLAN_ID="${plan_id}" sh "${pwf_dir}/scripts/plan-doctor.sh")"
 printf '%s\n' "${doc_out}"

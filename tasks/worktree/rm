@@ -37,3 +37,7 @@ if git -C "${main_root}" show-ref --verify --quiet "refs/heads/${branch}"; then
 		git -C "${main_root}" branch -d "${branch}"
 	fi
 fi
+
+# Drop the removed worktree from the harness trust lists so a later checkout at the same path
+# is not trusted by accident.
+mise -C "${HOME}" run -q host:trust </dev/null || echo "warn: host:trust failed; run 'mise run host:trust'" >&2

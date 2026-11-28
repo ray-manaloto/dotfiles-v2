@@ -502,6 +502,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py board-pc-only"
 timeout = "60s"
 hint = "Stop the Mac board (`pitchfork stop vercel-board`, `tailscale serve --https=443 off`) and run `mise -C ~ run hub:sync-clients`. See unix/home/.agents/skills/vercel-board/SKILL.md. Details: `mise run doctor:explain board-pc-only`."
 
+[doctor.checks.harness-trust]
+description = "Every owner repo and git worktree under the mise trusted roots is trusted in agy (exact folders) and Codex (repo entries), so no harness asks twice"
+run = "mise run -q host:trust --check"
+timeout = "120s"
+hint = "Run `mise run host:trust`. See docs/harness-trust.md. Details: `mise run doctor:explain harness-trust`."
+
 [doctor.checks.reviewer-plugins]
 description = "Applicable user plugins match the manifest, Claude plugin MCPs are Connected, and Repowise Bash rewriting is disabled"
 run = "python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"

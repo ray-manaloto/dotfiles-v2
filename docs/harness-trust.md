@@ -1,0 +1,53 @@
+# Folder trust for mise and AI harnesses
+
+The goal is to trust once and have every worktree inherit it. mise's `trusted_config_paths` in
+`unix/home/.config/mise/config.toml` is the single list of trusted roots.
+
+| Tool | Where it records trust | Covers new worktrees? |
+|---|---|---|
+| mise | `trusted_config_paths`, matched by path prefix | Yes, if the worktree is under a root |
+| Claude Code | `~/.claude.json` `projects.<path>.hasTrustDialogAccepted`, checked up the parent folders | Yes: `~/dev/github/ray-manaloto` itself is trusted |
+| Codex | `~/.codex/config.toml` `[projects."<repo>"] trust_level` | Yes: a worktree inherits its main repo's trust (checked live 2026-11-28) |
+| agy (Antigravity CLI) | `~/.gemini/antigravity-cli/settings.json` `trustedWorkspaces`, exact folders only | No: even a subfolder of a trusted folder prompts (checked live 2026-11-28) |
+| OpenCode, zcode | No trust prompt | Not applicable |
+
+## `mise run host:trust`
+
+The task fills in the gaps that agy's exact-folder list and Codex's per-repo entries leave.
+
+It finds:
+
+- **Roots:** the trusted roots that exist on this host.
+- **Repos:** the owner's repos that sit directly in those roots. A repo counts when its origin is
+  a `ray-manaloto` or `sortakool` repo.
+- **Worktrees:** every git worktree of those repos that lies under a root and is not on an
+  `agent/*` branch.
+
+What it writes:
+
+- **agy:** it adds all of those folders to `trustedWorkspaces`, and drops entries whose folder no
+  longer exists. All other agy settings stay as they are.
+- **Codex:** it adds `[projects."<repo>"]` entries for repos that are missing one.
+
+Safety scope:
+
+- Third-party clones under a root are skipped.
+- Worktrees outside the roots (for example `/private/tmp` fleet worktrees) are never trusted.
+- It does not touch Codex hook trust. That stays in Codex's `/hooks` screen, which the
+  `codex-hook-trust` gate enforces.
+
+When it runs:
+
+- `worktree:new` runs it, so a new worktree is trusted before an agent opens it.
+- `worktree:rm`, which `pr:land` also calls, runs it, so a removed worktree loses its trust entry.
+- `mise run host:trust --check` (the `harness-trust` doctor check) changes nothing and exits 1
+  when anything is missing.
+
+An agy session that was already running when its folder was added keeps its old list until it
+restarts. Answer that session's prompt once; new sessions do not ask.
+
+## Third-party code under a trusted root
+
+mise and Claude trust everything under `~/dev/github/ray-manaloto`. That includes two
+third-party clones, `agent-framework-research` (microsoft) and `google-docs-mcp` (a-bonus).
+Keep third-party clones at `~/dev/github/<owner>/<repo>` so they stay outside the trusted root.
