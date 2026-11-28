@@ -15,7 +15,10 @@ def _write_gh_stub(bin_dir: Path, merged: str) -> None:
         f"""#!/bin/sh
 case "$*" in
   "repo view"*)
-    printf '%s\\n' '{{"nameWithOwner":"ray-manaloto/dotfiles-v2","defaultBranchRef":{{"name":"main"}},"autoMergeAllowed":false}}' ;;
+    case "$*" in *autoMergeAllowed*) echo 'Unknown JSON field: "autoMergeAllowed"' >&2; exit 1 ;; esac
+    printf '%s\\n' '{{"nameWithOwner":"ray-manaloto/dotfiles-v2","defaultBranchRef":{{"name":"main"}}}}' ;;
+  "api repos/ray-manaloto/dotfiles-v2")
+    printf '%s\\n' '{{"allow_auto_merge":false}}' ;;
   "pr view"*)
     printf '%s\\n' '{{"state":"MERGED","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/1","headRefName":"wt/fixture","baseRefName":"main","headRefOid":"{merged}","mergeCommit":{{"oid":"{merged}"}},"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}' ;;
   *)

@@ -2882,7 +2882,10 @@ def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:
         f"""#!/bin/sh
 case "$*" in
   "repo view"*)
-    printf '%s\\n' '{{"nameWithOwner":"ray-manaloto/dotfiles-v2","defaultBranchRef":{{"name":"main"}},"autoMergeAllowed":false}}' ;;
+    case "$*" in *autoMergeAllowed*) echo 'Unknown JSON field: "autoMergeAllowed"' >&2; exit 1 ;; esac
+    printf '%s\\n' '{{"nameWithOwner":"ray-manaloto/dotfiles-v2","defaultBranchRef":{{"name":"main"}}}}' ;;
+  "api repos/ray-manaloto/dotfiles-v2")
+    printf '%s\\n' '{{"allow_auto_merge":false}}' ;;
   "api user"*)
     printf '%s\\n' '{{"id":1428022,"login":"sortakool"}}' ;;
   "pr list"*)
