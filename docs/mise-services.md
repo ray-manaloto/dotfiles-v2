@@ -1,8 +1,9 @@
 # Background services under mise
 
-Every long-running service, timer and scheduled job on a dotfiles-v2 host is declared in a
-`unix/home/.config/mise/config*.toml` file and applied by `mise bootstrap`. Nothing is written by
-hand with `launchctl`, `systemctl --user enable` or `crontab`.
+Every long-running service, timer and scheduled job on a dotfiles-v2 host should be declared in a
+`unix/home/.config/mise/config*.toml` file and applied by `mise bootstrap`, not written by hand
+with `launchctl`, `systemctl --user enable` or `crontab`. The services still installed by hand are
+listed at the end of this page.
 
 | Need | Declare it in | mise writes |
 |---|---|---|
@@ -11,7 +12,7 @@ hand with `launchctl`, `systemctl --user enable` or `crontab`.
 | A unit a package ships (ufw, nvidia-cdi-refresh) | `[bootstrap.services.<unit>]` with `state` and `enabled` | nothing; it starts and enables the unit |
 | launchd-only features (calendar schedule, own PATH, log paths) | `[bootstrap.macos.launchd.agents.<name>]` | `~/Library/LaunchAgents/dev.mise.<name>.plist` |
 | systemd-only features (timers, `Type=`, env files) | `[bootstrap.linux.systemd.units.<name>]` | `~/.config/systemd/user/dev.mise.<name>.{service,timer}` |
-| A daemon or cron job that should run while the machine is up | `~/.config/pitchfork/config.toml` (`boot_start = true` or `cron = {...}`) | supervised by the login pitchfork supervisor |
+| A daemon or cron job that should run while the machine is up | `~/.config/pitchfork/config.toml` (`boot_start = true` or `cron = {...}`) | supervised by the login pitchfork supervisor (Mac host and VM only) |
 
 ## Applying and checking
 
@@ -38,6 +39,8 @@ Two details matter:
 - **`--force`:** the supervisor runs with `--force`, so it replaces any supervisor that a shell
   started earlier. Daemons with `boot_start = true` come back on their own; others must be
   restarted (`mise run board:up` for the board).
+- **VM:** the same agent runs on the Tart VM, but `board:serve` exits there without starting:
+  the VM's agents use the Mac host's board through the `env.sh` that `board:sync-envs` writes.
 
 ## Not managed by mise
 

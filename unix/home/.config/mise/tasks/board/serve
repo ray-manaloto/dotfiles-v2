@@ -2,6 +2,14 @@
 #MISE description="Run foreground @vercel/board HTTP + Web Inspector server (supervised by pitchfork)"
 set -euo pipefail
 
+# The board runs on the Mac host; the Tart VM's agents reach it through the env.sh that
+# board:sync-envs writes. The VM's login supervisor (boot_start) must not start a local board,
+# which would overwrite that env.sh with a VM-local URL.
+if [[ -r "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${MISE_ENV:-} == *vm* ]]; then
+	echo "board:serve: not starting on the Tart VM; it uses the Mac host's board (board:sync-envs)"
+	exit 0
+fi
+
 port="${BOARD_PORT:-4100}"
 if [[ "$(uname -s)" == "Darwin" ]]; then
 	board_dir="${BOARD_DIR:-${HOME}/.local/state/vercel-board.noindex}"
