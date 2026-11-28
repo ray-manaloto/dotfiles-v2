@@ -25,10 +25,13 @@ add_unique() {
 	eval "${name}+=(\"\${v}\")"
 }
 
+# Read the setting first so a mise or jq failure stops the task instead of looking like "no roots".
+roots_json="$(mise settings get trusted_config_paths)"
+root_list="$(jq -r --arg h "${HOME}" '.[] | sub("^~"; $h)' <<<"${roots_json}")"
 roots=()
 while IFS= read -r d; do
-	[[ -d ${d} ]] && add_unique roots "${d}"
-done < <(mise settings get trusted_config_paths 2>/dev/null | jq -r --arg h "${HOME}" '.[] | sub("^~"; $h)')
+	[[ -n ${d} && -d ${d} ]] && add_unique roots "${d}"
+done <<<"${root_list}"
 if ((${#roots[@]} == 0)); then
 	# CI runners and fresh hosts have no trusted roots yet: nothing to check.
 	if [[ ${check} == true ]]; then
@@ -98,8 +101,12 @@ if [[ -f ${codex_config} ]]; then
 	for repo in ${repos[@]+"${repos[@]}"}; do
 		# A path with a quote or backslash would need TOML escaping; leave it to Codex's own prompt.
 		[[ ${repo} == *[\"\\]* ]] && continue
-		# Codex writes basic-string keys; match the table header only on an uncommented line.
-		awk -v h="[projects.\"${repo}\"]" '{ sub(/^[ \t]+/, "") } $0 == h { found = 1 } END { exit !found }' \
+		# Codex writes basic-string keys. Match the table header on an uncommented line, allowing
+		# trailing whitespace or a trailing comment.
+		awk -v h="[projects.\"${repo}\"]" '
+			{ sub(/^[ \t]+/, "") }
+			substr($0, 1, length(h)) == h && substr($0, length(h) + 1) ~ /^[ \t]*(#.*)?$/ { found = 1 }
+			END { exit !found }' \
 			"${codex_config}" || missing_codex+=("${repo}")
 	done
 fi
