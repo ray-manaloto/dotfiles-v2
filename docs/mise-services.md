@@ -52,5 +52,13 @@ Two details matter:
 | `com.google.antigravity-cli-daemon` on the Mac | `agy remote-control start` creates it; `host:agy-rc-guard` heals it. |
 | Claude session crons and cloud scheduled tasks | They run a model, so they live in Claude, not on a host. |
 
-The remaining hand-installed services (`beszel-agent` LaunchAgents, pc's four hub user units and
-the compose stacks) are being moved under mise one group at a time.
+## beszel-agent (Mac host and VM)
+
+`dev.mise.beszel-agent` is declared in `config.macos.toml`. Its hub URL names pc's tailnet host, so
+the per-machine values (`HUB_URL`, `KEY`, `TOKEN_FILE`, and `GPU_COLLECTOR`/`DOCKER_HOST` on the
+host or `ALL_PROXY` on the VM) live in the 0600 `~/.config/beszel/agent.env` that
+`mise run hub:agent-up --target mac|vm` writes. The agent sources that file and exits 0 while it is
+missing, so a fresh bootstrap leaves it stopped instead of retrying.
+
+The remaining hand-installed services (pc's four hub user units and the compose stacks) are being
+moved under mise one group at a time.

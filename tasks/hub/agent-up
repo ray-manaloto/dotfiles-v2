@@ -107,26 +107,23 @@ up_mac() {
 	# Start read-only docker-socket-proxy on Docker Desktop (POST=0, CONTAINERS=1).
 	env -u DOCKER_HOST docker --context desktop-linux compose -f "${repo_root}/docker/mac-agent/compose.yaml" up -d --remove-orphans
 
-	local plist="${HOME}/Library/LaunchAgents/dev.mise.beszel-agent.plist"
-	mkdir -p "${HOME}/Library/LaunchAgents" "${HOME}/Library/Logs"
-	"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pc_hub.cli import main; raise SystemExit(main(sys.argv[2:]))' \
-		"${lib_dir}" render-launchd \
-		--agent-bin "${agent_bin}" \
-		--hub-url "${hub_url}" \
-		--public-key "${public_key}" \
-		--token-file "${token_file}" \
-		--log-dir "${HOME}/Library/Logs" \
-		--mac-host >"${plist}"
-	chmod 0644 "${plist}"
-	local uid
-	uid="$(id -u)"
-	launchctl bootout "gui/${uid}/dev.mise.beszel-agent" >/dev/null 2>&1 || true
-	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		launchctl print "gui/${uid}/dev.mise.beszel-agent" >/dev/null 2>&1 || break
-		sleep 0.3
-	done
-	launchctl bootstrap "gui/${uid}" "${plist}"
-	launchctl kickstart -k "gui/${uid}/dev.mise.beszel-agent"
+	# The LaunchAgent is declared in config.macos.toml (dev.mise.beszel-agent); this task only
+	# writes the per-machine env file it sources, then applies and restarts it.
+	local env_file="${HOME}/.config/beszel/agent.env"
+	mkdir -p "${HOME}/.config/beszel" "${HOME}/Library/Logs"
+	chmod 0700 "${HOME}/.config/beszel"
+	(
+		umask 077
+		"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pc_hub.cli import main; raise SystemExit(main(sys.argv[2:]))' \
+			"${lib_dir}" render-beszel-env \
+			--hub-url "${hub_url}" \
+			--public-key "${public_key}" \
+			--token-file "${token_file}" \
+			--mac-host >"${env_file}.tmp"
+	)
+	mv "${env_file}.tmp" "${env_file}"
+	mise -C "${HOME}" bootstrap macos launchd-agents apply --yes
+	launchctl kickstart -k "gui/$(id -u)/dev.mise.beszel-agent"
 	echo "OK    mac beszel-agent (GPU_COLLECTOR=macmon, docker-socket-proxy POST=0)"
 }
 
@@ -145,21 +142,19 @@ up_vm() {
 		return 0
 	fi
 	resolve_hub_credentials
-	local tok_val vm_home plist_tmp
+	local tok_val vm_home env_tmp
 	tok_val="$(tr -d '\r\n' <"${token_file}")"
 	# shellcheck disable=SC2016
 	vm_home="$(tart exec "${vm_name}" /bin/bash -lc 'printf "%s" "$HOME"')"
-	plist_tmp="$(mktemp)"
-	trap 'rm -f "${plist_tmp:-}"; trap - RETURN' RETURN
+	env_tmp="$(mktemp)"
+	trap 'rm -f "${env_tmp:-}"; trap - RETURN' RETURN
 	"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pc_hub.cli import main; raise SystemExit(main(sys.argv[2:]))' \
-		"${lib_dir}" render-launchd \
-		--agent-bin "${vm_home}/.local/bin/beszel-agent" \
+		"${lib_dir}" render-beszel-env \
 		--hub-url "${hub_url}" \
 		--public-key "${public_key}" \
 		--token-file "${vm_home}/.config/beszel/agent-token" \
-		--log-dir "${vm_home}/Library/Logs" \
 		--vm-socks-proxy "socks5://127.0.0.1:1055" \
-		--no-mac-host >"${plist_tmp}"
+		--no-mac-host >"${env_tmp}"
 
 	tart exec -i "${vm_name}" env BESZEL_VER="${beszel_ver}" BESZEL_TOK="${tok_val}" /bin/bash -euo pipefail <<'VM_UP'
 umask 077
@@ -178,21 +173,16 @@ if [[ ! -x "${HOME}/.local/bin/beszel-agent" ]] || ! "${HOME}/.local/bin/beszel-
 fi
 VM_UP
 	# shellcheck disable=SC2016
-	tart exec -i "${vm_name}" env VM_HOME="${vm_home}" /bin/bash -euo pipefail -c '
-		plist="${VM_HOME}/Library/LaunchAgents/dev.mise.beszel-agent.plist"
-		cat >"${plist}"
-		chmod 0644 "${plist}"
-		uid="$(id -u)"
-		launchctl bootout "gui/${uid}/dev.mise.beszel-agent" >/dev/null 2>&1 || true
-		for _ in 1 2 3 4 5 6 7 8 9 10; do
-			launchctl print "gui/${uid}/dev.mise.beszel-agent" >/dev/null 2>&1 || break
-			sleep 0.3
-		done
-		launchctl bootstrap "gui/${uid}" "${plist}"
-		launchctl kickstart -k "gui/${uid}/dev.mise.beszel-agent"
-	' <"${plist_tmp}"
+	tart exec -i "${vm_name}" /bin/bash -euo pipefail -c '
+		umask 077
+		cat >"${HOME}/.config/beszel/agent.env.tmp"
+		mv "${HOME}/.config/beszel/agent.env.tmp" "${HOME}/.config/beszel/agent.env"
+		export MISE_TRUSTED_CONFIG_PATHS="${HOME}/dev/dotfiles-v2:${HOME}/.config/mise"
+		/usr/local/bin/mise -E macos,vm -C "${HOME}" bootstrap macos launchd-agents apply --yes
+		launchctl kickstart -k "gui/$(id -u)/dev.mise.beszel-agent"
+	' <"${env_tmp}"
 	echo "OK    vm beszel-agent (ALL_PROXY=socks5://127.0.0.1:1055)"
-	rm -f "${plist_tmp}"
+	rm -f "${env_tmp}"
 	trap - RETURN
 }
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import plistlib
 import shutil
 import socket
 import subprocess
@@ -26,7 +25,7 @@ from pc_hub.config import (
     QMD_VERSION,
     default_port_map,
     offload_agentsview_local,
-    render_launchd_beszel_agent_plist,
+    render_beszel_agent_env,
     render_pc_hub_env_file,
     render_systemd_units,
     validate_pc_hub_repo,
@@ -197,33 +196,26 @@ def test_render_env_systemd_and_launchd_plists() -> None:
         "mcp --http --host 127.0.0.1 --port 8181" in units["dev.mise.qmd-hub.service"]
     )
 
-    mac_plist = plistlib.loads(
-        render_launchd_beszel_agent_plist(
-            agent_bin="/home/alice/.local/bin/beszel-agent",
-            hub_url="https://hub-node.tailnet.ts.net/beszel",
-            public_key="ssh-ed25519 AAAA",
-            token_file="/home/alice/.config/beszel/agent-token",
-            log_dir="/home/alice/Library/Logs",
-            mac_host_mode=True,
-        )
+    mac_env = render_beszel_agent_env(
+        hub_url="https://hub-node.tailnet.ts.net/beszel",
+        public_key="ssh-ed25519 AAAA",
+        token_file="/home/alice/.config/beszel/agent-token",
+        mac_host_mode=True,
     )
-    assert mac_plist["EnvironmentVariables"]["GPU_COLLECTOR"] == "macmon"
-    assert mac_plist["EnvironmentVariables"]["DOCKER_HOST"] == "tcp://127.0.0.1:2375"
-    assert "ALL_PROXY" not in mac_plist["EnvironmentVariables"]
+    assert "GPU_COLLECTOR=macmon\n" in mac_env
+    assert "DOCKER_HOST=tcp://127.0.0.1:2375\n" in mac_env
+    assert "KEY='ssh-ed25519 AAAA'\n" in mac_env
+    assert "ALL_PROXY" not in mac_env
 
-    vm_plist = plistlib.loads(
-        render_launchd_beszel_agent_plist(
-            agent_bin="/home/admin/.local/bin/beszel-agent",
-            hub_url="https://hub-node.tailnet.ts.net/beszel",
-            public_key="ssh-ed25519 AAAA",
-            token_file="/home/admin/.config/beszel/agent-token",
-            log_dir="/home/admin/Library/Logs",
-            mac_host_mode=False,
-            vm_socks_proxy="socks5://127.0.0.1:1055",
-        )
+    vm_env = render_beszel_agent_env(
+        hub_url="https://hub-node.tailnet.ts.net/beszel",
+        public_key="ssh-ed25519 AAAA",
+        token_file="/home/admin/.config/beszel/agent-token",
+        mac_host_mode=False,
+        vm_socks_proxy="socks5://127.0.0.1:1055",
     )
-    assert "GPU_COLLECTOR" not in vm_plist["EnvironmentVariables"]
-    assert vm_plist["EnvironmentVariables"]["ALL_PROXY"] == "socks5://127.0.0.1:1055"
+    assert "GPU_COLLECTOR" not in vm_env
+    assert "ALL_PROXY=socks5://127.0.0.1:1055\n" in vm_env
 
 
 def test_agentsview_vector_recipe_is_complete() -> None:
@@ -637,9 +629,9 @@ def test_hub_status_and_agent_up_invariants() -> None:
 
     agent_up_text = (HUB_TASKS_DIR / "agent-up").read_text(encoding="utf-8")
     assert "trap 'rm -rf \"${tmp_dir:-}\"; trap - RETURN' RETURN" in agent_up_text
-    assert "trap 'rm -f \"${plist_tmp:-}\"; trap - RETURN' RETURN" in agent_up_text
+    assert "trap 'rm -f \"${env_tmp:-}\"; trap - RETURN' RETURN" in agent_up_text
     assert 'rm -rf "${tmp_dir}"' in agent_up_text
-    assert 'rm -f "${plist_tmp}"' in agent_up_text
+    assert 'rm -f "${env_tmp}"' in agent_up_text
     assert agent_up_text.count("trap - RETURN") >= 4
 
 

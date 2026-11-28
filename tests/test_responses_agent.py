@@ -263,13 +263,15 @@ def test_proxy_ignores_other_keys_and_requires_local_fnox(monkeypatch, tmp_path)
 
 
 def test_waiting_for_provider_hits_wall_clock_bound(checkout, monkeypatch):
-    monkeypatch.setattr("responses_agent.runner.TIMEOUT_SECONDS", 0.25)
+    # The bound covers agent setup too, so it must outlast setup on a loaded CI runner
+    # (setup took over 0.25s there and the bound fired before any request was sent).
+    monkeypatch.setattr("responses_agent.runner.TIMEOUT_SECONDS", 2.0)
     received = False
 
     async def respond(_request):
         nonlocal received
         received = True
-        await asyncio.sleep(10)
+        await asyncio.sleep(60)
 
     with open_worktree(checkout, [WORKFLOW], None) as worktree:
         client = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))

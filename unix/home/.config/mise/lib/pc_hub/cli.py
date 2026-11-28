@@ -29,7 +29,7 @@ from pc_hub.config import (
     DEFAULT_PORTS,
     default_port_map,
     offload_agentsview_local,
-    render_launchd_beszel_agent_plist,
+    render_beszel_agent_env,
     render_pc_hub_env_file,
     render_systemd_units,
     validate_pc_hub_repo,
@@ -145,34 +145,27 @@ def _build_app() -> cyclopts.App:
             sys.stdout.write(orjson.dumps(units).decode("utf-8") + "\n")
         return 0
 
-    @app.command(name="render-launchd")
-    def render_launchd_cmd(
+    @app.command(name="render-beszel-env")
+    def render_beszel_env_cmd(
         *,
-        agent_bin: Annotated[str, cyclopts.Parameter(name="--agent-bin")],
         hub_url: Annotated[str, cyclopts.Parameter(name="--hub-url")],
         public_key: Annotated[str, cyclopts.Parameter(name="--public-key")],
         token_file: Annotated[str, cyclopts.Parameter(name="--token-file")],
-        log_dir: Annotated[str, cyclopts.Parameter(name="--log-dir")],
-        label: Annotated[
-            str, cyclopts.Parameter(name="--label")
-        ] = "dev.mise.beszel-agent",
         vm_socks_proxy: Annotated[
             str, cyclopts.Parameter(name="--vm-socks-proxy")
         ] = "",
         mac_host: Annotated[bool, cyclopts.Parameter(name="--mac-host")] = True,
     ) -> int:
-        """Render a LaunchAgent plist for macOS or VM `beszel-agent` to stdout."""
-        plist_bytes = render_launchd_beszel_agent_plist(
-            label=label,
-            agent_bin=agent_bin,
-            hub_url=hub_url,
-            public_key=public_key,
-            token_file=token_file,
-            mac_host_mode=mac_host,
-            vm_socks_proxy=vm_socks_proxy,
-            log_dir=log_dir,
+        """Render the env file for the declared `dev.mise.beszel-agent` LaunchAgent to stdout."""
+        sys.stdout.write(
+            render_beszel_agent_env(
+                hub_url=hub_url,
+                public_key=public_key,
+                token_file=token_file,
+                mac_host_mode=mac_host,
+                vm_socks_proxy=vm_socks_proxy,
+            )
         )
-        sys.stdout.write(plist_bytes.decode("utf-8"))
         return 0
 
     @app.command(name="agentsview-offload")
