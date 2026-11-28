@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
-#MISE description="Show pitchfork daemon status, healthz, tailscale serve, and authenticated vb whoami"
+#MISE description="Show which board this environment uses (pc only), pc's board unit, and authenticated vb whoami"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux hub SSH host alias"
+# Boards are hosted only on pc (dev.mise.vercel-board, started by hub:up). Clients get BOARD_URL
+# and the 0600 agent token from `mise run hub:sync-clients`.
 set -euo pipefail
 
-port="${BOARD_PORT:-4100}"
+host="${usage_host:-pc}"
 env_file="${HOME}/.config/board/env.sh"
 
-pitchfork status vercel-board --json
-curl -fsS "http://127.0.0.1:${port}/healthz"
-printf '\n'
-
-if command -v tailscale >/dev/null 2>&1; then
-	tailscale serve status --json 2>/dev/null || true
-fi
-
-if [[ -r ${env_file} ]]; then
-	# shellcheck source=/dev/null
-	. "${env_file}"
-	vb whoami
-else
-	echo "missing ${env_file}; run 'mise -C ~ run board:up' first" >&2
+if [[ ! -r ${env_file} ]]; then
+	echo "missing ${env_file}; run 'mise -C ~ run hub:sync-clients' first" >&2
 	exit 1
 fi
+# shellcheck source=/dev/null
+. "${env_file}"
+case "${BOARD_URL:-}" in
+https://*.ts.net/api/board) ;;
+*)
+	echo "BOARD_URL is not the pc board (${BOARD_URL:-unset}); run 'mise -C ~ run hub:sync-clients'" >&2
+	exit 1
+	;;
+esac
+if command -v ssh >/dev/null 2>&1 && [[ ${container:-} != docker ]]; then
+	printf 'pc board unit: %s\n' "$(ssh -o BatchMode=yes "${host}" 'systemctl --user is-active dev.mise.vercel-board.service' 2>&1 || true)"
+fi
+vb whoami

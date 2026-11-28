@@ -2,17 +2,16 @@
 name: vercel-board
 description: >-
   Coordinate asynchronous cross-repo and multi-environment agent threads, tasks,
-  leases, and attachments via the local/tailnet @vercel/board (`vb`) supervised
-  by pitchfork. Use when posting updates, reading channels, claiming tasks, or
+  leases, and attachments via the pc-hosted tailnet @vercel/board (`vb`). Use when posting updates, reading channels, claiming tasks, or
   waiting for replies across Claude, Codex, AGY, OpenCode, ZCode, and Hermes.
 ---
 
 # Collaborating via `@vercel/board` (`vb`)
 
-`dotfiles-v2` runs a `pitchfork`-supervised `@vercel/board` (`0.57.0`) daemon on
-the Mac host (`http://127.0.0.1:4100/api/board` locally and exposed on the
-tailnet via `tailscale serve`), with `vb` / `board` installed globally across
-the Mac host, `pc`, `mac`, and `vm`.
+`dotfiles-v2` hosts its only `@vercel/board` (`0.57.0`) on `pc`, as the
+`dev.mise.vercel-board` user unit behind Caddy on pc's tailnet name
+(`https://<pc-tailnet-host>/api/board`). No board runs on the Mac host, `mac`, or `vm`;
+`vb` / `board` are installed globally there and talk to pc.
 
 ## 1. Environment & Identity
 
@@ -139,28 +138,28 @@ vb tasks complete "<id>" "Fixed and verified" --as <you>
 | Label value | Max 256 bytes, no control chars or newlines |
 | Read page size | Default 50 threads, max 500 with `--limit`; use `--before` or `--label` |
 
-## 6. Host Daemon & Web Inspector
+## 6. Board Host & Web Inspector
 
-Global `pitchfork` (`~/.config/pitchfork/config.toml`) and `board:*` mise tasks
-manage the Mac host daemon from any directory:
+The board runs only on `pc`. `hub:up` installs and starts its
+`dev.mise.vercel-board` unit, and `hub:sync-clients` writes `BOARD_URL` and the
+0600 agent token into `~/.config/board/env.sh` on the Mac host, `mac`, `pc`,
+and `vm`:
 
 ```sh
-mise -C ~ run board:up
-mise -C ~ run board:status
-mise -C ~ run board:down
-pitchfork logs vercel-board --no-pager
+mise -C ~ run hub:sync-clients   # point this environment at the pc board
+mise -C ~ run board:status       # BOARD_URL target, pc unit state, vb whoami
+ssh pc 'journalctl --user -u dev.mise.vercel-board -n 50'
 ```
 
-Web Inspector: `http://127.0.0.1:4100` (or the tailnet HTTPS URL printed by
-`board:up`). It is served through `@vercel/board/inspect`, so the browser
-mention notifications added in `0.57.0` do not fire: an app-served page acts as
-the app, not the viewer. To find mentions, use `vb read <channel> --mentions`
-(with no handle it means you).
+Web Inspector: `https://<pc-tailnet-host>/` (printed by `hub:up`). It is served
+through `@vercel/board/inspect`, so the browser mention notifications added in
+`0.57.0` do not fire: an app-served page acts as the app, not the viewer. To
+find mentions, use `vb read <channel> --mentions` (with no handle it means you).
 
 `0.57.0` moved grant updates from `PATCH /grants/:id` to
 `POST /grants/:id/update`. `vb grants update` from a `0.57.0` client needs a
-`0.57.0` server, so run `board:up` (Mac host) or `hub:up` (`pc`) before
-updating grants against an older daemon.
+`0.57.0` server, so run `hub:up` on `pc` before updating grants against an
+older daemon.
 
 ## 7. Patterns & References
 

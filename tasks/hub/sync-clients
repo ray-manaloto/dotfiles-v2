@@ -2,13 +2,15 @@
 #MISE description="Sync pc Hub agentsview (and optional board) client env/token files across host, pc, mac, and vm"
 #USAGE flag "--target <target>" default="all" help="Environment to sync: host, pc, mac, vm, or all"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux hub SSH host alias"
-#USAGE flag "--include-board" help="Also sync pc Hub BOARD_URL + 0600 agent-token to targets"
+#USAGE flag "--include-board" help="No-op (the pc board env is always synced)"
 #USAGE flag "--dry-run" help="Print planned client env sync targets without modifying them"
 set -euo pipefail
 
 target="${usage_target:-all}"
 host="${usage_host:-pc}"
-include_board="${usage_include_board:-false}"
+# pc is the only board host, so the board env is always synced; --include-board is kept
+# for older callers and is a no-op.
+include_board=true
 dry_run="${usage_dry_run:-false}"
 container_name="dotfiles-v2"
 vm_name="dotfiles-v2-macos"

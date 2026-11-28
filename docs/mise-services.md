@@ -26,8 +26,8 @@ listed at the end of this page.
 
 ## pitchfork at login
 
-The pitchfork supervisor runs the board (`vercel-board`, `boot_start = true`) and the daily
-`plugins-update` cron. Before 2026-11-28 nothing started the supervisor after a reboot, so the
+The pitchfork supervisor runs the daily `plugins-update` cron. (Boards are hosted only on pc, as
+the `dev.mise.vercel-board` unit `hub:up` installs; no board runs on the Mac host or the VM.) Before 2026-11-28 nothing started the supervisor after a reboot, so the
 cron only fired if a shell happened to have started it. It is now the
 `dev.mise.pitchfork-supervisor` LaunchAgent in `config.macos.toml`.
 
@@ -37,10 +37,7 @@ Two details matter:
   daemon whose `run` calls `mise` exits 127. The agent sets `PATH` itself, and `/usr/bin/env`
   resolves `mise` through it: `~/.local/bin` on the host, `/usr/local/bin` on the VM.
 - **`--force`:** the supervisor runs with `--force`, so it replaces any supervisor that a shell
-  started earlier. Daemons with `boot_start = true` come back on their own; others must be
-  restarted (`mise run board:up` for the board).
-- **VM:** the same agent runs on the Tart VM, but `board:serve` exits there without starting:
-  the VM's agents use the Mac host's board through the `env.sh` that `board:sync-envs` writes.
+  started earlier. Daemons with `boot_start = true` come back on their own.
 
 ## Not managed by mise
 

@@ -50,8 +50,8 @@ exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
 [bootstrap.services.mise-history]
 builtin = "history-watch"
 
-# The pitchfork supervisor runs at login so `boot_start` daemons (vercel-board) and cron daemons
-# (plugins-update) work without an interactive shell. launchd gives agents a bare PATH, so set
+# The pitchfork supervisor runs at login so cron daemons (plugins-update) work without an
+# interactive shell. Boards are hosted only on pc (dev.mise.vercel-board via hub:up). launchd gives agents a bare PATH, so set
 # one that finds mise on the host (~/.local/bin) and in the VM (/usr/local/bin); /usr/bin/env
 # resolves `mise` through it. `--force` takes over a supervisor a shell started earlier.
 [bootstrap.macos.launchd.agents.pitchfork-supervisor]

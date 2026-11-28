@@ -1189,6 +1189,7 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                 status = str(row.get("status") or "")
                 is_retired = daemon_id in {
                     "dotfiles-v2/vercel-board",
+                    "global/vercel-board",
                     "legacy/pitchfork",
                 } or ns.startswith("test.results.")
                 if status == "stopped" and is_retired:
@@ -3255,6 +3256,69 @@ def _claude_settings_mcp_errors(label: str, data: object) -> list[str]:
     return errors
 
 
+def check_board_pc_only() -> tuple[list[str], str]:
+    """Boards are hosted only on pc: no board daemon, listener, serve route or local BOARD_URL on a Mac."""
+    if platform.system() != "Darwin":
+        return [], "not a Mac; pc hosts the board (dev.mise.vercel-board)"
+    errors: list[str] = []
+    home = Path.home()
+    if shutil.which("pitchfork"):
+        proc = subprocess.run(
+            ["pitchfork", "list", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        try:
+            rows = json.loads(proc.stdout or "[]")
+        except json.JSONDecodeError:
+            rows = []
+        for row in rows if isinstance(rows, list) else []:
+            daemon_id = str(row.get("id") or "") if isinstance(row, dict) else ""
+            if daemon_id.endswith("/vercel-board") and row.get("status") == "running":
+                errors.append(
+                    f"board-pc-only: pitchfork daemon {daemon_id} is running on this Mac; "
+                    "run `pitchfork stop vercel-board`"
+                )
+    if shutil.which("lsof"):
+        proc = subprocess.run(
+            ["lsof", "-nP", "-iTCP:4100", "-sTCP:LISTEN", "-t"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        pids = proc.stdout.split()
+        if pids:
+            errors.append(
+                f"board-pc-only: something listens on TCP 4100 on this Mac (pids {' '.join(pids)}); "
+                "boards run only on pc"
+            )
+    if shutil.which("tailscale"):
+        proc = subprocess.run(
+            ["tailscale", "serve", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if "127.0.0.1:4100" in proc.stdout:
+            errors.append(
+                "board-pc-only: tailscale serve still proxies to the Mac board (127.0.0.1:4100); "
+                "run `tailscale serve --https=443 off`"
+            )
+    env_sh = home / ".config" / "board" / "env.sh"
+    if env_sh.is_file():
+        text = env_sh.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"BOARD_URL=\"?https?://(127\.0\.0\.1|localhost)", text):
+            errors.append(
+                "board-pc-only: ~/.config/board/env.sh points at a local board; "
+                "run `mise -C ~ run hub:sync-clients`"
+            )
+    return errors, "no board runs on this Mac and BOARD_URL points at pc"
+
+
 def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     """Managed Claude settings (repo) and the live host keep /ship, /steward and feature-flag fetching, and keep claude.ai connectors off."""
     errors: list[str] = []
@@ -4031,6 +4095,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins")
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
+    sub.add_parser("board-pc-only")
     sub.add_parser("python-ca-bundle")
     sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
@@ -4193,6 +4258,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "claude-ship-env":
         errs, msg = check_claude_ship_env(repo_root)
         return _report("claude-ship-env", errs, msg)
+    if args.cmd == "board-pc-only":
+        errs, msg = check_board_pc_only()
+        return _report("board-pc-only", errs, msg)
     if args.cmd == "python-ca-bundle":
         errs, msg = check_python_ca_bundle()
         return _report("python-ca-bundle", errs, msg)
