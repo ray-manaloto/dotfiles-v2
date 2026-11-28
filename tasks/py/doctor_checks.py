@@ -3319,6 +3319,84 @@ def check_board_pc_only() -> tuple[list[str], str]:
     return errors, "no board runs on this Mac and BOARD_URL points at pc"
 
 
+def _agentsview_server_pids(ps_rows: str, records: list[Path]) -> dict[int, str]:
+    """Live local AgentsView servers: `agentsview serve` / `daemon start` processes, plus any
+    `daemon.<pid>.json` record whose PID is still an agentsview process. MCP clients and
+    one-shot CLI reads are not servers."""
+    commands: dict[int, str] = {}
+    for line in ps_rows.splitlines():
+        pid_text, _, command = line.strip().partition(" ")
+        if pid_text.isdigit():
+            commands[int(pid_text)] = command.strip()
+    servers: dict[int, str] = {}
+    for pid, command in commands.items():
+        argv = command.split()
+        if (
+            argv
+            and Path(argv[0]).name == "agentsview"
+            and (argv[1:2] == ["serve"] or argv[1:3] == ["daemon", "start"])
+        ):
+            servers[pid] = "process"
+    for record in records:
+        pid_text = record.name.removeprefix("daemon.").removesuffix(".json")
+        argv = commands.get(int(pid_text), "").split() if pid_text.isdigit() else []
+        # macOS reuses PIDs: a stale record naming an unrelated live process is not a server.
+        if argv and Path(argv[0]).name == "agentsview":
+            servers.setdefault(int(pid_text), f"record {record.name}")
+    return servers
+
+
+def check_agentsview_pc_only() -> tuple[list[str], str]:
+    """AgentsView is served only by the pc hub: no local server on a Mac, and clients never auto-start one."""
+    if platform.system() != "Darwin":
+        return (
+            [],
+            "not a Mac; pc hosts AgentsView (hub unit and embed-build scratch daemon)",
+        )
+    if (
+        os.environ.get("CI")
+        or os.environ.get("DOTFILES_DOCTOR_SCOPE", "full") == "repo"
+    ):
+        return [], "skipped (live host check; CI or DOTFILES_DOCTOR_SCOPE=repo)"
+    errors: list[str] = []
+    home = Path.home()
+    try:
+        ps_rows = subprocess.run(
+            ["ps", "-axo", "pid=,command="],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [f"agentsview-pc-only: `ps` failed: {exc}"], ""
+    records = sorted((home / ".agentsview").glob("daemon.*.json"))
+    for pid, source in sorted(_agentsview_server_pids(ps_rows, records).items()):
+        errors.append(
+            f"agentsview-pc-only: a local AgentsView server runs on this Mac (pid {pid}, {source}); "
+            "stop it with `agentsview daemon stop` (the pc hub serves AgentsView)"
+        )
+    env_sh = home / ".config" / "agentsview" / "env.sh"
+    if not env_sh.is_file():
+        errors.append(
+            "agentsview-pc-only: ~/.config/agentsview/env.sh is missing, so reads can auto-start "
+            "a local daemon; run `mise -C ~ run hub:sync-clients`"
+        )
+    elif not re.search(
+        r"^export AGENTSVIEW_NO_DAEMON=1\s*$",
+        env_sh.read_text(encoding="utf-8", errors="replace"),
+        re.MULTILINE,
+    ):
+        errors.append(
+            "agentsview-pc-only: ~/.config/agentsview/env.sh does not export AGENTSVIEW_NO_DAEMON=1, "
+            "so reads can auto-start a local daemon; run `mise -C ~ run hub:sync-clients`"
+        )
+    return (
+        errors,
+        "no AgentsView server runs on this Mac and clients cannot auto-start one",
+    )
+
+
 def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     """Managed Claude settings (repo) and the live host keep /ship, /steward and feature-flag fetching, and keep claude.ai connectors off."""
     errors: list[str] = []
@@ -4096,6 +4174,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("board-pc-only")
+    sub.add_parser("agentsview-pc-only")
     sub.add_parser("python-ca-bundle")
     sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
@@ -4261,6 +4340,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "board-pc-only":
         errs, msg = check_board_pc_only()
         return _report("board-pc-only", errs, msg)
+    if args.cmd == "agentsview-pc-only":
+        errs, msg = check_agentsview_pc_only()
+        return _report("agentsview-pc-only", errs, msg)
     if args.cmd == "python-ca-bundle":
         errs, msg = check_python_ca_bundle()
         return _report("python-ca-bundle", errs, msg)
