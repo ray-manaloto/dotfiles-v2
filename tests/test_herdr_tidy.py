@@ -13,6 +13,9 @@ herdr_tidy = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(herdr_tidy)
 
 
+# herdr_tidy only checks paths under the real HOME for existence; it writes nothing there.
+pytestmark = pytest.mark.real_home
+
 HOME = Path.home()
 GONE = HOME / "__herdr_tidy_gone__"
 
