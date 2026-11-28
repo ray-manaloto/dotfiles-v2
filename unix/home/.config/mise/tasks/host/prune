@@ -412,7 +412,7 @@ if shutil.which("pitchfork"):
             ns = str(row.get("namespace") or "")
             name = str(row.get("name") or "")
             status = str(row.get("status") or "")
-            is_retired = daemon_id in {"dotfiles-v2/vercel-board", "legacy/pitchfork"} or ns.startswith("test.results.")
+            is_retired = daemon_id in {"dotfiles-v2/vercel-board", "global/vercel-board", "legacy/pitchfork"} or ns.startswith("test.results.")
             if status == "stopped" and is_retired and ns and name:
                 if apply:
                     subprocess.run(["pitchfork", "clean", "--daemon", daemon_id], check=False)

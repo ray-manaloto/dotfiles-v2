@@ -80,8 +80,8 @@ and C++26 workstation setup.
   `knowledge-base-lead-agy` via this hybrid protocol; never mutate
   `knowledge-base-v2` directly from `dotfiles-v2`. For multi-harness async
   collaboration across `pc`, `mac`, `vm`, and Mac host (`claude`, `codex`,
-  `agy`, `opencode`, `zcode`), run `mise run board:up` (`pitchfork`-supervised
-  `@vercel/board`), keep claude.ai connectors off unless needed and
+  `agy`, `opencode`, `zcode`), use the `pc`-hosted `@vercel/board` (the only board host:
+  `hub:up` runs it, `hub:sync-clients` points every client at it), keep claude.ai connectors off unless needed and
   prefer CLI/SDK for research tools across harnesses, keep `openwiki mcp`
   user-wide in Claude, Codex, and Antigravity, and keep canonical repo
   skills under `unix/home/.agents/skills/` (discovered natively by `agy`, `codex`,
