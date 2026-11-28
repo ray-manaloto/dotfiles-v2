@@ -3262,16 +3262,19 @@ def check_board_pc_only() -> tuple[list[str], str]:
         return [], "not a Mac; pc hosts the board (dev.mise.vercel-board)"
     errors: list[str] = []
     home = Path.home()
-    if shutil.which("pitchfork"):
-        proc = subprocess.run(
-            ["pitchfork", "list", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-        )
+
+    def run(cmd: list[str]) -> str:
         try:
-            rows = json.loads(proc.stdout or "[]")
+            return subprocess.run(
+                cmd, capture_output=True, text=True, timeout=20, check=False
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"board-pc-only: `{' '.join(cmd)}` failed: {exc}")
+            return ""
+
+    if shutil.which("pitchfork"):
+        try:
+            rows = json.loads(run(["pitchfork", "list", "--json"]) or "[]")
         except json.JSONDecodeError:
             rows = []
         for row in rows if isinstance(rows, list) else []:
@@ -3282,32 +3285,23 @@ def check_board_pc_only() -> tuple[list[str], str]:
                     "run `pitchfork stop vercel-board`"
                 )
     if shutil.which("lsof"):
-        proc = subprocess.run(
-            ["lsof", "-nP", "-iTCP:4100", "-sTCP:LISTEN", "-t"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-        )
-        pids = proc.stdout.split()
+        pids = [
+            pid
+            for pid in run(["lsof", "-nP", "-iTCP:4100", "-sTCP:LISTEN", "-t"]).split()
+            if "board" in run(["ps", "-o", "command=", "-p", pid])
+        ]
         if pids:
             errors.append(
-                f"board-pc-only: something listens on TCP 4100 on this Mac (pids {' '.join(pids)}); "
+                f"board-pc-only: a board process listens on TCP 4100 on this Mac (pids {' '.join(pids)}); "
                 "boards run only on pc"
             )
-    if shutil.which("tailscale"):
-        proc = subprocess.run(
-            ["tailscale", "serve", "status", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
+    if shutil.which("tailscale") and "127.0.0.1:4100" in run(
+        ["tailscale", "serve", "status", "--json"]
+    ):
+        errors.append(
+            "board-pc-only: tailscale serve still proxies to the Mac board (127.0.0.1:4100); "
+            "run `tailscale serve --https=443 off`"
         )
-        if "127.0.0.1:4100" in proc.stdout:
-            errors.append(
-                "board-pc-only: tailscale serve still proxies to the Mac board (127.0.0.1:4100); "
-                "run `tailscale serve --https=443 off`"
-            )
     env_sh = home / ".config" / "board" / "env.sh"
     if env_sh.is_file():
         text = env_sh.read_text(encoding="utf-8", errors="replace")

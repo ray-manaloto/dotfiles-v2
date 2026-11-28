@@ -21,7 +21,10 @@ https://*.ts.net/api/board) ;;
 	exit 1
 	;;
 esac
-if command -v ssh >/dev/null 2>&1 && [[ ${container:-} != docker ]]; then
-	printf 'pc board unit: %s\n' "$(ssh -o BatchMode=yes "${host}" 'systemctl --user is-active dev.mise.vercel-board.service' 2>&1 || true)"
+unit="dev.mise.vercel-board.service"
+if command -v systemctl >/dev/null 2>&1 && systemctl --user cat "${unit}" >/dev/null 2>&1; then
+	printf 'pc board unit: %s\n' "$(systemctl --user is-active "${unit}" || true)"
+elif [[ ${container:-} != docker && ! -r "${HOME}/.config/dotfiles-v2/vm-env.sh" ]] && command -v ssh >/dev/null 2>&1; then
+	printf 'pc board unit: %s\n' "$(ssh -o BatchMode=yes -o ConnectTimeout=5 "${host}" "systemctl --user is-active ${unit}" 2>&1 || true)"
 fi
 vb whoami

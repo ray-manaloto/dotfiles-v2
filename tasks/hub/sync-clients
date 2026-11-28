@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Sync pc Hub agentsview (and optional board) client env/token files across host, pc, mac, and vm"
+#MISE description="Sync pc Hub agentsview and board client env/token files across host, pc, mac, and vm"
 #USAGE flag "--target <target>" default="all" help="Environment to sync: host, pc, mac, vm, or all"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux hub SSH host alias"
 #USAGE flag "--include-board" help="No-op (the pc board env is always synced)"
@@ -29,9 +29,10 @@ av_url="https://${ts_host}/agentsview"
 av_token="$(ssh -o BatchMode=yes "${host}" 'tr -d "\r\n" <"$HOME/.config/agentsview/server-token"')"
 
 board_url="https://${ts_host}/api/board"
-board_token=""
-if [[ ${include_board} == "true" ]]; then
-	board_token="$(ssh -o BatchMode=yes "${host}" 'tr -d "\r\n" <"$HOME/.config/board/agent-token"')"
+board_token="$(ssh -o BatchMode=yes "${host}" 'tr -d "\r\n" <"$HOME/.config/board/agent-token"' 2>/dev/null || true)"
+if [[ -z ${board_token} ]]; then
+	echo "WARN  pc has no ~/.config/board/agent-token (run 'mise run hub:up' first); skipping board env" >&2
+	include_board=false
 fi
 
 sync_local_host() {
@@ -144,6 +145,25 @@ export AGENTSVIEW_NO_DAEMON=1
 EOF
 		chmod 0600 "${HOME}/.config/agentsview/env.sh"
 	'
+	if [[ ${include_board} == "true" ]]; then
+		# shellcheck disable=SC2016
+		printf '%s\n' "${board_token}" | tart exec -i "${vm_name}" env BOARD_URL="${board_url}" /bin/bash -euo pipefail -c '
+			umask 077
+			mkdir -p "${HOME}/.config/board"
+			chmod 0700 "${HOME}/.config/board"
+			cat >"${HOME}/.config/board/agent-token.tmp.$$"
+			mv "${HOME}/.config/board/agent-token.tmp.$$" "${HOME}/.config/board/agent-token"
+			cat >"${HOME}/.config/board/env.sh.tmp.$$" <<ENV
+# shellcheck shell=sh
+export BOARD_URL="${BOARD_URL}"
+if [ -r "\${HOME}/.config/board/agent-token" ]; then
+	BOARD_TOKEN="\$(tr -d "\r\n" <"\${HOME}/.config/board/agent-token")"
+	export BOARD_TOKEN
+fi
+ENV
+			mv "${HOME}/.config/board/env.sh.tmp.$$" "${HOME}/.config/board/env.sh"
+		'
+	fi
 	echo "OK    vm (${av_url})"
 }
 
