@@ -7,6 +7,18 @@ if [[ ${MISE_CONFIG_DIR:-} == "/tmp/phase1b" ]]; then
 	exit 0
 fi
 
+# A sandboxed install (MISE_DATA_DIR pointing at a scratch data dir) still fires the global
+# postinstall hook with the real HOME. Syncing then would repoint or prune ~/.agents/skills into
+# that throwaway data dir, and the links break when it is removed (seen 2026-11-28). Only sync
+# for the data dir that owns ~/.agents/skills: the user default, or /opt/mise in containers.
+default_data_dir="${XDG_DATA_HOME:-${HOME}/.local/share}/mise"
+data_dir="${MISE_DATA_DIR:-${default_data_dir}}"
+data_dir="${data_dir%/}"
+if [[ ${data_dir} != "${default_data_dir}" && ${data_dir} != /opt/mise ]]; then
+	echo "bootstrap:skills: skipped; MISE_DATA_DIR=${data_dir} is not the data dir that owns ~/.agents/skills" >&2
+	exit 0
+fi
+
 agents_dir="${HOME}/.agents/skills"
 claude_dir="${HOME}/.claude/skills"
 zcode_dir="${HOME}/.zcode/skills"
