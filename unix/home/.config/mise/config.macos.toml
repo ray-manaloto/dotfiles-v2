@@ -73,6 +73,22 @@ environment = { HOME = "{{ env.HOME }}", PATH = "{{ env.HOME }}/.local/bin:/usr/
 stdout_path = "~/Library/Logs/pitchfork-supervisor.log"
 stderr_path = "~/Library/Logs/pitchfork-supervisor.log"
 
+# Beszel monitoring agent (Mac host and VM). Its hub URL names pc's tailnet host, so the
+# per-machine settings live in the 0600 env file `hub:agent-up` writes, not here. Until that file
+# exists the agent exits 0, which keep_alive_on_failure leaves stopped instead of retrying.
+[bootstrap.macos.launchd.agents.beszel-agent]
+program = "/bin/sh"
+args = [
+  "-c",
+  'f="$HOME/.config/beszel/agent.env"; [ -r "$f" ] || exit 0; set -a; . "$f"; set +a; exec "$HOME/.local/bin/beszel-agent"',
+]
+run_at_load = true
+keep_alive_on_failure = true
+throttle_interval = 15
+environment = { PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
+stdout_path = "~/Library/Logs/dev.mise.beszel-agent.out.log"
+stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
+
 [shell_alias]
 df-pc = "mise -C ~ run env:enter pc"
 df-mac = "mise -C ~ run env:enter mac"

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import plistlib
 import re
 import shlex
 import shutil
@@ -436,25 +435,25 @@ def render_systemd_units(
     }
 
 
-def render_launchd_beszel_agent_plist(
+def render_beszel_agent_env(
     *,
-    label: str = "dev.mise.beszel-agent",
-    agent_bin: str,
     hub_url: str,
     public_key: str,
     token_file: str,
     listen: str = "127.0.0.1:45876",
     mac_host_mode: bool = True,
     vm_socks_proxy: str = "",
-    log_dir: str,
-) -> bytes:
-    """Render a macOS LaunchAgent plist for host-only or VM `beszel-agent`."""
+) -> str:
+    """Render the 0600 env file the declared `dev.mise.beszel-agent` LaunchAgent sources.
+
+    The agent itself is declared in config.macos.toml; this file carries the per-machine values
+    (the hub URL names pc's tailnet host, so it must stay out of tracked config).
+    """
     env: dict[str, str] = {
         "LISTEN": listen,
         "HUB_URL": hub_url,
         "KEY": public_key,
         "TOKEN_FILE": token_file,
-        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
     }
     if mac_host_mode:
         env["GPU_COLLECTOR"] = "macmon"
@@ -462,18 +461,7 @@ def render_launchd_beszel_agent_plist(
     if vm_socks_proxy:
         env["ALL_PROXY"] = vm_socks_proxy
         env["all_proxy"] = vm_socks_proxy
-
-    payload = {
-        "Label": label,
-        "ProgramArguments": [agent_bin],
-        "EnvironmentVariables": env,
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "ThrottleInterval": 15,
-        "StandardOutPath": f"{log_dir}/{label}.out.log",
-        "StandardErrorPath": f"{log_dir}/{label}.err.log",
-    }
-    return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
+    return "".join(f"{key}={shlex.quote(value)}\n" for key, value in env.items())
 
 
 def render_agentsview_env_sh(*, server_url: str, token_file: str) -> str:
