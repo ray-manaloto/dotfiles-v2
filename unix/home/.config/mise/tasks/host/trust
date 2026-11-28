@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+#MISE description="Trust the owner's repos and all their git worktrees once, for every AI harness that needs it (agy exact-folder list, Codex repo entries)"
+#USAGE flag "--check" help="Report missing trust only (exit 1 if any); change nothing"
+# One source of truth: mise's `trusted_config_paths` (unix/home/.config/mise/config.toml).
+# - mise and Claude Code trust by prefix or parent folder, so those roots already cover every
+#   repo and worktree under them.
+# - Codex keys trust by repository; worktrees inherit their main repo's trust.
+# - agy (Antigravity CLI) trusts exact folders only, so every root, repo and worktree is listed.
+# Repos count as the owner's when their origin is a ray-manaloto or sortakool GitHub repo;
+# third-party clones under a trusted root are skipped. Worktrees count only under a trusted root
+# and never on agent/* branches (unreviewed fleet work). Codex hook trust stays with Codex's
+# /hooks UI; this never writes it. Must run on macOS /bin/bash 3.2. See docs/harness-trust.md.
+set -euo pipefail
+
+check="${usage_check:-false}"
+agy_settings="${HOME}/.gemini/antigravity-cli/settings.json"
+codex_config="${HOME}/.codex/config.toml"
+owner_re='^((https|ssh)://)?([^@/]+@)?github\.com[:/](ray-manaloto|sortakool)/'
+
+# add_unique <array-name> <value>: append unless already present (bash 3.2 has no assoc arrays).
+add_unique() {
+	# shellcheck disable=SC2034 # v and e are used inside eval
+	local name=$1 v=$2 e
+	eval "for e in \${${name}[@]+\"\${${name}[@]}\"}; do [[ \${e} == \"\${v}\" ]] && return 0; done; true"
+	eval "${name}+=(\"\${v}\")"
+}
+
+# Read the setting first so a mise or jq failure stops the task instead of looking like "no roots".
+roots_json="$(mise settings get trusted_config_paths)"
+root_list="$(jq -r --arg h "${HOME}" '.[] | sub("^~"; $h)' <<<"${roots_json}")"
+roots=()
+while IFS= read -r d; do
+	[[ -n ${d} && -d ${d} ]] && add_unique roots "${d}"
+done <<<"${root_list}"
+if ((${#roots[@]} == 0)); then
+	# CI runners and fresh hosts have no trusted roots yet: nothing to check.
+	if [[ ${check} == true ]]; then
+		echo "host:trust: no trusted root exists on this host; nothing to check"
+		exit 0
+	fi
+	echo "host:trust: no existing folder in mise trusted_config_paths (mise settings get trusted_config_paths)" >&2
+	exit 1
+fi
+
+under_root() {
+	local r
+	for r in "${roots[@]}"; do
+		[[ $1 == "${r}" || $1 == "${r}"/* ]] && return 0
+	done
+	return 1
+}
+
+is_owner_repo() {
+	local url
+	url="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
+	[[ ${url} =~ ${owner_re} ]]
+}
+
+repos=()
+for root in "${roots[@]}"; do
+	for d in "${root}" "${root}"/*/; do
+		d="${d%/}"
+		[[ -e ${d}/.git ]] || continue
+		# A linked worktree is listed through its main repo below.
+		[[ -f ${d}/.git ]] && continue
+		is_owner_repo "${d}" && add_unique repos "${d}"
+	done
+done
+
+paths=()
+for r in "${roots[@]}"; do add_unique paths "${r}"; done
+
+# consider_worktree <path> <branch>: trust it when it is under a root and not agent/* fleet work.
+consider_worktree() {
+	[[ -n $1 && -d $1 && $2 != agent/* ]] && under_root "$1" && add_unique paths "$1"
+	return 0
+}
+for repo in ${repos[@]+"${repos[@]}"}; do
+	wt="" b=""
+	while IFS= read -r line; do
+		case "${line}" in
+		"worktree "*)
+			consider_worktree "${wt}" "${b}"
+			wt="${line#worktree }" b=""
+			;;
+		"branch refs/heads/"*) b="${line#branch refs/heads/}" ;;
+		esac
+	done < <(git -C "${repo}" worktree list --porcelain)
+	consider_worktree "${wt}" "${b}"
+done
+
+missing_agy=()
+if [[ -f ${agy_settings} ]]; then
+	have="$(jq -r '.trustedWorkspaces // [] | .[]' "${agy_settings}")"
+	for p in "${paths[@]}"; do
+		grep -Fxq -- "${p}" <<<"${have}" || missing_agy+=("${p}")
+	done
+fi
+missing_codex=()
+if [[ -f ${codex_config} ]]; then
+	for repo in ${repos[@]+"${repos[@]}"}; do
+		# A path with a quote or backslash would need TOML escaping; leave it to Codex's own prompt.
+		[[ ${repo} == *[\"\\]* ]] && continue
+		# Codex writes basic-string keys. Match the table header on an uncommented line, allowing
+		# trailing whitespace or a trailing comment.
+		awk -v h="[projects.\"${repo}\"]" '
+			{ sub(/^[ \t]+/, "") }
+			substr($0, 1, length(h)) == h && substr($0, length(h) + 1) ~ /^[ \t]*(#.*)?$/ { found = 1 }
+			END { exit !found }' \
+			"${codex_config}" || missing_codex+=("${repo}")
+	done
+fi
+
+if [[ ${check} == true ]]; then
+	tilde="~"
+	for p in ${missing_agy[@]+"${missing_agy[@]}"}; do echo "MISSING agy   ${p/#${HOME}/${tilde}}"; done
+	for p in ${missing_codex[@]+"${missing_codex[@]}"}; do echo "MISSING codex ${p/#${HOME}/${tilde}}"; done
+	if ((${#missing_agy[@]} + ${#missing_codex[@]} > 0)); then
+		exit 1
+	fi
+	echo "host:trust: ${#paths[@]} folders trusted for agy, ${#repos[@]} repos for Codex"
+	exit 0
+fi
+
+if [[ -f ${agy_settings} ]]; then
+	# Write through a symlinked settings file instead of replacing the link.
+	target="${agy_settings}"
+	[[ -L ${target} ]] && target="$(cd "$(dirname "${target}")" && cd "$(dirname "$(readlink "${target}")")" && pwd)/$(basename "$(readlink "${target}")")"
+	tmp="$(mktemp "${target}.XXXXXX")"
+	trap 'rm -f "${tmp}" "${tmp}.gone" "${tmp}.2"' EXIT
+	# Keep existing entries, add the missing ones, then drop folders that no longer exist.
+	printf '%s\n' "${paths[@]}" | jq -R . | jq -s . |
+		jq --slurpfile add /dev/stdin '
+			.trustedWorkspaces = ((.trustedWorkspaces // []) + $add[0] | unique)
+		' "${target}" >"${tmp}"
+	jq -r '.trustedWorkspaces[]' "${tmp}" | while IFS= read -r p; do [[ -d ${p} ]] || printf '%s\n' "${p}"; done >"${tmp}.gone"
+	if [[ -s ${tmp}.gone ]]; then
+		jq --rawfile gone "${tmp}.gone" '.trustedWorkspaces -= ($gone | split("\n") | map(select(length > 0)))' "${tmp}" >"${tmp}.2"
+		mv "${tmp}.2" "${tmp}"
+	fi
+	chmod 0600 "${tmp}"
+	mv "${tmp}" "${target}"
+	echo "agy:   ${#missing_agy[@]} folder(s) added; $(jq '.trustedWorkspaces | length' "${target}") trusted"
+fi
+for repo in ${missing_codex[@]+"${missing_codex[@]}"}; do
+	printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "${repo}" >>"${codex_config}"
+done
+if [[ -f ${codex_config} ]]; then
+	echo "codex: ${#missing_codex[@]} repo(s) added"
+fi
