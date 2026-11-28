@@ -3321,27 +3321,44 @@ def check_board_pc_only() -> tuple[list[str], str]:
 
 def _agentsview_server_pids(ps_rows: str, records: list[Path]) -> dict[int, str]:
     """Live local AgentsView servers: `agentsview serve` / `daemon start` processes, plus any
-    `daemon.<pid>.json` record whose PID is still an agentsview process. MCP clients and
-    one-shot CLI reads are not servers."""
-    commands: dict[int, str] = {}
+    `daemon.<pid>.json` record whose PID is the very process that wrote it. MCP clients and
+    one-shot CLI reads are not servers.
+
+    `ps_rows` is `LC_ALL=C ps -axo pid=,lstart=,command=` output: pid, a 5-field start time
+    (`Tue Nov 24 17:37:53 2026`), then the command line."""
+    procs: dict[int, tuple[float | None, list[str]]] = {}
     for line in ps_rows.splitlines():
-        pid_text, _, command = line.strip().partition(" ")
-        if pid_text.isdigit():
-            commands[int(pid_text)] = command.strip()
+        fields = line.split()
+        if len(fields) < 7 or not fields[0].isdigit():
+            continue
+        try:
+            started: float | None = time.mktime(
+                time.strptime(" ".join(fields[1:6]), "%a %b %d %H:%M:%S %Y")
+            )
+        except ValueError:
+            started = None
+        procs[int(fields[0])] = (started, fields[6:])
     servers: dict[int, str] = {}
-    for pid, command in commands.items():
-        argv = command.split()
-        if (
-            argv
-            and Path(argv[0]).name == "agentsview"
-            and (argv[1:2] == ["serve"] or argv[1:3] == ["daemon", "start"])
+    for pid, (_, argv) in procs.items():
+        if Path(argv[0]).name == "agentsview" and (
+            argv[1:2] == ["serve"] or argv[1:3] == ["daemon", "start"]
         ):
             servers[pid] = "process"
     for record in records:
         pid_text = record.name.removeprefix("daemon.").removesuffix(".json")
-        argv = commands.get(int(pid_text), "").split() if pid_text.isdigit() else []
-        # macOS reuses PIDs: a stale record naming an unrelated live process is not a server.
-        if argv and Path(argv[0]).name == "agentsview":
+        if not pid_text.isdigit() or int(pid_text) not in procs:
+            continue
+        started, argv = procs[int(pid_text)]
+        if Path(argv[0]).name != "agentsview":
+            continue
+        # macOS reuses PIDs, so a stale record can name a later agentsview client. The record's
+        # create_time (epoch ms) must match the live process's start time to count.
+        try:
+            meta = json.loads(record.read_text(encoding="utf-8")).get("metadata") or {}
+            created = int(meta["create_time"]) / 1000
+        except OSError, ValueError, TypeError, KeyError, AttributeError:
+            continue
+        if started is not None and abs(started - created) <= 2:
             servers.setdefault(int(pid_text), f"record {record.name}")
     return servers
 
@@ -3362,11 +3379,12 @@ def check_agentsview_pc_only() -> tuple[list[str], str]:
     home = Path.home()
     try:
         ps_rows = subprocess.run(
-            ["ps", "-axo", "pid=,command="],
+            ["ps", "-axo", "pid=,lstart=,command="],
             capture_output=True,
             text=True,
             timeout=20,
             check=False,
+            env={**os.environ, "LC_ALL": "C"},
         ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         return [f"agentsview-pc-only: `ps` failed: {exc}"], ""
@@ -3383,13 +3401,20 @@ def check_agentsview_pc_only() -> tuple[list[str], str]:
             "a local daemon; run `mise -C ~ run hub:sync-clients`"
         )
     elif not re.search(
-        r"^export AGENTSVIEW_NO_DAEMON=1\s*$",
+        r"""^export AGENTSVIEW_NO_DAEMON=(1|"1"|'1')\s*$""",
         env_sh.read_text(encoding="utf-8", errors="replace"),
         re.MULTILINE,
     ):
         errors.append(
             "agentsview-pc-only: ~/.config/agentsview/env.sh does not export AGENTSVIEW_NO_DAEMON=1, "
             "so reads can auto-start a local daemon; run `mise -C ~ run hub:sync-clients`"
+        )
+    # The wrapper restores an inherited AGENTSVIEW_NO_DAEMON over env.sh, so an exported 0 wins.
+    inherited = os.environ.get("AGENTSVIEW_NO_DAEMON")
+    if inherited is not None and inherited != "1":
+        errors.append(
+            f"agentsview-pc-only: the environment sets AGENTSVIEW_NO_DAEMON={inherited!r}, which "
+            "overrides env.sh and lets reads auto-start a local daemon; unset it"
         )
     return (
         errors,
