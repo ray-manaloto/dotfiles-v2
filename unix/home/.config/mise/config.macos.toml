@@ -45,6 +45,34 @@ target = "~/.config/herdr-app/mods/env-board-controls"
 mode = "copy"
 exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
 
+# Background services are declared here, never hand-written (see docs/mise-services.md).
+# Apply on the Mac host with `mise run host:services`; the VM applies them through vm:up's bootstrap.
+[bootstrap.services.mise-history]
+builtin = "history-watch"
+
+# The pitchfork supervisor runs at login so `boot_start` daemons (vercel-board) and cron daemons
+# (plugins-update) work without an interactive shell. launchd gives agents a bare PATH, so set
+# one that finds mise on the host (~/.local/bin) and in the VM (/usr/local/bin); /usr/bin/env
+# resolves `mise` through it. `--force` takes over a supervisor a shell started earlier.
+[bootstrap.macos.launchd.agents.pitchfork-supervisor]
+program = "/usr/bin/env"
+args = [
+  "mise",
+  "exec",
+  "pitchfork",
+  "--",
+  "pitchfork",
+  "supervisor",
+  "run",
+  "--boot",
+  "--force",
+]
+run_at_load = true
+keep_alive_on_failure = true
+environment = { HOME = "{{ env.HOME }}", PATH = "{{ env.HOME }}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
+stdout_path = "~/Library/Logs/pitchfork-supervisor.log"
+stderr_path = "~/Library/Logs/pitchfork-supervisor.log"
+
 [shell_alias]
 df-pc = "mise -C ~ run env:enter pc"
 df-mac = "mise -C ~ run env:enter mac"

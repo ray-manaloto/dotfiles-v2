@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="Apply this host's declared background services (mise [bootstrap.services] and launchd agents or systemd user units)"
+#USAGE flag "--check" help="Report drift only (exit 1 if a declared service is missing or differs); change nothing"
+# Services, LaunchAgents and systemd user units are declared in config*.toml, never written by hand
+# (docs/mise-services.md). Full `mise bootstrap` (pc:sync, vm:up) applies them as part of setup;
+# this task applies only the service parts, for the Mac host where nothing runs full bootstrap.
+set -euo pipefail
+
+check="${usage_check:-false}"
+case "$(uname -s)" in
+Darwin) parts=(services "macos launchd-agents") ;;
+Linux) parts=(services "linux systemd-units") ;;
+*)
+	echo "host:services: unsupported platform $(uname -s)" >&2
+	exit 1
+	;;
+esac
+
+rc=0
+for part in "${parts[@]}"; do
+	read -r -a words <<<"${part}"
+	if [[ ${check} == true ]]; then
+		mise -C ~ bootstrap "${words[@]}" status --missing || rc=1
+	else
+		mise -C ~ bootstrap "${words[@]}" apply --yes || rc=1
+		mise -C ~ bootstrap "${words[@]}" status
+	fi
+done
+exit "${rc}"

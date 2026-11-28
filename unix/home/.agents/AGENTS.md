@@ -82,6 +82,13 @@ hosts, Linux containers, and macOS VMs.
 - **OpenWiki search routing:** Use the `openwiki_search` / `openwiki_read` MCP
   tools for workspace-scoped queries (`--workspace` is not an `openwiki` CLI
   flag).
+- **Reuse before you build; declare services in mise:** Before writing a
+  script, service, or scheduled job, use an existing tool, library, SDK, or CLI
+  that already does it. Declare background services and timers in mise
+  (`[bootstrap.services]`, `[bootstrap.linux.systemd.units]`,
+  `[bootstrap.macos.launchd.agents]`) or pitchfork (`boot_start`, `cron`), never
+  as hand-written units, plists, or crontabs (see dotfiles-v2
+  `docs/mise-services.md`).
 
 ## Prefer native hk builtins and compiled tools
 
