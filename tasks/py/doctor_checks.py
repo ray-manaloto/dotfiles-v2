@@ -3378,16 +3378,21 @@ def check_agentsview_pc_only() -> tuple[list[str], str]:
     errors: list[str] = []
     home = Path.home()
     try:
-        ps_rows = subprocess.run(
+        ps = subprocess.run(
             ["ps", "-axo", "pid=,lstart=,command="],
             capture_output=True,
             text=True,
             timeout=20,
             check=False,
             env={**os.environ, "LC_ALL": "C"},
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         return [f"agentsview-pc-only: `ps` failed: {exc}"], ""
+    if ps.returncode != 0:
+        return [
+            f"agentsview-pc-only: `ps` exited {ps.returncode}: {ps.stderr.strip()[:200]}"
+        ], ""
+    ps_rows = ps.stdout
     records = sorted((home / ".agentsview").glob("daemon.*.json"))
     for pid, source in sorted(_agentsview_server_pids(ps_rows, records).items()):
         errors.append(
@@ -3400,11 +3405,16 @@ def check_agentsview_pc_only() -> tuple[list[str], str]:
             "agentsview-pc-only: ~/.config/agentsview/env.sh is missing, so reads can auto-start "
             "a local daemon; run `mise -C ~ run hub:sync-clients`"
         )
-    elif not re.search(
-        r"""^export AGENTSVIEW_NO_DAEMON=(1|"1"|'1')\s*$""",
-        env_sh.read_text(encoding="utf-8", errors="replace"),
-        re.MULTILINE,
-    ):
+    # The wrapper sources env.sh, so the last assignment is the effective one, and it must be
+    # exported to reach the agentsview binary the wrapper execs.
+    elif [
+        (m.group(1) or "") + m.group(2).strip("\"'")
+        for m in re.finditer(
+            r"^\s*(export\s+)?AGENTSVIEW_NO_DAEMON=(\S*)\s*$",
+            env_sh.read_text(encoding="utf-8", errors="replace"),
+            re.MULTILINE,
+        )
+    ][-1:] != ["export 1"]:
         errors.append(
             "agentsview-pc-only: ~/.config/agentsview/env.sh does not export AGENTSVIEW_NO_DAEMON=1, "
             "so reads can auto-start a local daemon; run `mise -C ~ run hub:sync-clients`"
