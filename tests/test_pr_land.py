@@ -6,6 +6,36 @@ from pathlib import Path
 import pytest
 
 LAND = Path(__file__).resolve().parents[1] / "tasks/pr/land"
+REPO_ROOT = LAND.parents[2]
+
+
+def _write_gh_stub(bin_dir: Path, merged: str) -> None:
+    gh = bin_dir / "gh"
+    gh.write_text(
+        f"""#!/bin/sh
+case "$*" in
+  "repo view"*)
+    printf '%s\\n' '{{"nameWithOwner":"ray-manaloto/dotfiles-v2","defaultBranchRef":{{"name":"main"}},"autoMergeAllowed":false}}' ;;
+  "pr view"*)
+    printf '%s\\n' '{{"state":"MERGED","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/1","headRefName":"wt/fixture","baseRefName":"main","headRefOid":"{merged}","mergeCommit":{{"oid":"{merged}"}},"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}' ;;
+  *)
+    echo "unexpected gh $*" >&2
+    exit 1 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+
+
+def _copy_shipkit_hooks(dest_repo: Path) -> None:
+    (dest_repo / ".shipkit.toml").write_bytes(
+        (REPO_ROOT / ".shipkit.toml").read_bytes()
+    )
+    (dest_repo / "tasks/pr").mkdir(parents=True, exist_ok=True)
+    land_post = dest_repo / "tasks/pr/land-post"
+    land_post.write_bytes((LAND.parent / "land-post").read_bytes())
+    land_post.chmod(0o755)
 
 
 @pytest.mark.parametrize(
@@ -51,8 +81,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
 
     git("init", "-q", "-b", "main", str(origin))
     # The merged main still lists a shipped path as Remaining: pr:land surfaces the drift.
-    (origin / "tasks/py").mkdir(parents=True)
-    (origin / "tasks/env").mkdir(parents=True)
+    _copy_shipkit_hooks(origin)
+    (origin / "tasks/py").mkdir(parents=True, exist_ok=True)
+    (origin / "tasks/env").mkdir(parents=True, exist_ok=True)
     (origin / "tasks/py/doctor_checks.py").write_bytes(
         (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
     )
@@ -60,7 +91,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
     (origin / "ROADMAP.md").write_text(
         "- [ ] Work. **Remaining:** `tasks/env/quota`.\n", encoding="utf-8"
     )
-    git("-C", str(origin), "add", "ROADMAP.md", "tasks")
+    git("-C", str(origin), "add", ".shipkit.toml", "ROADMAP.md", "tasks")
     git("-C", str(origin), "commit", "-q", "-m", "Merged PR")
     merged = git("-C", str(origin), "rev-parse", "HEAD")
     git("clone", "-q", str(origin), str(main))
@@ -74,14 +105,17 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
     reviews = tmp_path / "state" / "agy-learn" / "reviews.jsonl"
     reviews.parent.mkdir(parents=True)
     reviews.write_text(
-        json.dumps({"plan_id": env["PLAN_ID"], "outcome": "no_new_proposals"}) + "\n",
+        json.dumps(
+            {
+                "plan_id": env["PLAN_ID"],
+                "outcome": "no_new_proposals",
+                "timestamp_unix_ns": 1,
+            }
+        )
+        + "\n",
         encoding="utf-8",
     )
-    gh = bin_dir / "gh"
-    gh.write_text(
-        f"#!/bin/sh\nprintf '%s\\n' 'MERGED wt/fixture main {merged} {merged} 1970-01-01T00:00:00Z'\n",
-        encoding="utf-8",
-    )
+    _write_gh_stub(bin_dir, merged)
     mise = bin_dir / "mise"
     doctor_rc = 1 if doctor_fails else 0
     mise.write_text(
@@ -92,11 +126,8 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
         "printf 'mise %s\\n' \"$*\"\n",
         encoding="utf-8",
     )
-    # Step 4b runs main's copy of herdr_tidy.py against a fake hc: only the finished tab in the
-    # landed worktree is closed, never the working one.
-    tidy = main / "tasks" / "py" / "herdr_tidy.py"
-    tidy.parent.mkdir(parents=True, exist_ok=True)
-    tidy.write_bytes((LAND.parents[1] / "py" / "herdr_tidy.py").read_bytes())
+    mise.chmod(0o755)
+
     hc_log = tmp_path / "hc.log"
     tabs = [
         {
@@ -117,12 +148,11 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
     hc = bin_dir / "hc"
     hc.write_text(
         f"#!/bin/sh\necho \"$*\" >> '{hc_log}'\n"
-        f"[ \"$1\" = ls ] && printf '%s\\n' '{json.dumps(tabs)}'\nexit 0\n",
+        f"[ \"$1\" = ls ] && printf '%s\\n' '{json.dumps({'terminals': tabs, 'machines': [], 'hidden_finished': 0})}'\nexit 0\n",
         encoding="utf-8",
     )
+    hc.chmod(0o755)
     env.pop("HC_TERMINAL_ID", None)
-    for stub in (gh, mise, hc):
-        stub.chmod(0o755)
 
     result = subprocess.run(
         ["bash", str(LAND)],
@@ -139,11 +169,14 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
         assert result.returncode == 3, result.stdout + result.stderr
         assert "REFUSED" in result.stderr
         assert local_commits and local_commits in result.stderr
-        assert "worktree:rm" not in result.stdout
+        assert "removed worktree" not in result.stdout
         assert git("-C", str(feature), "rev-parse", "HEAD") == merged
     else:
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "mise run -q worktree:rm fixture" in result.stdout
+        assert (
+            "pr:land: removed worktree fixture and branch wt/fixture" in result.stdout
+        )
+        assert not feature.exists()
         assert "live doctor on main" in result.stdout or doctor_fails
         assert hc_log.read_text(encoding="utf-8").splitlines() == [
             "ls --json",
@@ -215,6 +248,7 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
         ).strip()
 
     git("init", "-q", "-b", "main", str(origin))
+    _copy_shipkit_hooks(origin)
     for name in ("uv.lock", "pyproject.toml", "README.md"):
         (origin / name).write_text("v1\n", encoding="utf-8")
     git("-C", str(origin), "add", ".")
@@ -239,21 +273,28 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
     reviews = tmp_path / "state" / "agy-learn" / "reviews.jsonl"
     reviews.parent.mkdir(parents=True)
     reviews.write_text(
-        json.dumps({"plan_id": env["PLAN_ID"], "outcome": "no_new_proposals"}) + "\n",
+        json.dumps(
+            {
+                "plan_id": env["PLAN_ID"],
+                "outcome": "no_new_proposals",
+                "timestamp_unix_ns": 1,
+            }
+        )
+        + "\n",
         encoding="utf-8",
     )
     log, stamp_file = tmp_path / "mise.log", tmp_path / "venv.stamp"
     stamp_file.write_text(stamp, encoding="utf-8")
-    stubs = {
-        "gh": f"#!/bin/sh\nprintf '%s\\n' 'MERGED wt/fixture main {merged} {merged} 1970-01-01T00:00:00Z'\n",
-        "mise": FAKE_MISE.replace("{log}", str(log)).replace(
-            "{stamp}", str(stamp_file)
-        ),
-        "hc": "#!/bin/sh\nexit 0\n",
-    }
-    for name, body in stubs.items():
-        (bin_dir / name).write_text(body, encoding="utf-8")
-        (bin_dir / name).chmod(0o755)
+    _write_gh_stub(bin_dir, merged)
+    mise = bin_dir / "mise"
+    mise.write_text(
+        FAKE_MISE.replace("{log}", str(log)).replace("{stamp}", str(stamp_file)),
+        encoding="utf-8",
+    )
+    mise.chmod(0o755)
+    hc = bin_dir / "hc"
+    hc.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    hc.chmod(0o755)
     # A stale caller venv and the worktree's mise project root must not reach the sync.
     env["VIRTUAL_ENV"] = str(tmp_path / "caller" / ".venv")
     env["MISE_PROJECT_ROOT"] = str(feature)

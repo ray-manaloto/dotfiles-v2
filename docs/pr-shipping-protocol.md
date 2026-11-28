@@ -69,7 +69,7 @@ ambiguous and has produced live settings without owner approval.
    `mise doctor project` (host scope) on the merged `main`, printing its summary; a failure there only warns, because the land
    already happened. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
    on `main`); fix those on `main`. It then closes the finished Herdr agent tabs that worked in the removed worktree
-   (`herdr_tidy.py --cwd`); a working agent, a plain shell and the terminal running `pr:land` are never closed. Verify the
+   (`shipkit herdr tidy --apply --cwd`); a working agent, a plain shell and the terminal running `pr:land` are never closed. Verify the
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
 

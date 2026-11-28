@@ -1,0 +1,9 @@
+[ship]
+base_branch = "main"
+wait_timeout = "10m"
+max_waits = 12
+
+[hooks]
+ship_gates = "tasks/pr/ship-gates"
+land_post = "tasks/pr/land-post"
+worktree_post = "tasks/worktree/new-post"

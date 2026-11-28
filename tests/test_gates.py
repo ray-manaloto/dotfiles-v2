@@ -2879,19 +2879,34 @@ def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:
     (tmp_path / "checks.tsv").write_text(checks)
     fake = bindir / "gh"
     fake.write_text(
-        "#!/bin/sh\n"
-        'case "$*" in\n'
-        '  "api repos/ray-manaloto/dotfiles-v2 --jq .allow_auto_merge") echo false ;;\n'
-        '  "pr list"*) echo 7 ;;\n'
-        "  *autoMergeRequest*) echo false ;;\n"
-        '  *actions/workflows*) printf "%s" "$FAKE_GH_WORKFLOWS" ;;\n'
-        '  *rules/branches/main*) [ -n "$FAKE_GH_FAIL_RULES" ] && exit 1; printf "Lint, Gates, and Tests\\nBootstrap Convergence\\n" ;;\n'
-        f'  *check-runs*) cat "{tmp_path}/checks.tsv" ;;\n'
-        "  *headRefOid*) git rev-parse HEAD ;;\n"
-        '  *"/comments"*) : ;;\n'
-        '  "event listen"*) exit 8 ;;\n'
-        '  *) echo unexpected gh "$*" >&2; exit 1 ;;\n'
-        "esac\n"
+        f"""#!/bin/sh
+case "$*" in
+  "repo view"*)
+    printf '%s\\n' '{{"nameWithOwner":"ray-manaloto/dotfiles-v2","defaultBranchRef":{{"name":"main"}},"autoMergeAllowed":false}}' ;;
+  "api user"*)
+    printf '%s\\n' '{{"id":1428022,"login":"sortakool"}}' ;;
+  "pr list"*)
+    printf '%s\\n' '[{{"number":7}}]' ;;
+  "pr view"*)
+    head_oid="$(git rev-parse HEAD)"
+    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}\\n' "$head_oid" ;;
+  *actions/workflows*)
+    python3 -I -c 'import json, os; rows = [l.split("\\t") for l in os.environ.get("FAKE_GH_WORKFLOWS", "").splitlines() if l.strip()]; print(json.dumps([dict(workflows=[dict(name=r[0], state=r[1], path=r[2]) for r in rows])]))' ;;
+  *rules/branches/main*)
+    if [ -n "$FAKE_GH_FAIL_RULES" ]; then
+      echo "HTTP 500 API down" >&2
+      exit 1
+    fi
+    printf '%s\\n' '[ [{{"type":"required_status_checks","parameters":{{"required_status_checks":[{{"context":"Lint, Gates, and Tests"}},{{"context":"Bootstrap Convergence"}}]}}}}] ]' ;;
+  *check-runs*)
+    python3 -I -c 'import json; rows = [l.split("\\t") for l in open("{tmp_path}/checks.tsv", encoding="utf-8").read().splitlines() if l.strip()]; print(json.dumps([dict(check_runs=[dict(name=r[0], status=r[1], conclusion=(r[2] if len(r) > 2 and r[2] else None)) for r in rows])]))' ;;
+  *"/comments"*)
+    printf '%s\\n' '[]' ;;
+  "event listen"*) exit 8 ;;
+  *) echo unexpected gh "$*" >&2; exit 1 ;;
+esac
+""",
+        encoding="utf-8",
     )
     fake.chmod(0o755)
     env = {
@@ -2899,6 +2914,7 @@ def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "usage_skip_local_gates": "1",
         "usage_max_waits": "2",
+        "SHIPKIT_NO_SLEEP": "1",
         # The sandbox push must not run this host's global config-based git hooks (hk, gh-doctor).
         "HK": "0",
     }

@@ -86,7 +86,7 @@ Modules added after the timing run (2026-11-27, not in the totals above):
 | --- | --- | --- | --- | --- |
 | `tests/test_doppler_token_lint.py` | 8 | n/a | migrate | one test lints the real tracked tree; hk `doppler-token-lint` covers it at commit time, so add it to `hooks["pre-push"]` (same gap as `metadata-gate-lint`) |
 | `tests/test_env_board.py` | 11 | n/a | keep | `env:board` parsing and rendering with fixtures |
-| `tests/test_herdr_tidy.py` | 6 | n/a | keep | `herdr_tidy.py` rules with a fake `hc` |
+| `tests/test_herdr_tidy.py` | 6 | n/a | keep | `shipkit herdr tidy` / `tasks/herdr/tidy` rules with a fake `hc` |
 
 `tests/tasks_py_loader.py` is a helper and has no tests.
 

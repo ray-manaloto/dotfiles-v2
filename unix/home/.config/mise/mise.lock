@@ -696,6 +696,29 @@ url = "https://github.com/openai/openai-cli/releases/download/v1.57.0/openai_1.5
 url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/789321586"
 provenance = "github-attestations"
 
+[[tools."github:ray-manaloto/shipkit"]]
+version = "0.1.0"
+backend = "github:ray-manaloto/shipkit"
+specifiers = ["0.1.0"]
+
+[tools."github:ray-manaloto/shipkit"."platforms.linux-arm64"]
+checksum = "sha256:a5d584610851e83d2dfcf7c3ade35d98e7c2f18159cc3f001f4d3fa36075592f"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.0/shipkit-0.1.0-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/806035177"
+provenance = "github-attestations"
+
+[tools."github:ray-manaloto/shipkit"."platforms.linux-x64"]
+checksum = "sha256:01e09323edfbe517ab332c8495a28c31b56a86632ffe1282aca78a6a1a532282"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.0/shipkit-0.1.0-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/806035176"
+provenance = "github-attestations"
+
+[tools."github:ray-manaloto/shipkit"."platforms.macos-arm64"]
+checksum = "sha256:ed0093c0a2e8401ba5e681ed5016c64e920955237f12424c3f64069b331e6ad6"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.0/shipkit-0.1.0-macos-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/806035175"
+provenance = "github-attestations"
+
 [[tools.hadolint]]
 version = "2.15.1"
 backend = "aqua:hadolint/hadolint"

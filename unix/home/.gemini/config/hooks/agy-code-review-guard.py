@@ -936,6 +936,43 @@ def _parse_mise_or_pr_segment(
             return "gh pr create", cwd, ["HEAD"], None, False
         if tokens[2] == "merge":
             return "gh pr merge", cwd, ["HEAD"], None, False
+    if exe == "shipkit":
+        if "--help" in tokens or "-h" in tokens:
+            return None
+        repo_dir = cwd
+        pos: list[str] = []
+        j = 1
+        while j < len(tokens):
+            tok = tokens[j]
+            if tok == "--cwd" and j + 1 < len(tokens):
+                raw_dir = Path(os.path.expanduser(tokens[j + 1]))
+                repo_dir = raw_dir if raw_dir.is_absolute() else (cwd / raw_dir)
+                j += 2
+                continue
+            if tok.startswith("--cwd="):
+                raw_dir = Path(os.path.expanduser(tok.split("=", 1)[1]))
+                repo_dir = raw_dir if raw_dir.is_absolute() else (cwd / raw_dir)
+                j += 1
+                continue
+            if tok in {
+                "--title",
+                "--body-file",
+                "--wait-timeout",
+                "--max-waits",
+                "--required",
+                "--author-email",
+                "--base",
+                "--pr",
+            } and j + 1 < len(tokens):
+                j += 2
+                continue
+            if tok.startswith("-"):
+                j += 1
+                continue
+            pos.append(tok)
+            j += 1
+        if len(pos) >= 2 and pos[0] == "pr" and pos[1] == "ship":
+            return "shipkit pr ship", repo_dir, ["HEAD"], None, False
     if exe == "mise":
         repo_dir = cwd
         i = 1
@@ -969,6 +1006,7 @@ def _parse_mise_or_pr_segment(
                 j += 1
             if j < len(tokens) and tokens[j] in {
                 "ship",
+                "pr:ship",
                 "pr-create",
                 "//repo:pr-create",
             }:
@@ -1032,6 +1070,8 @@ def _check_command(command: str, initial_cwd: Path | None = None) -> dict[str, A
                     "mise run pr-create",
                     "mise run //repo:pr-create",
                     "mise run ship",
+                    "mise run pr:ship",
+                    "shipkit pr ship",
                 },
             )
             if changed is not None:
@@ -1753,6 +1793,20 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     assert parsed_push is not None and parsed_push[0] == "git push"
     parsed_mise = _parse_mise_or_pr_segment(["mise", "run", "ship"], Path.cwd())
     assert parsed_mise is not None and parsed_mise[0] == "mise run ship"
+    parsed_pr_ship = _parse_mise_or_pr_segment(["mise", "run", "pr:ship"], Path.cwd())
+    assert parsed_pr_ship is not None and parsed_pr_ship[0] == "mise run pr:ship"
+    parsed_shipkit = _parse_mise_or_pr_segment(["shipkit", "pr", "ship"], Path.cwd())
+    assert parsed_shipkit is not None and parsed_shipkit[0] == "shipkit pr ship"
+    parsed_shipkit_json = _parse_mise_or_pr_segment(
+        ["shipkit", "--json", "pr", "ship"], Path.cwd()
+    )
+    assert (
+        parsed_shipkit_json is not None and parsed_shipkit_json[0] == "shipkit pr ship"
+    )
+    assert (
+        _parse_mise_or_pr_segment(["shipkit", "pr", "ship", "--help"], Path.cwd())
+        is None
+    )
     parsed_gh_merge = _parse_mise_or_pr_segment(["gh", "pr", "merge", "5"], Path.cwd())
     assert parsed_gh_merge is not None and parsed_gh_merge[0] == "gh pr merge"
     unwrapped_zsh = _split_shell_segments(
