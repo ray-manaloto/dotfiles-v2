@@ -39,6 +39,9 @@ def _check_case(
 ) -> None:
     bin_dir = home / "bin"
     bin_dir.mkdir(parents=True)
+    # bootstrap:skills only syncs for the global config that owns ~/.agents/skills.
+    (home / ".config" / "mise").mkdir(parents=True)
+    (home / ".config" / "mise" / "config.toml").write_text("", encoding="utf-8")
     # The child sees only local utilities and the stand-ins, even on a host
     # with real AgentsView, mise, or marketplace clients installed.
     for name in ("bash", "dirname", "grep", "mkdir", "readlink", "rm"):
