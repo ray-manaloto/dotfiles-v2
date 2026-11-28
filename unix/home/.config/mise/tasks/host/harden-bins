@@ -43,6 +43,8 @@ SKIP_DIRS = frozenset({
     ".git",
     "__pycache__",
 })
+# vcpkg scratch beside the installed tool; skipped only directly under a `.vcpkg-root` folder.
+VCPKG_SCRATCH_DIRS = frozenset({"buildtrees", "packages", "downloads"})
 
 MAGICS = (
     b"\x7fELF",
@@ -68,9 +70,11 @@ checked = 0
 changed = 0
 
 for cur_dir, dirnames, filenames in os.walk(root, followlinks=False):
+    vcpkg_root = ".vcpkg-root" in filenames
     dirnames[:] = [
         d for d in dirnames
         if d not in SKIP_DIRS
+        and not (vcpkg_root and d in VCPKG_SCRATCH_DIRS)
         and not (sys.platform == "darwin" and d.endswith(".app"))
         and not os.path.islink(os.path.join(cur_dir, d))
     ]

@@ -59,6 +59,10 @@ COMPILED_BINARY_MAGICS = (
 BINARY_HARDEN_SKIP_DIRS = frozenset(
     {"site-packages", "node_modules", ".venv", ".git", "__pycache__"}
 )
+# vcpkg's own scratch (build trees, staged packages, source downloads) sits beside the installed
+# tool. It is skipped only directly under a vcpkg root, marked by a `.vcpkg-root` file, so a
+# `packages/` or `downloads/` folder anywhere else under installs/ is still checked.
+VCPKG_SCRATCH_DIRS = frozenset({"buildtrees", "packages", "downloads"})
 
 
 def _live_host_skipped() -> bool:
@@ -2970,10 +2974,12 @@ def check_mise_binary_integrity(repo_root: Path) -> tuple[list[str], str]:
             for cur_dir, dirnames, filenames in os.walk(
                 installs_dir, followlinks=False
             ):
+                vcpkg_root = ".vcpkg-root" in filenames
                 dirnames[:] = [
                     d
                     for d in dirnames
                     if d not in BINARY_HARDEN_SKIP_DIRS
+                    and not (vcpkg_root and d in VCPKG_SCRATCH_DIRS)
                     and not (sys.platform == "darwin" and d.endswith(".app"))
                     and not os.path.islink(os.path.join(cur_dir, d))
                 ]

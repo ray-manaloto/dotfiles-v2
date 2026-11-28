@@ -534,3 +534,65 @@ def test_harden_bins_and_integrity_skip_macos_app_bundles(
     monkeypatch.setattr(doc_mod.sys, "platform", "linux")
     linux_errs, _ = doc_mod.check_mise_binary_integrity(repo_root)
     assert any("CMake" in e for e in linux_errs), linux_errs
+
+
+def test_harden_bins_and_integrity_skip_only_vcpkg_scratch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """vcpkg scratch is skipped only directly under a `.vcpkg-root`; other packages/ are not."""
+    doc_mod = load_module("doctor_checks")
+    repo_root = _repo_root()
+    installs_dir = tmp_path / "mise_data" / "installs"
+    magic = b"\xcf\xfa\xed\xfe" + b"\x00" * 16
+
+    vcpkg = installs_dir / "vcpkg-tool-abc"
+    (vcpkg / ".vcpkg-root").parent.mkdir(parents=True)
+    (vcpkg / ".vcpkg-root").write_text("", encoding="utf-8")
+    scratch = [
+        vcpkg / "buildtrees" / "glaze" / "a.out",
+        vcpkg / "packages" / "glaze_arm64" / "bin" / "tool",
+        vcpkg / "downloads" / "tools" / "ninja",
+    ]
+    tool_bin = vcpkg / "vcpkg"
+    other_pkg = installs_dir / "npm-x" / "1.0.0" / "packages" / "bin" / "x"
+    for p in [*scratch, tool_bin, other_pkg]:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(magic)
+        p.chmod(0o755)
+
+    harden_task = (
+        repo_root
+        / "unix"
+        / "home"
+        / ".config"
+        / "mise"
+        / "tasks"
+        / "host"
+        / "harden-bins"
+    )
+    subprocess.run(
+        ["bash", str(harden_task)],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "usage_dir": str(installs_dir),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for p in scratch:
+        assert (p.stat().st_mode & 0o777) == 0o755, p
+    assert (tool_bin.stat().st_mode & 0o777) == 0o555
+    assert (other_pkg.stat().st_mode & 0o777) == 0o555
+
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "mise_data"))
+    monkeypatch.setattr(doc_mod.shutil, "which", lambda _cmd: None)
+    errs, _ = doc_mod.check_mise_binary_integrity(repo_root)
+    assert not any("vcpkg-tool-abc" in e for e in errs), errs
+
+    other_pkg.chmod(0o755)
+    errs, _ = doc_mod.check_mise_binary_integrity(repo_root)
+    assert any("npm-x" in e for e in errs), errs
