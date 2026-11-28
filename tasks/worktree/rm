@@ -4,10 +4,11 @@
 #USAGE flag "--force" help="Force remove even with uncommitted changes or unmerged branch"
 set -euo pipefail
 
-args=("${usage_slug:-}")
+args=()
 if [[ ${usage_force:-false} == "true" || ${usage_force:-} == "1" ]]; then
 	args+=(--force)
 fi
 
-shipkit worktree rm ${args[@]+"${args[@]}"}
-mise -C "${HOME}" run -q host:trust </dev/null || echo "warn: host:trust failed; run 'mise run host:trust'" >&2
+shipkit worktree rm ${args[@]+"${args[@]}"} -- "${usage_slug:-}"
+(cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
+	echo "warn: host:trust failed; run 'mise run host:trust'" >&2

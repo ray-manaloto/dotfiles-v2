@@ -937,23 +937,13 @@ def _parse_mise_or_pr_segment(
         if tokens[2] == "merge":
             return "gh pr merge", cwd, ["HEAD"], None, False
     if exe == "shipkit":
-        if "--help" in tokens or "-h" in tokens:
-            return None
-        repo_dir = cwd
         pos: list[str] = []
         j = 1
         while j < len(tokens):
             tok = tokens[j]
-            if tok == "--cwd" and j + 1 < len(tokens):
-                raw_dir = Path(os.path.expanduser(tokens[j + 1]))
-                repo_dir = raw_dir if raw_dir.is_absolute() else (cwd / raw_dir)
-                j += 2
-                continue
-            if tok.startswith("--cwd="):
-                raw_dir = Path(os.path.expanduser(tok.split("=", 1)[1]))
-                repo_dir = raw_dir if raw_dir.is_absolute() else (cwd / raw_dir)
-                j += 1
-                continue
+            if tok == "--":
+                pos.extend(tokens[j + 1 :])
+                break
             if tok in {
                 "--title",
                 "--body-file",
@@ -962,17 +952,18 @@ def _parse_mise_or_pr_segment(
                 "--required",
                 "--author-email",
                 "--base",
-                "--pr",
             } and j + 1 < len(tokens):
                 j += 2
                 continue
+            if tok in {"-h", "--help", "-V", "--version"}:
+                return None
             if tok.startswith("-"):
                 j += 1
                 continue
             pos.append(tok)
             j += 1
         if len(pos) >= 2 and pos[0] == "pr" and pos[1] == "ship":
-            return "shipkit pr ship", repo_dir, ["HEAD"], None, False
+            return "shipkit pr ship", cwd, ["HEAD"], None, False
     if exe == "mise":
         repo_dir = cwd
         i = 1
@@ -1806,6 +1797,31 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     assert (
         _parse_mise_or_pr_segment(["shipkit", "pr", "ship", "--help"], Path.cwd())
         is None
+    )
+    assert (
+        _parse_mise_or_pr_segment(["shipkit", "pr", "ship", "--version"], Path.cwd())
+        is None
+    )
+    parsed_shipkit_title_help = _parse_mise_or_pr_segment(
+        ["shipkit", "pr", "ship", "--title", "--help"], Path.cwd()
+    )
+    assert (
+        parsed_shipkit_title_help is not None
+        and parsed_shipkit_title_help[0] == "shipkit pr ship"
+    )
+    parsed_shipkit_body_h = _parse_mise_or_pr_segment(
+        ["shipkit", "pr", "ship", "--body-file", "-h"], Path.cwd()
+    )
+    assert (
+        parsed_shipkit_body_h is not None
+        and parsed_shipkit_body_h[0] == "shipkit pr ship"
+    )
+    parsed_shipkit_dashdash = _parse_mise_or_pr_segment(
+        ["shipkit", "--", "pr", "ship"], Path.cwd()
+    )
+    assert (
+        parsed_shipkit_dashdash is not None
+        and parsed_shipkit_dashdash[0] == "shipkit pr ship"
     )
     parsed_gh_merge = _parse_mise_or_pr_segment(["gh", "pr", "merge", "5"], Path.cwd())
     assert parsed_gh_merge is not None and parsed_gh_merge[0] == "gh pr merge"

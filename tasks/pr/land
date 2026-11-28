@@ -11,4 +11,5 @@ if [[ ${usage_skip_learn_check:-false} == "true" || ${usage_skip_learn_check:-} 
 fi
 
 shipkit pr land ${args[@]+"${args[@]}"}
-mise -C "${HOME}" run -q host:trust </dev/null || echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
+(cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
+	echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2

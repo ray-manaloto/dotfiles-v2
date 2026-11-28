@@ -1,5 +1,6 @@
 [ship]
 base_branch = "main"
+required_checks = ["Lint, Gates, and Tests", "Bootstrap Convergence"]
 wait_timeout = "10m"
 max_waits = 12
 

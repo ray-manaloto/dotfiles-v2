@@ -3,8 +3,8 @@
 #USAGE flag "--title <title>" help="PR title (only used when the branch has no open PR yet)"
 #USAGE flag "--body-file <file>" help="PR body file (only used when the branch has no open PR yet)"
 #USAGE flag "--skip-local-gates" help="Skip hk/doctor/py:test (already run on this exact head)"
-#USAGE flag "--wait-timeout <dur>" default="10m" help="Timeout for each gh event listen wait"
-#USAGE flag "--max-waits <n>" default="12" help="Maximum event waits before giving up"
+#USAGE flag "--wait-timeout <dur>" help="Timeout for each gh event listen wait"
+#USAGE flag "--max-waits <n>" help="Maximum event waits before giving up"
 set -euo pipefail
 
 args=()

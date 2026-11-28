@@ -2893,6 +2893,14 @@ case "$*" in
   *actions/workflows*)
     python3 -I -c 'import json, os; rows = [l.split("\\t") for l in os.environ.get("FAKE_GH_WORKFLOWS", "").splitlines() if l.strip()]; print(json.dumps([dict(workflows=[dict(name=r[0], state=r[1], path=r[2]) for r in rows])]))' ;;
   *rules/branches/main*)
+    if [ -n "$FAKE_GH_403_RULES" ]; then
+      echo "HTTP 403 Forbidden" >&2
+      exit 1
+    fi
+    if [ -n "$FAKE_GH_EMPTY_RULES" ]; then
+      printf '%s\\n' '[[]]'
+      exit 0
+    fi
     if [ -n "$FAKE_GH_FAIL_RULES" ]; then
       echo "HTTP 500 API down" >&2
       exit 1
@@ -3068,6 +3076,44 @@ def test_pr_ship_api_failure_exits_4(tmp_path) -> None:
     )
     assert proc.returncode == 4, proc.stdout + proc.stderr
     assert "GitHub API unavailable" in proc.stderr
+
+
+@pytest.mark.parametrize("mode", ["403", "empty"])
+def test_pr_ship_degraded_ruleset_falls_back_to_repo_declared(tmp_path, mode) -> None:
+    """When rules/branches returns 403 or empty, .shipkit.toml required_checks fails closed."""
+    cmd, env = _pr_ship_sandbox(
+        tmp_path, "Lint, Gates, and Tests\tcompleted\tsuccess\n"
+    )
+    work = Path(env["_WORK"])
+    root = Path(__file__).resolve().parents[1]
+    (work / ".shipkit.toml").write_bytes((root / ".shipkit.toml").read_bytes())
+    git = [
+        "git",
+        "-C",
+        str(work),
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]
+    subprocess.run([*git, "add", ".shipkit.toml"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "add shipkit config"], check=True)
+    env["FAKE_GH_403_RULES" if mode == "403" else "FAKE_GH_EMPTY_RULES"] = "1"
+    proc = subprocess.run(
+        cmd,
+        cwd=env["_WORK"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "repo-declared" in proc.stdout + proc.stderr
+    assert "NOT STARTED" in proc.stderr and "Bootstrap Convergence" in proc.stderr
+    assert "READY #" not in proc.stdout
 
 
 def test_pr_ship_final_read_after_last_wait(tmp_path) -> None:
