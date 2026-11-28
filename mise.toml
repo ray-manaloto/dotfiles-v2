@@ -502,6 +502,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py board-pc-only"
 timeout = "60s"
 hint = "Stop the Mac board (`pitchfork stop vercel-board`, `tailscale serve --https=443 off`) and run `mise -C ~ run hub:sync-clients`. See unix/home/.agents/skills/vercel-board/SKILL.md. Details: `mise run doctor:explain board-pc-only`."
 
+[doctor.checks.agentsview-pc-only]
+description = "AgentsView is served only by the pc hub: no local `agentsview serve` or daemon on a Mac, and ~/.config/agentsview/env.sh sets AGENTSVIEW_NO_DAEMON=1 so reads never auto-start one"
+run = "python3 -I -B tasks/py/doctor_checks.py agentsview-pc-only"
+timeout = "60s"
+hint = "Stop the local server with `agentsview daemon stop`, then run `mise -C ~ run hub:sync-clients`. See docs/agentsview-hub.md. Details: `mise run doctor:explain agentsview-pc-only`."
+
 [doctor.checks.harness-trust]
 description = "Every owner repo and git worktree under the mise trusted roots is trusted in agy (exact folders) and Codex (repo entries), so no harness asks twice"
 run = "mise run -q host:trust --check"

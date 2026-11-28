@@ -3319,6 +3319,119 @@ def check_board_pc_only() -> tuple[list[str], str]:
     return errors, "no board runs on this Mac and BOARD_URL points at pc"
 
 
+def _agentsview_server_pids(ps_rows: str, records: list[Path]) -> dict[int, str]:
+    """Live local AgentsView servers: `agentsview serve` / `daemon start` processes, plus any
+    `daemon.<pid>.json` record whose PID is the very process that wrote it. MCP clients and
+    one-shot CLI reads are not servers.
+
+    `ps_rows` is `LC_ALL=C ps -axo pid=,lstart=,command=` output: pid, a 5-field start time
+    (`Tue Nov 24 17:37:53 2026`), then the command line."""
+    procs: dict[int, tuple[float | None, list[str]]] = {}
+    for line in ps_rows.splitlines():
+        fields = line.split()
+        if len(fields) < 7 or not fields[0].isdigit():
+            continue
+        try:
+            started: float | None = time.mktime(
+                time.strptime(" ".join(fields[1:6]), "%a %b %d %H:%M:%S %Y")
+            )
+        except ValueError:
+            started = None
+        procs[int(fields[0])] = (started, fields[6:])
+    servers: dict[int, str] = {}
+    for pid, (_, argv) in procs.items():
+        if Path(argv[0]).name == "agentsview" and (
+            argv[1:2] == ["serve"] or argv[1:3] == ["daemon", "start"]
+        ):
+            servers[pid] = "process"
+    for record in records:
+        pid_text = record.name.removeprefix("daemon.").removesuffix(".json")
+        if not pid_text.isdigit() or int(pid_text) not in procs:
+            continue
+        started, argv = procs[int(pid_text)]
+        if Path(argv[0]).name != "agentsview":
+            continue
+        # macOS reuses PIDs, so a stale record can name a later agentsview client. The record's
+        # create_time (epoch ms) must match the live process's start time to count.
+        try:
+            meta = json.loads(record.read_text(encoding="utf-8")).get("metadata") or {}
+            created = int(meta["create_time"]) / 1000
+        except OSError, ValueError, TypeError, KeyError, AttributeError:
+            continue
+        if started is not None and abs(started - created) <= 2:
+            servers.setdefault(int(pid_text), f"record {record.name}")
+    return servers
+
+
+def check_agentsview_pc_only() -> tuple[list[str], str]:
+    """AgentsView is served only by the pc hub: no local server on a Mac, and clients never auto-start one."""
+    if platform.system() != "Darwin":
+        return (
+            [],
+            "not a Mac; pc hosts AgentsView (hub unit and embed-build scratch daemon)",
+        )
+    if (
+        os.environ.get("CI")
+        or os.environ.get("DOTFILES_DOCTOR_SCOPE", "full") == "repo"
+    ):
+        return [], "skipped (live host check; CI or DOTFILES_DOCTOR_SCOPE=repo)"
+    errors: list[str] = []
+    home = Path.home()
+    try:
+        ps = subprocess.run(
+            ["ps", "-axo", "pid=,lstart=,command="],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [f"agentsview-pc-only: `ps` failed: {exc}"], ""
+    if ps.returncode != 0:
+        return [
+            f"agentsview-pc-only: `ps` exited {ps.returncode}: {ps.stderr.strip()[:200]}"
+        ], ""
+    ps_rows = ps.stdout
+    records = sorted((home / ".agentsview").glob("daemon.*.json"))
+    for pid, source in sorted(_agentsview_server_pids(ps_rows, records).items()):
+        errors.append(
+            f"agentsview-pc-only: a local AgentsView server runs on this Mac (pid {pid}, {source}); "
+            "stop it with `agentsview daemon stop` (the pc hub serves AgentsView)"
+        )
+    env_sh = home / ".config" / "agentsview" / "env.sh"
+    if not env_sh.is_file():
+        errors.append(
+            "agentsview-pc-only: ~/.config/agentsview/env.sh is missing, so reads can auto-start "
+            "a local daemon; run `mise -C ~ run hub:sync-clients`"
+        )
+    # The wrapper sources env.sh, so the last assignment is the effective one, and it must be
+    # exported to reach the agentsview binary the wrapper execs.
+    elif [
+        (m.group(1) or "") + m.group(2).strip("\"'")
+        for m in re.finditer(
+            r"^\s*(export\s+)?AGENTSVIEW_NO_DAEMON=(\S*)\s*$",
+            env_sh.read_text(encoding="utf-8", errors="replace"),
+            re.MULTILINE,
+        )
+    ][-1:] != ["export 1"]:
+        errors.append(
+            "agentsview-pc-only: ~/.config/agentsview/env.sh does not export AGENTSVIEW_NO_DAEMON=1, "
+            "so reads can auto-start a local daemon; run `mise -C ~ run hub:sync-clients`"
+        )
+    # The wrapper restores an inherited AGENTSVIEW_NO_DAEMON over env.sh, so an exported 0 wins.
+    inherited = os.environ.get("AGENTSVIEW_NO_DAEMON")
+    if inherited is not None and inherited != "1":
+        errors.append(
+            f"agentsview-pc-only: the environment sets AGENTSVIEW_NO_DAEMON={inherited!r}, which "
+            "overrides env.sh and lets reads auto-start a local daemon; unset it"
+        )
+    return (
+        errors,
+        "no AgentsView server runs on this Mac and clients cannot auto-start one",
+    )
+
+
 def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     """Managed Claude settings (repo) and the live host keep /ship, /steward and feature-flag fetching, and keep claude.ai connectors off."""
     errors: list[str] = []
@@ -4096,6 +4209,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("board-pc-only")
+    sub.add_parser("agentsview-pc-only")
     sub.add_parser("python-ca-bundle")
     sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
@@ -4261,6 +4375,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "board-pc-only":
         errs, msg = check_board_pc_only()
         return _report("board-pc-only", errs, msg)
+    if args.cmd == "agentsview-pc-only":
+        errs, msg = check_agentsview_pc_only()
+        return _report("agentsview-pc-only", errs, msg)
     if args.cmd == "python-ca-bundle":
         errs, msg = check_python_ca_bundle()
         return _report("python-ca-bundle", errs, msg)
