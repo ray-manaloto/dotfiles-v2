@@ -13,6 +13,13 @@
 set -euo pipefail
 
 check="${usage_check:-false}"
+# The check reads live host state (new repos and worktrees appear outside worktree:new). Like the
+# other live doctor probes, skip it on CI and in repo scope (pr:ship, pre-push) so an unrelated
+# folder never blocks a ship.
+if [[ ${check} == true && (-n ${CI:-} || ${DOTFILES_DOCTOR_SCOPE:-full} == repo) ]]; then
+	echo "host:trust: skipped (live host check; CI or DOTFILES_DOCTOR_SCOPE=repo)"
+	exit 0
+fi
 agy_settings="${HOME}/.gemini/antigravity-cli/settings.json"
 codex_config="${HOME}/.codex/config.toml"
 owner_re='^((https|ssh)://)?([^@/]+@)?github\.com[:/](ray-manaloto|sortakool)/'

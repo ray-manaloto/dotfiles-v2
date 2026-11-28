@@ -41,7 +41,8 @@ When it runs:
 - `worktree:new` runs it, so a new worktree is trusted before an agent opens it.
 - `worktree:rm`, which `pr:land` also calls, runs it, so a removed worktree loses its trust entry.
 - `mise run host:trust --check` (the `harness-trust` doctor check) changes nothing and exits 1
-  when anything is missing.
+  when anything is missing. On CI and in repo scope (`DOTFILES_DOCTOR_SCOPE=repo`, as in `pr:ship`)
+  it prints a skip line instead, so a new folder never blocks an unrelated ship.
 
 An agy session that was already running when its folder was added keeps its old list until it
 restarts. Answer that session's prompt once; new sessions do not ask.
