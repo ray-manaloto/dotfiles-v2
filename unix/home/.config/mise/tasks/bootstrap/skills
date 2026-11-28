@@ -11,7 +11,8 @@ fi
 # postinstall hook with the real HOME. Syncing then would repoint or prune ~/.agents/skills into
 # that throwaway data dir, and the links break when it is removed (seen 2026-11-28). Only sync
 # for the data dir that owns ~/.agents/skills: the user default, or /opt/mise in containers.
-default_data_dir="${XDG_DATA_HOME:-${HOME}/.local/share}/mise"
+xdg_data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
+default_data_dir="${xdg_data_home%/}/mise"
 data_dir="${MISE_DATA_DIR:-${default_data_dir}}"
 data_dir="${data_dir%/}"
 if [[ ${data_dir} != "${default_data_dir}" && ${data_dir} != /opt/mise ]]; then
