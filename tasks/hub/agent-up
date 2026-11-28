@@ -173,7 +173,6 @@ if [[ ! -x "${HOME}/.local/bin/beszel-agent" ]] || ! "${HOME}/.local/bin/beszel-
 fi
 VM_UP
 	# shellcheck disable=SC2016
-	# shellcheck disable=SC2016
 	tart exec -i "${vm_name}" /bin/bash -euo pipefail -c '
 		umask 077
 		cat >"${HOME}/.config/beszel/agent.env.tmp"
