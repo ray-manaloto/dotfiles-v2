@@ -16,6 +16,19 @@ keywords:
   - usage_owner
   - secret/set
 
+safe_patterns:
+  # The only exemption from secret-set-direct: one read of the script. dcg tests safe patterns per
+  # pipeline/chain segment, so this alone would let `cat <script> | tee x` through; secret-set-compound
+  # (checked on the whole line) blocks any line naming the script that also has a pipe, ;, &, redirect,
+  # backtick or $(. Net effect: only a lone read on its own line passes (no `cd <dir> &&` prefix either;
+  # use an absolute path or `git -C`). Verified by tests/fixtures/dcg-cases/doppler-owner.tsv.
+  - name: secret-set-read
+    # The script is the last operand and the only path, except that git diff/log may take revision words
+    # (HEAD~1, origin/main) before it; flags are a fixed list (no -i, -f, -A, --output, ...). Lines
+    # naming doppler-owner never match.
+    pattern: ^(?![^\n]*doppler-owner)\s*(?:cat|wc\s+-l|(?:head|tail)(?:\s+-n)?(?:\s+-?[0-9]+)?|sed\s+-n\s+'?[0-9]+(?:,[0-9]+)?p'?|grep(?:\s+-[nicvwE]+)*\s+(?:'[A-Za-z0-9_ .:]+'|[A-Za-z0-9_.:]+)|git(?:\s+-C\s+[A-Za-z0-9_./~-]+)?\s+(?:(?:diff|log)(?:\s+(?:-p|--patch|--stat|--oneline|[A-Za-z0-9_.~^][A-Za-z0-9_./~^-]*))*(?:\s+--)?|blame(?:\s+--)?|show|add(?:\s+--)?))\s+(?:[A-Za-z0-9_~^]+:)?(?:[A-Za-z0-9_.~/][A-Za-z0-9_.~/-]*)?tasks/secret/set\s*$
+    description: Allow a single whole-line read (or git add) of the secret:set script and nothing else.
+
 destructive_patterns:
   - name: doppler-owner-scope
     pattern: state/doppler-owner
@@ -41,12 +54,26 @@ destructive_patterns:
       directly selects the owner login without the --owner flag. Hand the
       owner the one-liner instead.
   - name: secret-set-direct
+    # Any mention of the script, except the whole-line reads in safe_patterns (secret-set-read).
     pattern: tasks/secret/set\b
     severity: high
     description: Blocking direct execution of the secret:set task script.
     explanation: >-
       Run it as `mise run secret:set`, which parses its flags, so the
-      --owner guard sees them.
+      --owner guard sees them. To read the script, run one read on its own
+      line with the script as the last argument (cat, head/tail -n N, wc -l,
+      grep -n PATTERN, `sed -n N,Mp`, git diff/log [-p|--stat] [REV] --,
+      git show REV:path, git add), or use the editor's read tool.
+  - name: secret-set-compound
+    # dcg checks safe_patterns per pipeline/chain segment, so a whole-line read can still feed a pipe,
+    # chain or redirect (`cat <script> | tee x`). Any line naming the script with one of those is blocked.
+    pattern: tasks/secret/set\b[^\n]*(?:[|;&<>`]|\$\()|(?:[|;&<>`]|\$\()[^\n]*tasks/secret/set\b
+    severity: high
+    description: Blocking a pipe, chain or redirect on a line that names the secret:set script.
+    explanation: >-
+      Read the script with one command on its own line (no pipes, ;, &&,
+      redirects or $(...)), or use the editor's read tool. Stage it with a
+      lone `git add <script>`, then commit in a separate command.
   - name: doppler-scope-flag
     pattern: (?:^|[;&|(\s])doppler\b[^|;&\n]*\s--scope\b
     severity: high

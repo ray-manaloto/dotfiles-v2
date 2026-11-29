@@ -1,0 +1,76 @@
+# Expected dcg verdicts for packs/doppler-owner.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n in a command is a newline.
+deny	unix/home/.config/mise/tasks/secret/set FOO
+deny	./unix/home/.config/mise/tasks/secret/set FOO
+deny	bash unix/home/.config/mise/tasks/secret/set FOO
+deny	/bin/bash unix/home/.config/mise/tasks/secret/set FOO
+deny	/usr/bin/env bash unix/home/.config/mise/tasks/secret/set
+deny	sudo unix/home/.config/mise/tasks/secret/set
+deny	nohup unix/home/.config/mise/tasks/secret/set
+deny	timeout 5 unix/home/.config/mise/tasks/secret/set
+deny	echo FOO | xargs unix/home/.config/mise/tasks/secret/set
+deny	if true; then unix/home/.config/mise/tasks/secret/set; fi
+deny	fnox proxy run -- unix/home/.config/mise/tasks/secret/set
+deny	cd /repo && unix/home/.config/mise/tasks/secret/set FOO
+deny	cat unix/home/.config/mise/tasks/secret/set | bash -s -- FOO
+deny	cat unix/home/.config/mise/tasks/secret/set | sudo bash
+deny	cat unix/home/.config/mise/tasks/secret/set 2>&1 | bash
+deny	cat unix/home/.config/mise/tasks/secret/set > /tmp/s.sh
+deny	cat payload > unix/home/.config/mise/tasks/secret/set
+deny	cat unix/home/.config/mise/tasks/secret/set; doppler secrets --scope ~/.local/state/doppler-owner
+deny	git rm unix/home/.config/mise/tasks/secret/set
+deny	git mv unix/home/.config/mise/tasks/secret/set /tmp/x
+deny	git restore unix/home/.config/mise/tasks/secret/set
+deny	bash -c "$(cat unix/home/.config/mise/tasks/secret/set)"
+deny	usage_owner=true mise run secret:set FOO
+deny	mise run secret:set FOO --owner
+deny	doppler secrets --scope ~/.local/state/doppler-owner
+allow	cat unix/home/.config/mise/tasks/secret/set
+allow	head -40 unix/home/.config/mise/tasks/secret/set
+allow	sed -n 30,62p unix/home/.config/mise/tasks/secret/set
+allow	sed -n '1,20p' unix/home/.config/mise/tasks/secret/set
+allow	grep -n owner unix/home/.config/mise/tasks/secret/set
+allow	git diff -- unix/home/.config/mise/tasks/secret/set
+allow	git -C /repo show HEAD:unix/home/.config/mise/tasks/secret/set
+allow	git add unix/home/.config/mise/tasks/secret/set
+allow	git add -- unix/home/.config/mise/tasks/secret/set
+allow	wc -l unix/home/.config/mise/tasks/secret/set
+allow	tail -n 20 unix/home/.config/mise/tasks/secret/set
+allow	grep -nE USAGE unix/home/.config/mise/tasks/secret/set
+deny	git add unix/home/.config/mise/tasks/secret/set docs/secrets.md
+deny	git diff -- unix/home/.config/mise/tasks/secret/set tasks/py/doppler_token_lint.py
+deny	cat ~/.local/state/doppler-owner/token unix/home/.config/mise/tasks/secret/set
+deny	grep -r tok ~/.local/state/doppler-owner unix/home/.config/mise/tasks/secret/set
+deny	git diff -- unix/home/.config/mise/tasks/secret/set ~/.local/state/doppler-owner/token
+deny	cat /etc/passwd unix/home/.config/mise/tasks/secret/set
+deny	sed -n 1p -i unix/home/.config/mise/tasks/secret/set
+deny	sed -n 1,2p --in-place unix/home/.config/mise/tasks/secret/set
+deny	sed -n 1p -i.bak unix/home/.config/mise/tasks/secret/set
+deny	sed -n 1p unix/home/.config/mise/tasks/secret/set -i
+deny	git add -A unix/home/.config/mise/tasks/secret/set
+deny	git add -f unix/home/.config/mise/tasks/secret/set
+deny	grep -f /tmp/p unix/home/.config/mise/tasks/secret/set
+deny	cat unix/home/.config/mise/tasks/secret/set --owner
+deny	head -c 99 unix/home/.config/mise/tasks/secret/set
+deny	cat unix/home/.config/mise/tasks/secret/set | tee /tmp/x.sh
+deny	cat unix/home/.config/mise/tasks/secret/set | cat > /tmp/x.sh
+deny	cat unix/home/.config/mise/tasks/secret/set | source /dev/stdin
+deny	cat unix/home/.config/mise/tasks/secret/set | eval
+deny	cat unix/home/.config/mise/tasks/secret/set && ls
+deny	cat unix/home/.config/mise/tasks/secret/set; ls
+deny	cat unix/home/.config/mise/tasks/secret/set | head
+deny	ls && cat unix/home/.config/mise/tasks/secret/set
+allow	git diff HEAD~1 -- unix/home/.config/mise/tasks/secret/set
+allow	git diff origin/main -- unix/home/.config/mise/tasks/secret/set
+allow	git log -p -- unix/home/.config/mise/tasks/secret/set
+allow	git diff --stat unix/home/.config/mise/tasks/secret/set
+deny	git diff --output=/tmp/x -- unix/home/.config/mise/tasks/secret/set
+deny	git log --output /tmp/x -- unix/home/.config/mise/tasks/secret/set
+deny	git diff /etc/passwd -- unix/home/.config/mise/tasks/secret/set
+deny	cd /repo && sed -n 1,9p unix/home/.config/mise/tasks/secret/set
+allow	mise run secret:set FOO
+allow	mise run secret:set FOO --replace --project agent-containers --config prd
+allow	git add unix/home/.config/dcg/packs/doppler-owner.yaml
+deny	cat unix/home/.config/mise/tasks/secret/set\nbash unix/home/.config/mise/tasks/secret/set
+# dcg checks each line of a multi-line command on its own: a lone read followed by an unrelated line
+# is the same as two separate commands, so it passes; a later line that runs the script is still denied.
+allow	cat unix/home/.config/mise/tasks/secret/set\nls

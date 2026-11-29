@@ -47,6 +47,24 @@ def test_flags_keyring_token_invocations(tmp_path: Path) -> None:
     assert proc.stderr.count("doppler-keyring-token") == 4
 
 
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        pytest.param("{cmd} token {secret}\n", 1, id="one-line"),
+        pytest.param("true\n{cmd} \\\n  token {secret}\n", 2, id="continuation"),
+    ],
+)
+def test_never_echoes_the_offending_line(tmp_path: Path, body: str, line: int) -> None:
+    # #220: the matching line can carry the token itself; output names the location only.
+    secret = "dp.st." + "prd." + "not-a-real-one"
+    bad = write(tmp_path, "leak.sh", body.format(cmd=CMD, secret=secret))
+    proc = run(bad)
+    assert proc.returncode == 1
+    assert f"leak.sh:{line}:" in proc.stderr
+    assert secret not in proc.stderr
+    assert secret not in proc.stdout
+
+
 # Bodies below spell the binary `DPL` so this file stays clean; `materialize` swaps it in.
 @pytest.mark.parametrize(
     ("body", "line"),
