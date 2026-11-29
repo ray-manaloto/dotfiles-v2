@@ -169,6 +169,11 @@ deny	source "$PWD/set"
 deny	bash "$(pwd)/set"
 deny	bash $D/set;ls
 deny	env -C unix/home/.config/mise/tasks/secret bash -c 'bash ./set FOO'
+deny	mise run 'secret:*' FOO --owner	secret-set-owner
+deny	mise run secret:s?t FOO --owner	secret-set-owner
+deny	mise run secret:delete FOO --owner	secret-set-owner
+allow	mise run secret:list
+allow	mise run secret:set FOO --replace
 deny	mise run secret:set FOO "--owner"	secret-set-owner
 deny	mise run secret:set FOO '--owner'	secret-set-owner
 # Review round 5: ordinary shell -c and doc paths stay allowed; pin which tools count as data.
