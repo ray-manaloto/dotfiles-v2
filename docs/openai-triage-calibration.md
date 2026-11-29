@@ -53,7 +53,7 @@ Examples of shadow findings that were real: a review-report regex that accepted 
 `api:spend --doctor --json` returning 1 although the doctor mode documents exit 0.
 
 Two properties held through the period: no shadow finding was labelled incorrect, and the extra
-findings are mostly low severity. The floor change adds about 1.3 advisory comments per reviewed head.
+findings are mostly low severity. The floor change adds about 1.3 findings per reviewed head, inside the one advisory comment per head.
 It adds no OpenAI requests, because Decisions already scores every candidate.
 
 ## Autofix

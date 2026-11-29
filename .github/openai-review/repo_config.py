@@ -42,7 +42,7 @@ def load_repo_config(path):
         raise ValueError("Invalid repository policy keys")
     if "triage_min_severity" in policy:
         floor = policy["triage_min_severity"]
-        # The range check runs first: it rejects inf, NaN and huge ints without float conversion.
+        # Type check, then a range check with no float conversion: rejects bool, inf, NaN and huge ints.
         if type(floor) not in (int, float) or not 0 <= floor <= MAX_SEVERITY_SCORE:
             raise ValueError("Invalid repository policy triage_min_severity")
     for key, values in POLICY_VALUES.items():
