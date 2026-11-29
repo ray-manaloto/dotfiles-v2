@@ -141,7 +141,7 @@ except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError)
 # shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
 . "${lib_dir}/api_ledger/task-env.sh"
 # The adapter reports no cost, so the ledger charges the whole --budget-usd (over-counts, never under-counts).
-"${ledger_cli[@]}" run --pool openai --budget-usd "${budget}" --caps "${caps_file}" \
+"${ledger_cli[@]}" run --pool openai --group openai-pilot --budget-usd "${budget}" --caps "${caps_file}" \
 	--label "api:autofix#${pr}" -- \
 	fnox --non-interactive -c "${fnox_cfg}" -P api-coding --no-defaults proxy run -- \
 	python3 -I -B -c "${gen}" "${pipeline}" "${prompt}" "${patch}" "${run_dir}/source" "${head}"

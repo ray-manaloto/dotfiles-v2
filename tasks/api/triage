@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+#MISE description="Triaged advisory review findings for a PR: reuse the CI review for its head at $0, else run review.py (Responses + Decisions) locally under the openai-pilot cap (D10)"
+#USAGE flag "--pr <number>" required=#true help="Open pull request number"
+#USAGE flag "--out <path>" help="Where to copy findings.json (default: the run directory under the state dir)"
+#USAGE flag "--local" help="Skip the CI review lookup and always run the review locally"
+#USAGE flag "--allow-private" help="Allow sending a private PR's patches to OpenAI"
+#USAGE flag "--budget-usd <usd>" default="1.0" help="Reserved in the openai pool and the openai-pilot group; settled at the metered cost x1.25 (#139)"
+#USAGE flag "--dry-run" help="Pick the path and collect the GitHub inputs only: no credentials, no OpenAI request"
+# The findings feed `mise run api:autofix --findings <out>`. Nothing is posted to the PR.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+lib_dir="${repo_root}/unix/home/.config/mise/lib"
+pipeline="${repo_root}/.github/openai-review"
+repo="ray-manaloto/dotfiles-v2"
+# Worst case, priced with review.py's PRICES (rates cited in docs/openai-pr-pipeline.md: Decisions bills
+# uncached input only) and counting every byte as a token: up to 4 review chunks of
+# 24,000 patch bytes plus ~4,000 bytes of instructions and schema at $2/1M ($0.056 each) and 6,000 output
+# tokens at $10/1M ($0.06 each) is $0.464; up to 4 Decisions requests of 64,000 bytes at $0.10/1M add $0.026.
+min_budget_usd=0.50
+
+pr="${usage_pr:?}"
+if [[ ! ${pr} =~ ^[1-9][0-9]{0,6}$ ]]; then
+	echo "api:triage: --pr must be a pull request number" >&2
+	exit 2
+fi
+budget="${usage_budget_usd:-1.0}"
+if ! awk -v b="${budget}" -v m="${min_budget_usd}" 'BEGIN { exit !(b ~ /^[0-9]+(\.[0-9]+)?$/ && b + 0 >= m + 0) }'; then
+	echo "api:triage: --budget-usd must be at least ${min_budget_usd} (the worst-case cost)" >&2
+	exit 2
+fi
+caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
+out=""
+if [[ -n ${usage_out:-} ]]; then
+	case "${usage_out}" in /*) out="${usage_out}" ;; *) out="${caller_cwd}/${usage_out}" ;; esac
+	# Checked before any spend.
+	if [[ -L ${out} || -d ${out} || ! -d $(dirname "${out}") || ! -w $(dirname "${out}") || (-e ${out} && ! -w ${out}) ]]; then
+		echo "api:triage: --out must be a writable regular file path in an existing directory (not a symlink)" >&2
+		exit 2
+	fi
+fi
+
+info="$(gh api "repos/${repo}/pulls/${pr}" --jq '[.state, .base.sha, .head.sha] | @tsv')"
+IFS=$'\t' read -r state base head <<<"${info}"
+if [[ ! ${base} =~ ^[0-9a-f]{40}$ || ! ${head} =~ ^[0-9a-f]{40}$ ]]; then
+	echo "api:triage: GitHub returned no usable revision for PR #${pr}" >&2
+	exit 2
+fi
+if [[ ${state} != "open" ]]; then
+	echo "api:triage: PR #${pr} is ${state}; the reviewer only reviews open PRs" >&2
+	exit 3
+fi
+state_root="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/api-triage"
+mkdir -p "${state_root}" && chmod 700 "${state_root}"
+run_dir="$(mktemp -d "${state_root}/pr${pr}-XXXXXX")"
+findings="${run_dir}/findings.json"
+
+deliver() {
+	if [[ -n ${out} ]]; then
+		cp "${findings}" "${out}"
+	else
+		out="${findings}"
+	fi
+	echo "api:triage: findings: ${out}"
+	local n
+	n="$(python3 -I -B -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["findings"]))' "${out}")"
+	if ((n > 0)); then
+		echo "api:triage: next: mise run api:autofix --pr ${pr} --findings ${out}"
+	else
+		echo "api:triage: no findings passed triage; nothing for api:autofix"
+	fi
+}
+
+# Path 1: a CI advisory review of this exact PR revision costs nothing more. Like openai-pr-autofix.yml, take
+# the newest unexpired artifact by exact name (ready = findings, empty = none, untriaged = review locally),
+# and trust it only if openai-pr-review.yml produced it from pull_request_target in a successful run.
+if [[ ${usage_local:-false} != "true" ]]; then
+	prefix="openai-review-auto-${pr}-${base}-${head}"
+	latest="$(
+		for status in ready empty untriaged; do
+			gh api "repos/${repo}/actions/artifacts" --method GET -f name="${prefix}-${status}" \
+				--jq '.artifacts[] | select(.expired == false)' || exit 1
+		done | jq -cs 'max_by(.id) // empty'
+	)"
+	reused=""
+	if [[ -n ${latest} ]] && jq -e --arg p "${prefix}" '.name == ($p + "-ready") or .name == ($p + "-empty")' <<<"${latest}" >/dev/null; then
+		run_id="$(jq -er '.workflow_run.id' <<<"${latest}")"
+		created="$(jq -er '.created_at' <<<"${latest}")"
+		if gh api "repos/${repo}/actions/runs/${run_id}" | jq -e --arg created "${created}" --arg head "${head}" '
+			.path == ".github/workflows/openai-pr-review.yml" and .event == "pull_request_target" and
+			.conclusion == "success" and .run_started_at <= $created and .head_sha == $head' >/dev/null; then
+			reused="$(jq -er '.name' <<<"${latest}")"
+		fi
+	fi
+	if [[ -n ${reused} ]]; then
+		gh api "repos/${repo}/actions/artifacts/$(jq -er '.id' <<<"${latest}")/zip" >"${run_dir}/ci.zip"
+		if ! unzip -p "${run_dir}/ci.zip" findings.json >"${run_dir}/ci.json" ||
+			(($(wc -c <"${run_dir}/ci.json") > 2000000)); then
+			echo "api:triage: the CI review artifact has no readable findings.json" >&2
+			exit 2
+		fi
+		# The artifact is untrusted data: it must be a completed triage of exactly this PR revision, with
+		# findings exactly when its name says ready.
+		count="$(python3 -I -B -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+pr, base, head, ready = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "ready"
+f = d.get("findings")
+if (str(d.get("pr")) != pr or d.get("base") != base or d.get("head") != head or d.get("triage") != "completed"
+        or not isinstance(f, list) or bool(f) != ready):
+    sys.exit("api:triage: the CI review artifact does not match this PR revision")
+print(len(f))' "${run_dir}/ci.json" "${pr}" "${base}" "${head}" "${reused##*-}")"
+		mv "${run_dir}/ci.json" "${findings}"
+		echo "api:triage: PR #${pr} head ${head:0:12}: reused CI review ${reused} (${count} finding(s), \$0)"
+		deliver
+		exit 0
+	fi
+	echo "api:triage: PR #${pr} head ${head:0:12}: no usable CI review for base ${base:0:12} and this head; reviewing locally"
+fi
+
+# Path 2: local review. Collect the GitHub inputs first, outside the proxy and with no credentials.
+private="$(gh api "repos/${repo}" --jq '.private')"
+if [[ ${private} != "true" && ${private} != "false" ]]; then
+	echo "api:triage: repository visibility is unknown; refusing to send patches" >&2
+	exit 2
+fi
+allow="false"
+[[ ${usage_allow_private:-false} == "true" ]] && allow="true"
+helper="${lib_dir}/api_triage/replay.py"
+recording="${run_dir}/github.json"
+rc=0
+python3 -I -B "${helper}" collect "${pipeline}" "${recording}" "${run_dir}/collect" "${repo}" "${pr}" "${private}" "${allow}" || rc=$?
+if ((rc != 0)); then
+	exit "${rc}"
+fi
+if [[ ${usage_dry_run:-false} == "true" ]]; then
+	echo "api:triage: dry run, no OpenAI request (run dir ${run_dir})"
+	exit 0
+fi
+
+fnox_cfg="${repo_root}/unix/home/.config/fnox/api-review.toml"
+# shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
+. "${lib_dir}/api_ledger/task-env.sh"
+"${ledger_cli[@]}" run --pool openai --group openai-pilot --budget-usd "${budget}" --caps "${caps_file}" \
+	--label "api:triage#${pr}" -- \
+	fnox --non-interactive -c "${fnox_cfg}" -P api-review --no-defaults proxy run -- \
+	python3 -I -B "${helper}" replay "${pipeline}" "${recording}" "${run_dir}/replay" "${repo}" "${pr}" "${private}" "${allow}"
+cp "${run_dir}/replay/review/findings.json" "${findings}"
+deliver
