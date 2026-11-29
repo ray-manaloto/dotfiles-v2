@@ -980,7 +980,9 @@ def test_worktree_rm_common_dir_and_dcg_hardening(monkeypatch) -> None:
         (fx_mise / "config.toml").write_text(
             '[dotfiles]\n"~/.zshenv" = { main_checkout = true }\n'
             '"~/.config/herdr-app/programs.json" = { main_checkout = true }\n'
-            '"~/.missing-file" = { main_checkout = true }\n',
+            '"~/.missing-file" = { main_checkout = true }\n'
+            # A permissions-only entry tightens a live file and has no repo source.
+            '"~/.perm-only.json" = { permissions = "0600" }\n',
             encoding="utf-8",
         )
         monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
@@ -990,6 +992,7 @@ def test_worktree_rm_common_dir_and_dcg_hardening(monkeypatch) -> None:
             for e in parity_errs
         )
         assert any("missing unix/home/.missing-file" in e for e in parity_errs)
+        assert not [e for e in parity_errs if ".perm-only.json" in e]
 
         # tasks/worktree/rm resolves --git-common-dir from inside a sibling worktree
         git_env = _clean_git_env()

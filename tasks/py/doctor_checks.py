@@ -2289,6 +2289,11 @@ def _check_dotfiles_parity(repo_root: Path, mise_dir: Path) -> list[str]:
                 if dspec.get("mode") == "absent":
                     # `mode = "absent"` removes a target and cannot satisfy a source dependency.
                     continue
+                if set(dspec) == {"permissions"}:
+                    # A permissions-only entry sets the mode of an existing live path (mise
+                    # `[dotfiles]`); like a block/line edit it has no source to check.
+                    declared_targets.add(target_key)
+                    continue
                 declared_targets.add(target_key)
                 src = dspec.get("source")
                 if isinstance(src, str) and src:

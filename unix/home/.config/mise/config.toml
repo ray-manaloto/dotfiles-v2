@@ -246,9 +246,12 @@ exclude = ["*"]
   "~/.agents/AGENTS.md",
 ] }
 "~/.gemini/config/hooks.json/dotfiles-v2" = { merge = true }
-# User-wide OpenWiki MCP for agy on every host (mcp-policy: keep). Merges into the file agy
-# itself writes (0-byte on first sign-in), keeping any other servers.
+# User-wide OpenWiki MCP for agy on every host (openwiki is `keep` for agy in mcp-policy.json;
+# the live merged file is what the mcp-policy check scans). Merges into the file agy itself
+# writes (0-byte, 0644 on first sign-in), keeping any other servers; a fragment's permissions
+# apply only when it creates the file, so the whole-file entry below tightens an existing one.
 "~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp-openwiki.json", merge = true, permissions = "0600" }
+"~/.gemini/config/mcp_config.json" = { permissions = "0600" }
 "~/.hermes/SOUL.md/dotfiles-v2-global" = { block = '''
 {{ read_file(path="../../.agents/AGENTS.md") | trim }}
 
