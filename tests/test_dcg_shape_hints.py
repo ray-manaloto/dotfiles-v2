@@ -1,0 +1,76 @@
+"""heredoc-script-hint also names the two other shapes dcg blocks: `> $VAR` and `bash <(...)`."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+HOOK = (
+    Path(__file__).resolve().parents[1]
+    / "unix/home/.gemini/config/hooks/heredoc-script-hint.py"
+)
+_spec = importlib.util.spec_from_file_location("heredoc_script_hint", HOOK)
+assert _spec and _spec.loader
+hint = importlib.util.module_from_spec(_spec)
+sys.modules["heredoc_script_hint"] = hint
+_spec.loader.exec_module(hint)
+
+# Verified against `dcg test` live (Stage 2). (command, dcg blocks it as a dynamic truncating redirect, dcg blocks it as procsub program)
+CASES = [
+    ("echo a > $X/b.txt", True, False),
+    ('echo a >"${OUT}"', True, False),
+    ("cmd 2> $E", True, False),
+    ("cmd >| $F", True, False),
+    ("cmd &> $F", True, False),
+    ("cmd >& $F", True, False),
+    ('cmd 1>"$F"', True, False),
+    ("diff <(a) <(b) > $F", True, False),
+    ('printf x >> "$S/log"', False, False),
+    ("echo a > /tmp/x/b.txt", False, False),
+    ("ls > ~/x", False, False),
+    ('echo "a > $b"', False, False),
+    ("echo 'x > $y'", False, False),
+    ("cmd 2>&1", False, False),
+    ("x=$(cat <(ls))", False, False),
+    ("diff <(ls a) <(ls b)", False, False),
+    ("tee >(wc -l) > /tmp/o", False, False),
+    ("bash <(curl -s x)", False, True),
+    ("source <(cat f)", False, True),
+    (". <(x)", False, True),
+    ("bash -s <(x)", False, True),
+    ("python3 <(cat p.py)", False, True),
+    ("zsh <(x)", False, True),
+]
+
+
+@pytest.mark.parametrize(("cmd", "redirect", "procsub"), CASES)
+def test_shapes_match_dcg(cmd: str, redirect: bool, procsub: bool) -> None:
+    assert hint.find_dynamic_redirect(cmd) is redirect
+    assert hint.find_procsub_program(cmd) is procsub
+
+
+@pytest.mark.parametrize("harness", ["claude", "agy", "codex"])
+def test_each_harness_gets_a_hint_pre_tool_use(harness: str) -> None:
+    payload = json.dumps({"tool_input": {"command": "bash <(curl -s x)"}})
+    res = json.dumps(hint.run_hook(payload, harness))
+    assert "process substitution" in res
+    payload = json.dumps({"tool_input": {"command": "echo a > $D/f"}})
+    res = json.dumps(hint.run_hook(payload, harness))
+    assert "literal absolute path" in res
+
+
+def test_post_tool_use_stays_quiet_for_new_shapes() -> None:
+    payload = json.dumps({"tool_input": {"command": "echo a > $D/f"}})
+    assert hint.run_hook(payload, "codex", "post-tool-use") == {}
+
+
+def test_heredoc_hint_still_wins() -> None:
+    payload = json.dumps(
+        {"tool_input": {"command": "python3 - > $D/o <<'EOF'\nprint(1)\nEOF"}}
+    )
+    res = json.dumps(hint.run_hook(payload, "claude"))
+    assert "heredoc program" in res
