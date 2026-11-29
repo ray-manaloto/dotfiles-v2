@@ -2014,6 +2014,77 @@ def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> 
         assert f"{server!r} has decision {decision}; fix with" in errors[0]
 
 
+def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
+    # agy writes a 0-byte ~/.gemini/config/mcp_config.json on first sign-in; it declares nothing.
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    agy = tmp_path / ".gemini/config/mcp_config.json"
+    agy.parent.mkdir(parents=True)
+    agy.write_text("", encoding="utf-8")
+    root = Path(__file__).resolve().parents[1]
+    errors, _ = doc_mod.check_mcp_policy(root)
+    assert not [e for e in errors if "mcp_config.json" in e]
+    agy.write_text("{not json", encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(root)
+    assert any(
+        "cannot read declarations in ~/.gemini/config/mcp_config.json" in e
+        for e in errors
+    )
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "unix/home/.config/opencode/opencode.json",
+        # tomllib.loads("") is {}: an empty managed TOML must fail too.
+        "unix/home/.config/mise/assets/codex/mcp-fnox-policy.toml",
+    ],
+)
+def test_mcp_policy_still_fails_on_empty_managed_file(
+    monkeypatch, tmp_path, rel
+) -> None:
+    # Only agy's live mcp_config.json may be empty; a truncated managed file must not pass.
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    root = Path(__file__).resolve().parents[1]
+    shutil.copytree(
+        root / "unix/home/.config/mise/assets",
+        tmp_path / "unix/home/.config/mise/assets",
+    )
+    opencode = tmp_path / "unix/home/.config/opencode"
+    opencode.mkdir(parents=True)
+    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
+    (tmp_path / rel).write_text("  \n", encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(tmp_path)
+    assert any(f"cannot read declarations in {rel}" in e for e in errors)
+
+
+def test_mcp_policy_rejects_empty_live_non_agy_config(monkeypatch, tmp_path) -> None:
+    # The empty-file allowance is agy's alone; an empty live ~/.claude.json still fails.
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / ".claude.json").write_text("", encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(Path(__file__).resolve().parents[1])
+    assert any("cannot read declarations in ~/.claude.json" in e for e in errors)
+
+
+def test_mcp_policy_accepts_empty_live_codex_toml(monkeypatch, tmp_path) -> None:
+    # Empty TOML is valid and Codex accepts an empty ~/.codex/config.toml: no false FAIL.
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    codex = tmp_path / ".codex/config.toml"
+    codex.parent.mkdir(parents=True)
+    codex.write_text("", encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(Path(__file__).resolve().parents[1])
+    assert not [e for e in errors if "config.toml" in e]
+
+
 def test_mcp_policy_reports_live_cli_server_without_transport(
     monkeypatch, tmp_path
 ) -> None:
@@ -3688,6 +3759,21 @@ def test_env_doctor_warn_rows_function(tmp_path) -> None:
         "WARN  pc      codex-daemon-guest probe unavailable (no output from the guest)",
         "done",
     ]
+
+
+def test_env_doctor_parity_runs_before_the_failing_gate() -> None:
+    # A failing `mise doctor project` (containers) or guest verification (vm) returns early; the
+    # warn-only parity rows must already have run so the failure cannot hide harness drift.
+    body = (Path(__file__).resolve().parents[1] / "tasks/env/doctor").read_text()
+    for fn, gate in (
+        ("check_container()", 'fail_row "${label}" "mise doctor project failed"'),
+        ("check_vm()", 'fail_row "vm" "guest verification failed"'),
+    ):
+        start = body.index(fn)
+        end = body.index("\n}\n", start)
+        section = body[start:end]
+        assert section.count("parity_rows ") == 1, fn
+        assert section.index("parity_rows ") < section.index(gate), fn
 
 
 def test_env_doctor_parity_rows_function(tmp_path) -> None:
