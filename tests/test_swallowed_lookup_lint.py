@@ -69,6 +69,15 @@ def test_red_pre_227_secret_set_form(tmp_path: Path) -> None:
             'k="$(SEC find-generic-password -s s -w || true)"\n', 1, id="security"
         ),
         pytest.param('ok="$(JQX -e .a f || true)"\n', 1, id="jq-e"),
+        pytest.param('ok="$(JQX -e . <<<"$j" || true)"\n', 1, id="here-string-jq"),
+        pytest.param(
+            'cat <<EOF\ndon\'t\nEOF\nw="$(DPL get b || true)"\n', 4, id="apostrophe"
+        ),
+        pytest.param('y="$(DPL get a || echo gone >&2)"\n', 1, id="stderr-only"),
+        pytest.param(
+            'printf -v t "%s" "$(GHX auth token || true)"\n', 1, id="printf-v"
+        ),
+        pytest.param('w="$(timeout 5 DPL get a || true)"\n', 1, id="wrapper"),
         pytest.param('x="$(DPL get a)" || true\n', 1, id="tail-or-true"),
         pytest.param('local x="$(DPL get a || true)"\n', 1, id="local"),
         pytest.param('export X="$(DPL get a || true)"\n', 1, id="export"),
@@ -110,6 +119,10 @@ def test_fail_closed_and_unrelated_forms_pass(tmp_path: Path) -> None:
         "DPL get a || true\n"
         'echo "$(DPL get a || true)"\n'
         "x=$((1 || 0))\n"
+        'have="$(command -v FNX || true)"\n'
+        'x="$(DPL get a || { echo missing >&2; exit 1; })"\n'
+        'x="$(DPL get a || echo gone >&2; exit 1)"\n'
+        '#x="$(DPL get a || true)"\n'
         '# x="$(DPL get a || true)"\n'
         'y=1  # x="$(DPL get a || true)"\n'
         "msg='$(DPL get a || true)'\n"
@@ -165,5 +178,13 @@ def test_current_tree_is_clean() -> None:
         text=True,
         check=True,
     ).stdout.split("\0")
-    proc = run(*(ROOT / f for f in files if f))
+    # Same scope as the hk step's shell globs (tests/ and docs are not passed to it).
+    scoped = [
+        f
+        for f in files
+        if f.startswith(("tasks/", "unix/home/.config/mise/tasks/"))
+        or (f.endswith(".sh") and not f.startswith("tests/"))
+    ]
+    assert scoped
+    proc = run(*(ROOT / f for f in scoped))
     assert proc.returncode == 0, proc.stderr
