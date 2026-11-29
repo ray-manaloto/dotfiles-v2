@@ -22,9 +22,9 @@
   - [x] 2.1 Claude Code (`agent-secrets` OAuth token mount)
   - [x] 2.2 OpenCode (free zero-retention model)
   - [x] 2.3 ZCode (`npm:zcode-app-cli`)
-  - [ ] 2.4 Antigravity CLI (`agy`, `Orchestrator (Neon)` default; `agy-rc-guard`
-    and quota-gated `env:smoke` landed). **Remaining:** container/VM
-    `bootstrap:agy` (tracked in `#24`).
+  - [x] 2.4 Antigravity CLI (`agy`, `Orchestrator (Neon)` default; `agy-rc-guard`
+    and quota-gated `env:smoke` landed; container/VM `bootstrap:agy` shipped on
+    `main` at `1520cbb`, PR `#201` merge `65e69be`)
   - [x] 2.5 Codex (`--device-auth`) + `ray-manaloto/skills` + `[dotfile_groups]`
     (`dotfile_groups`, 6-harness `bootstrap:skills`, and `env:smoke` landed;
     container/VM `bootstrap:codex` + persistent `<name>-codex` volume shipped on
@@ -203,9 +203,9 @@
     cleanup; `278efcc`, `6e88e27`–`0fbb33b`), standalone `env:quota` with
     quota-gated `env:doctor` smoke prompts (`87fbe0a`), and container/VM
     `bootstrap:codex` with a persistent `<name>-codex` volume next to the
-    existing per-harness volumes (`990c99f`, PR `#54`). **Remaining:**
-    container/VM `bootstrap:agy` and multi-project `pc` containers (`kb-v2-pc`,
-    `cpp-core-pc`).
+    existing per-harness volumes (`990c99f`, PR `#54`), and container/VM
+    `bootstrap:agy` through agy's native installer (`1520cbb`, PR `#201`).
+    **Remaining:** multi-project `pc` containers (`kb-v2-pc`, `cpp-core-pc`).
 - [ ] **Follow-up (GitHub Actions AI PR reviewers & upstream trackers):**
   - [ ] [#25](https://github.com/ray-manaloto/dotfiles-v2/issues/25) Claude
     GitHub Actions PR code review setup (`PR #1` & sibling repos).
