@@ -530,6 +530,9 @@ def _load_receipts(
                 verification = v.get("verification")
                 if isinstance(verification, dict):
                     entry["verification"] = verification
+                review_report = v.get("review_report")
+                if isinstance(review_report, dict):
+                    entry["review_report"] = review_report
                 out[k] = entry
     return out
 
