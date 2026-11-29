@@ -19,7 +19,10 @@ The Responses API produces up to 16 candidates with a file, line, severity,
 claim and suggested fix. The reviewer discards locations outside the new
 lines in the diff. Decisions receives the candidates and the same patch
 evidence. A candidate passes at a defect probability of at least 0.85 and a
-severity score of at least 1.0 on the zero-based low-to-critical scale.
+severity score at or above the repository's floor on the zero-based low-to-critical
+scale: `triage_min_severity` in `repo.json`, or `MIN_SEVERITY = 1.0` in `triage.py`
+when the key is absent. This repository sets `0.0`; see
+[OpenAI triage calibration](openai-triage-calibration.md) for the evidence.
 The `findings.json` artifact records the PR, base, head, and accepted findings.
 When triage is unavailable or the review declines, the job succeeds and
 writes a short `not reviewed` reason without a findings artifact. A separate
@@ -29,15 +32,16 @@ still fail the review job.
 
 ## Shadow calibration
 
-During the shadow period, candidates with defect probability of at least
-0.85 and a severity score from 0.0 up to but excluding 1.0 appear only in
+Candidates with defect probability of at least 0.85 and a severity score from
+`SHADOW_MIN_SEVERITY = 0.0` up to but excluding the posting floor appear only in
 the `shadow` array in `findings.json` and in the job step summary. Each entry
 contains the path, line, and one-line title. PR comments and autofix consume
 only the posted findings.
 
-After validating the volume, change `MIN_SEVERITY = 1.0` to
-`MIN_SEVERITY = 0.0` in `.github/openai-review/triage.py` to promote the
-shadow range to normal triage.
+After validating the volume, a repository promotes the shadow range by setting
+`"triage_min_severity": 0.0` in its own `repo.json`; the shared default stays
+1.0. This repository did so after the 2026-11-26 to 2026-11-29 shadow period, so
+its shadow range is now empty.
 
 ## Autofix
 

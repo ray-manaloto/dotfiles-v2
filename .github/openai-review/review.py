@@ -815,7 +815,13 @@ def run(env, send=None):
                 if finding["line"] in lines.get(finding["file"], set())
             ]
             try:
-                posted, held = triage.partition(candidates, patches, key, send)
+                posted, held = triage.partition(
+                    candidates,
+                    patches,
+                    key,
+                    send,
+                    REPO_CONFIG.get("triage_min_severity"),
+                )
             except (triage.TriageError, ReviewError):
                 write_decline(env, number, base, head, "Triage unavailable.", usage)
                 return

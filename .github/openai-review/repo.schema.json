@@ -48,6 +48,12 @@
       "minItems": 1,
       "type": "array",
       "uniqueItems": true
+    },
+    "triage_min_severity": {
+      "description": "Decisions severity floor for posting (0 low .. 3 critical); absent means the triage.py default.",
+      "maximum": 3,
+      "minimum": 0,
+      "type": "number"
     }
   },
   "required": [

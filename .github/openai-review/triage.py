@@ -25,12 +25,13 @@ class TriageError(Exception):
     """A safe-to-log error from the Decisions step."""
 
 
-def select(findings, patches, key, send):
-    posted, _ = partition(findings, patches, key, send)
+def select(findings, patches, key, send, min_severity=None):
+    posted, _ = partition(findings, patches, key, send, min_severity)
     return posted
 
 
-def partition(findings, patches, key, send):
+def partition(findings, patches, key, send, min_severity=None):
+    floor = MIN_SEVERITY if min_severity is None else min_severity
     if not findings:
         return [], []
     questions = []
@@ -112,7 +113,7 @@ def partition(findings, patches, key, send):
         if values[f"{identifier}_defect"] < MIN_PROBABILITY:
             continue
         severity = values[f"{identifier}_severity"]
-        if severity >= MIN_SEVERITY:
+        if severity >= floor:
             posted.append(finding)
         elif severity >= SHADOW_MIN_SEVERITY:
             shadow.append(finding)
