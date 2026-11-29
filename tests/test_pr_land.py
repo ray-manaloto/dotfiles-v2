@@ -39,14 +39,24 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
     land_post = dest_repo / "tasks/pr/land-post"
     land_post.write_bytes((LAND.parent / "land-post").read_bytes())
     land_post.chmod(0o755)
+    helper = dest_repo / "tasks/pr/land-dotfiles"
+    helper.write_bytes((LAND.parent / "land-dotfiles").read_bytes())
+    helper.chmod(0o755)
 
 
 @pytest.mark.parametrize(
-    ("ahead", "doctor_fails"),
-    [(True, False), (False, False), (False, True)],
-    ids=["ahead", "in-sync", "doctor-fails"],
+    ("ahead", "doctor_fails", "dot_drift"),
+    [
+        (True, False, False),
+        (False, False, False),
+        (False, True, False),
+        (False, False, True),
+    ],
+    ids=["ahead", "in-sync", "doctor-fails", "dotfiles-drift"],
 )
-def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
+def test_pr_land_requires_main_to_match_origin(
+    tmp_path, ahead, doctor_fails, dot_drift
+):
     origin = tmp_path / "origin"
     main = tmp_path / "main"
     feature = tmp_path / "feature"
@@ -119,6 +129,12 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
         encoding="utf-8",
     )
     _write_gh_stub(bin_dir, merged)
+    # Scratch HOME so land-dotfiles never sees the real one; ~/.config/mise links into the fixture main.
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    (main / "unix/home/.config/mise").mkdir(parents=True)
+    (home / ".config/mise").symlink_to(main / "unix/home/.config/mise")
+    env["HOME"] = str(home)
     mise = bin_dir / "mise"
     doctor_rc = 1 if doctor_fails else 0
     mise.write_text(
@@ -126,6 +142,10 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
         '  echo "FAIL venv-leak: $VIRTUAL_ENV"; echo "1 failed"; exit 1\nfi\n'
         'if [ "$1 $2" = "doctor project" ]; then\n'
         f'  echo "FAIL fake-check: boom"; echo "1 failed"; exit {doctor_rc}\nfi\n'
+        'case "$*" in *"dot status --json"*)\n'
+        f"  if [ {1 if dot_drift else 0} = 1 ]; then printf '%s\\n' "
+        '\'{"files":[{"target":"~/.codex/AGENTS.md","state":"differs"}],"edits":[]}\'\n'
+        "  else printf '%s\\n' '{\"files\":[],\"edits\":[]}'; fi; exit 0 ;; esac\n"
         "printf 'mise %s\\n' \"$*\"\n",
         encoding="utf-8",
     )
@@ -174,6 +194,13 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, ahead, doctor_fails):
         assert local_commits and local_commits in result.stderr
         assert "removed worktree" not in result.stdout
         assert git("-C", str(feature), "rev-parse", "HEAD") == merged
+    elif dot_drift:
+        # shipkit downgrades the failing land-post hook to a warning; tasks/pr/land re-checks and fails.
+        assert "land:post hook failed" in result.stderr, result.stderr
+        assert "ERROR: dotfiles not in sync" in result.stderr
+        assert "~/.codex/AGENTS.md=differs" in result.stderr
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert not feature.exists()  # the land itself already happened
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         assert (
@@ -342,3 +369,155 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
     doctor = [c for c in calls if c.startswith("doctor project")]
     assert doctor, calls
     assert calls.index("deps uv --explain" + clean) < calls.index(doctor[0]), calls
+
+
+LAND_POST = LAND.parent / "land-post"
+
+
+def _run_land_post_dotfiles(
+    tmp_path,
+    *,
+    states,
+    branch="main",
+    link_into_main=True,
+    sticky=False,
+    status_cmd="",
+    apply_rc=0,
+):
+    """Run land-post with a fake `mise` shim; HOME and state are scratch, nothing real is applied."""
+    main = tmp_path / "main"
+    home = tmp_path / "home"
+    bin_dir = tmp_path / "bin"
+    for d in (main / "unix/home/.config/mise", home / ".config", bin_dir):
+        d.mkdir(parents=True)
+    target = (
+        main if link_into_main else tmp_path / "elsewhere"
+    ) / "unix/home/.config/mise"
+    target.mkdir(parents=True, exist_ok=True)
+    (home / ".config/mise").symlink_to(target)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        HOME=str(home),
+        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        XDG_STATE_HOME=str(tmp_path / "state"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local/share"),
+        MISE_DATA_DIR=str(home / "mise-data"),
+        MISE_CONFIG_DIR=str(home / "mise-cfg"),
+        MISE_STATE_DIR=str(home / "mise-state"),
+        SHIPKIT_MAIN_ROOT=str(main),
+    )
+    subprocess.run(["git", "init", "-q", "-b", branch, str(main)], check=True, env=env)
+    (main / "tasks/pr").mkdir(parents=True)
+    (main / "tasks/pr/land-dotfiles").write_bytes(
+        (LAND.parent / "land-dotfiles").read_bytes()
+    )
+    entries = [{"target": f"~/{n}", "state": s} for n, s in states.items()]
+    (tmp_path / "status.json").write_text(
+        json.dumps({"files": entries, "edits": [], "history": {}}), encoding="utf-8"
+    )
+    clean = json.dumps(
+        {"files": [{"target": "~/x", "state": "applied"}], "edits": [], "history": {}}
+    )
+    log = tmp_path / "mise.log"
+    (bin_dir / "mise").write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$*\" >> {log}\n"
+        'case "$*" in\n'
+        '  *"dot status --json"*)\n'
+        f"    {status_cmd}\n"
+        f"    if [ -e {tmp_path}/applied ] && [ -z \"{'1' if sticky else ''}\" ]; then printf '%s\\n' '{clean}'\n"
+        f"    else cat {tmp_path}/status.json; fi ;;\n"
+        f'  *"dot apply"*) touch {tmp_path}/applied; exit {apply_rc} ;;\n'
+        '  *"doctor project"*) echo "0 failed" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "mise").chmod(0o755)
+    p = subprocess.run(
+        ["bash", str(LAND_POST)],
+        cwd=main,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    calls = log.read_text().splitlines() if log.exists() else []
+    return p, [c for c in calls if "dot apply" in c], calls
+
+
+def test_land_post_applies_dotfiles_only_when_they_differ(tmp_path):
+    p, applies, _ = _run_land_post_dotfiles(
+        tmp_path, states={".codex/AGENTS.md": "differs", ".zcode/AGENTS.md": "applied"}
+    )
+    assert p.returncode == 0, p.stderr
+    assert applies == ["-C " + str(tmp_path / "home") + " dot apply"]
+    assert "dotfiles: APPLIED 1 dotfile entries: ~/.codex/AGENTS.md=differs" in p.stdout
+
+
+def test_land_post_skips_apply_when_dotfiles_match(tmp_path):
+    p, applies, calls = _run_land_post_dotfiles(
+        tmp_path, states={".codex/AGENTS.md": "applied"}
+    )
+    assert p.returncode == 0, p.stderr
+    assert applies == []
+    assert any("dot status --json" in c for c in calls)
+    assert "dotfiles: OK" in p.stdout
+
+
+def test_land_post_fails_closed_when_dotfiles_still_differ(tmp_path):
+    p, applies, _ = _run_land_post_dotfiles(
+        tmp_path, states={".hermes/SOUL.md": "differs"}, sticky=True
+    )
+    assert len(applies) == 1
+    assert p.returncode == 1
+    assert "still differ after dot apply: ~/.hermes/SOUL.md=differs" in p.stderr
+
+
+@pytest.mark.parametrize(
+    ("branch", "link_into_main"), [("wt/other", True), ("main", False)]
+)
+def test_land_post_never_applies_off_main_or_foreign_config(
+    tmp_path, branch, link_into_main
+):
+    p, applies, calls = _run_land_post_dotfiles(
+        tmp_path,
+        states={".codex/AGENTS.md": "differs"},
+        branch=branch,
+        link_into_main=link_into_main,
+    )
+    assert p.returncode == 0, p.stderr
+    assert applies == []
+    assert not any("dot status" in c for c in calls)
+    assert "dotfiles: SKIP" in p.stdout
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "needle"),
+    [
+        ({"status_cmd": "echo boom >&2; exit 1"}, "dot status failed (rc 1)"),
+        ({"status_cmd": "echo not-json; exit 0"}, "could not verify dotfiles"),
+        ({"apply_rc": 3}, "dot apply failed (rc 3)"),
+    ],
+    ids=["status-fails", "status-garbage", "apply-fails"],
+)
+def test_land_post_fails_closed_on_dot_command_errors(tmp_path, kwargs, needle):
+    p, _, _ = _run_land_post_dotfiles(
+        tmp_path, states={".codex/AGENTS.md": "differs"}, **kwargs
+    )
+    assert p.returncode == 1
+    assert "ERROR: dotfiles not in sync" in p.stderr
+    assert needle in p.stderr
+
+
+def test_land_post_warns_but_does_not_fail_or_apply_for_source_missing(tmp_path):
+    p, applies, _ = _run_land_post_dotfiles(
+        tmp_path, states={".codex/AGENTS.md": "source_missing", ".x": "applied"}
+    )
+    assert p.returncode == 0, p.stderr
+    assert applies == []
+    assert "WARNING: dotfile source missing" in p.stderr
+    assert "~/.codex/AGENTS.md=source_missing" in p.stderr

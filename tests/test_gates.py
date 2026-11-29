@@ -3337,6 +3337,50 @@ def test_git_index_locks_requires_optional_locks_env_and_flags_stale_locks(
     assert errs and "GIT_OPTIONAL_LOCKS" in errs[0]
 
 
+def test_main_checkout_on_main_flags_detached_and_off_main_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+
+    def git(*args: str, cwd: Path) -> None:
+        subprocess.run(
+            ["git", *args], cwd=cwd, check=True, env=env, capture_output=True
+        )
+
+    main = tmp_path / "main"
+    main.mkdir()
+    git("init", "-q", "-b", "main", cwd=main)
+    git("commit", "-q", "--allow-empty", "-m", "init", cwd=main)
+    wt = tmp_path / "wt"
+    git("worktree", "add", "-q", "-b", "wt/x", str(wt), cwd=main)
+
+    assert doc_mod.check_main_checkout_on_main(main) == ([], "main checkout is on main")
+    assert doc_mod.check_main_checkout_on_main(wt)[0] == []  # from a linked worktree
+
+    git("switch", "-q", "--detach", "wt/x", cwd=main)
+    for start in (main, wt):
+        errs, _ = doc_mod.check_main_checkout_on_main(start)
+        assert len(errs) == 1 and "detached HEAD at" in errs[0]
+
+    git("switch", "-q", "-c", "other", cwd=main)
+    errs, _ = doc_mod.check_main_checkout_on_main(wt)
+    assert len(errs) == 1 and "branch other" in errs[0]
+
+    monkeypatch.setenv("CI", "1")
+    assert doc_mod.check_main_checkout_on_main(wt)[0] == []
+    monkeypatch.delenv("CI")
+    assert doc_mod.check_main_checkout_on_main(tmp_path)[0] == []  # not a git repo
+
+
 _DRIFT_ROADMAP = """\
 # Roadmap
 

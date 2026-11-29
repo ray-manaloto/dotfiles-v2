@@ -1643,6 +1643,65 @@ def check_git_index_locks(
     return errors
 
 
+def check_main_checkout_on_main(repo_root: Path) -> tuple[list[str], str]:
+    """The main checkout (the worktree whose git dir is the common dir) must sit on branch `main`.
+
+    A branch-target review once left it on a detached HEAD at a `wt/*` branch and nobody noticed
+    until `pr:land`. Works from any linked worktree: the main checkout is found through
+    `git rev-parse --git-common-dir`. A host-state check, so CI and repo scope skip it.
+    """
+    if _live_host_skipped():
+        return [], _skip_reason("skipped main-checkout-on-main (live host check)")
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+
+    def git(*args: str, cwd: Path) -> str | None:
+        try:
+            p = subprocess.run(
+                ["git", "-C", str(cwd), *args],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+                env=env,
+            )
+        except OSError, subprocess.SubprocessError:
+            return None
+        return p.stdout.strip() if p.returncode == 0 else None
+
+    common = git("rev-parse", "--git-common-dir", cwd=repo_root)
+    if not common:
+        return [], "skipped (not in a git repo)"
+    common_dir = Path(common)
+    if not common_dir.is_absolute():
+        common_dir = repo_root / common_dir
+    common_dir = common_dir.resolve()
+    if git("rev-parse", "--is-bare-repository", cwd=common_dir) == "true":
+        return [], "skipped (bare repository has no main checkout)"
+    if common_dir.name != ".git":
+        return [], f"skipped (unrecognised git common dir {common_dir.name!r})"
+    main_root = common_dir.parent
+    head = git("symbolic-ref", "-q", "HEAD", cwd=main_root)
+    if head == "refs/heads/main":
+        return [], "main checkout is on main"
+    if head:
+        actual = f"branch {head.removeprefix('refs/heads/')}"
+    else:
+        sha = git("rev-parse", "--short", "HEAD", cwd=main_root)
+        if sha is None:
+            return [], "skipped (cannot read the main checkout HEAD)"
+        actual = f"detached HEAD at {sha}"
+    return (
+        [
+            f"main-checkout-on-main: the main checkout ({main_root.name}) is on {actual}, not main; "
+            "no agent may run git checkout/switch/reset there. Restore it from the main checkout "
+            "once no agent uses it: git switch main"
+        ],
+        "",
+    )
+
+
 _ROADMAP_REMAINING = re.compile(r"remaining:", re.IGNORECASE)
 _ROADMAP_SHIPPED = re.compile(r"\*\*Shipped|Shipped:", re.IGNORECASE)
 _ROADMAP_EXTEND = re.compile(
@@ -4437,6 +4496,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
     sub.add_parser("git-index-locks")
+    sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
     sub.add_parser("mise-version-parity")
     sub.add_parser("config-hygiene")
@@ -4501,6 +4561,9 @@ def main(argv: list[str] | None = None) -> int:
             check_git_index_locks(repo_root),
             "hk read-only git calls skip optional locks; no stale index.lock",
         )
+    if args.cmd == "main-checkout-on-main":
+        errs, msg = check_main_checkout_on_main(repo_root)
+        return _report("main-checkout-on-main", errs, msg)
     if args.cmd == "roadmap-drift":
         # Warn-only: a stale roadmap must never block a push or a doctor run.
         warnings, msg = check_roadmap_drift(repo_root)

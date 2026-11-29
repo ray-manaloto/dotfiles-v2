@@ -51,7 +51,7 @@ including parametrized cases.
 
 | Module | Tests | Serial s | Verdict | Target check(s) / notes |
 | --- | ---: | ---: | --- | --- |
-| `tests/test_gates.py` | 115 | 11.12 | migrate | done: `dockerignore-secret-guard`, `git-index-locks`, `mise-version-parity`, `config-hygiene`, `usage-lint`, `pitchfork-config`, `mise-binary-integrity`, `reviewer-plugins-declared`, `claude-ship-env`, `codex-marketplaces`; migrate: `config-hygiene`, `py39-compat`, `mcp-policy`, `reviewer-plugins` repo scope, new `guest-path-order`, new `doctor-config` |
+| `tests/test_gates.py` | 116 | 11.12 | migrate | done: `dockerignore-secret-guard`, `git-index-locks`, `mise-version-parity`, `config-hygiene`, `usage-lint`, `pitchfork-config`, `mise-binary-integrity`, `reviewer-plugins-declared`, `claude-ship-env`, `codex-marketplaces`; migrate: `config-hygiene`, `py39-compat`, `mcp-policy`, `reviewer-plugins` repo scope, new `guest-path-order`, new `doctor-config`; doctor `main-checkout-on-main` has a fixture test (clone plus linked worktree) |
 | `tests/test_wrappers_and_tasks.py` | 13 | 6.87 | migrate | new `doctor-config`, `config-hygiene` |
 | `tests/test_agy_code_review_guard.py` | 7 | 5.36 | migrate | doctor `agy-code-review-guard` must also run under `/usr/bin/python3` |
 | `tests/test_responses_agent.py` | 18 | 4.12 | keep | |
@@ -61,7 +61,7 @@ including parametrized cases.
 | `tests/test_env_smoke.py` | 140 | 2.57 | keep | |
 | `tests/test_dcg_hooks.py` | 70 | 2.24 | keep | runs the commands from the shipped hook JSON against fake `dcg`, so it tests behavior |
 | `tests/test_api_runner.py` | 35 | 1.50 | migrate | `config-hygiene` (fnox `api-credit` profile) |
-| `tests/test_pr_land.py` | 3 | 1.43 | keep | |
+| `tests/test_pr_land.py` | 18 | 1.43 | keep | includes the `land-post` / `land-dotfiles` re-apply and fail-closed cases (fake `mise` shim, scratch HOME, real shipkit with a `gh` stub) |
 | `tests/test_pc_hub.py` | 25 | 1.24 | migrate | done: `pc-hub-config`; migrate: `pc-hub-config`, new `stdlib-only` |
 | `tests/test_host_staging_prune.py` | 6 | 1.23 | keep | |
 | `tests/test_env_inventory.py` | 10 | 1.22 | keep | |

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Post-land hooks invoked by shipkit pr land: sync main .venv, warn-only live doctor, roadmap drift, and learn ledger health"
+#MISE description="Post-land hooks invoked by shipkit pr land: sync main .venv, warn-only live doctor, roadmap drift, dotfile re-apply, and learn ledger health"
 set -euo pipefail
 
 main_root="${SHIPKIT_MAIN_ROOT:-$(git rev-parse --show-toplevel)}"
@@ -72,6 +72,13 @@ while IFS= read -r line; do
 	fi
 done <<<"${drift_out}"
 
+# 3d. Re-apply rendered dotfiles that differ after the fast-forward (e.g. a changed unix/home/.agents/AGENTS.md
+# renders into ~/.codex, ~/.zcode, ~/.hermes). The shared helper applies only from the main checkout on `main`.
+# shipkit reports a failing land-post as a warning, so tasks/pr/land re-checks with `--check` and fails the land.
+dot_rc=0
+bash "${main_root}/tasks/pr/land-dotfiles" --apply "${main_root}" || dot_rc=$?
+
 # 5. Read-only learn ledger health (owing reviews, escalations, already-shipped proposals).
 MISE_YES=1 mise run -q learn:heal --check --repo "${main_root}" </dev/null ||
 	echo "pr:land: WARNING: learn:heal --check reported issues; read them" >&2
+exit "${dot_rc}"
