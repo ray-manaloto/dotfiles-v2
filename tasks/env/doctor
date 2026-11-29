@@ -35,6 +35,38 @@ warn_rows() {
 	return 0
 }
 
+# Native AI harnesses every guest should run at the Mac host's version. Install paths differ by
+# OS, so versions are compared, not binaries; the host is the reference because it upgrades first.
+parity_harnesses=(claude opencode codex)
+# Guest-side probe: one "<name>=<version>" line per harness, "missing" when absent.
+# shellcheck disable=SC2016 # expands inside the guest shell, not here.
+harness_probe='for t in claude opencode codex; do v=$("$t" --version 2>/dev/null </dev/null | head -1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | head -1); printf "%s=%s\n" "$t" "${v:-missing}"; done'
+host_harness_versions=""
+
+# Warn-only: one WARN row per harness whose guest version differs from the host's. Never changes
+# the exit code; an empty probe result is itself a WARN row so a broken probe is never silent.
+parity_rows() {
+	local label="$1" out="$2" t want have pin
+	if [[ -z ${out} ]]; then
+		printf 'WARN  %-6s  %s\n' "${label}" "harness-version-parity probe unavailable (no output from the guest)"
+		return 0
+	fi
+	for t in "${parity_harnesses[@]}"; do
+		want="$(sed -n "s/^${t}=//p" <<<"${host_harness_versions}")"
+		have="$(sed -n "s/^${t}=//p" <<<"${out}")"
+		[[ -n ${want} && ${want} != missing ]] || continue
+		if [[ ${have} != "${want}" ]]; then
+			# Only bootstrap:opencode can target an exact version; the others upgrade to latest.
+			pin=""
+			[[ ${t} == opencode ]] && pin=" --version ${want}"
+			# shellcheck disable=SC2016 # the backticks are literal text in the hint.
+			printf 'WARN  %-6s  harness-version-parity: %s %s != host %s (run `mise run bootstrap:%s --upgrade%s`)\n' \
+				"${label}" "${t}" "${have:-missing}" "${want}" "${t}" "${pin}"
+		fi
+	done
+	return 0
+}
+
 want_main_sha=""
 # Every environment runs the same dotfiles-v2 commit: its checkout must be on main at the host's
 # freshly read origin/main (never the guest's own, possibly stale, origin/main), with a clean tree.
@@ -182,6 +214,7 @@ check_container() {
 		return
 	fi
 	warn_rows "${label}" "$("${dcmd[@]}" exec -w /workspace -e container=docker "${name}" python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest 2>/dev/null || true)"
+	parity_rows "${label}" "$("${dcmd[@]}" exec -w /workspace "${name}" bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
 
 	hk_ver="$("${dcmd[@]}" exec -w /workspace "${name}" hk --version 2>/dev/null || true)"
 	if [[ -z ${hk_ver} ]]; then
@@ -478,6 +511,7 @@ GUEST
 	pass_row "vm" "${out}"
 	# shellcheck disable=SC2016 # ${HOME} must expand inside the guest, not on the host.
 	warn_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc 'cd "${HOME}/dev/dotfiles-v2" && python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest' 2>/dev/null || true)"
+	parity_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
 }
 
 run_doctor_target() {
@@ -514,6 +548,9 @@ fi
 # Bounded and non-interactive; a failure leaves it empty and each drift row fails with the reason
 # (a bare failing assignment would abort the whole run under errexit/pipefail).
 want_main_sha="$(GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' timeout 30 git ls-remote --heads origin main 2>/dev/null | awk '{print $1}')" || want_main_sha=""
+
+# Host harness versions, read once before targets fork (the reference for parity_rows).
+host_harness_versions="$(bash -c "${harness_probe}" 2>/dev/null </dev/null)" || host_harness_versions=""
 
 case "${target}" in
 pc)

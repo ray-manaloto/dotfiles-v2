@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Install native OpenCode v2 CLI idempotently"
+#MISE description="Install or optionally upgrade native OpenCode v2 CLI idempotently"
+#USAGE flag "--upgrade" help="Upgrade OpenCode to latest (or --version) when already installed"
+#USAGE flag "--version <version>" help="Target version for --upgrade, e.g. 2.4.2 (default: latest)"
 set -euo pipefail
 
 mkdir -p "${HOME}/.opencode/bin"
@@ -12,5 +14,13 @@ if [[ ! -x "${HOME}/.opencode/bin/opencode" || ${ver} == 1.* || -z ${ver} ]]; th
 	trap 'rm -f "${script}"' EXIT
 	curl -fsSLo "${script}" https://opencode.ai/v2/install
 	PATH="${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin" bash "${script}" --no-modify-path </dev/null
+elif [[ ${usage_upgrade:-false} == "true" ]]; then
+	# Config keeps "update": "disable", so upgrades only happen on request, through the native CLI.
+	target=()
+	if [[ -n ${usage_version:-} ]]; then
+		target=("${usage_version#v}")
+	fi
+	# ${target[@]+...} keeps an empty array safe under `set -u` on macOS's bash 3.2.
+	"${HOME}/.opencode/bin/opencode" upgrade ${target[@]+"${target[@]}"} </dev/null || echo "WARN: opencode upgrade failed; keeping installed version" >&2
 fi
 "${HOME}/.opencode/bin/opencode" --version </dev/null
