@@ -41,7 +41,9 @@ destructive_patterns:
       directly selects the owner login without the --owner flag. Hand the
       owner the one-liner instead.
   - name: secret-set-direct
-    pattern: tasks/secret/set\b
+    # Only when the script is what runs: in command position (after optional VAR=value assignments) or
+    # handed to a shell, env, exec or source. Reading it (sed, cat, grep, git) stays allowed.
+    pattern: (?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:(?:bash|sh|zsh|env|exec|command|source|\.)\s+(?:-\S+\s+)*(?:\w+=\S*\s+)*)?\S*tasks/secret/set\b
     severity: high
     description: Blocking direct execution of the secret:set task script.
     explanation: >-

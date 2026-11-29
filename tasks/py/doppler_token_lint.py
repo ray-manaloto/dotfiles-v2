@@ -155,10 +155,11 @@ def main(argv: list[str]) -> int:
         text = read_text(path)
         if text is None:
             continue
-        for line_no, src in scan_text(text):
+        # The matching line can hold the very token this check blocks, so report its location only (#220).
+        for line_no, _src in scan_text(text):
             bad += 1
             sys.stderr.write(
-                f"{path}:{line_no}: doppler-keyring-token: stores the Doppler token in the system keyring: {src}\n"
+                f"{path}:{line_no}: doppler-keyring-token: stores the Doppler token in the system keyring\n"
                 "  keep the token in a 0600 file and export DOPPLER_TOKEN (see #89), or add "
                 "`doppler-token: ok <reason>`\n"
             )
