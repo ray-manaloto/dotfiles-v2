@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import functools
+import hashlib
 import json
 import os
 import re
@@ -43,6 +44,10 @@ MAX_STORED_RECEIPTS = 32
 MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
+REVIEW_REPORT_REQUIRED_LINES = ("Reviewer:", "Open CRITICAL/HIGH/MEDIUM: 0")
+ZERO_SHA_RE = re.compile(r"^0+$")
+SHIP_PUSH_ENV = "DOTFILES_PR_SHIP"
+OWNER_PUSH_ENV = "DOTFILES_OWNER_PUSH"
 SEPARATORS = frozenset(
     {";", "&&", "||", "|", "&", "\n", "then", "do", "else", "elif", "{", "}", "(", ")"}
 )
@@ -525,6 +530,9 @@ def _load_receipts(
                 verification = v.get("verification")
                 if isinstance(verification, dict):
                     entry["verification"] = verification
+                review_report = v.get("review_report")
+                if isinstance(review_report, dict):
+                    entry["review_report"] = review_report
                 out[k] = entry
     return out
 
@@ -609,7 +617,72 @@ def _has_valid_verification_receipt(
     return has_passing_cmd or has_evidence
 
 
-def _record_receipt(repo: Path, ref: str, summary: str) -> dict[str, Any]:
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+PLAN_ID_LINE_RE = re.compile(r'^\s*PLAN_ID\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
+
+
+def _worktree_plan_id(root: Path) -> str:
+    """The worktree's own PLAN_ID (its git-ignored mise.local.toml), else the environment's.
+
+    The caller's shell can carry a stale PLAN_ID from another checkout, so the file wins.
+    """
+    local = root / "mise.local.toml"
+    if local.is_file():
+        match = PLAN_ID_LINE_RE.search(
+            local.read_text(encoding="utf-8", errors="replace")
+        )
+        if match:
+            return match.group(1)
+    return os.environ.get("PLAN_ID", "")
+
+
+def _validate_review_report(
+    repo_root: Path, report: str, commit_sha: str
+) -> dict[str, str]:
+    """Return {path, sha256, plan_id} for a valid independent-review report, else raise.
+
+    The report lives at .planning/<PLAN_ID>/reviews/<name>.md in the worktree (git-ignored, so
+    writing it never moves the head), names the full reviewed head sha, the reviewer, and states
+    that no CRITICAL/HIGH/MEDIUM findings remain open.
+    """
+    root = repo_root.resolve()
+    candidate = Path(report)
+    path = (candidate if candidate.is_absolute() else root / candidate).resolve()
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        msg = f"--review-report {report} is not inside {root}"
+        raise RuntimeError(msg) from None
+    parts = rel.parts
+    if len(parts) < 4 or parts[0] != ".planning" or parts[2] != "reviews":
+        msg = f"--review-report must be .planning/<PLAN_ID>/reviews/<file>, got {rel}"
+        raise RuntimeError(msg)
+    plan_id = _worktree_plan_id(root)
+    if plan_id and parts[1] != plan_id:
+        msg = f"--review-report is under PLAN_ID {parts[1]}, but this worktree's PLAN_ID is {plan_id}"
+        raise RuntimeError(msg)
+    if not path.is_file():
+        msg = f"--review-report {rel} does not exist"
+        raise RuntimeError(msg)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    missing = [
+        need for need in (commit_sha, *REVIEW_REPORT_REQUIRED_LINES) if need not in text
+    ]
+    if missing:
+        msg = (
+            f"--review-report {rel} lacks {', '.join(missing)}; it must name the full reviewed head "
+            f"sha and contain the lines {' / '.join(REVIEW_REPORT_REQUIRED_LINES)}"
+        )
+        raise RuntimeError(msg)
+    return {"path": str(rel), "sha256": _sha256_file(path), "plan_id": parts[1]}
+
+
+def _record_receipt(
+    repo: Path, ref: str, summary: str, review_report: str = ""
+) -> dict[str, Any]:
     resolved = _resolve_repo_dirs(repo)
     if resolved is None:
         msg = f"Not inside a git repository: {repo}"
@@ -620,6 +693,11 @@ def _record_receipt(repo: Path, ref: str, summary: str) -> dict[str, Any]:
         msg = f"Could not resolve git commit/tree for ref '{ref}' in {repo_root}"
         raise RuntimeError(msg)
     commit_sha, tree_sha = target
+    report_info = (
+        _validate_review_report(repo_root, review_report, commit_sha)
+        if review_report
+        else None
+    )
 
     rec_ts, rec_ns = _now_ns_pair()
     with _receipt_lock(common_dir):
@@ -632,6 +710,8 @@ def _record_receipt(repo: Path, ref: str, summary: str) -> dict[str, Any]:
             "recorded_at_unix_ns": rec_ns,
             "summary": summary.strip(),
         }
+        if report_info is not None:
+            receipts[commit_sha]["review_report"] = report_info
         path = _write_receipts(common_dir, commit_sha, receipts)
     return {
         "repo_root": str(repo_root),
@@ -788,6 +868,133 @@ def _verify_receipt(
         "proof": clean_proof,
         "evidence": clean_evidence,
     }
+
+
+def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
+    """Paths the branch changes against origin/main (merge-base), never the working tree.
+
+    None (unknown, so the push is reviewed) when there is no merge base. `--no-renames` lists both
+    sides of a rename, so renaming code to a doc suffix is never docs-only.
+    """
+    rc, base = _git_output(repo_root, "merge-base", local_sha, "origin/main")
+    if rc != 0 or not base:
+        return None
+    rc_d, out = _git_output(
+        repo_root, "diff", "--name-only", "--no-renames", f"{base}..{local_sha}"
+    )
+    if rc_d != 0:
+        return None
+    return [line for line in out.splitlines() if line.strip()]
+
+
+def _push_ref_problems(repo_root: Path, common_dir: Path, local_sha: str) -> list[str]:
+    """Why a wt/* head may not be pushed: receipts, review report and Stage 2 for that sha."""
+    rc, tree_sha = _git_output(
+        repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
+    )
+    if rc != 0 or not tree_sha:
+        return [f"cannot resolve the tree of {local_sha[:7]}"]
+    short = local_sha[:7]
+    if not _has_valid_review_receipt(common_dir, local_sha, tree_sha):
+        return [
+            f"no Stage 1 review receipt for {short}; run the independent read-only review, write "
+            ".planning/<PLAN_ID>/reviews/<file>.md, then "
+            "`agy-code-review-guard.py --record --review-report <file> --summary ...`"
+        ]
+    problems: list[str] = []
+    entry = _load_receipts(common_dir).get(local_sha) or {}
+    report = entry.get("review_report")
+    if not isinstance(report, dict) or not report.get("path"):
+        problems.append(
+            f"the Stage 1 receipt for {short} has no --review-report; re-record it with the "
+            "independent review report"
+        )
+    else:
+        path = repo_root / str(report["path"])
+        if not path.is_file():
+            problems.append(f"review report {report['path']} is missing")
+        else:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if _sha256_file(path) != report.get("sha256"):
+                problems.append(
+                    f"review report {report['path']} changed after --record"
+                )
+            elif local_sha not in text:
+                problems.append(
+                    f"review report {report['path']} does not name {local_sha}"
+                )
+    ver = entry.get("verification")
+    ran_ok = isinstance(ver, dict) and any(
+        isinstance(item, dict) and item.get("exit_code") == 0
+        for item in (ver.get("commands") or [])
+    )
+    if (
+        not _has_valid_verification_receipt(common_dir, local_sha, tree_sha)
+        or not ran_ok
+    ):
+        problems.append(
+            f"no passing Stage 2 --verify receipt with a --run command for {short} "
+            "(evidence alone is not enough to push; a failed --verify records nothing)"
+        )
+    return problems
+
+
+def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
+    """hk pre-push gate: every pushed refs/heads/wt/* head needs pr:ship and its review receipts.
+
+    Reads git's pre-push lines `<local_ref> <local_sha> <remote_ref> <remote_sha>`. Deletes and
+    non-wt refs pass. A docs-only branch (every changed path a doc) passes. The owner's own push
+    passes with DOTFILES_OWNER_PUSH=1 (agents are blocked from setting it by the dcg
+    custom.ship_protocol pack).
+    """
+    resolved = _resolve_repo_dirs(repo)
+    if resolved is None:
+        return 0, []
+    repo_root, common_dir = resolved
+    owner = os.environ.get(OWNER_PUSH_ENV) == "1"
+    via_ship = os.environ.get(SHIP_PUSH_ENV) == "1"
+    rc = 0
+    lines: list[str] = []
+    for raw in stdin_text.splitlines():
+        fields = raw.split()
+        if len(fields) != 4:
+            continue
+        _local_ref, local_sha, remote_ref, _remote_sha = fields
+        if not remote_ref.startswith("refs/heads/wt/") or ZERO_SHA_RE.match(local_sha):
+            continue
+        name = remote_ref[len("refs/heads/") :]
+        if owner:
+            lines.append(
+                f"review-receipts: {name}@{local_sha[:7]} owner push ({OWNER_PUSH_ENV}=1)"
+            )
+            continue
+        paths = _pushed_paths(repo_root, local_sha)
+        if paths is not None and all(
+            Path(p).suffix.lower() in DOC_SUFFIXES for p in paths
+        ):
+            lines.append(
+                f"review-receipts: {name}@{local_sha[:7]} docs-only, no review needed"
+            )
+            continue
+        problems = (
+            []
+            if via_ship
+            else [
+                "wt/* branches are pushed only by `mise run pr:ship` (docs/pr-shipping-protocol.md)"
+            ]
+        )
+        problems += _push_ref_problems(repo_root, common_dir, local_sha)
+        if problems:
+            rc = 1
+            lines.extend(
+                f"review-receipts: REFUSED {name}@{local_sha[:7]}: {p}"
+                for p in problems
+            )
+        else:
+            lines.append(
+                f"review-receipts: {name}@{local_sha[:7]} reviewed and verified"
+            )
+    return rc, lines
 
 
 def _push_source_refs(refspecs: list[str]) -> list[str]:
@@ -1853,6 +2060,16 @@ def main() -> int:
     )
     parser.add_argument("--summary", default="", help="Short review summary note")
     parser.add_argument(
+        "--review-report",
+        default="",
+        help="Stage 1: independent review report at .planning/<PLAN_ID>/reviews/<file> naming the head sha",
+    )
+    parser.add_argument(
+        "--check-push",
+        action="store_true",
+        help="hk pre-push gate: read git pre-push lines on stdin and refuse unreviewed wt/* pushes",
+    )
+    parser.add_argument(
         "--self-check", action="store_true", help="Run built-in hook verification"
     )
     parser.add_argument(
@@ -1872,8 +2089,21 @@ def main() -> int:
         )
         return 1
 
+    if args.check_push:
+        stdin_text = "" if sys.stdin.isatty() else sys.stdin.read()
+        rc, lines = _check_push(Path(args.repo), stdin_text)
+        for line in lines:
+            sys.stderr.write(line + "\n")
+        return rc
+
     if args.record:
-        res = _record_receipt(Path(args.repo), args.ref, args.summary)
+        try:
+            res = _record_receipt(
+                Path(args.repo), args.ref, args.summary, args.review_report
+            )
+        except RuntimeError as exc:
+            sys.stderr.write(json.dumps({"ok": False, "error": str(exc)}) + "\n")
+            return 1
         sys.stdout.write(json.dumps({"ok": True, **res}) + "\n")
         return 0
 
