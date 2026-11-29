@@ -266,8 +266,9 @@ fi
 issue_cnt="$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])["issues"]))' "${state_json}")"
 if [[ ${restart_failed} -eq 1 ]]; then
 	# A token file alone reads as healthy, so a daemon that never signed in must fail here.
-	echo "WARN  agy:rc-guard: restarted daemon did not log 'Authenticated as' within ${wait_s}s; run --repair" >&2
+	# Recorded as an issue so the text WARN rows and --json report it alike.
 	issue_cnt=$((issue_cnt + 1))
+	state_json="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["issues"].append("restarted daemon did not log Authenticated as within " + sys.argv[2] + "s; run --repair"); print(json.dumps(d))' "${state_json}" "${wait_s}")"
 fi
 if [[ ${emit_json} == "true" ]]; then
 	printf '%s\n' "${state_json}"
