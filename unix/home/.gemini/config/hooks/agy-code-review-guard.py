@@ -28,7 +28,35 @@ _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
+DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc"})
+# Markdown that steers agents is behavior, not documentation: a change to it needs review.
+AGENT_INSTRUCTION_NAMES = frozenset(
+    {"agents.md", "claude.md", "gemini.md", "soul.md", "skill.md"}
+)
+AGENT_INSTRUCTION_DIRS = frozenset(
+    {
+        ".agents",
+        ".claude",
+        ".codex",
+        ".gemini",
+        ".hermes",
+        ".opencode",
+        ".zcode",
+        "skills",
+    }
+)
+
+
+def _is_doc_path(path: str | Path) -> bool:
+    """True only for plain documentation: a doc suffix, not an agent rule, skill or prompt."""
+    pp = Path(path)
+    if pp.suffix.lower() not in DOC_SUFFIXES:
+        return False
+    if pp.name.lower() in AGENT_INSTRUCTION_NAMES:
+        return False
+    return not any(part.lower() in AGENT_INSTRUCTION_DIRS for part in pp.parts[:-1])
+
+
 EDIT_TOOLS = frozenset(
     {
         "edit_file",
@@ -969,9 +997,7 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
             )
             continue
         paths = _pushed_paths(repo_root, local_sha)
-        if paths is not None and all(
-            Path(p).suffix.lower() in DOC_SUFFIXES for p in paths
-        ):
+        if paths is not None and all(_is_doc_path(p) for p in paths):
             lines.append(
                 f"review-receipts: {name}@{local_sha[:7]} docs-only, no review needed"
             )
@@ -1329,7 +1355,7 @@ def _check_command(command: str, initial_cwd: Path | None = None) -> dict[str, A
             if changed is not None:
                 if not changed:
                     continue
-                if all(Path(path).suffix.lower() in DOC_SUFFIXES for path in changed):
+                if all(_is_doc_path(path) for path in changed):
                     continue
 
             if not _has_valid_review_receipt(common_dir, target_sha, target_tree_sha):
@@ -1367,7 +1393,7 @@ def _is_non_doc_repo_edit(
     if not target:
         return False
     p = _resolve_target_path(target, base_cwd)
-    if p.suffix.lower() in DOC_SUFFIXES:
+    if _is_doc_path(p):
         return False
     norm = str(p).replace("\\", "/")
     if "/.planning/" in norm or norm.startswith(".planning/"):
@@ -1805,7 +1831,7 @@ def _run_stop_hook(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         sha, tree_sha = target
         changed = _changed_files(r_root, sha)
-        if changed and not all(Path(p).suffix.lower() in DOC_SUFFIXES for p in changed):
+        if changed and not all(_is_doc_path(p) for p in changed):
             if not _has_valid_review_receipt(common_dir, sha, tree_sha):
                 reasons.append(
                     f"Unpushed commit {sha[:7]} in {r_root} has non-doc changes without Stage 1 --record."
