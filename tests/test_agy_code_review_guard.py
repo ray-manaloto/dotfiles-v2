@@ -826,3 +826,45 @@ def test_shipkit_and_mise_pr_ship_guard_and_help_bypass_prevention(
         "mise run lint -- pr:ship",
     ):
         assert guard._check_command(cmd, repo) == {"decision": "allow"}, cmd
+
+
+_REPORT_HEAD = "Reviewer: indep\nHead: abc\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        (
+            "## Round 1\n- [high] x -- fixed abc1234\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            None,
+        ),
+        (
+            "## Round 1\n- [important] x -- deferred: later\n- [low] y\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "line 4 [important]",
+        ),
+        (
+            "## Round 1\n- [medium] x\n## Round 2\n- [medium] y -- rejected: unreachable\n"
+            "- [low] z -- deferred: later\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            None,
+        ),
+        (
+            "## Round 1\n- [medium] x\n## Round 2\n- [high] y\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "line 6 [high]",
+        ),
+        ("Open CRITICAL/HIGH/MEDIUM: 0\n", "no `## Round N` section"),
+        (
+            "## Round 1\n- [high] x -- rejected:\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "line 4 [high]",
+        ),
+    ],
+)
+def test_review_report_findings_are_checked_mechanically(
+    body: str, error: str | None
+) -> None:
+    guard = _load_guard()
+    text = _REPORT_HEAD + body
+    if error is None:
+        guard._check_review_findings("r.md", text)
+    else:
+        with pytest.raises(RuntimeError, match=re.escape(error)):
+            guard._check_review_findings("r.md", text)

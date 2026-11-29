@@ -42,7 +42,14 @@ ambiguous and has produced live settings without owner approval.
    2. An independent read-only subagent review of `git diff origin/main...HEAD`; fix every CRITICAL, HIGH and MEDIUM finding,
       then re-run 2.1. Every follow-up commit gets a new review round: bots do not re-review. Save the final round as
       `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored). It must contain the full reviewed head sha, a
-      `Reviewer:` line, and the line `Open CRITICAL/HIGH/MEDIUM: 0`.
+      `Reviewer:` line, and the line `Open CRITICAL/HIGH/MEDIUM: 0`. Structure it so `--record` can check it:
+      one `## Round N` section per round, and under each a finding line
+      `- [critical|high|medium|important|low|nit] <text> -- <disposition>`, where the disposition is `fixed <sha>`,
+      `rejected: <reason>` or `deferred: <reason>`. `--record` reads the last round and refuses the report (naming the
+      finding's line number) when a critical/high/medium/important finding there lacks `fixed` or `rejected` (`deferred`
+      does not close an important finding), or when the `Open ...: <n>` line disagrees with that count. Reports with no
+      `## Round N` section (the old free-form shape) are refused; add the sections and finding lines. Receipts already
+      recorded are not re-checked.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
       --summary ...`) and Stage 2 (`--verify --run ... --proof ...`; the `--run` command must exit 0, and a failed
       `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).
