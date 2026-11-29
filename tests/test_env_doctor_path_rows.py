@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -66,8 +67,31 @@ def test_degraded_probe_is_a_named_warn_not_a_pass() -> None:
         "WARN  mac     path-dups: zsh -i timed out after 20s before printing PATH"
     ]
     assert _rows("timeout\x1fnotimeout\x1f\x1f") == [
-        "WARN  mac     path-dups: guest has no timeout command; shells ran unbounded"
+        "WARN  mac     path-dups: guest has no timeout command; shells not probed"
     ]
+
+
+def test_probe_without_timeout_never_runs_a_shell(tmp_path: Path) -> None:
+    # A guest without `timeout` whose login rc stalls must not hang env:doctor.
+    text = DOCTOR.read_text(encoding="utf-8")
+    probe = text[text.index("cat <<'PROBE'\n") + 14 : text.index("PROBE\n)")]
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("env", "id", "awk", "sed", "tr", "grep", "paste", "tail", "bash"):
+        real = shutil.which(tool)
+        if real:
+            (bindir / tool).symlink_to(real)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".bash_profile").write_text("sleep 30\n", encoding="utf-8")
+    out = subprocess.run(
+        [shutil.which("bash") or "bash", "-c", probe],
+        capture_output=True,
+        text=True,
+        env={"HOME": str(home), "PATH": str(bindir)},
+        timeout=10,
+    )
+    assert out.stdout == "timeout\x1fnotimeout\x1f\x1f\n"
 
 
 def test_probe_starts_each_shell_from_a_clean_environment() -> None:
