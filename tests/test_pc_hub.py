@@ -487,10 +487,16 @@ def test_proxy_wrappers_clear_fnox_proxy_on_native_tailscale(
         "ALL_PROXY": fnox_socks_proxy,
         "all_proxy": fnox_socks_proxy,
     }
+    # A failing stub curl keeps the wrapper's direct-route probe offline (no DNS for the fake host).
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    stub_curl = stub_bin / "curl"
+    stub_curl.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+    stub_curl.chmod(0o755)
     base_env = {
         "HOME": str(fake_home),
         "MISE_DATA_DIR": str(data_dir),
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "PATH": f"{stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
         **fnox_proxy_vars,
     }
 
@@ -974,3 +980,78 @@ def test_hub_tasks_ship_remote_py_isolated() -> None:
         assert "[[ -n ${hub_remote_src} ]] ||" in text
     status = (HUB_TASKS_DIR / "status").read_text(encoding="utf-8")
     assert "HUB_REMOTE_B64=%q" in status and '"mac-pull"' in status
+
+
+def _vb_route_fixture(tmp_path: Path, curl_rc: int) -> tuple[Path, dict[str, str]]:
+    """A fake vb install whose binary dumps its proxy vars, plus a stub curl exiting curl_rc."""
+    fake_home = tmp_path / "home"
+    data_dir = fake_home / ".local" / "share" / "mise"
+    bin_dir = (
+        data_dir / "installs" / "npm-vercel-board" / "latest" / "node_modules" / ".bin"
+    )
+    bin_dir.mkdir(parents=True)
+    fake_vb = bin_dir / "vb"
+    fake_vb.write_text(
+        '#!/usr/bin/env bash\nprintf "HTTPS_PROXY=%s|NODE_OPTIONS=%s\\n" "${HTTPS_PROXY:-}" "${NODE_OPTIONS:-}"\n',
+        encoding="utf-8",
+    )
+    fake_vb.chmod(0o755)
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    (stub_bin / "curl").write_text(f"#!/bin/sh\nexit {curl_rc}\n", encoding="utf-8")
+    (stub_bin / "curl").chmod(0o755)
+    entry = tmp_path / "vb"
+    entry.symlink_to(VB_WRAPPER)
+    env = {
+        "HOME": str(fake_home),
+        "MISE_DATA_DIR": str(data_dir),
+        "PATH": f"{stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "BOARD_URL": "https://hub.tailnet.ts.net/board",
+    }
+    return entry, env
+
+
+def _listen_1055() -> socket.socket | None:
+    """Make 127.0.0.1:1055 accept connections; None when something already listens there."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        srv.bind(("127.0.0.1", 1055))
+    except OSError:
+        srv.close()
+        return None
+    srv.listen(8)
+    return srv
+
+
+def _run_vb(entry: Path, env: dict[str, str]) -> str:
+    res = subprocess.run(
+        [str(entry), "whoami"], env=env, capture_output=True, text=True, check=True
+    )
+    return res.stdout.strip()
+
+
+def test_vb_wrapper_prefers_direct_and_falls_back_to_proxy(tmp_path: Path) -> None:
+    proxied = "HTTPS_PROXY=http://127.0.0.1:1055|NODE_OPTIONS=--use-env-proxy"
+    direct = "HTTPS_PROXY=|NODE_OPTIONS="
+    srv = _listen_1055()
+    try:
+        ok_entry, ok_env = _vb_route_fixture(tmp_path / "ok", curl_rc=0)
+        # The board answers directly -> no proxy, even though 1055 is open (the Tart VM case).
+        assert _run_vb(ok_entry, ok_env) == direct
+        bad_entry, bad_env = _vb_route_fixture(tmp_path / "bad", curl_rc=28)
+        # Direct times out -> tailscaled's 1055 proxy (the pc container case).
+        assert _run_vb(bad_entry, bad_env) == proxied
+        # VB_ROUTE forces either route regardless of the probe.
+        assert _run_vb(bad_entry, {**bad_env, "VB_ROUTE": "direct"}) == direct
+        assert _run_vb(ok_entry, {**ok_env, "VB_ROUTE": "proxy"}) == proxied
+    finally:
+        if srv is not None:
+            srv.close()
+
+
+def test_vb_wrapper_goes_direct_when_1055_is_closed(tmp_path: Path) -> None:
+    if _is_tailscale_proxy_active():
+        pytest.skip("a real tailscaled listens on 1055 here")
+    entry, env = _vb_route_fixture(tmp_path, curl_rc=28)
+    env["HTTPS_PROXY"] = "http://fnox:x@127.0.0.1:64729"
+    assert _run_vb(entry, env) == "HTTPS_PROXY=|NODE_OPTIONS="

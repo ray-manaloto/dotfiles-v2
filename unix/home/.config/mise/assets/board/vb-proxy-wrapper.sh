@@ -52,29 +52,61 @@ if [[ -n ${orig_board_token} ]]; then
 fi
 
 is_ts_target=0
+ts_url=""
 if [[ ${BOARD_URL:-} == https://*.ts.net/* ]]; then
 	is_ts_target=1
+	ts_url="${BOARD_URL}"
 fi
 for arg in "$@"; do
 	case "${arg}" in
 	--url=https://*.ts.net/* | https://*.ts.net/*)
 		is_ts_target=1
+		ts_url="${arg#--url=}"
 		;;
 	esac
 done
 
+# True when the board answers over a direct TLS connection (any HTTP status counts). Proxy
+# variables are cleared for the probe so fnox's localhost CONNECT proxy is not used.
+board_direct_ok() {
+	local host
+	host="$(printf '%s' "${ts_url}" | sed -E 's|^https://([^/:]+).*|\1|')"
+	[[ -n ${host} ]] || return 1
+	env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy \
+		curl -s -o /dev/null --connect-timeout 1 --max-time 2 "https://${host}/" 2>/dev/null
+}
+
+use_direct() {
+	# Native-Tailscale hosts (macOS host) must bypass fnox localhost CONNECT proxy, which rejects *.ts.net with 403.
+	unset HTTPS_PROXY HTTP_PROXY https_proxy http_proxy ALL_PROXY all_proxy
+}
+
+use_tailscaled_proxy() {
+	export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--use-env-proxy"
+	export HTTPS_PROXY="http://127.0.0.1:1055"
+	export HTTP_PROXY="http://127.0.0.1:1055"
+	export https_proxy="http://127.0.0.1:1055"
+	export http_proxy="http://127.0.0.1:1055"
+	unset ALL_PROXY all_proxy
+}
+
 if [[ ${is_ts_target} -eq 1 ]]; then
-	if (exec 3<>/dev/tcp/127.0.0.1/1055) 2>/dev/null; then
-		export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--use-env-proxy"
-		export HTTPS_PROXY="http://127.0.0.1:1055"
-		export HTTP_PROXY="http://127.0.0.1:1055"
-		export https_proxy="http://127.0.0.1:1055"
-		export http_proxy="http://127.0.0.1:1055"
-		unset ALL_PROXY all_proxy
-	else
-		# Native-Tailscale hosts (macOS host) must bypass fnox localhost CONNECT proxy, which rejects *.ts.net with 403.
-		unset HTTPS_PROXY HTTP_PROXY https_proxy http_proxy ALL_PROXY all_proxy
-	fi
+	# VB_ROUTE=direct|proxy forces a route; the default (auto) prefers a working direct path.
+	# Direct first: in the Tart VM, Node 26's post-quantum TLS ClientHello stalls through the
+	# userspace tailscaled proxy (X25519-only hellos and curl pass), while the VM reaches the
+	# board directly through the Mac's tailnet. Containers that cannot reach it directly (pc)
+	# fail the probe fast and keep using the proxy.
+	case "${VB_ROUTE:-auto}" in
+	direct) use_direct ;;
+	proxy) use_tailscaled_proxy ;;
+	*)
+		if (exec 3<>/dev/tcp/127.0.0.1/1055) 2>/dev/null && ! board_direct_ok; then
+			use_tailscaled_proxy
+		else
+			use_direct
+		fi
+		;;
+	esac
 fi
 
 exec "${bin}" "$@"
