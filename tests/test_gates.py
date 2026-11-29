@@ -3690,6 +3690,21 @@ def test_env_doctor_warn_rows_function(tmp_path) -> None:
     ]
 
 
+def test_env_doctor_parity_runs_before_the_failing_gate() -> None:
+    # A failing `mise doctor project` (containers) or guest verification (vm) returns early; the
+    # warn-only parity rows must already have run so the failure cannot hide harness drift.
+    body = (Path(__file__).resolve().parents[1] / "tasks/env/doctor").read_text()
+    for fn, gate in (
+        ("check_container()", 'fail_row "${label}" "mise doctor project failed"'),
+        ("check_vm()", 'fail_row "vm" "guest verification failed"'),
+    ):
+        start = body.index(fn)
+        end = body.index("\n}\n", start)
+        section = body[start:end]
+        assert section.count("parity_rows ") == 1, fn
+        assert section.index("parity_rows ") < section.index(gate), fn
+
+
 def test_env_doctor_parity_rows_function(tmp_path) -> None:
     script = Path(__file__).resolve().parents[1] / "tasks/env/doctor"
     body = script.read_text()

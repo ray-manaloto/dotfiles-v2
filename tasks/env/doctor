@@ -214,6 +214,10 @@ check_container() {
 		return
 	fi
 
+	# Parity runs before `mise doctor project`: a failing doctor must not hide harness drift (a
+	# guest that just gained a harness fails its plugin check and its version WARN alike).
+	parity_rows "${label}" "$("${dcmd[@]}" exec -w /workspace "${name}" bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
+
 	local doctor_out
 	if ! doctor_out="$("${dcmd[@]}" exec -w /workspace "${name}" mise doctor project 2>&1)"; then
 		printf '%s\n' "${doctor_out}" >&2
@@ -221,7 +225,6 @@ check_container() {
 		return
 	fi
 	warn_rows "${label}" "$("${dcmd[@]}" exec -w /workspace -e container=docker "${name}" python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest 2>/dev/null || true)"
-	parity_rows "${label}" "$("${dcmd[@]}" exec -w /workspace "${name}" bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
 
 	hk_ver="$("${dcmd[@]}" exec -w /workspace "${name}" hk --version 2>/dev/null || true)"
 	if [[ -z ${hk_ver} ]]; then
@@ -388,6 +391,9 @@ check_vm() {
 		return
 	fi
 
+	# Before the guest verification, so its failure cannot hide harness drift (see check_container).
+	parity_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
+
 	if ! out="$(
 		tart exec -i "${vm_name}" env SMOKE="${smoke}" SKIP_CLAUDE="${skip_claude}" SKIP_OPENCODE="${skip_opencode}" SKIP_ZCODE="${skip_zcode}" ZCODE_SMOKE_MODEL="${ZCODE_SMOKE_MODEL:-}" /bin/bash -euo pipefail <<'GUEST'
 export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"
@@ -518,7 +524,6 @@ GUEST
 	pass_row "vm" "${out}"
 	# shellcheck disable=SC2016 # ${HOME} must expand inside the guest, not on the host.
 	warn_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc 'cd "${HOME}/dev/dotfiles-v2" && python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest' 2>/dev/null || true)"
-	parity_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
 	# Warn-only canary for the VM's userspace tailscaled proxy path. vb itself prefers the direct
 	# route (#196), so a broken proxy path would otherwise stay invisible and the wrapper's
 	# failure capture would never fire; forcing the proxy here exercises both.
