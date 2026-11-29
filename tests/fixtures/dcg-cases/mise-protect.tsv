@@ -1,0 +1,35 @@
+# Expected dcg verdicts for packs/mise-protect.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n (\t) in a command is a newline (tab). A trailing <TAB>rule names the rule a deny row must hit.
+deny	chmod 755 ~/.local/share/mise/installs/node/1/bin/node	mise-installs-clobber
+deny	ln -sf /tmp/hk ~/.local/share/mise/installs/hk/1/bin/hk	mise-installs-clobber
+deny	chmod +w /opt/mise/installs/uv/1/uv	mise-installs-clobber
+deny	rm ~/.local/share/mise/installs/node/1/bin/node	mise-installs-clobber
+deny	cp /tmp/mise ~/.local/bin/mise	core-bin-clobber
+deny	curl -o /usr/local/bin/dcg https://example.invalid/dcg	core-bin-clobber
+deny	cat ~/.config/fnox/age.txt	fnox-age-key-access
+deny	cat ~/.ssh/id_ed25519	ssh-private-key-access
+deny	chmod 644 ~/.ssh/agentsview_key	ssh-private-key-access
+deny	cat .env	dotenv-secret-access
+deny	echo X=1 > .env.local	dotenv-secret-access
+deny	pkill -f claude	broad-process-kill
+deny	killall bash	broad-process-kill
+deny	pgrep agentsview -a	pgrep-flags-after-pattern
+deny	brew install jq	homebrew-install
+deny	mise x -- brew upgrade	homebrew-install
+deny	fnox get API_KEY	fnox-secret-printing
+deny	fnox -c x.toml export	fnox-secret-printing
+deny	fnox list --values	fnox-secret-printing
+deny	doppler secrets	doppler-secret-printing
+deny	doppler secrets get FOO	doppler-secret-printing
+deny	doppler run -- env	doppler-secret-printing
+allow	mise install
+allow	mise run host:harden-bins
+allow	ls ~/.local/share/mise/installs
+allow	cat ~/.ssh/id_ed25519.pub
+allow	cat .env.example
+allow	pgrep -fl agentsview
+allow	kill 12345
+allow	fnox check
+allow	fnox list
+allow	fnox --non-interactive proxy run -- gh auth status
+allow	doppler secrets --only-names --json
+allow	brew list
