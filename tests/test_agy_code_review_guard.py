@@ -905,3 +905,33 @@ def test_review_report_needs_one_matching_open_line(tail: str) -> None:
         guard._check_review_findings(
             "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] x\n{tail}"
         )
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        (
+            "## Round 1\n- [high] a -- fixed `abcdef1`.\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            None,
+        ),
+        (
+            "## Round 1\n- [high] a\n## Round 2\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "is empty",
+        ),
+        ("## Round 1\nNo findings.\nOpen CRITICAL/HIGH/MEDIUM: 0\n", None),
+        (
+            "## Round 2\n- [low] a\n## Round 1\n- [low] b\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "strictly increase",
+        ),
+    ],
+)
+def test_review_report_round_ordering_and_trailing_markup(
+    body: str, error: str | None
+) -> None:
+    guard = _load_guard()
+    text = _REPORT_HEAD + body
+    if error is None:
+        guard._check_review_findings("r.md", text)
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            guard._check_review_findings("r.md", text)

@@ -105,7 +105,7 @@ REVIEW_FINDING_RES = (
     ),
 )
 REVIEW_DISPOSITION_RE = re.compile(
-    r"(?:--|—)\s*(?:fixed\s+[0-9a-f]{7,40}|rejected:\s*.*[A-Za-z].*?)\s*$",
+    r"(?:--|—)\s*(?:fixed\s+`?[0-9a-f]{7,40}|rejected:\s*.*[A-Za-z].*?)[\s`*_.)\]]*$",
     re.IGNORECASE,
 )
 REVIEW_OPEN_RE = re.compile(r"^\s*Open CRITICAL/HIGH/MEDIUM:\s*(\d+)\b", re.MULTILINE)
@@ -727,6 +727,12 @@ def _check_review_findings(rel: str, text: str) -> None:
     for idx, line in enumerate(lines):
         round_match = REVIEW_ROUND_RE.match(line)
         if round_match:
+            if last_round and int(round_match.group(1)) <= int(last_round):
+                msg = (
+                    f"--review-report {rel} line {idx + 1}: Round {round_match.group(1)} follows Round "
+                    f"{last_round}; round numbers must strictly increase"
+                )
+                raise RuntimeError(msg)
             last_start = idx
             last_round = round_match.group(1)
     if last_start < 0:
@@ -734,6 +740,15 @@ def _check_review_findings(rel: str, text: str) -> None:
             f"--review-report {rel} has no `## Round N` section; structure the report as one `## Round N` "
             "section per review round, each finding a line `- [critical|high|medium|important|low|nit] "
             "<text> -- fixed <sha> | rejected: <reason> | deferred: <reason>` (see docs/pr-shipping-protocol.md)"
+        )
+        raise RuntimeError(msg)
+    body = [
+        x for x in lines[last_start + 1 :] if x.strip() and not REVIEW_OPEN_RE.match(x)
+    ]
+    if not body:
+        msg = (
+            f"--review-report {rel} Round {last_round} (line {last_start + 1}) is empty; list its findings, "
+            "or write `No findings.` under it"
         )
         raise RuntimeError(msg)
     undisposed: list[tuple[int, str, str]] = []
