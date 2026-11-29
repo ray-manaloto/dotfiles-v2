@@ -246,10 +246,16 @@ if [[ ${capture_on_failure} -eq 1 ]]; then
 	# fork so no signal falls into a window with the default action; `child` is empty until then.
 	child=""
 	got_signal=0
+	pending_signal=""
 	# shellcheck disable=SC2329 # invoked from the traps below.
 	forward() {
 		got_signal=1
-		[[ -n ${child} ]] && kill "-$1" "${child}" 2>/dev/null
+		if [[ -n ${child} ]]; then
+			kill "-$1" "${child}" 2>/dev/null
+		else
+			# Arrived before the fork finished: re-send it as soon as the child exists.
+			pending_signal="$1"
+		fi
 		return 0
 	}
 	trap 'forward TERM' TERM
@@ -257,6 +263,9 @@ if [[ ${capture_on_failure} -eq 1 ]]; then
 	trap 'forward INT' INT
 	"${bin}" "$@" <&0 &
 	child=$!
+	if [[ -n ${pending_signal} ]]; then
+		kill "-${pending_signal}" "${child}" 2>/dev/null || true
+	fi
 	# `wait` is the authority on the exit status (bash reaps children asynchronously, so kill -0
 	# cannot tell exited from running). A trapped signal makes `wait` return early with 128+N;
 	# only then wait again, which returns the child's saved status even if it was reaped meanwhile.

@@ -1266,9 +1266,10 @@ def test_vb_wrapper_rate_limits_captures(tmp_path: Path) -> None:
 def test_vb_wrapper_capture_never_delays_the_caller(tmp_path: Path) -> None:
     entry, env, log = _capture_fixture(tmp_path, "exit 1", vm=True)
     slow = Path(env["VB_TAILSCALE_BIN"])
-    slow.write_text(
-        "#!/bin/sh\nsleep 3\n" + slow.read_text(encoding="utf-8").split("\n", 1)[1]
-    )
+    # Only netcheck is slow (3s), so the background capture still lands well inside the wait.
+    stub = slow.read_text(encoding="utf-8")
+    assert "netcheck) printf" in stub
+    slow.write_text(stub.replace("netcheck) printf", "netcheck) sleep 3; printf"))
     t0 = time.monotonic()
     # Inside $(...): the substitution must not wait for the background netcheck.
     res = subprocess.run(

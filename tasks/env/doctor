@@ -519,6 +519,17 @@ GUEST
 	# shellcheck disable=SC2016 # ${HOME} must expand inside the guest, not on the host.
 	warn_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc 'cd "${HOME}/dev/dotfiles-v2" && python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest' 2>/dev/null || true)"
 	parity_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
+	# Warn-only canary for the VM's userspace tailscaled proxy path. vb itself prefers the direct
+	# route (#196), so a broken proxy path would otherwise stay invisible and the wrapper's
+	# failure capture would never fire; forcing the proxy here exercises both.
+	local canary
+	# shellcheck disable=SC2016 # $? expands inside the guest shell.
+	canary="$(tart exec "${vm_name}" /bin/bash -lc 'VB_ROUTE=proxy timeout 25 vb whoami >/dev/null 2>&1; echo "rc=$?"' 2>/dev/null </dev/null || true)"
+	case "${canary}" in
+	rc=0) ;;
+	"") printf 'WARN  %-6s  %s\n' "vm" "vb-proxy-canary probe unavailable (no output from the guest)" ;;
+	*) printf 'WARN  %-6s  %s\n' "vm" "vb-proxy-canary: vb through the VM's tailscaled proxy failed (${canary}); vb still works direct; path state is in ~/.local/state/vb-route/failures.log" ;;
+	esac
 }
 
 run_doctor_target() {
