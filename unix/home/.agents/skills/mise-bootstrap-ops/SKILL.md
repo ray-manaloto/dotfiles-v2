@@ -137,3 +137,25 @@ description: >-
   `docker buildx build --load --sbom=true --provenance=mode=max --metadata-file`
   to persist BuildKit provenance and SBOM attestation metadata atomically under
   `$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-<target>.metadata.json`.
+
+## 8. `[dotfiles]` JSON/TOML Merge Fragments
+
+- **Arrays replace, objects merge:** a `"<file>/<frag>" = { source, merge = true }`
+  fragment deep-merges objects but replaces any array it declares. A fragment
+  that sets `hooks.UserPromptSubmit` drops every live entry in that array, so
+  carry each existing entry (for example the `jouet` hook) in the fragment.
+
+- **`permissions` on a fragment applies only when it creates the file:** an
+  existing target (agy writes a 0-byte, `0644` `mcp_config.json` on first
+  sign-in) keeps its mode. Add a whole-file permissions-only entry next to the
+  fragment to tighten it on every apply:
+
+  ```toml
+  "~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp-openwiki.json", merge = true, permissions = "0600" }
+  "~/.gemini/config/mcp_config.json" = { permissions = "0600" }
+  ```
+
+- **Probe merges in a scratch `HOME` first:** point `HOME`, `MISE_CONFIG_DIR`,
+  `MISE_GLOBAL_CONFIG_FILE` and `MISE_TRUSTED_CONFIG_PATHS` at a temp dir and
+  run `mise dot apply` from a neutral cwd (a repo's untrusted `mise.local.toml`
+  otherwise fails the run), then inspect the merged file and its mode.
