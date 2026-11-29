@@ -15,6 +15,8 @@ keywords:
   - --scope
   - usage_owner
   - secret/set
+  - secret
+  - set
 
 safe_patterns:
   # The only exemption from secret-set-direct: one read of the script. dcg tests safe patterns per
@@ -39,23 +41,25 @@ destructive_patterns:
       which can change secrets in every project. Only the owner uses it, from
       their own terminal. Ask the owner to run the command (a `!` one-liner).
   - name: secret-set-owner
-    pattern: (?:^|[;&|(\s])(?:mise\s+(?:-\S+\s+)*run\s+)?secret:set\b[^|;&\n]*\s--owner\b
+    pattern: (?:^|[;&|(\s])(?:mise\s+(?:-\S+\s+)*run\s+)?['"]?secret:[^\s|;&]*(?:[^|;&\n]|\\\n)*\s['"]?--owner\b
     severity: critical
-    description: Blocking `secret:set --owner` from an agent.
+    description: Blocking `secret:<any task or glob> --owner` from an agent.
     explanation: >-
       --owner writes with the owner's full-access Doppler login. Hand the owner
       the exact one-liner instead.
   - name: secret-set-owner-env
-    pattern: \busage_owner\s*=
+    pattern: \busage_owner\b
     severity: critical
-    description: Blocking `usage_owner=`, the environment form of `secret:set --owner`.
+    description: Blocking any mention of `usage_owner`, the environment form of `secret:set --owner`.
     explanation: >-
       mise passes flags to tasks as usage_* variables, so setting usage_owner
-      directly selects the owner login without the --owner flag. Hand the
-      owner the one-liner instead.
+      (`=`, `read`, `printf -v`, `${..:=}`, `declare`, `export`, ...) selects
+      the owner login without the --owner flag. No agent command needs the
+      word; read the script with the editor's read tool or `sed -n N,Mp`.
+      Hand the owner the one-liner instead.
   - name: secret-set-direct
     # Any mention of the script, except the whole-line reads in safe_patterns (secret-set-read).
-    pattern: tasks/secret/set\b
+    pattern: \bsecret/set(?![\w.-])
     severity: high
     description: Blocking direct execution of the secret:set task script.
     explanation: >-
@@ -74,6 +78,34 @@ destructive_patterns:
       Read the script with one command on its own line (no pipes, ;, &&,
       redirects or $(...)), or use the editor's read tool. Stage it with a
       lone `git add <script>`, then commit in a separate command.
+  - name: secret-set-obfuscated
+    # The script path written so the literal `tasks/secret/set` never appears: a glob, variable, quote,
+    # bracket, brace or backslash in the first segment after `secret/` (s?t, s*, $X, 'set', se''t, [s]et),
+    # `secret//set`, `secret/./set`, `secret/../`, or the same characters in the directory right after `tasks/`.
+    pattern: secret/(?:/|\.{1,2}(?:/|\s|$)|[^\s/]*(?:[*?$\[\]{}\\]|['"][^\s;&|]))|\btasks/[^\s/]*[*?$\[\]{}'"\\][^\s/]*/|[$`][A-Za-z_{(][^\s]*/set(?:[\s;&|)"'`]|$)
+    severity: high
+    description: Blocking a glob, variable, quote or escape in a path under tasks/secret/.
+    explanation: >-
+      Spell the script path out literally so the guard can see it, or run
+      `mise run secret:set`. Glob-listing the directory (`ls tasks/secret/*`)
+      is blocked too; list the directory itself (`ls tasks/secret`).
+  - name: secret-set-cd
+    # `cd <dir>/tasks/secret && ./set` never names the script path.
+    pattern: \b(?:cd|pushd)(?:\s+-\S+)*\s+['"]?[^\s;&|]*\btasks/secret/*\.?['"]?(?:\s|;|&|\||$)
+    severity: high
+    description: Blocking cd/pushd into a secret directory, which lets the script run as ./set.
+    explanation: >-
+      Use an absolute path or `git -C` instead of changing into the task
+      directory, and run the task as `mise run secret:set`.
+  - name: secret-set-bare
+    # A bare `./set` or `<shell> [flags] set` (bash, sh, zsh, dash, ksh, source, `.`), however the directory
+    # was reached (cd -P, pushd, env -C, a variable); a globbed relative script (`bash s*`, `./s?t`) on a line that
+    # mentions secret is blocked too.
+    pattern: (?:^|[;&|(\s'"`])(?:\./set|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?['"]?set['"]?)(?:\s|$)|secret[^\n]*(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:(?:s[^\s/]*)?[*?\[\\{]|s[^\s/]*['"$])|(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:(?:s[^\s/]*)?[*?\[\\{]|s[^\s/]*['"$])[^\n]*secret
+    severity: high
+    description: Blocking a bare ./set or `bash set`, which runs the secret:set script from the current directory.
+    explanation: >-
+      Run the task as `mise run secret:set`, which parses its flags.
   - name: doppler-scope-flag
     pattern: (?:^|[;&|(\s])doppler\b[^|;&\n]*\s--scope\b
     severity: high

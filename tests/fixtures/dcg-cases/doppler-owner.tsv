@@ -75,3 +75,111 @@ deny	cat unix/home/.config/mise/tasks/secret/set\nbash unix/home/.config/mise/ta
 # dcg checks each line of a multi-line command on its own: a lone read followed by an unrelated line
 # is the same as two separate commands, so it passes; a later line that runs the script is still denied.
 allow	cat unix/home/.config/mise/tasks/secret/set\nls
+# Gap 1 (#221): the script path written another way (cd, glob, variable, quote, bracket, brace, backslash).
+deny	cd unix/home/.config/mise/tasks/secret && ./set FOO	secret-set-cd
+deny	cd unix/home/.config/mise/tasks/secret; bash set FOO
+deny	cd unix/home/.config/mise/tasks/secret && bash ./set
+deny	cd /repo/secret && ./set FOO
+deny	pushd unix/home/.config/mise/tasks/secret && ./set
+deny	bash unix/home/.config/mise/tasks/secret/s?t	secret-set-obfuscated
+deny	bash unix/home/.config/mise/tasks/secret/s*
+deny	bash unix/home/.config/mise/tasks/secret/$X
+deny	bash unix/home/.config/mise/tasks/secret/${X}
+deny	bash unix/home/.config/mise/tasks/secret/'set'
+deny	bash unix/home/.config/mise/tasks/secret/"set"
+deny	bash unix/home/.config/mise/tasks/secret/se''t
+deny	bash unix/home/.config/mise/tasks/secret/[s]et
+deny	bash unix/home/.config/mise/tasks/secret/{set,x}
+deny	bash unix/home/.config/mise/tasks/secret/s\et
+deny	bash unix/home/.config/mise/tasks/secret/*	secret-set-obfuscated
+deny	bash unix/home/.config/mise/tasks/secret//set
+deny	bash unix/home/.config/mise/tasks/secret/./set
+deny	bash unix/home/.config/mise/tasks/secret/../secret/set
+deny	bash unix/home/.config/mise/tasks/s*/set
+deny	bash unix/home/.config/mise/tasks/sec?ret/set
+deny	bash unix/home/.config/mise/tasks/{secret}/set
+deny	bash unix/home/.config/mise/tasks/$D/set
+deny	cd -P unix/home/.config/mise/tasks/secret && /bin/bash set FOO
+deny	cd unix/home/.config/mise/tasks/secret/. && bash -x set
+deny	cd unix/home/.config/mise/tasks/sec* && ./set
+deny	cd "unix/home/.config/mise/tasks/secret" && source set
+deny	cd unix/home/.config/mise/tasks && cd s?cret && ./set
+deny	D=unix/home/.config/mise/tasks/secret; ./set FOO	secret-set-bare
+deny	D=unix/home/.config/mise/tasks/secret; bash set FOO	secret-set-bare
+deny	bash tasks/secret/s?t
+allow	ls tasks/secret
+allow	cd ~/dev/my-secret && ls
+allow	git push set secret-branch
+allow	ls unix/home/.config/mise/tasks/secret
+allow	cd unix/home/.config/mise/tasks && ls
+allow	cd tasks/secret_scan && ls
+allow	git grep -n usage_ docs
+allow	git grep -n owner docs
+# Gap 2 (#221): usage_owner set or exported without an `=` (any mention of the word is blocked).
+deny	read usage_owner	secret-set-owner-env
+# dcg treats printf/echo/git-grep arguments as data and quick-rejects before any pack runs, so a pack
+# cannot block `printf -v usage_owner true` (nothing runs the script unless another rule fires).
+allow	printf -v usage_owner true
+deny	: "${usage_owner:=true}"	secret-set-owner-env
+deny	declare usage_owner	secret-set-owner-env
+deny	export usage_owner	secret-set-owner-env
+deny	typeset usage_owner	secret-set-owner-env
+deny	local usage_owner	secret-set-owner-env
+deny	mapfile usage_owner	secret-set-owner-env
+deny	readarray -t usage_owner	secret-set-owner-env
+deny	env usage_owner=true mise run secret:set FOO	secret-set-owner-env
+allow	git grep usage_owner
+allow	echo usage_owner
+# Review round 2: forms with no `set` or `secret/` keyword, env -C, $(pwd)/set, and quoted harmless paths.
+deny	cd unix/home/.config/mise/tasks/secret && bash s*
+deny	cd unix/home/.config/mise/tasks/secret && ./s?t FOO
+deny	cd tasks/secret && bash ./s[e]t
+deny	bash -c "cd unix/home/.config/mise/tasks/secret && ./s?t"
+deny	env -C unix/home/.config/mise/tasks/secret bash ./s?t
+deny	cd unix/home/.config/mise/tasks/secret; /usr/bin/env bash ./s?t
+deny	bash $(pwd)/set
+deny	cd -- /x/tasks/secret && ./set
+allow	cat "unix/home/.config/mise/tasks/secret/README"
+allow	ls "unix/home/.config/mise/tasks/secret/"
+allow	cat '/home/u/my-secret/notes.txt'
+allow	bash scripts/build.sh
+allow	bash set-env.sh
+allow	git commit -m "fix usage_owner"
+# Review round 3: script reached without the tasks/ prefix, quoted names, quoted secret:set.
+deny	cd unix/home/.config/mise/tasks && bash secret/set
+deny	cd tasks && sh secret/set
+deny	bash ./secret/set FOO	secret-set-direct
+deny	bash ../secret/set
+deny	source secret/set
+deny	. secret/set
+deny	env -C unix/home/.config/mise/tasks bash secret/set
+deny	env -C unix/home/.config/mise/tasks/secret bash ./"set"
+deny	env -C unix/home/.config/mise/tasks/secret bash "./set"
+deny	env -C unix/home/.config/mise/tasks/secret bash ./'set'
+deny	env -C unix/home/.config/mise/tasks/secret bash ./?et
+deny	env -C unix/home/.config/mise/tasks/secret bash ./*
+deny	mise run 'secret:set' --owner	secret-set-owner
+deny	mise run "secret:set" FOO --owner	secret-set-owner
+allow	git checkout -b feature/set-up
+# Review round 4: quoted variable paths, nested shells in -c strings, quoted --owner.
+deny	bash "$D/set" FOO
+deny	bash "${D}/set" FOO
+deny	. "$D/set"
+deny	source "$PWD/set"
+deny	bash "$(pwd)/set"
+deny	bash $D/set;ls
+deny	env -C unix/home/.config/mise/tasks/secret bash -c 'bash ./set FOO'
+deny	mise run 'secret:*' FOO --owner	secret-set-owner
+deny	mise run secret:s?t FOO --owner	secret-set-owner
+deny	mise run secret:delete FOO --owner	secret-set-owner
+deny	mise run secret:set FOO \\n  --owner	secret-set-owner
+allow	mise run secret:set FOO\nls --owner
+allow	mise run secret:list
+allow	mise run secret:set FOO --replace
+deny	mise run secret:set FOO "--owner"	secret-set-owner
+deny	mise run secret:set FOO '--owner'	secret-set-owner
+# Review round 5: ordinary shell -c and doc paths stay allowed; pin which tools count as data.
+allow	bash -c 'doppler secrets --only-names'
+allow	cat docs/secret/set-up.md
+allow	rg usage_owner
+deny	env -C unix/home/.config/mise/tasks/secret bash ./s''et FOO
