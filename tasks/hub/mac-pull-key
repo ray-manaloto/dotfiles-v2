@@ -100,8 +100,8 @@ PY
 # Prove the alias works non-interactively from the hub, the way AgentsView calls it.
 if ssh -o BatchMode=yes "${host}" "ssh -T -o BatchMode=yes -o ConnectTimeout=10 -- '${alias_name}' sh -c 'uname -s'" </dev/null | grep -qx Darwin; then
 	echo "PASS  hub:mac-pull-key: ${host} reaches this Mac as ${alias_name}"
-	echo "next: test a scratch-archive sync first (AGENTSVIEW_DATA_DIR=<dir> agentsview sync) and confirm the Mac host goes green;"
-	echo "      only then wire the live hub with: mise run hub:up --mac-ssh ${alias_name}"
+	echo "next: optionally test a scratch-archive sync (AGENTSVIEW_DATA_DIR=<dir> agentsview sync); the next hub:up wires the live pull"
+	echo "      by itself for the default alias (a custom alias needs: mise run hub:up --mac-ssh ${alias_name})"
 else
 	echo "FAIL  hub:mac-pull-key: ${host} cannot ssh to ${alias_name}" >&2
 	exit 1
