@@ -51,7 +51,8 @@ alone is not caught (it does nothing unless the script then runs). Other spellin
 command substitution holding the directory or an interpreter other than a shell, are not covered.
 The rules are deliberately broad: a bare `./set` or `bash set` is blocked in any project, and so is
 any command line (`sed`, `awk`, `jouet commit --message`, ...) that contains the word `usage_owner`;
-write that word into commit text through a file.
+write that word into commit text through a file. Splitting the word itself with quotes or backslashes
+(`usage_own""er`) is not caught: the guard is a screen on honest agent commands, not a sandbox.
 
 ## `secret:set --replace` fails closed
 

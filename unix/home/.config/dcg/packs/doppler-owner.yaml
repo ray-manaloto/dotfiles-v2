@@ -41,7 +41,7 @@ destructive_patterns:
       which can change secrets in every project. Only the owner uses it, from
       their own terminal. Ask the owner to run the command (a `!` one-liner).
   - name: secret-set-owner
-    pattern: (?:^|[;&|(\s])(?:mise\s+(?:-\S+\s+)*run\s+)?['"]?secret:set\b[^|;&\n]*\s--owner\b
+    pattern: (?:^|[;&|(\s])(?:mise\s+(?:-\S+\s+)*run\s+)?['"]?secret:set\b[^|;&\n]*\s['"]?--owner\b
     severity: critical
     description: Blocking `secret:set --owner` from an agent.
     explanation: >-
@@ -82,7 +82,7 @@ destructive_patterns:
     # The script path written so the literal `tasks/secret/set` never appears: a glob, variable, quote,
     # bracket, brace or backslash in the first segment after `secret/` (s?t, s*, $X, 'set', se''t, [s]et),
     # `secret//set`, `secret/./set`, `secret/../`, or the same characters in the directory right after `tasks/`.
-    pattern: secret/(?:/|\.{1,2}(?:/|\s|$)|[^\s/]*(?:[*?$\[\]{}\\]|['"][^\s;&|]))|\btasks/[^\s/]*[*?$\[\]{}'"\\][^\s/]*/|\$[A-Za-z_{(][^\s]*/set(?:\s|$)
+    pattern: secret/(?:/|\.{1,2}(?:/|\s|$)|[^\s/]*(?:[*?$\[\]{}\\]|['"][^\s;&|]))|\btasks/[^\s/]*[*?$\[\]{}'"\\][^\s/]*/|[$`][A-Za-z_{(][^\s]*/set(?:[\s;&|)"'`]|$)
     severity: high
     description: Blocking a glob, variable, quote or escape in a path under tasks/secret/.
     explanation: >-
@@ -101,7 +101,7 @@ destructive_patterns:
     # A bare `./set` or `<shell> [flags] set` (bash, sh, zsh, dash, ksh, source, `.`), however the directory
     # was reached (cd -P, pushd, env -C, a variable); a globbed relative script (`bash s*`, `./s?t`) on a line that
     # mentions secret is blocked too.
-    pattern: (?:^|[;&|(\s])(?:\./set|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?['"]?set['"]?)(?:\s|$)|secret[^\n]*(?:^|[;&|(\s])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:s[^\s/]*)?[*?\[$'\"\\{]|(?:^|[;&|(\s])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:s[^\s/]*)?[*?\[$'\"\\{][^\n]*secret
+    pattern: (?:^|[;&|(\s'"`])(?:\./set|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?['"]?set['"]?)(?:\s|$)|secret[^\n]*(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:s[^\s/]*)?[*?\[$'\"\\{]|(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:s[^\s/]*)?[*?\[$'\"\\{][^\n]*secret
     severity: high
     description: Blocking a bare ./set or `bash set`, which runs the secret:set script from the current directory.
     explanation: >-

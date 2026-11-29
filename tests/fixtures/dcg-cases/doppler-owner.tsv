@@ -161,3 +161,13 @@ deny	env -C unix/home/.config/mise/tasks/secret bash ./*
 deny	mise run 'secret:set' --owner	secret-set-owner
 deny	mise run "secret:set" FOO --owner	secret-set-owner
 allow	git checkout -b feature/set-up
+# Review round 4: quoted variable paths, nested shells in -c strings, quoted --owner.
+deny	bash "$D/set" FOO
+deny	bash "${D}/set" FOO
+deny	. "$D/set"
+deny	source "$PWD/set"
+deny	bash "$(pwd)/set"
+deny	bash $D/set;ls
+deny	env -C unix/home/.config/mise/tasks/secret bash -c 'bash ./set FOO'
+deny	mise run secret:set FOO "--owner"	secret-set-owner
+deny	mise run secret:set FOO '--owner'	secret-set-owner
