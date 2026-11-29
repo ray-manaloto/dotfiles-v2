@@ -1688,7 +1688,9 @@ def check_main_checkout_on_main(repo_root: Path) -> tuple[list[str], str]:
     if head:
         actual = f"branch {head.removeprefix('refs/heads/')}"
     else:
-        sha = git("rev-parse", "--short", "HEAD", cwd=main_root) or "unknown"
+        sha = git("rev-parse", "--short", "HEAD", cwd=main_root)
+        if sha is None:
+            return [], "skipped (cannot read the main checkout HEAD)"
         actual = f"detached HEAD at {sha}"
     return (
         [

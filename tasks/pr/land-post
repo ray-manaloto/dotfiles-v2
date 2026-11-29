@@ -74,7 +74,8 @@ done <<<"${drift_out}"
 
 # 3d. Re-apply rendered dotfiles that differ after the fast-forward (e.g. a changed unix/home/.agents/AGENTS.md
 # renders into ~/.codex, ~/.zcode, ~/.hermes). Only from the main checkout on `main`, whose config ~/.config/mise
-# links to; fails closed (non-zero exit after the other steps) when entries still differ after the apply.
+# links to; when entries still differ after the apply it prints an ERROR and exits non-zero after the other steps
+# (shipkit reports a failed land-post hook as a warning, so read it).
 dot_rc=0
 dot_out="$(env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT -u DOTFILES_ALLOW_WORKTREE_DOTFILES \
 	MISE_YES=1 MAIN_ROOT="${main_root}" python3 -I -B -c '
