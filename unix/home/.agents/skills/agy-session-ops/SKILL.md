@@ -63,3 +63,18 @@ description: >-
 - Run `mise doctor project` (`agy-hc-send-guard`, `agy-pwf-guard`,
   `agy-interactive-questions`, `post-task-learn`, `agy-skill-cutoff`,
   `host-gemini-sync`) after editing any managed `.gemini/config/` file.
+
+## 4. Headless `agy --print` MCP Tool Calls
+
+- Print mode cannot answer a permission prompt, so an MCP tool call needs a
+  one-session allow rule in the exact `mcp(<server>/<tool>)` form:
+
+  ```sh
+  agy --print "Call the openwiki MCP tool openwiki_list_workspaces once" \
+    --output-format text \
+    --settings '{"permissions":{"allow":["mcp(openwiki/openwiki_list_workspaces)"]}}'
+  ```
+
+- `/mcp` and `/status` are interactive commands; use `agy mcp list` to see
+  configured servers, and a model prompt that calls the tool to prove agy can
+  spawn the server in its own environment.
