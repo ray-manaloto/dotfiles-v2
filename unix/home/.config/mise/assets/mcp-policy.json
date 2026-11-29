@@ -194,6 +194,14 @@
       "replacement": "coderabbit CLI for local review"
     },
     {
+      "name": "coderabbit@openai-curated-remote",
+      "kind": "plugin",
+      "harnesses": ["codex"],
+      "decision": "keep",
+      "reason": "The same CodeRabbit Codex plugin from the remote marketplace, which every host has (the desktop app's openai-curated exists only on a Mac host with ChatGPT installed). As reviewed at 1.1.4 it ships one skill (coderabbit-review) and no MCP server or hooks.",
+      "replacement": "coderabbit CLI for local review"
+    },
+    {
       "name": "plugin:coderabbit:coderabbit",
       "kind": "server",
       "harnesses": ["claude"],

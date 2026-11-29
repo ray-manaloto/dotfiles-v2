@@ -26,6 +26,8 @@ from pathlib import Path
 
 MISE_DIR = Path(__file__).resolve().parent.parent
 MANIFEST = MISE_DIR / "assets" / "reviewer-plugins.json"
+# Codex remote marketplaces: usable on every host, never listed by `marketplace list`.
+CODEX_REMOTE_MARKETPLACES = ("openai-curated-remote",)
 GUARD_LINE = "Disables the auto-approved Bash rewrite (dotfiles-v2 repowise guard)."
 GUARD_YAML = f"# {GUARD_LINE}\ndistill:\n  commands:\n    enabled: false\n"
 
@@ -235,8 +237,13 @@ def codex_state(codex: str) -> tuple[set[str], set[str]]:
     mps = data.get("marketplaces", []) if isinstance(data, dict) else []
     names = {str(m.get("name")) for m in mps if isinstance(m, dict)}
     installed: set[str] = set()
-    for mp in names:
-        data = _json([codex, "plugin", "list", "-m", mp, "--json"])
+    # Remote marketplaces are absent from `marketplace list`, and the unfiltered `plugin list` omits
+    # the desktop app's openai-curated, so query each marketplace by name, remote ones included.
+    for argv in [
+        ["plugin", "list", "-m", mp, "--json"]
+        for mp in sorted(names | set(CODEX_REMOTE_MARKETPLACES))
+    ]:
+        data = _json([codex, *argv])
         for p in (data.get("installed") or []) if isinstance(data, dict) else []:
             if (
                 isinstance(p, dict)

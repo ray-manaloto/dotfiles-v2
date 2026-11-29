@@ -61,7 +61,7 @@
       "tokeneconomizer": "microsoft/TokenEconomizer"
     },
     "plugins": [
-      "coderabbit@openai-curated",
+      "coderabbit@openai-curated-remote",
       "codex@repowise",
       "egm@egm",
       "fleet-agents@ray-manaloto-skills",
