@@ -8,6 +8,7 @@ config that enables only that pack (dcg's core packs stay on), and the `Decision
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -38,7 +39,9 @@ def decision(dcg: str, config: Path, command: str) -> str:
     for line in (proc.stdout + proc.stderr).splitlines():
         if line.strip().startswith("Decision:"):
             return line.split(":", 1)[1].strip().lower()
-    return "unknown"
+    # No verdict means dcg itself failed (bad config, crash): report that, not a want/got mismatch.
+    tail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or [""]
+    return f"no decision (exit {proc.returncode}: {tail[0][:200]})"
 
 
 def check(dcg: str, table: Path) -> int:
@@ -49,8 +52,10 @@ def check(dcg: str, table: Path) -> int:
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp) / "dcg.toml"
+        # json.dumps yields a valid TOML basic string (quotes and backslashes escaped).
         config.write_text(
-            f'[packs]\nenabled = ["{pack_id(pack)}"]\ncustom_paths = ["{pack}"]\n',
+            f"[packs]\nenabled = [{json.dumps(pack_id(pack))}]\n"
+            f"custom_paths = [{json.dumps(str(pack))}]\n",
             encoding="utf-8",
         )
         for n, raw in enumerate(table.read_text(encoding="utf-8").splitlines(), 1):

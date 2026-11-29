@@ -31,8 +31,26 @@ allow	sed -n '1,20p' unix/home/.config/mise/tasks/secret/set
 allow	grep -n owner unix/home/.config/mise/tasks/secret/set
 allow	git diff -- unix/home/.config/mise/tasks/secret/set
 allow	git -C /repo show HEAD:unix/home/.config/mise/tasks/secret/set
-allow	git add unix/home/.config/mise/tasks/secret/set docs/secrets.md
-allow	git diff -- unix/home/.config/mise/tasks/secret/set tasks/py/doppler_token_lint.py
+allow	git add unix/home/.config/mise/tasks/secret/set
+allow	git add -- unix/home/.config/mise/tasks/secret/set
+allow	wc -l unix/home/.config/mise/tasks/secret/set
+allow	tail -n 20 unix/home/.config/mise/tasks/secret/set
+allow	grep -nE USAGE unix/home/.config/mise/tasks/secret/set
+deny	git add unix/home/.config/mise/tasks/secret/set docs/secrets.md
+deny	git diff -- unix/home/.config/mise/tasks/secret/set tasks/py/doppler_token_lint.py
+deny	cat ~/.local/state/doppler-owner/token unix/home/.config/mise/tasks/secret/set
+deny	grep -r tok ~/.local/state/doppler-owner unix/home/.config/mise/tasks/secret/set
+deny	git diff -- unix/home/.config/mise/tasks/secret/set ~/.local/state/doppler-owner/token
+deny	cat /etc/passwd unix/home/.config/mise/tasks/secret/set
+deny	sed -n 1p -i unix/home/.config/mise/tasks/secret/set
+deny	sed -n 1,2p --in-place unix/home/.config/mise/tasks/secret/set
+deny	sed -n 1p -i.bak unix/home/.config/mise/tasks/secret/set
+deny	sed -n 1p unix/home/.config/mise/tasks/secret/set -i
+deny	git add -A unix/home/.config/mise/tasks/secret/set
+deny	git add -f unix/home/.config/mise/tasks/secret/set
+deny	grep -f /tmp/p unix/home/.config/mise/tasks/secret/set
+deny	cat unix/home/.config/mise/tasks/secret/set --owner
+deny	head -c 99 unix/home/.config/mise/tasks/secret/set
 deny	cd /repo && sed -n 1,9p unix/home/.config/mise/tasks/secret/set
 allow	mise run secret:set FOO
 allow	mise run secret:set FOO --replace --project agent-containers --config prd

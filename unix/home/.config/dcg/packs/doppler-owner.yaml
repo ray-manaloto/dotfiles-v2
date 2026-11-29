@@ -23,8 +23,9 @@ safe_patterns:
   # `cd <dir> && cat <script>` stays blocked; use an absolute path or `git -C`. The lookahead keeps
   # it to command lines that name the script.
   - name: secret-set-read
-    pattern: ^(?=[^\n]*tasks/secret/set\b)\s*(?:cat|head|tail|wc|grep|sed\s+-n\s+'?[0-9]+(?:,[0-9]+)?p'?|git(?:\s+-C\s+[A-Za-z0-9_./~-]+)?\s+(?:diff|show|log|blame|add))(?:\s+[A-Za-z0-9_./~:@+-]+)*\s*$
-    description: Allow a single whole-line read (or git add) of the secret:set script.
+    # The script is the only operand and comes last; flags are a fixed list (no -i, -f, -A, ...).
+    pattern: ^(?![^\n]*doppler-owner)\s*(?:cat|wc\s+-l|(?:head|tail)(?:\s+-n)?(?:\s+-?[0-9]+)?|sed\s+-n\s+'?[0-9]+(?:,[0-9]+)?p'?|grep(?:\s+-[nicvwE]+)*\s+(?:'[A-Za-z0-9_ .:]+'|[A-Za-z0-9_.:]+)|git(?:\s+-C\s+[A-Za-z0-9_./~-]+)?\s+(?:(?:diff|log|blame)(?:\s+--)?|show|add(?:\s+--)?))\s+(?:[A-Za-z0-9_~^]+:)?(?:[A-Za-z0-9_.~/][A-Za-z0-9_.~/-]*)?tasks/secret/set\s*$
+    description: Allow a single whole-line read (or git add) of the secret:set script and nothing else.
 
 destructive_patterns:
   - name: doppler-owner-scope
