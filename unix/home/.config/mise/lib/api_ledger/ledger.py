@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import signal
 import stat
 import time
@@ -26,6 +27,8 @@ from pydantic import ValidationError
 from dotfiles_py.generated.api_ledger_schema import (
     ApiCapsConfig,
     ApiCostSource,
+    ApiGroupCap,
+    ApiGroupSpend,
     ApiLedgerEntry,
     ApiLedgerEntryKind,
     ApiLedgerErrorCode,
@@ -42,6 +45,7 @@ from dotfiles_py.time_ns import now_ns_pair
 LOCK_TIMEOUT_SEC = 10.0
 CENT = 1e-9  # float tolerance when comparing against a cap
 STOP_FILE = "STOP"
+GROUP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 
 
 class LedgerError(RuntimeError):
@@ -74,6 +78,25 @@ def load_caps(path: Path) -> ApiCapsConfig:
         ) from None
 
 
+def load_groups(path: Path) -> dict[str, ApiGroupCap]:
+    """Read the optional `[groups.<name>]` sub-caps; a malformed table refuses every run."""
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8")).get("groups", {})
+        if not isinstance(data, dict):
+            raise ValueError("[groups] must be a table of tables")
+        groups = {}
+        for name, table in data.items():
+            if not GROUP_NAME.fullmatch(name):
+                raise ValueError(f"bad group name {name!r}")
+            groups[name] = ApiGroupCap.model_validate(table)
+        return groups
+    except (OSError, tomllib.TOMLDecodeError, ValidationError, ValueError) as exc:
+        raise LedgerError(
+            ApiLedgerErrorCode.ERR_CAP_UNSET,
+            f"cannot read cap groups from {path}: {exc}",
+        ) from None
+
+
 def cap_for(caps: ApiCapsConfig, pool: ApiPool) -> float:
     return float(getattr(caps, pool.value))
 
@@ -86,10 +109,17 @@ class PoolState:
         self.month = month
         self.settled_usd = 0.0
         self.open_runs: dict[str, ApiOpenRun] = {}
+        self.group_settled_usd: dict[str, float] = {}
 
     @property
     def reserved_usd(self) -> float:
         return sum(r.budget_usd for r in self.open_runs.values())
+
+    def group_reserved_usd(self, group: str) -> float:
+        return sum(r.budget_usd for r in self.open_runs.values() if r.group == group)
+
+    def group_open_runs(self, group: str) -> int:
+        return sum(1 for r in self.open_runs.values() if r.group == group)
 
 
 class Ledger:
@@ -207,6 +237,7 @@ class Ledger:
         month: str,
         *,
         label: str | None = None,
+        group: str | None = None,
         budget_usd: float | None = None,
         pid: int | None = None,
         pid_create_time: float | None = None,
@@ -221,6 +252,7 @@ class Ledger:
             pool=pool,
             month=month,
             label=label,
+            group=group,
             budget_usd=budget_usd,
             pid=pid,
             pid_create_time=pid_create_time,
@@ -244,6 +276,7 @@ class Ledger:
         month = month or current_month()
         st = PoolState(pool=pool, month=month)
         reserved: dict[str, str] = {}
+        groups: dict[str, str | None] = {}
         settled: set[str] = set()
 
         def corrupt(message: str) -> None:
@@ -259,12 +292,14 @@ class Ledger:
                     corrupt(f"{pool.value}: run {e.run_id} has no finite budget")
                     continue
                 reserved[e.run_id] = e.month
+                groups[e.run_id] = e.group
                 if e.month == month:
                     st.open_runs[e.run_id] = ApiOpenRun(
                         run_id=e.run_id,
                         pool=pool,
                         budget_usd=float(e.budget_usd),
                         label=e.label,
+                        group=e.group,
                     )
             elif e.run_id not in reserved:
                 corrupt(
@@ -284,6 +319,10 @@ class Ledger:
                 if reserved[e.run_id] == month:
                     st.open_runs.pop(e.run_id, None)
                     st.settled_usd += float(e.actual_usd or 0.0)
+                    if (g := groups[e.run_id]) is not None:
+                        st.group_settled_usd[g] = st.group_settled_usd.get(
+                            g, 0.0
+                        ) + float(e.actual_usd or 0.0)
         return st
 
     def stopped(self) -> bool:
@@ -309,6 +348,26 @@ class Ledger:
             )
         return out
 
+    def group_spend(self, groups: dict[str, ApiGroupCap]) -> list[ApiGroupSpend]:
+        out = []
+        for name, g in sorted(groups.items()):
+            st = self.state(g.pool)
+            settled = st.group_settled_usd.get(name, 0.0)
+            reserved = st.group_reserved_usd(name)
+            out.append(
+                ApiGroupSpend(
+                    group=name,
+                    pool=g.pool,
+                    month=st.month,
+                    cap_usd=float(g.cap_usd),
+                    settled_usd=round(settled, 6),
+                    reserved_usd=round(reserved, 6),
+                    remaining_usd=round(g.cap_usd - settled - reserved, 6),
+                    open_runs=st.group_open_runs(name),
+                )
+            )
+        return out
+
     # -- admission and settlement ----------------------------------------------------------
 
     def reserve(
@@ -317,7 +376,11 @@ class Ledger:
         budget_usd: float,
         caps: ApiCapsConfig,
         label: str | None = None,
+        *,
+        group: str | None = None,
+        groups: dict[str, ApiGroupCap] | None = None,
     ) -> str:
+        """Reserve under the pool cap and, with `group`, also under that group's sub-cap (same lock)."""
         if not (math.isfinite(budget_usd) and budget_usd > 0):
             raise LedgerError(
                 ApiLedgerErrorCode.ERR_INVALID_INPUT,
@@ -343,6 +406,27 @@ class Ledger:
                     f"pool {pool.value} {st.month}: ${committed:.2f} committed + ${budget_usd:.2f} "
                     f"would pass the ${cap:.2f} cap",
                 )
+            if group is not None:
+                g = (groups or {}).get(group)
+                if g is None or g.pool is not pool:
+                    raise LedgerError(
+                        ApiLedgerErrorCode.ERR_CAP_UNSET,
+                        f"group {group!r} has no sub-cap in pool {pool.value}; add [groups.{group}] to caps.toml",
+                    )
+                if g.cap_usd <= 0:
+                    raise LedgerError(
+                        ApiLedgerErrorCode.ERR_CAP_UNSET,
+                        f"group {group} has no monthly cap (0 = off)",
+                    )
+                used = st.group_settled_usd.get(group, 0.0) + st.group_reserved_usd(
+                    group
+                )
+                if used + budget_usd > g.cap_usd + CENT:
+                    raise LedgerError(
+                        ApiLedgerErrorCode.ERR_CAP_EXCEEDED,
+                        f"group {group} {st.month}: ${used:.2f} committed + ${budget_usd:.2f} "
+                        f"would pass the ${g.cap_usd:.2f} group cap",
+                    )
             run_id = uuid.uuid4().hex
             self._append(
                 self._entry(
@@ -352,6 +436,7 @@ class Ledger:
                     st.month,
                     budget_usd=budget_usd,
                     label=label,
+                    group=group,
                 )
             )
             return run_id

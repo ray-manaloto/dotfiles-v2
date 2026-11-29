@@ -113,6 +113,18 @@
           "maxLength": 120,
           "default": null
         },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApiGroupName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cap group the run reserved under, if any."
+        },
         "budget_usd": {
           "type": ["number", "null"],
           "exclusiveMinimum": 0,
@@ -220,6 +232,18 @@
           "type": ["string", "null"],
           "default": null
         },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApiGroupName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cap group the run reserved under, if any."
+        },
         "pid": {
           "type": ["integer", "null"],
           "minimum": 1,
@@ -280,6 +304,13 @@
           "items": {
             "$ref": "#/$defs/ApiPoolSpend"
           }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ApiGroupSpend"
+          },
+          "default": []
         },
         "signalled": {
           "type": "array",
@@ -362,6 +393,72 @@
           "items": {
             "$ref": "common/envelope.schema.json#/$defs/ReturnEntry"
           }
+        }
+      }
+    },
+    "ApiGroupName": {
+      "description": "Name of a cap group: a sub-cap that a set of runs in one pool shares.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,39}$"
+    },
+    "ApiGroupCap": {
+      "type": "object",
+      "description": "One `[groups.<name>]` table of caps.toml: a monthly sub-cap in USD inside one pool.",
+      "additionalProperties": false,
+      "required": ["pool", "cap_usd"],
+      "properties": {
+        "pool": {
+          "$ref": "#/$defs/ApiPool"
+        },
+        "cap_usd": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "ApiGroupSpend": {
+      "type": "object",
+      "description": "One cap group's spend for the current UTC month.",
+      "additionalProperties": false,
+      "required": [
+        "group",
+        "pool",
+        "month",
+        "cap_usd",
+        "settled_usd",
+        "reserved_usd",
+        "remaining_usd",
+        "open_runs"
+      ],
+      "properties": {
+        "group": {
+          "$ref": "#/$defs/ApiGroupName"
+        },
+        "pool": {
+          "$ref": "#/$defs/ApiPool"
+        },
+        "month": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "cap_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "settled_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "reserved_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "remaining_usd": {
+          "type": "number"
+        },
+        "open_runs": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }

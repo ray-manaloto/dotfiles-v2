@@ -11,6 +11,7 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     StrictStr,
+    StringConstraints,
 )
 
 from .common import envelope_schema
@@ -125,24 +126,6 @@ class ApiPoolSpend(BaseModel):
     open_runs: Annotated[StrictInt, Field(ge=0)]
 
 
-class ApiOpenRun(BaseModel):
-    """
-    A reservation that has not settled yet, with its child's identity once started.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        frozen=True,
-    )
-    run_id: Annotated[StrictStr, Field(pattern="^[0-9a-f]{32}$")]
-    pool: ApiPool
-    budget_usd: Annotated[StrictFloat, Field(ge=0.0)]
-    label: StrictStr | None = None
-    pid: Annotated[StrictInt | None, Field(ge=1)] = None
-    pid_create_time: StrictFloat | None = None
-
-
 class ApiStopSignal(StrEnum):
     """
     Signal api:stop sent to a paid run's process group.
@@ -168,6 +151,43 @@ class ApiSignalledRun(BaseModel):
     signal: ApiStopSignal
 
 
+class ApiGroupCap(BaseModel):
+    """
+    One `[groups.<name>]` table of caps.toml: a monthly sub-cap in USD inside one pool.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    pool: ApiPool
+    cap_usd: Annotated[StrictFloat, Field(ge=0.0)]
+
+
+class ApiGroupSpend(BaseModel):
+    """
+    One cap group's spend for the current UTC month.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    group: Annotated[StrictStr, Field(pattern="^[a-z][a-z0-9-]{0,39}$")]
+    """
+    Name of a cap group: a sub-cap that a set of runs in one pool shares.
+    """
+    pool: ApiPool
+    month: Annotated[StrictStr, Field(pattern="^[0-9]{4}-[0-9]{2}$")]
+    cap_usd: Annotated[StrictFloat, Field(ge=0.0)]
+    settled_usd: Annotated[StrictFloat, Field(ge=0.0)]
+    reserved_usd: Annotated[StrictFloat, Field(ge=0.0)]
+    remaining_usd: StrictFloat
+    open_runs: Annotated[StrictInt, Field(ge=0)]
+
+
 class ApiLedgerEntry(BaseModel):
     """
     One append-only line of a pool's ledger file.
@@ -186,6 +206,15 @@ class ApiLedgerEntry(BaseModel):
     UTC calendar month the reservation counts against.
     """
     label: Annotated[StrictStr | None, Field(max_length=120, min_length=1)] = None
+    group: (
+        Annotated[
+            str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,39}$", strict=True)
+        ]
+        | None
+    ) = None
+    """
+    Cap group the run reserved under, if any.
+    """
     budget_usd: Annotated[StrictFloat | None, Field(gt=0.0)] = None
     pid: Annotated[StrictInt | None, Field(ge=1)] = None
     pid_create_time: StrictFloat | None = None
@@ -213,6 +242,33 @@ class ApiLedgerEntry(BaseModel):
     """
 
 
+class ApiOpenRun(BaseModel):
+    """
+    A reservation that has not settled yet, with its child's identity once started.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    run_id: Annotated[StrictStr, Field(pattern="^[0-9a-f]{32}$")]
+    pool: ApiPool
+    budget_usd: Annotated[StrictFloat, Field(ge=0.0)]
+    label: StrictStr | None = None
+    group: (
+        Annotated[
+            str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,39}$", strict=True)
+        ]
+        | None
+    ) = None
+    """
+    Cap group the run reserved under, if any.
+    """
+    pid: Annotated[StrictInt | None, Field(ge=1)] = None
+    pid_create_time: StrictFloat | None = None
+
+
 class ApiSpendResponse(BaseModel):
     """
     api:spend and api:stop output: per-pool spend, the stop flag, and any runs signalled.
@@ -225,6 +281,7 @@ class ApiSpendResponse(BaseModel):
     )
     stopped: StrictBool
     pools: list[ApiPoolSpend]
+    groups: Annotated[list[ApiGroupSpend], Field(validate_default=True)] = []
     signalled: list[ApiSignalledRun]
     timestamp: Annotated[
         StrictStr,

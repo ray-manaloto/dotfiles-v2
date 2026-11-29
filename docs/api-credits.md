@@ -85,6 +85,12 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
   `0` turns a pool off, and a missing or invalid file refuses every run. Only the owner changes it.
   Each checkout reads its own copy while the ledger is per machine, so a cap change is a reviewed
   commit like any other.
+- **Cap groups.** A `[groups.<name>]` table in the same file (`pool`, `cap_usd`) is a monthly
+  sub-cap shared by a set of runs in one pool. `mise run api:run --group <name>` reserves against the
+  pool cap and the group cap under the same lock, and either one can refuse the run. A group that is
+  missing, in another pool, or set to `0` refuses the run. `openai-pilot` ($10 a month) holds the
+  D10 item 3 pilot: Decisions triage and the Responses autofix generator. `api:spend` lists each
+  group under its pool, and the doctor row warns at 80% of a group cap too.
 - **Admission.** Under one file lock, `api:run` reserves the whole `--budget-usd` in that pool's
   ledger for the current UTC month. It refuses the run if the reservation would pass the cap, if
   `api:stop` is in effect, or if the ledger is locked, unreadable or corrupt.

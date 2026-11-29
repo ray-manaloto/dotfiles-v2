@@ -23,6 +23,8 @@ from .agy_learn_schema import (
 from .api_ledger_schema import (
     ApiCapsConfig,
     ApiCostSource,
+    ApiGroupCap,
+    ApiGroupSpend,
     ApiLedgerEntry,
     ApiLedgerEntryKind,
     ApiLedgerErrorCode,
@@ -208,6 +210,8 @@ __all__ = [
     "AgySessionStatus",
     "ApiCapsConfig",
     "ApiCostSource",
+    "ApiGroupCap",
+    "ApiGroupSpend",
     "ApiLedgerEntry",
     "ApiLedgerEntryKind",
     "ApiLedgerErrorCode",

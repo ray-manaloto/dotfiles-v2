@@ -20,6 +20,7 @@ from api_ledger.ledger import (
     Ledger,
     LedgerError,
     load_caps,
+    load_groups,
     read_settle_report,
     stop_runs,
 )
@@ -67,6 +68,7 @@ def run_cmd(
     budget_usd: float,
     caps: Path,
     label: str | None = None,
+    group: str | None = None,
     state_dir: Path | None = None,
     json_out: JsonFlag = False,
 ) -> int:
@@ -98,7 +100,14 @@ def run_cmd(
         _emit(outcome, json_out)
         return 2
     try:
-        run_id = ledger.reserve(pool, budget_usd, load_caps(caps), label)
+        run_id = ledger.reserve(
+            pool,
+            budget_usd,
+            load_caps(caps),
+            label,
+            group=group,
+            groups=load_groups(caps) if group is not None else None,
+        )
     except LedgerError as exc:
         log.warning(
             "api_run_refused", pool=pool, budget_usd=budget_usd, error=exc.entry
@@ -261,9 +270,15 @@ def _spend_response(
         pools = ledger.spend(caps)
     except LedgerError as exc:
         errors.append(exc.entry)
+    groups = []
+    try:
+        groups = ledger.group_spend(load_groups(caps_path))
+    except LedgerError as exc:
+        errors.append(exc.entry)
     return ApiSpendResponse(
         stopped=ledger.stopped(),
         pools=pools,
+        groups=groups,
         signalled=signalled or [],
         timestamp=ts,
         timestamp_unix_ns=ns,
@@ -286,6 +301,12 @@ def _print_spend(resp: ApiSpendResponse) -> None:
         sys.stdout.write(
             f"{p.pool.value:<9} {p.month}  cap {cap:>8}  settled ${p.settled_usd:.2f}  "
             f"reserved ${p.reserved_usd:.2f} ({p.open_runs} open)  remaining ${max(p.remaining_usd, 0):.2f}\n"
+        )
+    for g in resp.groups:
+        cap = "off" if g.cap_usd <= 0 else f"${g.cap_usd:.2f}"
+        sys.stdout.write(
+            f"  group {g.group} ({g.pool.value})  cap {cap:>8}  settled ${g.settled_usd:.2f}  "
+            f"reserved ${g.reserved_usd:.2f} ({g.open_runs} open)  remaining ${max(g.remaining_usd, 0):.2f}\n"
         )
     for s in resp.signalled:
         sys.stdout.write(
@@ -315,6 +336,11 @@ def spend_cmd(
             if p.cap_usd > 0 and p.settled_usd + p.reserved_usd >= 0.8 * p.cap_usd:
                 sys.stdout.write(
                     f"WARNING api-spend: {p.pool.value} at ${p.settled_usd + p.reserved_usd:.2f} of ${p.cap_usd:.2f}\n"
+                )
+        for g in resp.groups:
+            if g.cap_usd > 0 and g.settled_usd + g.reserved_usd >= 0.8 * g.cap_usd:
+                sys.stdout.write(
+                    f"WARNING api-spend: group {g.group} at ${g.settled_usd + g.reserved_usd:.2f} of ${g.cap_usd:.2f}\n"
                 )
         for e in resp.errors:
             sys.stdout.write(f"WARNING api-spend: {e.code.value}: {e.message}\n")
