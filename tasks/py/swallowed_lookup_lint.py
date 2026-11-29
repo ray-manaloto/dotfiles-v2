@@ -28,14 +28,15 @@ from pathlib import Path
 ALLOW = re.compile(r"lookup-ok:\s*\w")
 COMMENT = re.compile(r"(?:^|(?<=\s))#")
 SWALLOW = re.compile(
-    r"\|\|\s*(?:\{\s*)?(?:true|:|echo|printf|(?:/usr)?/bin/true|exit\s+0|return\s+0|[A-Za-z_]\w*=)(?![\w-])"
+    r"""\|\|\s*(?:\{\s*)?(?:true|:|echo|printf|(?:/usr)?/bin/true|exit\s+0|return\s+0"""
+    r"""|[A-Za-z_]\w*=(?:""|''|(?=[\s;)}]|$)))(?![\w-])"""
     r"|;\s*(?:true|:)\s*(?:$|[;)}])"
 )
 TAIL_SWALLOW = re.compile(
-    r"""(?:\s|\\\n)*"?(?:\s|\\\n)*\|\|\s*(?:true|:|echo|printf|[A-Za-z_]\w*=)(?![\w-])"""
+    r"""(?:\s|\\\n)*"?(?:\s|\\\n)*\|\|(?:\s|\\\n)*(?:true|:|echo|printf|[A-Za-z_]\w*=(?:""|\'\'|(?=[\s;)}]|$)))(?![\w-])"""
 )
 LOOKUP = re.compile(
-    r"(?:^|[;&|(`])\s*(?:\w+=\S*\s+)*(?:(?:sudo|env|nice|exec|time|nohup|timeout|mise\s+exec\s+--)(?:\s+-\S+(?:\s+[a-z]\w*)?|\s+\d\S*)*\s+)*(?:\S*/)?"
+    r"(?:^|[;&|(`{!])\s*(?:\w+=\S*\s+)*(?:(?:sudo|env|nice|exec|time|nohup|timeout|mise\s+exec\s+--)(?:\s+-\S+(?:\s+[a-z]\w*)?|\s+\d\S*)*\s+)*(?:\S*/)?"
     r"(?:doppler|fnox|op|gh\s+(?:auth|api)|security\s+find-(?:generic|internet)-password"
     r"|jq\s+(?:[^\s|;&]+\s+)*?(?:-\w*e\w*|--exit-status))(?=[\s;&|)]|$)"
 )

@@ -89,6 +89,10 @@ def test_red_pre_227_secret_set_form(tmp_path: Path) -> None:
         pytest.param('k="$(JQX -r -e .t f || true)"\n', 1, id="jq-r-e"),
         pytest.param('r="$(DPL get a 2>/dev/null || exit 0)"\n', 1, id="exit-0"),
         pytest.param('r="$(DPL get a; true)"\n', 1, id="semicolon-true"),
+        pytest.param(
+            'g="$(DPL get g)" || \\\n  true\n', 1, id="tail-continuation-after"
+        ),
+        pytest.param('x="$({ DPL get a; } || true)"\n', 1, id="brace-group"),
         pytest.param('r="$(DPL get a)" || echo\n', 1, id="tail-echo"),
         pytest.param('r="$(\n DPL get a ||\n true\n)"\n', 1, id="or-newline"),
         pytest.param(
@@ -140,6 +144,7 @@ def test_fail_closed_and_unrelated_forms_pass(tmp_path: Path) -> None:
         'x="$(DPL get a || echo gone >&2; exit 1)"\n'
         'x="$(DPL get a || { echo e >&2; false; })"\n'
         'x="$(DPL get a)" || echo failed >&2; exit 1\n'
+        'x="$(DPL get a)" || x="$(DPL get b)"\n'
         '#x="$(DPL get a || true)"\n'
         'x="$(JQX -r .x f | sed -e s/a/b/ || true)"\n'
         '# x="$(DPL get a || true)"\n'
