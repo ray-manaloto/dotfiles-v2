@@ -51,6 +51,21 @@ deny	git add -f unix/home/.config/mise/tasks/secret/set
 deny	grep -f /tmp/p unix/home/.config/mise/tasks/secret/set
 deny	cat unix/home/.config/mise/tasks/secret/set --owner
 deny	head -c 99 unix/home/.config/mise/tasks/secret/set
+deny	cat unix/home/.config/mise/tasks/secret/set | tee /tmp/x.sh
+deny	cat unix/home/.config/mise/tasks/secret/set | cat > /tmp/x.sh
+deny	cat unix/home/.config/mise/tasks/secret/set | source /dev/stdin
+deny	cat unix/home/.config/mise/tasks/secret/set | eval
+deny	cat unix/home/.config/mise/tasks/secret/set && ls
+deny	cat unix/home/.config/mise/tasks/secret/set; ls
+deny	cat unix/home/.config/mise/tasks/secret/set | head
+deny	ls && cat unix/home/.config/mise/tasks/secret/set
+allow	git diff HEAD~1 -- unix/home/.config/mise/tasks/secret/set
+allow	git diff origin/main -- unix/home/.config/mise/tasks/secret/set
+allow	git log -p -- unix/home/.config/mise/tasks/secret/set
+allow	git diff --stat unix/home/.config/mise/tasks/secret/set
+deny	git diff --output=/tmp/x -- unix/home/.config/mise/tasks/secret/set
+deny	git log --output /tmp/x -- unix/home/.config/mise/tasks/secret/set
+deny	git diff /etc/passwd -- unix/home/.config/mise/tasks/secret/set
 deny	cd /repo && sed -n 1,9p unix/home/.config/mise/tasks/secret/set
 allow	mise run secret:set FOO
 allow	mise run secret:set FOO --replace --project agent-containers --config prd

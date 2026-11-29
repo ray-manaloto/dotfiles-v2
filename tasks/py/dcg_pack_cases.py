@@ -28,14 +28,50 @@ def pack_id(pack: Path) -> str:
     raise ValueError(f"{pack}: no `id:` line")
 
 
+def real_binary(name: str) -> str | None:
+    """The tool's real path, not a mise shim: the shim needs the user's HOME, which decision() replaces."""
+    found = shutil.which(name)
+    mise = shutil.which("mise")
+    if found and mise and "/mise/shims/" in found:
+        proc = subprocess.run(
+            [mise, "which", name],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        path = proc.stdout.strip()
+        return path if proc.returncode == 0 and path else None
+    return found
+
+
 def decision(dcg: str, config: Path, command: str) -> str:
-    proc = subprocess.run(
-        [dcg, "test", "--stdin", "-c", str(config), "--dialect", "posix", "--explain"],
-        input=command,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    # Hermetic: no DCG_* overrides, and HOME/XDG point at the temp dir so user config, allowlists and
+    # allow-once codes cannot flip a verdict.
+    home = str(config.parent)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DCG_")}
+    env.update(HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home, XDG_STATE_HOME=home)
+    try:
+        proc = subprocess.run(
+            [
+                dcg,
+                "test",
+                "--stdin",
+                "-c",
+                str(config),
+                "--dialect",
+                "posix",
+                "--explain",
+            ],
+            input=command,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return "no decision (dcg timed out)"
     for line in (proc.stdout + proc.stderr).splitlines():
         if line.strip().startswith("Decision:"):
             return line.split(":", 1)[1].strip().lower()
@@ -78,11 +114,17 @@ def check(dcg: str, table: Path) -> int:
 
 
 def main() -> int:
-    dcg = os.environ.get("DCG_BIN") or shutil.which("dcg")
+    dcg = os.environ.get("DCG_BIN") or real_binary("dcg")
     if not dcg:
         sys.stderr.write("dcg-pack-cases: dcg not found\n")
         return 1
-    bad = sum(check(dcg, table) for table in sorted(CASES.glob("*.tsv")))
+    tables = sorted(CASES.glob("*.tsv"))
+    if not tables:
+        sys.stderr.write(
+            f"dcg-pack-cases: no case tables under {CASES.relative_to(ROOT)}\n"
+        )
+        return 1
+    bad = sum(check(dcg, table) for table in tables)
     return 1 if bad else 0
 
 

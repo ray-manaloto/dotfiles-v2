@@ -318,7 +318,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/dcg_pack_cases.py",
       )
     check =
-      #"rc=0; tombi lint --error-on-warnings unix/home/.config/dcg/config.toml || rc=1; if command -v dcg >/dev/null 2>&1; then for f in unix/home/.config/dcg/packs/*.yaml; do [ -f "$f" ] && { dcg pack validate "$f" || rc=1; }; done; python3 -I -B tasks/py/dcg_pack_cases.py || rc=1; elif [ -n "${CI:-}" ]; then echo 'dcg binary missing in CI' >&2; rc=1; fi; exit $rc"#
+      #"rc=0; tombi lint --error-on-warnings unix/home/.config/dcg/config.toml || rc=1; if command -v dcg >/dev/null 2>&1; then for f in unix/home/.config/dcg/packs/*.yaml; do [ -f "$f" ] && { dcg pack validate "$f" || rc=1; }; done; python3 -I -B tasks/py/dcg_pack_cases.py || rc=1; elif [ -n "${CI:-}" ]; then echo 'dcg binary missing in CI' >&2; rc=1; else echo 'dcg-packs: dcg not on PATH; pack validation and case tables skipped' >&2; fi; exit $rc"#
   }
   ["no-installs-clobber"] = new Step {
     glob = List("tasks/**", "unix/home/.config/mise/tasks/**", "docker/**")
