@@ -524,11 +524,23 @@ GUEST
 	# failure capture would never fire; forcing the proxy here exercises both.
 	local canary
 	# shellcheck disable=SC2016 # $? expands inside the guest shell.
-	canary="$(tart exec "${vm_name}" /bin/bash -lc 'VB_ROUTE=proxy timeout 25 vb whoami >/dev/null 2>&1; echo "rc=$?"' 2>/dev/null </dev/null || true)"
+	# Bounded at 15s: the stall seen on 2026-11-28 ended in Node's own ~10s fetch timeout (vb exit
+	# 1), and a longer hang is cut by timeout(1) (124; the tagged wrapper still records it). A
+	# forced route never writes the auto-route cache, and VB_CAPTURE_TAG=canary labels any
+	# captured line so it never reads as a real user failure. Only the last line is used, so
+	# login-profile output cannot hide the status.
+	canary="$(tart exec "${vm_name}" /bin/bash -lc '[ -r "${HOME}/.config/board/env.sh" ] || { echo rc=no-board-env; exit 0; }; command -v timeout >/dev/null || { echo rc=no-timeout; exit 0; }; VB_ROUTE=proxy VB_CAPTURE_TAG=canary timeout 15 vb whoami >/dev/null 2>&1; echo "rc=$?"' 2>/dev/null </dev/null | tail -n 1 || true)"
 	case "${canary}" in
 	rc=0) ;;
-	"") printf 'WARN  %-6s  %s\n' "vm" "vb-proxy-canary probe unavailable (no output from the guest)" ;;
-	*) printf 'WARN  %-6s  %s\n' "vm" "vb-proxy-canary: vb through the VM's tailscaled proxy failed (${canary}); vb still works direct; path state is in ~/.local/state/vb-route/failures.log" ;;
+	rc=no-board-env | rc=no-timeout | "")
+		printf 'WARN  %-6s  %s\n' "vm" "vb-proxy-canary not run (${canary:-no output from the guest})"
+		;;
+	rc=124)
+		printf 'WARN  %-6s  %s\n' "vm" "vb-proxy-canary: vb through the VM's tailscaled proxy hung past 15s; vb still works direct; path state is in ~/.local/state/vb-route/failures.log"
+		;;
+	*)
+		printf 'WARN  %-6s  %s\n' "vm" "vb-proxy-canary: vb through the VM's tailscaled proxy failed (${canary}); vb still works direct; path state is in ~/.local/state/vb-route/failures.log"
+		;;
 	esac
 }
 

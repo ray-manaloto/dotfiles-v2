@@ -1326,3 +1326,23 @@ def test_vb_wrapper_returns_handled_signal_status_not_128_plus_n(
         proc.send_signal(sig)
         assert proc.wait(timeout=10) == 0, sig.name
         assert got.exists(), sig.name
+
+
+def test_vb_wrapper_tags_canary_captures_and_keeps_term_for_them(
+    tmp_path: Path,
+) -> None:
+    # A tagged run's plain failure is labelled, never a bare vb-exit.
+    entry, env, log = _capture_fixture(tmp_path / "fail", "exit 1", vm=True)
+    env["VB_CAPTURE_TAG"] = "canary"
+    assert _run(entry, env).returncode == 1
+    assert _log_lines(log)[0].split(" ", 2)[1] == "event=canary-vb-exit-1"
+    # A tagged run killed by TERM (the canary's own timeout on a stall) is still recorded,
+    # while an untagged TERM is a user interrupt and is skipped (see the forwarding test).
+    entry, env, ready, _ = _signal_fixture(tmp_path / "hang", on_term_exit=143)
+    env["VB_CAPTURE_TAG"] = "canary"
+    proc = subprocess.Popen([str(entry), "whoami"], env=env)
+    assert _wait_for(ready.exists)
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=10) == 143
+    hang_log = tmp_path / "hang" / "state" / "vb-route" / "failures.log"
+    assert _log_lines(hang_log)[0].split(" ", 2)[1] == "event=canary-vb-exit-143"

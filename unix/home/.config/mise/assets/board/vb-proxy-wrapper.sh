@@ -276,9 +276,15 @@ if [[ ${capture_on_failure} -eq 1 ]]; then
 		[[ ${got_signal} -eq 1 && ${rc} -gt 128 ]] || break
 	done
 	trap - TERM HUP INT
-	# Skip user interrupts (Ctrl-C 130, TERM 143): they are not network failures.
-	if [[ ${rc} -ne 0 && ${rc} -ne 130 && ${rc} -ne 143 ]]; then
-		capture_bg "vb-exit-${rc}" "${route:-none}"
+	# Skip user interrupts (Ctrl-C 130, TERM 143): they are not network failures. A tagged
+	# synthetic run (the canary, killed by its own timeout on a stall) still records a TERM.
+	interrupted=0
+	if [[ ${rc} -eq 130 || (${rc} -eq 143 && -z ${VB_CAPTURE_TAG:-}) ]]; then
+		interrupted=1
+	fi
+	if [[ ${rc} -ne 0 && ${interrupted} -eq 0 ]]; then
+		# VB_CAPTURE_TAG marks synthetic runs (the env:doctor canary) so they never read as real failures.
+		capture_bg "${VB_CAPTURE_TAG:+${VB_CAPTURE_TAG}-}vb-exit-${rc}" "${route:-none}"
 	fi
 	exit "${rc}"
 fi
