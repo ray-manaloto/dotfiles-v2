@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+#MISE description="Install or optionally upgrade the native Antigravity CLI (agy) idempotently"
+#USAGE flag "--upgrade" help="Update agy to the latest release (agy update)"
+#USAGE flag "--dry-run" help="Report whether agy would be installed or upgraded without making changes"
+set -euo pipefail
+
+# The official installer (https://antigravity.google/cli/install.sh) puts agy at ~/.local/bin/agy,
+# verifies the payload's SHA-512 against the release manifest, and exits early when agy already
+# exists. It always installs the latest release, and agy then self-updates in the background, so
+# guests track the host without a pin; `--upgrade` forces `agy update` when a guest lags.
+bin_dir="${HOME}/.local/bin"
+agy="${bin_dir}/agy"
+
+action="keep"
+# -f, matching the installer's own "already installed" test, so a present-but-not-executable
+# binary is reported by the final --version call rather than "installed" by a no-op installer run.
+if [[ ! -f ${agy} ]]; then
+	action="install"
+elif [[ ${usage_upgrade:-false} == "true" ]]; then
+	action="upgrade"
+fi
+
+if [[ ${usage_dry_run:-false} == "true" ]]; then
+	printf 'bootstrap:agy: would %s %s\n' "${action}" "${agy}"
+	exit 0
+fi
+
+case "${action}" in
+install)
+	script="$(mktemp)"
+	trap 'rm -f "${script}"' EXIT
+	curl -fsSLo "${script}" https://antigravity.google/cli/install.sh
+	# --dir keeps the target explicit. The installer's trailing `agy install` only adds PATH and
+	# alias lines to shell profiles, and ~/.local/bin is already on PATH in every environment.
+	PATH="${bin_dir}:${PATH}" bash "${script}" --dir "${bin_dir}" </dev/null
+	;;
+upgrade)
+	"${agy}" update </dev/null
+	;;
+esac
+
+# The installer's `agy install` step appends this block to the shell profiles (~/.bashrc,
+# ~/.zshrc, ~/.profile, and ~/.bash_profile on macOS); it has no flag to skip it:
+#   <blank><blank># Added by Antigravity CLI installer
+#   export PATH="<bin_dir>:$PATH"
+# In the guests ~/.local/bin is already on PATH (the container image ENV, the VM's managed shell
+# setup), so the block only duplicates the PATH entry. Strip exactly that block there, every run,
+# so it is also cleaned after an install that ran before this step existed. The host keeps it:
+# there the block may be what puts ~/.local/bin on PATH.
+is_guest=0
+if [[ ${container:-} == "docker" || -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+	is_guest=1
+fi
+if [[ ${is_guest} -eq 1 ]]; then
+	tilde='~'
+	# .bash_profile too: on macOS (the VM) the installer writes bash's login file.
+	for rc in "${HOME}/.bashrc" "${HOME}/.bash_profile" "${HOME}/.zshrc" "${HOME}/.zprofile" "${HOME}/.profile"; do
+		[[ -f ${rc} && ! -L ${rc} ]] || continue
+		grep -qxF '# Added by Antigravity CLI installer' "${rc}" || continue
+		tmp="${rc}.bootstrap-agy.$$"
+		# Drop the marker, the export line right after it when it names bin_dir, and up to two blank
+		# lines right before the marker; every other line is kept byte for byte.
+		awk -v want="export PATH=\"${bin_dir}:\$PATH\"" '
+			/^$/ { blanks[++nb] = $0; next }
+			$0 == "# Added by Antigravity CLI installer" {
+				for (i = 1; i <= nb - 2; i++) print blanks[i]
+				nb = 0; skip = 1; next
+			}
+			skip && $0 == want { skip = 0; next }
+			{ for (i = 1; i <= nb; i++) print blanks[i]; nb = 0; skip = 0; print }
+			END { for (i = 1; i <= nb; i++) print blanks[i] }
+		' "${rc}" >"${tmp}" && cat "${tmp}" >"${rc}"
+		rm -f "${tmp}"
+		printf 'bootstrap:agy: removed the installer PATH block from %s\n' "${tilde}${rc#"${HOME}"}"
+	done
+fi
+"${agy}" --version </dev/null

@@ -3699,11 +3699,11 @@ def test_env_doctor_parity_rows_function(tmp_path) -> None:
     probe.write_text(
         "set -euo pipefail\n"
         + body[start:end]
-        + 'host_harness_versions="$(printf "claude=2.1.332\\nopencode=2.4.2\\ncodex=missing\\n")"\n'
-        # Matching claude, stale opencode, codex absent on the host (skipped).
-        + 'parity_rows vm "$(printf "claude=2.1.332\\nopencode=2.3.2\\ncodex=0.172.0\\n")"\n'
-        # A guest without claude.
-        + 'parity_rows mac "$(printf "claude=missing\\nopencode=2.4.2\\n")"\n'
+        + 'host_harness_versions="$(printf "claude=2.1.332\\nopencode=2.4.2\\ncodex=missing\\nagy=1.5.19\\n")"\n'
+        # Matching claude, stale opencode, codex absent on the host (skipped), matching agy.
+        + 'parity_rows vm "$(printf "claude=2.1.332\\nopencode=2.3.2\\ncodex=0.172.0\\nagy=1.5.19\\n")"\n'
+        # A guest without claude or agy.
+        + 'parity_rows mac "$(printf "claude=missing\\nopencode=2.4.2\\nagy=missing\\n")"\n'
         + 'parity_rows pc ""\n'
         + "echo done\n"
     )
@@ -3718,6 +3718,8 @@ def test_env_doctor_parity_rows_function(tmp_path) -> None:
         "WARN  mac     harness-version-parity: claude missing != host 2.1.332"
         " (run `mise run bootstrap:claude --upgrade`)",
         "WARN  mac     harness-version-parity: host codex version unavailable; codex not compared",
+        "WARN  mac     harness-version-parity: agy missing != host 1.5.19"
+        " (run `mise run bootstrap:agy --upgrade`)",
         "WARN  pc      harness-version-parity probe unavailable (no output from the guest)",
         "done",
     ]
@@ -3755,6 +3757,7 @@ def test_env_doctor_harness_probe_normalizes_versions(tmp_path) -> None:
     for name, banner in (
         ("claude", "2.1.332 (Claude Code)"),
         ("opencode", "opencode v2.4.2"),
+        ("agy", "1.5.19"),
     ):
         stub = bin_dir / name
         stub.write_text(f"#!/bin/sh\necho '{banner}'\n")
@@ -3768,4 +3771,9 @@ def test_env_doctor_harness_probe_normalizes_versions(tmp_path) -> None:
         check=True,
         env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
     ).stdout
-    assert out.splitlines() == ["claude=2.1.332", "opencode=2.4.2", "codex=missing"]
+    assert out.splitlines() == [
+        "claude=2.1.332",
+        "opencode=2.4.2",
+        "codex=missing",
+        "agy=1.5.19",
+    ]
