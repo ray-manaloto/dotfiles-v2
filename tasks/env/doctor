@@ -74,6 +74,67 @@ parity_rows() {
 	return 0
 }
 
+# Guest-side probe: one unit-separator (\x1f)-separated "<shell kind> <status> <repeated entries> <entries starting
+# with ~>" line per shell kind a guest user meets (status: ok, nopath, timeout). Each shell starts
+# from a clean environment, as a fresh login does, so a PATH the probe's own shell already built is
+# never counted twice. Installers append PATH blocks to rc files (the agy installer doubled
+# ~/.local/bin; the Codex one writes a quoted, never-expanded "~/.local/bin"), so both are checked.
+path_probe="$(
+	cat <<'PROBE'
+to=""
+tp="$(command -v timeout 2>/dev/null)" && to="${tp} 20"
+# Never run a shell unbounded: without `timeout` a stalling rc file would hang env:doctor.
+[ -n "${to}" ] || { printf 'timeout\037notimeout\037\037\n'; exit 0; }
+for k in "bash -l" "bash -i" "zsh -l" "zsh -i"; do
+	command -v "${k%% *}" >/dev/null 2>&1 || continue
+	raw="$(env -i HOME="${HOME}" USER="$(id -un)" LOGNAME="$(id -un)" TERM=dumb ${container:+container="${container}"} \
+		PATH=/usr/bin:/bin:/usr/sbin:/sbin ${to} ${k} -c 'printf "@@PATH=%s@@\n" "$PATH"' </dev/null 2>/dev/null)"
+	rc=$?
+	p="$(printf '%s\n' "${raw}" | sed -n 's/^@@PATH=\(.*\)@@$/\1/p' | tail -1)"
+	if [ -z "${p}" ]; then
+		[ "${rc}" -eq 124 ] && st=timeout || st=nopath
+		printf '%s\037%s\037\037\n' "${k}" "${st}"
+		continue
+	fi
+	d="$(printf '%s\n' "${p}" | tr ':' '\n' | awk 'NF && seen[$0]++ == 1' | sed "s|^${HOME}|\$HOME|" | paste -sd, -)"
+	t="$(printf '%s\n' "${p}" | tr ':' '\n' | grep '^~' | paste -sd, -)"
+	printf '%s\037ok\037%s\037%s\n' "${k}" "${d}" "${t}"
+done
+PROBE
+)"
+
+# Warn-only: one WARN row per guest shell kind whose PATH repeats an entry or carries a literal,
+# unexpanded `~` entry. An empty probe result, a shell that printed no PATH or timed out, and a
+# guest without `timeout` are each a WARN that names what could not be read.
+path_rows() {
+	local label="$1" out="$2" kind st dups tilde
+	if [[ -z ${out} ]]; then
+		printf 'WARN  %-6s  %s\n' "${label}" "path-dups probe unavailable (no output from the guest)"
+		return 0
+	fi
+	while IFS=$'\037' read -r kind st dups tilde; do
+		[[ -n ${kind} ]] || continue
+		case "${st}" in
+		ok) ;;
+		timeout)
+			printf 'WARN  %-6s  path-dups: %s timed out after 20s before printing PATH\n' "${label}" "${kind}"
+			continue
+			;;
+		notimeout)
+			printf 'WARN  %-6s  path-dups: guest has no timeout command; shells not probed\n' "${label}"
+			continue
+			;;
+		*)
+			printf 'WARN  %-6s  path-dups: %s printed no PATH\n' "${label}" "${kind}"
+			continue
+			;;
+		esac
+		[[ -z ${dups} ]] || printf 'WARN  %-6s  path-dups: %s PATH repeats %s (likely an installer rc block re-adding an entry)\n' "${label}" "${kind}" "${dups}"
+		[[ -z ${tilde} ]] || printf 'WARN  %-6s  path-dups: %s PATH has unexpanded %s (a quoted ~ never resolves)\n' "${label}" "${kind}" "${tilde}"
+	done <<<"${out}"
+	return 0
+}
+
 want_main_sha=""
 # Every environment runs the same dotfiles-v2 commit: its checkout must be on main at the host's
 # freshly read origin/main (never the guest's own, possibly stale, origin/main), with a clean tree.
@@ -217,6 +278,7 @@ check_container() {
 	# Parity runs before `mise doctor project`: a failing doctor must not hide harness drift (a
 	# guest that just gained a harness fails its plugin check and its version WARN alike).
 	parity_rows "${label}" "$("${dcmd[@]}" exec -w /workspace "${name}" bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
+	path_rows "${label}" "$("${dcmd[@]}" exec -w /workspace "${name}" bash -lc "${path_probe}" 2>/dev/null </dev/null || true)"
 
 	local doctor_out
 	if ! doctor_out="$("${dcmd[@]}" exec -w /workspace "${name}" mise doctor project 2>&1)"; then
@@ -393,6 +455,7 @@ check_vm() {
 
 	# Before the guest verification, so its failure cannot hide harness drift (see check_container).
 	parity_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
+	path_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc "${path_probe}" 2>/dev/null </dev/null || true)"
 
 	if ! out="$(
 		tart exec -i "${vm_name}" env SMOKE="${smoke}" SKIP_CLAUDE="${skip_claude}" SKIP_OPENCODE="${skip_opencode}" SKIP_ZCODE="${skip_zcode}" ZCODE_SMOKE_MODEL="${ZCODE_SMOKE_MODEL:-}" /bin/bash -euo pipefail <<'GUEST'
