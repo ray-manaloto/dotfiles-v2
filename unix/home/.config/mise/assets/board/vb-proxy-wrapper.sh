@@ -81,6 +81,17 @@ fi
 
 capture_path_state() {
 	local event="$1" route_used="$2" ts_bin sock netcheck ipv6 udp pc_path log
+	# Bound each probe when `timeout` exists; without it the probes still run (this whole
+	# function runs detached in the background, so an unbounded one only delays the log line).
+	timeout() {
+		# `type -P` finds only the binary (`command -v` would find this function).
+		if type -P timeout >/dev/null 2>&1; then
+			command timeout "$@"
+		else
+			shift
+			"$@"
+		fi
+	}
 	ts_bin="${VB_TAILSCALE_BIN:-/opt/homebrew/bin/tailscale}"
 	[[ -x ${ts_bin} ]] || ts_bin="$(command -v tailscale 2>/dev/null || true)"
 	sock="${HOME}/.local/state/tailscale/tailscaled.sock"
@@ -126,9 +137,18 @@ capture_path_state() {
 }
 
 # Capture in the background, fully detached from the caller's stdin/stdout/stderr and job table,
-# so a failing vb (or the route probe running inside $(...)) never waits on netcheck.
+# so a failing vb (or the route probe running inside $(...)) never waits on netcheck. At most one
+# capture per VB_CAPTURE_MIN_INTERVAL seconds (default 30): a loop of failing vb calls must not
+# spawn a netcheck each, and extra pings would disturb the path being measured.
 capture_bg() {
 	[[ ${capture_on_failure} -eq 1 ]] || return 0
+	local stamp="${route_state_dir}/.last-capture" now last=0
+	now="$(date +%s)"
+	mkdir -p "${route_state_dir}" 2>/dev/null || return 0
+	last="$(cat "${stamp}" 2>/dev/null || echo 0)"
+	[[ ${last} =~ ^[0-9]+$ ]] || last=0
+	((now - last >= ${VB_CAPTURE_MIN_INTERVAL:-30})) || return 0
+	printf '%s\n' "${now}" >"${stamp}" 2>/dev/null || true
 	(capture_path_state "$@" || true) </dev/null >/dev/null 2>&1 &
 	disown "$!" 2>/dev/null || true
 }
@@ -220,23 +240,35 @@ fi
 if [[ ${capture_on_failure} -eq 1 ]]; then
 	# Run vb as a child (not exec) so a failed call can record the path state. The child keeps
 	# the wrapper's stdin/stdout/stderr (`<&0` overrides the /dev/null stdin bash gives async
-	# commands) and its process group, so the terminal's Ctrl-C reaches it directly; TERM/HUP
-	# sent to the wrapper are forwarded. The INT trap is a no-op handler (not ignore, which the
-	# child would inherit), so the wrapper keeps waiting and returns the child's own status,
-	# 128+N for a signal.
+	# commands) and its process group, so the terminal's Ctrl-C reaches it too. TERM, HUP and
+	# INT sent to the wrapper are forwarded as the same signal (node, which vb runs on, resets the
+	# SIGINT disposition a non-interactive bash gives async children). Traps are set before the
+	# fork so no signal falls into a window with the default action; `child` is empty until then.
+	child=""
+	got_signal=0
+	# shellcheck disable=SC2329 # invoked from the traps below.
+	forward() {
+		got_signal=1
+		[[ -n ${child} ]] && kill "-$1" "${child}" 2>/dev/null
+		return 0
+	}
+	trap 'forward TERM' TERM
+	trap 'forward HUP' HUP
+	trap 'forward INT' INT
 	"${bin}" "$@" <&0 &
 	child=$!
-	trap 'kill -TERM "${child}" 2>/dev/null || true' TERM HUP
-	trap ':' INT
-	rc=0
-	# A trapped signal interrupts `wait` early; an exited-but-unreaped child still answers kill -0,
-	# so the loop always ends on the wait that reaps it.
-	while kill -0 "${child}" 2>/dev/null; do
+	# `wait` is the authority on the exit status (bash reaps children asynchronously, so kill -0
+	# cannot tell exited from running). A trapped signal makes `wait` return early with 128+N;
+	# only then wait again, which returns the child's saved status even if it was reaped meanwhile.
+	while :; do
+		got_signal=0
 		rc=0
 		wait "${child}" || rc=$?
+		[[ ${got_signal} -eq 1 && ${rc} -gt 128 ]] || break
 	done
 	trap - TERM HUP INT
-	if [[ ${rc} -ne 0 ]]; then
+	# Skip user interrupts (Ctrl-C 130, TERM 143): they are not network failures.
+	if [[ ${rc} -ne 0 && ${rc} -ne 130 && ${rc} -ne 143 ]]; then
 		capture_bg "vb-exit-${rc}" "${route:-none}"
 	fi
 	exit "${rc}"

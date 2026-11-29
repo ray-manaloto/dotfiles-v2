@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -1162,29 +1164,40 @@ def _capture_fixture(
     env["VB_TAILSCALE_BIN"] = str(stub_ts)
     env["VB_ROUTE"] = "direct"
     env["XDG_STATE_HOME"] = str(tmp_path / "state")
+    # No rate limit unless a test asks for one.
+    env["VB_CAPTURE_MIN_INTERVAL"] = "0"
     return entry, env, tmp_path / "state" / "vb-route" / "failures.log"
 
 
-def _wait_for_lines(path: Path, n: int, timeout: float = 10.0) -> list[str]:
-    import time
-
+def _wait_for(predicate, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if path.exists():
-            lines = path.read_text(encoding="utf-8").splitlines()
-            if len(lines) >= n:
-                return lines
+        if predicate():
+            return True
         time.sleep(0.05)
+    return predicate()
+
+
+def _log_lines(path: Path, n: int = 1) -> list[str]:
+    _wait_for(
+        lambda: (
+            path.exists() and len(path.read_text(encoding="utf-8").splitlines()) >= n
+        )
+    )
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def _run(entry: Path, env: dict[str, str], **kw) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(entry), "whoami"], env=env, capture_output=True, text=True, **kw
+    )
 
 
 def test_vb_wrapper_captures_path_state_on_failure_in_vm(tmp_path: Path) -> None:
     entry, env, log = _capture_fixture(tmp_path, "exit 3", vm=True)
-    res = subprocess.run(
-        [str(entry), "whoami"], env=env, capture_output=True, text=True
-    )
-    assert res.returncode == 3
-    lines = _wait_for_lines(log, 1)
+    # A child that fails at once is the case where a kill -0 loop would lose the status.
+    assert _run(entry, env).returncode == 3
+    lines = _log_lines(log)
     assert len(lines) == 1
     stamp, rest = lines[0].split(" ", 1)
     assert len(stamp) == 16 and stamp.endswith("Z")
@@ -1193,35 +1206,64 @@ def test_vb_wrapper_captures_path_state_on_failure_in_vm(tmp_path: Path) -> None
     assert "2001:db8" not in lines[0] and "100.64" not in lines[0]
 
 
-def test_vb_wrapper_capture_parses_v4_and_derp_paths(tmp_path: Path) -> None:
-    for via, want in (("100.64.0.9:41641", "v4-direct"), ("DERP(ord)", "derp:ord")):
+def test_vb_wrapper_capture_parses_v4_derp_and_unknown_paths(tmp_path: Path) -> None:
+    for via, want in (
+        ("100.64.0.9:41641", "v4-direct"),
+        ("DERP(ord)", "derp:ord"),
+        ("peer-relay(x)", "?"),
+    ):
         entry, env, log = _capture_fixture(
-            tmp_path / want, "exit 1", vm=True, ping_via=via
+            tmp_path / want.replace("?", "unknown"), "exit 1", vm=True, ping_via=via
         )
-        subprocess.run([str(entry), "whoami"], env=env, capture_output=True, text=True)
-        assert _wait_for_lines(log, 1)[0].endswith(f"pc_path={want}")
+        _run(entry, env)
+        assert _log_lines(log)[0].endswith(f"pc_path={want}")
 
 
-def test_vb_wrapper_no_capture_on_success_or_outside_vm(tmp_path: Path) -> None:
-    entry, env, log = _capture_fixture(tmp_path / "ok", "echo fine", vm=True)
-    res = subprocess.run(
-        [str(entry), "whoami"], env=env, capture_output=True, text=True
+def test_vb_wrapper_logs_probe_failure_on_auto_route(tmp_path: Path) -> None:
+    with _ephemeral_listener() as srv:
+        entry, env, log = _capture_fixture(tmp_path, "echo ok", vm=True)
+        # Auto route with the tailscaled proxy listening and a failing direct probe.
+        del env["VB_ROUTE"]
+        env["VB_TAILSCALED_PROXY_PORT"] = str(srv.getsockname()[1])
+        (tmp_path / "stub-bin" / "curl").write_text(
+            "#!/bin/sh\nexit 28\n", encoding="utf-8"
+        )
+        res = _run(entry, env)
+        assert (res.returncode, res.stdout.strip()) == (0, "ok")
+        assert _log_lines(log)[0].split(" ", 2)[1:] == [
+            "event=probe-failed",
+            "route=proxy ipv6=no udp=true pc_path=v6-direct",
+        ]
+
+
+def test_vb_wrapper_no_capture_on_success_outside_vm_or_user_interrupt(
+    tmp_path: Path,
+) -> None:
+    cases = (
+        ("ok", "echo fine", True, 0),
+        ("novm", "exit 4", False, 4),
+        ("int", "exit 130", True, 130),
     )
-    assert (res.returncode, res.stdout.strip()) == (0, "fine")
-    entry2, env2, log2 = _capture_fixture(tmp_path / "novm", "exit 4", vm=False)
-    res2 = subprocess.run(
-        [str(entry2), "whoami"], env=env2, capture_output=True, text=True
-    )
-    assert res2.returncode == 4
-    import time
+    logs = []
+    for name, body, vm, rc in cases:
+        entry, env, log = _capture_fixture(tmp_path / name, body, vm=vm)
+        assert _run(entry, env).returncode == rc
+        logs.append(log)
+    # A capture always lands well inside this window when one is started.
+    time.sleep(1.5)
+    assert not any(log.exists() for log in logs)
 
-    time.sleep(1.0)
-    assert not log.exists() and not log2.exists()
+
+def test_vb_wrapper_rate_limits_captures(tmp_path: Path) -> None:
+    entry, env, log = _capture_fixture(tmp_path, "exit 1", vm=True)
+    env["VB_CAPTURE_MIN_INTERVAL"] = "30"
+    for _ in range(3):
+        assert _run(entry, env).returncode == 1
+    time.sleep(1.5)
+    assert len(_log_lines(log)) == 1
 
 
 def test_vb_wrapper_capture_never_delays_the_caller(tmp_path: Path) -> None:
-    import time
-
     entry, env, log = _capture_fixture(tmp_path, "exit 1", vm=True)
     slow = Path(env["VB_TAILSCALE_BIN"])
     slow.write_text(
@@ -1237,22 +1279,49 @@ def test_vb_wrapper_capture_never_delays_the_caller(tmp_path: Path) -> None:
     )
     assert res.stdout.strip() == "rc=1"
     assert time.monotonic() - t0 < 2.0
-    assert len(_wait_for_lines(log, 1)) == 1
+    assert len(_log_lines(log)) == 1
+
+
+def test_vb_wrapper_passes_stdin_through_in_vm(tmp_path: Path) -> None:
+    entry, env, _ = _capture_fixture(tmp_path, "cat", vm=True)
+    res = _run(entry, env, input="hello from stdin\n")
+    assert (res.returncode, res.stdout) == (0, "hello from stdin\n")
+
+
+def _signal_fixture(
+    tmp_path: Path, on_term_exit: int
+) -> tuple[Path, dict[str, str], Path, Path]:
+    ready = tmp_path / "ready"
+    got = tmp_path / "got-signal"
+    body = (
+        f"trap 'touch {got}; exit {on_term_exit}' TERM HUP\n"
+        f"touch {ready}\n"
+        # Short sleeps, so no long-lived orphan survives the test.
+        "while :; do sleep 0.05; done"
+    )
+    entry, env, _ = _capture_fixture(tmp_path, body, vm=True)
+    return entry, env, ready, got
 
 
 def test_vb_wrapper_forwards_term_and_returns_child_status(tmp_path: Path) -> None:
-    import signal
-    import time
-
-    marker = tmp_path / "got-term"
-    entry, env, log = _capture_fixture(
-        tmp_path,
-        f"trap 'touch {marker}; exit 143' TERM\nsleep 30 & wait",
-        vm=True,
-    )
+    entry, env, ready, got = _signal_fixture(tmp_path, on_term_exit=143)
     proc = subprocess.Popen([str(entry), "whoami"], env=env)
-    time.sleep(0.8)
+    assert _wait_for(ready.exists)
     proc.send_signal(signal.SIGTERM)
     assert proc.wait(timeout=10) == 143
-    assert marker.exists()
-    assert _wait_for_lines(log, 1)[0].split(" ", 2)[1] == "event=vb-exit-143"
+    assert got.exists()
+
+
+def test_vb_wrapper_returns_handled_signal_status_not_128_plus_n(
+    tmp_path: Path,
+) -> None:
+    # The child handles TERM and exits 0: the wrapper must report 0, not 143.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        sub = tmp_path / sig.name
+        sub.mkdir()
+        entry, env, ready, got = _signal_fixture(sub, on_term_exit=0)
+        proc = subprocess.Popen([str(entry), "whoami"], env=env)
+        assert _wait_for(ready.exists)
+        proc.send_signal(sig)
+        assert proc.wait(timeout=10) == 0, sig.name
+        assert got.exists(), sig.name
