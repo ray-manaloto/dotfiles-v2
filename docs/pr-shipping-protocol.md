@@ -89,8 +89,10 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
   ...), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
 - **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from
   skipping push hooks (`--no-verify` and its abbreviations, `HK=0`/`HK_SKIP_*`, `-c`/`--config-env` for
-  `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, a persistent
-  `git config core.hooksPath|hook.*` change) and from setting either marker by hand. dcg screens the agent's own command line, so `mise run pr:ship` still pushes, and the
+  `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, any non-read
+  `git config` of `core.hooksPath` or `hook.*`, a push with git pointed at another config through
+  `GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM`, `HOME` or `XDG_CONFIG_HOME`, and `push --no-verify` aliases) and from setting
+  either marker by hand. The pre-push hooks are `hook.*` entries in `~/.gitconfig`. dcg screens the agent's own command line, so `mise run pr:ship` still pushes, and the
   owner's terminal is not screened. `gh pr create` stays allowed (other repos need it); in this repo a PR needs a pushed
   `wt/*` branch, which the pre-push step gates.
 - **Residual risk, by design:** the review report is a file the agent writes, so it is a deliberate speed bump that

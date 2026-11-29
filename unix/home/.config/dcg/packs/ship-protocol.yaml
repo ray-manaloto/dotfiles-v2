@@ -10,6 +10,9 @@ description: Keeps agents on the pr:ship path; blocks skipping push hooks and fo
 keywords:
   - --no-v
   - GIT_CONFIG_
+  - XDG_CONFIG_HOME
+  - HOME
+  - alias
   - config-env
   - config
   - hooksPath
@@ -56,12 +59,26 @@ destructive_patterns:
       These variables can replace core.hooksPath or hook.* for a push and skip
       the gates. Ship with `mise run pr:ship`.
   - name: persistent-hooks-path
-    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\sconfig\b(?![^|;&\n]*\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l|--show-origin|--show-scope|--name-only)\b)[^|;&\n]*\s["']?(?:core\.hookspath|hook\.[\w.-]+)["']?(?:\s|$)
+    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\sconfig\b(?![^|;&\n]*\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l)\b)[^|;&\n]*\s["']?(?:core\.hookspath|hook\.[\w.-]+|hook)["']?(?:\s|$)
     severity: critical
     description: Blocking any write or unset of core.hooksPath or hook.* via git config (reads with --get/--list stay allowed).
     explanation: >-
       Hook routing is managed by dotfiles-v2 (`~/.gitconfig` hook.* entries).
       Reading it (`git config --get core.hooksPath`) stays allowed.
+  - name: push-config-redirect
+    pattern: (?:^|[;&|(\s])(?:export\s+|env\s+(?:-\S+\s+)*)?(?:GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_NOSYSTEM|XDG_CONFIG_HOME|HOME)=[^\s;&|]*\s+(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]*\s+)*git\b[^|;&\n]*\spush\b|(?:^|[;&|(\s])export\s+(?:GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_NOSYSTEM)=
+    severity: critical
+    description: Blocking a push with git pointed at another global/system config (GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM, HOME, XDG_CONFIG_HOME), which drops the ~/.gitconfig hook.* pre-push hooks.
+    explanation: >-
+      The pre-push hooks are hook.* entries in ~/.gitconfig; pointing git at
+      another config for a push skips them. Ship with `mise run pr:ship`.
+  - name: push-alias-skip-hooks
+    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\sconfig\b[^|;&\n]*\salias\.\S+[^|;&\n]*push[^|;&\n]*--no-v
+    severity: critical
+    description: Blocking a git alias that pushes with --no-verify.
+    explanation: >-
+      An alias such as `alias.p = push --no-verify` skips the pre-push gates on
+      every later `git p`. Ship with `mise run pr:ship`.
   - name: ship-marker-forgery
     pattern: (?:^|[;&|(\s'"])(?:export\s+)?(?:DOTFILES_PR_SHIP|DOTFILES_OWNER_PUSH)=
     severity: critical

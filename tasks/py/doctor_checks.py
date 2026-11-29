@@ -3326,6 +3326,8 @@ SHIP_PACK_RULES = (
     "push-hk-skip-env",
     "git-config-env-injection",
     "persistent-hooks-path",
+    "push-config-redirect",
+    "push-alias-skip-hooks",
     "ship-marker-forgery",
 )
 
