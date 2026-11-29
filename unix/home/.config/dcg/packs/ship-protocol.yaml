@@ -56,9 +56,9 @@ destructive_patterns:
       These variables can replace core.hooksPath or hook.* for a push and skip
       the gates. Ship with `mise run pr:ship`.
   - name: persistent-hooks-path
-    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\sconfig\b(?:\s+--(?:global|local|system|worktree|file[=\s]\S+|add|replace-all))*\s+["']?(?:core\.hookspath|hook\.[\w.-]+)["']?\s+\S
+    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\sconfig\b(?![^|;&\n]*\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l|--show-origin|--show-scope|--name-only)\b)[^|;&\n]*\s["']?(?:core\.hookspath|hook\.[\w.-]+)["']?(?:\s|$)
     severity: critical
-    description: Blocking `git config core.hooksPath <dir>` or `git config hook.<name>.* <value>`, which re-route or disable hooks for later pushes.
+    description: Blocking any write or unset of core.hooksPath or hook.* via git config (reads with --get/--list stay allowed).
     explanation: >-
       Hook routing is managed by dotfiles-v2 (`~/.gitconfig` hook.* entries).
       Reading it (`git config --get core.hooksPath`) stays allowed.
