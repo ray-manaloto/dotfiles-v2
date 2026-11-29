@@ -123,10 +123,13 @@ def invokes(code: str) -> bool:
     return False
 
 
-def scan_text(text: str) -> list[tuple[int, str]]:
-    """Return (first line, source line) for each unallowed hit."""
+def scan_text(text: str) -> list[int]:
+    """Return the first line number of each unallowed hit.
+
+    Only the location: the matching line can hold the very token this check blocks (#220).
+    """
     lines = text.splitlines()
-    hits: list[tuple[int, str]] = []
+    hits: list[int] = []
     for start, end, code in logical_lines(lines):
         if not invokes(code):
             continue
@@ -135,7 +138,7 @@ def scan_text(text: str) -> list[tuple[int, str]]:
         above = lines[start - 1] if start else ""
         if is_comment_only(above) and ALLOW.search(above):
             continue
-        hits.append((start + 1, lines[start].strip()))
+        hits.append(start + 1)
     return hits
 
 
@@ -155,8 +158,7 @@ def main(argv: list[str]) -> int:
         text = read_text(path)
         if text is None:
             continue
-        # The matching line can hold the very token this check blocks, so report its location only (#220).
-        for line_no, _src in scan_text(text):
+        for line_no in scan_text(text):
             bad += 1
             sys.stderr.write(
                 f"{path}:{line_no}: doppler-keyring-token: stores the Doppler token in the system keyring\n"

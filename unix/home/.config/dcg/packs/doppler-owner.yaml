@@ -41,14 +41,25 @@ destructive_patterns:
       directly selects the owner login without the --owner flag. Hand the
       owner the one-liner instead.
   - name: secret-set-direct
-    # Only when the script is what runs: in command position (after optional VAR=value assignments) or
-    # handed to a shell, env, exec or source. Reading it (sed, cat, grep, git) stays allowed.
-    pattern: (?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:(?:bash|sh|zsh|env|exec|command|source|\.)\s+(?:-\S+\s+)*(?:\w+=\S*\s+)*)?\S*tasks/secret/set\b
+    # Deny by default: any command segment naming the script is blocked unless the segment starts with a
+    # read-only command (cat, head, grep, `sed -n N,Mp`, rg without --pre, a read or staging git
+    # subcommand). The allowlist is fixed and short so new runners (sudo, nohup, /bin/bash, xargs, ...)
+    # stay blocked. Quoted text holding ; & | ( or ` before the path still starts a new segment, so a
+    # commit message naming the script after one of them is blocked; reword the message or use -F.
+    pattern: (?:^|[;&|(`\n])(?!\s*(?:(?:cat|head|tail|less|bat|wc|file|stat|ls|grep|egrep|fgrep|diff|shellcheck|shfmt)\s|rg\s(?![^;&|`\n]*--pre\b)|sed\s+-n\s+'?\d+(?:,\d+)?p'?\s|git\s+(?:-C\s+\S+\s+)?(?:diff|log|show|add|grep|blame|status|ls-files|commit|restore|mv|rm)\s))[^;&|`\n]*tasks/secret/set\b
     severity: high
     description: Blocking direct execution of the secret:set task script.
     explanation: >-
       Run it as `mise run secret:set`, which parses its flags, so the
-      --owner guard sees them.
+      --owner guard sees them. To read the script, use cat, head,
+      `sed -n N,Mp`, grep or git diff/show, or the editor's read tool.
+  - name: secret-set-piped
+    pattern: tasks/secret/set\b[^;&\n]*\|\s*(?:\S*/)?(?:env\s+(?:\S+\s+)*)?(?:bash|sh|zsh|dash|ksh)\b
+    severity: high
+    description: Blocking the secret:set task script piped into a shell.
+    explanation: >-
+      Piping the script into a shell runs it outside mise, so the --owner
+      guard never sees its flags. Run `mise run secret:set` instead.
   - name: doppler-scope-flag
     pattern: (?:^|[;&|(\s])doppler\b[^|;&\n]*\s--scope\b
     severity: high
