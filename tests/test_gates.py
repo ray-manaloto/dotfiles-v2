@@ -3688,3 +3688,84 @@ def test_env_doctor_warn_rows_function(tmp_path) -> None:
         "WARN  pc      codex-daemon-guest probe unavailable (no output from the guest)",
         "done",
     ]
+
+
+def test_env_doctor_parity_rows_function(tmp_path) -> None:
+    script = Path(__file__).resolve().parents[1] / "tasks/env/doctor"
+    body = script.read_text()
+    start = body.index("parity_harnesses=(")
+    end = body.index("\n}\n", body.index("parity_rows() {")) + 3
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        "set -euo pipefail\n"
+        + body[start:end]
+        + 'host_harness_versions="$(printf "claude=2.1.332\\nopencode=2.4.2\\ncodex=missing\\n")"\n'
+        # Matching claude, stale opencode, codex absent on the host (skipped).
+        + 'parity_rows vm "$(printf "claude=2.1.332\\nopencode=2.3.2\\ncodex=0.172.0\\n")"\n'
+        # A guest without claude.
+        + 'parity_rows mac "$(printf "claude=missing\\nopencode=2.4.2\\n")"\n'
+        + 'parity_rows pc ""\n'
+        + "echo done\n"
+    )
+    out = subprocess.run(
+        ["bash", str(probe)], capture_output=True, text=True, check=True
+    ).stdout
+    assert out.splitlines() == [
+        "WARN  vm      harness-version-parity: opencode 2.3.2 != host 2.4.2"
+        " (run `mise run bootstrap:opencode --upgrade --version 2.4.2`)",
+        # The host could not report codex: say so instead of reading as parity.
+        "WARN  vm      harness-version-parity: host codex version unavailable; codex not compared",
+        "WARN  mac     harness-version-parity: claude missing != host 2.1.332"
+        " (run `mise run bootstrap:claude --upgrade`)",
+        "WARN  mac     harness-version-parity: host codex version unavailable; codex not compared",
+        "WARN  pc      harness-version-parity probe unavailable (no output from the guest)",
+        "done",
+    ]
+
+
+def test_bootstrap_opencode_rejects_malformed_version(tmp_path) -> None:
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "unix/home/.config/mise/tasks/bootstrap/opencode"
+    )
+    for bad in ("--foo", "latest", "2.4"):
+        res = subprocess.run(
+            ["bash", str(script)],
+            capture_output=True,
+            text=True,
+            env={
+                "HOME": str(tmp_path),
+                "PATH": "/usr/bin:/bin",
+                "usage_upgrade": "true",
+                "usage_version": bad,
+            },
+        )
+        assert res.returncode == 2, (bad, res.stderr)
+        assert "--version must look like 2.4.2" in res.stderr
+        # Rejected before touching anything: no install dir was created.
+        assert not (tmp_path / ".opencode").exists()
+
+
+def test_env_doctor_harness_probe_normalizes_versions(tmp_path) -> None:
+    script = Path(__file__).resolve().parents[1] / "tasks/env/doctor"
+    body = script.read_text()
+    line = next(ln for ln in body.splitlines() if ln.startswith("harness_probe="))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, banner in (
+        ("claude", "2.1.332 (Claude Code)"),
+        ("opencode", "opencode v2.4.2"),
+    ):
+        stub = bin_dir / name
+        stub.write_text(f"#!/bin/sh\necho '{banner}'\n")
+        stub.chmod(0o755)
+    probe = tmp_path / "probe.sh"
+    probe.write_text(line + '\nbash -c "${harness_probe}"\n')
+    out = subprocess.run(
+        ["bash", str(probe)],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+    ).stdout
+    assert out.splitlines() == ["claude=2.1.332", "opencode=2.4.2", "codex=missing"]
