@@ -252,6 +252,9 @@ exclude = ["*"]
 # apply only when it creates the file, so the whole-file entry below tightens an existing one.
 "~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp-openwiki.json", merge = true, permissions = "0600" }
 "~/.gemini/config/mcp_config.json" = { permissions = "0600" }
+# TokenEconomizer's loop guard: `conservative` is its preset for long, productive turns; ship
+# turns here run 40+ tool calls, and `aggressive` redirected them at 1.8x a 15-call envelope.
+"~/.tokeneconomizer/config.json/dotfiles-v2" = { source = "assets/tokeneconomizer/loopguard.json", merge = true, permissions = "0600" }
 "~/.hermes/SOUL.md/dotfiles-v2-global" = { block = '''
 {{ read_file(path="../../.agents/AGENTS.md") | trim }}
 
