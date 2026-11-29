@@ -149,32 +149,28 @@ jobs:
         run: |
           targets="$(python3 -B "${SOURCE}/autofix.py" prompt "${RUNNER_TEMP}/triage/findings.json" \
             "${SOURCE}/autofix-prompt.md" "${RUNNER_TEMP}/codex-prompt.md" source "${PR_NUMBER}" "${BASE_SHA}" "${HEAD_SHA}")"
-          printf 'targets=%s\n' "${targets}" >> "${GITHUB_OUTPUT}"
-          rm -rf -- source
-          mkdir -- "${RUNNER_TEMP}/codex-workspace"
-          if [[ -s "${RUNNER_TEMP}/codex-prompt.md" ]]; then
+          # A PR based on a main older than the Responses adapter has no trusted generator to run.
+          if [[ -s "${RUNNER_TEMP}/codex-prompt.md" && -f "${SOURCE}/autofix_responses.py" ]]; then
             printf '%s\n' 'present=yes' >> "${GITHUB_OUTPUT}"
+            printf 'targets=%s\n' "${targets}" >> "${GITHUB_OUTPUT}"
+          else
+            rm -rf -- source
           fi
       - name: Generate a candidate patch
         if: ${{ steps.prompt.outputs.present == 'yes' }}
-        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec  # v1.14
-        with:
-          openai-api-key: ${{ secrets.OPENAI_FIX_API_KEY }}
-          working-directory: ${{ runner.temp }}/codex-workspace
-          prompt-file: ${{ runner.temp }}/codex-prompt.md
-          output-file: ${{ runner.temp }}/codex.patch
-          model: gpt-6.2-sol
-          effort: low
-          codex-version: 0.172.0
-          codex-args: '["--ephemeral", "-c", "project_doc_max_bytes=0"]'
-          permission-profile: :workspace
-          safety-strategy: drop-sudo
+        env:
+          FIX_API_KEY: ${{ secrets.OPENAI_FIX_API_KEY }}
+        run: |
+          # One Responses API call (autofix_responses.py, no tools, 12k output tokens); the adapter
+          # validates the diff against the exact head in the bare source before it is uploaded.
+          trap 'rm -rf -- source' EXIT
+          python3 -B trusted/.github/openai-review/autofix.py generate \
+            "${RUNNER_TEMP}/codex-prompt.md" "${RUNNER_TEMP}/codex.patch" source "${HEAD_SHA}"
       - name: Detect a proposed patch
         id: patch
         if: ${{ steps.prompt.outputs.present == 'yes' }}
         run: |
-          if [[ -s "${RUNNER_TEMP}/codex.patch" ]] &&
-            ! grep -Fxq 'No patch' "${RUNNER_TEMP}/codex.patch"; then
+          if [[ -s "${RUNNER_TEMP}/codex.patch" ]]; then
             printf '%s\n' 'present=yes' >> "${GITHUB_OUTPUT}"
           fi
       - name: Upload the candidate patch

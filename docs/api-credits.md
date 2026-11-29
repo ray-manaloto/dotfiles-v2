@@ -47,7 +47,9 @@ Completions, the Agents SDK and Decisions. The help article excludes one use:
 
 This means `codex exec`, or `openai/codex-action`, running on an API key. `mise run api:code` (the
 Agents SDK on Responses) and the PR reviewer (Responses with Decisions triage) are covered. The autofix
-workflow's Codex generator is not.
+workflow and `mise run api:autofix` generate patches with one Responses call (`autofix_responses.py`,
+`autofix_transport = "responses"`), so they are covered too; the former `openai/codex-action`
+generator was not.
 [Help Center](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions) ·
 [Developer guide](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
 
