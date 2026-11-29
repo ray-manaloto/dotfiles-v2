@@ -1,0 +1,10 @@
+#:schema https://raw.githubusercontent.com/openai/codex/rust-v0.172.0/codex-rs/core/config.schema.json
+# Containers only (merged into ~/.codex/config.toml by config.container.toml).
+# Codex starts plugin-provided stdio MCP servers with a minimal env, and plugin servers accept no
+# env_vars override (only enabled / enabled_tools / disabled_tools / tool approval_mode). The
+# repowise server runs `repowise mcp` through a mise shim, which without MISE_DATA_DIR and
+# MISE_ENV cannot find /opt/mise and tries to install a second toolset, so it never starts here.
+# The repowise CLI and skills stay available; only its MCP server is off.
+
+[plugins."codex@repowise".mcp_servers.repowise]
+enabled = false

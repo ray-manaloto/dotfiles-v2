@@ -107,6 +107,15 @@ owner = "dev"
 group = "dev"
 mode = "0755"
 
+# mise's fallback data dir. Containers keep every tool in /opt/mise (MISE_DATA_DIR), but a process
+# started with a stripped env (Codex launches plugin MCP servers with only HOME/PATH/USER/LANG...)
+# falls back here, sees no tools, and auto-installs a second toolset. Read-only and empty, such a
+# run fails loudly instead. The mise-fallback-dir doctor check keeps it that way.
+[bootstrap.directories."/home/dev/.local/share/mise"]
+owner = "dev"
+group = "dev"
+mode = "0555"
+
 [bootstrap.directories."/home/dev/.local/share/opencode"]
 owner = "dev"
 group = "dev"
@@ -193,3 +202,4 @@ emulate sh -c '. /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-sec
 [dotfiles]
 "~/.bashrc/dotfiles-v2" = { line = ". /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-secrets.sh", position = "prepend" }
 "~/.profile/dotfiles-v2" = { line = ". /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-secrets.sh", position = "append" }
+"~/.codex/config.toml/container-mcp" = { source = "assets/codex/container-mcp.toml", merge = true, permissions = "0600" }
