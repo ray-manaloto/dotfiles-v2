@@ -21,6 +21,16 @@ fail_row() {
 	fail_count=$((fail_count + 1))
 }
 
+# Warn-only rows never change the exit code. `mise doctor project` hides passing checks' output,
+# so guest warnings (codex-daemon-guest) are surfaced here as their own WARN rows.
+warn_rows() {
+	local label="$1" out="$2" line
+	while IFS= read -r line; do
+		[[ ${line} == WARN* ]] && printf 'WARN  %-6s  %s\n' "${label}" "${line#WARN  }"
+	done <<<"${out}"
+	return 0
+}
+
 want_main_sha=""
 # Every environment runs the same dotfiles-v2 commit: its checkout must be on main at the host's
 # freshly read origin/main (never the guest's own, possibly stale, origin/main), with a clean tree.
@@ -167,6 +177,7 @@ check_container() {
 		fail_row "${label}" "mise doctor project failed"
 		return
 	fi
+	warn_rows "${label}" "$("${dcmd[@]}" exec -w /workspace -e container=docker "${name}" python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest 2>/dev/null || true)"
 
 	hk_ver="$("${dcmd[@]}" exec -w /workspace "${name}" hk --version 2>/dev/null || true)"
 	if [[ -z ${hk_ver} ]]; then
@@ -461,6 +472,8 @@ GUEST
 	fi
 
 	pass_row "vm" "${out}"
+	# shellcheck disable=SC2016 # ${HOME} must expand inside the guest, not on the host.
+	warn_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc 'cd "${HOME}/dev/dotfiles-v2" && python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest' 2>/dev/null || true)"
 }
 
 run_doctor_target() {
