@@ -37,7 +37,7 @@ TAIL_SWALLOW = re.compile(
 LOOKUP = re.compile(
     r"(?:^|[;&|(`])\s*(?:\w+=\S*\s+)*(?:(?:sudo|env|nice|exec|time|nohup|timeout|mise\s+exec\s+--)(?:\s+-\S+(?:\s+[a-z]\w*)?|\s+\d\S*)*\s+)*(?:\S*/)?"
     r"(?:doppler|fnox|op|gh\s+(?:auth|api)|security\s+find-(?:generic|internet)-password"
-    r"|jq\s+(?:\S+\s+)*?(?:-\w*e\w*|--exit-status))(?=[\s;&|)]|$)"
+    r"|jq\s+(?:[^\s|;&]+\s+)*?(?:-\w*e\w*|--exit-status))(?=[\s;&|)]|$)"
 )
 # Output-only contexts (`echo "$(...)"`) never feed a guard; any other use of the value can.
 OUTPUT_ONLY = re.compile(r"^\s*(?:echo|printf(?!\s+-v))\b[^=;&|]*$")

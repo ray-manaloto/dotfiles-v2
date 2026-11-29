@@ -138,6 +138,7 @@ def test_fail_closed_and_unrelated_forms_pass(tmp_path: Path) -> None:
         'x="$(DPL get a || echo gone >&2; exit 1)"\n'
         'x="$(DPL get a || { echo e >&2; false; })"\n'
         '#x="$(DPL get a || true)"\n'
+        'x="$(JQX -r .x f | sed -e s/a/b/ || true)"\n'
         '# x="$(DPL get a || true)"\n'
         'y=1  # x="$(DPL get a || true)"\n'
         "msg='$(DPL get a || true)'\n"
@@ -204,9 +205,11 @@ def test_current_tree_is_clean() -> None:
                 "unix/home/.local/bin/",
                 "docker/",
                 ".github/workflows/",
+                "unix/home/.config/zsh/",
             )
         )
-        or f.endswith(".sh")
+        or (f.startswith("unix/home/.agents/skills/") and "/scripts/" in f)
+        or f.endswith((".sh", ".zsh"))
     ]
     assert scoped
     proc = run(*(ROOT / f for f in scoped))
