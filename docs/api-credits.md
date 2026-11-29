@@ -109,8 +109,9 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
 head, and `--findings <file>` uses local findings in the same shape instead). It builds the prompt
 with the trusted `autofix.py` from this checkout, then calls `autofix_responses.py` on the Responses
 API under `api:run --pool openai`. The adapter reports no cost, so the whole `--budget-usd` (default
-`1.0`) is charged; a 400 KB prompt cap and the 12,000-token output cap keep the real cost far below
-it. The result is only a patch file, checked against the reviewed head. It is never applied,
+`1.0`) is charged. A 200 KB prompt cap and the 12,000-token output cap bound the worst case at $0.52,
+and a smaller `--budget-usd` is refused. The result is only a patch file, checked against the reviewed
+head; `--out` copies it out only after a successful run, and must not be a symlink. It is never applied,
 committed or pushed. `--dry-run` stops before any OpenAI request.
 
 The ledger lives under `$XDG_STATE_HOME/dotfiles-v2/api-ledger/` on each machine. It does not see

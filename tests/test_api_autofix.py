@@ -42,6 +42,18 @@ def test_paid_call_goes_through_the_openai_ledger_and_fnox() -> None:
         assert forbidden not in body
 
 
+def test_budget_below_worst_case_and_unsafe_out_are_refused(tmp_path) -> None:
+    low = _run("usage_pr=224", "usage_budget_usd=0.01")
+    assert low.returncode == 2 and "at least 0.52" in low.stderr
+    target = tmp_path / "elsewhere"
+    link = tmp_path / "patch"
+    link.symlink_to(target)
+    for out in (str(link), str(tmp_path), str(tmp_path / "missing" / "p.patch")):
+        res = _run("usage_pr=224", f"usage_out={out}")
+        assert res.returncode == 2 and "--out must be" in res.stderr, out
+    assert not target.exists()
+
+
 def test_bad_flags_fail_before_any_network_call() -> None:
     bad_pr = _run("usage_pr=abc")
     assert (

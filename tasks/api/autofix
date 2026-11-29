@@ -14,16 +14,33 @@ repo_root="$(cd "${script_dir}/../.." && pwd -P)"
 lib_dir="${repo_root}/unix/home/.config/mise/lib"
 pipeline="${repo_root}/.github/openai-review"
 repo="ray-manaloto/dotfiles-v2"
-# Worst case is about $0.12 of output (12k tokens) plus this prompt cap (~$0.20), so $1 never under-counts.
-max_prompt_bytes=400000
+# Worst-case cost, priced with review.py's PRICES for its MODEL ($2 in / $10 out per 1M tokens) and counting
+# every prompt byte as a token: 200,000 bytes is $0.40, plus 12,000 output tokens (MAX_FIX_OUTPUT_TOKENS,
+# reasoning included) is $0.12. The whole budget is charged, so it must be at least that.
+max_prompt_bytes=200000
+min_budget_usd=0.52
 
 pr="${usage_pr:?}"
 if [[ ! ${pr} =~ ^[1-9][0-9]{0,6}$ ]]; then
 	echo "api:autofix: --pr must be a pull request number" >&2
 	exit 2
 fi
+budget="${usage_budget_usd:-1.0}"
+if ! awk -v b="${budget}" -v m="${min_budget_usd}" 'BEGIN { exit !(b ~ /^[0-9]+(\.[0-9]+)?$/ && b + 0 >= m + 0) }'; then
+	echo "api:autofix: --budget-usd must be at least ${min_budget_usd} (the worst-case cost it is charged in place of)" >&2
+	exit 2
+fi
 caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
 abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "${caller_cwd}" "$1" ;; esac }
+out=""
+if [[ -n ${usage_out:-} ]]; then
+	# Checked before any spend: the patch is copied here only after a successful run.
+	out="$(abspath "${usage_out}")"
+	if [[ -L ${out} || -d ${out} || ! -d $(dirname "${out}") ]]; then
+		echo "api:autofix: --out must be a regular file path in an existing directory (not a symlink)" >&2
+		exit 2
+	fi
+fi
 
 info="$(gh api "repos/${repo}/pulls/${pr}" --jq '[.state, .base.sha, .head.sha] | @tsv')"
 IFS=$'\t' read -r state base head <<<"${info}"
@@ -48,7 +65,12 @@ if [[ -n ${usage_findings:-} ]]; then
 	cp "$(abspath "${usage_findings}")" "${run_dir}/triage/findings.json"
 	revision="$(python3 -I -B -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["base"], d["head"])' \
 		"${run_dir}/triage/findings.json")"
+	requested_head="${head}"
 	read -r base head <<<"${revision}"
+	if [[ -n ${usage_head:-} && ${head} != "${requested_head}" ]]; then
+		echo "api:autofix: --head ${requested_head:0:12} differs from the findings head ${head:0:12}" >&2
+		exit 2
+	fi
 else
 	# The review names its artifact after the base it reviewed against, which can differ from today's base,
 	# so match on PR and head and take the reviewed base from the name.
@@ -62,7 +84,8 @@ else
 	artifact="${found%% *}"
 	base="$(sed -E "s/^.* openai-review-auto-${pr}-([0-9a-f]{40})-.*$/\1/" <<<"${found}")"
 	gh api "repos/${repo}/actions/artifacts/${artifact}/zip" >"${run_dir}/triage.zip"
-	unzip -q -o "${run_dir}/triage.zip" findings.json -d "${run_dir}/triage"
+	# Read the one member as a stream (no symlinks, no other paths) with a size bound above the helper's own.
+	unzip -p "${run_dir}/triage.zip" findings.json | head -c 2000000 >"${run_dir}/triage/findings.json"
 fi
 if [[ ! ${base} =~ ^[0-9a-f]{40}$ || ! ${head} =~ ^[0-9a-f]{40}$ ]]; then
 	echo "api:autofix: findings must name full base and head shas" >&2
@@ -88,7 +111,7 @@ if ((bytes > max_prompt_bytes)); then
 	echo "api:autofix: prompt is ${bytes} bytes, over the ${max_prompt_bytes}-byte cap the budget assumes" >&2
 	exit 2
 fi
-out="$(abspath "${usage_out:-${run_dir}/autofix.patch}")"
+patch="${run_dir}/autofix.patch"
 echo "api:autofix: PR #${pr} head ${head:0:12}: targets ${targets}; prompt ${bytes} bytes; run dir ${run_dir}"
 if [[ ${usage_dry_run:-false} == "true" ]]; then
 	echo "api:autofix: dry run, no OpenAI request"
@@ -105,11 +128,16 @@ autofix_responses.generate_patch(Path(sys.argv[2]), Path(sys.argv[3]), os.enviro
 # shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
 . "${lib_dir}/api_ledger/task-env.sh"
 # The adapter reports no cost, so the ledger charges the whole --budget-usd (over-counts, never under-counts).
-"${ledger_cli[@]}" run --pool openai --budget-usd "${usage_budget_usd:-1.0}" --caps "${caps_file}" \
+"${ledger_cli[@]}" run --pool openai --budget-usd "${budget}" --caps "${caps_file}" \
 	--label "api:autofix#${pr}" -- \
 	fnox --non-interactive -c "${fnox_cfg}" -P api-coding --no-defaults proxy run -- \
-	python3 -I -B -c "${gen}" "${pipeline}" "${prompt}" "${out}" "${run_dir}/source" "${head}"
-if [[ -s ${out} ]]; then
+	python3 -I -B -c "${gen}" "${pipeline}" "${prompt}" "${patch}" "${run_dir}/source" "${head}"
+if [[ -s ${patch} ]]; then
+	if [[ -n ${out} ]]; then
+		cp "${patch}" "${out}"
+	else
+		out="${patch}"
+	fi
 	echo "api:autofix: validated patch $(grep -c '^diff --git ' "${out}") file(s): ${out}"
 	echo "api:autofix: review it, then apply in a worktree on ${head:0:12} with: git apply --index ${out}"
 else
