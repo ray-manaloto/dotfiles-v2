@@ -28,11 +28,11 @@ from pathlib import Path
 ALLOW = re.compile(r"lookup-ok:\s*\w")
 COMMENT = re.compile(r"(?:^|(?<=\s))#")
 SWALLOW = re.compile(
-    r"\|\|\s*(?:\{\s*)?(?:true|:|echo|printf|/bin/true|exit\s+0|[A-Za-z_]\w*=)(?![\w-])"
+    r"\|\|\s*(?:\{\s*)?(?:true|:|echo|printf|(?:/usr)?/bin/true|exit\s+0|return\s+0|[A-Za-z_]\w*=)(?![\w-])"
     r"|;\s*(?:true|:)\s*(?:$|[;)}])"
 )
 TAIL_SWALLOW = re.compile(
-    r"""\s*"?\s*\|\|\s*(?:true|:|echo|printf|[A-Za-z_]\w*=)(?![\w-])"""
+    r"""(?:\s|\\\n)*"?(?:\s|\\\n)*\|\|\s*(?:true|:|echo|printf|[A-Za-z_]\w*=)(?![\w-])"""
 )
 LOOKUP = re.compile(
     r"(?:^|[;&|(`])\s*(?:\w+=\S*\s+)*(?:(?:sudo|env|nice|exec|time|nohup|timeout|mise\s+exec\s+--)(?:\s+-\S+(?:\s+[a-z]\w*)?|\s+\d\S*)*\s+)*(?:\S*/)?"
@@ -140,7 +140,10 @@ def scan_text(text: str) -> list[int]:
             continue
         if re.search(r"(?<!<)<<(?!<)", body):
             continue  # heredoc payloads are other scripts, not this shell's statements
-        if not swallows(body, TAIL_SWALLOW.match(code, end + 1) is not None):
+        tail = TAIL_SWALLOW.match(code, end + 1)
+        if tail and FAIL_CLOSED.search(after):
+            tail = None
+        if not swallows(body, tail is not None):
             continue
         first = code.count("\n", 0, m.start())
         last = code.count("\n", 0, end)
@@ -157,7 +160,10 @@ def scan_text(text: str) -> list[int]:
 def read_text(path: Path) -> str | None:
     if path.is_symlink() or not path.is_file():
         return None
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
     if b"\0" in data:
         return None  # binary
     return data.decode("utf-8", errors="replace")
