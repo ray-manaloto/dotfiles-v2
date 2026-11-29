@@ -96,6 +96,24 @@ MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
 REVIEW_REPORT_REQUIRED_LINES = ("Reviewer:", "Open CRITICAL/HIGH/MEDIUM: 0")
+REVIEW_ROUND_RE = re.compile(r"^#{1,6}\s+(?:Review\s+)?Round\s+(\d+)\b", re.IGNORECASE)
+_REVIEW_SEV = r"(critical|high|medium|important|major|blocker|low|nit)"
+REVIEW_FINDING_RES = (
+    re.compile(r"\[" + _REVIEW_SEV + r"\]", re.IGNORECASE),
+    re.compile(
+        r"^\s*(?:[-*+|]|\d+[.)])\s*\**" + _REVIEW_SEV + r"\b\**\s*[:|]", re.IGNORECASE
+    ),
+)
+REVIEW_DISPOSITION_RE = re.compile(
+    r"(?:--|—)\s*(?:fixed\s+(?:in\s+)?`?[0-9a-f]{7,40}|rejected:\s*.*[A-Za-z].*?)[\s`*_.)\]]*$",
+    re.IGNORECASE,
+)
+REVIEW_OPEN_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?\**Open CRITICAL/HIGH/MEDIUM:\s*(\d+)\b", re.MULTILINE
+)
+REVIEW_IMPORTANT = frozenset(
+    {"critical", "high", "medium", "important", "major", "blocker"}
+)
 ZERO_SHA_RE = re.compile(r"^0+$")
 SHIP_PUSH_ENV = "DOTFILES_PR_SHIP"
 OWNER_PUSH_ENV = "DOTFILES_OWNER_PUSH"
@@ -695,6 +713,89 @@ def _worktree_plan_id(root: Path) -> str:
     return os.environ.get("PLAN_ID", "")
 
 
+def _check_review_findings(rel: str, text: str) -> None:
+    """Mechanically check the structured findings of the last `Round N` section.
+
+    The last round is the last `## Round N` heading by position and runs to the end of the file.
+    Any line in it carrying a bracketed severity (`[high]`) or a leading severity label (`- HIGH:`) is a
+    finding. A critical/high/medium/important finding is closed only by a trailing `-- fixed <sha>` or
+    `-- rejected: <reason>`; `deferred:` does not close it. There must be exactly one
+    `Open CRITICAL/HIGH/MEDIUM: <n>` line, after the last round heading, and n must equal the count of
+    unclosed findings (so a receipt always needs 0).
+    """
+    lines = text.splitlines()
+    last_start = -1
+    last_round = ""
+    for idx, line in enumerate(lines):
+        round_match = REVIEW_ROUND_RE.match(line)
+        if round_match:
+            if last_round and int(round_match.group(1)) <= int(last_round):
+                msg = (
+                    f"--review-report {rel} line {idx + 1}: Round {round_match.group(1)} follows Round "
+                    f"{last_round}; round numbers must strictly increase"
+                )
+                raise RuntimeError(msg)
+            last_start = idx
+            last_round = round_match.group(1)
+    if last_start < 0:
+        msg = (
+            f"--review-report {rel} has no `## Round N` section; structure the report as one `## Round N` "
+            "section per review round, each finding a line `- [critical|high|medium|important|low|nit] "
+            "<text> -- fixed <sha> | rejected: <reason> | deferred: <reason>` (see docs/pr-shipping-protocol.md)"
+        )
+        raise RuntimeError(msg)
+    body = [
+        x for x in lines[last_start + 1 :] if x.strip() and not REVIEW_OPEN_RE.match(x)
+    ]
+    if not body:
+        msg = (
+            f"--review-report {rel} Round {last_round} (line {last_start + 1}) is empty; list its findings, "
+            "or write `No findings.` under it"
+        )
+        raise RuntimeError(msg)
+    undisposed: list[tuple[int, str, str]] = []
+    opens: list[tuple[int, int]] = []
+    for idx, line in enumerate(lines):
+        open_match = REVIEW_OPEN_RE.match(line)
+        if open_match:
+            opens.append((idx + 1, int(open_match.group(1))))
+            continue
+        if idx <= last_start:
+            continue
+        sevs = {
+            found.group(1).lower()
+            for pattern in REVIEW_FINDING_RES
+            for found in pattern.finditer(line)
+        }
+        important = sorted(sevs & REVIEW_IMPORTANT)
+        if not important:
+            continue
+        sev = important[0]
+        if not REVIEW_DISPOSITION_RE.search(line):
+            undisposed.append((idx + 1, sev, line.strip()))
+    if undisposed:
+        detail = "; ".join(
+            f"line {n} [{sev}]: {txt[:80]}" for n, sev, txt in undisposed
+        )
+        declared = ", ".join(str(n) for _, n in opens) or "none"
+        msg = (
+            f"--review-report {rel} Round {last_round} has {len(undisposed)} critical/high/medium/important "
+            f"finding(s) without a trailing `-- fixed <sha>` or `-- rejected: <reason>` disposition ({detail}); "
+            f"the report declares `Open CRITICAL/HIGH/MEDIUM: {declared}`. Fix each finding and re-review, or "
+            "mark it `-- rejected: <reason>`; `deferred:` does not close an important finding, and the "
+            "disposition must be on the same line as the finding"
+        )
+        raise RuntimeError(msg)
+    if len(opens) != 1 or opens[0][0] <= last_start + 1 or opens[0][1] != 0:
+        where = ", ".join(f"line {n} = {v}" for n, v in opens) or "none found"
+        msg = (
+            f"--review-report {rel} needs exactly one `Open CRITICAL/HIGH/MEDIUM: 0` line after the "
+            f"`Round {last_round}` heading (line {last_start + 1}) and Round {last_round} lists 0 undisposed "
+            f"findings; found: {where}. Make the line match the findings"
+        )
+        raise RuntimeError(msg)
+
+
 def _validate_review_report(
     repo_root: Path, report: str, commit_sha: str
 ) -> dict[str, str]:
@@ -733,6 +834,7 @@ def _validate_review_report(
             f"sha and contain the lines {' / '.join(REVIEW_REPORT_REQUIRED_LINES)}"
         )
         raise RuntimeError(msg)
+    _check_review_findings(str(rel), text)
     return {"path": str(rel), "sha256": _sha256_file(path), "plan_id": parts[1]}
 
 

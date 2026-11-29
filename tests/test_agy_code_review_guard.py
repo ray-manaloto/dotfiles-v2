@@ -826,3 +826,134 @@ def test_shipkit_and_mise_pr_ship_guard_and_help_bypass_prevention(
         "mise run lint -- pr:ship",
     ):
         assert guard._check_command(cmd, repo) == {"decision": "allow"}, cmd
+
+
+_REPORT_HEAD = "Reviewer: indep\nHead: abc\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        (
+            "## Round 1\n- [high] x -- fixed abc1234\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            None,
+        ),
+        (
+            "## Round 1\n- [important] x -- deferred: later\n- [low] y\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "line 4 [important]",
+        ),
+        (
+            "## Round 1\n- [medium] x\n## Round 2\n- [medium] y -- rejected: unreachable\n"
+            "- [low] z -- deferred: later\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            None,
+        ),
+        (
+            "## Round 1\n- [medium] x\n## Round 2\n- [high] y\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "line 6 [high]",
+        ),
+        ("Open CRITICAL/HIGH/MEDIUM: 0\n", "no `## Round N` section"),
+        (
+            "## Round 1\n- [high] x -- rejected:\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "line 4 [high]",
+        ),
+    ],
+)
+def test_review_report_findings_are_checked_mechanically(
+    body: str, error: str | None
+) -> None:
+    guard = _load_guard()
+    text = _REPORT_HEAD + body
+    if error is None:
+        guard._check_review_findings("r.md", text)
+    else:
+        with pytest.raises(RuntimeError, match=re.escape(error)):
+            guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [
+        "1. [high] bug",
+        "+ [high] bug",
+        "- **[high]** bug",
+        "- [ ] [medium] bug",
+        "- HIGH: bug",
+        "| high | bug | open |",
+        "- [high] not fixed deadbeef yet",
+        "- [high] x -- rejected: -",
+        "- [high] x -- fixed 1234567 but still broken",
+    ],
+)
+def test_review_report_rejects_other_finding_shapes(finding: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n## Summary\n{finding}\nOpen CRITICAL/HIGH/MEDIUM: 0\n"
+    with pytest.raises(RuntimeError, match="line 5"):
+        guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "Open CRITICAL/HIGH/MEDIUM: 0\nOpen CRITICAL/HIGH/MEDIUM: 5\n",
+        "Open CRITICAL/HIGH/MEDIUM: 2\n",
+        "",
+    ],
+)
+def test_review_report_needs_one_matching_open_line(tail: str) -> None:
+    guard = _load_guard()
+    with pytest.raises(RuntimeError, match="exactly one"):
+        guard._check_review_findings(
+            "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] x\n{tail}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        (
+            "## Round 1\n- [high] a -- fixed `abcdef1`.\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            None,
+        ),
+        (
+            "## Round 1\n- [high] a\n## Round 2\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "is empty",
+        ),
+        ("## Round 1\nNo findings.\nOpen CRITICAL/HIGH/MEDIUM: 0\n", None),
+        (
+            "## Round 2\n- [low] a\n## Round 1\n- [low] b\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+            "strictly increase",
+        ),
+    ],
+)
+def test_review_report_round_ordering_and_trailing_markup(
+    body: str, error: str | None
+) -> None:
+    guard = _load_guard()
+    text = _REPORT_HEAD + body
+    if error is None:
+        guard._check_review_findings("r.md", text)
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [
+        "- HIGH: real bug, cf [nit] style",
+        "- [low] x also [high] y",
+    ],
+)
+def test_review_report_takes_highest_severity_on_a_line(finding: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{finding}\nOpen CRITICAL/HIGH/MEDIUM: 0\n"
+    with pytest.raises(RuntimeError, match="line 4"):
+        guard._check_review_findings("r.md", text)
+
+
+def test_review_report_accepts_fixed_in_sha_and_bulleted_open_line() -> None:
+    guard = _load_guard()
+    guard._check_review_findings(
+        "r.md",
+        f"{_REPORT_HEAD}## Round 1\n- [high] a -- fixed in abc1234\n- Open CRITICAL/HIGH/MEDIUM: 0\n",
+    )
