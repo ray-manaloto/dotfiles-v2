@@ -150,3 +150,55 @@ def test_key_is_never_printed(monkeypatch, capsys) -> None:
     tp.main(["--apply"])
     captured = capsys.readouterr()
     assert FAKE_KEY not in captured.out + captured.err
+
+
+def test_compact_one_line_policy_never_prints_existing_text() -> None:
+    text = '{"acls": [{"action": "accept", "src": ["eve@example.com"], "dst": ["*:*"]}], "grants": [{"src": ["a"], "dst": ["b"], "ip": ["*"]}], "tests": []}'
+    new, missing = tp.plan(text)
+    assert missing == ["grants", "tests"]
+    lines = tp.added_lines(text, new)
+    joined = "\n".join(lines)
+    assert "eve@example.com" not in joined and '"src": ["a"]' not in joined
+    assert '"tag:dev-env"' in joined and "re-wrapped" in joined
+
+
+def test_string_value_equal_to_section_name_is_not_the_key() -> None:
+    text = '{\n\t"note": "grants",\n\t"x": {"grants": []},\n}\n'
+    new, missing = tp.plan(text)
+    data = tp.to_json(new)
+    assert missing == ["grants", "tests"]
+    assert data["note"] == "grants" and data["x"] == {"grants": []}
+    assert tp.present(data, "grants", tp.REQUIRED_GRANT)
+
+
+def test_empty_arrays_and_comments_between_key_and_bracket() -> None:
+    text = '{\n\t"grants" /* c */ : // d\n\t[],\n\t"tests": [ ],\n}\n'
+    new, _ = tp.plan(text)
+    data = tp.to_json(new)
+    assert len(data["grants"]) == 1 and len(data["tests"]) == 1
+
+
+def test_validate_rejects_non_dict_ok_body(monkeypatch, capsys) -> None:
+    api = FakeApi(POLICY, validate_body=b"null")
+    monkeypatch.setattr(tp, "_request", api)
+    assert tp.main(["--check"]) == tp.EXIT_ERROR
+    assert "unexpected JSON NoneType" in capsys.readouterr().err
+
+
+def test_api_message_is_sanitized_and_capped() -> None:
+    assert "\x1b" not in tp._api_message(b"\x1b[31mboom")
+    long = json.dumps({"message": "x" * 1000}).encode()
+    assert len(tp._api_message(long)) <= 401
+
+
+def test_backup_failure_exits_error_and_never_saves(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    api = FakeApi(POLICY)
+    monkeypatch.setattr(tp, "_request", api)
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setenv("XDG_STATE_HOME", str(blocker))
+    assert tp.main(["--apply"]) == tp.EXIT_ERROR
+    assert not any((m, p) == ("POST", "/acl") for m, p, _ in api.calls)
+    assert "unexpected" in capsys.readouterr().err

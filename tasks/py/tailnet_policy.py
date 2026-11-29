@@ -156,7 +156,9 @@ def _top_level_key(text: str, key: str) -> int | None:
         if not (is_str and depth == 1 and text.startswith(needle, i)):
             continue
         rest = events[pos + 1 : pos + 3]
-        if len(rest) == 2 and rest[0][1] == ":" and rest[1][1] == "[":
+        if not rest or rest[0][1] != ":":
+            continue  # a string value that happens to equal the key name, not the key
+        if len(rest) == 2 and rest[1][1] == "[":
             return rest[1][0] + 1
         raise PolicyError(f"top-level {key!r} is not an array")
     return None
@@ -171,12 +173,18 @@ def insert(text: str, section: str, required: dict) -> str:
     """Return text with `required` added to top-level `section`, creating the section if needed."""
     at = _top_level_key(text, section)
     if at is not None:
-        return f"{text[:at]}\n{_render(required, chr(9) * 2)}{text[at:]}"
-    opens = [i for i, c, s, d in _scan(text) if c == "{" and d == 1 and not s]
-    if not opens:
-        raise PolicyError("policy has no top-level object")
-    at = opens[0] + 1
-    block = f"\n\t{json.dumps(section)}: [\n{_render(required, chr(9) * 2)}\n\t],"
+        block = f"\n{_render(required, chr(9) * 2)}"
+    else:
+        opens = [i for i, c, s, d in _scan(text) if c == "{" and d == 1 and not s]
+        if not opens:
+            raise PolicyError("policy has no top-level object")
+        at = opens[0] + 1
+        block = f"\n\t{json.dumps(section)}: [\n{_render(required, chr(9) * 2)}\n\t],"
+    # Keep the inserted lines on their own: if the bracket's line continues, break it after them.
+    eol = text.find("\n", at)
+    rest = text[at:] if eol < 0 else text[at:eol]
+    if rest.strip():
+        block += "\n"
     return f"{text[:at]}{block}{text[at:]}"
 
 
@@ -197,13 +205,31 @@ def plan(text: str) -> tuple[str, list[str]]:
 
 
 def added_lines(old: str, new: str) -> list[str]:
-    """Only the inserted lines (unified diff, zero context) so no existing policy text is shown."""
+    """The inserted rule lines (zero-context diff); existing policy text is never shown.
+
+    When an insertion splits an existing line (a compact one-line policy), the diff also carries
+    that line; it is replaced by a count so emails, hosts and IPs never reach the terminal.
+    """
+    ours = (
+        {_render(r, "").strip() for r in (REQUIRED_GRANT, REQUIRED_TEST)}
+        | {f"{json.dumps(s)}: [" for s in ("grants", "tests")}
+        | {"],"}
+    )
+    shown: list[str] = []
+    hidden = 0
     diff = difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
-    return [
-        ln
-        for ln in diff
-        if ln.startswith(("@@", "+", "-")) and not ln.startswith(("+++", "---"))
-    ]
+    for ln in diff:
+        if ln.startswith(("+++", "---")):
+            continue
+        if ln.startswith("@@") or (ln.startswith("+") and ln[1:].strip() in ours):
+            shown.append(ln)
+        elif ln.startswith(("+", "-")):
+            hidden += 1
+    if hidden:
+        shown.append(
+            f"  ({hidden} existing line(s) re-wrapped around the insertion; not shown)"
+        )
+    return shown
 
 
 def _request(
@@ -227,14 +253,22 @@ def _request(
         raise PolicyError(f"Tailscale API unreachable: {exc.reason}") from None
 
 
+def _safe(text: str, limit: int = 400) -> str:
+    """Printable, single-line, length-capped text (no terminal escapes from API bodies)."""
+    clean = "".join(ch if ch.isprintable() else " " for ch in text)
+    return clean if len(clean) <= limit else f"{clean[:limit]}…"
+
+
 def _api_message(raw: bytes) -> str:
     try:
         data = json.loads(raw or b"{}")
-    except json.JSONDecodeError:
-        return raw[:200].decode("utf-8", "replace")
-    msg = str(data.get("message") or "") if isinstance(data, dict) else ""
-    extra = data.get("data") if isinstance(data, dict) else None
-    return f"{msg} {json.dumps(extra)}".strip() if extra else msg
+    except json.JSONDecodeError, UnicodeDecodeError:
+        return _safe(f"(non-JSON body, {len(raw)} bytes)")
+    if not isinstance(data, dict):
+        return _safe(f"(unexpected JSON {type(data).__name__} body)")
+    msg = str(data.get("message") or "")
+    extra = data.get("data")
+    return _safe(f"{msg} {json.dumps(extra)}".strip() if extra else msg)
 
 
 def fetch() -> tuple[str, str]:
@@ -246,7 +280,10 @@ def fetch() -> tuple[str, str]:
     etag = next((v for k, v in headers.items() if k.lower() == "etag"), "")
     if not etag:
         raise PolicyError("GET policy returned no ETag; refusing to edit without one")
-    return raw.decode("utf-8"), etag
+    try:
+        return raw.decode("utf-8"), etag
+    except UnicodeDecodeError:
+        raise PolicyError("GET policy returned non-UTF-8 text") from None
 
 
 def validate(text: str) -> None:
@@ -345,6 +382,11 @@ def main(argv: list[str] | None = None) -> int:
         return run(apply=args.apply)
     except PolicyError as exc:
         sys.stderr.write(f"tailnet-policy: ERROR {exc}\n")
+        return EXIT_ERROR
+    except Exception as exc:  # map every crash to EXIT_ERROR, never EXIT_MISSING
+        sys.stderr.write(
+            f"tailnet-policy: ERROR unexpected {type(exc).__name__}: {_safe(str(exc), 200)}\n"
+        )
         return EXIT_ERROR
 
 
