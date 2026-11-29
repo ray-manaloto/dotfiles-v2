@@ -1,0 +1,24 @@
+# Expected dcg verdicts for packs/ship-protocol.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n in a command is a newline. A trailing <TAB>rule names the rule a deny row must hit.
+deny	git push --no-verify origin wt/x	push-no-verify
+deny	git push origin wt/x --no-verify	push-no-verify
+deny	git -c core.hooksPath=/dev/null push origin wt/x	push-hooks-path-override
+deny	git --config-env=core.hooksPath=X push	push-hooks-path-override
+deny	git -c hook.pre-push.command=true push	push-hook-config-override
+deny	HK=0 git push origin wt/x	push-hk-skip-env
+deny	HK_SKIP_STEPS=all git push	push-hk-skip-env
+deny	export GIT_CONFIG_COUNT=1	git-config-env-injection
+deny	GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git push	git-config-env-injection
+deny	git config core.hooksPath /dev/null	persistent-hooks-path
+deny	git config --unset hook.pre-push.command	persistent-hooks-path
+deny	GIT_CONFIG_GLOBAL=/dev/null git push origin wt/x	push-config-redirect
+deny	HOME=/tmp/h git push	push-config-redirect
+deny	export GIT_CONFIG_NOSYSTEM=1	push-config-redirect
+deny	git config --global alias.p 'push --no-verify'	push-alias-skip-hooks
+deny	export DOTFILES_PR_SHIP=1	ship-marker-forgery
+deny	DOTFILES_OWNER_PUSH=1 git push	ship-marker-forgery
+allow	git push origin wt/x
+allow	git -c core.hooksPath=/dev/null fetch origin main
+allow	git config --get core.hooksPath
+allow	git config --list
+allow	mise run pr:ship --title x --body-file /tmp/b.md
+allow	git config --global alias.st status

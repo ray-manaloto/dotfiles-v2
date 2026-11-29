@@ -23,7 +23,12 @@ deny	git restore unix/home/.config/mise/tasks/secret/set
 deny	bash -c "$(cat unix/home/.config/mise/tasks/secret/set)"
 deny	usage_owner=true mise run secret:set FOO
 deny	mise run secret:set FOO --owner
-deny	doppler secrets --scope ~/.local/state/doppler-owner
+deny	doppler secrets --scope ~/.local/state/doppler-owner	doppler-owner-scope
+deny	doppler configure get token --scope /tmp/other	doppler-scope-flag
+deny	mise run secret:set FOO --owner	secret-set-owner
+deny	usage_owner=true mise run secret:set FOO	secret-set-owner-env
+deny	cat unix/home/.config/mise/tasks/secret/set | tee /tmp/x.sh	secret-set-compound
+deny	bash unix/home/.config/mise/tasks/secret/set FOO	secret-set-direct
 allow	cat unix/home/.config/mise/tasks/secret/set
 allow	head -40 unix/home/.config/mise/tasks/secret/set
 allow	sed -n 30,62p unix/home/.config/mise/tasks/secret/set
