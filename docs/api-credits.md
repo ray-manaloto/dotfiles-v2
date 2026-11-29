@@ -88,7 +88,8 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
 - **Cap groups.** A `[groups.<name>]` table in the same file (`pool`, `cap_usd`) is a monthly
   sub-cap shared by a set of runs in one pool. `mise run api:run --group <name>` reserves against the
   pool cap and the group cap under the same lock, and either one can refuse the run. A group that is
-  missing, in another pool, or set to `0` or a non-finite number refuses the run. A malformed
+  missing, in another pool, or set to `0` or a non-finite number refuses the run, and so does an
+  explicitly empty `--group ""` (omit the flag to run outside any group). A malformed
   `[groups]` table refuses every group run and makes `api:spend` report an error; runs outside a
   group are unaffected. `openai-pilot` ($10 a month) holds the D10 item 3 pilot (Decisions
   triage and the Responses autofix generator): `api:triage` and `api:autofix` reserve under it.
@@ -135,7 +136,9 @@ shape `api:autofix --findings` takes. It picks the path per PR:
   the autofix workflow, it takes the newest unexpired `openai-review-auto-<pr>-<base>-<head>-*`
   artifact by exact name, requires a successful `pull_request_target` run of `openai-pr-review.yml`
   for that head, and checks the content (PR, base, head, completed triage, findings exactly when
-  `ready`). An `untriaged` artifact, or none, falls through to a local review.
+  `ready`). An `untriaged` artifact, or none, falls through to a local review. So does a failed
+  lookup step (artifact list, workflow run, download), which names the step; a verified artifact whose
+  content does not match is refused (exit 2) instead, since that points to tampering.
 - **Local.** Otherwise (or with `--local`) it runs the trusted `review.py` from this checkout: the
   Responses review, then Decisions triage. A first pass with no credentials records the PR's GitHub
   reads through `gh` and stops at the first OpenAI request, so a PR the reviewer would decline (closed,
@@ -146,7 +149,9 @@ shape `api:autofix --findings` takes. It picks the path per PR:
 The local run settles at the cost metered from OpenAI's reported token usage times 1.25. If any
 OpenAI response lacks usage, or the run fails, the whole `--budget-usd` (default `1.0`) is charged. Four
 review chunks and four Decisions requests bound the worst case at $0.49, so a budget under `0.50` is
-refused. `--dry-run` stops after the free collection pass. Nothing is posted to the PR.
+refused. `--dry-run` stops after the free collection pass. Nothing is posted to the PR. The result
+line counts the findings that passed triage, those held below the thresholds, and the files the
+reviewer skipped, naming up to five skipped files with their reason.
 
 The ledger lives under `$XDG_STATE_HOME/dotfiles-v2/api-ledger/` on each machine. It does not see
 CI workflows (`openai-pr-review.yml`, `openai-pr-autofix.yml`, `claude-pr-review.yml`) or runs on other

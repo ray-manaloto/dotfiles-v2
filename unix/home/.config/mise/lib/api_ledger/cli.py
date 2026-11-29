@@ -84,19 +84,27 @@ def run_cmd(
         errors=[],
         returns=[],
     )
-    if not cmd:
+    # An explicitly empty --group must not silently mean "no group" (fail closed); omit the flag instead.
+    problem = (
+        "no command given"
+        if not cmd
+        else "--group is empty; name a cap group or omit the flag"
+        if group is not None and not group.strip()
+        else None
+    )
+    if problem is not None:
         outcome = outcome.model_copy(
             update={
                 "errors": [
                     ApiLedgerErrorEntry(
                         code=ApiLedgerErrorCode.ERR_INVALID_INPUT,
-                        message="no command given",
+                        message=problem,
                     )
                 ],
                 "returns": [ReturnEntry(code=CommonReturnCode.RET_SKIPPED)],
             }
         )
-        sys.stderr.write("api:run: no command given\n")
+        sys.stderr.write(f"api:run: {problem}\n")
         _emit(outcome, json_out)
         return 2
     try:

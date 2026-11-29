@@ -968,3 +968,22 @@ def test_infinite_group_cap_is_refused(tmp_path) -> None:
     path.write_text('[groups.pilot]\npool = "openai"\ncap_usd = inf\n')
     with pytest.raises(LedgerError):
         load_groups(path)
+
+
+@pytest.mark.parametrize("group", ["", "   "])
+def test_cli_run_refuses_an_empty_group_instead_of_running_ungrouped(
+    tmp_path, caps_file, capsys, group
+) -> None:
+    state = tmp_path / "s"
+    args = ["run", "--pool", "openai", "--budget-usd", "0.1", "--caps", str(caps_file)]
+    rc, out = run_cli(
+        [*args, "--state-dir", str(state), "--group", group, "--", "true"], capsys
+    )
+    assert rc == 2
+    assert out["errors"][0]["code"] == "ERR_INVALID_INPUT"
+    assert not (state / "openai.jsonl").exists()
+
+
+def test_run_task_forwards_an_explicitly_empty_group() -> None:
+    text = (ROOT / "tasks/api/run").read_text()
+    assert '[[ -n ${usage_group+x} ]] && args+=(--group "${usage_group}")' in text
