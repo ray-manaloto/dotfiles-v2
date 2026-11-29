@@ -40,6 +40,11 @@ if [[ -n ${usage_out:-} ]]; then
 		echo "api:autofix: --out must be a regular file path in an existing directory (not a symlink)" >&2
 		exit 2
 	fi
+	# A copy that fails after the paid call would lose the patch, so check writability now too.
+	if [[ ! -w $(dirname "${out}") || (-e ${out} && ! -w ${out}) ]]; then
+		echo "api:autofix: --out must be writable (its directory, and the file if it already exists)" >&2
+		exit 2
+	fi
 fi
 
 info="$(gh api "repos/${repo}/pulls/${pr}" --jq '[.state, .base.sha, .head.sha] | @tsv')"
