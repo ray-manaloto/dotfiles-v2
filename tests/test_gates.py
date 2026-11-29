@@ -2072,6 +2072,19 @@ def test_mcp_policy_rejects_empty_live_non_agy_config(monkeypatch, tmp_path) -> 
     assert any("cannot read declarations in ~/.claude.json" in e for e in errors)
 
 
+def test_mcp_policy_accepts_empty_live_codex_toml(monkeypatch, tmp_path) -> None:
+    # Empty TOML is valid and Codex accepts an empty ~/.codex/config.toml: no false FAIL.
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    codex = tmp_path / ".codex/config.toml"
+    codex.parent.mkdir(parents=True)
+    codex.write_text("", encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(Path(__file__).resolve().parents[1])
+    assert not [e for e in errors if "config.toml" in e]
+
+
 def test_mcp_policy_reports_live_cli_server_without_transport(
     monkeypatch, tmp_path
 ) -> None:

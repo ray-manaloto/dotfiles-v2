@@ -3939,12 +3939,13 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     ) -> None:
         try:
             raw = path.read_text(encoding="utf-8")
-            # Only agy's live mcp_config.json may be empty: agy writes it 0-byte on first sign-in
-            # and itself reads it as "No MCP servers configured". Any other empty file, managed
-            # or live, JSON or TOML (tomllib.loads("") is {}), is an error so a truncated config
-            # never passes silently.
+            # An empty file declares nothing only where its harness agrees: agy's live
+            # mcp_config.json (agy writes it 0-byte on first sign-in and reports "No MCP servers
+            # configured") and a live TOML config (valid empty TOML; Codex accepts it, and it
+            # passed before). Every repo-managed file, and an empty live JSON elsewhere, is an
+            # error so a truncated config never passes silently.
             if not raw.strip():
-                if not (live and harness == "agy"):
+                if not (live and (harness == "agy" or path.suffix == ".toml")):
                     raise ValueError
                 data = {}
             else:
