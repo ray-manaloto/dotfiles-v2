@@ -3713,11 +3713,37 @@ def test_env_doctor_parity_rows_function(tmp_path) -> None:
     assert out.splitlines() == [
         "WARN  vm      harness-version-parity: opencode 2.3.2 != host 2.4.2"
         " (run `mise run bootstrap:opencode --upgrade --version 2.4.2`)",
+        # The host could not report codex: say so instead of reading as parity.
+        "WARN  vm      harness-version-parity: host codex version unavailable; codex not compared",
         "WARN  mac     harness-version-parity: claude missing != host 2.1.332"
         " (run `mise run bootstrap:claude --upgrade`)",
+        "WARN  mac     harness-version-parity: host codex version unavailable; codex not compared",
         "WARN  pc      harness-version-parity probe unavailable (no output from the guest)",
         "done",
     ]
+
+
+def test_bootstrap_opencode_rejects_malformed_version(tmp_path) -> None:
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "unix/home/.config/mise/tasks/bootstrap/opencode"
+    )
+    for bad in ("--foo", "latest", "2.4"):
+        res = subprocess.run(
+            ["bash", str(script)],
+            capture_output=True,
+            text=True,
+            env={
+                "HOME": str(tmp_path),
+                "PATH": "/usr/bin:/bin",
+                "usage_upgrade": "true",
+                "usage_version": bad,
+            },
+        )
+        assert res.returncode == 2, (bad, res.stderr)
+        assert "--version must look like 2.4.2" in res.stderr
+        # Rejected before touching anything: no install dir was created.
+        assert not (tmp_path / ".opencode").exists()
 
 
 def test_env_doctor_harness_probe_normalizes_versions(tmp_path) -> None:

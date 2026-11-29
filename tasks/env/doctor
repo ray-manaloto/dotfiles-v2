@@ -38,13 +38,17 @@ warn_rows() {
 # Native AI harnesses every guest should run at the Mac host's version. Install paths differ by
 # OS, so versions are compared, not binaries; the host is the reference because it upgrades first.
 parity_harnesses=(claude opencode codex)
-# Guest-side probe: one "<name>=<version>" line per harness, "missing" when absent.
+# Guest-side probe: one "<name>=<version>" line per harness, "missing" when absent. PATH covers the
+# native install dirs, which a non-interactive login bash (Tart VM, host) does not always carry.
+# The version keeps any prerelease suffix (2.4.2-beta.1) so a beta never reads as the release.
 # shellcheck disable=SC2016 # expands inside the guest shell, not here.
-harness_probe='for t in claude opencode codex; do v=$("$t" --version 2>/dev/null </dev/null | head -1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | head -1); printf "%s=%s\n" "$t" "${v:-missing}"; done'
+harness_probe='export PATH="${HOME}/.local/bin:${HOME}/.opencode/bin:${HOME}/.local/share/mise/shims:/usr/local/bin:/opt/homebrew/bin:${PATH}"; for t in claude opencode codex; do v=$(timeout 20 "$t" --version 2>/dev/null </dev/null | head -1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?" | head -1); printf "%s=%s\n" "$t" "${v:-missing}"; done'
 host_harness_versions=""
 
 # Warn-only: one WARN row per harness whose guest version differs from the host's. Never changes
-# the exit code; an empty probe result is itself a WARN row so a broken probe is never silent.
+# the exit code; an empty probe result, or a harness the host cannot report, is itself a WARN row
+# so a broken probe never reads as parity. Covers claude, opencode and codex (zcode is a locked
+# mise tool, already identical everywhere; agy is not installed in guests).
 parity_rows() {
 	local label="$1" out="$2" t want have pin
 	if [[ -z ${out} ]]; then
@@ -54,7 +58,10 @@ parity_rows() {
 	for t in "${parity_harnesses[@]}"; do
 		want="$(sed -n "s/^${t}=//p" <<<"${host_harness_versions}")"
 		have="$(sed -n "s/^${t}=//p" <<<"${out}")"
-		[[ -n ${want} && ${want} != missing ]] || continue
+		if [[ -z ${want} || ${want} == missing ]]; then
+			printf 'WARN  %-6s  harness-version-parity: host %s version unavailable; %s not compared\n' "${label}" "${t}" "${t}"
+			continue
+		fi
 		if [[ ${have} != "${want}" ]]; then
 			# Only bootstrap:opencode can target an exact version; the others upgrade to latest.
 			pin=""

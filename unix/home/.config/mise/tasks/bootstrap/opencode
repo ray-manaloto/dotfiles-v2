@@ -4,23 +4,44 @@
 #USAGE flag "--version <version>" help="Target version for --upgrade, e.g. 2.4.2 (default: latest)"
 set -euo pipefail
 
+bin="${HOME}/.opencode/bin/opencode"
+want="${usage_version:-}"
+want="${want#v}"
+if [[ -n ${want} && ! ${want} =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+	echo "bootstrap:opencode: --version must look like 2.4.2 (got '${usage_version}')" >&2
+	exit 2
+fi
+
+installed_version() {
+	"${bin}" --version </dev/null 2>/dev/null | awk '{print $NF}' | sed 's/^v//' || true
+}
+
 mkdir -p "${HOME}/.opencode/bin"
 ver=""
-if [[ -x "${HOME}/.opencode/bin/opencode" ]]; then
-	ver="$("${HOME}/.opencode/bin/opencode" --version </dev/null | awk '{print $NF}' || true)"
+if [[ -x ${bin} ]]; then
+	ver="$(installed_version)"
 fi
-if [[ ! -x "${HOME}/.opencode/bin/opencode" || ${ver} == 1.* || -z ${ver} ]]; then
+if [[ ! -x ${bin} || ${ver} == 1.* || -z ${ver} ]]; then
 	script="$(mktemp)"
 	trap 'rm -f "${script}"' EXIT
 	curl -fsSLo "${script}" https://opencode.ai/v2/install
 	PATH="${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin" bash "${script}" --no-modify-path </dev/null
-elif [[ ${usage_upgrade:-false} == "true" ]]; then
+	ver="$(installed_version)"
+fi
+# The installer always takes latest, so an explicit --version still applies after a fresh install.
+if [[ ${usage_upgrade:-false} == "true" && (-z ${want} || ${ver} != "${want}") ]]; then
 	# Config keeps "update": "disable", so upgrades only happen on request, through the native CLI.
 	target=()
-	if [[ -n ${usage_version:-} ]]; then
-		target=("${usage_version#v}")
+	if [[ -n ${want} ]]; then
+		target=("${want}")
 	fi
 	# ${target[@]+...} keeps an empty array safe under `set -u` on macOS's bash 3.2.
-	"${HOME}/.opencode/bin/opencode" upgrade ${target[@]+"${target[@]}"} </dev/null || echo "WARN: opencode upgrade failed; keeping installed version" >&2
+	if ! "${bin}" upgrade ${target[@]+"${target[@]}"} </dev/null; then
+		if [[ -n ${want} ]]; then
+			echo "bootstrap:opencode: opencode upgrade ${want} failed (still ${ver:-unknown})" >&2
+			exit 1
+		fi
+		echo "WARN: opencode upgrade failed; keeping installed version" >&2
+	fi
 fi
-"${HOME}/.opencode/bin/opencode" --version </dev/null
+"${bin}" --version </dev/null
