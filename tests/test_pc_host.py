@@ -220,6 +220,7 @@ def test_doctor_rejects_each_missing_bootstrap_resource(
     declared.update(
         ("user-service" if spec.get("scope") == "user" else "service", name)
         for name, spec in config["services"].items()
+        if spec.get("state") != "absent"  # a removal, not a resource pc must have
     )
     if check == "plan":
         declared.update(("package", name) for name in config["packages"])
