@@ -453,6 +453,7 @@ description = "Install idempotent native AI harness CLIs"
 depends = [
   "bootstrap:claude",
   "bootstrap:codex",
+  "bootstrap:agy",
   "bootstrap:reviewer-plugins",
   "bootstrap:herdr-app",
   "bootstrap:herdr-core",

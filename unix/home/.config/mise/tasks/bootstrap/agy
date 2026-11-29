@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+#MISE description="Install or optionally upgrade the native Antigravity CLI (agy) idempotently"
+#USAGE flag "--upgrade" help="Update agy to the latest release (agy update)"
+#USAGE flag "--dry-run" help="Report whether agy would be installed or upgraded without making changes"
+set -euo pipefail
+
+# The official installer (https://antigravity.google/cli/install.sh) puts agy at ~/.local/bin/agy,
+# verifies the payload's SHA-512 against the release manifest, and exits early when agy already
+# exists. It always installs the latest release, and agy then self-updates in the background, so
+# guests track the host without a pin; `--upgrade` forces `agy update` when a guest lags.
+bin_dir="${HOME}/.local/bin"
+agy="${bin_dir}/agy"
+
+action="keep"
+if [[ ! -x ${agy} ]]; then
+	action="install"
+elif [[ ${usage_upgrade:-false} == "true" ]]; then
+	action="upgrade"
+fi
+
+if [[ ${usage_dry_run:-false} == "true" ]]; then
+	printf 'bootstrap:agy: would %s %s\n' "${action}" "${agy}"
+	exit 0
+fi
+
+case "${action}" in
+install)
+	script="$(mktemp)"
+	trap 'rm -f "${script}"' EXIT
+	curl -fsSLo "${script}" https://antigravity.google/cli/install.sh
+	# --dir keeps the target explicit. The installer's trailing `agy install` only adds PATH and
+	# alias lines to shell profiles, and ~/.local/bin is already on PATH in every environment.
+	PATH="${bin_dir}:${PATH}" bash "${script}" --dir "${bin_dir}" </dev/null
+	;;
+upgrade)
+	"${agy}" update </dev/null
+	;;
+esac
+"${agy}" --version </dev/null
