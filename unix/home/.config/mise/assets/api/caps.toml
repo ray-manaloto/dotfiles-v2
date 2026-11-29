@@ -12,8 +12,7 @@ google = 10.0
 # as the pool cap. `mise run api:run --group <name>` reserves under both; a run in no group only counts
 # against its pool. A missing or malformed group refuses the run.
 
-# D10 item 3 pilot: OpenAI Decisions triage plus the Responses autofix generator, $10 a month (and a
-# $1 budget per run, set by the tasks).
+# D10 item 3 pilot: OpenAI Decisions triage plus the Responses autofix generator, $10 a month.
 [groups.openai-pilot]
 pool = "openai"
 cap_usd = 10.0

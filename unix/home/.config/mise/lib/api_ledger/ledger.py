@@ -88,7 +88,10 @@ def load_groups(path: Path) -> dict[str, ApiGroupCap]:
         for name, table in data.items():
             if not GROUP_NAME.fullmatch(name):
                 raise ValueError(f"bad group name {name!r}")
-            groups[name] = ApiGroupCap.model_validate(table)
+            group = ApiGroupCap.model_validate(table)
+            if not math.isfinite(group.cap_usd):
+                raise ValueError(f"group {name} cap_usd must be finite")
+            groups[name] = group
         return groups
     except (OSError, tomllib.TOMLDecodeError, ValidationError, ValueError) as exc:
         raise LedgerError(
@@ -408,10 +411,15 @@ class Ledger:
                 )
             if group is not None:
                 g = (groups or {}).get(group)
-                if g is None or g.pool is not pool:
+                if g is None:
                     raise LedgerError(
                         ApiLedgerErrorCode.ERR_CAP_UNSET,
-                        f"group {group!r} has no sub-cap in pool {pool.value}; add [groups.{group}] to caps.toml",
+                        f"group {group!r} has no sub-cap; add [groups.{group}] to caps.toml",
+                    )
+                if g.pool is not pool:
+                    raise LedgerError(
+                        ApiLedgerErrorCode.ERR_CAP_UNSET,
+                        f"group {group} caps pool {g.pool.value}, not {pool.value}",
                     )
                 if g.cap_usd <= 0:
                     raise LedgerError(

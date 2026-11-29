@@ -5,6 +5,7 @@
 #USAGE }
 #USAGE flag "--budget-usd <usd>" required=#true help="Most this run may cost; reserved up front and charged in full unless the child reports its cost"
 #USAGE flag "--label <text>" help="Short label recorded in the ledger"
+#USAGE flag "--group <name>" help="Cap group (a [groups.<name>] sub-cap in caps.toml) the run also reserves under"
 #USAGE flag "--json" help="Emit schema-validated ApiRunOutcome JSON"
 #USAGE arg "<cmd>" var=#true help="Command to run (put it after --)"
 set -euo pipefail
@@ -15,5 +16,6 @@ cmd=()
 eval "cmd=(${usage_cmd:?})"
 args=(run --pool "${usage_pool:?}" --budget-usd "${usage_budget_usd:?}" --caps "${caps_file}")
 [[ -n ${usage_label:-} ]] && args+=(--label "${usage_label}")
+[[ -n ${usage_group:-} ]] && args+=(--group "${usage_group}")
 [[ ${usage_json:-false} == "true" ]] && args+=(--json)
 exec "${ledger_cli[@]}" "${args[@]}" -- "${cmd[@]}"
