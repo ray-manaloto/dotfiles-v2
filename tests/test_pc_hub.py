@@ -1346,3 +1346,34 @@ def test_vb_wrapper_tags_canary_captures_and_keeps_term_for_them(
     assert proc.wait(timeout=10) == 143
     hang_log = tmp_path / "hang" / "state" / "vb-route" / "failures.log"
     assert _log_lines(hang_log)[0].split(" ", 2)[1] == "event=canary-vb-exit-143"
+
+
+def test_vb_wrapper_canary_and_real_captures_have_separate_rate_limits(
+    tmp_path: Path,
+) -> None:
+    entry, env, log = _capture_fixture(tmp_path, "exit 1", vm=True)
+    env["VB_CAPTURE_MIN_INTERVAL"] = "30"
+    tagged = {**env, "VB_CAPTURE_TAG": "canary"}
+    # A canary capture first, then a real failure inside the same window: both are logged,
+    # and a second real failure is still rate-limited.
+    for run_env in (tagged, env, env):
+        assert _run(entry, run_env).returncode == 1
+    time.sleep(1.5)
+    events = sorted(line.split(" ", 2)[1] for line in _log_lines(log, 2))
+    assert events == ["event=canary-vb-exit-1", "event=vb-exit-1"]
+    stamps = sorted(p.name for p in log.parent.iterdir() if p.name.startswith(".last"))
+    assert stamps == [".last-capture", ".last-capture-canary"]
+
+
+def test_vb_wrapper_rejects_unsafe_capture_tags(tmp_path: Path) -> None:
+    for i, bad in enumerate(("can ary", "x\nevent=forged", "a/../b", "t" * 33)):
+        entry, env, log = _capture_fixture(tmp_path / str(i), "exit 1", vm=True)
+        env["VB_CAPTURE_TAG"] = bad
+        assert _run(entry, env).returncode == 1
+        lines = _log_lines(log)
+        # Still one record, with the tag replaced; the stamp name never carries the raw value.
+        assert len(lines) == 1, bad
+        assert lines[0].split(" ", 2)[1] == "event=invalid-tag-vb-exit-1", bad
+        assert sorted(
+            p.name for p in log.parent.iterdir() if p.name.startswith(".last")
+        ) == [".last-capture-invalid-tag"], bad

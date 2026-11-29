@@ -78,6 +78,17 @@ capture_on_failure=0
 if [[ ${is_ts_target} -eq 1 && -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
 	capture_on_failure=1
 fi
+# VB_CAPTURE_TAG marks synthetic runs (the env:doctor canary). It becomes part of the event token
+# and the rate-limit stamp name, so only [A-Za-z0-9_-] (1-32 chars) is accepted; anything else
+# is still treated as synthetic but logged as "invalid-tag", keeping each log line one record.
+capture_tag=""
+if [[ -n ${VB_CAPTURE_TAG:-} ]]; then
+	if [[ ${VB_CAPTURE_TAG} =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+		capture_tag="${VB_CAPTURE_TAG}"
+	else
+		capture_tag="invalid-tag"
+	fi
+fi
 
 capture_path_state() {
 	local event="$1" route_used="$2" ts_bin sock netcheck ipv6 udp pc_path log
@@ -142,7 +153,9 @@ capture_path_state() {
 # spawn a netcheck each, and extra pings would disturb the path being measured.
 capture_bg() {
 	[[ ${capture_on_failure} -eq 1 ]] || return 0
-	local stamp="${route_state_dir}/.last-capture" now last=0
+	# A tagged (synthetic) run has its own stamp, so a canary never suppresses a real failure's
+	# capture, nor the reverse.
+	local stamp="${route_state_dir}/.last-capture${capture_tag:+-${capture_tag}}" now last=0
 	now="$(date +%s)"
 	mkdir -p "${route_state_dir}" 2>/dev/null || return 0
 	last="$(cat "${stamp}" 2>/dev/null || echo 0)"
@@ -188,7 +201,7 @@ auto_route() {
 				route=direct
 			else
 				route=proxy
-				capture_bg probe-failed proxy
+				capture_bg "${capture_tag:+${capture_tag}-}probe-failed" proxy
 			fi
 			{ mkdir -p "${cache_dir}" && printf '%s\n' "${route}" >"${cache_file}"; } 2>/dev/null || true
 		else
@@ -279,12 +292,12 @@ if [[ ${capture_on_failure} -eq 1 ]]; then
 	# Skip user interrupts (Ctrl-C 130, TERM 143): they are not network failures. A tagged
 	# synthetic run (the canary, killed by its own timeout on a stall) still records a TERM.
 	interrupted=0
-	if [[ ${rc} -eq 130 || (${rc} -eq 143 && -z ${VB_CAPTURE_TAG:-}) ]]; then
+	if [[ ${rc} -eq 130 || (${rc} -eq 143 && -z ${capture_tag}) ]]; then
 		interrupted=1
 	fi
 	if [[ ${rc} -ne 0 && ${interrupted} -eq 0 ]]; then
-		# VB_CAPTURE_TAG marks synthetic runs (the env:doctor canary) so they never read as real failures.
-		capture_bg "${VB_CAPTURE_TAG:+${VB_CAPTURE_TAG}-}vb-exit-${rc}" "${route:-none}"
+		# Tagged (synthetic) runs are labelled so they never read as real failures.
+		capture_bg "${capture_tag:+${capture_tag}-}vb-exit-${rc}" "${route:-none}"
 	fi
 	exit "${rc}"
 fi
