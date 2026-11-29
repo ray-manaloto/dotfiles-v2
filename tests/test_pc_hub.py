@@ -604,6 +604,10 @@ def test_hub_up_script_invariants() -> None:
     assert 'begin="# >>> ${ALIAS} (dotfiles-v2 hub:mac-pull-key)"' in pull_key_text
     marker = "# >>> agentsview-mac (dotfiles-v2 hub:mac-pull-key)"
     assert marker in up_text
+    # The key is forced to the AgentsView sync gate (#218); a bare `restrict` key can run any command.
+    assert "assets/agentsview/pull-gate.sh" in pull_key_text
+    assert 'line = f\'command="{gate}",from="{ip}",restrict {pub}\'' in pull_key_text
+    assert "echo PWNED" in pull_key_text
     assert up_text.index('^host = \\"mac\\"') < up_text.index(marker)
     assert 'mac_ssh="agentsview-mac"' in up_text
     assert "could not probe ${host} for the Mac pull" in up_text
