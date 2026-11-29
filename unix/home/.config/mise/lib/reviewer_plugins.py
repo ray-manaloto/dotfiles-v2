@@ -235,8 +235,12 @@ def codex_state(codex: str) -> tuple[set[str], set[str]]:
     mps = data.get("marketplaces", []) if isinstance(data, dict) else []
     names = {str(m.get("name")) for m in mps if isinstance(m, dict)}
     installed: set[str] = set()
-    for mp in names:
-        data = _json([codex, "plugin", "list", "-m", mp, "--json"])
+    # Remote marketplaces (openai-curated-remote) are absent from `marketplace list`, so also read
+    # the unfiltered list, which covers every marketplace.
+    for argv in [["plugin", "list", "--json"]] + [
+        ["plugin", "list", "-m", mp, "--json"] for mp in sorted(names)
+    ]:
+        data = _json([codex, *argv])
         for p in (data.get("installed") or []) if isinstance(data, dict) else []:
             if (
                 isinstance(p, dict)

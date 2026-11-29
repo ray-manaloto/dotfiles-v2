@@ -194,6 +194,14 @@
       "replacement": "coderabbit CLI for local review"
     },
     {
+      "name": "coderabbit@openai-curated-remote",
+      "kind": "plugin",
+      "harnesses": ["codex"],
+      "decision": "keep",
+      "reason": "Same CodeRabbit Codex plugin from the remote marketplace, for containers and the VM where the desktop app's openai-curated marketplace is absent. Version 1.1.4 ships one skill (coderabbit-review) and no MCP server or hooks.",
+      "replacement": "coderabbit CLI for local review"
+    },
+    {
       "name": "plugin:coderabbit:coderabbit",
       "kind": "server",
       "harnesses": ["claude"],

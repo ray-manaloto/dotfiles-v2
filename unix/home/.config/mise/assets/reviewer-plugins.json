@@ -62,6 +62,7 @@
     },
     "plugins": [
       "coderabbit@openai-curated",
+      "coderabbit@openai-curated-remote",
       "codex@repowise",
       "egm@egm",
       "fleet-agents@ray-manaloto-skills",
@@ -74,7 +75,16 @@
       "skillopt-sleep@skillopt",
       "skills@ray-manaloto-skills",
       "tokeneconomizer@tokeneconomizer"
-    ]
+    ],
+    "platforms": {
+      "coderabbit@openai-curated": {
+        "os": ["macos"],
+        "env": ["host"]
+      },
+      "coderabbit@openai-curated-remote": {
+        "env": ["container", "vm"]
+      }
+    }
   },
   "agy": {
     "plugins": {
