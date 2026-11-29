@@ -3939,7 +3939,12 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     ) -> None:
         try:
             raw = path.read_text(encoding="utf-8")
-            data = tomllib.loads(raw) if path.suffix == ".toml" else json.loads(raw)
+            # An empty file declares nothing: agy writes a 0-byte mcp_config.json on first
+            # sign-in and itself reads it as "No MCP servers configured".
+            if not raw.strip():
+                data = {}
+            else:
+                data = tomllib.loads(raw) if path.suffix == ".toml" else json.loads(raw)
             if manifest:
                 data = data.get(harness, {})
             if not isinstance(data, dict):

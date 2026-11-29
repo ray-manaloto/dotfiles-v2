@@ -2014,6 +2014,26 @@ def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> 
         assert f"{server!r} has decision {decision}; fix with" in errors[0]
 
 
+def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
+    # agy writes a 0-byte ~/.gemini/config/mcp_config.json on first sign-in; it declares nothing.
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    agy = tmp_path / ".gemini/config/mcp_config.json"
+    agy.parent.mkdir(parents=True)
+    agy.write_text("", encoding="utf-8")
+    root = Path(__file__).resolve().parents[1]
+    errors, _ = doc_mod.check_mcp_policy(root)
+    assert not [e for e in errors if "mcp_config.json" in e]
+    agy.write_text("{not json", encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(root)
+    assert any(
+        "cannot read declarations in ~/.gemini/config/mcp_config.json" in e
+        for e in errors
+    )
+
+
 def test_mcp_policy_reports_live_cli_server_without_transport(
     monkeypatch, tmp_path
 ) -> None:
