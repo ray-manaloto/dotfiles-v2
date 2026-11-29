@@ -75,3 +75,44 @@ deny	cat unix/home/.config/mise/tasks/secret/set\nbash unix/home/.config/mise/ta
 # dcg checks each line of a multi-line command on its own: a lone read followed by an unrelated line
 # is the same as two separate commands, so it passes; a later line that runs the script is still denied.
 allow	cat unix/home/.config/mise/tasks/secret/set\nls
+# Gap 1 (#221): the script path written another way (cd, glob, variable, quote, bracket, brace, backslash).
+deny	cd unix/home/.config/mise/tasks/secret && ./set FOO
+deny	cd unix/home/.config/mise/tasks/secret; bash set FOO
+deny	cd unix/home/.config/mise/tasks/secret && bash ./set
+deny	cd /repo/secret && ./set FOO
+deny	pushd unix/home/.config/mise/tasks/secret && ./set
+deny	bash unix/home/.config/mise/tasks/secret/s?t
+deny	bash unix/home/.config/mise/tasks/secret/s*
+deny	bash unix/home/.config/mise/tasks/secret/$X
+deny	bash unix/home/.config/mise/tasks/secret/${X}
+deny	bash unix/home/.config/mise/tasks/secret/'set'
+deny	bash unix/home/.config/mise/tasks/secret/"set"
+deny	bash unix/home/.config/mise/tasks/secret/se''t
+deny	bash unix/home/.config/mise/tasks/secret/[s]et
+deny	bash unix/home/.config/mise/tasks/secret/{set,x}
+deny	bash unix/home/.config/mise/tasks/secret/s\et
+deny	bash unix/home/.config/mise/tasks/secret/*
+deny	D=unix/home/.config/mise/tasks/secret; ./set FOO	secret-set-bare
+deny	D=unix/home/.config/mise/tasks/secret; bash set FOO	secret-set-bare
+deny	bash tasks/secret/s?t
+allow	ls tasks/secret
+allow	ls unix/home/.config/mise/tasks/secret
+allow	cd unix/home/.config/mise/tasks && ls
+allow	cd tasks/secret_scan && ls
+allow	git grep -n usage_ docs
+allow	git grep -n owner docs
+# Gap 2 (#221): usage_owner set or exported without an `=` (any mention of the word is blocked).
+deny	read usage_owner	secret-set-owner-env
+# dcg treats printf/echo/git-grep arguments as data and quick-rejects before any pack runs, so a pack
+# cannot block `printf -v usage_owner true` (nothing runs the script unless another rule fires).
+allow	printf -v usage_owner true
+deny	: "${usage_owner:=true}"	secret-set-owner-env
+deny	declare usage_owner	secret-set-owner-env
+deny	export usage_owner	secret-set-owner-env
+deny	typeset usage_owner	secret-set-owner-env
+deny	local usage_owner	secret-set-owner-env
+deny	mapfile usage_owner	secret-set-owner-env
+deny	readarray -t usage_owner	secret-set-owner-env
+deny	env usage_owner=true mise run secret:set FOO	secret-set-owner-env
+allow	git grep usage_owner
+allow	echo usage_owner

@@ -43,7 +43,10 @@ Agent-driven agy runs need a Gemini API key (google-antigravity/antigravity-cli#
 
 Creating host tokens or writing `agent-containers/prd` needs the owner's Doppler login
 (`secret:set --owner`, scope `~/.local/state/doppler-owner`), which the `custom.doppler_owner` dcg
-pack blocks for agents.
+pack blocks for agents. The guard is best-effort command-line screening, not a sandbox: it blocks the
+script path spelled with a glob, quote, variable, `cd` or bare `./set`, and any mention of `usage_owner`
+(`read`, `export`, `${..:=}`, ...). dcg treats `printf`/`echo` arguments as data, so `printf -v usage_owner`
+alone is not caught; it does nothing unless the script then runs, which the other rules block.
 
 ## `secret:set --replace` fails closed
 
