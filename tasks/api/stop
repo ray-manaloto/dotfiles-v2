@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Stop every paid API run and refuse new ones until --clear; prints spend (issue #139)"
+#USAGE flag "--clear" help="Lift the stop so paid runs are admitted again"
+#USAGE flag "--grace-sec <s>" default="10" help="Seconds between SIGTERM and SIGKILL"
+#USAGE flag "--json" help="Emit schema-validated ApiSpendResponse JSON"
+set -euo pipefail
+# shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
+. "$(cd "$(dirname "$0")/../.." && pwd -P)/unix/home/.config/mise/lib/api_ledger/task-env.sh"
+
+args=(stop --caps "${caps_file}" --grace-sec "${usage_grace_sec:-10}")
+[[ ${usage_clear:-false} == "true" ]] && args+=(--clear)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+exec "${ledger_cli[@]}" "${args[@]}"

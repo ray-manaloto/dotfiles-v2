@@ -1,0 +1,9 @@
+# Standing monthly API-credit caps per pool, in USD (D10, #213; enforced by `mise run api:run`, #139).
+# A read-only or advisory run under its pool's cap needs no per-run owner approval. 0 turns a pool off.
+# Each cap stays well under that pool's monthly grant; only the owner changes these numbers.
+# Caps count local runs only. CI workflows are bounded by each provider's project budget instead.
+
+[caps]
+anthropic = 50.0
+openai = 30.0
+google = 10.0
