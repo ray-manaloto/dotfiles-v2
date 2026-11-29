@@ -618,6 +618,24 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+PLAN_ID_LINE_RE = re.compile(r'^\s*PLAN_ID\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
+
+
+def _worktree_plan_id(root: Path) -> str:
+    """The worktree's own PLAN_ID (its git-ignored mise.local.toml), else the environment's.
+
+    The caller's shell can carry a stale PLAN_ID from another checkout, so the file wins.
+    """
+    local = root / "mise.local.toml"
+    if local.is_file():
+        match = PLAN_ID_LINE_RE.search(
+            local.read_text(encoding="utf-8", errors="replace")
+        )
+        if match:
+            return match.group(1)
+    return os.environ.get("PLAN_ID", "")
+
+
 def _validate_review_report(
     repo_root: Path, report: str, commit_sha: str
 ) -> dict[str, str]:
@@ -639,7 +657,7 @@ def _validate_review_report(
     if len(parts) < 4 or parts[0] != ".planning" or parts[2] != "reviews":
         msg = f"--review-report must be .planning/<PLAN_ID>/reviews/<file>, got {rel}"
         raise RuntimeError(msg)
-    plan_id = os.environ.get("PLAN_ID", "")
+    plan_id = _worktree_plan_id(root)
     if plan_id and parts[1] != plan_id:
         msg = f"--review-report is under PLAN_ID {parts[1]}, but this worktree's PLAN_ID is {plan_id}"
         raise RuntimeError(msg)
