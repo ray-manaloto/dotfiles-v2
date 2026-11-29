@@ -217,6 +217,7 @@ exclude = ["*"]
 "~/.claude/settings.json/learn-hooks" = { source = "assets/claude/learn-hooks.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/model-routing" = { source = "assets/claude/model-routing.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/permissions" = { source = "assets/claude/permissions.json", merge = true, permissions = "0600" }
+"~/.claude/settings.json/prompt-hooks" = { source = "assets/claude/prompt-hooks.json", merge = true, permissions = "0600" }
 "~/.claude/statusline.sh" = { main_checkout = true }
 "~/.codex/AGENTS.md" = { source = "assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
   "~/.agents/AGENTS.md",
