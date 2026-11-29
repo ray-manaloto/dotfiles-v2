@@ -74,7 +74,7 @@ parity_rows() {
 	return 0
 }
 
-# Guest-side probe: one tab-separated "<shell kind> <status> <repeated entries> <entries starting
+# Guest-side probe: one unit-separator (\x1f)-separated "<shell kind> <status> <repeated entries> <entries starting
 # with ~>" line per shell kind a guest user meets (status: ok, nopath, timeout). Each shell starts
 # from a clean environment, as a fresh login does, so a PATH the probe's own shell already built is
 # never counted twice. Installers append PATH blocks to rc files (the agy installer doubled
@@ -82,7 +82,7 @@ parity_rows() {
 path_probe="$(
 	cat <<'PROBE'
 to=""
-command -v timeout >/dev/null 2>&1 && to="timeout 20"
+tp="$(command -v timeout 2>/dev/null)" && to="${tp} 20"
 for k in "bash -l" "bash -i" "zsh -l" "zsh -i"; do
 	command -v "${k%% *}" >/dev/null 2>&1 || continue
 	raw="$(env -i HOME="${HOME}" USER="$(id -un)" LOGNAME="$(id -un)" TERM=dumb ${container:+container="${container}"} \
@@ -91,14 +91,14 @@ for k in "bash -l" "bash -i" "zsh -l" "zsh -i"; do
 	p="$(printf '%s\n' "${raw}" | sed -n 's/^@@PATH=\(.*\)@@$/\1/p' | tail -1)"
 	if [ -z "${p}" ]; then
 		[ "${rc}" -eq 124 ] && st=timeout || st=nopath
-		printf '%s\t%s\t\t\n' "${k}" "${st}"
+		printf '%s\037%s\037\037\n' "${k}" "${st}"
 		continue
 	fi
 	d="$(printf '%s\n' "${p}" | tr ':' '\n' | awk 'NF && seen[$0]++ == 1' | sed "s|^${HOME}|\$HOME|" | paste -sd, -)"
 	t="$(printf '%s\n' "${p}" | tr ':' '\n' | grep '^~' | paste -sd, -)"
-	printf '%s\tok\t%s\t%s\n' "${k}" "${d}" "${t}"
+	printf '%s\037ok\037%s\037%s\n' "${k}" "${d}" "${t}"
 done
-[ -n "${to}" ] || printf 'timeout\tnotimeout\t\t\n'
+[ -n "${to}" ] || printf 'timeout\037notimeout\037\037\n'
 PROBE
 )"
 
@@ -111,7 +111,7 @@ path_rows() {
 		printf 'WARN  %-6s  %s\n' "${label}" "path-dups probe unavailable (no output from the guest)"
 		return 0
 	fi
-	while IFS=$'\t' read -r kind st dups tilde; do
+	while IFS=$'\037' read -r kind st dups tilde; do
 		[[ -n ${kind} ]] || continue
 		case "${st}" in
 		ok) ;;

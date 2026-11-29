@@ -24,11 +24,13 @@ def _rows(probe_out: str) -> list[str]:
 
 
 def test_clean_probe_has_no_rows() -> None:
-    assert _rows("bash -l\tok\t\t\nzsh -i\tok\t\t") == []
+    assert _rows("bash -l\x1fok\x1f\x1f\nzsh -i\x1fok\x1f\x1f") == []
 
 
 def test_repeats_and_literal_tilde_each_warn() -> None:
-    rows = _rows("bash -l\tok\t$HOME/.local/bin\t~/.local/bin\nzsh -i\tok\t\t")
+    rows = _rows(
+        "bash -l\x1fok\x1f$HOME/.local/bin\x1f~/.local/bin\nzsh -i\x1fok\x1f\x1f"
+    )
     assert rows == [
         "WARN  mac     path-dups: bash -l PATH repeats $HOME/.local/bin "
         "(likely an installer rc block re-adding an entry)",
@@ -37,8 +39,16 @@ def test_repeats_and_literal_tilde_each_warn() -> None:
     ]
 
 
+def test_tilde_with_no_repeats_is_not_read_as_a_repeat() -> None:
+    # Empty fields must survive the split (a whitespace IFS would collapse them).
+    assert _rows("bash -l\x1fok\x1f\x1f~/.local/bin") == [
+        "WARN  mac     path-dups: bash -l PATH has unexpanded ~/.local/bin "
+        "(a quoted ~ never resolves)"
+    ]
+
+
 def test_a_pipe_in_an_entry_does_not_shift_fields() -> None:
-    rows = _rows("bash -l\tok\t/opt/a|b\t")
+    rows = _rows("bash -l\x1fok\x1f/opt/a|b\x1f")
     assert rows == [
         "WARN  mac     path-dups: bash -l PATH repeats /opt/a|b "
         "(likely an installer rc block re-adding an entry)"
@@ -49,13 +59,13 @@ def test_degraded_probe_is_a_named_warn_not_a_pass() -> None:
     assert _rows("") == [
         "WARN  mac     path-dups probe unavailable (no output from the guest)"
     ]
-    assert _rows("zsh -i\tnopath\t\t") == [
+    assert _rows("zsh -i\x1fnopath\x1f\x1f") == [
         "WARN  mac     path-dups: zsh -i printed no PATH"
     ]
-    assert _rows("zsh -i\ttimeout\t\t") == [
+    assert _rows("zsh -i\x1ftimeout\x1f\x1f") == [
         "WARN  mac     path-dups: zsh -i timed out after 20s before printing PATH"
     ]
-    assert _rows("timeout\tnotimeout\t\t") == [
+    assert _rows("timeout\x1fnotimeout\x1f\x1f") == [
         "WARN  mac     path-dups: guest has no timeout command; shells ran unbounded"
     ]
 
