@@ -44,6 +44,18 @@ CASES = [
     ("bash -s <(x)", False, True),
     ("python3 <(cat p.py)", False, True),
     ("zsh <(x)", False, True),
+    ("echo a > $(mktemp)", True, False),
+    ("echo a > /tmp/$x", True, False),
+    ('echo a > "/tmp/$x"', True, False),
+    ("/bin/bash <(curl x)", False, True),
+    ("bash < <(curl x)", False, True),
+    ("fish <(x)", False, True),
+    ("bash script.sh <(x)", False, False),
+    ("awk -f <(x)", False, False),
+    ("cat <<EOF > /tmp/o\nx > $y\nbash <(z)\nEOF", False, False),
+    ("cat <<-'E' > /tmp/o\n\tx > $y\n\tE\necho ok", False, False),
+    ("echo a # note > $x", False, False),
+    ('echo "say \\" > $x"', False, False),
 ]
 
 

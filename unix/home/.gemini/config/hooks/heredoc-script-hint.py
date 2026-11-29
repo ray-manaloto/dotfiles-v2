@@ -657,17 +657,39 @@ def hint_text(interp: str, harness: str, event: str = "pre-tool-use") -> str:
 
 
 PROCSUB_PROGRAM_RE = re.compile(
-    r"(?:^|[;&|(\n]|\s)(?:bash|sh|zsh|dash|ksh|source|\.|python\d*(?:\.\d+)?|node|ruby|perl)"
-    r"(?:\s+-\S+)*\s+<\("
+    r"(?:^|[;&|(\n]|\s)(?:\S*/)?"
+    r"(?:bash|sh|zsh|dash|ksh|fish|source|\.|python\d*(?:\.\d+)?|node|ruby|perl|php)"
+    r"(?:\s+-\S+)*\s+(?:<\s*)?<\("
 )
+HEREDOC_START_RE = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+TARGET_END = " \t\n;|&<>()"
+
+
+def _strip_heredoc_bodies(command: str) -> str:
+    """Drop heredoc bodies (dcg does not read them as commands); keep the opening lines."""
+    out: list[str] = []
+    ends: list[tuple[str, bool]] = []
+    for line in command.split("\n"):
+        if ends:
+            word, dash = ends[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                ends.pop(0)
+            continue
+        out.append(line)
+        ends = [
+            (m.group(3), m.group(1) == "-") for m in HEREDOC_START_RE.finditer(line)
+        ]
+    return "\n".join(out)
 
 
 def _unquoted(command: str) -> str:
-    """`command` with quoted text blanked to `_`, keeping a double-quoted string's leading `$`.
+    """`command` without heredoc bodies and comments, quoted text blanked to `_`.
 
-    dcg ignores redirects and process substitutions inside quotes, and so does this hint; a
-    double-quoted redirect target such as `>"${OUT}"` still reads as `>$...`.
+    dcg ignores redirects and process substitutions inside quotes, heredoc bodies and comments,
+    and so does this hint. A double-quoted string that expands a variable keeps a `$`, so a
+    target such as `>"${OUT}"` or `> "/tmp/$x"` still reads as dynamic.
     """
+    command = _strip_heredoc_bodies(command)
     out: list[str] = []
     i, n = 0, len(command)
     while i < n:
@@ -675,12 +697,20 @@ def _unquoted(command: str) -> str:
         if c == "\\" and i + 1 < n:
             out.append("__")
             i += 2
-        elif c in "'\"":
-            j = command.find(c, i + 1)
+        elif c == "'":
+            j = command.find("'", i + 1)
             j = n if j == -1 else j
-            body = command[i + 1 : j]
-            out.append("$" if c == '"' and body.startswith("$") else "_")
+            out.append("_")
             i = j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                j += 2 if command[j] == "\\" else 1
+            out.append("$" if "$" in command[i + 1 : j] else "_")
+            i = j + 1
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+            j = command.find("\n", i)
+            i = n if j == -1 else j
         else:
             out.append(c)
             i += 1
@@ -688,7 +718,7 @@ def _unquoted(command: str) -> str:
 
 
 def find_dynamic_redirect(command: str) -> bool:
-    """True when `command` truncates (`>`, `>|`, `&>`, `>&`, `N>`) into a `$`-built path."""
+    """True when `command` truncates (`>`, `>|`, `&>`, `>&`, `N>`) into a path built with `$`."""
     text = _unquoted(command)
     for m in re.finditer(r">+", text):
         if len(m.group(0)) > 1 or (m.start() > 0 and text[m.start() - 1] == "<"):
@@ -700,7 +730,10 @@ def find_dynamic_redirect(command: str) -> bool:
             continue  # `>(...)` output process substitution
         while j < len(text) and text[j] in " \t":
             j += 1
-        if j < len(text) and text[j] == "$" and not text.startswith("$(", j):
+        k = j
+        while k < len(text) and text[k] not in TARGET_END:
+            k += 1
+        if "$" in text[j:k]:
             return True
     return False
 
