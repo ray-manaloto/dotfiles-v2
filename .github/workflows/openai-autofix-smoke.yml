@@ -1,0 +1,94 @@
+name: OpenAI autofix smoke
+
+# Manual check that the autofix generate step works on the Responses API (D10 pilot, #213). It runs the
+# same trusted helpers as openai-pr-autofix.yml against one stored finding pinned to a fixed commit, so
+# no PR, label or review round is involved. One run is one Responses call (about $0.05). The spend is
+# outside the local api:run ledger, so it is bounded by the OpenAI project budget.
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: openai-autofix-smoke
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  generate:
+    name: Generate a patch for the stored smoke finding
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read  # check out main and fetch the pinned head
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: openai-pr-fix
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: trusted
+          persist-credentials: false
+      - name: Read the pinned revision
+        id: rev
+        run: |
+          fixture=trusted/.github/openai-review/smoke-findings.json
+          pr="$(jq -er .pr "${fixture}")"
+          base="$(jq -er .base "${fixture}")"
+          head="$(jq -er .head "${fixture}")"
+          if [[ ! "${pr}" =~ ^[1-9][0-9]*$ || ! "${base}" =~ ^[0-9a-f]{40}$ || ! "${head}" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '%s\n' 'The smoke fixture must name a PR number and full base and head shas.' >&2
+            exit 1
+          fi
+          printf 'pr=%s\nbase=%s\nhead=%s\n' "${pr}" "${base}" "${head}" >> "${GITHUB_OUTPUT}"
+      - name: Fetch the pinned head for reading source blobs
+        env:
+          HEAD_SHA: ${{ steps.rev.outputs.head }}
+        run: |
+          git init --bare source
+          GIT_TERMINAL_PROMPT=0 git -C source fetch --no-tags --depth=1 \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "${HEAD_SHA}"
+      - name: Build the prompt
+        env:
+          SOURCE: trusted/.github/openai-review
+          PR_NUMBER: ${{ steps.rev.outputs.pr }}
+          BASE_SHA: ${{ steps.rev.outputs.base }}
+          HEAD_SHA: ${{ steps.rev.outputs.head }}
+        run: |
+          python3 -B "${SOURCE}/autofix.py" prompt "${SOURCE}/smoke-findings.json" \
+            "${SOURCE}/autofix-prompt.md" "${RUNNER_TEMP}/codex-prompt.md" source "${PR_NUMBER}" "${BASE_SHA}" "${HEAD_SHA}"
+          if [[ ! -s "${RUNNER_TEMP}/codex-prompt.md" ]]; then
+            printf '%s\n' 'The smoke finding names no fixable file.' >&2
+            exit 1
+          fi
+      - name: Generate a candidate patch
+        env:
+          FIX_API_KEY: ${{ secrets.OPENAI_FIX_API_KEY }}
+          HEAD_SHA: ${{ steps.rev.outputs.head }}
+        run: |
+          trap 'rm -rf -- source' EXIT
+          python3 -B trusted/.github/openai-review/autofix.py generate \
+            "${RUNNER_TEMP}/codex-prompt.md" "${RUNNER_TEMP}/codex.patch" source "${HEAD_SHA}"
+      - name: Report the patch
+        run: |
+          if [[ ! -s "${RUNNER_TEMP}/codex.patch" ]]; then
+            printf '%s\n' 'The model returned No patch for a finding that has a known one-line fix.' >&2
+            exit 1
+          fi
+          {
+            printf '%s\n\n' '## OpenAI autofix smoke: validated patch'
+            printf '%s\n' '```diff'
+            cat "${RUNNER_TEMP}/codex.patch"
+            printf '%s\n' '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+      - name: Upload the patch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: autofix-smoke-patch-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/codex.patch
+          if-no-files-found: error
+          retention-days: 7

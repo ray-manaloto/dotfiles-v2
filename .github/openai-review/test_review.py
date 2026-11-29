@@ -1307,6 +1307,21 @@ class RunnerCompatibilityTests(unittest.TestCase):
                 if trigger is None:
                     self.fail("Credential workflows require an explicit event block.")
                 events = set(re.findall(r"^  ([a-z_]+):", trigger[1], re.M))
+                if path.name == "openai-autofix-smoke.yml":
+                    # Manual only. workflow_dispatch has no branch filter, so every job
+                    # must refuse any ref other than the default branch.
+                    self.assertEqual(events, {"workflow_dispatch"})
+                    jobs = re.findall(
+                        r"^  [a-z_-]+:\n((?:    .*\n|\n)+)",
+                        raw.split("\njobs:\n", 1)[1],
+                        re.M,
+                    )
+                    self.assertTrue(jobs)
+                    for job in jobs:
+                        self.assertIn(
+                            "    if: ${{ github.ref == 'refs/heads/main' }}\n", job
+                        )
+                    continue
                 self.assertEqual(events, expected.pop(path.name, None))
                 self.assertIn("    branches: [main]", trigger[1])
         self.assertFalse(expected)

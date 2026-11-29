@@ -1,0 +1,16 @@
+{
+  "pr": "224",
+  "base": "33b8637da52b573726efcc40018eeff5f02fc48a",
+  "head": "7f617bde96a154cdecdde666689ada3cf0e3f8c3",
+  "triage": "completed",
+  "findings": [
+    {
+      "id": "F1",
+      "file": "unix/home/.config/mise/lib/api_ledger/cli.py",
+      "line": 156,
+      "severity": "low",
+      "claim": "Signals that arrive before the child starts are queued in `pending`, but the replay always sends SIGTERM to the child's group, so a SIGINT or SIGHUP received before Popen is delivered as SIGTERM instead of the signal the user sent.",
+      "suggested_fix": "When replaying, send the first queued signal (pending[0]) rather than a fixed SIGTERM, falling back to SIGTERM when only a stop is in effect; keep the SIGKILL escalation unchanged."
+    }
+  ]
+}
