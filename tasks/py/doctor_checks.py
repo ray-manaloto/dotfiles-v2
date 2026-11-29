@@ -3262,10 +3262,49 @@ def _claude_settings_mcp_errors(label: str, data: object) -> list[str]:
     return errors
 
 
+def _env_url_host(text: str, var: str) -> str:
+    """Return the lowercased host of ``export VAR="https://host/..."`` in a shell env file."""
+    m = re.search(
+        rf'^\s*(?:export\s+)?{var}="?https?://([^/:"\s]+)', text, re.MULTILINE
+    )
+    return m.group(1).rstrip(".").lower() if m else ""
+
+
+def _board_env_errors(home: Path) -> list[str]:
+    """BOARD_URL must name the pc Hub: not a local board, and the same host as agentsview."""
+    errors: list[str] = []
+    env_sh = home / ".config" / "board" / "env.sh"
+    if env_sh.is_file():
+        text = env_sh.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"BOARD_URL=\"?https?://(127\.0\.0\.1|localhost)", text):
+            errors.append(
+                "board-pc-only: ~/.config/board/env.sh points at a local board; "
+                "run `mise -C ~ run hub:sync-clients`"
+            )
+        # hub:sync-clients writes both client envs from the same pc Hub name, so a board host
+        # that differs from the agentsview host is a stale or hand-written board env.
+        av_sh = home / ".config" / "agentsview" / "env.sh"
+        board_host = _env_url_host(text, "BOARD_URL")
+        av_host = (
+            _env_url_host(
+                av_sh.read_text(encoding="utf-8", errors="replace"), "AGENTSVIEW_SERVER"
+            )
+            if av_sh.is_file()
+            else ""
+        )
+        if board_host and av_host and board_host != av_host:
+            errors.append(
+                "board-pc-only: ~/.config/board/env.sh names a different host than the pc Hub "
+                "in ~/.config/agentsview/env.sh; run `mise -C ~ run hub:sync-clients`"
+            )
+    return errors
+
+
 def check_board_pc_only() -> tuple[list[str], str]:
     """Boards are hosted only on pc: no board daemon, listener, serve route or local BOARD_URL on a Mac."""
     if platform.system() != "Darwin":
-        return [], "not a Mac; pc hosts the board (dev.mise.vercel-board)"
+        env_errors = _board_env_errors(Path.home())
+        return env_errors, "not a Mac; pc hosts the board and BOARD_URL points at it"
     errors: list[str] = []
     home = Path.home()
 
@@ -3308,14 +3347,7 @@ def check_board_pc_only() -> tuple[list[str], str]:
             "board-pc-only: tailscale serve still proxies to the Mac board (127.0.0.1:4100); "
             "run `tailscale serve --https=443 off`"
         )
-    env_sh = home / ".config" / "board" / "env.sh"
-    if env_sh.is_file():
-        text = env_sh.read_text(encoding="utf-8", errors="replace")
-        if re.search(r"BOARD_URL=\"?https?://(127\.0\.0\.1|localhost)", text):
-            errors.append(
-                "board-pc-only: ~/.config/board/env.sh points at a local board; "
-                "run `mise -C ~ run hub:sync-clients`"
-            )
+    errors.extend(_board_env_errors(home))
     return errors, "no board runs on this Mac and BOARD_URL points at pc"
 
 

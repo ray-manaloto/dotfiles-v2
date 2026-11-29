@@ -40,11 +40,20 @@ bootstrap_phase2() {
 			--only dotfiles,tools,task \
 			--force-dotfiles --yes
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
+		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
+		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		MISE_YES=1 mise -C /workspace deps uv
 	' bash "${repo_url}"
 }
 
 ref="$(resolve_ref)"
+
+# Point the container's agentsview and board clients at the pc Hub (host-hygiene vb check).
+sync_clients() {
+	if ! mise -C "${root}" run -q hub:sync-clients --target "$1" --host "${host}" </dev/null; then
+		echo "WARN  container:sync: hub:sync-clients --target $1 failed; run it by hand" >&2
+	fi
+}
 
 sync_pc() {
 	local remote_dir
@@ -52,6 +61,7 @@ sync_pc() {
 	ssh -o BatchMode=yes "${host}" \
 		"git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' 'origin/${ref}'"
 	bootstrap_phase2 env "DOCKER_HOST=ssh://${host}" docker
+	sync_clients pc
 }
 
 sync_mac() {
@@ -65,6 +75,7 @@ sync_mac() {
 	git -C "${local_dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}"
 	git -C "${local_dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "origin/${ref}"
 	bootstrap_phase2 env -u DOCKER_HOST docker --context desktop-linux
+	sync_clients mac
 }
 
 _tmp_sync_dir=""
