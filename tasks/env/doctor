@@ -74,6 +74,42 @@ parity_rows() {
 	return 0
 }
 
+# Guest-side probe: one "<shell kind>|<repeated entries>|<entries starting with ~>" line per shell
+# kind a guest user meets. Installers append PATH blocks to rc files (the agy installer doubled
+# ~/.local/bin; the Codex one writes a quoted, never-expanded "~/.local/bin"), so both are checked.
+path_probe="$(
+	cat <<'PROBE'
+for k in "bash -l" "bash -i" "zsh -l" "zsh -i"; do
+	command -v "${k%% *}" >/dev/null 2>&1 || continue
+	p="$(timeout 20 ${k} -c 'printf "%s\n" "$PATH"' </dev/null 2>/dev/null | tail -1)"
+	[ -n "${p}" ] || { printf '%s|?|\n' "${k}"; continue; }
+	d="$(printf '%s\n' "${p}" | tr ':' '\n' | awk 'NF && seen[$0]++ == 1' | paste -sd, -)"
+	t="$(printf '%s\n' "${p}" | tr ':' '\n' | grep '^~' | paste -sd, -)"
+	printf '%s|%s|%s\n' "${k}" "${d}" "${t}"
+done
+PROBE
+)"
+
+# Warn-only: one WARN row per guest shell kind whose PATH repeats an entry or carries a literal,
+# unexpanded `~` entry. An empty probe result (or a shell that printed no PATH) is itself a WARN.
+path_rows() {
+	local label="$1" out="$2" kind dups tilde
+	if [[ -z ${out} ]]; then
+		printf 'WARN  %-6s  %s\n' "${label}" "path-dups probe unavailable (no output from the guest)"
+		return 0
+	fi
+	while IFS='|' read -r kind dups tilde; do
+		[[ -n ${kind} ]] || continue
+		if [[ ${dups} == "?" ]]; then
+			printf 'WARN  %-6s  path-dups: %s printed no PATH\n' "${label}" "${kind}"
+			continue
+		fi
+		[[ -z ${dups} ]] || printf 'WARN  %-6s  path-dups: %s PATH repeats %s (an installer rc block duplicates a managed entry)\n' "${label}" "${kind}" "${dups}"
+		[[ -z ${tilde} ]] || printf 'WARN  %-6s  path-dups: %s PATH has unexpanded %s (a quoted ~ never resolves)\n' "${label}" "${kind}" "${tilde}"
+	done <<<"${out}"
+	return 0
+}
+
 want_main_sha=""
 # Every environment runs the same dotfiles-v2 commit: its checkout must be on main at the host's
 # freshly read origin/main (never the guest's own, possibly stale, origin/main), with a clean tree.
@@ -217,6 +253,7 @@ check_container() {
 	# Parity runs before `mise doctor project`: a failing doctor must not hide harness drift (a
 	# guest that just gained a harness fails its plugin check and its version WARN alike).
 	parity_rows "${label}" "$("${dcmd[@]}" exec -w /workspace "${name}" bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
+	path_rows "${label}" "$("${dcmd[@]}" exec -w /workspace "${name}" bash -lc "${path_probe}" 2>/dev/null </dev/null || true)"
 
 	local doctor_out
 	if ! doctor_out="$("${dcmd[@]}" exec -w /workspace "${name}" mise doctor project 2>&1)"; then
@@ -393,6 +430,7 @@ check_vm() {
 
 	# Before the guest verification, so its failure cannot hide harness drift (see check_container).
 	parity_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc "${harness_probe}" 2>/dev/null </dev/null || true)"
+	path_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc "${path_probe}" 2>/dev/null </dev/null || true)"
 
 	if ! out="$(
 		tart exec -i "${vm_name}" env SMOKE="${smoke}" SKIP_CLAUDE="${skip_claude}" SKIP_OPENCODE="${skip_opencode}" SKIP_ZCODE="${skip_zcode}" ZCODE_SMOKE_MODEL="${ZCODE_SMOKE_MODEL:-}" /bin/bash -euo pipefail <<'GUEST'
