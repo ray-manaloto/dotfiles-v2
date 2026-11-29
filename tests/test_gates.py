@@ -2034,8 +2034,18 @@ def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
     )
 
 
-def test_mcp_policy_still_fails_on_empty_managed_file(monkeypatch, tmp_path) -> None:
-    # Only live files may be empty; a truncated repo-managed declaration must not pass silently.
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "unix/home/.config/opencode/opencode.json",
+        # tomllib.loads("") is {}: an empty managed TOML must fail too.
+        "unix/home/.config/mise/assets/codex/mcp-fnox-policy.toml",
+    ],
+)
+def test_mcp_policy_still_fails_on_empty_managed_file(
+    monkeypatch, tmp_path, rel
+) -> None:
+    # Only agy's live mcp_config.json may be empty; a truncated managed file must not pass.
     doc_mod = _load_task_module("doctor_checks")
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     root = Path(__file__).resolve().parents[1]
@@ -2043,14 +2053,23 @@ def test_mcp_policy_still_fails_on_empty_managed_file(monkeypatch, tmp_path) -> 
         root / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    managed = tmp_path / "unix/home/.config/opencode/opencode.json"
-    managed.parent.mkdir(parents=True)
-    managed.write_text("  \n", encoding="utf-8")
+    opencode = tmp_path / "unix/home/.config/opencode"
+    opencode.mkdir(parents=True)
+    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
+    (tmp_path / rel).write_text("  \n", encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
-    assert any(
-        "cannot read declarations in unix/home/.config/opencode/opencode.json" in e
-        for e in errors
-    )
+    assert any(f"cannot read declarations in {rel}" in e for e in errors)
+
+
+def test_mcp_policy_rejects_empty_live_non_agy_config(monkeypatch, tmp_path) -> None:
+    # The empty-file allowance is agy's alone; an empty live ~/.claude.json still fails.
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / ".claude.json").write_text("", encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(Path(__file__).resolve().parents[1])
+    assert any("cannot read declarations in ~/.claude.json" in e for e in errors)
 
 
 def test_mcp_policy_reports_live_cli_server_without_transport(
