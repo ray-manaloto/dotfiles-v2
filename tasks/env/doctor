@@ -74,37 +74,61 @@ parity_rows() {
 	return 0
 }
 
-# Guest-side probe: one "<shell kind>|<repeated entries>|<entries starting with ~>" line per shell
-# kind a guest user meets. Installers append PATH blocks to rc files (the agy installer doubled
+# Guest-side probe: one tab-separated "<shell kind> <status> <repeated entries> <entries starting
+# with ~>" line per shell kind a guest user meets (status: ok, nopath, timeout). Each shell starts
+# from a clean environment, as a fresh login does, so a PATH the probe's own shell already built is
+# never counted twice. Installers append PATH blocks to rc files (the agy installer doubled
 # ~/.local/bin; the Codex one writes a quoted, never-expanded "~/.local/bin"), so both are checked.
 path_probe="$(
 	cat <<'PROBE'
+to=""
+command -v timeout >/dev/null 2>&1 && to="timeout 20"
 for k in "bash -l" "bash -i" "zsh -l" "zsh -i"; do
 	command -v "${k%% *}" >/dev/null 2>&1 || continue
-	p="$(timeout 20 ${k} -c 'printf "%s\n" "$PATH"' </dev/null 2>/dev/null | tail -1)"
-	[ -n "${p}" ] || { printf '%s|?|\n' "${k}"; continue; }
-	d="$(printf '%s\n' "${p}" | tr ':' '\n' | awk 'NF && seen[$0]++ == 1' | paste -sd, -)"
+	raw="$(env -i HOME="${HOME}" USER="$(id -un)" LOGNAME="$(id -un)" TERM=dumb ${container:+container="${container}"} \
+		PATH=/usr/bin:/bin:/usr/sbin:/sbin ${to} ${k} -c 'printf "@@PATH=%s@@\n" "$PATH"' </dev/null 2>/dev/null)"
+	rc=$?
+	p="$(printf '%s\n' "${raw}" | sed -n 's/^@@PATH=\(.*\)@@$/\1/p' | tail -1)"
+	if [ -z "${p}" ]; then
+		[ "${rc}" -eq 124 ] && st=timeout || st=nopath
+		printf '%s\t%s\t\t\n' "${k}" "${st}"
+		continue
+	fi
+	d="$(printf '%s\n' "${p}" | tr ':' '\n' | awk 'NF && seen[$0]++ == 1' | sed "s|^${HOME}|\$HOME|" | paste -sd, -)"
 	t="$(printf '%s\n' "${p}" | tr ':' '\n' | grep '^~' | paste -sd, -)"
-	printf '%s|%s|%s\n' "${k}" "${d}" "${t}"
+	printf '%s\tok\t%s\t%s\n' "${k}" "${d}" "${t}"
 done
+[ -n "${to}" ] || printf 'timeout\tnotimeout\t\t\n'
 PROBE
 )"
 
 # Warn-only: one WARN row per guest shell kind whose PATH repeats an entry or carries a literal,
-# unexpanded `~` entry. An empty probe result (or a shell that printed no PATH) is itself a WARN.
+# unexpanded `~` entry. An empty probe result, a shell that printed no PATH or timed out, and a
+# guest without `timeout` are each a WARN that names what could not be read.
 path_rows() {
-	local label="$1" out="$2" kind dups tilde
+	local label="$1" out="$2" kind st dups tilde
 	if [[ -z ${out} ]]; then
 		printf 'WARN  %-6s  %s\n' "${label}" "path-dups probe unavailable (no output from the guest)"
 		return 0
 	fi
-	while IFS='|' read -r kind dups tilde; do
+	while IFS=$'\t' read -r kind st dups tilde; do
 		[[ -n ${kind} ]] || continue
-		if [[ ${dups} == "?" ]]; then
+		case "${st}" in
+		ok) ;;
+		timeout)
+			printf 'WARN  %-6s  path-dups: %s timed out after 20s before printing PATH\n' "${label}" "${kind}"
+			continue
+			;;
+		notimeout)
+			printf 'WARN  %-6s  path-dups: guest has no timeout command; shells ran unbounded\n' "${label}"
+			continue
+			;;
+		*)
 			printf 'WARN  %-6s  path-dups: %s printed no PATH\n' "${label}" "${kind}"
 			continue
-		fi
-		[[ -z ${dups} ]] || printf 'WARN  %-6s  path-dups: %s PATH repeats %s (an installer rc block duplicates a managed entry)\n' "${label}" "${kind}" "${dups}"
+			;;
+		esac
+		[[ -z ${dups} ]] || printf 'WARN  %-6s  path-dups: %s PATH repeats %s (likely an installer rc block re-adding an entry)\n' "${label}" "${kind}" "${dups}"
 		[[ -z ${tilde} ]] || printf 'WARN  %-6s  path-dups: %s PATH has unexpanded %s (a quoted ~ never resolves)\n' "${label}" "${kind}" "${tilde}"
 	done <<<"${out}"
 	return 0
