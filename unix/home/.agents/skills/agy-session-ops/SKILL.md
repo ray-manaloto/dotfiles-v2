@@ -1,7 +1,8 @@
 ---
 name: agy-session-ops
 description: >-
-  Use when restarting or resuming an Antigravity CLI session cleanly,
+  Use when restarting or resuming an Antigravity CLI session or its Mac
+  remote-control daemon cleanly,
   reloading settings.json or mcp_config.json, coordinating via hybrid native
   send_message and idle Herdr wake doorbells with peer agy sessions, or
   verifying host ~/.gemini/config/ sync.
@@ -30,6 +31,19 @@ description: >-
 
 4. Verify after resume: run a blocked/allowed check such as `fnox --version` for
    `settings.json` and a live research query via scoped `fnox -c ~/.config/fnox/research.toml -P research --no-defaults proxy run` when Doppler tokens are needed.
+
+5. Restart the Mac host's `agy remote-control` daemon (for example onto a new
+   agy binary) only through the guard, then confirm it:
+
+   ```sh
+   mise run host:agy-rc-guard --restart && mise run host:agy-rc-guard --check
+   ```
+
+   `--restart` stops the daemon, reseeds the OAuth token file when it is
+   missing, starts it, and waits for `Authenticated as` in the daemon log. A
+   bare `launchctl kickstart -k` brings it back signed out (#1401). The reseed's
+   `agy --print /status` is a model turn on the agy subscription, not a status
+   check, so never reuse it as a cheap probe.
 
 ## 2. Hybrid `agy <-> agy` Peer Messaging (Native + Idle/Done Doorbell)
 
