@@ -74,11 +74,6 @@ owner = "root"
 group = "root"
 mode = "0755"
 
-[bootstrap.files."~/.local/bin/agent-secrets"]
-os = "linux"
-source = "assets/pc/agent-secrets.bash"
-mode = "0755"
-
 # The package provides the units in /usr/lib/systemd/system. Keep only the
 # dynamically refreshed CDI spec in /run/cdi.
 [bootstrap.files."/etc/cdi/nvidia.yaml"]
@@ -215,13 +210,30 @@ enabled = true
 state = "running"
 enabled = true
 
+# Replaced by the agents-secrets timer below (docs/secrets.md). Kept as "absent" so apply removes the
+# old unit on hosts that still have it.
 [bootstrap.services.agent-secrets]
 scope = "user"
-command = "~/.local/bin/agent-secrets serve"
-description = "Short-lived GitHub tokens and agent keys for project agent containers (cpp-standard D155)"
-restart = "always"
-requires_tools = true
-environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_SYSTEM_CONFIG_DIR = "/nonexistent", MISE_ENV = "linux,pc" }
+command = "/bin/true"
+state = "absent"
+
+# Guest secret files (GitHub App lease per repository, Claude and agy logins), written by fnox.
+# The writer skips guests whose GitHub token is under 30 minutes old, so a 10-minute timer keeps
+# every token at least 30 minutes from expiry.
+[bootstrap.linux.systemd.units.agents-secrets]
+description = "Write guest secret files with fnox (agents:secrets-write)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run agents:secrets-write"
+working_directory = "~"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.agents-secrets-timer]
+description = "Refresh guest secret files every 10 minutes"
+on_boot_sec = "30s"
+on_unit_active_sec = "10min"
+unit = "agents-secrets"
 
 [dotfiles]
 "~/.bashrc/dotfiles-v2" = { line = '[ -r "${HOME}/.config/dotfiles-v2/pc-env.sh" ] && . "${HOME}/.config/dotfiles-v2/pc-env.sh"', position = "prepend" }

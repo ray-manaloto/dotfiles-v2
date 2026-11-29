@@ -68,12 +68,10 @@ if [[ "$(uname -s)" != "Darwin" ]] || ! command -v tart >/dev/null 2>&1; then
 	exit 1
 fi
 
-secrets_running="$(env -u DOCKER_HOST docker --context desktop-linux container inspect --format '{{.State.Running}}' agent-secrets 2>/dev/null || echo false)"
-if [[ ${secrets_running} != "true" ]]; then
-	echo "agent-secrets container is not running on desktop-linux; start it before vm:up" >&2
+keys="$(cd && MISE_YES=1 mise run -q agents:register "${VM_NAME}" "${SLUG_REPO}")" || {
+	echo "agents:register failed for ${VM_NAME}" >&2
 	exit 1
-fi
-keys="$(env -u DOCKER_HOST docker --context desktop-linux exec agent-secrets agent-secrets register "${VM_NAME}" "${SLUG_REPO}")"
+}
 if [[ ! -s "${keys}/claude-oauth-token" ]]; then
 	echo "missing non-empty claude-oauth-token at ${keys}" >&2
 	exit 1

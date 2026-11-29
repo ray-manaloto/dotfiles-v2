@@ -65,7 +65,6 @@ local const shellGroup = picked["shell"] as Group
 // These scripts were imported byte for byte from cpp-standard (6eec09e, now sunset).
 // This repository is their source of truth.
 local const pcRunnerLauncher = "unix/home/.config/mise/assets/pc/gha-slot"
-local const pcAgentSecrets = "unix/home/.config/mise/assets/pc/agent-secrets.bash"
 // Preserve the live pc scripts exactly, including their existing formatting.
 local const pcHardwareScripts =
   List(
@@ -90,7 +89,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     depends = List()
   }
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
-    exclude = lockfileExcludes + List(pcAgentSecrets)
+    exclude = lockfileExcludes
   }
   ["lychee"] = (Builtins.lychee) {
     glob = List("**/*.md", "**/*.markdown")
@@ -138,7 +137,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       ["shfmt"] = (shellGroup.steps["shfmt"] as Step) {
         exclude =
           ((shellGroup.steps["shfmt"] as Step).exclude ?? List())
-            + List(pcRunnerLauncher, pcAgentSecrets)
+            + List(pcRunnerLauncher)
             + pcHardwareScripts
       }
       ["shellcheck"] = (shellGroup.steps["shellcheck"] as Step) {

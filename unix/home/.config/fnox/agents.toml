@@ -1,0 +1,75 @@
+#:schema https://fnox.jdx.dev/schema.json
+# Host-side guest secrets (docs/secrets.md). Runs on the hosts that serve guests (pc, and the Mac for its
+# containers and the Tart VM), never inside a guest. It reads Doppler project agent-containers, config prd,
+# which holds only guest-deliverable values, with that config's read-only service token kept in
+# ~/.config/fnox/doppler-agents.env (0600, `DOPPLER_TOKEN=...`). The `agents:secrets-write` task uses it to
+# mint 1-hour GitHub App tokens (one lease per repository) and to write each registered guest's files.
+# Guests receive only those files, read-only; they never hold the App private key or a Doppler token.
+
+# Lease and `get` use only (inside agents:secrets-write). Strict egress with no rules is a guard: if this
+# file is ever used with `fnox proxy run`, no secret leaves the machine.
+[proxy]
+egress = "strict"
+rules = []
+
+[providers.agents_doppler_token_file]
+type = "plain"
+file = "~/.config/fnox/doppler-agents.env"
+format = "env"
+
+[providers.doppler_agent_containers]
+type = "doppler"
+project = "agent-containers"
+config = "prd"
+token = { secret = "AGENTS_DOPPLER_TOKEN" }
+
+[profiles.agents.secrets]
+AGENTS_DOPPLER_TOKEN = { provider = "agents_doppler_token_file", value = "DOPPLER_TOKEN", env = false }
+# Read by the github-app lease backend to sign its JWT; never injected into a command.
+FNOX_GITHUB_APP_PRIVATE_KEY = { provider = "doppler_agent_containers", value = "AGENTS_APP_PRIVATE_KEY", env = false }
+CLAUDE_CODE_OAUTH_TOKEN = { provider = "doppler_agent_containers", value = "CLAUDE_CODE_OAUTH_TOKEN", env = false }
+# agy's file-storage login (JSON with a refresh token). Guests copy it once into a writable 0600 file and
+# agy refreshes it there. For humans and deterministic scripts only: agent-driven agy must use an API key
+# (google-antigravity/antigravity-cli#1493).
+AGY_OAUTH_TOKEN_JSON = { provider = "doppler_agent_containers", value = "AGY_OAUTH_TOKEN_JSON", env = false, if_missing = "ignore" }
+
+# GitHub App ray-manaloto-agents (public app id; one installation on the ray-manaloto org). Each lease is
+# limited to one repository and the permissions guests need. Add a lease when a new repository gets guests.
+[leases.gh-dotfiles-v2]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["dotfiles-v2"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-dotfiles-v2.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+
+[leases.gh-cpp-core]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["cpp-core"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-cpp-core.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+
+[leases.gh-cpp-standard]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["cpp-standard"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-cpp-standard.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"

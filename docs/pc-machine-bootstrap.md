@@ -8,7 +8,7 @@ as a source of host configuration. cpp-standard was sunset on November 27,
 2026, and nothing on pc is maintained from it. Its compiler-runner files on
 pc (`/etc/gha-runner/cpp-compiler` and the `cpp-standard-amd64` runner
 group) are legacy: do not extend them. This repository is the source of
-truth for the runner launcher and `agent-secrets`.
+truth for the runner launcher (guest secrets: `docs/secrets.md`).
 
 Run `mise run pc:doctor` to check bootstrap drift, live kernel settings,
 the Docker `--privileged` flag, CDI, pending updates, and runner firewall. The
