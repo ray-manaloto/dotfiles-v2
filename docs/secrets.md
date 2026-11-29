@@ -19,7 +19,7 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `claude-oauth-token`, `agy-oauth-token`
   and `git-identity` (0600, atomic). It skips a guest whose GitHub token is under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
-- **Schedule:** pc runs the `dev.mise.agents-secrets` systemd timer (`config.pc.toml`), the Mac host
+- **Schedule:** pc runs the `dev.mise.agents-secrets-timer.timer` systemd timer, which starts `dev.mise.agents-secrets.service` (`config.pc.toml`); the Mac host runs
   the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with
   `pc:sync` and `host:services`.
 - **Registration:** `container:up` and `vm:up` call `mise run agents:register <guest> <owner/repo>`,

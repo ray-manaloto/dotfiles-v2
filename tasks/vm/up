@@ -68,7 +68,10 @@ if [[ "$(uname -s)" != "Darwin" ]] || ! command -v tart >/dev/null 2>&1; then
 	exit 1
 fi
 
-keys="$(cd && MISE_YES=1 mise run -q agents:register "${VM_NAME}" "${SLUG_REPO}" | tail -1)"
+keys="$(cd && MISE_YES=1 mise run -q agents:register "${VM_NAME}" "${SLUG_REPO}")" || {
+	echo "agents:register failed for ${VM_NAME}" >&2
+	exit 1
+}
 if [[ ! -s "${keys}/claude-oauth-token" ]]; then
 	echo "missing non-empty claude-oauth-token at ${keys}" >&2
 	exit 1
