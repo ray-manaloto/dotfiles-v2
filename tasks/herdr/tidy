@@ -4,6 +4,11 @@
 #USAGE flag "--keep <names>" help="Comma-separated tab names never to close"
 set -euo pipefail
 
+command -v shipkit >/dev/null 2>&1 || {
+	printf '%s\n' 'herdr:tidy requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
+	exit 1
+}
+
 args=()
 if [[ ${usage_apply:-false} == "true" || ${usage_apply:-} == "1" ]]; then
 	args+=(--apply)

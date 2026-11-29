@@ -7,6 +7,11 @@
 #USAGE flag "--max-waits <n>" help="Maximum event waits before giving up"
 set -euo pipefail
 
+command -v shipkit >/dev/null 2>&1 || {
+	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
+	exit 1
+}
+
 args=()
 [[ -n ${usage_title:-} ]] && args+=(--title "${usage_title}")
 [[ -n ${usage_body_file:-} ]] && args+=(--body-file "${usage_body_file}")

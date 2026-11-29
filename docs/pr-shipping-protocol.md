@@ -101,7 +101,7 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
   `mise.local.toml`) and branch creation through the GitHub API are outside it; review catches the first, and a PR
   from such a branch still shows no receipts.
 - **doctor `ship-protocol`** fails if the pre-push step, the `pr:ship` marker or the dcg pack goes missing (host scope:
-  also that `~/.config/dcg/packs/ship-protocol.yaml` is linked; run `mise dot apply` after the merge that adds it).
+  also that `~/.config/dcg/packs/ship-protocol.yaml` is linked; run `mise dot apply && mise -C ~/.config/mise install --locked` after the merge that adds it or bumps `shipkit`).
 
 ## Preconditions kept by guards
 

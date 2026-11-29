@@ -225,20 +225,71 @@ class WorktreeIssuePwfTests(unittest.TestCase):
 
     def test_worktree_new_and_pwf_status_end_to_end(self) -> None:
         base_env = _clean_git_env()
-        rel_manifest = (
-            Path.home()
-            / ".local"
-            / "share"
-            / "agy-pwf"
-            / "current"
-            / ".agy-pwf-release.json"
-        )
-        if not rel_manifest.is_file():
-            self.skipTest(f"missing agy-pwf release manifest at {rel_manifest}")
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             repo = _init_temp_git_repo(tmp_path, base_env)
+
+            # Provision an isolated PWF fixture under a temp HOME so CI & isolated pytest run unskipped
+            fake_home = tmp_path / "home"
+            pwf_cur = fake_home / ".local" / "share" / "agy-pwf" / "current"
+            pwf_scripts = (
+                pwf_cur / ".agents" / "skills" / "planning-with-files" / "scripts"
+            )
+            pwf_scripts.mkdir(parents=True)
+            (pwf_cur / ".agy-pwf-release.json").write_text(
+                json.dumps(
+                    {
+                        "version": "3.29.1",
+                        "skill_pkg_rel": ".agents/skills/planning-with-files",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _write_exec(
+                pwf_scripts / "init-session.sh",
+                r"""#!/bin/sh
+set -eu
+slug="${1:-session}"
+pid="2026-11-28-${slug}"
+mkdir -p ".planning/${pid}"
+printf '# Task Plan: %s\n\n## Goal\nTBD\n\n### Phase 1: Do\n**Status:** in_progress\n' "$slug" > ".planning/${pid}/task_plan.md"
+printf '%s\n' "$pid" > ".planning/.active_plan"
+sh "$(dirname "$0")/attest-plan.sh" --target "$pid"
+""",
+            )
+            _write_exec(
+                pwf_scripts / "resolve-plan-dir.sh",
+                r"""#!/bin/sh
+set -eu
+pid="${PLAN_ID:-}"
+if [ -z "$pid" ] && [ -f ".planning/.active_plan" ]; then
+  pid="$(tr -d '[:space:]' < ".planning/.active_plan")"
+fi
+[ -n "$pid" ] && printf '%s/.planning/%s\n' "$(pwd -P)" "$pid"
+""",
+            )
+            _write_exec(
+                pwf_scripts / "attest-plan.sh",
+                f"""#!/bin/sh
+set -eu
+pid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --target) pid="${{2:-}}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -z "$pid" ] && [ -f ".planning/.active_plan" ]; then
+  pid="$(tr -d '[:space:]' < ".planning/.active_plan")"
+fi
+"{sys.executable}" -c 'import hashlib, pathlib, sys; p = pathlib.Path(".planning") / sys.argv[1]; (p / ".attestation").write_text(hashlib.sha256((p / "task_plan.md").read_bytes()).hexdigest() + "\\n", encoding="utf-8")' "$pid"
+""",
+            )
+            _write_exec(
+                pwf_scripts / "plan-doctor.sh",
+                "#!/bin/sh\nset -eu\nprintf 'PASS  injection: emits plan context\\n'\n",
+            )
 
             # Build isolated bin/ shims for gh, mise, repotools so host state is untouched
             shim_bin = tmp_path / "bin"
@@ -262,7 +313,10 @@ exit 1
             _write_exec(shim_bin / "repotools", "#!/usr/bin/env bash\nexit 0\n")
 
             test_env = _clean_git_env(
-                {"PATH": f"{shim_bin}:{base_env.get('PATH', os.defpath)}"}
+                {
+                    "HOME": str(fake_home),
+                    "PATH": f"{shim_bin}:{base_env.get('PATH', os.defpath)}",
+                }
             )
 
             # 1. Invalid --issue fails closed before creating worktree or branch

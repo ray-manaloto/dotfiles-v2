@@ -4,6 +4,11 @@
 #USAGE flag "--force" help="Force remove even with uncommitted changes or unmerged branch"
 set -euo pipefail
 
+command -v shipkit >/dev/null 2>&1 || {
+	printf '%s\n' 'worktree:rm requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
+	exit 1
+}
+
 args=()
 if [[ ${usage_force:-false} == "true" || ${usage_force:-} == "1" ]]; then
 	args+=(--force)

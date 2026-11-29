@@ -1200,15 +1200,69 @@ def _parse_mise_or_pr_segment(
             break
         if i + 1 < len(tokens) and tokens[i] in {"run", "r"}:
             j = i + 1
-            while j < len(tokens) and tokens[j].startswith("-"):
+            expect_task = True
+            while j < len(tokens):
+                tok = tokens[j]
+                if tok == ":::":
+                    expect_task = True
+                    j += 1
+                    continue
+                if expect_task:
+                    if tok == "--":
+                        j += 1
+                        expect_task = True
+                        continue
+                    if tok in {"-C", "--cd"} and j + 1 < len(tokens):
+                        raw_dir = Path(os.path.expanduser(tokens[j + 1]))
+                        repo_dir = raw_dir if raw_dir.is_absolute() else (cwd / raw_dir)
+                        j += 2
+                        continue
+                    if tok.startswith("--cd="):
+                        raw_dir = Path(os.path.expanduser(tok.split("=", 1)[1]))
+                        repo_dir = raw_dir if raw_dir.is_absolute() else (cwd / raw_dir)
+                        j += 1
+                        continue
+                    if tok.startswith("-C") and len(tok) > 2:
+                        raw_dir = Path(os.path.expanduser(tok[2:]))
+                        repo_dir = raw_dir if raw_dir.is_absolute() else (cwd / raw_dir)
+                        j += 1
+                        continue
+                    if tok in {
+                        "--affected-base",
+                        "--affected-head",
+                        "--at",
+                        "--at-setup",
+                        "-j",
+                        "--jobs",
+                        "-o",
+                        "--output",
+                        "--report-file",
+                        "--secrets",
+                        "-s",
+                        "--shell",
+                        "-t",
+                        "--tool",
+                        "--allow-env",
+                        "--allow-net",
+                        "--allow-read",
+                        "--allow-write",
+                        "--allow-unix",
+                        "--task-cache",
+                        "--tag",
+                        "--timeout",
+                        "--lock-timeout",
+                        "-E",
+                        "--env",
+                    } and j + 1 < len(tokens):
+                        j += 2
+                        continue
+                    if tok.startswith("-"):
+                        j += 1
+                        continue
+                    if tok in {"ship", "pr:ship", "pr-create", "//repo:pr-create"}:
+                        return f"mise run {tok}", repo_dir, ["HEAD"], None, False
+                    expect_task = False
                 j += 1
-            if j < len(tokens) and tokens[j] in {
-                "ship",
-                "pr:ship",
-                "pr-create",
-                "//repo:pr-create",
-            }:
-                return f"mise run {tokens[j]}", repo_dir, ["HEAD"], None, False
     return None
 
 
@@ -1993,6 +2047,18 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     assert parsed_mise is not None and parsed_mise[0] == "mise run ship"
     parsed_pr_ship = _parse_mise_or_pr_segment(["mise", "run", "pr:ship"], Path.cwd())
     assert parsed_pr_ship is not None and parsed_pr_ship[0] == "mise run pr:ship"
+    parsed_mise_jobs = _parse_mise_or_pr_segment(
+        ["mise", "run", "-j", "1", "pr:ship"], Path.cwd()
+    )
+    assert parsed_mise_jobs is not None and parsed_mise_jobs[0] == "mise run pr:ship"
+    parsed_mise_chain = _parse_mise_or_pr_segment(
+        ["mise", "run", "-E", "dev", "lint", ":::", "pr:ship"], Path.cwd()
+    )
+    assert parsed_mise_chain is not None and parsed_mise_chain[0] == "mise run pr:ship"
+    assert (
+        _parse_mise_or_pr_segment(["mise", "run", "lint", "--", "pr:ship"], Path.cwd())
+        is None
+    )
     parsed_shipkit = _parse_mise_or_pr_segment(["shipkit", "pr", "ship"], Path.cwd())
     assert parsed_shipkit is not None and parsed_shipkit[0] == "shipkit pr ship"
     parsed_shipkit_json = _parse_mise_or_pr_segment(

@@ -4,6 +4,11 @@
 #USAGE flag "--skip-learn-check" help="Land without a recorded post-task-learn review (prints a warning)"
 set -euo pipefail
 
+command -v shipkit >/dev/null 2>&1 || {
+	printf '%s\n' 'pr:land requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
+	exit 1
+}
+
 args=()
 [[ -n ${usage_pr:-} ]] && args+=(--pr "${usage_pr}")
 if [[ ${usage_skip_learn_check:-false} == "true" || ${usage_skip_learn_check:-} == "1" ]]; then

@@ -814,9 +814,15 @@ def test_shipkit_and_mise_pr_ship_guard_and_help_bypass_prevention(
         "shipkit --json pr ship --title --help",
         "shipkit pr ship --body-file -h",
         "mise run pr:ship",
+        "mise run -j 1 pr:ship",
+        "mise run -E dev lint ::: pr:ship",
     ):
         res = guard._check_command(cmd, repo)
         assert res.get("decision") == "deny", (cmd, res)
 
-    for cmd in ("shipkit pr ship --help", "shipkit pr ship --version"):
+    for cmd in (
+        "shipkit pr ship --help",
+        "shipkit pr ship --version",
+        "mise run lint -- pr:ship",
+    ):
         assert guard._check_command(cmd, repo) == {"decision": "allow"}, cmd
