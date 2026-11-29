@@ -33,6 +33,7 @@ DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
 AGENT_INSTRUCTION_NAMES = frozenset(
     {
         "agents.md",
+        "agents.override.md",
         "claude.md",
         "claude.local.md",
         "codex.md",
@@ -461,7 +462,11 @@ def _changed_files(
         if base_sha == target_sha:
             return []
         rc_d, out = _git_output(
-            repo_root, "diff", "--name-only", f"{base_sha}{diff_op}{target_sha}"
+            repo_root,
+            "diff",
+            "--name-only",
+            "--no-renames",
+            f"{base_sha}{diff_op}{target_sha}",
         )
         if rc_d == 0:
             return [line for line in out.splitlines() if line.strip()]
@@ -471,6 +476,7 @@ def _changed_files(
         "diff-tree",
         "--no-commit-id",
         "--name-only",
+        "--no-renames",
         "-r",
         "--root",
         target_sha,
@@ -2183,6 +2189,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     assert not _is_doc_path("unix/home/.agents/skills/x/references/y.md")
     assert not _is_doc_path("Docs/SKILL.MD") and not _is_doc_path("a/../.claude/x.md")
     assert not _is_doc_path(".github/copilot-instructions.md")
+    assert not _is_doc_path("AGENTS.override.md")
     assert not _is_doc_path("x\\.agents\\a.md")
     assert _repo_relative(Path("/nonexistent-root/.claude/w/docs/a.md")) == Path("a.md")
     # A non-repo base keeps these independent of the cwd self-check runs from.
