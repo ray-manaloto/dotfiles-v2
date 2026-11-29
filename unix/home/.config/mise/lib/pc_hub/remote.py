@@ -309,7 +309,7 @@ def mac_pull_state(av_dir: Path, now: float | None = None) -> tuple[str, str]:
     if not mac:
         return (
             "SKIPPED",
-            "no Mac [[remote_hosts]] entry (run hub:mac-pull-key, then hub:up --mac-ssh)",
+            "no Mac [[remote_hosts]] entry (run hub:mac-pull-key, then hub:up)",
         )
     every = f"interval {mac[0].get('interval', '?')}"
     interval = parse_duration(str(mac[0].get("interval", "")))

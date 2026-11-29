@@ -597,9 +597,16 @@ def test_hub_up_script_invariants() -> None:
         in up_text
     )
     assert "/._*" not in up_text
-    # Mac sessions reach the hub only through its pull; hub:up must wire it from the mac-pull-key alias.
-    assert "# >>> agentsview-mac (dotfiles-v2 hub:mac-pull-key)" in up_text
+    # Mac sessions reach the hub only through its pull; hub:up must wire it from the mac-pull-key alias,
+    # using exactly the marker mac-pull-key writes for its default alias, and only when no Mac entry exists.
+    pull_key_text = (HUB_TASKS_DIR / "mac-pull-key").read_text(encoding="utf-8")
+    assert 'alias_name="${usage_alias:-agentsview-mac}"' in pull_key_text
+    assert 'begin="# >>> ${ALIAS} (dotfiles-v2 hub:mac-pull-key)"' in pull_key_text
+    marker = "# >>> agentsview-mac (dotfiles-v2 hub:mac-pull-key)"
+    assert marker in up_text
+    assert up_text.index('^host = \\"mac\\"') < up_text.index(marker)
     assert 'mac_ssh="agentsview-mac"' in up_text
+    assert "could not probe ${host} for the Mac pull" in up_text
 
     # ssh-keygen writes ${key_priv}.pub, so migrate legacy .key.pub and rename after keygen.
     assert 'if [[ ! -s ${key_pub} && -s "${key_priv}.pub" ]]; then' in up_text
@@ -922,7 +929,7 @@ def test_remote_py_cli_vector_dry_run_and_mac_pull(tmp_path: Path) -> None:
     )
     assert json.loads(p.stdout) == [
         "SKIPPED",
-        "no Mac [[remote_hosts]] entry (run hub:mac-pull-key, then hub:up --mac-ssh)",
+        "no Mac [[remote_hosts]] entry (run hub:mac-pull-key, then hub:up)",
     ]
     p = subprocess.run(
         [sys.executable, "-I", "-B", "-c", src, "bogus"],

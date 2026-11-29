@@ -130,10 +130,20 @@ beszel_pub="$(ssh -o BatchMode=yes "${host}" "awk '{print \$1\" \"\$2}' '${state
 # Install/verify CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
 hub_remote_b64="$(base64 <"${lib_dir}/pc_hub/remote.py" | tr -d '\n')"
 # The Mac pull is the only path that moves Mac sessions to the hub (AGENTSVIEW_NO_DAEMON=1 on the Mac),
-# so without --mac-ssh wire it whenever hub:mac-pull-key has installed its ssh alias on the hub.
-if [[ -z ${mac_ssh} ]] && ssh -o BatchMode=yes "${host}" "grep -Fqx '# >>> agentsview-mac (dotfiles-v2 hub:mac-pull-key)' \"\$HOME/.ssh/config\"" 2>/dev/null; then
-	mac_ssh="agentsview-mac"
-	echo "hub:up: no --mac-ssh given; using the hub:mac-pull-key alias ${mac_ssh}" >&2
+# so without --mac-ssh wire it from the default hub:mac-pull-key alias, but only when the hub has no Mac
+# entry yet: an entry written earlier (custom alias or interval) is left alone. A custom
+# `hub:mac-pull-key --alias` still needs an explicit --mac-ssh.
+if [[ -z ${mac_ssh} ]]; then
+	probe_rc=0
+	probe="$(ssh -o BatchMode=yes "${host}" "if grep -Eq '^host = \"mac\"' \"\$HOME/.agentsview/config.toml\" 2>/dev/null; then echo has-entry; elif grep -Fqx '# >>> agentsview-mac (dotfiles-v2 hub:mac-pull-key)' \"\$HOME/.ssh/config\" 2>/dev/null; then echo alias; else echo none; fi")" || probe_rc=$?
+	if ((probe_rc != 0)); then
+		echo "hub:up: could not probe ${host} for the Mac pull (ssh exit ${probe_rc})" >&2
+		exit 1
+	fi
+	if [[ ${probe} == "alias" ]]; then
+		mac_ssh="agentsview-mac"
+		echo "hub:up: no --mac-ssh given and no Mac entry yet; wiring the hub:mac-pull-key alias ${mac_ssh}" >&2
+	fi
 fi
 printf -v bins_cmd 'env REMOTE_HOME=%q MAC_SSH=%q MAC_INTERVAL=%q HUB_REMOTE_B64=%q /bin/bash -euo pipefail' "${remote_home}" "${mac_ssh}" "${mac_interval}" "${hub_remote_b64}"
 ssh -o BatchMode=yes "${host}" "${bins_cmd}" <<'REMOTE_BINS'
