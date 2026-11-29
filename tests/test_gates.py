@@ -3568,3 +3568,123 @@ def test_real_manifest_declares_codex_coderabbit_for_every_env(tmp_path) -> None
         {"os": "macos", "arch": "arm64", "env": "vm"},
     ):
         assert any(lib._applies(spec, p, host) for p in ids), host
+
+
+_PS_ROWS = """\
+  101 Sun Nov 29 03:20:52 2026 /home/dev/.codex/packages/app-server-daemon/releases/0.172.0/bin/codex app-server daemon pid-update-loop
+  102 Sun Nov 29 03:20:52 2026 /home/dev/.local/bin/codex app-server --listen unix://
+  103 Sun Nov 29 03:21:00 2026 bash -lc pgrep -f codex app-server
+  104 Sun Nov 29 03:21:00 2026 /home/dev/.local/bin/codex --no-daemon
+  105 Sun Nov 29 03:21:00 2026 /usr/bin/node /opt/codex app-server
+"""
+
+
+def test_codex_daemon_pids_match_argv_not_substring() -> None:
+    doc = _load_task_module("doctor_checks")
+    assert sorted(doc._codex_daemon_pids(_PS_ROWS)) == [101, 102]
+
+
+def test_codex_daemon_guest_warns_only_in_guests(monkeypatch, tmp_path) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: False)
+    assert doc.check_codex_daemon_guest(tmp_path) == (
+        [],
+        "not a guest (a daemon on the Mac host is fine)",
+    )
+
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and len(warnings) == 1
+    assert "pid 101" in warnings[0] and "pid 102" in warnings[0]
+    assert "codex --no-daemon" in warnings[0]
+
+    idle = subprocess.CompletedProcess(
+        args=[],
+        returncode=0,
+        stdout="  9 Sun Nov 29 03:20:52 2026 /bin/zsh -l\n",
+        stderr="",
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: idle)
+    assert doc.check_codex_daemon_guest(tmp_path) == (
+        [],
+        "no codex app-server daemon in this guest",
+    )
+
+
+def test_codex_daemon_guest_cli_is_warn_only(monkeypatch, capsys) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.setattr(
+        doc, "check_codex_daemon_guest", lambda: (["codex-daemon-guest: x"], "")
+    )
+    assert doc.main(["codex-daemon-guest"]) == 0
+    assert capsys.readouterr().out == "WARN  codex-daemon-guest: x\n"
+
+
+def test_codex_daemon_guest_detects_vm_marker(monkeypatch, tmp_path) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("container", raising=False)
+    marker = tmp_path / ".config" / "dotfiles-v2" / "vm-env.sh"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("")
+    assert doc._is_guest(tmp_path)
+
+
+def test_codex_daemon_pids_skip_stdio_and_odd_rows() -> None:
+    doc = _load_task_module("doctor_checks")
+    rows = (
+        "  201 Sun Nov  9 03:20:52 2026 /home/dev/.local/bin/codex app-server --stdio\n"
+        "  202 Sun Nov  9 03:20:52 2026 codex app-server --listen stdio://\n"
+        "  203 Sun Nov  9 03:20:52 2026 [kworker/0:1]\n"
+        "  204 Sun Nov 9\n"
+        "  205 Sun Nov  9 03:20:52 2026 /x/codex app-server daemon pid-update-loop\n"
+    )
+    assert doc._codex_daemon_pids(rows) == {205: "Sun Nov 9 03:20:52 2026"}
+
+
+def test_codex_daemon_guest_warns_when_ps_fails(monkeypatch, tmp_path) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    bad = subprocess.CompletedProcess(
+        args=[], returncode=1, stdout="", stderr="ps: boom"
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: bad)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and warnings == ["codex-daemon-guest: `ps` exited 1: ps: boom"]
+
+
+def test_is_guest_via_container_env(monkeypatch, tmp_path) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.setenv("container", "docker")
+    assert doc._is_guest(tmp_path)
+
+
+def test_env_doctor_warn_rows_function(tmp_path) -> None:
+    script = Path(__file__).resolve().parents[1] / "tasks/env/doctor"
+    body = script.read_text()
+    start = body.index("warn_rows() {")
+    end = body.index("\n}\n", start) + 3
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        "set -euo pipefail\n"
+        + body[start:end]
+        + 'warn_rows mac "$(printf "WARN  codex-daemon-guest: x\\nother\\n")"\n'
+        + 'warn_rows pc ""\n'
+        + "echo done\n"
+    )
+    out = subprocess.run(
+        ["bash", str(probe)], capture_output=True, text=True, check=True
+    ).stdout
+    assert out.splitlines() == [
+        "WARN  mac     codex-daemon-guest: x",
+        "WARN  pc      codex-daemon-guest probe unavailable (no output from the guest)",
+        "done",
+    ]

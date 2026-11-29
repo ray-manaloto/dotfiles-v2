@@ -3487,6 +3487,73 @@ def _agentsview_server_pids(ps_rows: str, records: list[Path]) -> dict[int, str]
     return servers
 
 
+def _is_guest(home: Path) -> bool:
+    """A dotfiles-v2 guest: a Linux container (container=docker or /.dockerenv) or the Tart VM."""
+    return (
+        os.environ.get("container") == "docker"  # noqa: SIM112 - the OCI convention is lowercase
+        or Path("/.dockerenv").exists()
+        or (home / ".config" / "dotfiles-v2" / "vm-env.sh").is_file()
+    )
+
+
+def _codex_daemon_pids(ps_rows: str) -> dict[int, str]:
+    """`codex app-server ...` processes from `ps -A -o pid=,lstart=,args=` rows: pid -> start time.
+
+    Matched on argv[0] basename `codex` and argv[1] `app-server` (not a substring), so a shell
+    whose command line merely mentions the daemon is not counted. Transient stdio app-servers
+    (`--stdio` / `--listen stdio://`, e.g. the codex-hook-trust client) are not daemons. A
+    `node .../codex app-server` npm-shim launch is not matched; guests use the native binary."""
+    found: dict[int, str] = {}
+    for line in ps_rows.splitlines():
+        fields = line.split()
+        if len(fields) < 8 or not fields[0].isdigit():
+            continue
+        argv = fields[6:]
+        if Path(argv[0]).name != "codex" or argv[1] != "app-server":
+            continue
+        if "--stdio" in argv or any("stdio://" in a for a in argv):
+            continue
+        found[int(fields[0])] = " ".join(fields[1:6])
+    return found
+
+
+def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
+    """Warn-only: a `codex app-server` daemon in a guest re-syncs plugins and can silently
+    invalidate the owner's Codex /hooks trust (seen 2026-11-28: plain `codex` started one in the
+    pc and mac containers and planning-with-files was re-extracted ~2 min later)."""
+    home = home or Path.home()
+    if not _is_guest(home):
+        return [], "not a guest (a daemon on the Mac host is fine)"
+    if _live_host_skipped():
+        return [], _skip_reason("live process probe skipped")
+    try:
+        ps = subprocess.run(
+            ["ps", "-ww", "-A", "-o", "pid=,lstart=,args="],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [f"codex-daemon-guest: `ps` failed: {exc}"], ""
+    if ps.returncode != 0:
+        # An unusable probe must not read as "no daemon".
+        return [
+            f"codex-daemon-guest: `ps` exited {ps.returncode}: {ps.stderr.strip()[:200]}"
+        ], ""
+    pids = _codex_daemon_pids(ps.stdout)
+    if not pids:
+        return [], "no codex app-server daemon in this guest"
+    listed = ", ".join(f"pid {p} since {t}" for p, t in sorted(pids.items()))
+    return [
+        f"codex-daemon-guest: codex app-server daemon running ({listed}); it re-syncs plugins and "
+        "can invalidate Codex /hooks trust. Stop it with `codex app-server daemon stop` and "
+        "`pkill -f 'app-server daemon pid-update-loop'`, then start guest Codex with "
+        "`codex --no-daemon`."
+    ], ""
+
+
 def check_agentsview_pc_only() -> tuple[list[str], str]:
     """AgentsView is served only by the pc hub: no local server on a Mac, and clients never auto-start one."""
     if platform.system() != "Darwin":
@@ -4334,6 +4401,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-ship-env")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
+    sub.add_parser("codex-daemon-guest")
     sub.add_parser("ship-protocol")
     sub.add_parser("python-ca-bundle")
     sub.add_parser("jouet-rules")
@@ -4500,6 +4568,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "board-pc-only":
         errs, msg = check_board_pc_only()
         return _report("board-pc-only", errs, msg)
+    if args.cmd == "codex-daemon-guest":
+        # Warn-only: env:doctor turns each WARN line into a visible WARN row per guest.
+        warnings, msg = check_codex_daemon_guest()
+        for warning in warnings:
+            sys.stdout.write(f"WARN  {warning}\n")
+        if not warnings:
+            sys.stdout.write(f"codex-daemon-guest: {msg}\n")
+        return 0
     if args.cmd == "agentsview-pc-only":
         errs, msg = check_agentsview_pc_only()
         return _report("agentsview-pc-only", errs, msg)
