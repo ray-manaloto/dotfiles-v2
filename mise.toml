@@ -155,6 +155,11 @@ description = "hk.pkl keeps GIT_OPTIONAL_LOCKS=0 for steps, and no worktree has 
 run = "python3 -I -B tasks/py/doctor_checks.py git-index-locks"
 hint = "Keep `env { [\"GIT_OPTIONAL_LOCKS\"] = \"0\" }` at the top of hk.pkl (jdx/hk#1911). For a reported stale lock: confirm no git command runs in that worktree, then remove the named file. Details: `mise run doctor:explain git-index-locks`."
 
+[doctor.checks.main-checkout-on-main]
+description = "The main checkout (git common dir's worktree) is on branch main, not detached or on a wt/* branch; skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-on-main"
+hint = "A detached or off-main main checkout breaks pr:land. From the main checkout, once no agent uses it, run `git switch main`; agents must never checkout/switch/reset there. Details: `mise run doctor:explain main-checkout-on-main`."
+
 # Warn-only, always exits 0, so `mise doctor project` never shows its WARN lines (and a hint never
 # prints). They surface in `pr:land` after the fast-forward, in the post-commit advisory on `main`,
 # and in `mise run doctor:explain roadmap-drift`.

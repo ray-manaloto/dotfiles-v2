@@ -342,3 +342,115 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
     doctor = [c for c in calls if c.startswith("doctor project")]
     assert doctor, calls
     assert calls.index("deps uv --explain" + clean) < calls.index(doctor[0]), calls
+
+
+LAND_POST = LAND.parent / "land-post"
+
+
+def _run_land_post_dotfiles(
+    tmp_path, *, states, branch="main", link_into_main=True, sticky=False
+):
+    """Run land-post with a fake `mise` shim; HOME and state are scratch, nothing real is applied."""
+    main = tmp_path / "main"
+    home = tmp_path / "home"
+    bin_dir = tmp_path / "bin"
+    for d in (main / "unix/home/.config/mise", home / ".config", bin_dir):
+        d.mkdir(parents=True)
+    target = (
+        main if link_into_main else tmp_path / "elsewhere"
+    ) / "unix/home/.config/mise"
+    target.mkdir(parents=True, exist_ok=True)
+    (home / ".config/mise").symlink_to(target)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        HOME=str(home),
+        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        XDG_STATE_HOME=str(tmp_path / "state"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local/share"),
+        MISE_DATA_DIR=str(home / "mise-data"),
+        MISE_CONFIG_DIR=str(home / "mise-cfg"),
+        MISE_STATE_DIR=str(home / "mise-state"),
+        SHIPKIT_MAIN_ROOT=str(main),
+    )
+    subprocess.run(["git", "init", "-q", "-b", branch, str(main)], check=True, env=env)
+    entries = [{"target": f"~/{n}", "state": s} for n, s in states.items()]
+    (tmp_path / "status.json").write_text(
+        json.dumps({"files": entries, "edits": [], "history": {}}), encoding="utf-8"
+    )
+    clean = json.dumps(
+        {"files": [{"target": "~/x", "state": "applied"}], "edits": [], "history": {}}
+    )
+    log = tmp_path / "mise.log"
+    (bin_dir / "mise").write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$*\" >> {log}\n"
+        'case "$*" in\n'
+        '  *"dot status --json"*)\n'
+        f"    if [ -e {tmp_path}/applied ] && [ -z \"{'1' if sticky else ''}\" ]; then printf '%s\\n' '{clean}'\n"
+        f"    else cat {tmp_path}/status.json; fi ;;\n"
+        f'  *"dot apply"*) touch {tmp_path}/applied ;;\n'
+        '  *"doctor project"*) echo "0 failed" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "mise").chmod(0o755)
+    p = subprocess.run(
+        ["bash", str(LAND_POST)],
+        cwd=main,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    calls = log.read_text().splitlines() if log.exists() else []
+    return p, [c for c in calls if "dot apply" in c], calls
+
+
+def test_land_post_applies_dotfiles_only_when_they_differ(tmp_path):
+    p, applies, _ = _run_land_post_dotfiles(
+        tmp_path, states={".codex/AGENTS.md": "differs", ".zcode/AGENTS.md": "applied"}
+    )
+    assert p.returncode == 0, p.stderr
+    assert applies == ["-C " + str(tmp_path / "home") + " dot apply"]
+    assert "dotfiles: APPLIED 1 dotfile entries: ~/.codex/AGENTS.md=differs" in p.stdout
+
+
+def test_land_post_skips_apply_when_dotfiles_match(tmp_path):
+    p, applies, calls = _run_land_post_dotfiles(
+        tmp_path, states={".codex/AGENTS.md": "applied"}
+    )
+    assert p.returncode == 0, p.stderr
+    assert applies == []
+    assert any("dot status --json" in c for c in calls)
+    assert "dotfiles: OK" in p.stdout
+
+
+def test_land_post_fails_closed_when_dotfiles_still_differ(tmp_path):
+    p, applies, _ = _run_land_post_dotfiles(
+        tmp_path, states={".hermes/SOUL.md": "differs"}, sticky=True
+    )
+    assert len(applies) == 1
+    assert p.returncode == 1
+    assert "still differ after dot apply: ~/.hermes/SOUL.md=differs" in p.stderr
+
+
+@pytest.mark.parametrize(
+    ("branch", "link_into_main"), [("wt/other", True), ("main", False)]
+)
+def test_land_post_never_applies_off_main_or_foreign_config(
+    tmp_path, branch, link_into_main
+):
+    p, applies, calls = _run_land_post_dotfiles(
+        tmp_path,
+        states={".codex/AGENTS.md": "differs"},
+        branch=branch,
+        link_into_main=link_into_main,
+    )
+    assert p.returncode == 0, p.stderr
+    assert applies == []
+    assert not any("dot status" in c for c in calls)
+    assert "dotfiles: SKIP" in p.stdout

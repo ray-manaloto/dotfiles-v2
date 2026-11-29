@@ -71,7 +71,11 @@ ambiguous and has produced live settings without owner approval.
    hk run), removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
    `mise doctor project` (host scope) on the merged `main`, printing its summary; a failure there only warns, because the land
    already happened. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
-   on `main`); fix those on `main`. It then closes the finished Herdr agent tabs that worked in the removed worktree
+   on `main`); fix those on `main`. Last of the checks, it re-applies rendered dotfiles: when `mise -C ~ dot status --json`
+   reports an entry `differs`, `missing` or `source_missing` after the fast-forward (for example `~/.codex/AGENTS.md` after a
+   change to `unix/home/.agents/AGENTS.md`), it runs `mise -C ~ dot apply`, re-checks and prints what it applied. It does
+   this only when the main checkout is on `main` and `~/.config/mise` resolves into it (the `pre-dotfiles` guard refuses
+   worktree dotfiles), and fails closed (non-zero exit, after the other steps) if entries still differ. It then closes the finished Herdr agent tabs that worked in the removed worktree
    (`shipkit herdr tidy --apply --cwd`); a working agent, a plain shell and the terminal running `pr:land` are never closed. Verify the
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
