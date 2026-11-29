@@ -73,64 +73,10 @@ while IFS= read -r line; do
 done <<<"${drift_out}"
 
 # 3d. Re-apply rendered dotfiles that differ after the fast-forward (e.g. a changed unix/home/.agents/AGENTS.md
-# renders into ~/.codex, ~/.zcode, ~/.hermes). Only from the main checkout on `main`, whose config ~/.config/mise
-# links to; when entries still differ after the apply it prints an ERROR and exits non-zero after the other steps
-# (shipkit reports a failed land-post hook as a warning, so read it).
+# renders into ~/.codex, ~/.zcode, ~/.hermes). The shared helper applies only from the main checkout on `main`.
+# shipkit reports a failing land-post as a warning, so tasks/pr/land re-checks with `--check` and fails the land.
 dot_rc=0
-dot_out="$(env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT -u DOTFILES_ALLOW_WORKTREE_DOTFILES \
-	MISE_YES=1 MAIN_ROOT="${main_root}" python3 -I -B -c '
-import json, os, subprocess, sys
-main_root = os.path.realpath(os.environ["MAIN_ROOT"])
-home = os.path.expanduser("~")
-BAD = {"differs", "missing", "source_missing"}
-def sh(*cmd, timeout=300):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-def bad_entries():
-    p = sh("mise", "-C", home, "dot", "status", "--json")
-    if p.returncode:
-        raise RuntimeError("dot status failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-200:]))
-    data = json.loads(p.stdout)
-    return sorted(
-        "%s=%s" % (e.get("target"), e.get("state"))
-        for key in ("files", "edits")
-        for e in data.get(key) or []
-        if e.get("state") in BAD
-    )
-try:
-    head = sh("git", "-C", main_root, "symbolic-ref", "-q", "HEAD").stdout.strip()
-    if head != "refs/heads/main":
-        print("SKIP main checkout is not on main (%s); not applying dotfiles" % (head or "detached HEAD"))
-        sys.exit(0)
-    cfg = os.path.realpath(os.path.join(home, ".config", "mise"))
-    if cfg != main_root and not cfg.startswith(main_root + os.sep):
-        print("SKIP ~/.config/mise does not resolve into the main checkout; not applying dotfiles")
-        sys.exit(0)
-    before = bad_entries()
-    if not before:
-        print("OK dotfiles already match the rendered sources")
-        sys.exit(0)
-    p = sh("mise", "-C", home, "dot", "apply")
-    if p.returncode:
-        print("FAIL dot apply failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-300:]))
-        sys.exit(1)
-    after = bad_entries()
-    if after:
-        print("FAIL still differ after dot apply: %s" % ", ".join(after))
-        sys.exit(1)
-    print("APPLIED %d dotfile entries: %s" % (len(before), ", ".join(before)))
-except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-    print("FAIL could not verify dotfiles: %s" % exc)
-    sys.exit(1)
-' </dev/null 2>&1)" || dot_rc=$?
-case "${dot_out##*$'\n'}" in
-OK* | SKIP*) echo "pr:land: dotfiles: ${dot_out##*$'\n'}" ;;
-APPLIED*) echo "pr:land: dotfiles: ${dot_out##*$'\n'} (mise -C ~ dot apply)" ;;
-*)
-	echo "pr:land: ERROR: dotfiles not in sync after the land (rc ${dot_rc}); the land already happened, fix forward with 'mise -C ~ dot apply' from the main checkout:" >&2
-	printf '%s\n' "${dot_out}" | sed 's/^/pr:land:   /' >&2
-	dot_rc=1
-	;;
-esac
+bash "${main_root}/tasks/pr/land-dotfiles" --apply "${main_root}" || dot_rc=$?
 
 # 5. Read-only learn ledger health (owing reviews, escalations, already-shipped proposals).
 MISE_YES=1 mise run -q learn:heal --check --repo "${main_root}" </dev/null ||

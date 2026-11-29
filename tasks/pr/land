@@ -15,6 +15,12 @@ if [[ ${usage_skip_learn_check:-false} == "true" || ${usage_skip_learn_check:-} 
 	args+=(--skip-learn-check)
 fi
 
+# The main checkout, found before shipkit removes this worktree.
+main_root="$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)"
+
 shipkit pr land ${args[@]+"${args[@]}"}
 (cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
 	echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
+
+# shipkit downgrades a failing land-post to a warning, so verify dotfile drift here (read-only) and fail the land.
+bash "${main_root}/tasks/pr/land-dotfiles" --check "${main_root}"
