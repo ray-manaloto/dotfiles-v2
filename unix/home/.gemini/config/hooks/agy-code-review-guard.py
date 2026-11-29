@@ -2185,7 +2185,8 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     assert not _is_doc_path(".github/copilot-instructions.md")
     assert not _is_doc_path("x\\.agents\\a.md")
     assert _repo_relative(Path("/nonexistent-root/.claude/w/docs/a.md")) == Path("a.md")
-    assert not _is_non_doc_repo_edit("README.md", None, Path.cwd())
+    # A non-repo base keeps these independent of the cwd self-check runs from.
+    assert not _is_non_doc_repo_edit("README.md", None, Path("/"))
     assert not _is_non_doc_repo_edit(".planning/demo/task_plan.md", None, Path.cwd())
     assert _is_non_doc_repo_edit("tasks/py/check.py", None, Path.cwd())
     assert not _is_verification_command(
