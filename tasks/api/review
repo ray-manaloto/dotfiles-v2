@@ -50,6 +50,8 @@ cmd+=(--max-turns "${usage_max_turns:-20}" --max-budget-usd "${usage_max_budget_
 if [[ ${usage_dry_run:-false} == "true" ]]; then
 	exec "${cmd[@]}" --dry-run
 fi
+# Validate flags and the prompt file offline first, so a typo never reserves (and charges) a budget.
+"${cmd[@]}" --dry-run >/dev/null || exit 2
 
 # Use this checkout's tracked profile so a worktree runs exactly the reviewed policy.
 fnox_cfg="${repo_root}/unix/home/.config/fnox/api-credit.toml"

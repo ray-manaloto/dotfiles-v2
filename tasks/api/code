@@ -32,6 +32,8 @@ fi
 if [[ ${usage_credit_confirmed:-false} != "true" ]]; then
 	exec "${cmd[@]}"
 fi
+# Validate scope offline first, so a bad flag never reserves (and charges) a budget.
+"${cmd[@]}" --dry-run >/dev/null || exit 2
 zizmor_bin="$(mise which zizmor)"
 fnox_cfg="${repo_root}/unix/home/.config/fnox/api-coding.toml"
 # Paid runs go through the per-pool ledger (#139). The Responses runner reports no cost, so the whole

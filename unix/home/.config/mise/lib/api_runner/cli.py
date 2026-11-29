@@ -72,14 +72,24 @@ def _write_rejection(
 def _report_cost(response: ApiRunnerResponse, log: Any) -> None:
     """Tell the api:run ledger what claude reported, so it settles below the reserved budget (#139)."""
     target = os.environ.get("API_LEDGER_SETTLE_FILE", "").strip()
-    if not target or response.dry_run or response.usage is None:
+    usage = response.usage
+    # Report only a clean run with a positive cost: parse_result turns a missing cost into 0.0,
+    # and reporting that would settle a paid run at $0. Without a report the budget is charged.
+    if (
+        not target
+        or response.dry_run
+        or response.errors
+        or usage is None
+        or not usage.total_cost_usd > 0
+    ):
         return
-    report = ApiSettleReport(usd=response.usage.total_cost_usd)
+    report = ApiSettleReport(usd=usage.total_cost_usd)
     try:
         Path(target).write_text(report.model_dump_json())
     except OSError as exc:
         # The ledger then charges the full budget, which over-counts but never under-counts.
-        log.warning("api_review_cost_unreported", error=str(exc)[:200])
+        if log is not None:
+            log.warning("api_review_cost_unreported", error=str(exc)[:200])
 
 
 app = cyclopts.App(name="api-review", version_flags=())

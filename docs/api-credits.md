@@ -81,16 +81,23 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
 
 - **Caps.** `unix/home/.config/mise/assets/api/caps.toml` sets each pool's standing monthly cap in USD.
   `0` turns a pool off, and a missing or invalid file refuses every run. Only the owner changes it.
+  Each checkout reads its own copy while the ledger is per machine, so a cap change is a reviewed
+  commit like any other.
 - **Admission.** Under one file lock, `api:run` reserves the whole `--budget-usd` in that pool's
   ledger for the current UTC month. It refuses the run if the reservation would pass the cap, if
   `api:stop` is in effect, or if the ledger is locked, unreadable or corrupt.
-- **Settlement.** The child can write its real cost as `{"usd": N}` to `$API_LEDGER_SETTLE_FILE`.
-  `api:review` does this from the cost `claude -p` reports. Without that report, the whole budget is
-  charged. A run that dies before settling keeps its whole reservation, so the ledger can over-count
-  but never under-count.
+- **Settlement.** A child that exits 0 can write its real cost as `{"usd": N}` to
+  `$API_LEDGER_SETTLE_FILE`. `api:review` does this when `claude -p` reports a positive cost. The
+  whole budget is charged instead when there is no report, the report is not a finite non-negative
+  number, the file is a symlink, or the child failed or was killed. A run that dies before settling
+  keeps its whole reservation, so the ledger can over-count but never under-count. Spend counts in the
+  UTC month of the reservation, even when the run finishes in the next month. When the child exits,
+  anything it left running in its process group is killed.
 - **Stopping.** `mise run api:stop` refuses new runs and sends SIGTERM, then SIGKILL after
   `--grace-sec`, to every live run's process group. It matches on pid and process start time, so a
-  reused pid is never signalled. `mise run api:stop --clear` lets runs start again.
+  reused pid is never signalled. It still works when the ledger has damaged lines or the lock is
+  stuck, and a run that starts while the stop is being set kills itself. `mise run api:stop --clear`
+  lets runs start again.
 - **Spend.** `mise run api:spend` prints each pool's settled and reserved spend against its cap. The
   warn-only `api-spend` doctor row flags a pool at 80% of its cap, a stop in effect, or an unreadable
   ledger.

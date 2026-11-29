@@ -113,45 +113,67 @@ def run_cmd(
         )
         return 3
 
+    errors: list[ApiLedgerErrorEntry] = []
     settle_file = ledger.dir / "settle" / f"{run_id}.json"
-    settle_file.parent.mkdir(mode=0o700, exist_ok=True)
+    try:
+        settle_file.parent.mkdir(mode=0o700, exist_ok=True)
+    except OSError as exc:
+        errors.append(_err(ApiLedgerErrorCode.ERR_LEDGER_CORRUPT, f"settle dir: {exc}"))
     env = dict(os.environ, **{SETTLE_ENV: str(settle_file), RUN_ID_ENV: run_id})
     exit_code: int | None = None
-    errors: list[ApiLedgerErrorEntry] = []
+    child: subprocess.Popen[bytes] | None = None
+    reaped = False
+    pending: list[int] = []
+
+    def forward(signum: int, _frame: object) -> None:
+        # Signals that arrive before the child exists are replayed to it once it does.
+        if child is None:
+            pending.append(signum)
+        elif not reaped:
+            _killpg(child.pid, signum)
+
+    old = {
+        s: signal.signal(s, forward)
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    }
     try:
-        child = subprocess.Popen(list(cmd), env=env, start_new_session=True)
-    except OSError as exc:
-        errors.append(
-            ApiLedgerErrorEntry(
-                code=ApiLedgerErrorCode.ERR_COMMAND_FAILED, message=str(exc)[:300]
-            )
-        )
-        child = None
-    if child is not None:
-
-        def forward(signum: int, _frame: object) -> None:
-            with contextlib.suppress(OSError):
-                os.killpg(child.pid, signum)
-
-        old = {
-            s: signal.signal(s, forward)
-            for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-        }
-        try:
+        if not errors:
             try:
-                ledger.record_start(pool, run_id, child.pid)
+                child = subprocess.Popen(list(cmd), env=env, start_new_session=True)
+            except OSError as exc:
+                errors.append(_err(ApiLedgerErrorCode.ERR_COMMAND_FAILED, str(exc)))
+        if child is not None:
+            try:
+                stopped = ledger.record_start(pool, run_id, child.pid)
             except LedgerError as exc:
-                # Without a recorded identity api:stop could not reach it, so do not let it run.
-                os.killpg(child.pid, signal.SIGKILL)
+                # Without a recorded identity api:stop could not reach it, so it must not run.
+                stopped = True
                 errors.append(exc.entry)
+            if stopped or pending:
+                _killpg(child.pid, signal.SIGTERM)
+            _wait_exit_unreaped(child.pid)
+            # Kill whatever the leader left behind in its group before the pid can be reused.
+            _killpg(child.pid, signal.SIGKILL)
             exit_code = child.wait()
-        finally:
-            for s, h in old.items():
-                signal.signal(s, h)
+            reaped = True
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
 
-    reported = read_settle_report(settle_file) if child is not None else 0.0
-    settle_file.unlink(missing_ok=True)
-    if reported is None:
+    # Trust a cost report only from a child that ran and exited cleanly; otherwise charge the budget.
+    reported = (
+        read_settle_report(settle_file)
+        if child is not None and exit_code == 0
+        else None
+    )
+    with contextlib.suppress(OSError):
+        settle_file.unlink(missing_ok=True)
+    if child is None:
+        actual, source = (
+            0.0,
+            ApiCostSource.PROVIDER,
+        )  # nothing ran, so nothing was spent
+    elif reported is None:
         actual, source = budget_usd, ApiCostSource.BUDGET
     else:
         actual, source = reported, ApiCostSource.PROVIDER
@@ -185,7 +207,30 @@ def run_cmd(
         )
     if errors:
         return 1
-    return exit_code if exit_code is not None else 1
+    if exit_code is None:
+        return 1
+    return 128 - exit_code if exit_code < 0 else exit_code
+
+
+def _err(code: ApiLedgerErrorCode, message: str) -> ApiLedgerErrorEntry:
+    return ApiLedgerErrorEntry(code=code, message=message[:300])
+
+
+def _killpg(pgid: int, signum: int) -> None:
+    with contextlib.suppress(OSError):
+        os.killpg(pgid, signum)
+
+
+def _wait_exit_unreaped(pid: int) -> None:
+    """Block until pid exits but leave it unreaped, so its pid (and group id) cannot be reused yet."""
+    while True:
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+            return
+        except InterruptedError:
+            continue
+        except ChildProcessError:
+            return
 
 
 def _spend_response(

@@ -7,8 +7,10 @@ keeps costing its whole budget (never less). Unreadable, corrupt, or locked stat
 
 from __future__ import annotations
 
+import math
 import os
 import signal
+import stat
 import time
 import tomllib
 import uuid
@@ -76,9 +78,6 @@ def cap_for(caps: ApiCapsConfig, pool: ApiPool) -> float:
     return float(getattr(caps, pool.value))
 
 
-OpenRun = ApiOpenRun
-
-
 class PoolState:
     """Folded view of one pool's ledger for one month (behaviour, not a DTO)."""
 
@@ -103,8 +102,9 @@ class Ledger:
 
     def _ensure_dir(self) -> None:
         try:
-            self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            self.dir.chmod(0o700)
+            if not self.dir.is_dir():
+                self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                self.dir.chmod(0o700)
         except OSError as exc:
             raise LedgerError(
                 ApiLedgerErrorCode.ERR_LEDGER_CORRUPT, f"cannot use {self.dir}: {exc}"
@@ -127,13 +127,21 @@ class Ledger:
                 ApiLedgerErrorCode.ERR_LEDGER_LOCKED,
                 f"ledger lock busy for {LOCK_TIMEOUT_SEC:.0f}s; refusing to guess the spend",
             ) from None
+        except OSError as exc:
+            raise LedgerError(
+                ApiLedgerErrorCode.ERR_LEDGER_LOCKED,
+                f"cannot take the ledger lock: {exc}",
+            ) from None
 
-    def entries(self, pool: ApiPool) -> list[ApiLedgerEntry]:
+    def entries(self, pool: ApiPool, *, tolerant: bool = False) -> list[ApiLedgerEntry]:
+        """Parse a pool's ledger. Strict mode raises on any bad line; tolerant mode skips it."""
         path = self.path(pool)
         if not path.exists():
             return []
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = path.read_text(
+                encoding="utf-8", errors="replace" if tolerant else "strict"
+            ).splitlines()
         except (OSError, UnicodeDecodeError) as exc:
             raise LedgerError(
                 ApiLedgerErrorCode.ERR_LEDGER_CORRUPT, f"cannot read {path}: {exc}"
@@ -142,28 +150,47 @@ class Ledger:
         for n, line in enumerate(lines, 1):
             if not line.strip():
                 continue
+            problem = None
             try:
                 entry = ApiLedgerEntry.model_validate_json(line)
             except ValidationError:
+                entry, problem = None, f"{path}:{n} is not a valid ledger entry"
+            if entry is not None and entry.pool != pool:
+                problem = f"{path}:{n} names pool {entry.pool.value}"
+            if (
+                entry is not None
+                and entry.actual_usd is not None
+                and not math.isfinite(entry.actual_usd)
+            ):
+                problem = f"{path}:{n} has a non-finite cost"
+            if (
+                entry is not None
+                and entry.kind is ApiLedgerEntryKind.SETTLE
+                and entry.actual_usd is None
+            ):
+                problem = f"{path}:{n} settles with no cost"
+            if problem is not None:
+                if tolerant:
+                    continue
                 raise LedgerError(
                     ApiLedgerErrorCode.ERR_LEDGER_CORRUPT,
-                    f"{path}:{n} is not a valid ledger entry; fix or move the file before spending",
-                ) from None
-            if entry.pool != pool:
-                raise LedgerError(
-                    ApiLedgerErrorCode.ERR_LEDGER_CORRUPT,
-                    f"{path}:{n} names pool {entry.pool.value}",
+                    f"{problem}; fix or move the file before spending",
                 )
+            assert entry is not None
             out.append(entry)
         return out
 
     def _append(self, entry: ApiLedgerEntry) -> None:
         path = self.path(entry.pool)
-        line = entry.model_dump_json(exclude_none=True) + "\n"
+        data = (entry.model_dump_json(exclude_none=True) + "\n").encode()
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            fd = os.open(
+                path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600
+            )
             try:
-                os.write(fd, line.encode())
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view) :]
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -206,33 +233,57 @@ class Ledger:
 
     # -- state -------------------------------------------------------------------------------
 
-    def state(self, pool: ApiPool, month: str | None = None) -> PoolState:
+    def state(
+        self, pool: ApiPool, month: str | None = None, *, tolerant: bool = False
+    ) -> PoolState:
+        """Fold one pool's entries for one UTC month (the month each run was reserved in).
+
+        Strict mode treats a duplicate reservation, a second settle, or a settle or start with no
+        reservation as corrupt state, so a damaged ledger refuses admission instead of guessing.
+        """
         month = month or current_month()
         st = PoolState(pool=pool, month=month)
-        months: dict[str, str] = {}
-        for e in self.entries(pool):
+        reserved: dict[str, str] = {}
+        settled: set[str] = set()
+
+        def corrupt(message: str) -> None:
+            if not tolerant:
+                raise LedgerError(ApiLedgerErrorCode.ERR_LEDGER_CORRUPT, message)
+
+        for e in self.entries(pool, tolerant=tolerant):
             if e.kind is ApiLedgerEntryKind.RESERVE:
-                months[e.run_id] = e.month
+                if e.run_id in reserved:
+                    corrupt(f"{pool.value}: run {e.run_id} is reserved twice")
+                    continue
+                if e.budget_usd is None or not math.isfinite(e.budget_usd):
+                    corrupt(f"{pool.value}: run {e.run_id} has no finite budget")
+                    continue
+                reserved[e.run_id] = e.month
                 if e.month == month:
-                    st.open_runs[e.run_id] = OpenRun(
+                    st.open_runs[e.run_id] = ApiOpenRun(
                         run_id=e.run_id,
                         pool=pool,
-                        budget_usd=float(e.budget_usd or 0.0),
+                        budget_usd=float(e.budget_usd),
                         label=e.label,
                     )
+            elif e.run_id not in reserved:
+                corrupt(
+                    f"{pool.value}: run {e.run_id} has a {e.kind.value} with no reservation"
+                )
             elif e.kind is ApiLedgerEntryKind.START:
                 run = st.open_runs.get(e.run_id)
                 if run is not None:
                     st.open_runs[e.run_id] = run.model_copy(
                         update={"pid": e.pid, "pid_create_time": e.pid_create_time}
                     )
-            # A settle always counts in the month its reservation was made.
-            elif (
-                e.kind is ApiLedgerEntryKind.SETTLE
-                and months.get(e.run_id, e.month) == month
-            ):
-                st.open_runs.pop(e.run_id, None)
-                st.settled_usd += float(e.actual_usd or 0.0)
+            elif e.kind is ApiLedgerEntryKind.SETTLE:
+                if e.run_id in settled:
+                    corrupt(f"{pool.value}: run {e.run_id} is settled twice")
+                    continue
+                settled.add(e.run_id)
+                if reserved[e.run_id] == month:
+                    st.open_runs.pop(e.run_id, None)
+                    st.settled_usd += float(e.actual_usd or 0.0)
         return st
 
     def stopped(self) -> bool:
@@ -267,9 +318,10 @@ class Ledger:
         caps: ApiCapsConfig,
         label: str | None = None,
     ) -> str:
-        if not budget_usd > 0:
+        if not (math.isfinite(budget_usd) and budget_usd > 0):
             raise LedgerError(
-                ApiLedgerErrorCode.ERR_INVALID_INPUT, "budget must be greater than 0"
+                ApiLedgerErrorCode.ERR_INVALID_INPUT,
+                "budget must be a finite number above 0",
             )
         with self.locked():
             if self.stopped():
@@ -304,7 +356,8 @@ class Ledger:
             )
             return run_id
 
-    def record_start(self, pool: ApiPool, run_id: str, pid: int) -> None:
+    def record_start(self, pool: ApiPool, run_id: str, pid: int) -> bool:
+        """Record the child's identity; returns True if api:stop is in effect (the caller must kill it)."""
         try:
             created = psutil.Process(pid).create_time()
         except psutil.Error:
@@ -320,6 +373,8 @@ class Ledger:
                     pid_create_time=created,
                 )
             )
+            # Checked under the same lock api:stop takes, so a stop either sees this START or is seen here.
+            return self.stopped()
 
     def settle(
         self,
@@ -329,6 +384,10 @@ class Ledger:
         source: ApiCostSource,
         exit_code: int | None,
     ) -> None:
+        if not math.isfinite(actual_usd):
+            raise LedgerError(
+                ApiLedgerErrorCode.ERR_INVALID_INPUT, "settlement cost must be finite"
+            )
         with self.locked():
             self._append(
                 self._entry(
@@ -354,23 +413,28 @@ class Ledger:
 
     def set_stop(self, stop: bool) -> None:
         with self.locked():
-            flag = self.dir / STOP_FILE
-            if stop:
-                flag.touch(mode=0o600, exist_ok=True)
-            else:
-                flag.unlink(missing_ok=True)
+            self._set_stop_unlocked(stop)
 
-    def open_runs(self) -> list[OpenRun]:
-        runs: list[OpenRun] = []
+    def _set_stop_unlocked(self, stop: bool) -> None:
+        flag = self.dir / STOP_FILE
+        if stop:
+            flag.touch(mode=0o600, exist_ok=True)
+        else:
+            flag.unlink(missing_ok=True)
+
+    def open_runs(self, *, tolerant: bool = False) -> list[ApiOpenRun]:
+        runs: list[ApiOpenRun] = []
         for pool in ApiPool:
             # every month, not just the current one: a run that crossed midnight UTC is still live
-            months = {e.month for e in self.entries(pool)}
+            months = {e.month for e in self.entries(pool, tolerant=tolerant)}
             for month in sorted(months):
-                runs.extend(self.state(pool, month).open_runs.values())
+                runs.extend(
+                    self.state(pool, month, tolerant=tolerant).open_runs.values()
+                )
         return runs
 
 
-def live_process(run: OpenRun) -> psutil.Process | None:
+def live_process(run: ApiOpenRun) -> psutil.Process | None:
     """The run's process only if pid and create_time both still match (pid reuse is never signalled)."""
     if run.pid is None or run.pid_create_time is None:
         return None
@@ -378,17 +442,31 @@ def live_process(run: OpenRun) -> psutil.Process | None:
         proc = psutil.Process(run.pid)
         if abs(proc.create_time() - run.pid_create_time) > 0.01:
             return None
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return None
         return proc
     except psutil.Error:
         return None
 
 
 def stop_runs(ledger: Ledger, grace_sec: float = 10.0) -> list[ApiSignalledRun]:
-    """Set the sticky stop flag, then SIGTERM (and after grace, SIGKILL) every live paid run's group."""
-    ledger.set_stop(True)
+    """Set the sticky stop flag, then SIGTERM (and after grace, SIGKILL) every live paid run's group.
+
+    The flag and the run list are taken under one lock, and damaged ledger lines are skipped rather
+    than fatal, so the kill switch still works on a ledger that admission would refuse.
+    """
+    try:
+        with ledger.locked():
+            ledger._set_stop_unlocked(True)
+            runs = ledger.open_runs(tolerant=True)
+    except LedgerError:
+        # A stuck lock must not disable the kill switch: set the flag and scan without it.
+        ledger._ensure_dir()
+        ledger._set_stop_unlocked(True)
+        runs = ledger.open_runs(tolerant=True)
     signalled: list[ApiSignalledRun] = []
-    live: list[tuple[OpenRun, psutil.Process]] = []
-    for run in ledger.open_runs():
+    live: list[ApiOpenRun] = []
+    for run in runs:
         proc = live_process(run)
         if proc is None:
             continue
@@ -404,35 +482,56 @@ def stop_runs(ledger: Ledger, grace_sec: float = 10.0) -> list[ApiSignalledRun]:
                 signal=ApiStopSignal.SIGTERM,
             )
         )
-        live.append((run, proc))
+        live.append(run)
     deadline = time.monotonic() + grace_sec
     while live and time.monotonic() < deadline:
-        live = [
-            (r, p)
-            for r, p in live
-            if p.is_running() and p.status() != psutil.STATUS_ZOMBIE
-        ]
+        live = [r for r in live if live_process(r) is not None]
         if live:
             time.sleep(0.1)
-    for run, proc in live:
+    for run in live:
+        proc = live_process(run)  # re-check identity right before the SIGKILL
+        if proc is None:
+            continue
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-            signalled.append(
-                ApiSignalledRun(
-                    run_id=run.run_id,
-                    pool=run.pool,
-                    pid=proc.pid,
-                    signal=ApiStopSignal.SIGKILL,
-                )
-            )
         except OSError:
-            pass
+            continue
+        signalled.append(
+            ApiSignalledRun(
+                run_id=run.run_id,
+                pool=run.pool,
+                pid=proc.pid,
+                signal=ApiStopSignal.SIGKILL,
+            )
+        )
     return signalled
 
 
+MAX_REPORT_BYTES = 4096
+
+
 def read_settle_report(path: Path) -> float | None:
-    """Provider-reported cost the child wrote, or None (then the full budget is charged)."""
+    """Provider-reported cost the child wrote, or None (then the full budget is charged).
+
+    The file is child-controlled: open it without following symlinks, require a small regular file,
+    and accept only a finite, non-negative number.
+    """
     try:
-        return float(ApiSettleReport.model_validate_json(path.read_bytes()).usd)
-    except OSError, ValidationError, ValueError:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
         return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, MAX_REPORT_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > MAX_REPORT_BYTES:
+        return None
+    try:
+        usd = float(ApiSettleReport.model_validate_json(data).usd)
+    except ValidationError, ValueError:
+        return None
+    return usd if math.isfinite(usd) and usd >= 0 else None
