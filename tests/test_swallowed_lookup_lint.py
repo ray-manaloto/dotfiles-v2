@@ -77,6 +77,11 @@ def test_red_pre_227_secret_set_form(tmp_path: Path) -> None:
         pytest.param(
             'printf -v t "%s" "$(GHX auth token || true)"\n', 1, id="printf-v"
         ),
+        pytest.param(
+            'printf %s "$(DPL get a || true)" | DPL secrets set X\n', 1, id="echo-piped"
+        ),
+        pytest.param('y=$(DPL get a) || y=""\n', 1, id="tail-reassign"),
+        pytest.param('t="$(mise exec -- DPL get b || true)"\n', 1, id="mise-exec"),
         pytest.param('w="$(timeout 5 DPL get a || true)"\n', 1, id="wrapper"),
         pytest.param('w="$(sudo -u me DPL get a || true)"\n', 1, id="sudo-flags"),
         pytest.param('k="$(JQX -r -e .t f || true)"\n', 1, id="jq-r-e"),
@@ -131,6 +136,7 @@ def test_fail_closed_and_unrelated_forms_pass(tmp_path: Path) -> None:
         'have="$(command -v FNX || true)"\n'
         'x="$(DPL get a || { echo missing >&2; exit 1; })"\n'
         'x="$(DPL get a || echo gone >&2; exit 1)"\n'
+        'x="$(DPL get a || { echo e >&2; false; })"\n'
         '#x="$(DPL get a || true)"\n'
         '# x="$(DPL get a || true)"\n'
         'y=1  # x="$(DPL get a || true)"\n'

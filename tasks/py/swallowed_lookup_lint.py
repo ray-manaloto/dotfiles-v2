@@ -13,7 +13,7 @@ result is captured (any use except as the argument of `echo`/`printf`). The look
 must be in command position, so `command -v fnox || true` is not a lookup. A fallback
 that goes on to `exit`/`return` fails closed and passes. Backtick substitutions,
 status-masking pipelines (`| head`), and `lookup || true` that capture nothing are not
-covered. Comments (`# ...`) are ignored.
+covered, nor is shell inlined in TOML/Pkl strings or behind `command`. Comments (`# ...`) are ignored.
 
 Allow a reviewed line with `lookup-ok: <reason>` on one of the statement's lines or on a
 comment-only line directly above it. The reason is required.
@@ -28,19 +28,21 @@ from pathlib import Path
 ALLOW = re.compile(r"lookup-ok:\s*\w")
 COMMENT = re.compile(r"(?:^|(?<=\s))#")
 SWALLOW = re.compile(
-    r"\|\|\s*(?:\{\s*)?(?:true|:|echo|printf|/bin/true|exit\s+0)(?![\w-])"
+    r"\|\|\s*(?:\{\s*)?(?:true|:|echo|printf|/bin/true|exit\s+0|[A-Za-z_]\w*=)(?![\w-])"
     r"|;\s*(?:true|:)\s*(?:$|[;)}])"
 )
-TAIL_SWALLOW = re.compile(r"""\s*"?\s*\|\|\s*(?:true|:|echo|printf)(?![\w-])""")
+TAIL_SWALLOW = re.compile(
+    r"""\s*"?\s*\|\|\s*(?:true|:|echo|printf|[A-Za-z_]\w*=)(?![\w-])"""
+)
 LOOKUP = re.compile(
-    r"(?:^|[;&|(`])\s*(?:\w+=\S*\s+)*(?:(?:sudo|env|nice|exec|time|nohup|timeout)(?:\s+-\S+(?:\s+[a-z]\w*)?|\s+\d\S*)*\s+)*(?:\S*/)?"
+    r"(?:^|[;&|(`])\s*(?:\w+=\S*\s+)*(?:(?:sudo|env|nice|exec|time|nohup|timeout|mise\s+exec\s+--)(?:\s+-\S+(?:\s+[a-z]\w*)?|\s+\d\S*)*\s+)*(?:\S*/)?"
     r"(?:doppler|fnox|op|gh\s+(?:auth|api)|security\s+find-(?:generic|internet)-password"
     r"|jq\s+(?:\S+\s+)*?(?:-\w*e\w*|--exit-status))(?=[\s;&|)]|$)"
 )
 # Output-only contexts (`echo "$(...)"`) never feed a guard; any other use of the value can.
 OUTPUT_ONLY = re.compile(r"^\s*(?:echo|printf(?!\s+-v))\b[^=;&|]*$")
 # A fallback that goes on to exit or return fails closed (a bare `>&2` message does not).
-FAIL_CLOSED = re.compile(r"(?:^|[;{&|]\s*)(?:exit|return)\b(?!\s+0\b)")
+FAIL_CLOSED = re.compile(r"(?:^|[;{&|]\s*)(?:exit|return)\b(?!\s+0\b)|;\s*false\b")
 
 
 def code_part(line: str) -> str:
@@ -132,7 +134,9 @@ def scan_text(text: str) -> list[int]:
         body = code[m.end() : end]
         line_start = code.rfind("\n", 0, m.start()) + 1
         prefix = code[line_start : m.start()]
-        if OUTPUT_ONLY.match(prefix):
+        eol = code.find("\n", end)
+        after = code[end : eol if eol >= 0 else len(code)]
+        if OUTPUT_ONLY.match(prefix) and not re.search(r"[|>]", after):
             continue
         if re.search(r"(?<!<)<<(?!<)", body):
             continue  # heredoc payloads are other scripts, not this shell's statements
