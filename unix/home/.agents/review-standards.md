@@ -45,3 +45,11 @@ it resolves the executable before narrowing, or proves the narrowed `PATH` still
   credentials (push URLs with tokens, `Authorization` headers). (#49)
 - Unbounded lists (refs, file names, records) reach a subprocess through stdin or a file, never argv,
   where they can hit `E2BIG`. (#69)
+
+## Relaxed validation lists what it now accepts
+
+When a diff loosens a parser, schema, validator or guard (accepts empty input, skips a check, widens a
+pattern or type), list every caller and every input class that reaches the relaxed path: managed vs live
+files, each harness or file format, each config source. Name, for each one, whether accepting it is
+intended, and flag any class nobody chose. (#202: an empty-config allowance first admitted empty managed
+files, then empty live JSON for other harnesses, before it was narrowed to live agy JSON and live TOML.)
