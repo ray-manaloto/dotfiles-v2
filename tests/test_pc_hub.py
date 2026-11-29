@@ -1122,3 +1122,137 @@ def test_vb_wrapper_warns_on_unknown_route_and_assumes_direct_without_curl(
             (no_curl / tool).symlink_to(found)
         shutil.rmtree(tmp_path / "run")
         assert _run_vb(entry, {**env, "PATH": str(no_curl)}).stdout.strip() == _DIRECT
+
+
+def _capture_fixture(
+    tmp_path: Path, vb_body: str, *, vm: bool, ping_via: str = "[2001:db8::1]:41641"
+) -> tuple[Path, dict[str, str], Path]:
+    """Fake vb with the given shell body, a stub tailscale (netcheck / status / ping), and an
+    optional Tart VM marker. Returns (entry, env, failures.log path)."""
+    entry, env, _ = _vb_route_fixture(tmp_path, curl_rc=0)
+    fake_vb = (
+        Path(env["MISE_DATA_DIR"])
+        / "installs"
+        / "npm-vercel-board"
+        / "latest"
+        / "node_modules"
+        / ".bin"
+        / "vb"
+    )
+    fake_vb.write_text("#!/usr/bin/env bash\n" + vb_body + "\n", encoding="utf-8")
+    stub_ts = tmp_path / "stub-tailscale"
+    stub_ts.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do case $a in\n'
+        "netcheck) printf '\\nReport:\\n\\t* UDP: true\\n\\t* IPv4: yes, x\\n"
+        "\\t* IPv6: no, but OS has support\\n'; exit 0;;\n"
+        'status) printf \'{"Peer":{"k":{"DNSName":"pc.example.ts.net.",'
+        '"Tags":["tag:pc-x86"]}}}\'; exit 0;;\n'
+        f"ping) echo 'pong from pc (100.64.0.1) via {ping_via} in 4ms'; exit 0;;\n"
+        "esac; done\n",
+        encoding="utf-8",
+    )
+    stub_ts.chmod(0o755)
+    home = Path(env["HOME"])
+    if vm:
+        (home / ".config" / "dotfiles-v2").mkdir(parents=True)
+        (home / ".config" / "dotfiles-v2" / "vm-env.sh").write_text(
+            "", encoding="utf-8"
+        )
+    env["VB_TAILSCALE_BIN"] = str(stub_ts)
+    env["VB_ROUTE"] = "direct"
+    env["XDG_STATE_HOME"] = str(tmp_path / "state")
+    return entry, env, tmp_path / "state" / "vb-route" / "failures.log"
+
+
+def _wait_for_lines(path: Path, n: int, timeout: float = 10.0) -> list[str]:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            if len(lines) >= n:
+                return lines
+        time.sleep(0.05)
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def test_vb_wrapper_captures_path_state_on_failure_in_vm(tmp_path: Path) -> None:
+    entry, env, log = _capture_fixture(tmp_path, "exit 3", vm=True)
+    res = subprocess.run(
+        [str(entry), "whoami"], env=env, capture_output=True, text=True
+    )
+    assert res.returncode == 3
+    lines = _wait_for_lines(log, 1)
+    assert len(lines) == 1
+    stamp, rest = lines[0].split(" ", 1)
+    assert len(stamp) == 16 and stamp.endswith("Z")
+    assert rest == "event=vb-exit-3 route=direct ipv6=no udp=true pc_path=v6-direct"
+    # Addresses never reach the log.
+    assert "2001:db8" not in lines[0] and "100.64" not in lines[0]
+
+
+def test_vb_wrapper_capture_parses_v4_and_derp_paths(tmp_path: Path) -> None:
+    for via, want in (("100.64.0.9:41641", "v4-direct"), ("DERP(ord)", "derp:ord")):
+        entry, env, log = _capture_fixture(
+            tmp_path / want, "exit 1", vm=True, ping_via=via
+        )
+        subprocess.run([str(entry), "whoami"], env=env, capture_output=True, text=True)
+        assert _wait_for_lines(log, 1)[0].endswith(f"pc_path={want}")
+
+
+def test_vb_wrapper_no_capture_on_success_or_outside_vm(tmp_path: Path) -> None:
+    entry, env, log = _capture_fixture(tmp_path / "ok", "echo fine", vm=True)
+    res = subprocess.run(
+        [str(entry), "whoami"], env=env, capture_output=True, text=True
+    )
+    assert (res.returncode, res.stdout.strip()) == (0, "fine")
+    entry2, env2, log2 = _capture_fixture(tmp_path / "novm", "exit 4", vm=False)
+    res2 = subprocess.run(
+        [str(entry2), "whoami"], env=env2, capture_output=True, text=True
+    )
+    assert res2.returncode == 4
+    import time
+
+    time.sleep(1.0)
+    assert not log.exists() and not log2.exists()
+
+
+def test_vb_wrapper_capture_never_delays_the_caller(tmp_path: Path) -> None:
+    import time
+
+    entry, env, log = _capture_fixture(tmp_path, "exit 1", vm=True)
+    slow = Path(env["VB_TAILSCALE_BIN"])
+    slow.write_text(
+        "#!/bin/sh\nsleep 3\n" + slow.read_text(encoding="utf-8").split("\n", 1)[1]
+    )
+    t0 = time.monotonic()
+    # Inside $(...): the substitution must not wait for the background netcheck.
+    res = subprocess.run(
+        ["bash", "-c", f'out="$({entry} whoami)"; echo "rc=$?"'],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.stdout.strip() == "rc=1"
+    assert time.monotonic() - t0 < 2.0
+    assert len(_wait_for_lines(log, 1)) == 1
+
+
+def test_vb_wrapper_forwards_term_and_returns_child_status(tmp_path: Path) -> None:
+    import signal
+    import time
+
+    marker = tmp_path / "got-term"
+    entry, env, log = _capture_fixture(
+        tmp_path,
+        f"trap 'touch {marker}; exit 143' TERM\nsleep 30 & wait",
+        vm=True,
+    )
+    proc = subprocess.Popen([str(entry), "whoami"], env=env)
+    time.sleep(0.8)
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=10) == 143
+    assert marker.exists()
+    assert _wait_for_lines(log, 1)[0].split(" ", 2)[1] == "event=vb-exit-143"
