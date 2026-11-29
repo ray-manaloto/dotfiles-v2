@@ -400,7 +400,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
 local const pytestStep: Step = new Step {
   depends = List("py-deps")
   glob = List("**/*.py", "pyproject.toml", "uv.lock", "schemas/**")
-  check = "\(cleanGitEnv) uv run --offline --locked pytest -n auto"
+  check = "\(cleanGitEnv) unset DOTFILES_PR_SHIP; uv run --offline --locked pytest -n auto"
 }
 
 local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {

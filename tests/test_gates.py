@@ -2879,19 +2879,45 @@ def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:
     (tmp_path / "checks.tsv").write_text(checks)
     fake = bindir / "gh"
     fake.write_text(
-        "#!/bin/sh\n"
-        'case "$*" in\n'
-        '  "api repos/ray-manaloto/dotfiles-v2 --jq .allow_auto_merge") echo false ;;\n'
-        '  "pr list"*) echo 7 ;;\n'
-        "  *autoMergeRequest*) echo false ;;\n"
-        '  *actions/workflows*) printf "%s" "$FAKE_GH_WORKFLOWS" ;;\n'
-        '  *rules/branches/main*) [ -n "$FAKE_GH_FAIL_RULES" ] && exit 1; printf "Lint, Gates, and Tests\\nBootstrap Convergence\\n" ;;\n'
-        f'  *check-runs*) cat "{tmp_path}/checks.tsv" ;;\n'
-        "  *headRefOid*) git rev-parse HEAD ;;\n"
-        '  *"/comments"*) : ;;\n'
-        '  "event listen"*) exit 8 ;;\n'
-        '  *) echo unexpected gh "$*" >&2; exit 1 ;;\n'
-        "esac\n"
+        f"""#!/bin/sh
+case "$*" in
+  "repo view"*)
+    case "$*" in *autoMergeAllowed*) echo 'Unknown JSON field: "autoMergeAllowed"' >&2; exit 1 ;; esac
+    printf '%s\\n' '{{"nameWithOwner":"ray-manaloto/dotfiles-v2","defaultBranchRef":{{"name":"main"}}}}' ;;
+  "api repos/ray-manaloto/dotfiles-v2")
+    printf '%s\\n' '{{"allow_auto_merge":false}}' ;;
+  "api user"*)
+    printf '%s\\n' '{{"id":1428022,"login":"sortakool"}}' ;;
+  "pr list"*)
+    printf '%s\\n' '[{{"number":7}}]' ;;
+  "pr view"*)
+    head_oid="$(git rev-parse HEAD)"
+    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}\\n' "$head_oid" ;;
+  *actions/workflows*)
+    python3 -I -c 'import json, os; rows = [l.split("\\t") for l in os.environ.get("FAKE_GH_WORKFLOWS", "").splitlines() if l.strip()]; print(json.dumps([dict(workflows=[dict(name=r[0], state=r[1], path=r[2]) for r in rows])]))' ;;
+  *rules/branches/main*)
+    if [ -n "$FAKE_GH_403_RULES" ]; then
+      echo "HTTP 403 Forbidden" >&2
+      exit 1
+    fi
+    if [ -n "$FAKE_GH_EMPTY_RULES" ]; then
+      printf '%s\\n' '[[]]'
+      exit 0
+    fi
+    if [ -n "$FAKE_GH_FAIL_RULES" ]; then
+      echo "HTTP 500 API down" >&2
+      exit 1
+    fi
+    printf '%s\\n' '[ [{{"type":"required_status_checks","parameters":{{"required_status_checks":[{{"context":"Lint, Gates, and Tests"}},{{"context":"Bootstrap Convergence"}}]}}}}] ]' ;;
+  *check-runs*)
+    python3 -I -c 'import json; rows = [l.split("\\t") for l in open("{tmp_path}/checks.tsv", encoding="utf-8").read().splitlines() if l.strip()]; print(json.dumps([dict(check_runs=[dict(name=r[0], status=r[1], conclusion=(r[2] if len(r) > 2 and r[2] else None)) for r in rows])]))' ;;
+  *"/comments"*)
+    printf '%s\\n' '[]' ;;
+  "event listen"*) exit 8 ;;
+  *) echo unexpected gh "$*" >&2; exit 1 ;;
+esac
+""",
+        encoding="utf-8",
     )
     fake.chmod(0o755)
     env = {
@@ -2899,6 +2925,7 @@ def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "usage_skip_local_gates": "1",
         "usage_max_waits": "2",
+        "SHIPKIT_NO_SLEEP": "1",
         # The sandbox push must not run this host's global config-based git hooks (hk, gh-doctor).
         "HK": "0",
     }
@@ -3052,6 +3079,44 @@ def test_pr_ship_api_failure_exits_4(tmp_path) -> None:
     )
     assert proc.returncode == 4, proc.stdout + proc.stderr
     assert "GitHub API unavailable" in proc.stderr
+
+
+@pytest.mark.parametrize("mode", ["403", "empty"])
+def test_pr_ship_degraded_ruleset_falls_back_to_repo_declared(tmp_path, mode) -> None:
+    """When rules/branches returns 403 or empty, .shipkit.toml required_checks fails closed."""
+    cmd, env = _pr_ship_sandbox(
+        tmp_path, "Lint, Gates, and Tests\tcompleted\tsuccess\n"
+    )
+    work = Path(env["_WORK"])
+    root = Path(__file__).resolve().parents[1]
+    (work / ".shipkit.toml").write_bytes((root / ".shipkit.toml").read_bytes())
+    git = [
+        "git",
+        "-C",
+        str(work),
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]
+    subprocess.run([*git, "add", ".shipkit.toml"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "add shipkit config"], check=True)
+    env["FAKE_GH_403_RULES" if mode == "403" else "FAKE_GH_EMPTY_RULES"] = "1"
+    proc = subprocess.run(
+        cmd,
+        cwd=env["_WORK"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "repo-declared" in proc.stdout + proc.stderr
+    assert "NOT STARTED" in proc.stderr and "Bootstrap Convergence" in proc.stderr
+    assert "READY #" not in proc.stdout
 
 
 def test_pr_ship_final_read_after_last_wait(tmp_path) -> None:

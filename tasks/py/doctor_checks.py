@@ -3374,8 +3374,26 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
             "ship-protocol: hk.pkl pre-push lacks the review-receipts step (agy-code-review-guard.py --check-push)"
         )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
-    if not re.search(r"^DOTFILES_PR_SHIP=1 git push ", ship, re.MULTILINE):
-        errors.append("ship-protocol: tasks/pr/ship does not mark its own git push")
+    if not re.search(r"^DOTFILES_PR_SHIP=1 exec shipkit pr ship\b", ship, re.MULTILINE):
+        errors.append(
+            "ship-protocol: tasks/pr/ship does not mark its own shipkit pr ship push"
+        )
+    shipkit_cfg_path = repo_root / ".shipkit.toml"
+    shipkit_cfg = (
+        tomllib.load(shipkit_cfg_path.open("rb")) if shipkit_cfg_path.is_file() else {}
+    )
+    if shipkit_cfg.get("hooks", {}).get("ship_gates") != "tasks/pr/ship-gates":
+        errors.append(
+            'ship-protocol: .shipkit.toml [hooks].ship_gates must be "tasks/pr/ship-gates"'
+        )
+    ship_gates_path = repo_root / "tasks" / "pr" / "ship-gates"
+    ship_gates = (
+        ship_gates_path.read_text(encoding="utf-8") if ship_gates_path.is_file() else ""
+    )
+    if "unset DOTFILES_PR_SHIP" not in ship_gates:
+        errors.append(
+            "ship-protocol: tasks/pr/ship-gates does not scrub DOTFILES_PR_SHIP"
+        )
     guard = (
         repo_root
         / "unix"

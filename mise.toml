@@ -51,10 +51,14 @@ flag "--base <ref>" help="Base ref for merge checks (default: the remote HEAD br
 flag "--prune-merged" help="Remove merged wt/* worktrees (sibling dir, clean, PLAN_ID learn-reviewed, merged into origin/main) and their branches; other merged branches are report-only (needs owner approval); cannot combine with --base"
 '''
 run = '''
+if ! command -v shipkit >/dev/null 2>&1; then
+  printf '%s\n' 'worktree:audit requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
+  exit 1
+fi
 set -- --repo "${usage_repo:-.}"
 if [ -n "${usage_base:-}" ]; then set -- "$@" --base "$usage_base"; fi
 if [ "${usage_prune_merged:-false}" = "true" ]; then set -- "$@" --prune-merged; fi
-exec python3 -I -B "{{ config_root }}/tasks/py/worktree_audit.py" "$@"
+exec shipkit worktree audit "$@"
 '''
 
 [tasks."doctor:bootstrap-skills"]
@@ -160,7 +164,7 @@ run = "python3 -I -B tasks/py/doctor_checks.py roadmap-drift"
 
 [doctor.checks.worktree-stale]
 description = "Warn-only, always passes (mise hides its output; pr:land and doctor:matrix print it, or run `mise run doctor:explain worktree-stale`): branches and worktrees with commits on no remote whose last commit is older than 3 days"
-run = "python3 -I -B tasks/py/worktree_audit.py --doctor --stale-days 3"
+run = 'if command -v shipkit >/dev/null 2>&1; then shipkit worktree audit --doctor --stale-days 3; else echo "worktree-stale: skipped (shipkit not installed)"; fi'
 # The script gives up after 45s and reports "skipped", so this timeout never fires on a healthy host.
 timeout = "60s"
 hint = "Push or delete each branch named in the WARNING lines; `mise run worktree:audit` classifies them all."

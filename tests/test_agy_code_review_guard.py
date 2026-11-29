@@ -787,3 +787,42 @@ def test_run_syntax_error_hint_and_help_text() -> None:
     source = HOOK_PATH.read_text(encoding="utf-8")
     assert "EXECUTES" in source
     assert "NOT executed" in source
+
+
+def test_shipkit_and_mise_pr_ship_guard_and_help_bypass_prevention(
+    tmp_path: Path,
+) -> None:
+    guard = _load_guard()
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    guard._git_exec(tmp_path, "init", "--bare", str(origin))
+    guard._git_exec(tmp_path, "clone", str(origin), str(repo))
+    guard._git_exec(repo, "config", "user.email", "test@example.com")
+    guard._git_exec(repo, "config", "user.name", "Test User")
+    (repo / "app.py").write_text("v = 1\n", encoding="utf-8")
+    guard._git_exec(repo, "add", "app.py")
+    guard._git_exec(repo, "commit", "-m", "init")
+    guard._git_exec(repo, "branch", "-M", "main")
+    guard._git_exec(repo, "push", "-u", "origin", "main")
+    guard._git_exec(repo, "checkout", "-b", "wt/demo")
+    (repo / "app.py").write_text("v = 2\n", encoding="utf-8")
+    guard._git_exec(repo, "add", "app.py")
+    guard._git_exec(repo, "commit", "-m", "feat")
+
+    for cmd in (
+        "shipkit pr ship",
+        "shipkit --json pr ship --title --help",
+        "shipkit pr ship --body-file -h",
+        "mise run pr:ship",
+        "mise run -j 1 pr:ship",
+        "mise run -E dev lint ::: pr:ship",
+    ):
+        res = guard._check_command(cmd, repo)
+        assert res.get("decision") == "deny", (cmd, res)
+
+    for cmd in (
+        "shipkit pr ship --help",
+        "shipkit pr ship --version",
+        "mise run lint -- pr:ship",
+    ):
+        assert guard._check_command(cmd, repo) == {"decision": "allow"}, cmd

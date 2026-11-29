@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+#MISE description="Post-land hooks invoked by shipkit pr land: sync main .venv, warn-only live doctor, roadmap drift, and learn ledger health"
+set -euo pipefail
+
+main_root="${SHIPKIT_MAIN_ROOT:-$(git rev-parse --show-toplevel)}"
+
+# 3a. Resync main's .venv when uv.lock or pyproject.toml changed since its last sync (bounded, warn-only).
+sync_out="$(cd "${main_root}" && env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT \
+	MISE_YES=1 python3 -I -B -c '
+import os, signal, subprocess, sys
+def run(*args, timeout=300):
+    p = subprocess.Popen(["mise", "deps", "uv", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(p.pid, sig)
+                p.wait(timeout=5)
+                break
+            except ProcessLookupError:
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        raise
+    return subprocess.CompletedProcess(p.args, p.returncode, out, "")
+try:
+    if run("--explain", timeout=60).returncode == 0:
+        sys.exit(0)
+    p = run()
+except (OSError, subprocess.TimeoutExpired) as exc:
+    print("did not complete: %s" % exc)
+    sys.exit(124)
+if p.returncode:
+    lines = (p.stdout + p.stderr).strip().splitlines()
+    print(lines[-1] if lines else "no output")
+    sys.exit(p.returncode)
+print("synced")
+' </dev/null 2>&1)" && sync_rc=0 || sync_rc=$?
+if ((sync_rc != 0)); then
+	echo "pr:land: WARNING: could not verify or sync main's .venv; 'mise deps uv' failed (rc ${sync_rc}): ${sync_out}; run it in main" >&2
+elif [[ ${sync_out} == synced ]]; then
+	echo "pr:land: uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)"
+fi
+
+# 3b. Full live doctor on the merged main (host scope, not repo scope); failures WARN only.
+doctor_out="$(cd "${main_root}" && env -u DOTFILES_DOCTOR_SCOPE -u VIRTUAL_ENV MISE_YES=1 python3 -I -B -c '
+import subprocess, sys
+try:
+    p = subprocess.run(["mise", "doctor", "project"], capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+except (OSError, subprocess.TimeoutExpired) as exc:
+    print("doctor did not complete: %s" % exc)
+    sys.exit(124)
+lines = (p.stdout + p.stderr).splitlines()
+print("\n".join(l for l in lines if l.startswith("FAIL")))
+print(lines[-1] if lines else "no output")
+sys.exit(p.returncode)
+' </dev/null 2>&1)" && doctor_rc=0 || doctor_rc=$?
+if ((doctor_rc == 0)); then
+	echo "pr:land: live doctor on main: ${doctor_out##*$'\n'}"
+else
+	echo "pr:land: WARNING: live 'mise doctor project' on main failed (rc ${doctor_rc}); the land already happened, fix forward:" >&2
+	printf '%s\n' "${doctor_out}" | sed 's/^/pr:land:   /' >&2
+fi
+
+# 3c. Warn-only roadmap drift on merged main.
+drift_out="$(cd "${main_root}" && python3 -I -B tasks/py/doctor_checks.py roadmap-drift </dev/null 2>&1)" || true
+while IFS= read -r line; do
+	if [[ ${line} == WARN* ]]; then
+		echo "pr:land: WARNING: ${line#WARN  } (update ROADMAP.md on main)" >&2
+	fi
+done <<<"${drift_out}"
+
+# 5. Read-only learn ledger health (owing reviews, escalations, already-shipped proposals).
+MISE_YES=1 mise run -q learn:heal --check --repo "${main_root}" </dev/null ||
+	echo "pr:land: WARNING: learn:heal --check reported issues; read them" >&2

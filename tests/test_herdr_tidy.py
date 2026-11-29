@@ -1,27 +1,20 @@
-import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-_SPEC = importlib.util.spec_from_file_location(
-    "herdr_tidy", Path(__file__).resolve().parents[1] / "tasks/py/herdr_tidy.py"
-)
-assert _SPEC is not None and _SPEC.loader is not None
-herdr_tidy = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(herdr_tidy)
-
-
-# herdr_tidy only checks paths under the real HOME for existence; it writes nothing there.
-pytestmark = pytest.mark.real_home
-
-HOME = Path.home()
-GONE = HOME / "__herdr_tidy_gone__"
+TIDY_TASK = Path(__file__).resolve().parents[1] / "tasks" / "herdr" / "tidy"
 
 
 def term(
-    address, *, agent="claude-code", status="done", cwd=str(GONE / "wt"), tab="lane"
+    address,
+    *,
+    agent="claude-code",
+    status="done",
+    cwd="",
+    tab="lane",
 ):
     return {
         "address": address,
@@ -32,108 +25,248 @@ def term(
     }
 
 
-def exists(path):
-    """Fake filesystem: everything except paths under GONE exists."""
-    return not str(path).startswith(str(GONE))
+def _install_fake_hc(
+    bin_dir: Path, terms: list[dict], *, ls_rc: int = 0, rm_rc: int = 0
+) -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    log_path = bin_dir / "hc.log"
+    payload = json.dumps({"terminals": terms, "machines": [], "hidden_finished": 0})
+    hc = bin_dir / "hc"
+    hc.write_text(
+        f"""#!/bin/sh
+printf '%s\\n' "$*" >> '{log_path}'
+if [ "$1" = "ls" ]; then
+  if [ "{ls_rc}" -ne 0 ]; then
+    echo "core down" >&2
+    exit {ls_rc}
+  fi
+  printf '%s\\n' '{payload}'
+  exit 0
+fi
+if [ "$1" = "rm" ] && [ "{rm_rc}" -ne 0 ]; then
+  echo "nope" >&2
+  exit {rm_rc}
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    hc.chmod(0o755)
+    return log_path
 
 
 @pytest.mark.parametrize(
-    ("t", "closed"),
+    ("name", "spec", "closed"),
     [
-        (term("a"), True),
-        (term("b", status="idle", agent="antigravity"), False),  # idle peer, sweep mode
-        (term("i", status="blocked"), False),  # waiting on a prompt
-        (term("r", cwd="/home/dev/wt"), False),  # remote machine path
-        (term("rel", cwd="wt"), False),  # relative cwd
-        (term("c", status="working"), False),  # mid-turn agent
-        (term("d", agent=None), False),  # plain shell
-        (term("e", agent="zsh"), False),
-        (term("f", cwd=str(HOME)), False),  # folder still exists
-        (term("g", tab="credits-claude"), False),  # --keep
-        (term("me"), False),  # this terminal
-        (term("h", cwd=""), False),
-    ],
-    ids=[
-        "done",
-        "idle-agy",
-        "blocked",
-        "remote",
-        "relative",
-        "working",
-        "shell",
-        "zsh",
-        "live-cwd",
-        "kept",
-        "self",
-        "no-cwd",
+        ("done", {"status": "done", "gone": True}, True),
+        ("idle-agy", {"status": "idle", "agent": "antigravity", "gone": True}, False),
+        ("blocked", {"status": "blocked", "gone": True}, False),
+        ("remote", {"cwd": "/home/dev/wt"}, False),
+        ("relative", {"cwd": "wt"}, False),
+        ("working", {"status": "working", "gone": True}, False),
+        ("shell", {"agent": None, "gone": True}, False),
+        ("zsh", {"agent": "zsh", "gone": True}, False),
+        ("live-cwd", {"gone": False}, False),
+        ("kept", {"tab": "credits-claude", "gone": True}, False),
+        ("self", {"address": "me", "gone": True}, False),
+        ("no-cwd", {"cwd": ""}, False),
     ],
 )
-def test_plan_rules(t, closed):
-    todo = herdr_tidy.plan(
-        [t], keep=frozenset({"credits-claude"}), me="me", exists=exists
+def test_sweep_rules(tmp_path: Path, name: str, spec: dict, closed: bool) -> None:
+    home = tmp_path / "home"
+    live_dir = home / "live"
+    live_dir.mkdir(parents=True)
+    gone_dir = home / "__herdr_tidy_gone__" / name
+    cwd_val = spec.get("cwd")
+    if cwd_val is None:
+        cwd_val = str(gone_dir if spec.get("gone") else live_dir)
+    row = term(
+        spec.get("address", "a"),
+        agent=spec.get("agent", "claude-code"),
+        status=spec.get("status", "done"),
+        cwd=cwd_val,
+        tab=spec.get("tab", "lane"),
     )
-    assert [x["address"] for x, _ in todo] == ([t["address"]] if closed else [])
+    if row["agent"] is None:
+        del row["agent"]
+    log = _install_fake_hc(tmp_path / "bin", [row])
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "HC_TERMINAL_ID": "me",
+        "usage_apply": "true",
+        "usage_keep": "credits-claude",
+    }
+    env.pop("HERDR_TERMINAL", None)
+    env.pop("HERDR_TAB", None)
+
+    proc = subprocess.run(
+        ["bash", str(TIDY_TASK)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    if closed:
+        assert calls == ["ls --json", "kill a", "rm a"]
+    else:
+        assert calls == ["ls --json"]
 
 
-def test_plan_cwd_scopes_to_the_landed_worktree(tmp_path):
+def test_cwd_scopes_to_the_landed_worktree(tmp_path: Path) -> None:
     wt = tmp_path / "wt-a"
+    (wt / "sub").mkdir(parents=True)
+    sibling = tmp_path / "wt-ab"
+    sibling.mkdir()
     link = tmp_path / "link"
     link.symlink_to(wt, target_is_directory=True)
+    (link / "x").mkdir(exist_ok=True)
     terms = [
         term("in", cwd=str(wt)),
         term("sub", cwd=str(wt / "sub"), status="idle"),
-        term("via-link", cwd=str(link / "x")),  # same folder through a symlink
+        term("via-link", cwd=str(link / "x")),
         term("busy", cwd=str(wt), status="working"),
-        term("sibling", cwd=str(tmp_path / "wt-ab")),  # same prefix, different folder
+        term("sibling", cwd=str(sibling)),
     ]
-    todo = herdr_tidy.plan(terms, cwd=wt, exists=exists)
-    assert [x["address"] for x, _ in todo] == ["in", "sub", "via-link"]
+    log = _install_fake_hc(tmp_path / "bin", terms)
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+    }
+    for k in ("HC_TERMINAL_ID", "HERDR_TERMINAL", "HERDR_TAB"):
+        env.pop(k, None)
+
+    proc = subprocess.run(
+        ["shipkit", "herdr", "tidy", "--apply", "--cwd", str(wt)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls == [
+        "ls --json",
+        "kill in",
+        "rm in",
+        "kill sub",
+        "rm sub",
+        "kill via-link",
+        "rm via-link",
+    ]
 
 
-def fake_hc(terms, rm_rc=0):
-    calls = []
-
-    def run(argv):
-        calls.append(" ".join(argv[1:]))
-        if argv[1] == "ls":  # the real shape: an object with terminals and machines
-            out = {"terminals": terms, "machines": [], "hidden_finished": 0}
-            return subprocess.CompletedProcess(
-                argv, 0, stdout=json.dumps(out), stderr=""
-            )
-        return subprocess.CompletedProcess(
-            argv, rm_rc if argv[1] == "rm" else 0, stdout="", stderr="nope"
-        )
-
-    return run, calls
-
-
-def test_main_keep_and_self(monkeypatch):
-    monkeypatch.setenv("HC_TERMINAL_ID", "me")
-    run, calls = fake_hc([term("me"), term("k", tab="credits-claude"), term("a")])
-    assert herdr_tidy.main(["--apply", "--keep", "credits-claude,x"], run=run) == 0
-    assert calls == ["ls --json", "kill a", "rm a"]
-
-
-def test_main_dry_run_closes_nothing(capsys, monkeypatch):
-    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
-    run, calls = fake_hc([term("a")])
-    assert herdr_tidy.main([], run=run) == 0
-    assert calls == ["ls --json"]
-    assert "would close lane (a)" in capsys.readouterr().out
-
-
-def test_main_apply_and_failure(capsys, monkeypatch):
-    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
-    run, calls = fake_hc([term("a")])
-    assert herdr_tidy.main(["--apply"], run=run) == 0
-    assert calls == ["ls --json", "kill a", "rm a"]
-    run, _ = fake_hc([term("a")], rm_rc=1)
-    assert herdr_tidy.main(["--apply"], run=run) == 1
-    assert "FAILED lane (a)" in capsys.readouterr().err
+def test_task_keep_and_self(tmp_path: Path) -> None:
+    gone = tmp_path / "gone"
+    terms = [
+        term("me", cwd=str(gone)),
+        term("k", tab="credits-claude", cwd=str(gone)),
+        term("a", cwd=str(gone)),
+    ]
+    log = _install_fake_hc(tmp_path / "bin", terms)
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "HC_TERMINAL_ID": "me",
+        "usage_apply": "true",
+        "usage_keep": "credits-claude,x",
+    }
+    proc = subprocess.run(
+        ["bash", str(TIDY_TASK)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "ls --json",
+        "kill a",
+        "rm a",
+    ]
 
 
-def test_main_hc_ls_failure_exits_2():
-    def run(argv):
-        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="core down")
+def test_task_dry_run_closes_nothing(tmp_path: Path) -> None:
+    gone = tmp_path / "gone"
+    log = _install_fake_hc(tmp_path / "bin", [term("a", cwd=str(gone))])
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+    }
+    for k in (
+        "usage_apply",
+        "usage_keep",
+        "HC_TERMINAL_ID",
+        "HERDR_TERMINAL",
+        "HERDR_TAB",
+    ):
+        env.pop(k, None)
+    proc = subprocess.run(
+        ["bash", str(TIDY_TASK)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == ["ls --json"]
+    assert "would close lane (a)" in proc.stdout
 
-    assert herdr_tidy.main([], run=run) == 2
+
+def test_task_apply_and_failure(tmp_path: Path) -> None:
+    gone = tmp_path / "gone"
+    terms = [term("a", cwd=str(gone))]
+    log = _install_fake_hc(tmp_path / "bin", terms)
+    base_env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "usage_apply": "true",
+    }
+    for k in ("usage_keep", "HC_TERMINAL_ID", "HERDR_TERMINAL", "HERDR_TAB"):
+        base_env.pop(k, None)
+    ok = subprocess.run(
+        ["bash", str(TIDY_TASK)],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "ls --json",
+        "kill a",
+        "rm a",
+    ]
+
+    _install_fake_hc(tmp_path / "bin", terms, rm_rc=1)
+    fail = subprocess.run(
+        ["bash", str(TIDY_TASK)],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fail.returncode == 1
+    assert "FAILED lane (a)" in fail.stderr
+
+
+def test_task_hc_ls_failure_exits_2(tmp_path: Path) -> None:
+    _install_fake_hc(tmp_path / "bin", [], ls_rc=1)
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+    }
+    for k in ("usage_apply", "usage_keep"):
+        env.pop(k, None)
+    proc = subprocess.run(
+        ["bash", str(TIDY_TASK)], env=env, capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 2
