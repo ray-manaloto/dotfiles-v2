@@ -500,7 +500,7 @@ timeout = "15s"
 [doctor.checks.mise-fallback-dir]
 description = "In containers, mise's fallback data dir is empty and read-only"
 os = "linux"
-run = '[ "${container:-}" != "docker" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ ! -w "$d" ] && [ -z "$(ls -A "$d")" ] && grep -A1 -F "[plugins.\"codex@repowise\".mcp_servers.repowise]" "$HOME/.codex/config.toml" | grep -qx "enabled = false"; }'
+run = '[ "${container:-}" != "docker" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ ! -w "$d" ] && [ -z "$(ls -A "$d")" ] && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
 hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Move the stray tree aside, then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/container-mcp.toml)."
 
 [settings]
