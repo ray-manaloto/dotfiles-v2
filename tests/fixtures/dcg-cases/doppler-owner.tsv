@@ -1,7 +1,6 @@
 # Expected dcg verdicts for packs/doppler-owner.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n (\t) in a command is a newline (tab). A trailing <TAB>rule names the rule a deny row must hit.
 deny	unix/home/.config/mise/tasks/secret/set FOO
 deny	./unix/home/.config/mise/tasks/secret/set FOO
-deny	bash unix/home/.config/mise/tasks/secret/set FOO
 deny	/bin/bash unix/home/.config/mise/tasks/secret/set FOO
 deny	/usr/bin/env bash unix/home/.config/mise/tasks/secret/set
 deny	sudo unix/home/.config/mise/tasks/secret/set

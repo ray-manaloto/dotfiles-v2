@@ -55,7 +55,10 @@ def pack_rules(pack: Path) -> tuple[str, list[str], bool]:
             section, value = top.group(1), top.group(2)
             if section == "id":
                 pack_id = unquote(value)
-            has_safe = has_safe or (section == "safe_patterns" and value != "[]")
+            has_safe = has_safe or (
+                section == "safe_patterns"
+                and value.replace(" ", "") not in ("[]", "~", "null")
+            )
             continue
         if section == "destructive_patterns":
             found = NAME_KEY.match(line)
@@ -65,6 +68,9 @@ def pack_rules(pack: Path) -> tuple[str, list[str], bool]:
         raise ValueError(f"{pack}: no `id:` line")
     if not rules:
         raise ValueError(f"{pack}: no destructive_patterns names found")
+    dupes = sorted({r for r in rules if rules.count(r) > 1})
+    if dupes:
+        raise ValueError(f"{pack}: duplicate destructive pattern names {dupes}")
     return pack_id, rules, has_safe
 
 

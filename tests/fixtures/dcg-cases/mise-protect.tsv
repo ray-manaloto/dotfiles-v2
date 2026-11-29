@@ -2,7 +2,7 @@
 deny	chmod 755 ~/.local/share/mise/installs/node/1/bin/node	mise-installs-clobber
 deny	ln -sf /tmp/hk ~/.local/share/mise/installs/hk/1/bin/hk	mise-installs-clobber
 deny	chmod +w /opt/mise/installs/uv/1/uv	mise-installs-clobber
-deny	rm -rf ~/.local/share/mise/installs/node
+deny	rm ~/.local/share/mise/installs/node/1/bin/node	mise-installs-clobber
 deny	cp /tmp/mise ~/.local/bin/mise	core-bin-clobber
 deny	curl -o /usr/local/bin/dcg https://example.invalid/dcg	core-bin-clobber
 deny	cat ~/.config/fnox/age.txt	fnox-age-key-access
