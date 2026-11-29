@@ -129,6 +129,14 @@ watchdog. The cap came from a benchmark, and the benchmark was wrong:
 
 ### Pausing a long build
 
+A build runs as two transient user units that `embed-build.sh` starts with
+`systemd-run`: `av-embed-daemon.service`, a second `agentsview serve` on
+`127.0.0.1:8099` over the scratch data dir `~/dev/tmp/agentsview-rebuild`, and
+`av-embed-build.service`, the `agentsview index embeddings build` client that
+talks to it. That 8099 server is not a stray copy of the hub on 8082: killing it
+breaks the build. Find either by its cgroup (`/proc/<pid>/cgroup`) and stop
+both only through `hub:embed pause`.
+
 Pause the build before `pc:sync`, an omarchy update, a reboot or anything else
 that needs the GPU. Resume it afterwards:
 
