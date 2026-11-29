@@ -7,3 +7,12 @@
 anthropic = 50.0
 openai = 30.0
 google = 10.0
+
+# Cap groups: a monthly sub-cap that a set of runs in one pool shares, checked under the same ledger lock
+# as the pool cap. `mise run api:run --group <name>` reserves under both; a run in no group only counts
+# against its pool. A missing or malformed group refuses the run.
+
+# D10 item 3 pilot: OpenAI Decisions triage plus the Responses autofix generator, $10 a month.
+[groups.openai-pilot]
+pool = "openai"
+cap_usd = 10.0

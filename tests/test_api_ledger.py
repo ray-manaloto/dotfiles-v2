@@ -817,3 +817,154 @@ def test_self_stop_escalates_to_sigkill_when_child_ignores_sigterm(
     _rc, out = _run(tmp_path, caps_file, capsys, "openai", 1, stubborn)
     assert time.monotonic() - t0 < 20
     assert out["exit_code"] == -signal.SIGKILL and out["actual_usd"] == 1.0
+
+
+# -- cap groups (D10 item 3 pilot sub-cap) ---------------------------------------------------------
+
+from api_ledger.ledger import load_groups  # noqa: E402
+from dotfiles_py.generated.api_ledger_schema import ApiGroupCap  # noqa: E402
+
+GROUPS = {"pilot": ApiGroupCap(pool=ApiPool.OPENAI, cap_usd=2.0)}
+
+
+def test_shipped_caps_file_has_the_openai_pilot_group() -> None:
+    groups = load_groups(ROOT / "unix/home/.config/mise/assets/api/caps.toml")
+    assert groups["openai-pilot"].pool is ApiPool.OPENAI
+    assert 0 < groups["openai-pilot"].cap_usd <= 10.0
+
+
+def test_group_cap_refuses_before_the_pool_cap(tmp_path) -> None:
+    led = Ledger(tmp_path / "s")
+    led.reserve(ApiPool.OPENAI, 1.5, CAPS, group="pilot", groups=GROUPS)
+    with pytest.raises(LedgerError) as exc:
+        led.reserve(ApiPool.OPENAI, 1.0, CAPS, group="pilot", groups=GROUPS)
+    assert exc.value.entry.code == ApiLedgerErrorCode.ERR_CAP_EXCEEDED
+    assert "group cap" in str(exc.value)
+    # Outside the group only the pool cap ($5) applies.
+    led.reserve(ApiPool.OPENAI, 3.0, CAPS)
+
+
+def test_pool_cap_still_binds_a_group_run(tmp_path) -> None:
+    led = Ledger(tmp_path / "s")
+    led.reserve(ApiPool.OPENAI, 4.5, CAPS)
+    with pytest.raises(LedgerError) as exc:
+        led.reserve(ApiPool.OPENAI, 1.0, CAPS, group="pilot", groups=GROUPS)
+    assert "would pass the $5.00 cap" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("group", "groups"),
+    [
+        ("nope", GROUPS),
+        ("pilot", {"pilot": ApiGroupCap(pool=ApiPool.ANTHROPIC, cap_usd=2.0)}),
+        ("pilot", {"pilot": ApiGroupCap(pool=ApiPool.OPENAI, cap_usd=0.0)}),
+        ("pilot", None),
+    ],
+)
+def test_unknown_foreign_or_zero_group_refuses(tmp_path, group, groups) -> None:
+    with pytest.raises(LedgerError) as exc:
+        Ledger(tmp_path / "s").reserve(
+            ApiPool.OPENAI, 0.5, CAPS, group=group, groups=groups
+        )
+    assert exc.value.entry.code == ApiLedgerErrorCode.ERR_CAP_UNSET
+
+
+def test_group_settles_at_actual_and_spend_reports_it(tmp_path) -> None:
+    led = Ledger(tmp_path / "s")
+    run_id = led.reserve(ApiPool.OPENAI, 1.0, CAPS, group="pilot", groups=GROUPS)
+    led.settle(ApiPool.OPENAI, run_id, 0.25, ApiCostSource.PROVIDER, 0)
+    open_id = led.reserve(ApiPool.OPENAI, 1.0, CAPS, group="pilot", groups=GROUPS)
+    (g,) = led.group_spend(GROUPS)
+    assert (g.settled_usd, g.reserved_usd, g.open_runs, g.remaining_usd) == (
+        0.25,
+        1.0,
+        1,
+        0.75,
+    )
+    assert open_id in led.state(ApiPool.OPENAI).open_runs
+
+
+def test_concurrent_group_reservations_never_pass_the_group_cap(tmp_path) -> None:
+    led = Ledger(tmp_path / "s")
+
+    def one(_: int) -> bool:
+        try:
+            led.reserve(ApiPool.OPENAI, 0.5, CAPS, group="pilot", groups=GROUPS)
+            return True
+        except LedgerError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        admitted = sum(pool.map(one, range(16)))
+    assert admitted == 4
+    (g,) = led.group_spend(GROUPS)
+    assert g.reserved_usd == 2.0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '[groups.Bad]\npool = "openai"\ncap_usd = 1\n',
+        '[groups.pilot]\npool = "openai"\n',
+        '[groups.pilot]\npool = "nowhere"\ncap_usd = 1\n',
+        "groups = 3\n",
+    ],
+)
+def test_malformed_groups_refuse(tmp_path, body) -> None:
+    path = tmp_path / "caps.toml"
+    # Top-level keys must come before the first table, so the body leads.
+    path.write_text(body + "[caps]\nanthropic = 1.0\nopenai = 1.0\ngoogle = 1.0\n")
+    with pytest.raises(LedgerError) as exc:
+        load_groups(path)
+    assert exc.value.entry.code == ApiLedgerErrorCode.ERR_CAP_UNSET
+
+
+def test_cli_run_group_refuses_at_the_group_cap_and_spend_reports_it(
+    tmp_path, capsys
+) -> None:
+    caps = tmp_path / "caps.toml"
+    caps.write_text(
+        "[caps]\nanthropic = 1.0\nopenai = 5.0\ngoogle = 1.0\n"
+        '[groups.pilot]\npool = "openai"\ncap_usd = 1.5\n'
+    )
+    state = str(tmp_path / "s")
+    base = ["run", "--pool", "openai", "--budget-usd", "1", "--caps", str(caps)]
+    base += ["--state-dir", state, "--group", "pilot"]
+    rc, out = run_cli([*base, "--", "true"], capsys)
+    assert rc == 0, out
+    rc, out = run_cli([*base, "--", "true"], capsys)
+    assert rc != 0 and out["errors"][0]["code"] == "ERR_CAP_EXCEEDED"
+    rc, out = run_cli(["spend", "--caps", str(caps), "--state-dir", state], capsys)
+    assert rc == 0
+    assert out["groups"][0]["group"] == "pilot"
+    assert out["groups"][0]["settled_usd"] == 1.0
+
+
+def test_group_settle_counts_in_reservation_month(tmp_path, monkeypatch) -> None:
+    led = Ledger(tmp_path / "s")
+    monkeypatch.setattr(ledger, "current_month", lambda now=None: "2026-11")
+    run_id = led.reserve(ApiPool.OPENAI, 1.0, CAPS, group="pilot", groups=GROUPS)
+    monkeypatch.setattr(ledger, "current_month", lambda now=None: "2026-12")
+    led.settle(ApiPool.OPENAI, run_id, 0.5, ApiCostSource.PROVIDER, 0)
+    assert led.state(ApiPool.OPENAI, "2026-11").group_settled_usd == {"pilot": 0.5}
+    assert led.state(ApiPool.OPENAI, "2026-12").group_settled_usd == {}
+
+
+def test_ledger_lines_without_group_still_fold(tmp_path) -> None:
+    led = Ledger(tmp_path / "s")
+    run_id = led.reserve(ApiPool.OPENAI, 1.0, CAPS)
+    path = led.path(ApiPool.OPENAI)
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    for line in lines:
+        line.pop("group", None)
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    st = led.state(ApiPool.OPENAI)
+    assert st.open_runs[run_id].group is None
+    assert led.group_spend(GROUPS)[0].reserved_usd == 0.0
+
+
+def test_infinite_group_cap_is_refused(tmp_path) -> None:
+    path = tmp_path / "caps.toml"
+    path.write_text('[groups.pilot]\npool = "openai"\ncap_usd = inf\n')
+    with pytest.raises(LedgerError):
+        load_groups(path)
