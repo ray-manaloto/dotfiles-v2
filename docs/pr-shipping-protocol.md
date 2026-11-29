@@ -98,7 +98,8 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
 - **Case tables for every custom dcg pack:** each `unix/home/.config/dcg/packs/<pack>.yaml` has
   `tests/fixtures/dcg-cases/<pack>.tsv` (`deny|allow<TAB>command[<TAB>rule]`). The hk `dcg-packs` step replays
   them through the real `dcg` binary (`tasks/py/dcg_pack_cases.py`, hermetic HOME) and fails when a verdict differs,
-  a pack has no table, a destructive rule blocks no deny row, or a pack with safe patterns has no allow row. Add rows
+  a pack has no table, a destructive rule blocks no deny row, or a pack with safe patterns has no allow row at all
+  (dcg reports no rule for an allow, so each safe pattern's own allow rows are a review item, not checked). Add rows
   with every new rule; a row that dcg's built-in packs block first does not count for the custom rule.
 - **Residual risk, by design:** the review report is a file the agent writes, so it is a deliberate speed bump that
   catches the rushed case, not proof that a separate reviewer ran (the owner chose this over a separate-process

@@ -28,19 +28,43 @@ PACKS = ROOT / "unix/home/.config/dcg/packs"
 RULE_ID = re.compile(r"^\s*Rule ID:\s*(\S+)")
 
 
+TOP_KEY = re.compile(r"^([A-Za-z_][\w-]*):\s*(.*?)\s*(?:#.*)?$")
+NAME_KEY = re.compile(r"^\s+(?:-\s+)?name:\s*(.+?)\s*(?:\s#.*)?$")
+
+
+def unquote(value: str) -> str:
+    return (
+        value[1:-1]
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\""
+        else value
+    )
+
+
 def pack_rules(pack: Path) -> tuple[str, list[str], bool]:
-    """The pack id, its destructive pattern names, and whether it declares safe_patterns."""
+    """The pack id, its destructive pattern names, and whether it declares safe_patterns.
+
+    A small reader for the flat dcg pack layout (no YAML library in the hook's isolated python): top-level
+    `key: value` lines, and list items under destructive_patterns whose `name:` may sit on the `- ` line or
+    a later one, quoted or not, with trailing comments. Fails closed: a pack with no id or no destructive
+    pattern names raises, so a layout this reader misses cannot pass as "every rule covered".
+    """
     pack_id, rules, section, has_safe = "", [], "", False
     for line in pack.read_text(encoding="utf-8").splitlines():
-        if line.startswith("id: "):
-            pack_id = line.removeprefix("id: ").strip()
-        elif line and not line[0].isspace() and line.rstrip().endswith(":"):
-            section = line.rstrip()[:-1]
-            has_safe = has_safe or section == "safe_patterns"
-        elif section == "destructive_patterns" and line.strip().startswith("- name: "):
-            rules.append(line.strip().removeprefix("- name: ").strip())
+        top = TOP_KEY.match(line)
+        if top:
+            section, value = top.group(1), top.group(2)
+            if section == "id":
+                pack_id = unquote(value)
+            has_safe = has_safe or (section == "safe_patterns" and value != "[]")
+            continue
+        if section == "destructive_patterns":
+            found = NAME_KEY.match(line)
+            if found:
+                rules.append(unquote(found.group(1)))
     if not pack_id:
         raise ValueError(f"{pack}: no `id:` line")
+    if not rules:
+        raise ValueError(f"{pack}: no destructive_patterns names found")
     return pack_id, rules, has_safe
 
 
@@ -125,7 +149,12 @@ def check(dcg: str, pack: Path, table: Path) -> int:
                 continue
             fields = raw.split("\t")
             want = fields[0]
-            command = fields[1].replace("\\n", "\n") if len(fields) > 1 else ""
+            # Real tabs separate columns; write a tab inside a command as \t and a newline as \n.
+            command = (
+                fields[1].replace("\\n", "\n").replace("\\t", "\t")
+                if len(fields) > 1
+                else ""
+            )
             named = fields[2].strip() if len(fields) > 2 else ""
             if (
                 len(fields) > 3
@@ -152,7 +181,7 @@ def check(dcg: str, pack: Path, table: Path) -> int:
                 if rule.startswith(f"{pack_id}:")
                 else ""
             )
-            if short:
+            if short and want == "deny":
                 hit.add(short)
             if named and short != named:
                 sys.stderr.write(
@@ -192,7 +221,11 @@ def main() -> int:
         sys.stderr.write(f"dcg-pack-cases: table {stem}.tsv has no pack {stem}.yaml\n")
         bad += 1
     for stem in sorted(packs.keys() & tables.keys()):
-        bad += check(dcg, packs[stem], tables[stem])
+        try:
+            bad += check(dcg, packs[stem], tables[stem])
+        except ValueError as exc:
+            sys.stderr.write(f"dcg-pack-cases: {exc}\n")
+            bad += 1
     if not packs:
         sys.stderr.write("dcg-pack-cases: no custom packs found\n")
         bad += 1

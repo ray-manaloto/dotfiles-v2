@@ -1,4 +1,4 @@
-# Expected dcg verdicts for packs/mise-protect.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n in a command is a newline. A trailing <TAB>rule names the rule a deny row must hit.
+# Expected dcg verdicts for packs/mise-protect.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n (\t) in a command is a newline (tab). A trailing <TAB>rule names the rule a deny row must hit.
 deny	chmod 755 ~/.local/share/mise/installs/node/1/bin/node	mise-installs-clobber
 deny	ln -sf /tmp/hk ~/.local/share/mise/installs/hk/1/bin/hk	mise-installs-clobber
 deny	chmod +w /opt/mise/installs/uv/1/uv	mise-installs-clobber

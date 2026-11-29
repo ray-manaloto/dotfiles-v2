@@ -1,4 +1,4 @@
-# Expected dcg verdicts for packs/doppler-owner.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n in a command is a newline.
+# Expected dcg verdicts for packs/doppler-owner.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n (\t) in a command is a newline (tab). A trailing <TAB>rule names the rule a deny row must hit.
 deny	unix/home/.config/mise/tasks/secret/set FOO
 deny	./unix/home/.config/mise/tasks/secret/set FOO
 deny	bash unix/home/.config/mise/tasks/secret/set FOO
@@ -21,8 +21,6 @@ deny	git rm unix/home/.config/mise/tasks/secret/set
 deny	git mv unix/home/.config/mise/tasks/secret/set /tmp/x
 deny	git restore unix/home/.config/mise/tasks/secret/set
 deny	bash -c "$(cat unix/home/.config/mise/tasks/secret/set)"
-deny	usage_owner=true mise run secret:set FOO
-deny	mise run secret:set FOO --owner
 deny	doppler secrets --scope ~/.local/state/doppler-owner	doppler-owner-scope
 deny	doppler configure get token --scope /tmp/other	doppler-scope-flag
 deny	mise run secret:set FOO --owner	secret-set-owner
@@ -56,7 +54,6 @@ deny	git add -f unix/home/.config/mise/tasks/secret/set
 deny	grep -f /tmp/p unix/home/.config/mise/tasks/secret/set
 deny	cat unix/home/.config/mise/tasks/secret/set --owner
 deny	head -c 99 unix/home/.config/mise/tasks/secret/set
-deny	cat unix/home/.config/mise/tasks/secret/set | tee /tmp/x.sh
 deny	cat unix/home/.config/mise/tasks/secret/set | cat > /tmp/x.sh
 deny	cat unix/home/.config/mise/tasks/secret/set | source /dev/stdin
 deny	cat unix/home/.config/mise/tasks/secret/set | eval

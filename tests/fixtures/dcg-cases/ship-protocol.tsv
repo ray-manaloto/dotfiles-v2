@@ -1,4 +1,4 @@
-# Expected dcg verdicts for packs/ship-protocol.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n in a command is a newline. A trailing <TAB>rule names the rule a deny row must hit.
+# Expected dcg verdicts for packs/ship-protocol.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n (\t) in a command is a newline (tab). A trailing <TAB>rule names the rule a deny row must hit.
 deny	git push --no-verify origin wt/x	push-no-verify
 deny	git push origin wt/x --no-verify	push-no-verify
 deny	git -c core.hooksPath=/dev/null push origin wt/x	push-hooks-path-override
