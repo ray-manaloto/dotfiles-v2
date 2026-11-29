@@ -57,11 +57,27 @@ export MISE_YES=1
   --force-dotfiles --yes
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune --apply
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
+# Trust the checkout and the managed config dir for agy and Codex (harness-trust).
+/usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null
+# Codex comes from its native installer (~/.local/bin/codex); a Homebrew codex is drift
+# that env:doctor fails on, so remove it the same way vm:up does. Bootstrap installs the
+# native codex first; never remove the Homebrew one while that is missing.
+if [[ ! -x "${HOME}/.local/bin/codex" ]] || ! "${HOME}/.local/bin/codex" --version </dev/null >/dev/null 2>&1; then
+  echo "native codex missing at ~/.local/bin/codex after bootstrap; not removing Homebrew codex, fix bootstrap:codex first" >&2
+  exit 1
+fi
 if [[ -x /opt/homebrew/bin/brew ]] && /opt/homebrew/bin/brew list --cask codex >/dev/null 2>&1; then
-  codex_raw="$(codex --version </dev/null 2>/dev/null || true)"
-  if python3 -c 'import re, sys; m = re.search(r"(\d+)\.(\d+)\.(\d+)", sys.argv[1]); sys.exit(0 if m and tuple(map(int, m.groups())) < (0, 171, 0) else 1)' "${codex_raw}"; then
-    /opt/homebrew/bin/brew upgrade --cask codex </dev/null
-  fi
+  /opt/homebrew/bin/brew uninstall --force --cask codex </dev/null
+fi
+if [[ -x /opt/homebrew/bin/brew ]] && /opt/homebrew/bin/brew list --formula codex >/dev/null 2>&1; then
+  /opt/homebrew/bin/brew uninstall --force --formula codex </dev/null
+fi
+if [[ -L /opt/homebrew/bin/codex && ! -e /opt/homebrew/bin/codex ]]; then
+  rm -f /opt/homebrew/bin/codex
+fi
+if [[ -e /opt/homebrew/bin/codex ]]; then
+  echo "unexpected /opt/homebrew/bin/codex still present after Homebrew cleanup; inspect and remove the unmanaged entry" >&2
+  exit 1
 fi
 /usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps uv
 GUEST
