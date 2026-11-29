@@ -15,8 +15,8 @@ keywords:
   - --scope
   - usage_owner
   - secret/set
-  - secret
-  - ./set
+  - secret/
+  - set
 
 safe_patterns:
   # The only exemption from secret-set-direct: one read of the script. dcg tests safe patterns per
@@ -80,8 +80,9 @@ destructive_patterns:
       lone `git add <script>`, then commit in a separate command.
   - name: secret-set-obfuscated
     # The script path written so the literal `tasks/secret/set` never appears: a glob, variable, quote,
-    # bracket, brace or backslash in the first segment after `secret/` (s?t, s*, $X, 'set', se''t, [s]et).
-    pattern: secret/[^\s/]*[*?$\[\]{}'"\\]
+    # bracket, brace or backslash in the first segment after `secret/` (s?t, s*, $X, 'set', se''t, [s]et),
+    # `secret//set`, `secret/./set`, `secret/../`, or the same characters in the directory right after `tasks/`.
+    pattern: secret/(?:/|\.{1,2}(?:/|\s|$)|[^\s/]*[*?$\[\]{}'"\\])|\btasks/[^\s/]*[*?$\[\]{}'"\\][^\s/]*/
     severity: high
     description: Blocking a glob, variable, quote or escape in a path under tasks/secret/.
     explanation: >-
@@ -90,18 +91,18 @@ destructive_patterns:
       is blocked too; list the directory itself (`ls tasks/secret`).
   - name: secret-set-cd
     # `cd <dir>/tasks/secret && ./set` never names the script path.
-    pattern: \b(?:cd|pushd)\s+['"]?[^\s;&|]*\bsecret/?['"]?(?:\s|;|&|\||$)
+    pattern: \b(?:cd|pushd)(?:\s+-\S+)*\s+['"]?[^\s;&|]*\btasks/secret/*\.?['"]?(?:\s|;|&|\||$)
     severity: high
     description: Blocking cd/pushd into a secret directory, which lets the script run as ./set.
     explanation: >-
       Use an absolute path or `git -C` instead of changing into the task
       directory, and run the task as `mise run secret:set`.
   - name: secret-set-bare
-    # A bare `./set` or `bash set` on a line that also mentions a secret path (covers a cd on an earlier
-    # chain element or a variable holding the directory).
-    pattern: secret[^\n]*(?:^|[;&|(\s])(?:\./set|\w*sh\s+(?:\./)?set)\b|(?:^|[;&|(\s])(?:\./set|\w*sh\s+(?:\./)?set)\b[^\n]*secret
+    # A bare `./set` or `<shell> [flags] set` (bash, sh, zsh, dash, ksh, source, `.`), however the directory
+    # was reached (cd -P, pushd, a variable, a glob).
+    pattern: (?:^|[;&|(\s])(?:\./set|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+(?:\./)?set)(?:\s|$)
     severity: high
-    description: Blocking a bare ./set or `bash set` on a line that mentions a secret path.
+    description: Blocking a bare ./set or `bash set`, which runs the secret:set script from the current directory.
     explanation: >-
       Run the task as `mise run secret:set`, which parses its flags.
   - name: doppler-scope-flag

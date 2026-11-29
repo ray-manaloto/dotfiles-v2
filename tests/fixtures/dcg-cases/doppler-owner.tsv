@@ -76,12 +76,12 @@ deny	cat unix/home/.config/mise/tasks/secret/set\nbash unix/home/.config/mise/ta
 # is the same as two separate commands, so it passes; a later line that runs the script is still denied.
 allow	cat unix/home/.config/mise/tasks/secret/set\nls
 # Gap 1 (#221): the script path written another way (cd, glob, variable, quote, bracket, brace, backslash).
-deny	cd unix/home/.config/mise/tasks/secret && ./set FOO
+deny	cd unix/home/.config/mise/tasks/secret && ./set FOO	secret-set-cd
 deny	cd unix/home/.config/mise/tasks/secret; bash set FOO
 deny	cd unix/home/.config/mise/tasks/secret && bash ./set
 deny	cd /repo/secret && ./set FOO
 deny	pushd unix/home/.config/mise/tasks/secret && ./set
-deny	bash unix/home/.config/mise/tasks/secret/s?t
+deny	bash unix/home/.config/mise/tasks/secret/s?t	secret-set-obfuscated
 deny	bash unix/home/.config/mise/tasks/secret/s*
 deny	bash unix/home/.config/mise/tasks/secret/$X
 deny	bash unix/home/.config/mise/tasks/secret/${X}
@@ -91,11 +91,25 @@ deny	bash unix/home/.config/mise/tasks/secret/se''t
 deny	bash unix/home/.config/mise/tasks/secret/[s]et
 deny	bash unix/home/.config/mise/tasks/secret/{set,x}
 deny	bash unix/home/.config/mise/tasks/secret/s\et
-deny	bash unix/home/.config/mise/tasks/secret/*
+deny	bash unix/home/.config/mise/tasks/secret/*	secret-set-obfuscated
+deny	bash unix/home/.config/mise/tasks/secret//set
+deny	bash unix/home/.config/mise/tasks/secret/./set
+deny	bash unix/home/.config/mise/tasks/secret/../secret/set
+deny	bash unix/home/.config/mise/tasks/s*/set
+deny	bash unix/home/.config/mise/tasks/sec?ret/set
+deny	bash unix/home/.config/mise/tasks/{secret}/set
+deny	bash unix/home/.config/mise/tasks/$D/set
+deny	cd -P unix/home/.config/mise/tasks/secret && /bin/bash set FOO
+deny	cd unix/home/.config/mise/tasks/secret/. && bash -x set
+deny	cd unix/home/.config/mise/tasks/sec* && ./set
+deny	cd "unix/home/.config/mise/tasks/secret" && source set
+deny	cd unix/home/.config/mise/tasks && cd s?cret && ./set
 deny	D=unix/home/.config/mise/tasks/secret; ./set FOO	secret-set-bare
 deny	D=unix/home/.config/mise/tasks/secret; bash set FOO	secret-set-bare
 deny	bash tasks/secret/s?t
 allow	ls tasks/secret
+allow	cd ~/dev/my-secret && ls
+allow	git push set secret-branch
 allow	ls unix/home/.config/mise/tasks/secret
 allow	cd unix/home/.config/mise/tasks && ls
 allow	cd tasks/secret_scan && ls
