@@ -8,6 +8,18 @@ v0.48.0; links point at that tag.
 Upstream sources: [configuration.md][cfg], [semantic-search.md][ss],
 [semantic-search-internals.md][ssi].
 
+## No local server on a Mac
+
+The pc hub is the only AgentsView server. A plain CLI read starts a persistent
+local daemon (`agentsview serve` on `127.0.0.1:8080`, `idle_timeout` 0) unless
+`AGENTSVIEW_NO_DAEMON=1` is set, and that daemon keeps running and re-syncing
+on the Mac indefinitely. `hub:sync-clients` writes that variable into
+`~/.config/agentsview/env.sh`, which the wrapper sources. The
+`agentsview-pc-only` doctor check fails on a Mac when a local server runs (a
+`serve` / `daemon start` process, or a `~/.agentsview/daemon.<pid>.json` whose
+PID is still agentsview) or when `env.sh` lacks the variable. It skips on CI and
+in repo scope. Stop a stray server with `agentsview daemon stop`.
+
 ## Remote sync (the Mac pull)
 
 The hub pulls the Mac's sessions through an `[[remote_hosts]]` entry with

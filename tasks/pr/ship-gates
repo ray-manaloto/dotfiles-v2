@@ -2,6 +2,8 @@
 #MISE description="Local shipping gates invoked by shipkit pr ship"
 set -euo pipefail
 
+unset DOTFILES_PR_SHIP
+
 hk check --all
 DOTFILES_DOCTOR_SCOPE=repo mise doctor project </dev/null
 MISE_YES=1 mise run -q py:test </dev/null

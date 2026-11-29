@@ -16,4 +16,6 @@ fi
 [[ -n ${usage_wait_timeout:-} ]] && args+=(--wait-timeout "${usage_wait_timeout}")
 [[ -n ${usage_max_waits:-} ]] && args+=(--max-waits "${usage_max_waits}")
 
-exec shipkit pr ship ${args[@]+"${args[@]}"}
+# The hk pre-push `review-receipts` step refuses a wt/* push that does not come from here
+# or lacks this head's review-report and Stage 2 receipts.
+DOTFILES_PR_SHIP=1 exec shipkit pr ship ${args[@]+"${args[@]}"}

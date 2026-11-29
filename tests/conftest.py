@@ -1,0 +1,65 @@
+"""Keep every test off the real home folder.
+
+Tests drive real tasks (`worktree:rm` calls `mise -C ~ run host:trust`, mise postinstall hooks run
+`bootstrap:skills`), so a test that inherits the real HOME can rewrite ~/.agents/skills, agy and
+Codex trust, or other live state. On 2026-11-28 a full `hk check` deleted the real
+~/.agents/skills/.mise-skills.json this way. Each test gets a throwaway HOME; mise keeps the real
+data and cache dirs (read-mostly installs, no re-download) and trusts the repo checkout.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+_REAL_HOME = Path(os.environ.get("HOME", str(Path.home())))
+_REAL_DATA = os.environ.get("MISE_DATA_DIR") or str(
+    Path(os.environ.get("XDG_DATA_HOME") or _REAL_HOME / ".local" / "share") / "mise"
+)
+_REAL_CACHE = os.environ.get("MISE_CACHE_DIR") or str(
+    Path(os.environ.get("XDG_CACHE_HOME") or _REAL_HOME / "Library" / "Caches") / "mise"
+    if (_REAL_HOME / "Library" / "Caches").is_dir()
+    else Path(os.environ.get("XDG_CACHE_HOME") or _REAL_HOME / ".cache") / "mise"
+)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "real_home: keep the real HOME (read-only use only; the test must not write under it)",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if request.node.get_closest_marker("real_home"):
+        return
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
+    # These would point a test back at the real config, state, or harness homes.
+    for var in (
+        "XDG_DATA_HOME",
+        "MISE_STATE_DIR",
+        "MISE_CONFIG_DIR",
+        "MISE_GLOBAL_CONFIG_FILE",
+        "MISE_CONFIG_FILE",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("MISE_DATA_DIR", _REAL_DATA)
+    monkeypatch.setenv("MISE_CACHE_DIR", _REAL_CACHE)
+    trusted = os.environ.get("MISE_TRUSTED_CONFIG_PATHS", "")
+    monkeypatch.setenv(
+        "MISE_TRUSTED_CONFIG_PATHS",
+        os.pathsep.join(p for p in (str(REPO_ROOT), trusted) if p),
+    )

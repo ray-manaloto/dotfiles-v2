@@ -459,6 +459,27 @@ hooks {
           ["BETTERLEAKS_CONFIG"] = ".betterleaks.toml"
         }
       }
+      // docs/pr-shipping-protocol.md: a wt/* head is pushed only by `mise run pr:ship`, with a
+      // Stage 1 receipt naming an independent review report (.planning/<PLAN_ID>/reviews/) and a
+      // passing Stage 2 receipt for that exact sha. Docs-only branches and DOTFILES_OWNER_PUSH=1
+      // pass; dcg custom.ship_protocol stops agents from setting either variable or skipping hooks.
+      ["review-receipts"] {
+        exclusive = true
+        stdin = "{{hook_stdin}}"
+        check = new CommandSpec {
+          command = new Command {
+            argv =
+              List(
+                "python3",
+                "-I",
+                "-B",
+                "unix/home/.gemini/config/hooks/agy-code-review-guard.py",
+                "--check-push",
+              )
+          }
+          effect = "read"
+        }
+      }
       ["no-core-worktree"] = (fastSteps["no-core-worktree"] as Step) {
         exclusive = true
       }

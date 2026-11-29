@@ -40,9 +40,12 @@ ambiguous and has produced live settings without owner approval.
 2. **Gates on the exact head**, in order:
    1. `hk check --all`, `DOTFILES_DOCTOR_SCOPE=repo mise doctor project`, `mise run py:test`.
    2. An independent read-only subagent review of `git diff origin/main...HEAD`; fix every CRITICAL, HIGH and MEDIUM finding,
-      then re-run 2.1. Every follow-up push gets a new review: bots do not re-review.
-   3. Record Stage 1 (`agy-code-review-guard.py --record --summary ...`) and Stage 2 (`--verify --run ... --proof ...`).
-      The pre-push hook refuses a push without these receipts for the head being pushed.
+      then re-run 2.1. Every follow-up commit gets a new review round: bots do not re-review. Save the final round as
+      `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored). It must contain the full reviewed head sha, a
+      `Reviewer:` line, and the line `Open CRITICAL/HIGH/MEDIUM: 0`.
+   3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
+      --summary ...`) and Stage 2 (`--verify --run ... --proof ...`; the `--run` command must exit 0, and a failed
+      `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
    find or open the PR → wait → bot sweep → verdict.
@@ -72,6 +75,33 @@ ambiguous and has produced live settings without owner approval.
    (`shipkit herdr tidy --apply --cwd`); a working agent, a plain shell and the terminal running `pr:land` are never closed. Verify the
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
+
+## Enforcement
+
+Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt guard ran only as an agy hook, and nothing
+stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent review. Three guards now hold the line:
+
+- **hk pre-push `review-receipts`** (`agy-code-review-guard.py --check-push`) reads git's pushed refs. For each
+  `refs/heads/wt/*` head (deletes pass) it requires the push to come from `pr:ship` (`DOTFILES_PR_SHIP=1`, set only on
+  `pr:ship`'s own push), a Stage 1 receipt for that exact sha carrying an unchanged `--review-report` that names it, and a
+  passing Stage 2 receipt with at least one `--run` command (evidence alone does not ship). Exemptions: a branch whose
+  changed paths (against `merge-base origin/main`, renames listed on both sides) are all docs (`.md`, `.rst`, `.txt`,
+  ...), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
+- **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from
+  skipping push hooks (`--no-verify` and its abbreviations, `HK=0`/`HK_SKIP_*`, `-c`/`--config-env` for
+  `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, any non-read
+  `git config` of `core.hooksPath` or `hook.*`, a push with git pointed at another config through
+  `GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM`, `HOME` or `XDG_CONFIG_HOME`, and `push --no-verify` aliases) and from setting
+  either marker by hand. The pre-push hooks are `hook.*` entries in `~/.gitconfig`. dcg screens the agent's own command line, so `mise run pr:ship` still pushes, and the
+  owner's terminal is not screened. `gh pr create` stays allowed (other repos need it); in this repo a PR needs a pushed
+  `wt/*` branch, which the pre-push step gates.
+- **Residual risk, by design:** the review report is a file the agent writes, so it is a deliberate speed bump that
+  catches the rushed case, not proof that a separate reviewer ran (the owner chose this over a separate-process
+  reviewer, 2026-11-28). dcg screens shell commands only: file edits (for example to `hk.pkl` or a git-ignored
+  `mise.local.toml`) and branch creation through the GitHub API are outside it; review catches the first, and a PR
+  from such a branch still shows no receipts.
+- **doctor `ship-protocol`** fails if the pre-push step, the `pr:ship` marker or the dcg pack goes missing (host scope:
+  also that `~/.config/dcg/packs/ship-protocol.yaml` is linked; run `mise dot apply` after the merge that adds it).
 
 ## Preconditions kept by guards
 
