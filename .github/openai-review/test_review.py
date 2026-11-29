@@ -1312,14 +1312,19 @@ class RunnerCompatibilityTests(unittest.TestCase):
                     # must refuse any ref other than the default branch.
                     self.assertEqual(events, {"workflow_dispatch"})
                     jobs = re.findall(
-                        r"^  [a-z_-]+:\n((?:    .*\n|\n)+)",
+                        r"^  [A-Za-z0-9_-]+:\n((?:    .*\n|\n)+)",
                         raw.split("\njobs:\n", 1)[1],
                         re.M,
                     )
                     self.assertTrue(jobs)
                     for job in jobs:
-                        self.assertIn(
-                            "    if: ${{ github.ref == 'refs/heads/main' }}\n", job
+                        # Job level only: a step-level `if:` is indented further.
+                        self.assertRegex(
+                            job,
+                            re.compile(
+                                r"^    if: \$\{\{ github\.ref == 'refs/heads/main' \}\}$",
+                                re.M,
+                            ),
                         )
                     continue
                 self.assertEqual(events, expected.pop(path.name, None))
