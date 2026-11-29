@@ -10,6 +10,8 @@ data and cache dirs (read-mostly installs, no re-download) and trusts the repo c
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,45 @@ _REAL_CACHE = os.environ.get("MISE_CACHE_DIR") or str(
     if (_REAL_HOME / "Library" / "Caches").is_dir()
     else Path(os.environ.get("XDG_CACHE_HOME") or _REAL_HOME / ".cache") / "mise"
 )
+
+
+def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit",)) -> list[str]:
+    """Real install bin dirs for mise-managed tools the tests run by name.
+
+    Under `mise run` these dirs come first on PATH; under plain hk they do not, and the mise shim
+    then re-reads the real global config from inside the throwaway HOME, where it is not trusted
+    ("Config files in ~/.config/mise/config.macos.toml are not trusted"). Resolve them once with
+    the real environment, before any test changes HOME.
+    """
+    dirs: list[str] = []
+    for tool in tools:
+        found = shutil.which(tool)
+        # Only a shim needs replacing; a real binary already works from PATH as it is.
+        if (
+            not found
+            or f"{os.sep}shims{os.sep}" not in found
+            or not shutil.which("mise")
+        ):
+            continue
+        try:
+            found = subprocess.run(
+                ["mise", "which", tool],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+                stdin=subprocess.DEVNULL,
+            ).stdout.strip()
+        except OSError, subprocess.SubprocessError:
+            continue
+        if found and Path(found).is_file():
+            parent = str(Path(found).parent)
+            if parent not in dirs:
+                dirs.append(parent)
+    return dirs
+
+
+_REAL_TOOL_DIRS = _real_tool_dirs()
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -58,6 +99,10 @@ def _isolated_home(
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("MISE_DATA_DIR", _REAL_DATA)
     monkeypatch.setenv("MISE_CACHE_DIR", _REAL_CACHE)
+    if _REAL_TOOL_DIRS:
+        monkeypatch.setenv(
+            "PATH", os.pathsep.join([*_REAL_TOOL_DIRS, os.environ.get("PATH", "")])
+        )
     trusted = os.environ.get("MISE_TRUSTED_CONFIG_PATHS", "")
     monkeypatch.setenv(
         "MISE_TRUSTED_CONFIG_PATHS",
