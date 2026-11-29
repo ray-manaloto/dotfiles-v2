@@ -3634,3 +3634,57 @@ def test_codex_daemon_guest_detects_vm_marker(monkeypatch, tmp_path) -> None:
     marker.parent.mkdir(parents=True)
     marker.write_text("")
     assert doc._is_guest(tmp_path)
+
+
+def test_codex_daemon_pids_skip_stdio_and_odd_rows() -> None:
+    doc = _load_task_module("doctor_checks")
+    rows = (
+        "  201 Sun Nov  9 03:20:52 2026 /home/dev/.local/bin/codex app-server --stdio\n"
+        "  202 Sun Nov  9 03:20:52 2026 codex app-server --listen stdio://\n"
+        "  203 Sun Nov  9 03:20:52 2026 [kworker/0:1]\n"
+        "  204 Sun Nov 9\n"
+        "  205 Sun Nov  9 03:20:52 2026 /x/codex app-server daemon pid-update-loop\n"
+    )
+    assert doc._codex_daemon_pids(rows) == {205: "Sun Nov 9 03:20:52 2026"}
+
+
+def test_codex_daemon_guest_warns_when_ps_fails(monkeypatch, tmp_path) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    bad = subprocess.CompletedProcess(
+        args=[], returncode=1, stdout="", stderr="ps: boom"
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: bad)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and warnings == ["codex-daemon-guest: `ps` exited 1: ps: boom"]
+
+
+def test_is_guest_via_container_env(monkeypatch, tmp_path) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.setenv("container", "docker")
+    assert doc._is_guest(tmp_path)
+
+
+def test_env_doctor_warn_rows_function(tmp_path) -> None:
+    script = Path(__file__).resolve().parents[1] / "tasks/env/doctor"
+    body = script.read_text()
+    start = body.index("warn_rows() {")
+    end = body.index("\n}\n", start) + 3
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        "set -euo pipefail\n"
+        + body[start:end]
+        + 'warn_rows mac "$(printf "WARN  codex-daemon-guest: x\\nother\\n")"\n'
+        + 'warn_rows pc ""\n'
+        + "echo done\n"
+    )
+    out = subprocess.run(
+        ["bash", str(probe)], capture_output=True, text=True, check=True
+    ).stdout
+    assert out.splitlines() == [
+        "WARN  mac     codex-daemon-guest: x",
+        "WARN  pc      codex-daemon-guest probe unavailable (no output from the guest)",
+        "done",
+    ]

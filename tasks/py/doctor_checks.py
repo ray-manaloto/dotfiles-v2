@@ -3500,15 +3500,20 @@ def _codex_daemon_pids(ps_rows: str) -> dict[int, str]:
     """`codex app-server ...` processes from `ps -A -o pid=,lstart=,args=` rows: pid -> start time.
 
     Matched on argv[0] basename `codex` and argv[1] `app-server` (not a substring), so a shell
-    whose command line merely mentions the daemon is not counted."""
+    whose command line merely mentions the daemon is not counted. Transient stdio app-servers
+    (`--stdio` / `--listen stdio://`, e.g. the codex-hook-trust client) are not daemons. A
+    `node .../codex app-server` npm-shim launch is not matched; guests use the native binary."""
     found: dict[int, str] = {}
     for line in ps_rows.splitlines():
         fields = line.split()
         if len(fields) < 8 or not fields[0].isdigit():
             continue
         argv = fields[6:]
-        if Path(argv[0]).name == "codex" and argv[1] == "app-server":
-            found[int(fields[0])] = " ".join(fields[1:6])
+        if Path(argv[0]).name != "codex" or argv[1] != "app-server":
+            continue
+        if "--stdio" in argv or any("stdio://" in a for a in argv):
+            continue
+        found[int(fields[0])] = " ".join(fields[1:6])
     return found
 
 
@@ -3523,7 +3528,7 @@ def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
         return [], _skip_reason("live process probe skipped")
     try:
         ps = subprocess.run(
-            ["ps", "-A", "-o", "pid=,lstart=,args="],
+            ["ps", "-ww", "-A", "-o", "pid=,lstart=,args="],
             capture_output=True,
             text=True,
             timeout=20,
@@ -3532,7 +3537,12 @@ def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return [f"codex-daemon-guest: `ps` failed: {exc}"], ""
-    pids = _codex_daemon_pids(ps.stdout if ps.returncode == 0 else "")
+    if ps.returncode != 0:
+        # An unusable probe must not read as "no daemon".
+        return [
+            f"codex-daemon-guest: `ps` exited {ps.returncode}: {ps.stderr.strip()[:200]}"
+        ], ""
+    pids = _codex_daemon_pids(ps.stdout)
     if not pids:
         return [], "no codex app-server daemon in this guest"
     listed = ", ".join(f"pid {p} since {t}" for p, t in sorted(pids.items()))

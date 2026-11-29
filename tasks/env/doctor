@@ -25,6 +25,10 @@ fail_row() {
 # so guest warnings (codex-daemon-guest) are surfaced here as their own WARN rows.
 warn_rows() {
 	local label="$1" out="$2" line
+	if [[ -z ${out} ]]; then
+		printf 'WARN  %-6s  %s\n' "${label}" "codex-daemon-guest probe unavailable (no output from the guest)"
+		return 0
+	fi
 	while IFS= read -r line; do
 		[[ ${line} == WARN* ]] && printf 'WARN  %-6s  %s\n' "${label}" "${line#WARN  }"
 	done <<<"${out}"
