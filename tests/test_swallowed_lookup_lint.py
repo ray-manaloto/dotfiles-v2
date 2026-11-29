@@ -12,6 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 LINT = ROOT / "tasks/py/swallowed_lookup_lint.py"
 # Split so this test file never matches the lint itself.
 DPL = "dop" + "pler"
+# Placeholders so this file never matches the lint itself.
+TOOLS = {
+    "DPL": DPL,
+    "FNX": "fn" + "ox",
+    "GHX": "g" + "h",
+    "OPX": "o" + "p",
+    "SEC": "secu" + "rity",
+    "JQX": "j" + "q",
+}
 RULE = "swallowed-lookup"
 
 
@@ -26,7 +35,9 @@ def run(*paths: Path) -> subprocess.CompletedProcess[str]:
 
 def write(tmp_path: Path, body: str, name: str = "t.sh") -> Path:
     path = tmp_path / name
-    path.write_text(body.replace("DPL", DPL), encoding="utf-8")
+    for token, real in TOOLS.items():
+        body = body.replace(token, real)
+    path.write_text(body, encoding="utf-8")
     return path
 
 
@@ -50,14 +61,14 @@ def test_red_pre_227_secret_set_form(tmp_path: Path) -> None:
         pytest.param('x="$(DPL get a || true)"\n', 1, id="or-true"),
         pytest.param('x="$(DPL get a || :)"\n', 1, id="or-colon"),
         pytest.param('x=$(DPL get a || echo "")\n', 1, id="or-echo"),
-        pytest.param('x="$(fnox get A 2>/dev/null || true)"\n', 1, id="fnox"),
-        pytest.param('t="$(gh auth token || true)"\n', 1, id="gh-auth"),
-        pytest.param('t="$(gh api user --jq .login || true)"\n', 1, id="gh-api"),
-        pytest.param('t="$(op read ref || true)"\n', 1, id="op"),
+        pytest.param('x="$(FNX get A 2>/dev/null || true)"\n', 1, id="fnox"),
+        pytest.param('t="$(GHX auth token || true)"\n', 1, id="gh-auth"),
+        pytest.param('t="$(GHX api user --jq .login || true)"\n', 1, id="gh-api"),
+        pytest.param('t="$(OPX read ref || true)"\n', 1, id="op"),
         pytest.param(
-            'k="$(security find-generic-password -s s -w || true)"\n', 1, id="security"
+            'k="$(SEC find-generic-password -s s -w || true)"\n', 1, id="security"
         ),
-        pytest.param('ok="$(jq -e .a f || true)"\n', 1, id="jq-e"),
+        pytest.param('ok="$(JQX -e .a f || true)"\n', 1, id="jq-e"),
         pytest.param('x="$(DPL get a)" || true\n', 1, id="tail-or-true"),
         pytest.param('local x="$(DPL get a || true)"\n', 1, id="local"),
         pytest.param('export X="$(DPL get a || true)"\n', 1, id="export"),
@@ -66,6 +77,12 @@ def test_red_pre_227_secret_set_form(tmp_path: Path) -> None:
             'true\nx="$(\n  DPL get a \\\n    || true\n)"\n', 2, id="multiline"
         ),
         pytest.param('x="$(cat f | DPL get a || true)"\n', 1, id="in-pipeline"),
+        pytest.param('x="${X:-$(DPL get a || true)}"\n', 1, id="default-expansion"),
+        pytest.param('y="pre-$(DPL get a || true)"\n', 1, id="embedded"),
+        pytest.param('read -r z <<<"$(DPL get a || true)"\n', 1, id="here-string"),
+        pytest.param(
+            '[[ $a == b && -n "$(DPL get a || true)" ]]\n', 1, id="guard-after-eq"
+        ),
     ],
 )
 def test_flags_swallowed_lookups(tmp_path: Path, body: str, line: int) -> None:

@@ -9,8 +9,10 @@ Scope (deliberately narrow, to stay precise): a `$( ... )` command substitution 
 runs a lookup (doppler, fnox, op, `gh auth|api`, `security find-*-password`,
 `jq -e`) AND swallows its failure inside the substitution (`|| true`, `|| :`,
 `|| echo ...`, `|| printf ...`) or right after it (`$(...) || true`), when the
-result is assigned to a variable or used in a `[ ]`/`[[ ]]`/`test`/`if` guard.
-Backtick substitutions and `lookup || true` pipelines that capture nothing are not
+result is captured (any use except as the argument of `echo`/`printf`). The lookup
+must be in command position, so `command -v fnox || true` is not a lookup. A fallback
+that writes to stderr or exits fails closed and passes. Backtick substitutions,
+status-masking pipelines (`| head`), and `lookup || true` that capture nothing are not
 covered. Comments (`# ...`) are ignored.
 
 Allow a reviewed line with `lookup-ok: <reason>` on one of the statement's lines or on a
@@ -28,16 +30,14 @@ COMMENT = re.compile(r"(?:^|(?<=\s))#(?=[\s!]|$)")
 SWALLOW = re.compile(r"\|\|\s*(?:true|:|echo|printf)(?![\w-])")
 TAIL_SWALLOW = re.compile(r"""\s*"?\s*\|\|\s*(?:true|:)(?![\w-])""")
 LOOKUP = re.compile(
-    r"(?:^|[\s;&|(`])(?:\S*/)?"
+    r"(?:^|[;&|(`])\s*(?:\w+=\S*\s+)*(?:\S*/)?"
     r"(?:doppler|fnox|op|gh\s+(?:auth|api)|security\s+find-(?:generic|internet)-password"
     r"|jq\s+(?:-\w*e\w*|--exit-status))(?=[\s;&|)]|$)"
 )
-# `name=`, `local name=`, `export name=` (optionally quoted) directly before `$(`.
-ASSIGN = re.compile(
-    r"""(?:^|[\s;&|(])(?:(?:local|declare|typeset|export|readonly)\s+(?:-\w+\s+)*)?[A-Za-z_]\w*\+?="?$"""
-)
-# `[ -n "$(`, `[[ ... "$(`, `test ...$(`, `if ... $(` earlier on the same line.
-GUARD = re.compile(r"(?:^|[\s;&|(])(?:\[\[?|test|if|elif|while)\s[^=]*$")
+# Output-only contexts (`echo "$(...)"`) never feed a guard; any other use of the value can.
+OUTPUT_ONLY = re.compile(r"^\s*(?:echo|printf)\b[^=]*$")
+# A fallback that reports to stderr or exits fails closed.
+FAIL_CLOSED = re.compile(r">&2|\b(?:exit|return)\b")
 
 
 def code_part(line: str) -> str:
@@ -57,6 +57,23 @@ def code_part(line: str) -> str:
         elif ch == "#" and COMMENT.match(line, i):
             return line[:i]
     return line
+
+
+def in_single_quotes(prefix: str) -> bool:
+    """True if `prefix` ends inside a '...' string (a literal, so `$(` there never runs)."""
+    quote = ""
+    escaped = False
+    for ch in prefix:
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+    return quote == "'"
 
 
 def matching_paren(text: str, start: int) -> int | None:
@@ -87,7 +104,10 @@ def matching_paren(text: str, start: int) -> int | None:
 def swallows(body: str, tail: bool) -> bool:
     """A lookup whose failure is swallowed, judged per statement line (`\\` joins lines)."""
     for stmt in body.replace("\\\n", " ").splitlines():
-        if LOOKUP.search(stmt) and (tail or SWALLOW.search(stmt)):
+        if not LOOKUP.search(stmt):
+            continue
+        m = SWALLOW.search(stmt)
+        if tail or (m and not FAIL_CLOSED.search(stmt[m.start() :])):
             return True
     return False
 
@@ -100,13 +120,15 @@ def scan_text(text: str) -> list[int]:
     for m in re.finditer(r"\$\(", code):
         if code.startswith("$((", m.start()):
             continue  # arithmetic
+        if in_single_quotes(code[: m.start()]):
+            continue
         end = matching_paren(code, m.end())
         if end is None:
             continue
         body = code[m.end() : end]
         line_start = code.rfind("\n", 0, m.start()) + 1
         prefix = code[line_start : m.start()]
-        if not (ASSIGN.search(prefix) or GUARD.search(prefix)):
+        if OUTPUT_ONLY.match(prefix):
             continue
         if "<<" in body:
             continue  # heredoc payloads are other scripts, not this shell's statements
