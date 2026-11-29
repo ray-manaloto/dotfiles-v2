@@ -145,3 +145,19 @@ allow	cat '/home/u/my-secret/notes.txt'
 allow	bash scripts/build.sh
 allow	bash set-env.sh
 allow	git commit -m "fix usage_owner"
+# Review round 3: script reached without the tasks/ prefix, quoted names, quoted secret:set.
+deny	cd unix/home/.config/mise/tasks && bash secret/set
+deny	cd tasks && sh secret/set
+deny	bash ./secret/set FOO	secret-set-direct
+deny	bash ../secret/set
+deny	source secret/set
+deny	. secret/set
+deny	env -C unix/home/.config/mise/tasks bash secret/set
+deny	env -C unix/home/.config/mise/tasks/secret bash ./"set"
+deny	env -C unix/home/.config/mise/tasks/secret bash "./set"
+deny	env -C unix/home/.config/mise/tasks/secret bash ./'set'
+deny	env -C unix/home/.config/mise/tasks/secret bash ./?et
+deny	env -C unix/home/.config/mise/tasks/secret bash ./*
+deny	mise run 'secret:set' --owner	secret-set-owner
+deny	mise run "secret:set" FOO --owner	secret-set-owner
+allow	git checkout -b feature/set-up

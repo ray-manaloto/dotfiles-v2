@@ -49,6 +49,9 @@ script path spelled with a glob, quote, variable, `//`, `/./` or `/../`, a `cd` 
 of commands such as `printf`, `echo`, `git grep` and `git commit -m` as data, so `printf -v usage_owner`
 alone is not caught (it does nothing unless the script then runs). Other spellings, such as a
 command substitution holding the directory or an interpreter other than a shell, are not covered.
+The rules are deliberately broad: a bare `./set` or `bash set` is blocked in any project, and so is
+any command line (`sed`, `awk`, `jouet commit --message`, ...) that contains the word `usage_owner`;
+write that word into commit text through a file.
 
 ## `secret:set --replace` fails closed
 
