@@ -44,3 +44,11 @@ Agent-driven agy runs need a Gemini API key (google-antigravity/antigravity-cli#
 Creating host tokens or writing `agent-containers/prd` needs the owner's Doppler login
 (`secret:set --owner`, scope `~/.local/state/doppler-owner`), which the `custom.doppler_owner` dcg
 pack blocks for agents.
+
+## `secret:set --replace` fails closed
+
+`secret:set` lists the config's names first and aborts on any listing error or malformed JSON. With
+`--replace` it also needs proof the key exists (a missing key aborts: drop `--replace` to add it) and a
+successful read of the current value. A value containing a `${...}` reference (whole or embedded) is
+refused: change it at the referenced config. A failed read never falls through to a write (#219). Doppler
+has no compare-and-set, so two concurrent writers can still race between the check and the write.
