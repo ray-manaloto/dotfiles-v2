@@ -84,7 +84,7 @@ lookup_failed() {
 	return 1
 }
 ci_review() {
-	local prefix latest status page run_id created run_json
+	local prefix latest status page run_id created run_json artifact_id
 	prefix="openai-review-auto-${pr}-${base}-${head}"
 	latest=""
 	for status in ready empty untriaged; do
@@ -104,7 +104,8 @@ ci_review() {
 		return 1
 	fi
 	if ! run_id="$(jq -er '.workflow_run.id' <<<"${latest}")" ||
-		! created="$(jq -er '.created_at' <<<"${latest}")"; then
+		! created="$(jq -er '.created_at' <<<"${latest}")" ||
+		! artifact_id="$(jq -er '.id' <<<"${latest}")"; then
 		lookup_failed "artifact metadata"
 		return
 	fi
@@ -122,7 +123,7 @@ ci_review() {
 		lookup_failed "artifact metadata"
 		return
 	}
-	gh api "repos/${repo}/actions/artifacts/$(jq -er '.id' <<<"${latest}")/zip" >"${run_dir}/ci.zip" || {
+	gh api "repos/${repo}/actions/artifacts/${artifact_id}/zip" >"${run_dir}/ci.zip" || {
 		lookup_failed "artifact download"
 		return
 	}
@@ -139,7 +140,8 @@ d = json.load(open(sys.argv[1]))
 pr, base, head, ready = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "ready"
 f = d.get("findings")
 if (str(d.get("pr")) != pr or d.get("base") != base or d.get("head") != head or d.get("triage") != "completed"
-        or not isinstance(f, list) or bool(f) != ready):
+        or not isinstance(f, list) or bool(f) != ready
+        or not isinstance(d.get("shadow", []), list) or not isinstance(d.get("skipped", []), list)):
     sys.exit("api:triage: the CI review artifact does not match this PR revision")
 print(len(f))' "${run_dir}/ci.json" "${pr}" "${base}" "${head}" "${reused##*-}")" || exit 2
 	mv "${run_dir}/ci.json" "${findings}" || exit 2

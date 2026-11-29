@@ -137,8 +137,10 @@ shape `api:autofix --findings` takes. It picks the path per PR:
   artifact by exact name, requires a successful `pull_request_target` run of `openai-pr-review.yml`
   for that head, and checks the content (PR, base, head, completed triage, findings exactly when
   `ready`). An `untriaged` artifact, or none, falls through to a local review. So does a failed
-  lookup step (artifact list, workflow run, download), which names the step; a verified artifact whose
-  content does not match is refused (exit 2) instead, since that points to tampering.
+  lookup step (artifact list or its parse, artifact metadata, workflow run, download), which names
+  the step, and an artifact from any other workflow run, which is named too. That fallback is the
+  paid local path (or the free collection pass with `--dry-run`); a verified artifact whose content
+  does not match is refused (exit 2) instead, since that points to tampering.
 - **Local.** Otherwise (or with `--local`) it runs the trusted `review.py` from this checkout: the
   Responses review, then Decisions triage. A first pass with no credentials records the PR's GitHub
   reads through `gh` and stops at the first OpenAI request, so a PR the reviewer would decline (closed,

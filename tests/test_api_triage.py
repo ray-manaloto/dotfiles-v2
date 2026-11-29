@@ -273,6 +273,14 @@ def test_budget_floor_covers_the_reviewer_worst_case(review) -> None:
     assert worst <= floor
 
 
+GOOD_RUN = {
+    "path": ".github/workflows/openai-pr-review.yml",
+    "event": "pull_request_target",
+    "conclusion": "success",
+    "run_started_at": "2026-11-29T09:00:00Z",
+}
+
+
 FAKE_GH = """#!/usr/bin/env bash
 # Fake gh for api:triage: an open PR, a failing CI lookup step (FAIL_ON regex), a public repo,
 # and a closed PR for the collect pass (so the local path declines at $0).
@@ -292,11 +300,21 @@ esac
 
 @pytest.mark.parametrize(
     ("fail_on", "step"),
-    [("actions/artifacts", "artifact list"), ("actions/runs/", "workflow run 42")],
+    [
+        ("actions/artifacts --method", "CI review lookup failed (artifact list)"),
+        ("actions/runs/", "CI review lookup failed (workflow run 42)"),
+        ("/zip", "CI review lookup failed (artifact download)"),
+        (
+            "^never$",
+            "did not come from a successful openai-pr-review.yml run for this head",
+        ),
+    ],
 )
 def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
     tmp_path, fail_on, step
 ) -> None:
+    # The last case keeps every call working but gives the artifact a run from another workflow.
+    run_json = {"path": ".github/workflows/other.yml"} if fail_on == "^never$" else None
     import os
 
     bin_dir = tmp_path / "bin"
@@ -308,10 +326,17 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
     name = f"openai-review-auto-7-{base}-{head}-ready"
     (tmp_path / "artifact.json").write_text(
         json.dumps(
-            {"id": 1, "name": name, "workflow_run": {"id": 42}, "created_at": "2026"}
+            {
+                "id": 1,
+                "name": name,
+                "workflow_run": {"id": 42},
+                "created_at": "2026-11-29T10:00:00Z",
+            }
         )
     )
-    (tmp_path / "run.json").write_text("{}")
+    (tmp_path / "run.json").write_text(
+        json.dumps(run_json if run_json is not None else GOOD_RUN | {"head_sha": head})
+    )
     (tmp_path / "closed.json").write_text(json.dumps(pr("closed")))
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -324,6 +349,7 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
         "HEAD": head,
         "ARTIFACT": str(tmp_path / "artifact.json"),
         "RUN": str(tmp_path / "run.json"),
+        "ZIP": str(tmp_path / "missing.zip"),
         "CLOSED_PR": str(tmp_path / "closed.json"),
     }
     text = TASK.read_text().replace(
@@ -340,9 +366,7 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
     proc = subprocess.run(
         ["bash", str(script)], env=env, capture_output=True, text=True, check=False
     )
-    assert f"CI review lookup failed ({step}); reviewing locally" in proc.stdout, (
-        proc.stderr
-    )
+    assert f"{step}; reviewing locally" in proc.stdout, proc.stderr
     # Reached the local path: the collect pass declined the (now closed) PR without spending.
     assert proc.returncode == 3 and "nothing spent" in proc.stdout
 
