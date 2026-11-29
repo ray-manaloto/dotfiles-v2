@@ -96,14 +96,22 @@ MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
 REVIEW_REPORT_REQUIRED_LINES = ("Reviewer:", "Open CRITICAL/HIGH/MEDIUM: 0")
-REVIEW_ROUND_RE = re.compile(r"^#{2,3}\s+Round\s+(\d+)\b", re.IGNORECASE)
-REVIEW_FINDING_RE = re.compile(
-    r"^\s*[-*]\s*\[(critical|high|medium|important|low|nit)\]\s*(.*)$", re.IGNORECASE
+REVIEW_ROUND_RE = re.compile(r"^#{1,6}\s+(?:Review\s+)?Round\s+(\d+)\b", re.IGNORECASE)
+_REVIEW_SEV = r"(critical|high|medium|important|major|blocker|low|nit)"
+REVIEW_FINDING_RES = (
+    re.compile(r"\[" + _REVIEW_SEV + r"\]", re.IGNORECASE),
+    re.compile(
+        r"^\s*(?:[-*+|]|\d+[.)])\s*\**" + _REVIEW_SEV + r"\b\**\s*[:|]", re.IGNORECASE
+    ),
 )
-REVIEW_FIXED_RE = re.compile(r"\bfixed\s+[0-9a-f]{7,40}\b", re.IGNORECASE)
-REVIEW_REJECTED_RE = re.compile(r"\brejected:\s*\S", re.IGNORECASE)
-REVIEW_OPEN_RE = re.compile(r"^Open CRITICAL/HIGH/MEDIUM:\s*(\d+)\s*$", re.MULTILINE)
-REVIEW_IMPORTANT = frozenset({"critical", "high", "medium", "important"})
+REVIEW_DISPOSITION_RE = re.compile(
+    r"(?:--|—)\s*(?:fixed\s+[0-9a-f]{7,40}|rejected:\s*.*[A-Za-z].*?)\s*$",
+    re.IGNORECASE,
+)
+REVIEW_OPEN_RE = re.compile(r"^\s*Open CRITICAL/HIGH/MEDIUM:\s*(\d+)\b", re.MULTILINE)
+REVIEW_IMPORTANT = frozenset(
+    {"critical", "high", "medium", "important", "major", "blocker"}
+)
 ZERO_SHA_RE = re.compile(r"^0+$")
 SHIP_PUSH_ENV = "DOTFILES_PR_SHIP"
 OWNER_PUSH_ENV = "DOTFILES_OWNER_PUSH"
@@ -704,21 +712,23 @@ def _worktree_plan_id(root: Path) -> str:
 
 
 def _check_review_findings(rel: str, text: str) -> None:
-    """Mechanically check the structured findings of the last `## Round N` section.
+    """Mechanically check the structured findings of the last `Round N` section.
 
-    Each finding is a line `- [critical|high|medium|important|low|nit] <text> -- <disposition>` where the
-    disposition is `fixed <sha>`, `rejected: <reason>` or `deferred: <reason>`. A critical/high/medium/important
-    finding without `fixed` or `rejected` counts as open, and the `Open CRITICAL/HIGH/MEDIUM: <n>` line must
-    equal that count (and, since a receipt needs 0, every important finding must be disposed).
+    The last round is the last `## Round N` heading by position and runs to the end of the file.
+    Any line in it carrying a bracketed severity (`[high]`) or a leading severity label (`- HIGH:`) is a
+    finding. A critical/high/medium/important finding is closed only by a trailing `-- fixed <sha>` or
+    `-- rejected: <reason>`; `deferred:` does not close it. There must be exactly one
+    `Open CRITICAL/HIGH/MEDIUM: <n>` line, after the last round heading, and n must equal the count of
+    unclosed findings (so a receipt always needs 0).
     """
     lines = text.splitlines()
-    last_round = -1
     last_start = -1
+    last_round = ""
     for idx, line in enumerate(lines):
-        match = REVIEW_ROUND_RE.match(line)
-        if match and int(match.group(1)) >= last_round:
-            last_round = int(match.group(1))
+        round_match = REVIEW_ROUND_RE.match(line)
+        if round_match:
             last_start = idx
+            last_round = round_match.group(1)
     if last_start < 0:
         msg = (
             f"--review-report {rel} has no `## Round N` section; structure the report as one `## Round N` "
@@ -727,33 +737,43 @@ def _check_review_findings(rel: str, text: str) -> None:
         )
         raise RuntimeError(msg)
     undisposed: list[tuple[int, str, str]] = []
-    for idx in range(last_start + 1, len(lines)):
-        line = lines[idx]
-        if re.match(r"^#{1,2}\s", line) and not REVIEW_ROUND_RE.match(line):
-            break  # a later non-round heading ends the last round
-        match = REVIEW_FINDING_RE.match(line)
-        if not match or match.group(1).lower() not in REVIEW_IMPORTANT:
+    opens: list[tuple[int, int]] = []
+    for idx, line in enumerate(lines):
+        open_match = REVIEW_OPEN_RE.match(line)
+        if open_match:
+            opens.append((idx + 1, int(open_match.group(1))))
             continue
-        rest = match.group(2)
-        if not (REVIEW_FIXED_RE.search(rest) or REVIEW_REJECTED_RE.search(rest)):
-            undisposed.append((idx + 1, match.group(1).lower(), line.strip()))
-    open_match = REVIEW_OPEN_RE.search(text)
-    declared = int(open_match.group(1)) if open_match else 0
+        if idx <= last_start:
+            continue
+        sev = ""
+        for pattern in REVIEW_FINDING_RES:
+            found = pattern.search(line)
+            if found:
+                sev = found.group(1).lower()
+                break
+        if sev not in REVIEW_IMPORTANT:
+            continue
+        if not REVIEW_DISPOSITION_RE.search(line):
+            undisposed.append((idx + 1, sev, line.strip()))
     if undisposed:
         detail = "; ".join(
             f"line {n} [{sev}]: {txt[:80]}" for n, sev, txt in undisposed
         )
+        declared = ", ".join(str(n) for _, n in opens) or "none"
         msg = (
             f"--review-report {rel} Round {last_round} has {len(undisposed)} critical/high/medium/important "
-            f"finding(s) without a `fixed <sha>` or `rejected: <reason>` disposition ({detail}); the report "
-            f"declares `Open CRITICAL/HIGH/MEDIUM: {declared}`. Fix each finding and re-review, or mark it "
-            "`rejected: <reason>`; `deferred:` does not close an important finding"
+            f"finding(s) without a trailing `-- fixed <sha>` or `-- rejected: <reason>` disposition ({detail}); "
+            f"the report declares `Open CRITICAL/HIGH/MEDIUM: {declared}`. Fix each finding and re-review, or "
+            "mark it `-- rejected: <reason>`; `deferred:` does not close an important finding, and the "
+            "disposition must be on the same line as the finding"
         )
         raise RuntimeError(msg)
-    if declared != 0:
+    if len(opens) != 1 or opens[0][0] <= last_start + 1 or opens[0][1] != 0:
+        where = ", ".join(f"line {n} = {v}" for n, v in opens) or "none found"
         msg = (
-            f"--review-report {rel} declares `Open CRITICAL/HIGH/MEDIUM: {declared}` but Round {last_round} "
-            "lists 0 undisposed findings; make the line match the findings (0 once every one is fixed or rejected)"
+            f"--review-report {rel} needs exactly one `Open CRITICAL/HIGH/MEDIUM: 0` line after the "
+            f"`Round {last_round}` heading (line {last_start + 1}) and Round {last_round} lists 0 undisposed "
+            f"findings; found: {where}. Make the line match the findings"
         )
         raise RuntimeError(msg)
 

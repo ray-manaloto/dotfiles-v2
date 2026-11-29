@@ -45,7 +45,7 @@ ambiguous and has produced live settings without owner approval.
       `Reviewer:` line, and the line `Open CRITICAL/HIGH/MEDIUM: 0`. Structure it so `--record` can check it:
       one `## Round N` section per round, and under each a finding line
       `- [critical|high|medium|important|low|nit] <text> -- <disposition>`, where the disposition is `fixed <sha>`,
-      `rejected: <reason>` or `deferred: <reason>`. `--record` reads the last round and refuses the report (naming the
+      `rejected: <reason>` or `deferred: <reason>`. `--record` reads the last `Round N` heading to the end of the file (any line with a bracketed or labelled severity counts as a finding; the disposition must trail the same line after ` -- `, and the one `Open ...` line must come after that heading) and refuses the report (naming the
       finding's line number) when a critical/high/medium/important finding there lacks `fixed` or `rejected` (`deferred`
       does not close an important finding), or when the `Open ...: <n>` line disagrees with that count. Reports with no
       `## Round N` section (the old free-form shape) are refused; add the sections and finding lines. Receipts already

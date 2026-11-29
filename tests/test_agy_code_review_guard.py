@@ -868,3 +868,40 @@ def test_review_report_findings_are_checked_mechanically(
     else:
         with pytest.raises(RuntimeError, match=re.escape(error)):
             guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [
+        "1. [high] bug",
+        "+ [high] bug",
+        "- **[high]** bug",
+        "- [ ] [medium] bug",
+        "- HIGH: bug",
+        "| high | bug | open |",
+        "- [high] not fixed deadbeef yet",
+        "- [high] x -- rejected: -",
+        "- [high] x -- fixed 1234567 but still broken",
+    ],
+)
+def test_review_report_rejects_other_finding_shapes(finding: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n## Summary\n{finding}\nOpen CRITICAL/HIGH/MEDIUM: 0\n"
+    with pytest.raises(RuntimeError, match="line 5"):
+        guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "Open CRITICAL/HIGH/MEDIUM: 0\nOpen CRITICAL/HIGH/MEDIUM: 5\n",
+        "Open CRITICAL/HIGH/MEDIUM: 2\n",
+        "",
+    ],
+)
+def test_review_report_needs_one_matching_open_line(tail: str) -> None:
+    guard = _load_guard()
+    with pytest.raises(RuntimeError, match="exactly one"):
+        guard._check_review_findings(
+            "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] x\n{tail}"
+        )
