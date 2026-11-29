@@ -656,6 +656,114 @@ def hint_text(interp: str, harness: str, event: str = "pre-tool-use") -> str:
     )
 
 
+PROCSUB_PROGRAM_RE = re.compile(
+    r"(?:^|[;&|(\n]|\s)(?:\S*/)?"
+    r"(?:bash|sh|zsh|dash|ksh|fish|source|\.|python\d*(?:\.\d+)?|node|ruby|perl|php)"
+    r"(?:\s+-\S+)*\s+(?:<\s*)?<\("
+)
+HEREDOC_START_RE = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+TARGET_END = " \t\n;|&<>()"
+
+
+def _strip_heredoc_bodies(command: str) -> str:
+    """Drop heredoc bodies (dcg does not read them as commands); keep the opening lines."""
+    out: list[str] = []
+    ends: list[tuple[str, bool]] = []
+    for line in command.split("\n"):
+        if ends:
+            word, dash = ends[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                ends.pop(0)
+            continue
+        out.append(line)
+        ends = [
+            (m.group(3), m.group(1) == "-") for m in HEREDOC_START_RE.finditer(line)
+        ]
+    return "\n".join(out)
+
+
+def _unquoted(command: str) -> str:
+    """`command` without heredoc bodies and comments, quoted text blanked to `_`.
+
+    dcg ignores redirects and process substitutions inside quotes, heredoc bodies and comments,
+    and so does this hint. A double-quoted string that expands a variable keeps a `$`, so a
+    target such as `>"${OUT}"` or `> "/tmp/$x"` still reads as dynamic.
+    """
+    command = _strip_heredoc_bodies(command)
+    out: list[str] = []
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\" and i + 1 < n:
+            out.append("__")
+            i += 2
+        elif c == "'":
+            j = command.find("'", i + 1)
+            j = n if j == -1 else j
+            out.append("_")
+            i = j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                j += 2 if command[j] == "\\" else 1
+            out.append("$" if "$" in command[i + 1 : j] else "_")
+            i = j + 1
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+            j = command.find("\n", i)
+            i = n if j == -1 else j
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def find_dynamic_redirect(command: str) -> bool:
+    """True when `command` truncates (`>`, `>|`, `&>`, `>&`, `N>`) into a path built with `$`."""
+    text = _unquoted(command)
+    for m in re.finditer(r">+", text):
+        if len(m.group(0)) > 1 or (m.start() > 0 and text[m.start() - 1] == "<"):
+            continue  # `>>` appends; `<>` opens read-write
+        j = m.end()
+        if j < len(text) and text[j] in "|&":
+            j += 1
+        if j < len(text) and text[j] == "(":
+            continue  # `>(...)` output process substitution
+        while j < len(text) and text[j] in " \t":
+            j += 1
+        k = j
+        while k < len(text) and text[k] not in TARGET_END:
+            k += 1
+        if "$" in text[j:k]:
+            return True
+    return False
+
+
+def find_procsub_program(command: str) -> bool:
+    """True when an interpreter or `source`/`.` reads its program from `<(...)`."""
+    return bool(PROCSUB_PROGRAM_RE.search(_unquoted(command)))
+
+
+def redirect_hint_text(harness: str) -> str:
+    return (
+        f"{HOOK_KEY}: this command truncates into a path built from a variable "
+        "(`> $VAR/...`). dcg blocks that form (core.filesystem:redirect-truncate-dynamic-path), "
+        "and rewording rarely helps. Write the redirect target as a literal absolute path "
+        "(`> /abs/dir/file`), or write the file with "
+        f"{WRITE_TOOL[harness]}. This is a non-blocking hint; the command still goes through "
+        "the normal guards."
+    )
+
+
+def procsub_hint_text(harness: str) -> str:
+    return (
+        f"{HOOK_KEY}: this command runs a program from process substitution "
+        "(`bash <(...)`, `source <(...)`). dcg blocks that form (heredoc.posix pipeline rules), "
+        "and rewording rarely helps. Write the program to `<scratch-dir>/probe.sh` with "
+        f"{WRITE_TOOL[harness]}, then run it by path. This is a non-blocking hint; the "
+        "command still goes through the normal guards."
+    )
+
+
 def extract_command(payload: dict[str, Any]) -> str | None:
     tool_call = payload.get("toolCall")
     sources: list[Any] = []
@@ -724,6 +832,12 @@ def run_hook(raw: str, harness: str, event: str = "pre-tool-use") -> dict[str, A
     cmd = extract_command(payload)
     interp = find_interpreter_heredoc(cmd) if cmd else None
     hint = hint_text(interp, harness, event) if interp else None
+    if hint is None and cmd and event != "post-tool-use":
+        # dcg denies these outright, so the hint only helps before the tool runs.
+        if find_procsub_program(cmd):
+            hint = procsub_hint_text(harness)
+        elif find_dynamic_redirect(cmd):
+            hint = redirect_hint_text(harness)
     return render(harness, hint, event)
 
 
