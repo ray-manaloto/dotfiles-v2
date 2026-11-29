@@ -12,7 +12,9 @@ bin_dir="${HOME}/.local/bin"
 agy="${bin_dir}/agy"
 
 action="keep"
-if [[ ! -x ${agy} ]]; then
+# -f, matching the installer's own "already installed" test, so a present-but-not-executable
+# binary is reported by the final --version call rather than "installed" by a no-op installer run.
+if [[ ! -f ${agy} ]]; then
 	action="install"
 elif [[ ${usage_upgrade:-false} == "true" ]]; then
 	action="upgrade"
