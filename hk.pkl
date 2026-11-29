@@ -364,6 +364,21 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/swallowed_lookup_lint.py {{ files }}"
   }
+  // A cyclopts option a mise file task never declares/forwards is unreachable through `mise run` (#234 `--group`).
+  // A change to a wrapped cli.py or task-env.sh can break any task, so the check always scans every tracked task.
+  // Allow an omission with `usage-parity-ok: --<option> <reason>`.
+  ["usage-flag-parity"] = new Step {
+    glob =
+      List(
+        "tasks/**",
+        "unix/home/.config/mise/tasks/**",
+        "unix/home/.config/mise/lib/*/cli.py",
+        "unix/home/.config/mise/lib/*/task-env.sh",
+      )
+    // NUL-separated so a path with spaces stays one argument; from the repo root whatever the caller's cwd.
+    check =
+      #"git -C "$(git rev-parse --show-toplevel)" ls-files -z --full-name tasks unix/home/.config/mise/tasks | (cd "$(git rev-parse --show-toplevel)" && xargs -0 python3 -I -B tasks/py/usage_flag_parity.py)"#
+  }
   // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py315 elsewhere (#112). Keep the glob in
   // step with pyproject.toml per-file-target-version.
   ["py39-compat"] = new Step {
@@ -375,6 +390,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
         "tasks/py/swallowed_lookup_lint.py",
+        "tasks/py/usage_flag_parity.py",
         "tasks/py/py39_compat.py",
       )
     check =
@@ -520,6 +536,7 @@ hooks {
       ["no-installs-clobber"] = fastSteps["no-installs-clobber"]
       // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
       ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
+      ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
       ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
       ["mcp-policy"] = fastSteps["mcp-policy"]
       ["codegen-check"] = fastSteps["codegen-check"]

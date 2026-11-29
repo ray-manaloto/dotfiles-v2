@@ -26,6 +26,7 @@ args=(migrate)
 [[ ${usage_apply:-false} == "true" ]] && args+=(--apply)
 [[ -n ${usage_state_dir:-} ]] && args+=(--state-dir "${usage_state_dir}")
 
+# usage-parity-ok: --json this command always emits JSON; --json only quiets its logging
 if [[ -x ${venv_py} ]]; then
 	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from agy_learn.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
 fi

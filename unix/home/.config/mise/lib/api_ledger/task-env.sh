@@ -21,4 +21,5 @@ if [[ ! -x ${venv_py} ]]; then
 	echo "api: missing .venv/bin/python; run 'mise deps uv'" >&2
 	exit 1
 fi
+# usage-parity-ok: --state-dir tests point the CLI at a scratch ledger; tasks select it with XDG_STATE_HOME
 ledger_cli=("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from api_ledger.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}")

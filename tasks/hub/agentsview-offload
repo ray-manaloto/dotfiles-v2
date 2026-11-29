@@ -47,6 +47,7 @@ if [[ -z ${server_url} ]]; then
 	fi
 fi
 
+# usage-parity-ok: --home-dir defaults to $HOME; only tests and remote callers override it
 args=(
 	agentsview-offload
 	--server-url "${server_url}"
