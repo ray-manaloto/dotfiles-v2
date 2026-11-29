@@ -95,7 +95,8 @@ if [[ ${usage_local:-false} != "true" ]]; then
 	fi
 	if [[ -n ${reused} ]]; then
 		gh api "repos/${repo}/actions/artifacts/$(jq -er '.id' <<<"${latest}")/zip" >"${run_dir}/ci.zip"
-		if ! unzip -p "${run_dir}/ci.zip" findings.json >"${run_dir}/ci.json" ||
+		# Bounded read: one byte past the limit marks the artifact oversized without writing a zip bomb.
+		if ! unzip -p "${run_dir}/ci.zip" findings.json | head -c 2000001 >"${run_dir}/ci.json" ||
 			(($(wc -c <"${run_dir}/ci.json") > 2000000)); then
 			echo "api:triage: the CI review artifact has no readable findings.json" >&2
 			exit 2
