@@ -83,6 +83,7 @@ def test_red_pre_227_secret_set_form(tmp_path: Path) -> None:
         pytest.param('y=$(DPL get a) || y=""\n', 1, id="tail-reassign"),
         pytest.param('r="$(DPL get a || return 0)"\n', 1, id="return-0"),
         pytest.param('g="$(DPL get g)" \\\n  || true\n', 1, id="tail-continuation"),
+        pytest.param('t="$(env A=1 B="$x" DPL get b || true)"\n', 1, id="env-assign"),
         pytest.param('t="$(mise exec -- DPL get b || true)"\n', 1, id="mise-exec"),
         pytest.param('w="$(timeout 5 DPL get a || true)"\n', 1, id="wrapper"),
         pytest.param('w="$(sudo -u me DPL get a || true)"\n', 1, id="sudo-flags"),
