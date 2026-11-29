@@ -51,8 +51,9 @@ if [[ -z ${usage_skip_local_gates:-} ]]; then
 fi
 head="$(git rev-parse HEAD)"
 
-# 3. Push (pre-push hook runs the review guard and doctor) and find or open the PR.
-git push origin "HEAD:refs/heads/${branch}"
+# 3. Push and find or open the PR. The hk pre-push `review-receipts` step refuses a wt/* push that
+# does not come from here or lacks this head's review-report and Stage 2 receipts.
+DOTFILES_PR_SHIP=1 git push origin "HEAD:refs/heads/${branch}"
 pr="$(ghq pr list -R "${repo}" --head "${branch}" --state open --json number --jq '.[0].number // empty')"
 if [[ -z ${pr} ]]; then
 	[[ -n ${usage_title:-} && -n ${usage_body_file:-} ]] || refuse "no open PR for ${branch}; pass --title and --body-file to open one"

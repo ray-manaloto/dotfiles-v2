@@ -502,6 +502,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py board-pc-only"
 timeout = "60s"
 hint = "Stop the Mac board (`pitchfork stop vercel-board`, `tailscale serve --https=443 off`) and run `mise -C ~ run hub:sync-clients`. See unix/home/.agents/skills/vercel-board/SKILL.md. Details: `mise run doctor:explain board-pc-only`."
 
+[doctor.checks.ship-protocol]
+description = "The shipping protocol is enforced: hk pre-push review-receipts gate (pr:ship-only wt/* pushes with an independent review report and Stage 2 receipt), pr:ship marks its push, and the dcg custom.ship_protocol pack is present and linked"
+run = "python3 -I -B tasks/py/doctor_checks.py ship-protocol"
+timeout = "30s"
+hint = "See docs/pr-shipping-protocol.md (Enforcement). Restore the hk.pkl review-receipts step, the DOTFILES_PR_SHIP marker in tasks/pr/ship, or the dcg pack, then `mise dot apply`. Details: `mise run doctor:explain ship-protocol`."
+
 [doctor.checks.agentsview-pc-only]
 description = "AgentsView is served only by the pc hub: no local `agentsview serve` or daemon on a Mac, and ~/.config/agentsview/env.sh sets AGENTSVIEW_NO_DAEMON=1 so reads never auto-start one"
 run = "python3 -I -B tasks/py/doctor_checks.py agentsview-pc-only"

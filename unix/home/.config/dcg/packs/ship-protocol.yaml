@@ -1,0 +1,54 @@
+schema_version: 1
+id: custom.ship_protocol
+name: dotfiles-v2 Ship Protocol Guardrails
+version: 1.0.0
+description: Keeps agents on the pr:ship path; blocks skipping push hooks and forging the pr:ship or owner-push markers.
+
+# dcg screens the agent's own command line, not the commands a mise task runs, so `mise run pr:ship`
+# (which sets the pr:ship marker on its own `git push`) still works. The owner's terminal is not
+# screened: the owner pushes as usual or sets the owner-push marker. See docs/pr-shipping-protocol.md.
+keywords:
+  - --no-verify
+  - hooksPath
+  - hookspath
+  - hook.
+  - HK
+  - DOTFILES_PR_SHIP
+  - DOTFILES_OWNER_PUSH
+
+destructive_patterns:
+  - name: push-no-verify
+    pattern: (?:^|[;&|(\s])git\b[^|;&\n]*\spush\b[^|;&\n]*\s--no-verify\b
+    severity: critical
+    description: Blocking `git push --no-verify`, which skips the hk pre-push gates.
+    explanation: >-
+      The pre-push hook runs the leak scan, the gates and the review-receipts
+      check. Ship a wt/* branch with `mise run pr:ship`; fix a failing hook
+      instead of skipping it.
+  - name: push-hooks-path-override
+    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\s-c\s*core\.hookspath=[^|;&\n]*\spush\b
+    severity: critical
+    description: Blocking `git -c core.hooksPath=... push`, which bypasses the pre-push hook.
+    explanation: >-
+      Overriding core.hooksPath for a push skips every pre-push gate. Use
+      `mise run pr:ship` (fetches with an overridden hooks path stay allowed).
+  - name: push-hook-config-override
+    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\s-c\s*hook\.[^|;&\n]*\spush\b
+    severity: critical
+    description: Blocking `git -c hook.<name>.command=... push`, which replaces the pre-push hooks.
+    explanation: >-
+      The pre-push hooks are configured as git `hook.*` entries; overriding
+      one for a push skips the gates. Use `mise run pr:ship`.
+  - name: push-hk-skip-env
+    pattern: (?:^|[;&|(\s])(?:export\s+|env\s+(?:-\S+\s+)*)?HK(?:_SKIP_[A-Z_]+)?=[^\s;&|]*\s+(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]*\s+)*git\b[^|;&\n]*\spush\b
+    severity: critical
+    description: Blocking `HK=0 git push` (or HK_SKIP_*), which disables hk's pre-push gates.
+    explanation: >-
+      hk's pre-push steps are the shipping gate. Ship with `mise run pr:ship`.
+  - name: ship-marker-forgery
+    pattern: (?:^|[;&|(\s'"])(?:export\s+)?DOTFILES_(?:PR_SHIP|OWNER_PUSH)=
+    severity: critical
+    description: Blocking agents from setting the pr:ship or owner-push markers by hand.
+    explanation: >-
+      The pr:ship marker is set only by `mise run pr:ship`, and the owner-push
+      marker only by the owner in their own terminal. Run `mise run pr:ship`.

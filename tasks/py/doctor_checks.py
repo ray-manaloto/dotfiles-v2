@@ -3319,6 +3319,76 @@ def check_board_pc_only() -> tuple[list[str], str]:
     return errors, "no board runs on this Mac and BOARD_URL points at pc"
 
 
+SHIP_PACK_RULES = (
+    "push-no-verify",
+    "push-hooks-path-override",
+    "push-hook-config-override",
+    "push-hk-skip-env",
+    "ship-marker-forgery",
+)
+
+
+def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
+    """The shipping protocol is enforced, not just documented (docs/pr-shipping-protocol.md)."""
+    errors: list[str] = []
+    hk_text = (repo_root / "hk.pkl").read_text(encoding="utf-8")
+    pre_push = hk_text.split('["pre-push"]', 1)[-1].split('["post-merge"]', 1)[0]
+    if '["review-receipts"]' not in pre_push or '"--check-push"' not in pre_push:
+        errors.append(
+            "ship-protocol: hk.pkl pre-push lacks the review-receipts step (agy-code-review-guard.py --check-push)"
+        )
+    ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
+    if not re.search(r"^DOTFILES_PR_SHIP=1 git push ", ship, re.MULTILINE):
+        errors.append("ship-protocol: tasks/pr/ship does not mark its own git push")
+    guard = (
+        repo_root
+        / "unix"
+        / "home"
+        / ".gemini"
+        / "config"
+        / "hooks"
+        / "agy-code-review-guard.py"
+    ).read_text(encoding="utf-8")
+    for flag in ('"--check-push"', '"--review-report"'):
+        if flag not in guard:
+            errors.append(f"ship-protocol: agy-code-review-guard.py lacks {flag}")
+    pack = (
+        repo_root / "unix" / "home" / ".config" / "dcg" / "packs" / "ship-protocol.yaml"
+    )
+    pack_text = pack.read_text(encoding="utf-8") if pack.is_file() else ""
+    if "id: custom.ship_protocol" not in pack_text:
+        errors.append(
+            "ship-protocol: missing dcg pack unix/home/.config/dcg/packs/ship-protocol.yaml"
+        )
+    errors.extend(
+        f"ship-protocol: dcg pack lacks rule {rule}"
+        for rule in SHIP_PACK_RULES
+        if pack_text and f"name: {rule}" not in pack_text
+    )
+    cfg = (repo_root / "unix" / "home" / ".config" / "mise" / "config.toml").read_text(
+        encoding="utf-8"
+    )
+    if '"~/.config/dcg/packs/ship-protocol.yaml"' not in cfg:
+        errors.append(
+            "ship-protocol: [dotfiles] does not link ~/.config/dcg/packs/ship-protocol.yaml"
+        )
+    live = "repo checks only (CI or DOTFILES_DOCTOR_SCOPE=repo)"
+    if (
+        not os.environ.get("CI")
+        and os.environ.get("DOTFILES_DOCTOR_SCOPE", "full") != "repo"
+    ):
+        live_pack = Path.home() / ".config" / "dcg" / "packs" / "ship-protocol.yaml"
+        if not live_pack.is_file():
+            errors.append(
+                "ship-protocol: ~/.config/dcg/packs/ship-protocol.yaml is not linked; run `mise dot apply`"
+            )
+        live = "dcg pack linked on this host"
+    return (
+        errors,
+        f"pre-push review-receipts gate, pr:ship marker and dcg ship_protocol pack present; {live}",
+    )
+
+
 def _agentsview_server_pids(ps_rows: str, records: list[Path]) -> dict[int, str]:
     """Live local AgentsView servers: `agentsview serve` / `daemon start` processes, plus any
     `daemon.<pid>.json` record whose PID is the very process that wrote it. MCP clients and
@@ -4210,6 +4280,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-ship-env")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
+    sub.add_parser("ship-protocol")
     sub.add_parser("python-ca-bundle")
     sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
@@ -4378,6 +4449,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agentsview-pc-only":
         errs, msg = check_agentsview_pc_only()
         return _report("agentsview-pc-only", errs, msg)
+    if args.cmd == "ship-protocol":
+        errs, msg = check_ship_protocol(repo_root)
+        return _report("ship-protocol", errs, msg)
     if args.cmd == "python-ca-bundle":
         errs, msg = check_python_ca_bundle()
         return _report("python-ca-bundle", errs, msg)
