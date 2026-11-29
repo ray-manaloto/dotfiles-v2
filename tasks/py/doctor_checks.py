@@ -2167,6 +2167,19 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     for cfg_file in sorted(mise_dir.glob("config*.toml")):
         cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
         rel = cfg_file.relative_to(repo_root).as_posix()
+        # Trust is set once per root and inherited by every worktree (docs/harness-trust.md).
+        # Paranoid mode approves files one by one, and since mise 2026.11.15 it refuses any
+        # config reached through the ~/.config/mise link, so it must stay off.
+        settings_tbl = cfg_data.get("settings")
+        if isinstance(settings_tbl, dict) and settings_tbl.get("paranoid") not in (
+            None,
+            False,
+            [],
+        ):
+            errors.append(
+                f"config-hygiene: {rel}: remove [settings] paranoid; it breaks trust-once for "
+                "linked ~/.config/mise and worktrees (docs/harness-trust.md)"
+            )
         tools_tbl = cfg_data.get("tools")
         if isinstance(tools_tbl, dict):
             for tool_key, spec in tools_tbl.items():

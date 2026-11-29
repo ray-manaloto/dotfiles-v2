@@ -29,7 +29,7 @@ fnox --non-interactive -c ~/.config/fnox/research.toml -P research --no-defaults
 
 ```sh
 fnox --non-interactive -c ~/.config/fnox/research.toml -P research --no-defaults proxy run -- \
-  ctx7 docs /jdx/mise "hooks postinstall dotfile_groups" --tag 2026.11.14
+  ctx7 docs /jdx/mise "hooks postinstall dotfile_groups" --tag 2026.11.15
 
 fnox --non-interactive -c ~/.config/fnox/research.toml -P research --no-defaults proxy run -- \
   ctx7 search "per-tool minimum_release_age" --library /jdx/mise --json
