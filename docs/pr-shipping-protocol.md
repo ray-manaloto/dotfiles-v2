@@ -85,8 +85,8 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
   `refs/heads/wt/*` head (deletes pass) it requires the push to come from `pr:ship` (`DOTFILES_PR_SHIP=1`, set only on
   `pr:ship`'s own push), a Stage 1 receipt for that exact sha carrying an unchanged `--review-report` that names it, and a
   passing Stage 2 receipt with at least one `--run` command (evidence alone does not ship). Exemptions: a branch whose
-  changed paths (against `merge-base origin/main`, renames listed on both sides) are all docs (`.md`, `.rst`, `.txt`,
-  ...), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
+  changed paths (against `merge-base origin/main`, renames listed on both sides) are all plain docs (`.md`, `.rst`, `.adoc`, `.txt`,
+  ...). Never agent instructions, which are reviewed: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder; paths are matched relative to the repo root), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
 - **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from
   skipping push hooks (`--no-verify` and its abbreviations, `HK=0`/`HK_SKIP_*`, `-c`/`--config-env` for
   `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, any non-read
