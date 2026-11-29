@@ -265,6 +265,29 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(payload["findings"], [low])
         self.assertEqual(payload["shadow"], [])
 
+    def test_single_chunk_posts_most_severe_first(self):
+        review.REPO_CONFIG["triage_min_severity"] = 0.0
+        output = Path(self.directory.name) / "order"
+        low, high = finding(id="F1", severity="low"), finding(id="F2", severity="high")
+        answers = []
+        for name in ("F1", "F2"):
+            answers += [
+                {"type": "predicate", "name": f"{name}_defect", "probability": 0.9},
+                {"type": "score", "name": f"{name}_severity", "score": 0.0},
+            ]
+        send = Mock(
+            side_effect=[
+                pr(),
+                [item()],
+                pr(),
+                openai_ok(low, high),
+                {"answers": answers},
+            ]
+        )
+        review.run(dict(self.env, REVIEW_OUTPUT_DIR=str(output)), send)
+        payload = json.loads((output / "findings.json").read_text())
+        self.assertEqual([f["id"] for f in payload["findings"]], ["F2", "F1"])
+
     def test_automatic_review_requires_same_repo(self):
         env = dict(
             self.env,

@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import repo_config
+import triage
 from autofix import (
     MAX_FINDINGS_ARTIFACT_BYTES,
     REPO_CONFIG,
@@ -66,6 +68,8 @@ class RepoPolicyTests(unittest.TestCase):
             "0",
             None,
             float("inf"),
+            float("-inf"),
+            float("nan"),
         )
         missing = dict(self.policy)
         del missing["protected_files"]
@@ -80,6 +84,14 @@ class RepoPolicyTests(unittest.TestCase):
                 self.path.write_text(json.dumps(policy))
                 with self.assertRaises(ValueError):
                     load_repo_config(self.path)
+
+    def test_severity_floor_bound_matches_triage_levels_and_schema(self):
+        schema = json.loads(Path(__file__).with_name("repo.schema.json").read_bytes())
+        floor = schema["properties"]["triage_min_severity"]
+        self.assertEqual(repo_config.MAX_SEVERITY_SCORE, len(triage.LEVELS) - 1)
+        self.assertEqual(
+            (floor["minimum"], floor["maximum"]), (0, repo_config.MAX_SEVERITY_SCORE)
+        )
 
     def test_severity_floor_is_optional(self):
         policy = dict(self.policy)

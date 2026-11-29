@@ -828,9 +828,11 @@ def run(env, send=None):
             findings += posted
             shadow_candidates += held
         omitted = 0
+        # Most severe first, so a low severity floor cannot spend autofix's source budget on
+        # low findings before higher ones (a stable sort keeps the model's order within a level).
+        findings.sort(key=lambda finding: SEVERITIES.index(finding["severity"]))
         if len(chunks) > 1:
             # Keep IDs unique and the artifact within the schema for autofix.
-            findings.sort(key=lambda finding: SEVERITIES.index(finding["severity"]))
             limit = schema["properties"]["findings"]["maxItems"]
             omitted = max(len(findings) - limit, 0)
             findings = findings[:limit]
