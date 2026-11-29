@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.11.14"
+min_version = "2026.11.15"
 
 [tool_config]
 locked = true
@@ -576,7 +576,6 @@ github.credential_command = "gh auth token"
 lockfile = true
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
 minimum_release_age = "1h"
-paranoid = ["config"]
 pin = true
 prune.forget_unused_after = "30d"
 trusted_config_paths = [

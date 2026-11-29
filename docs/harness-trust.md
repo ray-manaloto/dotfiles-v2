@@ -5,9 +5,10 @@ The goal is to trust once and have every worktree inherit it. mise's `trusted_co
 
 | Tool | Where it records trust | Covers new worktrees? |
 |---|---|---|
-| mise | `trusted_config_paths`, matched by path prefix | Yes, if the worktree is under a root |
+| mise | `trusted_config_paths`, matched by path prefix | Yes, if the worktree is under a root. Keep `paranoid` unset: it approves each file by content, and since mise 2026.11.15 it refuses any config reached through the `~/.config/mise` link |
 | Claude Code | `~/.claude.json` `projects.<path>.hasTrustDialogAccepted`, checked up the parent folders | Yes: `~/dev/github/ray-manaloto` itself is trusted |
 | Codex | `~/.codex/config.toml` `[projects."<repo>"] trust_level` | Yes: a worktree inherits its main repo's trust (checked live 2026-11-28) |
+| Codex project hooks | `~/.codex/config.toml` `[hooks.state."<main checkout>/.codex/hooks.json:<event>:<i>:<j>"]` | Yes: in a worktree Codex loads the main checkout's `.codex/hooks.json` under the main checkout's keys, so its trust applies (codex 0.172.0, checked live 2026-11-29). A worktree's own edits to that file take effect only after they merge |
 | agy (Antigravity CLI) | `~/.gemini/antigravity-cli/settings.json` `trustedWorkspaces`, exact folders only | No: even a subfolder of a trusted folder prompts (checked live 2026-11-28) |
 | OpenCode, zcode | No trust prompt | Not applicable |
 

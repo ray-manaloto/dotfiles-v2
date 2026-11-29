@@ -501,6 +501,7 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             encoding="utf-8",
         )
         (mise_dir / "config.macos.toml").write_text(
+            '[settings]\nparanoid = ["config"]\n\n'
             '[tools]\n"aqua:sharkdp/bat[exe=bat]" = "0.26.1"\noxfmt = "0.80.0-rc.1"\n',
             encoding="utf-8",
         )
@@ -548,6 +549,8 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         assert any("prerelease = true" in e and "zcode-app-cli" in e for e in c_errs)
         assert any("raw parent traversal" in e for e in c_errs)
         assert any("must invoke ['codex', '--no-daemon']" in e for e in c_errs)
+        assert any("config.macos.toml: remove [settings] paranoid" in e for e in c_errs)
+        assert not any("config.toml: remove [settings] paranoid" in e for e in c_errs)
 
 
 def test_check_mise_lock_integrity_accepts_canonical_npm_registry_tool() -> None:
