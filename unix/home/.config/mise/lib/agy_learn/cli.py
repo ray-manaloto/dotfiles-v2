@@ -60,6 +60,7 @@ def _configure_agy_learn_logging(
     )
 
 
+# usage-parity-ok: --json only changes logging outside heal (whose task forwards it); commands always emit JSON
 def _build_app() -> cyclopts.App:
     app = cyclopts.App(
         name="agy-learn",
