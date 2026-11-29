@@ -26,6 +26,11 @@ The hub pulls the Mac's sessions through an `[[remote_hosts]]` entry with
 `transport = "ssh"` ([Remote Hosts][cfg-remote]). `hub:mac-pull-key` sets up
 the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
 
+- **`hub:up` wires the pull by itself.** With no `--mac-ssh`, it uses the
+  `agentsview-mac` alias when `hub:mac-pull-key` has installed it on the hub. The Mac
+  runs no server (`AGENTSVIEW_NO_DAEMON=1`), so this pull is the only path that moves
+  Mac sessions to the hub; without the `[[remote_hosts]]` entry
+  `agentsview session list --since 2d` on the hub is empty.
 - **No user setting excludes a provider from remote imports.** `disabled_agents`
   "applies only to local filesystem discovery, targeted local file sync, file
   watching, and scheduled polling" and "does not affect HTTP remote imports"

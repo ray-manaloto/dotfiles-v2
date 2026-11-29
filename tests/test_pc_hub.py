@@ -597,6 +597,9 @@ def test_hub_up_script_invariants() -> None:
         in up_text
     )
     assert "/._*" not in up_text
+    # Mac sessions reach the hub only through its pull; hub:up must wire it from the mac-pull-key alias.
+    assert "# >>> agentsview-mac (dotfiles-v2 hub:mac-pull-key)" in up_text
+    assert 'mac_ssh="agentsview-mac"' in up_text
 
     # ssh-keygen writes ${key_priv}.pub, so migrate legacy .key.pub and rename after keygen.
     assert 'if [[ ! -s ${key_pub} && -s "${key_priv}.pub" ]]; then' in up_text

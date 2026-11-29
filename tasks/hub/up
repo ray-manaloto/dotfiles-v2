@@ -129,6 +129,12 @@ beszel_pub="$(ssh -o BatchMode=yes "${host}" "awk '{print \$1\" \"\$2}' '${state
 
 # Install/verify CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
 hub_remote_b64="$(base64 <"${lib_dir}/pc_hub/remote.py" | tr -d '\n')"
+# The Mac pull is the only path that moves Mac sessions to the hub (AGENTSVIEW_NO_DAEMON=1 on the Mac),
+# so without --mac-ssh wire it whenever hub:mac-pull-key has installed its ssh alias on the hub.
+if [[ -z ${mac_ssh} ]] && ssh -o BatchMode=yes "${host}" "grep -Fqx '# >>> agentsview-mac (dotfiles-v2 hub:mac-pull-key)' \"\$HOME/.ssh/config\"" 2>/dev/null; then
+	mac_ssh="agentsview-mac"
+	echo "hub:up: no --mac-ssh given; using the hub:mac-pull-key alias ${mac_ssh}" >&2
+fi
 printf -v bins_cmd 'env REMOTE_HOME=%q MAC_SSH=%q MAC_INTERVAL=%q HUB_REMOTE_B64=%q /bin/bash -euo pipefail' "${remote_home}" "${mac_ssh}" "${mac_interval}" "${hub_remote_b64}"
 ssh -o BatchMode=yes "${host}" "${bins_cmd}" <<'REMOTE_BINS'
 cbm_ver="0.12.1"
