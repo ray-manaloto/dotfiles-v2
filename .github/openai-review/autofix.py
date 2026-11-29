@@ -39,6 +39,7 @@ FAILURE_CAUSES = {
     "not-a-diff": "The response was not a bounded Git diff.",
     "sensitive": "The patch contains potentially sensitive text.",
     "does-not-apply": "The patch does not apply cleanly to the reviewed head.",
+    "rejected": "The patch changes files outside the allowlist or makes no valid change.",
 }
 
 

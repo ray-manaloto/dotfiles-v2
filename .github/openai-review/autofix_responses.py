@@ -55,7 +55,8 @@ def generate_patch(prompt, output, key, send=request_json, *, source, head):
         )
     try:
         patch = response_text(reply, preserve_whitespace=True)
-    except ReviewError:
+    except (ReviewError, AttributeError, KeyError, TypeError):
+        # Also a malformed `completed` reply, such as a non-list `output`.
         raise AutofixFailure("empty-output") from None
     if patch.strip() == "No patch":
         return
@@ -70,6 +71,8 @@ def generate_patch(prompt, output, key, send=request_json, *, source, head):
     git(source, "read-tree", head)
     try:
         stage_diff(source, patch.encode("utf-8"), set(sources), head=head)
-    except (ValueError, subprocess.CalledProcessError):
+    except subprocess.CalledProcessError:
         raise AutofixFailure("does-not-apply") from None
+    except ValueError:
+        raise AutofixFailure("rejected") from None
     output.write_text(patch, encoding="utf-8")

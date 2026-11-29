@@ -106,6 +106,7 @@ class AutofixFailureCauseTests(unittest.TestCase):
                 }
             ),
             "not-completed": replying({"status": "failed", "error": secret}),
+            "empty-output": replying({"status": "completed", "output": secret}),
             "not-a-diff": replying(
                 {
                     "status": "completed",
