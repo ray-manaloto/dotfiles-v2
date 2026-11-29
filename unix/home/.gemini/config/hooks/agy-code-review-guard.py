@@ -18,7 +18,7 @@ import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 NANOSECOND_TIMESTAMP_RE = re.compile(
@@ -28,33 +28,55 @@ _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc"})
+DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
 # Markdown that steers agents is behavior, not documentation: a change to it needs review.
 AGENT_INSTRUCTION_NAMES = frozenset(
-    {"agents.md", "claude.md", "gemini.md", "soul.md", "skill.md"}
+    {
+        "agents.md",
+        "claude.md",
+        "claude.local.md",
+        "codex.md",
+        "copilot-instructions.md",
+        "gemini.md",
+        "skill.md",
+        "soul.md",
+    }
 )
+AGENT_INSTRUCTION_NAME_SUFFIXES = (".instructions.md", ".prompt.md")
 AGENT_INSTRUCTION_DIRS = frozenset(
     {
         ".agents",
         ".claude",
         ".codex",
+        ".cursor",
         ".gemini",
+        ".github",
         ".hermes",
         ".opencode",
         ".zcode",
-        "skills",
     }
 )
 
 
 def _is_doc_path(path: str | Path) -> bool:
-    """True only for plain documentation: a doc suffix, not an agent rule, skill or prompt."""
-    pp = Path(path)
+    """True only for plain documentation: a doc suffix, not an agent rule, skill or prompt.
+
+    ``path`` should be repo-relative (git paths, or ``_repo_relative``) so that ancestor
+    directories outside the repository never count.
+    """
+    pp = PurePosixPath(str(path).replace("\\", "/"))
     if pp.suffix.lower() not in DOC_SUFFIXES:
         return False
-    if pp.name.lower() in AGENT_INSTRUCTION_NAMES:
+    name = pp.name.lower()
+    if name in AGENT_INSTRUCTION_NAMES or name.endswith(
+        AGENT_INSTRUCTION_NAME_SUFFIXES
+    ):
         return False
-    return not any(part.lower() in AGENT_INSTRUCTION_DIRS for part in pp.parts[:-1])
+    dirs = [part.lower() for part in pp.parts[:-1]]
+    if any(part in AGENT_INSTRUCTION_DIRS for part in dirs):
+        return False
+    # A skill lives in skills/<name>/...; a flat docs/skills/*.md page stays a doc.
+    return not any(part == "skills" for part in dirs[:-1])
 
 
 EDIT_TOOLS = frozenset(
@@ -1387,13 +1409,31 @@ def _resolve_target_path(target: str, base_cwd: Path) -> Path:
     return (raw if raw.is_absolute() else (base_cwd / raw)).resolve(strict=False)
 
 
+def _repo_relative(p: Path) -> Path:
+    """``p`` relative to its git top level, so ancestors such as ~/.claude/ never count.
+
+    Outside any repository only the file name is kept (an AGENTS.md or SKILL.md is still
+    agent instructions; a plain notes.md is still a doc).
+    """
+    probe = p
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    resolved = _resolve_repo_dirs(probe)
+    if resolved is not None:
+        try:
+            return p.resolve(strict=False).relative_to(resolved[0])
+        except ValueError:
+            pass
+    return Path(p.name)
+
+
 def _is_non_doc_repo_edit(
     target: str, artifact_dir: Path | None, base_cwd: Path
 ) -> bool:
     if not target:
         return False
     p = _resolve_target_path(target, base_cwd)
-    if _is_doc_path(p):
+    if _is_doc_path(_repo_relative(p)):
         return False
     norm = str(p).replace("\\", "/")
     if "/.planning/" in norm or norm.startswith(".planning/"):
@@ -2137,6 +2177,14 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     ], unwrapped_bash
     checks.append("command_parsers_ok")
 
+    assert _is_doc_path("docs/skills/a.md") and _is_doc_path("skills.md")
+    assert _is_doc_path("README.md") and _is_doc_path("notes.txt")
+    assert not _is_doc_path("unix/home/.agents/AGENTS.md")
+    assert not _is_doc_path("unix/home/.agents/skills/x/references/y.md")
+    assert not _is_doc_path("Docs/SKILL.MD") and not _is_doc_path("a/../.claude/x.md")
+    assert not _is_doc_path(".github/copilot-instructions.md")
+    assert not _is_doc_path("x\\.agents\\a.md")
+    assert _repo_relative(Path("/nonexistent-root/.claude/w/docs/a.md")) == Path("a.md")
     assert not _is_non_doc_repo_edit("README.md", None, Path.cwd())
     assert not _is_non_doc_repo_edit(".planning/demo/task_plan.md", None, Path.cwd())
     assert _is_non_doc_repo_edit("tasks/py/check.py", None, Path.cwd())
