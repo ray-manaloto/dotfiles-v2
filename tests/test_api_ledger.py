@@ -785,3 +785,35 @@ def test_signal_exit_maps_to_shell_convention(tmp_path, caps_file, capsys) -> No
         )
         == 128 + signal.SIGTERM
     )
+
+
+def test_self_stop_escalates_to_sigkill_when_child_ignores_sigterm(
+    tmp_path, caps_file, capsys, monkeypatch
+) -> None:
+    """Recheck N1: after a stop race the wrapper must not wait forever on a child that ignores SIGTERM."""
+    real = Ledger.record_start
+    ready = tmp_path / "ignoring-sigterm"
+
+    def stop_then_record(self, pool, run_id, pid):
+        # Wait until the child really ignores SIGTERM, so the test exercises the escalation.
+        deadline = time.monotonic() + 15
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.set_stop(True)
+        return real(self, pool, run_id, pid)
+
+    monkeypatch.setattr(Ledger, "record_start", stop_then_record)
+    monkeypatch.setattr(cli, "SELF_STOP_GRACE_SEC", 0.5)
+    stubborn = [
+        sys.executable,
+        "-I",
+        "-B",
+        "-c",
+        "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "open(sys.argv[1], 'w').close(); time.sleep(60)",
+        str(ready),
+    ]
+    t0 = time.monotonic()
+    _rc, out = _run(tmp_path, caps_file, capsys, "openai", 1, stubborn)
+    assert time.monotonic() - t0 < 20
+    assert out["exit_code"] == -signal.SIGKILL and out["actual_usd"] == 1.0

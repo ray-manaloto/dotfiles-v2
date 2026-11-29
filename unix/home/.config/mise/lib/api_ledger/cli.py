@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated
@@ -36,6 +37,7 @@ from dotfiles_py.time_ns import now_ns_pair
 
 SETTLE_ENV = "API_LEDGER_SETTLE_FILE"
 RUN_ID_ENV = "API_LEDGER_RUN_ID"
+SELF_STOP_GRACE_SEC = 10.0
 
 app = cyclopts.App(name="api-ledger", version_flags=())
 JsonFlag = Annotated[bool, cyclopts.Parameter(name="--json", negative="")]
@@ -150,7 +152,10 @@ def run_cmd(
                 stopped = True
                 errors.append(exc.entry)
             if stopped or pending:
+                # api:stop's sweep may already have passed this run, so the wrapper escalates itself.
                 _killpg(child.pid, signal.SIGTERM)
+                if not _wait_exit_unreaped(child.pid, timeout=SELF_STOP_GRACE_SEC):
+                    _killpg(child.pid, signal.SIGKILL)
             _wait_exit_unreaped(child.pid)
             # Kill whatever the leader left behind in its group before the pid can be reused.
             _killpg(child.pid, signal.SIGKILL)
@@ -221,16 +226,25 @@ def _killpg(pgid: int, signum: int) -> None:
         os.killpg(pgid, signum)
 
 
-def _wait_exit_unreaped(pid: int) -> None:
-    """Block until pid exits but leave it unreaped, so its pid (and group id) cannot be reused yet."""
+def _wait_exit_unreaped(pid: int, timeout: float | None = None) -> bool:
+    """Wait until pid exits but leave it unreaped, so its pid (and group id) cannot be reused yet.
+
+    Returns True once it has exited (or is not our child), False if timeout passed first.
+    """
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
+        flags = os.WEXITED | os.WNOWAIT | (os.WNOHANG if deadline is not None else 0)
         try:
-            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-            return
+            if os.waitid(os.P_PID, pid, flags) is not None:
+                return True
         except InterruptedError:
             continue
         except ChildProcessError:
-            return
+            return True
+        if deadline is not None:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
 
 
 def _spend_response(
@@ -328,7 +342,7 @@ def stop_cmd(
             signalled = []
         else:
             signalled = stop_runs(ledger, grace_sec=grace_sec)
-    except LedgerError as exc:
+    except (LedgerError, OSError) as exc:
         sys.stderr.write(f"api:stop: {exc}\n")
         return 1
     resp = _spend_response(ledger, caps, signalled)
