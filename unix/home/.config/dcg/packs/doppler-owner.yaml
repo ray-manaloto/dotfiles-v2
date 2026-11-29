@@ -59,7 +59,7 @@ destructive_patterns:
       Hand the owner the one-liner instead.
   - name: secret-set-direct
     # Any mention of the script, except the whole-line reads in safe_patterns (secret-set-read).
-    pattern: \bsecret/set\b
+    pattern: \bsecret/set(?![\w.-])
     severity: high
     description: Blocking direct execution of the secret:set task script.
     explanation: >-
@@ -101,7 +101,7 @@ destructive_patterns:
     # A bare `./set` or `<shell> [flags] set` (bash, sh, zsh, dash, ksh, source, `.`), however the directory
     # was reached (cd -P, pushd, env -C, a variable); a globbed relative script (`bash s*`, `./s?t`) on a line that
     # mentions secret is blocked too.
-    pattern: (?:^|[;&|(\s'"`])(?:\./set|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?['"]?set['"]?)(?:\s|$)|secret[^\n]*(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:s[^\s/]*)?[*?\[$'\"\\{]|(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:s[^\s/]*)?[*?\[$'\"\\{][^\n]*secret
+    pattern: (?:^|[;&|(\s'"`])(?:\./set|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?['"]?set['"]?)(?:\s|$)|secret[^\n]*(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:(?:s[^\s/]*)?[*?\[\\{]|s[^\s/]*['"$])|(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:(?:s[^\s/]*)?[*?\[\\{]|s[^\s/]*['"$])[^\n]*secret
     severity: high
     description: Blocking a bare ./set or `bash set`, which runs the secret:set script from the current directory.
     explanation: >-

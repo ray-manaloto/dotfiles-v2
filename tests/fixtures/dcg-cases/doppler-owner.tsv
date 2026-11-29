@@ -171,3 +171,8 @@ deny	bash $D/set;ls
 deny	env -C unix/home/.config/mise/tasks/secret bash -c 'bash ./set FOO'
 deny	mise run secret:set FOO "--owner"	secret-set-owner
 deny	mise run secret:set FOO '--owner'	secret-set-owner
+# Review round 5: ordinary shell -c and doc paths stay allowed; pin which tools count as data.
+allow	bash -c 'doppler secrets --only-names'
+allow	cat docs/secret/set-up.md
+allow	rg usage_owner
+deny	env -C unix/home/.config/mise/tasks/secret bash ./s''et FOO
