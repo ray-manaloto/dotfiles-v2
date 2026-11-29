@@ -3518,3 +3518,53 @@ def test_python_ca_bundle_flags_interpreter_without_certs(
     monkeypatch.delenv("SSL_CERT_FILE")
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     assert doc_mod.check_python_ca_bundle()[0] == []
+
+
+def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
+    """A remote marketplace never appears in `marketplace list`; its installs still count."""
+    doc_mod = _load_task_module("doctor_checks")
+    lib = doc_mod._load_reviewer_plugins_lib(_reviewer_repo(tmp_path))
+    calls: list[list[str]] = []
+
+    def fake_json(argv: list[str]) -> object:
+        calls.append(argv[1:])
+        if argv[1:3] == ["plugin", "marketplace"]:
+            return {"marketplaces": [{"name": "egm"}]}
+        if argv[1:5] == ["plugin", "list", "-m", "openai-curated-remote"]:
+            return {
+                "installed": [
+                    {"pluginId": "coderabbit@openai-curated-remote", "enabled": True},
+                    {"pluginId": "off@openai-curated-remote", "enabled": False},
+                ]
+            }
+        if argv[1:5] == ["plugin", "list", "-m", "egm"]:
+            return {"installed": [{"name": "egm", "marketplaceName": "egm"}]}
+        return None
+
+    orig = lib._json
+    lib._json = fake_json
+    try:
+        installed, names = lib.codex_state("codex")
+    finally:
+        lib._json = orig
+    assert installed == {"coderabbit@openai-curated-remote", "egm@egm"}
+    assert names == {"egm"}
+    assert ["plugin", "list", "-m", "openai-curated-remote", "--json"] in calls
+
+
+def test_real_manifest_declares_codex_coderabbit_for_every_env(tmp_path) -> None:
+    """coderabbit must apply on the Mac host, a Linux host, containers and the VM."""
+    doc_mod = _load_task_module("doctor_checks")
+    lib = doc_mod._load_reviewer_plugins_lib(_reviewer_repo(tmp_path))
+    spec = lib.load_manifest(
+        Path(__file__).resolve().parents[1]
+        / "unix/home/.config/mise/assets/reviewer-plugins.json"
+    )["codex"]
+    ids = [p for p in spec["plugins"] if p.startswith("coderabbit@")]
+    for host in (
+        {"os": "macos", "arch": "arm64", "env": "host"},
+        {"os": "linux", "arch": "amd64", "env": "host"},
+        {"os": "linux", "arch": "arm64", "env": "container"},
+        {"os": "macos", "arch": "arm64", "env": "vm"},
+    ):
+        assert any(lib._applies(spec, p, host) for p in ids), host

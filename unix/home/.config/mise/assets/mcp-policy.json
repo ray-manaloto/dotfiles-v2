@@ -198,7 +198,7 @@
       "kind": "plugin",
       "harnesses": ["codex"],
       "decision": "keep",
-      "reason": "Same CodeRabbit Codex plugin from the remote marketplace, for containers and the VM where the desktop app's openai-curated marketplace is absent. Version 1.1.4 ships one skill (coderabbit-review) and no MCP server or hooks.",
+      "reason": "The same CodeRabbit Codex plugin from the remote marketplace, which every host has (the desktop app's openai-curated exists only on a Mac host with ChatGPT installed). As reviewed at 1.1.4 it ships one skill (coderabbit-review) and no MCP server or hooks.",
       "replacement": "coderabbit CLI for local review"
     },
     {
