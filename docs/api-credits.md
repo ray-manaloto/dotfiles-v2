@@ -90,9 +90,9 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
   pool cap and the group cap under the same lock, and either one can refuse the run. A group that is
   missing, in another pool, or set to `0` or a non-finite number refuses the run. A malformed
   `[groups]` table refuses every group run and makes `api:spend` report an error; runs outside a
-  group are unaffected. `openai-pilot` ($10 a month) is reserved for the D10 item 3 pilot (Decisions
-  triage and the Responses autofix generator); those tasks pass `--group openai-pilot` once they
-  adopt it. `api:spend` lists the groups after the pools, and the doctor row warns at 80% of a group
+  group are unaffected. `openai-pilot` ($10 a month) holds the D10 item 3 pilot (Decisions
+  triage and the Responses autofix generator): `api:triage` and `api:autofix` reserve under it.
+  `api:spend` lists the groups after the pools, and the doctor row warns at 80% of a group
   cap too. Moving a group to another pool drops its earlier spend from the group total, so change a
   group's pool only at a month boundary.
 - **Admission.** Under one file lock, `api:run` reserves the whole `--budget-usd` in that pool's
@@ -120,11 +120,33 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
 `openai-review-auto-…-ready` artifact for the current head (`--head <sha>` picks an earlier reviewed
 head, and `--findings <file>` uses local findings in the same shape instead). It builds the prompt
 with the trusted `autofix.py` from this checkout, then calls `autofix_responses.py` on the Responses
-API under `api:run --pool openai`. The adapter reports no cost, so the whole `--budget-usd` (default
+API under `api:run --pool openai --group openai-pilot`. The adapter reports no cost, so the whole `--budget-usd` (default
 `1.0`) is charged. A 200 KB prompt cap and the 12,000-token output cap bound the worst case at $0.52,
 and a smaller `--budget-usd` is refused. The result is only a patch file, checked against the reviewed
 head; `--out` copies it out only after a successful run, and must not be a symlink. It is never applied,
 committed or pushed. `--dry-run` stops before any OpenAI request.
+
+### Local triage
+
+`mise run api:triage --pr N` returns triaged advisory findings for an open PR's current head, in the
+shape `api:autofix --findings` takes. It picks the path per PR:
+
+- **Reuse ($0).** If CI already reviewed this exact base and head, it copies that `findings.json`. Like
+  the autofix workflow, it takes the newest unexpired `openai-review-auto-<pr>-<base>-<head>-*`
+  artifact by exact name, requires a successful `pull_request_target` run of `openai-pr-review.yml`
+  for that head, and checks the content (PR, base, head, completed triage, findings exactly when
+  `ready`). An `untriaged` artifact, or none, falls through to a local review.
+- **Local.** Otherwise (or with `--local`) it runs the trusted `review.py` from this checkout: the
+  Responses review, then Decisions triage. A first pass with no credentials records the PR's GitHub
+  reads through `gh` and stops at the first OpenAI request, so a PR the reviewer would decline (closed,
+  moved, private without `--allow-private`, too large) costs nothing. The second pass runs under
+  `api:run --pool openai --group openai-pilot` inside the strict-egress `api-review` fnox proxy, serves
+  GitHub reads only from the recording, and fails on any unrecorded one.
+
+The local run settles at the cost metered from OpenAI's reported token usage times 1.25. If any
+OpenAI response lacks usage, or the run fails, the whole `--budget-usd` (default `1.0`) is charged. Four
+review chunks and four Decisions requests bound the worst case at $0.49, so a budget under `0.50` is
+refused. `--dry-run` stops after the free collection pass. Nothing is posted to the PR.
 
 The ledger lives under `$XDG_STATE_HOME/dotfiles-v2/api-ledger/` on each machine. It does not see
 CI workflows (`openai-pr-review.yml`, `openai-pr-autofix.yml`, `claude-pr-review.yml`) or runs on other

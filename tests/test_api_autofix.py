@@ -36,6 +36,10 @@ def test_paid_call_goes_through_the_openai_ledger_and_fnox() -> None:
     assert text.index("usage_dry_run") < run
     assert text.index("max_prompt_bytes))") < run
     assert "-P api-coding --no-defaults proxy run --" in text[run:]
+    # D10 item 3 pilot: autofix and triage share the openai-pilot sub-cap.
+    assert text.startswith(
+        '"${ledger_cli[@]}" run --pool openai --group openai-pilot ', run
+    )
     # The patch is only written: apart from the hint it prints, nothing applies, commits or pushes it.
     body = text.replace("with: git apply --index", "")
     for forbidden in ("git apply", "git commit", "git push", "gh pr create"):
