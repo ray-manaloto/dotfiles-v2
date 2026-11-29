@@ -169,6 +169,12 @@ run = 'if command -v shipkit >/dev/null 2>&1; then shipkit worktree audit --doct
 timeout = "60s"
 hint = "Push or delete each branch named in the WARNING lines; `mise run worktree:audit` classifies them all."
 
+[doctor.checks.api-spend]
+description = "Warn-only, always passes (run `mise run doctor:explain api-spend` to see it): API-credit pools at 80% of their monthly cap, a corrupt ledger, or api:stop in effect (#139)"
+run = 'mise run -q api:spend --doctor || echo "WARNING api-spend: skipped (api:spend could not run; see mise run api:spend)"'
+timeout = "60s"
+hint = "Run `mise run api:spend` for each pool's spend and cap; `mise run api:stop --clear` lifts a stop."
+
 [doctor.checks.mise-version-parity]
 description = "Pinned mise versions match across Dockerfile, tasks/vm/up, tasks/pc/up, env:doctor, CI workflows, AGENTS.md, and configs"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"

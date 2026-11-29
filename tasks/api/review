@@ -50,6 +50,8 @@ cmd+=(--max-turns "${usage_max_turns:-20}" --max-budget-usd "${usage_max_budget_
 if [[ ${usage_dry_run:-false} == "true" ]]; then
 	exec "${cmd[@]}" --dry-run
 fi
+# Validate flags and the prompt file offline first, so a typo never reserves (and charges) a budget.
+"${cmd[@]}" --dry-run >/dev/null || exit 2
 
 # Use this checkout's tracked profile so a worktree runs exactly the reviewed policy.
 fnox_cfg="${repo_root}/unix/home/.config/fnox/api-credit.toml"
@@ -57,8 +59,14 @@ if [[ ! -f ${fnox_cfg} ]]; then
 	echo "api:review: ${fnox_cfg} missing" >&2
 	exit 1
 fi
+# Every paid review goes through the per-pool ledger (#139): its --max-budget-usd is reserved
+# against the anthropic cap first, and the cost claude reports settles it.
+# shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
+. "${lib_dir}/api_ledger/task-env.sh"
 # Claude Code trusts the proxy CA through NODE_EXTRA_CA_CERTS; fnox exports SSL_CERT_FILE.
 # The inner sh expands these inside the proxy, so single quotes are intended.
 # shellcheck disable=SC2016
-exec fnox --non-interactive -c "${fnox_cfg}" -P api-credit --no-defaults proxy run -- \
+exec "${ledger_cli[@]}" run --pool anthropic --budget-usd "${usage_max_budget_usd:-2.0}" --caps "${caps_file}" \
+	--label api:review -- \
+	fnox --non-interactive -c "${fnox_cfg}" -P api-credit --no-defaults proxy run -- \
 	/bin/sh -c 'NODE_EXTRA_CA_CERTS="${NODE_EXTRA_CA_CERTS:-${SSL_CERT_FILE:-}}"; export NODE_EXTRA_CA_CERTS; exec "$@"' sh "${cmd[@]}"

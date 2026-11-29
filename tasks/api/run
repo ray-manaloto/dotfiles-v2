@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Run any paid API command under its pool's monthly cap: reserve, run, settle (issue #139)"
+#USAGE flag "--pool <pool>" required=#true help="Credit pool the command spends" {
+#USAGE   choices "anthropic" "openai" "google"
+#USAGE }
+#USAGE flag "--budget-usd <usd>" required=#true help="Most this run may cost; reserved up front and charged in full unless the child reports its cost"
+#USAGE flag "--label <text>" help="Short label recorded in the ledger"
+#USAGE flag "--json" help="Emit schema-validated ApiRunOutcome JSON"
+#USAGE arg "<cmd>" var=#true help="Command to run (put it after --)"
+set -euo pipefail
+# shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
+. "$(cd "$(dirname "$0")/../.." && pwd -P)/unix/home/.config/mise/lib/api_ledger/task-env.sh"
+
+cmd=()
+eval "cmd=(${usage_cmd:?})"
+args=(run --pool "${usage_pool:?}" --budget-usd "${usage_budget_usd:?}" --caps "${caps_file}")
+[[ -n ${usage_label:-} ]] && args+=(--label "${usage_label}")
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+exec "${ledger_cli[@]}" "${args[@]}" -- "${cmd[@]}"

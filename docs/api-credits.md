@@ -14,7 +14,7 @@ and per-run costs stay out of the repo.
 - Do not spend credits just because a grant is about to expire.
 - Roll out in this order:
   1. [#139](https://github.com/ray-manaloto/dotfiles-v2/issues/139): a per-pool ledger, a monthly cap
-     and `api:stop`. No standing run starts until this ships.
+     and `api:stop` (shipped; see [Ledger, caps and stopping](#ledger-caps-and-stopping)).
   2. Anthropic Message Batches for read-only bulk work: KB drafts, transcript mining, eval sweeps.
   3. OpenAI Decisions triage, and the PR autofix generator moved from Codex to a direct Responses call.
      The pilot cap is $1 per PR and $10 per month, and a person merges every fix.
@@ -68,6 +68,43 @@ that path
 ([antigravity-cli#893](https://github.com/google-antigravity/antigravity-cli/issues/893),
 [#1310](https://github.com/google-antigravity/antigravity-cli/issues/1310)), so check the guards before
 relying on them.
+
+## Ledger, caps and stopping
+
+Every local paid run goes through one admission path, `mise run api:run`. `api:review` and `api:code`
+call it for you. Any other paid script, such as a batch job or a one-off research run, has to be
+started through it:
+
+```sh
+mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I -B batch.py
+```
+
+- **Caps.** `unix/home/.config/mise/assets/api/caps.toml` sets each pool's standing monthly cap in USD.
+  `0` turns a pool off, and a missing or invalid file refuses every run. Only the owner changes it.
+  Each checkout reads its own copy while the ledger is per machine, so a cap change is a reviewed
+  commit like any other.
+- **Admission.** Under one file lock, `api:run` reserves the whole `--budget-usd` in that pool's
+  ledger for the current UTC month. It refuses the run if the reservation would pass the cap, if
+  `api:stop` is in effect, or if the ledger is locked, unreadable or corrupt.
+- **Settlement.** A child that exits 0 can write its real cost as `{"usd": N}` to
+  `$API_LEDGER_SETTLE_FILE`. `api:review` does this when `claude -p` reports a positive cost. The
+  whole budget is charged instead when there is no report, the report is not a finite non-negative
+  number, the file is a symlink, or the child failed or was killed. A run that dies before settling
+  keeps its whole reservation, so the ledger can over-count but never under-count. Spend counts in the
+  UTC month of the reservation, even when the run finishes in the next month. When the child exits,
+  anything it left running in its process group is killed.
+- **Stopping.** `mise run api:stop` refuses new runs and sends SIGTERM, then SIGKILL after
+  `--grace-sec`, to every live run's process group. It matches on pid and process start time, so a
+  reused pid is never signalled. It still works when the ledger has damaged lines or the lock is
+  stuck, and a run that starts while the stop is being set kills itself. `mise run api:stop --clear`
+  lets runs start again.
+- **Spend.** `mise run api:spend` prints each pool's settled and reserved spend against its cap. The
+  warn-only `api-spend` doctor row flags a pool at 80% of its cap, a stop in effect, or an unreadable
+  ledger.
+
+The ledger lives under `$XDG_STATE_HOME/dotfiles-v2/api-ledger/` on each machine. It does not see
+CI workflows (`openai-pr-review.yml`, `openai-pr-autofix.yml`, `claude-pr-review.yml`) or runs on other
+hosts. Bound those with each provider's project budget or spend limit.
 
 ## Checking a balance
 

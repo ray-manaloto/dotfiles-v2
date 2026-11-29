@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Show each API-credit pool's spend against its monthly cap (issue #139)"
+#USAGE flag "--doctor" help="Warn-only output for mise doctor: WARNING lines, always exit 0"
+#USAGE flag "--json" help="Emit schema-validated ApiSpendResponse JSON"
+set -euo pipefail
+# shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
+. "$(cd "$(dirname "$0")/../.." && pwd -P)/unix/home/.config/mise/lib/api_ledger/task-env.sh"
+
+args=(spend --caps "${caps_file}")
+[[ ${usage_doctor:-false} == "true" ]] && args+=(--doctor)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+exec "${ledger_cli[@]}" "${args[@]}"

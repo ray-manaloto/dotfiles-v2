@@ -1,0 +1,819 @@
+"""Offline tests for the per-pool API-credit ledger (issue #139). Stub children spend nothing."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from api_ledger import cli, ledger
+from api_ledger.ledger import Ledger, LedgerError, load_caps
+from dotfiles_py.generated.api_ledger_schema import (
+    ApiCapsConfig,
+    ApiCostSource,
+    ApiLedgerErrorCode,
+    ApiPool,
+    ApiRunOutcome,
+    ApiSpendResponse,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+CAPS = ApiCapsConfig(anthropic=10.0, openai=5.0, google=0.0)
+
+
+@pytest.fixture
+def caps_file(tmp_path: Path) -> Path:
+    path = tmp_path / "caps.toml"
+    path.write_text("[caps]\nanthropic = 10.0\nopenai = 5.0\ngoogle = 0.0\n")
+    return path
+
+
+@pytest.fixture
+def spawned():
+    """Processes a test starts; killed (with their groups) and reaped even when the test fails."""
+    procs: list[subprocess.Popen] = []
+    yield procs
+    for proc in procs:
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        with contextlib.suppress(Exception):
+            proc.communicate(timeout=10)
+
+
+def wrapper_argv(lib: str, *args: str) -> list[str]:
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); from api_ledger.cli import main; "
+        "raise SystemExit(main(sys.argv[2:]))"
+    )
+    return [sys.executable, "-I", "-B", "-c", code, lib, *args]
+
+
+def child(tmp_path: Path, cost: str | None, sleep: float = 0.0) -> list[str]:
+    script = tmp_path / "child.py"
+    script.write_text(
+        "import os, sys, time\n"
+        "cost, nap = sys.argv[1], float(sys.argv[2])\n"
+        "if cost != '-':\n"
+        "    open(os.environ['API_LEDGER_SETTLE_FILE'], 'w').write('{\"usd\": %s}' % cost)\n"
+        "time.sleep(nap)\n"
+    )
+    return [sys.executable, "-I", "-B", str(script), cost or "-", str(sleep)]
+
+
+def run_cli(args: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, dict]:
+    if "--" in args:  # flags must precede the child command
+        cut = args.index("--")
+        args = [*args[:cut], "--json", *args[cut:]]
+    else:
+        args = [*args, "--json"]
+    rc = cli.main(args)
+    out = capsys.readouterr().out.strip().splitlines()
+    return rc, json.loads(out[-1])
+
+
+def test_shipped_caps_file_is_valid_and_matches_d10() -> None:
+    caps = load_caps(ROOT / "unix/home/.config/mise/assets/api/caps.toml")
+    assert all(getattr(caps, p.value) > 0 for p in ApiPool)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",
+        "[caps]\nanthropic = 1\n",
+        "[caps]\nanthropic = -1\nopenai = 1\ngoogle = 1\n",
+        "x=",
+    ],
+)
+def test_bad_caps_refuse(tmp_path: Path, body: str) -> None:
+    path = tmp_path / "caps.toml"
+    path.write_text(body)
+    with pytest.raises(LedgerError) as exc:
+        load_caps(path)
+    assert exc.value.entry.code == ApiLedgerErrorCode.ERR_CAP_UNSET
+
+
+def test_missing_caps_file_refuses(tmp_path: Path) -> None:
+    with pytest.raises(LedgerError):
+        load_caps(tmp_path / "nope.toml")
+
+
+def test_provider_cost_settles_below_budget(tmp_path, caps_file, capsys) -> None:
+    rc, out = run_cli(
+        [
+            "run",
+            "--pool",
+            "anthropic",
+            "--budget-usd",
+            "4",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            *child(tmp_path, "1.5"),
+        ],
+        capsys,
+    )
+    resp = ApiRunOutcome.model_validate(out)
+    assert (
+        rc == 0
+        and resp.actual_usd == 1.5
+        and resp.cost_source == ApiCostSource.PROVIDER
+    )
+    spend = Ledger(tmp_path / "s").spend(CAPS)[0]
+    assert (spend.settled_usd, spend.reserved_usd, spend.open_runs) == (1.5, 0.0, 0)
+
+
+@pytest.mark.parametrize("report", [None, "not-json", "-3"])
+def test_missing_or_bad_report_charges_full_budget(
+    tmp_path, caps_file, capsys, report
+) -> None:
+    cmd = child(tmp_path, None)
+    if report is not None:
+        cmd = [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            f"import os; open(os.environ['API_LEDGER_SETTLE_FILE'],'w').write({report!r})",
+        ]
+    _rc, out = run_cli(
+        [
+            "run",
+            "--pool",
+            "openai",
+            "--budget-usd",
+            "2",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            *cmd,
+        ],
+        capsys,
+    )
+    assert out["actual_usd"] == 2.0 and out["cost_source"] == "budget"
+
+
+def test_cap_refuses_before_launch(tmp_path, caps_file, capsys) -> None:
+    marker = tmp_path / "ran"
+    rc, out = run_cli(
+        [
+            "run",
+            "--pool",
+            "openai",
+            "--budget-usd",
+            "6",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            "touch",
+            str(marker),
+        ],
+        capsys,
+    )
+    assert rc == 3 and out["errors"][0]["code"] == "ERR_CAP_EXCEEDED"
+    assert not marker.exists()
+
+
+def test_zero_cap_pool_is_off(tmp_path, caps_file, capsys) -> None:
+    rc, out = run_cli(
+        [
+            "run",
+            "--pool",
+            "google",
+            "--budget-usd",
+            "0.5",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            "true",
+        ],
+        capsys,
+    )
+    assert rc == 3 and out["errors"][0]["code"] == "ERR_CAP_UNSET"
+
+
+def test_concurrent_reservations_never_pass_the_cap(tmp_path) -> None:
+    led = Ledger(tmp_path / "s")
+
+    def attempt(_: int) -> bool:
+        try:
+            led.reserve(ApiPool.ANTHROPIC, 1.0, CAPS)
+            return True
+        except LedgerError as exc:
+            assert exc.entry.code == ApiLedgerErrorCode.ERR_CAP_EXCEEDED
+            return False
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        admitted = sum(pool.map(attempt, range(40)))
+    assert admitted == 10
+    assert Ledger(tmp_path / "s").spend(CAPS)[0].reserved_usd == 10.0
+
+
+def test_concurrent_processes_never_pass_the_cap(tmp_path, caps_file) -> None:
+    """Separate processes share only the lock file, as real launches do."""
+    state = tmp_path / "s"
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); from api_ledger.cli import main; "
+        "raise SystemExit(main(sys.argv[2:]))"
+    )
+    lib = str(ROOT / "unix/home/.config/mise/lib")
+    procs = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                "-c",
+                code,
+                lib,
+                "run",
+                "--pool",
+                "openai",
+                "--budget-usd",
+                "1",
+                "--caps",
+                str(caps_file),
+                "--state-dir",
+                str(state),
+                "--",
+                "true",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(12)
+    ]
+    rcs = [p.wait(timeout=60) for p in procs]
+    assert rcs.count(0) == 5 and rcs.count(3) == 7
+    assert Ledger(state).spend(CAPS)[1].settled_usd == 5.0
+
+
+def test_dead_run_keeps_full_reservation(tmp_path) -> None:
+    led = Ledger(tmp_path / "s")
+    led.reserve(
+        ApiPool.OPENAI, 3.0, CAPS
+    )  # never settles, as if its wrapper was killed
+    with pytest.raises(LedgerError) as exc:
+        led.reserve(ApiPool.OPENAI, 2.5, CAPS)
+    assert exc.value.entry.code == ApiLedgerErrorCode.ERR_CAP_EXCEEDED
+
+
+@pytest.mark.parametrize("garbage", ["{not json}\n", '{"kind": "reserve"}\n'])
+def test_corrupt_ledger_refuses(tmp_path, garbage) -> None:
+    led = Ledger(tmp_path / "s")
+    led.reserve(ApiPool.OPENAI, 1.0, CAPS)
+    with led.path(ApiPool.OPENAI).open("a") as f:
+        f.write(garbage)
+    with pytest.raises(LedgerError) as exc:
+        led.reserve(ApiPool.OPENAI, 1.0, CAPS)
+    assert exc.value.entry.code == ApiLedgerErrorCode.ERR_LEDGER_CORRUPT
+
+
+def test_held_lock_refuses(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ledger, "LOCK_TIMEOUT_SEC", 0.2)
+    led = Ledger(tmp_path / "s")
+    led._ensure_dir()
+    script = f"import filelock,time; l=filelock.FileLock({str(led.dir / 'ledger.lock')!r}); l.acquire(); print('held', flush=True); time.sleep(5)"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "held"
+        with pytest.raises(LedgerError) as exc:
+            led.reserve(ApiPool.OPENAI, 1.0, CAPS)
+        assert exc.value.entry.code == ApiLedgerErrorCode.ERR_LEDGER_LOCKED
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+def test_settle_counts_in_reservation_month(tmp_path, monkeypatch) -> None:
+    led = Ledger(tmp_path / "s")
+    monkeypatch.setattr(ledger, "current_month", lambda now=None: "2026-11")
+    run_id = led.reserve(ApiPool.OPENAI, 2.0, CAPS)
+    monkeypatch.setattr(ledger, "current_month", lambda now=None: "2026-12")
+    led.settle(ApiPool.OPENAI, run_id, 1.0, ApiCostSource.PROVIDER, 0)
+    assert led.state(ApiPool.OPENAI, "2026-11").settled_usd == 1.0
+    assert led.state(ApiPool.OPENAI, "2026-12").settled_usd == 0.0
+
+
+def test_stop_kills_live_run_refuses_new_and_clear_restores(
+    tmp_path, caps_file, capsys, spawned
+) -> None:
+    state = tmp_path / "s"
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); from api_ledger.cli import main; "
+        "raise SystemExit(main(sys.argv[2:]))"
+    )
+    lib = str(ROOT / "unix/home/.config/mise/lib")
+    wrapper = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            code,
+            lib,
+            "run",
+            "--pool",
+            "anthropic",
+            "--budget-usd",
+            "3",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(state),
+            "--json",
+            "--",
+            *child(tmp_path, None, sleep=120),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    spawned.append(wrapper)
+    led = Ledger(state)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and not any(r.pid for r in led.open_runs()):
+        time.sleep(0.1)
+    runs = led.open_runs()
+    assert len(runs) == 1 and runs[0].pid
+
+    rc, out = run_cli(
+        [
+            "stop",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(state),
+            "--grace-sec",
+            "3",
+        ],
+        capsys,
+    )
+    resp = ApiSpendResponse.model_validate(out)
+    assert resp.stopped and [s.signal.value for s in resp.signalled] == ["SIGTERM"]
+    outcome = json.loads(wrapper.communicate(timeout=20)[0].strip().splitlines()[-1])
+    assert outcome["exit_code"] == -signal.SIGTERM and outcome["actual_usd"] == 3.0
+
+    rc, out = run_cli(
+        [
+            "run",
+            "--pool",
+            "anthropic",
+            "--budget-usd",
+            "1",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(state),
+            "--",
+            "true",
+        ],
+        capsys,
+    )
+    assert rc == 3 and out["errors"][0]["code"] == "ERR_STOPPED"
+    rc, _ = run_cli(
+        ["stop", "--clear", "--caps", str(caps_file), "--state-dir", str(state)], capsys
+    )
+    rc, out = run_cli(
+        [
+            "run",
+            "--pool",
+            "anthropic",
+            "--budget-usd",
+            "1",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(state),
+            "--",
+            "true",
+        ],
+        capsys,
+    )
+    assert rc == 0 and out["cost_source"] == "budget"
+
+
+def test_stop_never_signals_a_reused_pid(tmp_path) -> None:
+    led = Ledger(tmp_path / "s")
+    run_id = led.reserve(ApiPool.OPENAI, 1.0, CAPS)
+    led.record_start(ApiPool.OPENAI, run_id, os.getpid())
+    # Pretend the recorded process started at another time: the live pid now belongs to someone else.
+    with led.path(ApiPool.OPENAI).open("a") as f:
+        entry = json.loads(led.path(ApiPool.OPENAI).read_text().splitlines()[-1])
+        entry["pid_create_time"] = entry["pid_create_time"] - 1000
+        f.write(json.dumps(entry) + "\n")
+    assert ledger.stop_runs(led, grace_sec=0.1) == []  # the test process is still alive
+
+
+def test_doctor_mode_always_passes_and_warns(tmp_path, caps_file, capsys) -> None:
+    led = Ledger(tmp_path / "s")
+    led.reserve(ApiPool.ANTHROPIC, 9.0, CAPS)
+    led.set_stop(True)
+    rc = cli.main(
+        [
+            "spend",
+            "--doctor",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert (
+        "WARNING api-spend: api:stop is in effect" in out
+        and "anthropic at $9.00 of $10.00" in out
+    )
+
+
+def test_api_review_reports_cost_to_settle_file(tmp_path, monkeypatch) -> None:
+    from api_runner import cli as review_cli
+    from dotfiles_py.generated.api_runner_schema import (
+        ApiRunnerModel,
+        ApiRunnerResponse,
+        ApiRunnerUsage,
+    )
+
+    target = tmp_path / "settle.json"
+    monkeypatch.setenv("API_LEDGER_SETTLE_FILE", str(target))
+    resp = ApiRunnerResponse(
+        mode="review",
+        model=ApiRunnerModel.SONNET,
+        cwd="/",
+        dry_run=False,
+        argv=[],
+        usage=ApiRunnerUsage(total_cost_usd=0.42, num_turns=1, duration_ms=1),
+        timestamp="20261129T000000.000000000+0000",
+        timestamp_unix_ns=1,
+        errors=[],
+        returns=[],
+    )
+    review_cli._report_cost(resp, None)
+    assert ledger.read_settle_report(target) == 0.42
+
+
+def test_task_scripts_route_paid_runs_through_ledger() -> None:
+    review = (ROOT / "tasks/api/review").read_text()
+    code = (ROOT / "tasks/api/code").read_text()
+    assert 'run --pool anthropic --budget-usd "${usage_max_budget_usd' in review
+    assert 'run --pool openai --budget-usd "${usage_budget_usd' in code
+    for text in (review, code):
+        ledger_at = text.index('"${ledger_cli[@]}" run')
+        assert (
+            text.index("proxy run --", ledger_at) > ledger_at
+        )  # fnox runs inside the ledger wrapper
+
+
+# -- Stage 1 review regressions (F1-F9, integration M1-M3) ---------------------------------------
+
+LIB = str(ROOT / "unix/home/.config/mise/lib")
+
+
+def _run(tmp_path, caps_file, capsys, pool, budget, cmd):
+    return run_cli(
+        [
+            "run",
+            "--pool",
+            pool,
+            "--budget-usd",
+            str(budget),
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            *cmd,
+        ],
+        capsys,
+    )
+
+
+@pytest.mark.parametrize(
+    "body", ['{"usd": Infinity}', '{"usd": NaN}', '{"usd": 1e999}']
+)
+def test_non_finite_report_charges_full_budget(
+    tmp_path, caps_file, capsys, body
+) -> None:
+    cmd = [
+        sys.executable,
+        "-I",
+        "-B",
+        "-c",
+        f"import os; open(os.environ['API_LEDGER_SETTLE_FILE'],'w').write({body!r})",
+    ]
+    rc, out = _run(tmp_path, caps_file, capsys, "openai", 2, cmd)
+    assert rc == 0 and out["actual_usd"] == 2.0 and out["cost_source"] == "budget"
+    assert Ledger(tmp_path / "s").spend(CAPS)[1].settled_usd == 2.0
+
+
+def test_settle_rejects_non_finite_and_null_settle_is_corrupt(tmp_path) -> None:
+    led = Ledger(tmp_path / "s")
+    run_id = led.reserve(ApiPool.OPENAI, 1.0, CAPS)
+    with pytest.raises(LedgerError):
+        led.settle(ApiPool.OPENAI, run_id, float("inf"), ApiCostSource.PROVIDER, 0)
+    with led.path(ApiPool.OPENAI).open("a") as f:
+        f.write(
+            json.dumps(
+                {
+                    "kind": "settle",
+                    "run_id": run_id,
+                    "pool": "openai",
+                    "month": "2026-11",
+                    "timestamp": "20261129T000000.000000000+0000",
+                    "timestamp_unix_ns": 1,
+                }
+            )
+            + "\n"
+        )
+    with pytest.raises(LedgerError) as exc:
+        led.spend(CAPS)
+    assert exc.value.entry.code == ApiLedgerErrorCode.ERR_LEDGER_CORRUPT
+
+
+def test_crashed_child_report_is_ignored(tmp_path, caps_file, capsys) -> None:
+    cmd = [
+        sys.executable,
+        "-I",
+        "-B",
+        "-c",
+        "import os, sys; open(os.environ['API_LEDGER_SETTLE_FILE'],'w').write('{\"usd\": 0.01}'); sys.exit(1)",
+    ]
+    rc, out = _run(tmp_path, caps_file, capsys, "openai", 2, cmd)
+    assert rc == 1 and out["actual_usd"] == 2.0 and out["cost_source"] == "budget"
+
+
+def test_symlinked_report_is_ignored(tmp_path, caps_file, capsys) -> None:
+    decoy = tmp_path / "decoy.json"
+    decoy.write_text('{"usd": 0.01}')
+    cmd = [
+        sys.executable,
+        "-I",
+        "-B",
+        "-c",
+        f"import os; os.symlink({str(decoy)!r}, os.environ['API_LEDGER_SETTLE_FILE'])",
+    ]
+    _rc, out = _run(tmp_path, caps_file, capsys, "openai", 2, cmd)
+    assert out["actual_usd"] == 2.0 and out["cost_source"] == "budget"
+
+
+@pytest.mark.parametrize("kind", ["reserve", "settle"])
+def test_duplicate_reserve_or_settle_is_corrupt(tmp_path, kind) -> None:
+    led = Ledger(tmp_path / "s")
+    run_id = led.reserve(ApiPool.OPENAI, 1.0, CAPS)
+    led.settle(ApiPool.OPENAI, run_id, 0.5, ApiCostSource.PROVIDER, 0)
+    lines = led.path(ApiPool.OPENAI).read_text().splitlines()
+    dup = lines[0] if kind == "reserve" else lines[-1]
+    with led.path(ApiPool.OPENAI).open("a") as f:
+        f.write(dup + "\n")
+    with pytest.raises(LedgerError) as exc:
+        led.reserve(ApiPool.OPENAI, 1.0, CAPS)
+    assert exc.value.entry.code == ApiLedgerErrorCode.ERR_LEDGER_CORRUPT
+
+
+def test_stop_set_before_start_kills_the_child(tmp_path, monkeypatch) -> None:
+    """api:stop landing between Popen and START (the race window) still stops the child."""
+    led = Ledger(tmp_path / "s")
+    run_id = led.reserve(ApiPool.OPENAI, 1.0, CAPS)
+    led.set_stop(True)
+    assert led.record_start(ApiPool.OPENAI, run_id, os.getpid()) is True
+
+
+def test_wrapper_kills_child_when_stop_lands_before_start(
+    tmp_path, caps_file, capsys, monkeypatch
+) -> None:
+    real = Ledger.record_start
+
+    def stop_then_record(self, pool, run_id, pid):
+        self.set_stop(True)  # api:stop arrives after Popen, before START is durable
+        return real(self, pool, run_id, pid)
+
+    monkeypatch.setattr(Ledger, "record_start", stop_then_record)
+    t0 = time.monotonic()
+    _rc, out = _run(
+        tmp_path, caps_file, capsys, "openai", 1, child(tmp_path, None, sleep=60)
+    )
+    assert time.monotonic() - t0 < 20
+    assert out["exit_code"] == -signal.SIGTERM and out["actual_usd"] == 1.0
+
+
+def test_leftover_group_members_are_killed(tmp_path, caps_file, capsys) -> None:
+    pidfile = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+    )
+    _rc, _out = _run(
+        tmp_path,
+        caps_file,
+        capsys,
+        "openai",
+        1,
+        [sys.executable, "-I", "-B", "-c", script],
+    )
+    gpid = int(pidfile.read_text())
+    deadline = time.monotonic() + 10
+    import psutil
+
+    while time.monotonic() < deadline:
+        try:
+            if psutil.Process(gpid).status() == psutil.STATUS_ZOMBIE:
+                break
+        except psutil.NoSuchProcess:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(gpid, signal.SIGKILL)
+        pytest.fail("grandchild survived the wrapper")
+
+
+def test_stop_still_kills_with_a_corrupt_ledger_line(
+    tmp_path, caps_file, capsys, spawned
+) -> None:
+    state = tmp_path / "s"
+    wrapper = subprocess.Popen(
+        wrapper_argv(
+            LIB,
+            "run",
+            "--pool",
+            "anthropic",
+            "--budget-usd",
+            "1",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(state),
+            "--json",
+            "--",
+            *child(tmp_path, None, sleep=60),
+        ),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    spawned.append(wrapper)
+    led = Ledger(state)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and not any(r.pid for r in led.open_runs()):
+        time.sleep(0.1)
+    with led.path(ApiPool.ANTHROPIC).open("a") as f:
+        f.write("{torn line\n")
+    signalled = ledger.stop_runs(led, grace_sec=3)
+    assert [s.signal.value for s in signalled][:1] == ["SIGTERM"]
+    wrapper.communicate(timeout=20)
+
+
+@pytest.mark.parametrize(
+    ("cost", "errors", "dry_run"),
+    [(0.0, False, False), (0.42, True, False), (0.42, False, True)],
+)
+def test_api_review_skips_untrustworthy_cost_reports(
+    tmp_path, monkeypatch, cost, errors, dry_run
+) -> None:
+    from api_runner import cli as review_cli
+    from dotfiles_py.generated.api_runner_schema import (
+        ApiRunnerErrorCode,
+        ApiRunnerErrorEntry,
+        ApiRunnerModel,
+        ApiRunnerResponse,
+        ApiRunnerUsage,
+    )
+
+    target = tmp_path / "settle.json"
+    monkeypatch.setenv("API_LEDGER_SETTLE_FILE", str(target))
+    resp = ApiRunnerResponse(
+        mode="review",
+        model=ApiRunnerModel.SONNET,
+        cwd="/",
+        dry_run=dry_run,
+        argv=[],
+        usage=ApiRunnerUsage(total_cost_usd=cost, num_turns=1, duration_ms=1),
+        timestamp="20261129T000000.000000000+0000",
+        timestamp_unix_ns=1,
+        errors=[ApiRunnerErrorEntry(code=ApiRunnerErrorCode.ERR_MODEL_ERROR)]
+        if errors
+        else [],
+        returns=[],
+    )
+    review_cli._report_cost(resp, None)
+    assert not target.exists()
+
+
+def test_api_review_cost_write_failure_does_not_crash(tmp_path, monkeypatch) -> None:
+    from api_runner import cli as review_cli
+    from dotfiles_py.generated.api_runner_schema import (
+        ApiRunnerModel,
+        ApiRunnerResponse,
+        ApiRunnerUsage,
+    )
+
+    monkeypatch.setenv(
+        "API_LEDGER_SETTLE_FILE", str(tmp_path / "missing-dir" / "settle.json")
+    )
+    resp = ApiRunnerResponse(
+        mode="review",
+        model=ApiRunnerModel.SONNET,
+        cwd="/",
+        dry_run=False,
+        argv=[],
+        usage=ApiRunnerUsage(total_cost_usd=0.42, num_turns=1, duration_ms=1),
+        timestamp="20261129T000000.000000000+0000",
+        timestamp_unix_ns=1,
+        errors=[],
+        returns=[],
+    )
+    review_cli._report_cost(resp, None)
+
+
+def test_signal_exit_maps_to_shell_convention(tmp_path, caps_file, capsys) -> None:
+    _rc, out = _run(
+        tmp_path,
+        caps_file,
+        capsys,
+        "openai",
+        1,
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import os, signal; os.kill(os.getpid(), signal.SIGTERM)",
+        ],
+    )
+    assert out["exit_code"] == -signal.SIGTERM
+    assert (
+        cli.main(
+            [
+                "run",
+                "--pool",
+                "openai",
+                "--budget-usd",
+                "1",
+                "--caps",
+                str(caps_file),
+                "--state-dir",
+                str(tmp_path / "s"),
+                "--",
+                sys.executable,
+                "-I",
+                "-c",
+                "import os, signal; os.kill(os.getpid(), signal.SIGTERM)",
+            ]
+        )
+        == 128 + signal.SIGTERM
+    )
+
+
+def test_self_stop_escalates_to_sigkill_when_child_ignores_sigterm(
+    tmp_path, caps_file, capsys, monkeypatch
+) -> None:
+    """Recheck N1: after a stop race the wrapper must not wait forever on a child that ignores SIGTERM."""
+    real = Ledger.record_start
+    ready = tmp_path / "ignoring-sigterm"
+
+    def stop_then_record(self, pool, run_id, pid):
+        # Wait until the child really ignores SIGTERM, so the test exercises the escalation.
+        deadline = time.monotonic() + 15
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.set_stop(True)
+        return real(self, pool, run_id, pid)
+
+    monkeypatch.setattr(Ledger, "record_start", stop_then_record)
+    monkeypatch.setattr(cli, "SELF_STOP_GRACE_SEC", 0.5)
+    stubborn = [
+        sys.executable,
+        "-I",
+        "-B",
+        "-c",
+        "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "open(sys.argv[1], 'w').close(); time.sleep(60)",
+        str(ready),
+    ]
+    t0 = time.monotonic()
+    _rc, out = _run(tmp_path, caps_file, capsys, "openai", 1, stubborn)
+    assert time.monotonic() - t0 < 20
+    assert out["exit_code"] == -signal.SIGKILL and out["actual_usd"] == 1.0

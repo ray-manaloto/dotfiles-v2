@@ -104,10 +104,11 @@
     decision D10 (refines D8): standing monthly API-credit caps per pool, staged.
     Read-only or advisory runs under a pool's cap, logged and stoppable, need no
     per-run approval. Write-capable coding stays on subscriptions. **Shipped:**
-    coverage rules in `docs/api-credits.md` (`ec6eb34`, PR `#214`). **Remaining:**
-    [#139](https://github.com/ray-manaloto/dotfiles-v2/issues/139) ledger, cap and
-    `api:stop` first; then Anthropic Batch; then OpenAI Decisions triage and a
-    Responses autofix generator; then a capped Gemini key.
+    coverage rules in `docs/api-credits.md` (`ec6eb34`, PR `#214`);
+    [#139](https://github.com/ray-manaloto/dotfiles-v2/issues/139) per-pool ledger,
+    monthly caps (`assets/api/caps.toml`), `api:run`, `api:spend` and `api:stop`.
+    **Remaining:** Anthropic Batch; then OpenAI Decisions triage and a Responses
+    autofix generator; then a capped Gemini key.
 - [ ] **Follow-up (Option A cutover, `@vercel/board@0.55.0`, schema-first
   Python & self-healing `/learn`):**
   - [x] [#9](https://github.com/ray-manaloto/dotfiles-v2/issues/9) Execute
