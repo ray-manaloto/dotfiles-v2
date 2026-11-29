@@ -935,3 +935,25 @@ def test_review_report_round_ordering_and_trailing_markup(
     else:
         with pytest.raises(RuntimeError, match=error):
             guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [
+        "- HIGH: real bug, cf [nit] style",
+        "- [low] x also [high] y",
+    ],
+)
+def test_review_report_takes_highest_severity_on_a_line(finding: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{finding}\nOpen CRITICAL/HIGH/MEDIUM: 0\n"
+    with pytest.raises(RuntimeError, match="line 4"):
+        guard._check_review_findings("r.md", text)
+
+
+def test_review_report_accepts_fixed_in_sha_and_bulleted_open_line() -> None:
+    guard = _load_guard()
+    guard._check_review_findings(
+        "r.md",
+        f"{_REPORT_HEAD}## Round 1\n- [high] a -- fixed in abc1234\n- Open CRITICAL/HIGH/MEDIUM: 0\n",
+    )

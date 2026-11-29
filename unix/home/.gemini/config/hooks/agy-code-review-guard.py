@@ -105,10 +105,12 @@ REVIEW_FINDING_RES = (
     ),
 )
 REVIEW_DISPOSITION_RE = re.compile(
-    r"(?:--|—)\s*(?:fixed\s+`?[0-9a-f]{7,40}|rejected:\s*.*[A-Za-z].*?)[\s`*_.)\]]*$",
+    r"(?:--|—)\s*(?:fixed\s+(?:in\s+)?`?[0-9a-f]{7,40}|rejected:\s*.*[A-Za-z].*?)[\s`*_.)\]]*$",
     re.IGNORECASE,
 )
-REVIEW_OPEN_RE = re.compile(r"^\s*Open CRITICAL/HIGH/MEDIUM:\s*(\d+)\b", re.MULTILINE)
+REVIEW_OPEN_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?\**Open CRITICAL/HIGH/MEDIUM:\s*(\d+)\b", re.MULTILINE
+)
 REVIEW_IMPORTANT = frozenset(
     {"critical", "high", "medium", "important", "major", "blocker"}
 )
@@ -760,14 +762,15 @@ def _check_review_findings(rel: str, text: str) -> None:
             continue
         if idx <= last_start:
             continue
-        sev = ""
-        for pattern in REVIEW_FINDING_RES:
-            found = pattern.search(line)
-            if found:
-                sev = found.group(1).lower()
-                break
-        if sev not in REVIEW_IMPORTANT:
+        sevs = {
+            found.group(1).lower()
+            for pattern in REVIEW_FINDING_RES
+            for found in pattern.finditer(line)
+        }
+        important = sorted(sevs & REVIEW_IMPORTANT)
+        if not important:
             continue
+        sev = important[0]
         if not REVIEW_DISPOSITION_RE.search(line):
             undisposed.append((idx + 1, sev, line.strip()))
     if undisposed:
