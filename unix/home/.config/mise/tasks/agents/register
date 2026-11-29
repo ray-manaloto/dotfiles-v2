@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#MISE description="Register a guest for host-written secret files and print the folder to mount read-only"
+#USAGE arg "<name>" help="Container or VM name"
+#USAGE arg "<repo>" help="owner/repo the guest's GitHub token is limited to"
+#USAGE flag "--unregister" help="Remove the guest's folder instead (after its container or VM is gone)"
+set -euo pipefail
+# Replaces `agent-secrets register|unregister`. The folder lives under ~/.local/state/agent-secrets/<name>;
+# agents:secrets-write fills it now and its timer keeps the GitHub token fresh. bash 3.2 compatible.
+umask 077
+name="${usage_name:?}"
+repo="${usage_repo:?}"
+state="${HOME}/.local/state/agent-secrets"
+[[ ${name} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || {
+	echo "agents:register: bad name: ${name}" >&2
+	exit 1
+}
+[[ ${repo} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || {
+	echo "agents:register: bad repository: ${repo}" >&2
+	exit 1
+}
+dir="${state}/${name}"
+if [[ ${usage_unregister:-false} == "true" ]]; then
+	[[ -d ${dir} ]] && mv -f -- "${dir}" "${state}/.removed-${name}-$(date +%s)"
+	exit 0
+fi
+# A binding never changes while it exists: the guest's checkout would get a token for another repository.
+if [[ -s ${dir}/repo && "$(<"${dir}/repo")" != "${repo}" ]]; then
+	echo "agents:register: ${name} is registered for $(<"${dir}/repo"); remove the guest and unregister first" >&2
+	exit 1
+fi
+mkdir -p "${dir}"
+chmod 700 "${state}" "${dir}"
+printf '%s\n' "${repo}" >"${dir}/repo"
+chmod 600 "${dir}/repo"
+mise run agents:secrets-write --only "${name}" --force >&2
+[[ -s ${dir}/gh-token && -s ${dir}/claude-oauth-token ]] || {
+	echo "agents:register: no token was written for ${name}" >&2
+	exit 1
+}
+printf '%s\n' "${dir}"

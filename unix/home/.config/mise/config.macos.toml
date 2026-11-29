@@ -89,6 +89,18 @@ environment = { PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin
 stdout_path = "~/Library/Logs/dev.mise.beszel-agent.out.log"
 stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 
+# Guest secret files for this Mac's containers and the Tart VM (docs/secrets.md), replacing the old
+# agent-secrets container. In the VM nothing is registered, so the writer exits at once.
+[bootstrap.macos.launchd.agents.agents-secrets]
+program = "/usr/bin/env"
+args = ["mise", "run", "agents:secrets-write"]
+run_at_load = true
+start_interval = 600
+working_directory = "~"
+environment = { HOME = "{{ env.HOME }}", MISE_YES = "1", PATH = "{{ env.HOME }}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
+stdout_path = "~/Library/Logs/dev.mise.agents-secrets.log"
+stderr_path = "~/Library/Logs/dev.mise.agents-secrets.log"
+
 [shell_alias]
 df-pc = "mise -C ~ run env:enter pc"
 df-mac = "mise -C ~ run env:enter mac"

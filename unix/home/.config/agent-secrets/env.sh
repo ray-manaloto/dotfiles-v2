@@ -1,11 +1,33 @@
 # shellcheck shell=sh
-for _as_file in \
-	/run/agent-secrets/claude-oauth-token \
-	"/Volumes/My Shared Files/agent-secrets/claude-oauth-token"; do
-	if [ -s "${_as_file}" ]; then
-		CLAUDE_CODE_OAUTH_TOKEN="$(cat "${_as_file}")"
+# Guest side of agent logins (docs/secrets.md). The host writes these files with `agents:secrets-write`
+# into a folder each guest mounts read-only: /run/agent-secrets in containers, the VirtioFS share in the VM.
+# On the Mac and pc hosts neither path exists, so this file does nothing there.
+for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
+	[ -d "${_as_dir}" ] || continue
+	if [ -s "${_as_dir}/claude-oauth-token" ]; then
+		CLAUDE_CODE_OAUTH_TOKEN="$(cat "${_as_dir}/claude-oauth-token")"
 		export CLAUDE_CODE_OAUTH_TOKEN
-		break
 	fi
+	# agy keeps a writable copy of its login and refreshes it there, so the delivered file is only a seed:
+	# copy it when the guest has none, or when the seed changed (re-login), never on every shell.
+	if [ -s "${_as_dir}/agy-oauth-token" ] && [ -n "${HOME:-}" ] && [ -w "${HOME}" ]; then
+		_as_agy="${HOME}/.gemini/antigravity-cli"
+		_as_sum="$( (sha256sum "${_as_dir}/agy-oauth-token" 2>/dev/null || shasum -a 256 "${_as_dir}/agy-oauth-token") | cut -c1-64)"
+		if [ ! -s "${_as_agy}/antigravity-oauth-token" ] ||
+			[ "$(cat "${_as_agy}/.agy-seed.sha256" 2>/dev/null)" != "${_as_sum}" ]; then
+			(umask 077 && mkdir -p "${_as_agy}" && chmod 700 "${_as_agy}" &&
+				cp "${_as_dir}/agy-oauth-token" "${_as_agy}/.antigravity-oauth-token.tmp" &&
+				chmod 600 "${_as_agy}/.antigravity-oauth-token.tmp" &&
+				mv -f "${_as_agy}/.antigravity-oauth-token.tmp" "${_as_agy}/antigravity-oauth-token" &&
+				printf '%s\n' "${_as_sum}" >"${_as_agy}/.agy-seed.sha256") || true
+		fi
+		# macOS guests (the VM) would otherwise use the Keychain, and a Keychain save deletes the file.
+		case "${_as_dir}" in /Volumes/*)
+			AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+			export AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+			;;
+		esac
+	fi
+	break
 done
-unset _as_file
+unset _as_dir _as_agy _as_sum

@@ -50,7 +50,6 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/usr/local/sbin/h1-pump-full",
     "file:/usr/local/sbin/h1-radfan-curve",
     "file:/usr/local/sbin/hw-watch",
-    "file:~/.local/bin/agent-secrets",
     "file:/etc/cdi/nvidia.yaml",
     "service:gha-fence.service",
     "service:ufw",
@@ -66,7 +65,6 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:hw-watch.timer",
     "service:nvidia-cdi-refresh.path",
     "service:nvidia-cdi-refresh.service",
-    "user-service:agent-secrets",
 }
 PC_BOOTSTRAP_PACKAGES = {
     "package:pacman:lm_sensors",
@@ -152,10 +150,6 @@ def bootstrap(check: str) -> str:
             or key in PC_BOOTSTRAP_PACKAGES
         ):
             resources[key] = entry["action"]
-    if check == "status":
-        for service in report["user_services"]:
-            if service["name"] == "agent-secrets":
-                resources["user-service:agent-secrets"] = service["action"]
     missing = required - resources.keys()
     if missing:
         raise ValueError("missing pc declarations: " + ", ".join(sorted(missing)))

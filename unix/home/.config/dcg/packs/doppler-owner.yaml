@@ -1,0 +1,38 @@
+schema_version: 1
+id: custom.doppler_owner
+name: dotfiles-v2 Doppler Owner Login Guard
+version: 1.0.0
+description: Keeps agents off the owner's personal Doppler login, which can write every project and config.
+
+# The owner login lives in its own Doppler scope (~/.local/state/doppler-owner) and is used only by
+# `mise run secret:set --owner` from the owner's own terminal. dcg screens the agent's own command line in
+# every harness (Claude, Codex, agy), so an agent cannot pass --owner or point doppler at that scope.
+# Machines and agents use read-only service tokens. See docs/secrets.md.
+keywords:
+  - doppler-owner
+  - --owner
+  - --scope
+
+destructive_patterns:
+  - name: doppler-owner-scope
+    pattern: doppler-owner
+    severity: critical
+    description: Blocking use of the owner's personal Doppler login scope.
+    explanation: >-
+      ~/.local/state/doppler-owner holds the owner's personal Doppler CLI login,
+      which can change secrets in every project. Only the owner uses it, from
+      their own terminal. Ask the owner to run the command (a `!` one-liner).
+  - name: secret-set-owner
+    pattern: (?:^|[;&|(\s])(?:mise\s+(?:-\S+\s+)*run\s+)?secret:set\b[^|;&\n]*\s--owner\b
+    severity: critical
+    description: Blocking `secret:set --owner` from an agent.
+    explanation: >-
+      --owner writes with the owner's full-access Doppler login. Hand the owner
+      the exact one-liner instead.
+  - name: doppler-scope-flag
+    pattern: (?:^|[;&|(\s])doppler\b[^|;&\n]*\s--scope\b
+    severity: high
+    description: Blocking `doppler --scope`, which can select another stored login.
+    explanation: >-
+      Agents use the default scope's service token. Selecting a different
+      scope can pick up the owner's personal login.

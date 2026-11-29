@@ -1,0 +1,46 @@
+# Guest secrets: hosts mint, guests get leases
+
+Agent containers and the Tart VM ("guests") never hold a Doppler token or the GitHub App private key.
+The hosts that run them (pc for its containers; the Mac host for its containers and the VM) write
+short-lived files into a per-guest folder, and each guest mounts that folder read-only.
+
+## Host side
+
+- **Source of values:** Doppler project `agent-containers`, config `prd`. It holds only what guests
+  may receive: `AGENTS_APP_CLIENT_ID`, `AGENTS_APP_PRIVATE_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and
+  `AGY_OAUTH_TOKEN_JSON`. Each host reads it with its own read-only service token
+  (`mac-host-agents`, `pc-host-agents`) kept in `~/.config/fnox/doppler-agents.env` (0600), so one
+  host can be revoked alone.
+- **fnox profile:** `unix/home/.config/fnox/agents.toml`, profile `agents`, always used with
+  `--no-defaults`. Its `github-app` leases (App `ray-manaloto-agents`) mint 1-hour installation
+  tokens limited to one repository each. Add a `[leases.gh-<repo>]` table when a new repository
+  gets guests. A strict, rule-less `[proxy]` keeps the file inert under `fnox proxy run`.
+- **Writer:** `mise run agents:secrets-write` fills every registered folder under
+  `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `claude-oauth-token`, `agy-oauth-token`
+  and `git-identity` (0600, atomic). It skips a guest whose GitHub token is under 30 minutes old.
+  `--out <dir>` writes elsewhere for side-by-side checks.
+- **Schedule:** pc runs the `dev.mise.agents-secrets` systemd timer (`config.pc.toml`), the Mac host
+  the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with
+  `pc:sync` and `host:services`.
+- **Registration:** `container:up` and `vm:up` call `mise run agents:register <guest> <owner/repo>`,
+  which prints the folder to mount. `--unregister` moves a folder aside.
+
+## Guest side
+
+`/etc/profile.d/agent-secrets.sh` (containers) and `~/.config/agent-secrets/env.sh` read
+`/run/agent-secrets` or, in the VM, `/Volumes/My Shared Files/agent-secrets`:
+
+- `CLAUDE_CODE_OAUTH_TOKEN` is exported from `claude-oauth-token`.
+- `agy-oauth-token` is a seed. It is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
+  (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
+  its own copy. The VM sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy does not move it into the
+  Keychain.
+
+The seeded agy login is a consumer OAuth login: use it for humans and deterministic scripts only.
+Agent-driven agy runs need a Gemini API key (google-antigravity/antigravity-cli#1493).
+
+## Owner-only steps
+
+Creating host tokens or writing `agent-containers/prd` needs the owner's Doppler login
+(`secret:set --owner`, scope `~/.local/state/doppler-owner`), which the `custom.doppler_owner` dcg
+pack blocks for agents.
