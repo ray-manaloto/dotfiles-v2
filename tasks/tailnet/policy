@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Check (read-only) or apply the dotfiles-v2 rules in the live Tailscale tailnet policy"
+#MISE secrets=["TAILSCALE_API_KEY"]
+#USAGE flag "--check" help="Read-only: report each required rule and show the planned added lines"
+#USAGE flag "--apply" help="Validate with Tailscale, back up the current policy, then save with an If-Match ETag guard"
+set -euo pipefail
+
+mode=()
+[[ ${usage_check:-false} == true ]] && mode+=(--check)
+[[ ${usage_apply:-false} == true ]] && mode+=(--apply)
+if [[ ${#mode[@]} -ne 1 ]]; then
+	echo "tailnet:policy: pass exactly one of --check or --apply" >&2
+	exit 2
+fi
+exec python3 -I -B "${MISE_PROJECT_ROOT:?}/tasks/py/tailnet_policy.py" "${mode[@]}"
