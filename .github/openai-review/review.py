@@ -828,16 +828,18 @@ def run(env, send=None):
             findings += posted
             shadow_candidates += held
         omitted = 0
-        # Most severe first, so a low severity floor cannot spend autofix's source budget on
-        # low findings before higher ones (a stable sort keeps the model's order within a level).
+        # Most severe model label first, so a low severity floor cannot spend autofix's source
+        # budget on low findings before higher ones (stable within a label). The Decisions score
+        # gates posting but is not used for order.
         findings.sort(key=lambda finding: SEVERITIES.index(finding["severity"]))
         if len(chunks) > 1:
-            # Keep IDs unique and the artifact within the schema for autofix.
+            # Keep the artifact within the schema for autofix.
             limit = schema["properties"]["findings"]["maxItems"]
             omitted = max(len(findings) - limit, 0)
             findings = findings[:limit]
-            for index, finding in enumerate(findings, 1):
-                finding["id"] = f"F{index}"
+        # Number in posted order, which also keeps IDs unique across chunks.
+        for index, finding in enumerate(findings, 1):
+            finding["id"] = f"F{index}"
         shadow = [
             {
                 "path": finding["file"],

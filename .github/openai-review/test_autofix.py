@@ -70,6 +70,7 @@ class RepoPolicyTests(unittest.TestCase):
             float("inf"),
             float("-inf"),
             float("nan"),
+            10**400,
         )
         missing = dict(self.policy)
         del missing["protected_files"]

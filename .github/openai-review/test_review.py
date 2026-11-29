@@ -286,7 +286,10 @@ class ReviewTests(unittest.TestCase):
         )
         review.run(dict(self.env, REVIEW_OUTPUT_DIR=str(output)), send)
         payload = json.loads((output / "findings.json").read_text())
-        self.assertEqual([f["id"] for f in payload["findings"]], ["F2", "F1"])
+        self.assertEqual(
+            [(f["id"], f["severity"]) for f in payload["findings"]],
+            [("F1", "high"), ("F2", "low")],
+        )
 
     def test_automatic_review_requires_same_repo(self):
         env = dict(

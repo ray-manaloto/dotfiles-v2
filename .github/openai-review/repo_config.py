@@ -2,7 +2,6 @@
 """Repository policy loaded only from the trusted pipeline checkout."""
 
 import json
-import math
 import re
 from pathlib import Path
 
@@ -43,11 +42,8 @@ def load_repo_config(path):
         raise ValueError("Invalid repository policy keys")
     if "triage_min_severity" in policy:
         floor = policy["triage_min_severity"]
-        if (
-            type(floor) not in (int, float)
-            or not math.isfinite(floor)
-            or not 0 <= floor <= MAX_SEVERITY_SCORE
-        ):
+        # The range check runs first: it rejects inf, NaN and huge ints without float conversion.
+        if type(floor) not in (int, float) or not 0 <= floor <= MAX_SEVERITY_SCORE:
             raise ValueError("Invalid repository policy triage_min_severity")
     for key, values in POLICY_VALUES.items():
         if policy[key] not in values:
