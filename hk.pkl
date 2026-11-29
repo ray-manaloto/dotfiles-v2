@@ -518,6 +518,8 @@ hooks {
       ["config-hygiene"] = fastSteps["config-hygiene"]
       ["dcg-packs"] = fastSteps["dcg-packs"]
       ["no-installs-clobber"] = fastSteps["no-installs-clobber"]
+      // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
+      ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
       ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
       ["mcp-policy"] = fastSteps["mcp-policy"]
       ["codegen-check"] = fastSteps["codegen-check"]
