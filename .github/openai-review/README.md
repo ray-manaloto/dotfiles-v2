@@ -43,7 +43,8 @@ Neither review job checks out or executes PR code. Required reviews still apply.
 Edit shared scripts, schemas, the prompt, and their tests here. Run
 `mise run openai-review:sync-kb <kb-checkout>` with the root of a linked KB
 worktree, then run KB's checks before committing the mirror. KB keeps its
-own `repo.json`, workflows, and Responses generator.
+own `repo.json` and workflows. The Responses generator, `autofix_responses.py`, is shared: dotfiles-v2
+uses it in `mise run api:autofix`.
 
 `mise run openai-review:check-kb-sync` compares the shared files with KB main
 using read-only GitHub API requests. It prints a skip reason when KB is
