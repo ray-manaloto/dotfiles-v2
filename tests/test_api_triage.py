@@ -310,9 +310,10 @@ esac
             "^never$",
             "did not come from a successful openai-pr-review.yml run for this head",
         ),
-        # The two below keep every gh call working but break the data it returns.
+        # The three below keep every gh call working but break the data it returns.
         ("^meta$", "CI review lookup failed (artifact metadata)"),
         ("^parse$", "CI review lookup failed (workflow run 42 parse)"),
+        ("^listparse$", "CI review lookup failed (artifact list parse)"),
     ],
 )
 def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
@@ -327,16 +328,17 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
     gh.chmod(0o755)
     base, head = "b" * 40, "a" * 40
     name = f"openai-review-auto-7-{base}-{head}-ready"
+    artifact = json.dumps(
+        {
+            "id": 1,
+            "name": name,
+            "workflow_run": {"id": 42},
+            "created_at": "2026-11-29T10:00:00Z",
+        }
+        | ({"workflow_run": None} if fail_on == "^meta$" else {})
+    )
     (tmp_path / "artifact.json").write_text(
-        json.dumps(
-            {
-                "id": 1,
-                "name": name,
-                "workflow_run": {"id": 42},
-                "created_at": "2026-11-29T10:00:00Z",
-            }
-            | ({"workflow_run": None} if fail_on == "^meta$" else {})
-        )
+        "{not json" if fail_on == "^listparse$" else artifact
     )
     (tmp_path / "run.json").write_text(
         "<html>not json</html>"
@@ -373,7 +375,9 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
     proc = subprocess.run(
         ["bash", str(script)], env=env, capture_output=True, text=True, check=False
     )
-    assert f"{step}; reviewing locally" in proc.stdout, proc.stderr
+    assert f"{step}; reviewing locally (dry run, no OpenAI request)" in proc.stdout, (
+        proc.stderr
+    )
     # Reached the local path: the collect pass declined the (now closed) PR without spending.
     assert proc.returncode == 3 and "nothing spent" in proc.stdout
 
