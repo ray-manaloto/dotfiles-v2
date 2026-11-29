@@ -45,9 +45,10 @@ Creating host tokens or writing `agent-containers/prd` needs the owner's Doppler
 (`secret:set --owner`, scope `~/.local/state/doppler-owner`), which the `custom.doppler_owner` dcg
 pack blocks for agents. The guard is best-effort command-line screening, not a sandbox: it blocks the
 script path spelled with a glob, quote, variable, `//`, `/./` or `/../`, a `cd` into `tasks/secret`, a bare
-`./set` or `bash set`, and any `usage_owner` in a command line (`read`, `export`, `${..:=}`, ...; pass commit
-and PR text by file). dcg treats `printf`/`echo` arguments as data, so `printf -v usage_owner`
-alone is not caught; it does nothing unless the script then runs, which the other rules block.
+`./set` or `bash set`, and any `usage_owner` in a command line (`read`, `export`, `${..:=}`, ...). dcg treats the arguments
+of commands such as `printf`, `echo`, `git grep` and `git commit -m` as data, so `printf -v usage_owner`
+alone is not caught (it does nothing unless the script then runs). Other spellings, such as a
+command substitution holding the directory or an interpreter other than a shell, are not covered.
 
 ## `secret:set --replace` fails closed
 

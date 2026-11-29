@@ -130,3 +130,18 @@ deny	readarray -t usage_owner	secret-set-owner-env
 deny	env usage_owner=true mise run secret:set FOO	secret-set-owner-env
 allow	git grep usage_owner
 allow	echo usage_owner
+# Review round 2: forms with no `set` or `secret/` keyword, env -C, $(pwd)/set, and quoted harmless paths.
+deny	cd unix/home/.config/mise/tasks/secret && bash s*
+deny	cd unix/home/.config/mise/tasks/secret && ./s?t FOO
+deny	cd tasks/secret && bash ./s[e]t
+deny	bash -c "cd unix/home/.config/mise/tasks/secret && ./s?t"
+deny	env -C unix/home/.config/mise/tasks/secret bash ./s?t
+deny	cd unix/home/.config/mise/tasks/secret; /usr/bin/env bash ./s?t
+deny	bash $(pwd)/set
+deny	cd -- /x/tasks/secret && ./set
+allow	cat "unix/home/.config/mise/tasks/secret/README"
+allow	ls "unix/home/.config/mise/tasks/secret/"
+allow	cat '/home/u/my-secret/notes.txt'
+allow	bash scripts/build.sh
+allow	bash set-env.sh
+allow	git commit -m "fix usage_owner"
