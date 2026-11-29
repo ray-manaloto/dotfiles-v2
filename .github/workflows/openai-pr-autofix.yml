@@ -75,6 +75,11 @@ jobs:
             printf '%s\n' 'reason=PR revision changed.' >> "${GITHUB_OUTPUT}"
             exit 0
           fi
+          # Decline before reserving a round: a base without the adapter has no generator to run.
+          if [[ ! -f .github/openai-review/autofix_responses.py ]]; then
+            printf '%s\n' 'reason=The trusted base predates the Responses autofix adapter; rebase on main.' >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           rounds="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
             --jq '.[] | select(.user.login == "github-actions[bot]") | .body | select(startswith("<!-- openai-autofix-round:"))' |
             awk 'END { print NR }')"
@@ -149,8 +154,7 @@ jobs:
         run: |
           targets="$(python3 -B "${SOURCE}/autofix.py" prompt "${RUNNER_TEMP}/triage/findings.json" \
             "${SOURCE}/autofix-prompt.md" "${RUNNER_TEMP}/codex-prompt.md" source "${PR_NUMBER}" "${BASE_SHA}" "${HEAD_SHA}")"
-          # A PR based on a main older than the Responses adapter has no trusted generator to run.
-          if [[ -s "${RUNNER_TEMP}/codex-prompt.md" && -f "${SOURCE}/autofix_responses.py" ]]; then
+          if [[ -s "${RUNNER_TEMP}/codex-prompt.md" ]]; then
             printf '%s\n' 'present=yes' >> "${GITHUB_OUTPUT}"
             printf 'targets=%s\n' "${targets}" >> "${GITHUB_OUTPUT}"
           else

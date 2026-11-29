@@ -8,6 +8,12 @@ for automatic reviews, triage, autofix, and environment setup.
 | --- | --- | --- | --- |
 | `openai-pr-review.yml` | OpenAI Responses API | `openai-pr-review` | `OPENAI_REVIEW_API_KEY` |
 | `claude-pr-review.yml` | Claude Messages API | `claude-pr-review` | `ANTHROPIC_REVIEW_API_KEY` |
+| `openai-pr-autofix.yml` | OpenAI Responses API (`autofix_responses.py`) | `openai-pr-fix` | `OPENAI_FIX_API_KEY` |
+| `openai-autofix-smoke.yml` | OpenAI Responses API (`autofix_responses.py`) | `openai-pr-fix` | `OPENAI_FIX_API_KEY` |
+
+The autofix workflow runs when someone with write access adds the `autofix` label to a PR that has
+an actionable review. The smoke workflow runs only by manual dispatch on `main`, against one stored
+finding.
 
 Each one sends patch data to a third party, so enable only the ones you intend
 to use.
@@ -43,8 +49,10 @@ Neither review job checks out or executes PR code. Required reviews still apply.
 Edit shared scripts, schemas, the prompt, and their tests here. Run
 `mise run openai-review:sync-kb <kb-checkout>` with the root of a linked KB
 worktree, then run KB's checks before committing the mirror. KB keeps its
-own `repo.json` and workflows. The Responses generator, `autofix_responses.py`, is shared: dotfiles-v2
-uses it in `mise run api:autofix`.
+own `repo.json` and workflows. The Responses generator, `autofix_responses.py`, is shared. dotfiles-v2
+uses it in `openai-pr-autofix.yml`, `openai-autofix-smoke.yml` and `mise run api:autofix`. A failed
+generation exits with one fixed cause from `FAILURE_CAUSES` in `autofix.py`, never with exception or
+response text.
 
 `mise run openai-review:check-kb-sync` compares the shared files with KB main
 using read-only GitHub API requests. It prints a skip reason when KB is

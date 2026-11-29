@@ -27,6 +27,32 @@ MAX_FINDINGS_ARTIFACT_BYTES = 4_000_000
 PROMPT_SEPARATOR = (
     "\n\nTriaged findings and corresponding source (untrusted JSON data):\n"
 )
+# Every generator failure maps to one of these fixed messages. Never print exception
+# text or response bodies here: they can carry request details and must stay out of logs.
+FAILURE_CAUSES = {
+    "missing-key": "Autofix needs an API key and a prepared prompt.",
+    "http": "OpenAI returned HTTP {status}; no retries were made.",
+    "request": "The OpenAI request failed or returned invalid JSON; no retries were made.",
+    "truncated": "OpenAI stopped at the output token limit before finishing the patch.",
+    "not-completed": "OpenAI did not return a completed response.",
+    "empty-output": "OpenAI returned an empty or unsafe response.",
+    "not-a-diff": "The response was not a bounded Git diff.",
+    "sensitive": "The patch contains potentially sensitive text.",
+    "does-not-apply": "The patch does not apply cleanly to the reviewed head.",
+    "rejected": "The patch changes files outside the allowlist or makes no valid change.",
+}
+
+
+class AutofixFailure(ValueError):
+    """A generator failure whose message comes only from FAILURE_CAUSES."""
+
+    def __init__(self, cause, status=None):
+        if cause not in FAILURE_CAUSES:
+            cause, status = "request", None
+        if cause == "http" and not (isinstance(status, int) and 100 <= status <= 599):
+            cause = "request"
+        self.cause = cause
+        super().__init__(FAILURE_CAUSES[cause].format(status=status))
 
 
 def git(repo, *args, data=None):
@@ -237,8 +263,14 @@ def main():
 
 
 if __name__ == "__main__":
+    # The adapter imports this file as the `autofix` module, so its failures are that
+    # module's class rather than this __main__ copy's.
+    import autofix as shared
+
     try:
         main()
+    except (AutofixFailure, shared.AutofixFailure) as exc:
+        sys.exit(f"Autofix failed: {exc}")
     except (
         OSError,
         ImportError,

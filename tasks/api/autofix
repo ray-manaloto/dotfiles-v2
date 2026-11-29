@@ -40,6 +40,11 @@ if [[ -n ${usage_out:-} ]]; then
 		echo "api:autofix: --out must be a regular file path in an existing directory (not a symlink)" >&2
 		exit 2
 	fi
+	# A copy that fails after the paid call would lose the patch, so check writability now too.
+	if [[ ! -w $(dirname "${out}") || (-e ${out} && ! -w ${out}) ]]; then
+		echo "api:autofix: --out must be writable (its directory, and the file if it already exists)" >&2
+		exit 2
+	fi
 fi
 
 info="$(gh api "repos/${repo}/pulls/${pr}" --jq '[.state, .base.sha, .head.sha] | @tsv')"
@@ -122,9 +127,17 @@ fnox_cfg="${repo_root}/unix/home/.config/fnox/api-coding.toml"
 gen='import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
+import subprocess
 import autofix_responses
-autofix_responses.generate_patch(Path(sys.argv[2]), Path(sys.argv[3]), os.environ.get("OPENAI_CODING_API_KEY"),
-                                 source=Path(sys.argv[4]), head=sys.argv[5])'
+from autofix import AutofixFailure
+# Print only a fixed cause, never a traceback or exception text, as autofix.py generate does.
+try:
+    autofix_responses.generate_patch(Path(sys.argv[2]), Path(sys.argv[3]), os.environ.get("OPENAI_CODING_API_KEY"),
+                                     source=Path(sys.argv[4]), head=sys.argv[5])
+except AutofixFailure as exc:
+    sys.exit(f"api:autofix: {exc}")
+except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError):
+    sys.exit("api:autofix: the prompt, source, or patch output failed validation.")'
 # shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
 . "${lib_dir}/api_ledger/task-env.sh"
 # The adapter reports no cost, so the ledger charges the whole --budget-usd (over-counts, never under-counts).
