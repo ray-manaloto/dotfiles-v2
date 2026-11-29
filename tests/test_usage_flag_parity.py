@@ -107,6 +107,50 @@ def test_package_marker_covers_every_wrapper(lib: Path) -> None:
         '[[ -n ${usage_label:-} ]] && args+=(--label "${usage_label}")\n', ""
     )
     assert scan(text, lib) == []
+    # A marker in cli.py is not a package marker: it would hide a future command's regression.
+    (lib / "demo/task-env.sh").unlink()
+    (lib / "demo/cli.py").write_text(CLI + "\n# usage-parity-ok: --label tests only\n")
+    assert scan(text, lib)
+
+
+DROPPED_LABEL = FACADE.replace('#USAGE flag "--label <t>"\n', "").replace(
+    '[[ -n ${usage_label:-} ]] && args+=(--label "${usage_label}")\n', ""
+)
+
+
+def test_option_text_outside_arrays_and_launches_does_not_count(lib: Path) -> None:
+    text = DROPPED_LABEL.replace(
+        "args=(run", 'echo "pass --label to override"\nother=(x --label y)\nargs=(run'
+    )
+    (hit,) = scan(text, lib)
+    assert "option --label is unreachable" in hit[1]
+
+
+@pytest.mark.parametrize(
+    "cli",
+    [
+        # positional-or-keyword with a default is still an option
+        CLI.replace(
+            "*cmd: str, pool: str, label: str | None = None,",
+            "pool: str = '', label: str | None = None, *cmd: str,",
+        ),
+        # bare decorator and positional command name
+        CLI.replace(
+            '@app.command(name="run")\ndef run_cmd', '@app.command("run")\ndef run_cmd'
+        ),
+        CLI.replace('@app.command(name="run")\ndef run_cmd', "@app.command\ndef run"),
+        # list-valued Parameter name
+        CLI.replace(
+            "label: str | None = None",
+            'label: Annotated[str | None, cyclopts.Parameter(name=["--label", "-l"])] = None',
+        ),
+    ],
+)
+def test_other_cyclopts_declaration_forms_are_read(lib: Path, cli: str) -> None:
+    (lib / "demo/cli.py").write_text(cli)
+    assert scan(FACADE, lib) == []
+    (hit,) = scan(DROPPED_LABEL, lib)
+    assert "option --label is unreachable" in hit[1]
 
 
 def test_bool_negative_spelling_counts_as_forwarded(lib: Path) -> None:

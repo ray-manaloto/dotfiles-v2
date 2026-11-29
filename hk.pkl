@@ -375,8 +375,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/lib/*/cli.py",
         "unix/home/.config/mise/lib/*/task-env.sh",
       )
+    // NUL-separated so a path with spaces stays one argument; from the repo root whatever the caller's cwd.
     check =
-      "python3 -I -B tasks/py/usage_flag_parity.py $(git ls-files tasks unix/home/.config/mise/tasks)"
+      #"git -C "$(git rev-parse --show-toplevel)" ls-files -z --full-name tasks unix/home/.config/mise/tasks | (cd "$(git rev-parse --show-toplevel)" && xargs -0 python3 -I -B tasks/py/usage_flag_parity.py)"#
   }
   // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py315 elsewhere (#112). Keep the glob in
   // step with pyproject.toml per-file-target-version.
@@ -389,6 +390,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
         "tasks/py/swallowed_lookup_lint.py",
+        "tasks/py/usage_flag_parity.py",
         "tasks/py/py39_compat.py",
       )
     check =

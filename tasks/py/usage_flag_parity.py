@@ -7,20 +7,25 @@ directly and passed, while the option could not be reached through `mise run api
 Scope (deliberately narrow, to stay precise): a task that invokes a repo cyclopts CLI by
 `"${ledger_cli[@]}"` (api_ledger, via `api_ledger/task-env.sh`) or by the inline
 `from <pkg>.cli import main` launcher, where `<pkg>/cli.py` lives in
-`unix/home/.config/mise/lib/`. The CLI's options come from that file's
-`@app.command(name="<sub>")` functions, read with `ast` (never imported): each keyword-only
-parameter is `--<name-with-hyphens>`, or the name an `Annotated[..., Parameter(name="--x")]`
-(directly or through a module-level alias such as `JsonFlag`) gives it.
+`unix/home/.config/mise/lib/`. The CLI's options come from that file's `@app.command`
+functions, read with `ast` (never imported). An option is a keyword-only parameter, or a
+positional-or-keyword one with a default or an explicit `--` name. Its name is
+`--<name-with-hyphens>`, or what `Annotated[..., Parameter(name=...)]` gives it (directly or
+through a module-level alias such as `JsonFlag`); a bool flag is also set by `--no-<name>`
+unless `negative=""`.
 
 * Facade (`<cli> "${args[@]}"`, with `args=(<sub> ...)` naming a command): every option of
-  `<sub>` must appear in the task's shell code (forwarded from a `#USAGE` flag or passed
-  literally, such as `--caps`), and every `#USAGE` flag that names an option must be forwarded.
+  `<sub>` must be forwarded, that is, appear in an `*args=(...)` / `*args+=(...)` array or the
+  launch statement (from a `#USAGE` flag or literally, such as `--caps`), and every `#USAGE` flag
+  that names an option must be forwarded the same way.
 * Fixed call (`<cli> <sub> --x ...`): every literal `--x` up to ` -- ` must be an option of `<sub>`.
 
-Tasks whose subcommand is not a literal word (a default command, a computed `args`) are not
-checked. Allow an option on purpose with `usage-parity-ok: --<option> <reason>` anywhere in the
-task, or in the package's `cli.py` or `task-env.sh` to cover every task that wraps it; the reason
-is required.
+Not checked: tasks whose subcommand is not a literal word (a default command, a computed `args`),
+short-only `#USAGE` flags, and option strings built at run time. Allow an option on purpose with
+`usage-parity-ok: --<option> <reason>` in the task, or in the package's shared wrapper env
+`<pkg>/task-env.sh` to cover every task that sources it; the reason is required.
+
+Runs under /usr/bin/python3 3.9 (py39-compat), like the other tasks/py lints.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ LAUNCH = re.compile(
     r'"\$\{ledger_cli\[@\]\}"|from\s+([a-z_][a-z0-9_]*)\.cli\s+import\s+main[^\n]*?\$\{lib_dir\}"'
 )
 ARGS_START = re.compile(r"(?<![\w+])args=\(\s*([a-z][\w-]*)")
+ARRAY = re.compile(r"(?<![\w])\w*args\+?=\(")
 OPTION = re.compile(r"(?<![\w-])--([A-Za-z0-9][\w-]*)")
 
 
@@ -56,56 +62,68 @@ def _ident(node: ast.expr) -> str:
 
 def _kw(call: ast.Call, name: str) -> object:
     for kw in call.keywords:
-        if kw.arg == name and isinstance(kw.value, ast.Constant):
-            return kw.value.value
+        if kw.arg == name:
+            if isinstance(kw.value, ast.Constant):
+                return kw.value.value
+            if isinstance(kw.value, (ast.List, ast.Tuple)):
+                return [e.value for e in kw.value.elts if isinstance(e, ast.Constant)]
     return None
 
 
-def option_spec(node: ast.expr | None, aliases: dict[str, tuple]) -> tuple | None:
-    """(name or None, is_bool, has_negative) from an annotation, directly or via a module alias."""
-    if node is None:
-        return None
+def _long_names(value: object) -> list[str]:
+    values = value if isinstance(value, list) else [value]
+    return [v for v in values if isinstance(v, str) and v.startswith("--")]
+
+
+def option_spec(node: ast.expr | None, aliases: dict[str, tuple]) -> tuple:
+    """(explicit --names, is_bool, has_negative) from an annotation, directly or via an alias."""
     if isinstance(node, ast.Name):
-        if node.id in aliases:
-            return aliases[node.id]
-        return (None, node.id == "bool", True)
+        return aliases.get(node.id, ((), node.id == "bool", True))
     if not (isinstance(node, ast.Subscript) and _ident(node.value) == "Annotated"):
-        return None
+        return ((), False, True)
     elts = node.slice.elts if isinstance(node.slice, ast.Tuple) else []
     if not elts:
-        return None
+        return ((), False, True)
     is_bool = isinstance(elts[0], ast.Name) and elts[0].id == "bool"
     for meta in elts[1:]:
         if isinstance(meta, ast.Call) and _ident(meta.func) == "Parameter":
-            name = _kw(meta, "name")
             return (
-                name if isinstance(name, str) else None,
+                tuple(_long_names(_kw(meta, "name"))),
                 is_bool,
                 _kw(meta, "negative") != "",
             )
-    return (None, is_bool, True)
+    return ((), is_bool, True)
 
 
 def option_names(arg: ast.arg, aliases: dict[str, tuple]) -> frozenset[str]:
-    """Every spelling that sets this keyword parameter: `--x`, plus `--no-x` for a bool flag."""
-    name, is_bool, negative = option_spec(arg.annotation, aliases) or (
-        None,
-        False,
-        True,
-    )
-    name = name or "--" + arg.arg.replace("_", "-")
-    names = {name}
+    """Every spelling that sets this parameter: its --names, plus `--no-x` for a bool flag."""
+    explicit, is_bool, negative = option_spec(arg.annotation, aliases)
+    names = set(explicit) or {"--" + arg.arg.strip("_").replace("_", "-")}
     if is_bool and negative:
-        names.add("--no-" + name.removeprefix("--"))
+        names |= {"--no-" + name[2:] for name in names}
     return frozenset(names)
+
+
+def command_name(deco: ast.expr, func: ast.FunctionDef) -> str | None:
+    """The subcommand an `@app.command` decorator registers, or None if it is not one."""
+    default = func.name.strip("_").replace("_", "-")
+    if isinstance(deco, ast.Attribute) and deco.attr == "command":
+        return default
+    if not (isinstance(deco, ast.Call) and _ident(deco.func) == "command"):
+        return None
+    name = _kw(deco, "name")
+    if name is None and deco.args and isinstance(deco.args[0], ast.Constant):
+        name = deco.args[0].value
+    if isinstance(name, list):
+        name = name[0] if name else None
+    return name if isinstance(name, str) else default
 
 
 def cli_commands(pkg: str, lib: Path = LIB) -> dict[str, list[frozenset[str]]] | None:
     """{subcommand: [spellings of each option]} for `<lib>/<pkg>/cli.py`, or None if absent."""
-    path = lib / pkg / "cli.py"
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except OSError, SyntaxError:
+        tree = ast.parse((lib / pkg / "cli.py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
         return None
     aliases: dict[str, tuple] = {}
     for node in tree.body:
@@ -115,29 +133,25 @@ def cli_commands(pkg: str, lib: Path = LIB) -> dict[str, list[frozenset[str]]] |
             and isinstance(node.targets[0], ast.Name)
         ):
             spec = option_spec(node.value, {})
-            if spec and spec[0]:
+            if spec[0]:
                 aliases[node.targets[0].id] = spec
     commands: dict[str, list[frozenset[str]]] = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef):
             continue
         for deco in node.decorator_list:
-            if not (
-                isinstance(deco, ast.Call)
-                and getattr(deco.func, "attr", "") == "command"
-            ):
+            sub = command_name(deco, node)
+            if sub is None:
                 continue
-            sub = next(
-                (
-                    kw.value.value
-                    for kw in deco.keywords
-                    if kw.arg == "name" and isinstance(kw.value, ast.Constant)
-                ),
-                node.name.removesuffix("_cmd").replace("_", "-"),
-            )
-            commands[str(sub)] = [
-                option_names(arg, aliases) for arg in node.args.kwonlyargs
-            ]
+            params = node.args
+            # Positional-or-keyword parameters with a default (or an explicit --name) are options too.
+            with_default = params.args[len(params.args) - len(params.defaults) :]
+            options = [option_names(arg, aliases) for arg in params.kwonlyargs]
+            for arg in params.args:
+                names = option_names(arg, aliases)
+                if arg in with_default or option_spec(arg.annotation, aliases)[0]:
+                    options.append(names)
+            commands[sub] = options
     return commands
 
 
@@ -151,30 +165,51 @@ def statement_after(code: str, start: int) -> str:
     return " ".join(out)
 
 
+def array_body(code: str, start: int) -> str:
+    """Text of a bash array literal opening just before `start`, up to its closing `)`."""
+    depth, quote, i = 1, "", start
+    while i < len(code) and depth:
+        ch = code[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"':
+                i += 1
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        i += 1
+    return code[start : i - 1]
+
+
 def package_allowed(pkg: str, lib: Path) -> set[str]:
-    """Markers in `<pkg>/cli.py` or its shared wrapper env `<pkg>/task-env.sh` cover every task."""
-    allowed: set[str] = set()
-    for name in ("cli.py", "task-env.sh"):
-        try:
-            text = (lib / pkg / name).read_text(encoding="utf-8")
-        except OSError:
-            continue
-        allowed |= {m.group(1) for m in ALLOW.finditer(text)}
-    return allowed
+    """Markers in the shared wrapper env `<pkg>/task-env.sh` cover every task that sources it."""
+    try:
+        text = (lib / pkg / "task-env.sh").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {m.group(1) for m in ALLOW.finditer(text)}
 
 
 def scan_text(text: str, lib: Path = LIB) -> list[tuple[int, str]]:
     """Return (line, message) for each drift between the task's flags and its CLI's options."""
     lines = text.splitlines()
     code = "\n".join(code_part(line) for line in lines)
-    declared = {
-        m.group(1): i + 1
-        for i, line in enumerate(lines)
-        if (m := USAGE_FLAG.match(line))
-    }
-    used = {"--" + m.group(1) for m in OPTION.finditer(code)}
-    hits: set[tuple[int, str]] = set()
-    for launch in LAUNCH.finditer(code):
+    declared = {}
+    for i, line in enumerate(lines):
+        m = USAGE_FLAG.match(line)
+        if m:
+            declared[m.group(1)] = i + 1
+    launches = list(LAUNCH.finditer(code))
+    # Only text that can reach the CLI counts as forwarding: argument arrays and launch statements.
+    forwarding = [array_body(code, m.end()) for m in ARRAY.finditer(code)]
+    forwarding += [statement_after(code, m.end()) for m in launches]
+    used = {"--" + m.group(1) for part in forwarding for m in OPTION.finditer(part)}
+    hits = set()
+    for launch in launches:
         pkg = launch.group(1) or "api_ledger"
         commands = cli_commands(pkg, lib)
         if not commands:
@@ -207,7 +242,7 @@ def scan_text(text: str, lib: Path = LIB) -> list[tuple[int, str]]:
                                 )
                             )
         elif first in commands:
-            known = set().union(*commands[first]) if commands[first] else set()
+            known = set().union(*commands[first])
             for m in OPTION.finditer(rest):
                 option = "--" + m.group(1)
                 if option not in known and option not in allowed:

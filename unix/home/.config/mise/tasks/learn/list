@@ -44,4 +44,5 @@ if [[ ! -x ${venv_py} ]]; then
 	echo "agy-learn list: missing .venv/bin/python; run 'mise deps uv' (refusing to mutate disk in read-only list)" >&2
 	exit 1
 fi
+# usage-parity-ok: --json this command always emits JSON; --json only quiets its logging
 exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from agy_learn.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
