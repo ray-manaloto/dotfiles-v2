@@ -211,7 +211,11 @@ state = "running"
 enabled = true
 
 # Replaced by the agents-secrets timer below (docs/secrets.md). Kept as "absent" so apply removes the
-# old unit on hosts that still have it.
+# old unit and script on hosts that still have them.
+[bootstrap.files."~/.local/bin/agent-secrets"]
+os = "linux"
+state = "absent"
+
 [bootstrap.services.agent-secrets]
 scope = "user"
 command = "/bin/true"
