@@ -487,10 +487,16 @@ def test_proxy_wrappers_clear_fnox_proxy_on_native_tailscale(
         "ALL_PROXY": fnox_socks_proxy,
         "all_proxy": fnox_socks_proxy,
     }
+    # A failing stub curl keeps the wrapper's direct-route probe offline (no DNS for the fake host).
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    stub_curl = stub_bin / "curl"
+    stub_curl.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+    stub_curl.chmod(0o755)
     base_env = {
         "HOME": str(fake_home),
         "MISE_DATA_DIR": str(data_dir),
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "PATH": f"{stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
         **fnox_proxy_vars,
     }
 
@@ -974,3 +980,145 @@ def test_hub_tasks_ship_remote_py_isolated() -> None:
         assert "[[ -n ${hub_remote_src} ]] ||" in text
     status = (HUB_TASKS_DIR / "status").read_text(encoding="utf-8")
     assert "HUB_REMOTE_B64=%q" in status and '"mac-pull"' in status
+
+
+def _vb_route_fixture(
+    tmp_path: Path, curl_rc: int
+) -> tuple[Path, dict[str, str], Path]:
+    """A fake vb install that dumps its proxy vars, plus a stub curl that logs its args and
+    the proxy it saw, then exits curl_rc. Route cache and HOME live under tmp_path."""
+    fake_home = tmp_path / "home"
+    data_dir = fake_home / ".local" / "share" / "mise"
+    bin_dir = (
+        data_dir / "installs" / "npm-vercel-board" / "latest" / "node_modules" / ".bin"
+    )
+    bin_dir.mkdir(parents=True)
+    fake_vb = bin_dir / "vb"
+    fake_vb.write_text(
+        '#!/usr/bin/env bash\nprintf "HTTPS_PROXY=%s|NODE_OPTIONS=%s\\n" "${HTTPS_PROXY:-}" "${NODE_OPTIONS:-}"\n',
+        encoding="utf-8",
+    )
+    fake_vb.chmod(0o755)
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    curl_log = tmp_path / "curl.log"
+    (stub_bin / "curl").write_text(
+        "#!/bin/sh\n"
+        f'printf "%s|proxy=%s\\n" "$*" "${{HTTPS_PROXY:-}}" >> "{curl_log}"\n'
+        f"exit {curl_rc}\n",
+        encoding="utf-8",
+    )
+    (stub_bin / "curl").chmod(0o755)
+    entry = tmp_path / "vb"
+    entry.symlink_to(VB_WRAPPER)
+    env = {
+        "HOME": str(fake_home),
+        "MISE_DATA_DIR": str(data_dir),
+        "XDG_RUNTIME_DIR": str(tmp_path / "run"),
+        "PATH": f"{stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "BOARD_URL": "https://hub.tailnet.ts.net/board",
+        "HTTPS_PROXY": "http://fnox:x@127.0.0.1:64729",
+    }
+    return entry, env, curl_log
+
+
+def _ephemeral_listener() -> socket.socket:
+    """A private listening port, so the tests never touch the shared 127.0.0.1:1055."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    return srv
+
+
+def _closed_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _run_vb(
+    entry: Path, env: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(entry), *(args or ("whoami",))],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+_DIRECT = "HTTPS_PROXY=|NODE_OPTIONS="
+
+
+def _proxied(port: int) -> str:
+    return f"HTTPS_PROXY=http://127.0.0.1:{port}|NODE_OPTIONS=--use-env-proxy"
+
+
+def test_vb_wrapper_prefers_direct_and_falls_back_to_proxy(tmp_path: Path) -> None:
+    with _ephemeral_listener() as srv:
+        port = srv.getsockname()[1]
+        ok_entry, ok_env, ok_log = _vb_route_fixture(tmp_path / "ok", curl_rc=0)
+        ok_env["VB_TAILSCALED_PROXY_PORT"] = str(port)
+        # Board answers directly -> no proxy although the tailscaled proxy is open (Tart VM).
+        assert _run_vb(ok_entry, ok_env).stdout.strip() == _DIRECT
+        # The probe hit the board host, without the fnox proxy in its environment.
+        assert ok_log.read_text(encoding="utf-8").splitlines() == [
+            "-s -o /dev/null --connect-timeout 1 --max-time 2 https://hub.tailnet.ts.net/|proxy="
+        ]
+        # Second call uses the cached route: no new probe.
+        assert _run_vb(ok_entry, ok_env).stdout.strip() == _DIRECT
+        assert len(ok_log.read_text(encoding="utf-8").splitlines()) == 1
+
+        bad_entry, bad_env, _ = _vb_route_fixture(tmp_path / "bad", curl_rc=28)
+        bad_env["VB_TAILSCALED_PROXY_PORT"] = str(port)
+        # Direct times out -> the tailscaled proxy (pc container).
+        assert _run_vb(bad_entry, bad_env).stdout.strip() == _proxied(port)
+        # VB_ROUTE forces either route regardless of the probe or the cache.
+        assert (
+            _run_vb(bad_entry, {**bad_env, "VB_ROUTE": "direct"}).stdout.strip()
+            == _DIRECT
+        )
+        assert _run_vb(
+            ok_entry, {**ok_env, "VB_ROUTE": "proxy"}
+        ).stdout.strip() == _proxied(port)
+
+
+def test_vb_wrapper_probe_uses_url_arg_host_and_strips_userinfo_port(
+    tmp_path: Path,
+) -> None:
+    with _ephemeral_listener() as srv:
+        entry, env, log = _vb_route_fixture(tmp_path, curl_rc=0)
+        env["VB_TAILSCALED_PROXY_PORT"] = str(srv.getsockname()[1])
+        del env["BOARD_URL"]
+        _run_vb(entry, env, "--url=https://me@board.tailnet.ts.net/x")
+        assert "https://board.tailnet.ts.net/|" in log.read_text(encoding="utf-8")
+
+
+def test_vb_wrapper_goes_direct_without_proxy_listener(tmp_path: Path) -> None:
+    entry, env, log = _vb_route_fixture(tmp_path, curl_rc=28)
+    env["VB_TAILSCALED_PROXY_PORT"] = str(_closed_port())
+    # Native-Tailscale macOS host: no listener -> direct, fnox proxy cleared, no probe.
+    assert _run_vb(entry, env).stdout.strip() == _DIRECT
+    assert not log.exists()
+
+
+def test_vb_wrapper_warns_on_unknown_route_and_assumes_direct_without_curl(
+    tmp_path: Path,
+) -> None:
+    with _ephemeral_listener() as srv:
+        entry, env, _ = _vb_route_fixture(tmp_path, curl_rc=28)
+        env["VB_TAILSCALED_PROXY_PORT"] = str(srv.getsockname()[1])
+        res = _run_vb(entry, {**env, "VB_ROUTE": "Direct"})
+        assert "ignoring VB_ROUTE=Direct" in res.stderr
+        assert res.stdout.strip() == _proxied(srv.getsockname()[1])
+        # No curl on PATH: the probe cannot run, so take the direct route. PATH holds only
+        # the tools the wrapper needs, so a system curl cannot stand in for the stub.
+        no_curl = tmp_path / "no-curl-bin"
+        no_curl.mkdir()
+        for tool in ("bash", "env", "basename", "cat", "find", "mkdir", "sort", "tail"):
+            found = shutil.which(tool, path="/usr/bin:/bin")
+            assert found is not None
+            (no_curl / tool).symlink_to(found)
+        shutil.rmtree(tmp_path / "run")
+        assert _run_vb(entry, {**env, "PATH": str(no_curl)}).stdout.strip() == _DIRECT
