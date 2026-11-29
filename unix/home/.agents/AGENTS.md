@@ -119,10 +119,11 @@ provider authentication (`fnox exec`, `fnox get`, and `fnox export` are disabled
 for agents, and avoid `fnox set` on a Doppler provider). Manage Doppler entries
 <!-- agnix-disable-next-line CDX-AG-002 -->
 only through the `secret` mise tasks (`pbpaste | mise run secret:set` to add a
-new name, `set --replace` to change an existing one, `delete` with owner
-approval, `list`, and `doctor`). `--replace` fails closed: it refuses a missing
-name, an unreadable current value, or a `${...}` reference (change that at the
-referenced config).
+new name, which refuses an existing one; `set --replace` to change an existing
+name, `delete` with owner approval, `list`, and `doctor`). `secret:set` fails
+closed: any run aborts on an unreadable Doppler names listing, and `--replace`
+also refuses a missing name, an unreadable current value, or a `${...}`
+reference (change that at the referenced config).
 
 ## Claude plugin changes
 
