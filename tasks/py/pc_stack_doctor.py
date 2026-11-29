@@ -50,6 +50,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/usr/local/sbin/h1-pump-full",
     "file:/usr/local/sbin/h1-radfan-curve",
     "file:/usr/local/sbin/hw-watch",
+    "file:~/.local/bin/agent-secrets",
     "file:/etc/cdi/nvidia.yaml",
     "service:gha-fence.service",
     "service:ufw",

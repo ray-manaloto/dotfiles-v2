@@ -103,11 +103,11 @@
   - [ ] [#213](https://github.com/ray-manaloto/dotfiles-v2/issues/213) Owner
     decision D10 (refines D8): standing monthly API-credit caps per pool, staged.
     Read-only or advisory runs under a pool's cap, logged and stoppable, need no
-    per-run approval. Write-capable coding stays on subscriptions. **Remaining:**
+    per-run approval. Write-capable coding stays on subscriptions. **Shipped:**
+    coverage rules in `docs/api-credits.md` (`ec6eb34`, PR `#214`). **Remaining:**
     [#139](https://github.com/ray-manaloto/dotfiles-v2/issues/139) ledger, cap and
     `api:stop` first; then Anthropic Batch; then OpenAI Decisions triage and a
-    Responses autofix generator; then a capped Gemini key. Coverage rules:
-    `docs/api-credits.md`.
+    Responses autofix generator; then a capped Gemini key.
 - [ ] **Follow-up (Option A cutover, `@vercel/board@0.55.0`, schema-first
   Python & self-healing `/learn`):**
   - [x] [#9](https://github.com/ray-manaloto/dotfiles-v2/issues/9) Execute
@@ -202,7 +202,9 @@
     files via `knowledge-base-v2` `PR #160`/`#161`, CLI-only static
     `codebase-memory-mcp 0.12.1`; `806d74c`–`5d6b945`), plus the `pc` Option A
     cutover (`config.pc.toml` + `pc:up`/`pc:sync`/`pc:doctor`, `728eff1`) with
-    Doppler-backed `pc` secrets instead of an age key (`e8d9ff9`, `da73225`).
+    Doppler-backed `pc` secrets instead of an age key (`e8d9ff9`, `da73225`), and
+    `hub:up` wiring the Mac AgentsView pull from the `hub:mac-pull-key` alias
+    (`335f352`, PR `#216`).
     **Remaining:** `ops/kb-queue` / `work/*` board channels (with `#11`).
   - [ ] [#24](https://github.com/ray-manaloto/dotfiles-v2/issues/24) Wave 2B:
     **Shipped:** dynamic quota-gated `env:smoke --skill-check`, Track 4 UI/TUI
@@ -212,7 +214,10 @@
     quota-gated `env:doctor` smoke prompts (`87fbe0a`), and container/VM
     `bootstrap:codex` with a persistent `<name>-codex` volume next to the
     existing per-harness volumes (`990c99f`, PR `#54`), and container/VM
-    `bootstrap:agy` through agy's native installer (`1520cbb`, PR `#201`).
+    `bootstrap:agy` through agy's native installer (`1520cbb`, PR `#201`), and
+    host-minted guest secrets: the fnox `agents` profile with per-repo GitHub App
+    leases replaces `agent-secrets`, and every guest seeds the agy login
+    (`83e92fd`, PR `#215`; `docs/secrets.md`).
     **Remaining:** multi-project `pc` containers (`kb-v2-pc`, `cpp-core-pc`).
 - [ ] **Follow-up (GitHub Actions AI PR reviewers & upstream trackers):**
   - [ ] [#25](https://github.com/ray-manaloto/dotfiles-v2/issues/25) Claude
