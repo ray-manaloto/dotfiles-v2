@@ -41,7 +41,7 @@ destructive_patterns:
       which can change secrets in every project. Only the owner uses it, from
       their own terminal. Ask the owner to run the command (a `!` one-liner).
   - name: secret-set-owner
-    pattern: (?:^|[;&|(\s])(?:mise\s+(?:-\S+\s+)*run\s+)?['"]?secret:[^\s|;&]*[^|;&\n]*\s['"]?--owner\b
+    pattern: (?:^|[;&|(\s])(?:mise\s+(?:-\S+\s+)*run\s+)?['"]?secret:[^\s|;&]*(?:[^|;&\n]|\\\n)*\s['"]?--owner\b
     severity: critical
     description: Blocking `secret:<any task or glob> --owner` from an agent.
     explanation: >-
