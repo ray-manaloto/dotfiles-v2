@@ -65,6 +65,16 @@ def test_names_embedded_user_only_commands(tmp_path: Path) -> None:
     assert "/verify" not in ctx
 
 
+def test_trailing_sentence_punctuation_still_hints(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    for prompt in (
+        "/verify x then /ship.",
+        "/verify x /mp-skills:retro...",
+        "/a b /steward!",
+    ):
+        assert _ctx(_run(home, {"prompt": prompt})), prompt
+
+
 def test_ignores_leading_model_invocable_and_paths(tmp_path: Path) -> None:
     home = _home(tmp_path)
     assert (

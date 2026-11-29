@@ -26,7 +26,9 @@ MAX_SKILL_BYTES = 8_192
 # A slash command: start of prompt or whitespace/opening punctuation before, then
 # `name` or `plugin:name`, then whitespace, closing punctuation or end.
 COMMAND_RE = re.compile(
-    r"(?:(?<=^)|(?<=[\s(\[\"'`]))/([A-Za-z0-9][\w.-]*(?::[\w.-]+)?)(?=$|[\s)\]\"'`,.;:!?])"
+    # Each name part ends on a word character, so sentence punctuation (`/ship.`) is not swallowed.
+    r"(?:(?<=^)|(?<=[\s(\[\"'`]))/([A-Za-z0-9](?:[\w.-]*\w)?(?::\w(?:[\w.-]*\w)?)?)"
+    r"(?=$|[\s)\]\"'`,.;:!?])"
 )
 FRONTMATTER_FLAG_RE = re.compile(r"^disable-model-invocation:\s*true\s*$", re.MULTILINE)
 
