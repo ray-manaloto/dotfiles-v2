@@ -78,6 +78,15 @@ def test_red_pre_227_secret_set_form(tmp_path: Path) -> None:
             'printf -v t "%s" "$(GHX auth token || true)"\n', 1, id="printf-v"
         ),
         pytest.param('w="$(timeout 5 DPL get a || true)"\n', 1, id="wrapper"),
+        pytest.param('w="$(sudo -u me DPL get a || true)"\n', 1, id="sudo-flags"),
+        pytest.param('k="$(JQX -r -e .t f || true)"\n', 1, id="jq-r-e"),
+        pytest.param('r="$(DPL get a 2>/dev/null || exit 0)"\n', 1, id="exit-0"),
+        pytest.param('r="$(DPL get a; true)"\n', 1, id="semicolon-true"),
+        pytest.param('r="$(DPL get a)" || echo\n', 1, id="tail-echo"),
+        pytest.param('r="$(\n DPL get a ||\n true\n)"\n', 1, id="or-newline"),
+        pytest.param(
+            'y="$(foo "$(DPL get a || true)")"\n', 1, id="nested-reported-once"
+        ),
         pytest.param('x="$(DPL get a)" || true\n', 1, id="tail-or-true"),
         pytest.param('local x="$(DPL get a || true)"\n', 1, id="local"),
         pytest.param('export X="$(DPL get a || true)"\n', 1, id="export"),
@@ -178,12 +187,20 @@ def test_current_tree_is_clean() -> None:
         text=True,
         check=True,
     ).stdout.split("\0")
-    # Same scope as the hk step's shell globs (tests/ and docs are not passed to it).
+    # Mirrors the hk step's globs (docs and tests/*.py are not passed to it).
     scoped = [
         f
         for f in files
-        if f.startswith(("tasks/", "unix/home/.config/mise/tasks/"))
-        or (f.endswith(".sh") and not f.startswith("tests/"))
+        if f.startswith(
+            (
+                "tasks/",
+                "unix/home/.config/mise/tasks/",
+                "unix/home/.local/bin/",
+                "docker/",
+                ".github/workflows/",
+            )
+        )
+        or f.endswith(".sh")
     ]
     assert scoped
     proc = run(*(ROOT / f for f in scoped))

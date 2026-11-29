@@ -27,17 +27,20 @@ from pathlib import Path
 
 ALLOW = re.compile(r"lookup-ok:\s*\w")
 COMMENT = re.compile(r"(?:^|(?<=\s))#")
-SWALLOW = re.compile(r"\|\|\s*(?:true|:|echo|printf)(?![\w-])")
-TAIL_SWALLOW = re.compile(r"""\s*"?\s*\|\|\s*(?:true|:)(?![\w-])""")
+SWALLOW = re.compile(
+    r"\|\|\s*(?:\{\s*)?(?:true|:|echo|printf|/bin/true|exit\s+0)(?![\w-])"
+    r"|;\s*(?:true|:)\s*(?:$|[;)}])"
+)
+TAIL_SWALLOW = re.compile(r"""\s*"?\s*\|\|\s*(?:true|:|echo|printf)(?![\w-])""")
 LOOKUP = re.compile(
-    r"(?:^|[;&|(`])\s*(?:\w+=\S*\s+)*(?:(?:sudo|env|nice|exec|time|timeout\s+\d\S*)\s+)*(?:\S*/)?"
+    r"(?:^|[;&|(`])\s*(?:\w+=\S*\s+)*(?:(?:sudo|env|nice|exec|time|nohup|timeout)(?:\s+-\S+(?:\s+[a-z]\w*)?|\s+\d\S*)*\s+)*(?:\S*/)?"
     r"(?:doppler|fnox|op|gh\s+(?:auth|api)|security\s+find-(?:generic|internet)-password"
-    r"|jq\s+(?:-\w*e\w*|--exit-status))(?=[\s;&|)]|$)"
+    r"|jq\s+(?:\S+\s+)*?(?:-\w*e\w*|--exit-status))(?=[\s;&|)]|$)"
 )
 # Output-only contexts (`echo "$(...)"`) never feed a guard; any other use of the value can.
 OUTPUT_ONLY = re.compile(r"^\s*(?:echo|printf(?!\s+-v))\b[^=;&|]*$")
 # A fallback that goes on to exit or return fails closed (a bare `>&2` message does not).
-FAIL_CLOSED = re.compile(r"(?:^|[;{&|]\s*)(?:exit|return)\b")
+FAIL_CLOSED = re.compile(r"(?:^|[;{&|]\s*)(?:exit|return)\b(?!\s+0\b)")
 
 
 def code_part(line: str) -> str:
@@ -103,7 +106,8 @@ def matching_paren(text: str, start: int) -> int | None:
 
 def swallows(body: str, tail: bool) -> bool:
     """A lookup whose failure is swallowed, judged per statement line (`\\` joins lines)."""
-    for stmt in body.replace("\\\n", " ").splitlines():
+    joined = re.sub(r"(\|\||&&|\|)[ \t]*\n\s*", r"\1 ", body.replace("\\\n", " "))
+    for stmt in joined.splitlines():
         if not LOOKUP.search(stmt):
             continue
         m = SWALLOW.search(stmt)
@@ -141,7 +145,8 @@ def scan_text(text: str) -> list[int]:
         above = raw_lines[first - 1] if first else ""
         if ALLOW.search(above) and not code_part(above).strip():
             continue
-        hits.append(first + 1)
+        if first + 1 not in hits:
+            hits.append(first + 1)
     return hits
 
 
