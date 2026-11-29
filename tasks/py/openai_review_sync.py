@@ -16,6 +16,7 @@ PIPELINE = Path(".github/openai-review")
 SHARED_FILES = (
     "autofix-prompt.md",
     "autofix.py",
+    "autofix_responses.py",
     "findings.schema.json",
     "repo.schema.json",
     "repo_config.py",

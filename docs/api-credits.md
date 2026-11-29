@@ -102,6 +102,17 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
   warn-only `api-spend` doctor row flags a pool at 80% of its cap, a stop in effect, or an unreadable
   ledger.
 
+### Local autofix
+
+`mise run api:autofix --pr N` is the capped local form of the OpenAI PR autofix. It reads the PR's
+`openai-review-auto-…-ready` artifact for the current head (`--head <sha>` picks an earlier reviewed
+head, and `--findings <file>` uses local findings in the same shape instead). It builds the prompt
+with the trusted `autofix.py` from this checkout, then calls `autofix_responses.py` on the Responses
+API under `api:run --pool openai`. The adapter reports no cost, so the whole `--budget-usd` (default
+`1.0`) is charged; a 400 KB prompt cap and the 12,000-token output cap keep the real cost far below
+it. The result is only a patch file, checked against the reviewed head. It is never applied,
+committed or pushed. `--dry-run` stops before any OpenAI request.
+
 The ledger lives under `$XDG_STATE_HOME/dotfiles-v2/api-ledger/` on each machine. It does not see
 CI workflows (`openai-pr-review.yml`, `openai-pr-autofix.yml`, `claude-pr-review.yml`) or runs on other
 hosts. Bound those with each provider's project budget or spend limit.
