@@ -23,7 +23,9 @@ safe_patterns:
   # backtick or $(. Net effect: only a lone read on its own line passes (no `cd <dir> &&` prefix either;
   # use an absolute path or `git -C`). Verified by tests/fixtures/dcg-cases/doppler-owner.tsv.
   - name: secret-set-read
-    # The script is the only operand and comes last; flags are a fixed list (no -i, -f, -A, ...).
+    # The script is the last operand and the only path, except that git diff/log may take revision words
+    # (HEAD~1, origin/main) before it; flags are a fixed list (no -i, -f, -A, --output, ...). Lines
+    # naming doppler-owner never match.
     pattern: ^(?![^\n]*doppler-owner)\s*(?:cat|wc\s+-l|(?:head|tail)(?:\s+-n)?(?:\s+-?[0-9]+)?|sed\s+-n\s+'?[0-9]+(?:,[0-9]+)?p'?|grep(?:\s+-[nicvwE]+)*\s+(?:'[A-Za-z0-9_ .:]+'|[A-Za-z0-9_.:]+)|git(?:\s+-C\s+[A-Za-z0-9_./~-]+)?\s+(?:(?:diff|log)(?:\s+(?:-p|--patch|--stat|--oneline|[A-Za-z0-9_.~^][A-Za-z0-9_./~^-]*))*(?:\s+--)?|blame(?:\s+--)?|show|add(?:\s+--)?))\s+(?:[A-Za-z0-9_~^]+:)?(?:[A-Za-z0-9_.~/][A-Za-z0-9_.~/-]*)?tasks/secret/set\s*$
     description: Allow a single whole-line read (or git add) of the secret:set script and nothing else.
 
@@ -65,7 +67,7 @@ destructive_patterns:
   - name: secret-set-compound
     # dcg checks safe_patterns per pipeline/chain segment, so a whole-line read can still feed a pipe,
     # chain or redirect (`cat <script> | tee x`). Any line naming the script with one of those is blocked.
-    pattern: tasks/secret/set\b[^\n]*(?:[|;&<>`\n]|\$\()|(?:[|;&<>`]|\$\()[^\n]*tasks/secret/set\b
+    pattern: tasks/secret/set\b[^\n]*(?:[|;&<>`]|\$\()|(?:[|;&<>`]|\$\()[^\n]*tasks/secret/set\b
     severity: high
     description: Blocking a pipe, chain or redirect on a line that names the secret:set script.
     explanation: >-

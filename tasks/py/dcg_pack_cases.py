@@ -41,7 +41,7 @@ def real_binary(name: str) -> str | None:
                 check=False,
                 timeout=60,
             )
-        except subprocess.TimeoutExpired, OSError:
+        except (subprocess.TimeoutExpired, OSError):  # fmt: skip
             return None
         path = proc.stdout.strip()
         return path if proc.returncode == 0 and path else None
@@ -98,13 +98,13 @@ def check(dcg: str, table: Path) -> int:
             encoding="utf-8",
         )
         for n, raw in enumerate(table.read_text(encoding="utf-8").splitlines(), 1):
-            if not raw.strip() or raw.startswith("#"):
+            if not raw.strip() or raw.lstrip().startswith("#"):
                 continue
             want, sep, command = raw.partition("\t")
             command = command.replace(
                 "\\n", "\n"
             )  # a literal \n in the table is a newline
-            if not sep or want not in ("deny", "allow"):
+            if not sep or want not in ("deny", "allow") or not command.strip():
                 sys.stderr.write(
                     f"{table.name}:{n}: expected `deny|allow<TAB>command`\n"
                 )
