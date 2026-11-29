@@ -41,7 +41,9 @@ description: >-
 
    `--restart` stops the daemon, reseeds the OAuth token file when it is
    missing, starts it, and waits for `Authenticated as` in the daemon log. A
-   bare `launchctl kickstart -k` brings it back signed out (#1401).
+   bare `launchctl kickstart -k` brings it back signed out (#1401). The reseed's
+   `agy --print /status` is a model turn on the agy subscription, not a status
+   check, so never reuse it as a cheap probe.
 
 ## 2. Hybrid `agy <-> agy` Peer Messaging (Native + Idle/Done Doorbell)
 
