@@ -84,13 +84,20 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
 - **hk pre-push `review-receipts`** (`agy-code-review-guard.py --check-push`) reads git's pushed refs. For each
   `refs/heads/wt/*` head (deletes pass) it requires the push to come from `pr:ship` (`DOTFILES_PR_SHIP=1`, set only on
   `pr:ship`'s own push), a Stage 1 receipt for that exact sha carrying an unchanged `--review-report` that names it, and a
-  passing Stage 2 receipt. Exemptions: a branch whose changed paths (against `merge-base origin/main`) are all docs
-  (`.md`, `.rst`, `.txt`, ...), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`.
+  passing Stage 2 receipt with at least one `--run` command (evidence alone does not ship). Exemptions: a branch whose
+  changed paths (against `merge-base origin/main`, renames listed on both sides) are all docs (`.md`, `.rst`, `.txt`,
+  ...), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
 - **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from
-  skipping push hooks (`--no-verify`, `HK=0`/`HK_SKIP_*`, `-c core.hooksPath=` or `-c hook.*=` on a push) and from
-  setting either marker by hand. dcg screens the agent's own command line, so `mise run pr:ship` still pushes, and the
+  skipping push hooks (`--no-verify` and its abbreviations, `HK=0`/`HK_SKIP_*`, `-c`/`--config-env` for
+  `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, a persistent
+  `git config core.hooksPath|hook.*` change) and from setting either marker by hand. dcg screens the agent's own command line, so `mise run pr:ship` still pushes, and the
   owner's terminal is not screened. `gh pr create` stays allowed (other repos need it); in this repo a PR needs a pushed
   `wt/*` branch, which the pre-push step gates.
+- **Residual risk, by design:** the review report is a file the agent writes, so it is a deliberate speed bump that
+  catches the rushed case, not proof that a separate reviewer ran (the owner chose this over a separate-process
+  reviewer, 2026-11-28). dcg screens shell commands only: file edits (for example to `hk.pkl` or a git-ignored
+  `mise.local.toml`) and branch creation through the GitHub API are outside it; review catches the first, and a PR
+  from such a branch still shows no receipts.
 - **doctor `ship-protocol`** fails if the pre-push step, the `pr:ship` marker or the dcg pack goes missing (host scope:
   also that `~/.config/dcg/packs/ship-protocol.yaml` is linked; run `mise dot apply` after the merge that adds it).
 

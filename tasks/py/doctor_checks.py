@@ -3324,6 +3324,8 @@ SHIP_PACK_RULES = (
     "push-hooks-path-override",
     "push-hook-config-override",
     "push-hk-skip-env",
+    "git-config-env-injection",
+    "persistent-hooks-path",
     "ship-marker-forgery",
 )
 

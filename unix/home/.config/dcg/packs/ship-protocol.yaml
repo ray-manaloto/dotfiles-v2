@@ -8,17 +8,20 @@ description: Keeps agents on the pr:ship path; blocks skipping push hooks and fo
 # (which sets the pr:ship marker on its own `git push`) still works. The owner's terminal is not
 # screened: the owner pushes as usual or sets the owner-push marker. See docs/pr-shipping-protocol.md.
 keywords:
-  - --no-verify
+  - --no-v
+  - GIT_CONFIG_
+  - config-env
+  - config
   - hooksPath
   - hookspath
-  - hook.
+  - hook
   - HK
   - DOTFILES_PR_SHIP
   - DOTFILES_OWNER_PUSH
 
 destructive_patterns:
   - name: push-no-verify
-    pattern: (?:^|[;&|(\s])git\b[^|;&\n]*\spush\b[^|;&\n]*\s--no-verify\b
+    pattern: (?:^|[;&|(\s])git\b[^|;&\n]*\spush\b[^|;&\n]*\s--no-v[a-z]*\b
     severity: critical
     description: Blocking `git push --no-verify`, which skips the hk pre-push gates.
     explanation: >-
@@ -26,14 +29,14 @@ destructive_patterns:
       check. Ship a wt/* branch with `mise run pr:ship`; fix a failing hook
       instead of skipping it.
   - name: push-hooks-path-override
-    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\s-c\s*core\.hookspath=[^|;&\n]*\spush\b
+    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\s(?:-c\s*|--config-env[=\s])["']?core\.hookspath=[^|;&\n]*\spush\b
     severity: critical
     description: Blocking `git -c core.hooksPath=... push`, which bypasses the pre-push hook.
     explanation: >-
       Overriding core.hooksPath for a push skips every pre-push gate. Use
       `mise run pr:ship` (fetches with an overridden hooks path stay allowed).
   - name: push-hook-config-override
-    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\s-c\s*hook\.[^|;&\n]*\spush\b
+    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\s(?:-c\s*|--config-env[=\s])["']?hook\.[^|;&\n]*\spush\b
     severity: critical
     description: Blocking `git -c hook.<name>.command=... push`, which replaces the pre-push hooks.
     explanation: >-
@@ -45,8 +48,22 @@ destructive_patterns:
     description: Blocking `HK=0 git push` (or HK_SKIP_*), which disables hk's pre-push gates.
     explanation: >-
       hk's pre-push steps are the shipping gate. Ship with `mise run pr:ship`.
+  - name: git-config-env-injection
+    pattern: (?:^|[;&|(\s'"])(?:export\s+)?GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=
+    severity: critical
+    description: Blocking GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS, which inject git config (hooks) without -c.
+    explanation: >-
+      These variables can replace core.hooksPath or hook.* for a push and skip
+      the gates. Ship with `mise run pr:ship`.
+  - name: persistent-hooks-path
+    pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\sconfig\b(?:\s+--(?:global|local|system|worktree|file[=\s]\S+|add|replace-all))*\s+["']?(?:core\.hookspath|hook\.[\w.-]+)["']?\s+\S
+    severity: critical
+    description: Blocking `git config core.hooksPath <dir>` or `git config hook.<name>.* <value>`, which re-route or disable hooks for later pushes.
+    explanation: >-
+      Hook routing is managed by dotfiles-v2 (`~/.gitconfig` hook.* entries).
+      Reading it (`git config --get core.hooksPath`) stays allowed.
   - name: ship-marker-forgery
-    pattern: (?:^|[;&|(\s'"])(?:export\s+)?DOTFILES_(?:PR_SHIP|OWNER_PUSH)=
+    pattern: (?:^|[;&|(\s'"])(?:export\s+)?(?:DOTFILES_PR_SHIP|DOTFILES_OWNER_PUSH)=
     severity: critical
     description: Blocking agents from setting the pr:ship or owner-push markers by hand.
     explanation: >-

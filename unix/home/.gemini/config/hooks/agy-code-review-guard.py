@@ -850,11 +850,17 @@ def _verify_receipt(
 
 
 def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
-    """Paths the branch changes against origin/main (merge-base), never the working tree."""
+    """Paths the branch changes against origin/main (merge-base), never the working tree.
+
+    None (unknown, so the push is reviewed) when there is no merge base. `--no-renames` lists both
+    sides of a rename, so renaming code to a doc suffix is never docs-only.
+    """
     rc, base = _git_output(repo_root, "merge-base", local_sha, "origin/main")
     if rc != 0 or not base:
-        return _changed_files(repo_root, local_sha, exclude_upstream=True)
-    rc_d, out = _git_output(repo_root, "diff", "--name-only", f"{base}..{local_sha}")
+        return None
+    rc_d, out = _git_output(
+        repo_root, "diff", "--name-only", "--no-renames", f"{base}..{local_sha}"
+    )
     if rc_d != 0:
         return None
     return [line for line in out.splitlines() if line.strip()]
@@ -896,9 +902,18 @@ def _push_ref_problems(repo_root: Path, common_dir: Path, local_sha: str) -> lis
                 problems.append(
                     f"review report {report['path']} does not name {local_sha}"
                 )
-    if not _has_valid_verification_receipt(common_dir, local_sha, tree_sha):
+    ver = entry.get("verification")
+    ran_ok = isinstance(ver, dict) and any(
+        isinstance(item, dict) and item.get("exit_code") == 0
+        for item in (ver.get("commands") or [])
+    )
+    if (
+        not _has_valid_verification_receipt(common_dir, local_sha, tree_sha)
+        or not ran_ok
+    ):
         problems.append(
-            f"no passing Stage 2 --verify receipt for {short} (a failed --verify records nothing)"
+            f"no passing Stage 2 --verify receipt with a --run command for {short} "
+            "(evidence alone is not enough to push; a failed --verify records nothing)"
         )
     return problems
 
@@ -2054,7 +2069,8 @@ def main() -> int:
         return 1
 
     if args.check_push:
-        rc, lines = _check_push(Path(args.repo), sys.stdin.read())
+        stdin_text = "" if sys.stdin.isatty() else sys.stdin.read()
+        rc, lines = _check_push(Path(args.repo), stdin_text)
         for line in lines:
             sys.stderr.write(line + "\n")
         return rc
