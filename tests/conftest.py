@@ -39,18 +39,24 @@ def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit",)) -> list[str]:
     dirs: list[str] = []
     for tool in tools:
         found = shutil.which(tool)
-        if found and f"{os.sep}shims{os.sep}" in found and shutil.which("mise"):
-            try:
-                found = subprocess.run(
-                    ["mise", "which", tool],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    check=True,
-                    stdin=subprocess.DEVNULL,
-                ).stdout.strip()
-            except OSError, subprocess.SubprocessError:
-                found = None
+        # Only a shim needs replacing; a real binary already works from PATH as it is.
+        if (
+            not found
+            or f"{os.sep}shims{os.sep}" not in found
+            or not shutil.which("mise")
+        ):
+            continue
+        try:
+            found = subprocess.run(
+                ["mise", "which", tool],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+                stdin=subprocess.DEVNULL,
+            ).stdout.strip()
+        except OSError, subprocess.SubprocessError:
+            continue
         if found and Path(found).is_file():
             parent = str(Path(found).parent)
             if parent not in dirs:
