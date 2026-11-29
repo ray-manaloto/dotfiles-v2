@@ -26,6 +26,20 @@ The hub pulls the Mac's sessions through an `[[remote_hosts]]` entry with
 `transport = "ssh"` ([Remote Hosts][cfg-remote]). `hub:mac-pull-key` sets up
 the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
 
+- **The key runs only AgentsView's sync commands (#218).** The Mac's `authorized_keys`
+  line is `command="<~/.config/mise/assets/agentsview/pull-gate.sh>",from="<hub IP>",restrict <key>`.
+  The gate rebuilds, from AgentsView 0.48.0's templates ([`provision.go`][src-provision],
+  [`source.go`][src-serve]), the only scripts the ssh transport sends as `sh -c '...'`
+  and runs them only on exact equality: the probe (up to four binary identities) and
+  `serve --op targets|manifest|archive` for the cached or PATH binary. The install
+  script (which unpacks and runs an uploaded binary) and everything else exit 77 with a
+  `refused` line on stderr. The Mac must therefore keep `agentsview` on its
+  non-interactive `PATH` with a matching protocol version; the probe prefers it to an
+  upload. If a hub upgrade ever needs a fresh upload, install that binary on the Mac
+  yourself, then re-pull. After editing the templates for a new AgentsView version,
+  re-run `tests/test_pull_gate.py`, which holds the exact strings. `hub:mac-pull-key`
+  refuses to run until the gate is deployed (land the repo first) and proves the probe
+  passes and `echo PWNED` is refused.
 - **`hub:up` wires the pull by itself.** With no `--mac-ssh` and no Mac entry on the
   hub yet, it uses the default `agentsview-mac` alias when `hub:mac-pull-key` has
   installed it. An existing entry is left alone, and a custom `--alias` still needs
@@ -236,6 +250,8 @@ API access because `kenn-io/agentsview` is attached as its source repo.
 [ssi-mirror]: https://github.com/kenn-io/agentsview/blob/v0.48.0/docs/semantic-search-internals.md#mirror-schema-versioning
 [ssi-gen]: https://github.com/kenn-io/agentsview/blob/v0.48.0/docs/semantic-search-internals.md#generations-and-fingerprints
 [src-homes]: https://github.com/kenn-io/agentsview/blob/v0.48.0/internal/config/agent_directories.go#L60
+[src-provision]: https://github.com/kenn-io/agentsview/blob/v0.48.0/internal/sshremote/provision.go
+[src-serve]: https://github.com/kenn-io/agentsview/blob/v0.48.0/internal/sshremote/source.go#L97
 [src-delta]: https://github.com/kenn-io/agentsview/blob/v0.48.0/internal/remotesync/prepare.go#L636
 [src-failed]: https://github.com/kenn-io/agentsview/blob/v0.48.0/cmd/agentsview/sync.go#L591
 [i3437]: https://github.com/kenn-io/agentsview/issues/3437
