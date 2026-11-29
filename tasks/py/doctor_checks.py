@@ -3939,9 +3939,10 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     ) -> None:
         try:
             raw = path.read_text(encoding="utf-8")
-            # An empty file declares nothing: agy writes a 0-byte mcp_config.json on first
-            # sign-in and itself reads it as "No MCP servers configured".
-            if not raw.strip():
+            # A live empty file declares nothing: agy writes a 0-byte mcp_config.json on first
+            # sign-in and itself reads it as "No MCP servers configured". An empty repo-managed
+            # file is still an error (a truncated asset must not pass silently).
+            if live and not raw.strip():
                 data = {}
             else:
                 data = tomllib.loads(raw) if path.suffix == ".toml" else json.loads(raw)

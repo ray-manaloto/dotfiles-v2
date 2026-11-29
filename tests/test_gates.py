@@ -2034,6 +2034,25 @@ def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
     )
 
 
+def test_mcp_policy_still_fails_on_empty_managed_file(monkeypatch, tmp_path) -> None:
+    # Only live files may be empty; a truncated repo-managed declaration must not pass silently.
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    root = Path(__file__).resolve().parents[1]
+    shutil.copytree(
+        root / "unix/home/.config/mise/assets",
+        tmp_path / "unix/home/.config/mise/assets",
+    )
+    managed = tmp_path / "unix/home/.config/opencode/opencode.json"
+    managed.parent.mkdir(parents=True)
+    managed.write_text("  \n", encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(tmp_path)
+    assert any(
+        "cannot read declarations in unix/home/.config/opencode/opencode.json" in e
+        for e in errors
+    )
+
+
 def test_mcp_policy_reports_live_cli_server_without_transport(
     monkeypatch, tmp_path
 ) -> None:
