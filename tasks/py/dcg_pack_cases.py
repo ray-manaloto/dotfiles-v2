@@ -33,13 +33,16 @@ def real_binary(name: str) -> str | None:
     found = shutil.which(name)
     mise = shutil.which("mise")
     if found and mise and "/mise/shims/" in found:
-        proc = subprocess.run(
-            [mise, "which", name],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=60,
-        )
+        try:
+            proc = subprocess.run(
+                [mise, "which", name],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired, OSError:
+            return None
         path = proc.stdout.strip()
         return path if proc.returncode == 0 and path else None
     return found
@@ -98,6 +101,9 @@ def check(dcg: str, table: Path) -> int:
             if not raw.strip() or raw.startswith("#"):
                 continue
             want, sep, command = raw.partition("\t")
+            command = command.replace(
+                "\\n", "\n"
+            )  # a literal \n in the table is a newline
             if not sep or want not in ("deny", "allow"):
                 sys.stderr.write(
                     f"{table.name}:{n}: expected `deny|allow<TAB>command`\n"
@@ -116,7 +122,9 @@ def check(dcg: str, table: Path) -> int:
 def main() -> int:
     dcg = os.environ.get("DCG_BIN") or real_binary("dcg")
     if not dcg:
-        sys.stderr.write("dcg-pack-cases: dcg not found\n")
+        sys.stderr.write(
+            "dcg-pack-cases: no runnable dcg (not on PATH, or a mise shim with no installed version)\n"
+        )
         return 1
     tables = sorted(CASES.glob("*.tsv"))
     if not tables:

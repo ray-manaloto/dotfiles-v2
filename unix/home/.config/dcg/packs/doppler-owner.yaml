@@ -70,7 +70,8 @@ destructive_patterns:
     description: Blocking a pipe, chain or redirect on a line that names the secret:set script.
     explanation: >-
       Read the script with one command on its own line (no pipes, ;, &&,
-      redirects or $(...)), or use the editor's read tool.
+      redirects or $(...)), or use the editor's read tool. Stage it with a
+      lone `git add <script>`, then commit in a separate command.
   - name: doppler-scope-flag
     pattern: (?:^|[;&|(\s])doppler\b[^|;&\n]*\s--scope\b
     severity: high

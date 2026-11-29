@@ -1,4 +1,4 @@
-# Expected dcg verdicts for packs/doppler-owner.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py.
+# Expected dcg verdicts for packs/doppler-owner.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py. A literal \n in a command is a newline.
 deny	unix/home/.config/mise/tasks/secret/set FOO
 deny	./unix/home/.config/mise/tasks/secret/set FOO
 deny	bash unix/home/.config/mise/tasks/secret/set FOO
@@ -70,3 +70,7 @@ deny	cd /repo && sed -n 1,9p unix/home/.config/mise/tasks/secret/set
 allow	mise run secret:set FOO
 allow	mise run secret:set FOO --replace --project agent-containers --config prd
 allow	git add unix/home/.config/dcg/packs/doppler-owner.yaml
+deny	cat unix/home/.config/mise/tasks/secret/set\nbash unix/home/.config/mise/tasks/secret/set
+# dcg checks each line of a multi-line command on its own: a lone read followed by an unrelated line
+# is the same as two separate commands, so it passes; a later line that runs the script is still denied.
+allow	cat unix/home/.config/mise/tasks/secret/set\nls
