@@ -2,6 +2,8 @@
 #MISE description="Verify and heal macOS headless `agy remote-control` LaunchAgent (handles #1269 and #1401)"
 #USAGE flag "--check" help="Run read-only diagnostics without modifying daemon state (default)"
 #USAGE flag "--repair" help="Start or heal com.google.antigravity-cli-daemon and repair missing OAuth token file"
+#USAGE flag "--restart" help="Restart the daemon (for example onto a new agy binary): stop, reseed the OAuth token file if missing, start, then wait for it to authenticate"
+#USAGE flag "--wait <seconds>" default="30" help="With --restart: how long to wait for the daemon to report Authenticated"
 #USAGE flag "--name <hostname>" help="Optional Remote Control instance name when starting the daemon"
 #USAGE flag "--json" help="Emit JSON status summary"
 set -euo pipefail
@@ -173,6 +175,53 @@ print(json.dumps({
 PY
 }
 
+restart="${usage_restart:-false}"
+wait_s="${usage_wait:-30}"
+if [[ ! ${wait_s} =~ ^[0-9]+$ ]]; then
+	echo "agy:rc-guard: --wait must be a whole number of seconds" >&2
+	exit 2
+fi
+if [[ ${restart} == "true" && ${repair} == "true" ]]; then
+	echo "agy:rc-guard: pass --restart or --repair, not both" >&2
+	exit 2
+fi
+
+reseed_token() {
+	# Trigger Keychain -> antigravity-oauth-token refresh cleanly in an isolated temp cwd with no output spam.
+	local tmp_cwd
+	tmp_cwd="$(mktemp -d)"
+	(cd "${tmp_cwd}" && AGY_CLI_DISABLE_AUTO_UPDATE=true "${agy_bin}" --print "/status" --output-format json --print-timeout 8s --log-file /dev/null </dev/null >/dev/null 2>&1 || true)
+	rm -rf "${tmp_cwd}"
+}
+
+if [[ ${restart} == "true" ]]; then
+	# A bare `launchctl kickstart -k` restarts the daemon without a token file and it comes back
+	# "not signed in" when its keychain token source is gone (#1401). Restart through agy itself
+	# and make sure the token file exists first.
+	log_mark=0
+	[[ -f ${daemon_log} ]] && log_mark="$(wc -c <"${daemon_log}" | tr -d ' ')"
+	"${agy_bin}" remote-control stop </dev/null >/dev/null 2>&1 || true
+	if [[ ! -s ${token_file} ]]; then
+		reseed_token
+	fi
+	start_cmd=("${agy_bin}" remote-control start)
+	if [[ -n ${rc_name} ]]; then
+		start_cmd+=(--name "${rc_name}")
+	fi
+	"${start_cmd[@]}" </dev/null >/dev/null
+	authed=0
+	for ((i = 0; i < wait_s; i++)); do
+		if [[ -f ${daemon_log} ]] && tail -c "+$((log_mark + 1))" "${daemon_log}" 2>/dev/null | grep -q "Authenticated as "; then
+			authed=1
+			break
+		fi
+		sleep 1
+	done
+	if [[ ${authed} -eq 0 ]]; then
+		echo "WARN  agy:rc-guard: restarted daemon did not log 'Authenticated as' within ${wait_s}s; run --repair" >&2
+	fi
+fi
+
 state_json="$(read_state)"
 
 if [[ ${repair} == "true" ]]; then
@@ -188,10 +237,7 @@ if [[ ${repair} == "true" ]]; then
 	fi
 
 	if [[ ${needs_reseed} -eq 1 ]]; then
-		# Trigger Keychain -> antigravity-oauth-token refresh cleanly in an isolated temp cwd with no output spam.
-		tmp_cwd="$(mktemp -d)"
-		(cd "${tmp_cwd}" && AGY_CLI_DISABLE_AUTO_UPDATE=true "${agy_bin}" --print "/status" --output-format json --print-timeout 8s --log-file /dev/null </dev/null >/dev/null 2>&1 || true)
-		rm -rf "${tmp_cwd}"
+		reseed_token
 	fi
 
 	if [[ ${needs_start} -eq 1 ]]; then
