@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -308,15 +310,16 @@ esac
             "^never$",
             "did not come from a successful openai-pr-review.yml run for this head",
         ),
+        # The two below keep every gh call working but break the data it returns.
+        ("^meta$", "CI review lookup failed (artifact metadata)"),
+        ("^parse$", "CI review lookup failed (workflow run 42 parse)"),
     ],
 )
 def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
     tmp_path, fail_on, step
 ) -> None:
-    # The last case keeps every call working but gives the artifact a run from another workflow.
+    # "^never$" keeps every call working but gives the artifact a run from another workflow.
     run_json = {"path": ".github/workflows/other.yml"} if fail_on == "^never$" else None
-    import os
-
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
@@ -332,10 +335,15 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
                 "workflow_run": {"id": 42},
                 "created_at": "2026-11-29T10:00:00Z",
             }
+            | ({"workflow_run": None} if fail_on == "^meta$" else {})
         )
     )
     (tmp_path / "run.json").write_text(
-        json.dumps(run_json if run_json is not None else GOOD_RUN | {"head_sha": head})
+        "<html>not json</html>"
+        if fail_on == "^parse$"
+        else json.dumps(
+            run_json if run_json is not None else GOOD_RUN | {"head_sha": head}
+        )
     )
     (tmp_path / "closed.json").write_text(json.dumps(pr("closed")))
     env = {
@@ -356,7 +364,6 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
         'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
     )
     script = tmp_path / "triage"
-    script.write_text(text)
     # The copy resolves repo_root from its own location; point it back at the checkout.
     script.write_text(
         text.replace(
@@ -393,11 +400,14 @@ def test_summarize_refuses_a_malformed_file(tmp_path) -> None:
     assert replay.summarize(path) == 2
 
 
+@pytest.mark.parametrize(
+    "tamper",
+    [{"pr": "8"}, {"skipped": None}, {"shadow": "x"}],
+    ids=["other-pr", "skipped-not-list", "shadow-not-list"],
+)
 def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
-    tmp_path,
+    tmp_path, tamper
 ) -> None:
-    import os
-    import zipfile
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -426,12 +436,13 @@ def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
             "findings.json",
             json.dumps(
                 {
-                    "pr": "8",
+                    "pr": "7",
                     "base": base,
                     "head": head,
                     "triage": "completed",
                     "findings": [{"id": "F1"}],
                 }
+                | tamper
             ),
         )
     text = TASK.read_text().replace(
@@ -448,7 +459,7 @@ def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
         "XDG_STATE_HOME": str(tmp_path / "state"),
         "usage_pr": "7",
         "usage_dry_run": "true",
-        "FAIL_ON": "^$never",
+        "FAIL_ON": "^never$",
         "BASE": base,
         "HEAD": head,
         "ARTIFACT": str(tmp_path / "artifact.json"),
@@ -462,3 +473,20 @@ def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
     assert proc.returncode == 2
     assert "does not match this PR revision" in proc.stderr
     assert "reviewing locally" not in proc.stdout
+
+
+def test_summarize_bounds_each_skipped_path(tmp_path, capsys) -> None:
+    path = tmp_path / "findings.json"
+    long = "d/" + "x" * 500
+    path.write_text(
+        json.dumps(
+            {
+                "findings": [],
+                "shadow": [],
+                "skipped": [{"path": long, "reason": "r" * 99}],
+            }
+        )
+    )
+    assert replay.summarize(path) == 0
+    line = next(x for x in capsys.readouterr().out.splitlines() if "not reviewed:" in x)
+    assert line.endswith(f"not reviewed: {long[:200]} ({'r' * 40})")

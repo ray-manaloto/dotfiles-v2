@@ -113,6 +113,10 @@ ci_review() {
 		lookup_failed "workflow run ${run_id}"
 		return
 	}
+	jq -e 'type == "object"' <<<"${run_json}" >/dev/null || {
+		lookup_failed "workflow run ${run_id} parse"
+		return
+	}
 	if ! jq -e --arg created "${created}" --arg head "${head}" '
 		.path == ".github/workflows/openai-pr-review.yml" and .event == "pull_request_target" and
 		.conclusion == "success" and .run_started_at <= $created and .head_sha == $head' <<<"${run_json}" >/dev/null; then
@@ -153,7 +157,9 @@ if [[ ${usage_local:-false} != "true" ]]; then
 		deliver
 		exit 0
 	fi
-	echo "api:triage: PR #${pr} head ${head:0:12}: ${lookup_note:-no usable CI review for base ${base:0:12} and this head}; reviewing locally"
+	cost="paid, up to \$${budget}"
+	[[ ${usage_dry_run:-false} == "true" ]] && cost="dry run, no OpenAI request"
+	echo "api:triage: PR #${pr} head ${head:0:12}: ${lookup_note:-no usable CI review for base ${base:0:12} and this head}; reviewing locally (${cost})"
 fi
 
 # Path 2: local review. Collect the GitHub inputs first, outside the proxy and with no credentials.
