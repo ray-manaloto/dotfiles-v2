@@ -31,10 +31,9 @@ check_drift() {
 	local have_branch have_sha have_dirty
 	read -r have_branch have_sha have_dirty <<<"${have}"
 	if [[ -z ${want_main_sha} ]]; then
-		want_main_sha="$(git ls-remote --heads origin main 2>/dev/null | awk '{print $1}')"
-	fi
-	if [[ -z ${want_main_sha} ]]; then
-		fail_row "${label}" "drift: could not read origin/main (git ls-remote failed)"
+		fail_row "${label}" "drift: could not read origin/main (git ls-remote failed or timed out)"
+	elif [[ -z ${have_sha} ]]; then
+		fail_row "${label}" "drift: could not read the guest checkout (exec or git failed); run \`${sync_cmd}\`"
 	elif [[ ${have_branch} != "main" || ${have_sha} != "${want_main_sha}" ]]; then
 		fail_row "${label}" "drift: checkout is ${have_branch:-?}@${have_sha:0:7}, origin/main is ${want_main_sha:0:7}; run \`${sync_cmd}\`"
 	elif [[ ${have_dirty:-0} != 0 ]]; then
@@ -493,6 +492,11 @@ if [[ ${smoke} == "true" ]]; then
 	done <<<"${blocked}"
 	eligible="$(jq -r '[.readings[] | select(.quota.available) | .harness] | join(",")' <<<"${quota_json}")"
 fi
+
+# Read origin/main once, before targets fork, so every target compares against the same snapshot.
+# Bounded and non-interactive; a failure leaves it empty and each drift row fails with the reason
+# (a bare failing assignment would abort the whole run under errexit/pipefail).
+want_main_sha="$(GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' timeout 30 git ls-remote --heads origin main 2>/dev/null | awk '{print $1}')" || want_main_sha=""
 
 case "${target}" in
 pc)
