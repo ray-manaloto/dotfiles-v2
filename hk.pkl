@@ -346,6 +346,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["doppler-token-lint"] = new Step {
     check = "python3 -I -B tasks/py/doppler_token_lint.py {{ files }}"
   }
+  // A failed secret/auth lookup swallowed by `|| true` inside `x="$(...)"` becomes an empty value and a
+  // guard lets the write through (#219). shellcheck has no check for it. Allow with `lookup-ok: <reason>`.
+  ["swallowed-lookup-lint"] = new Step {
+    glob = List("tasks/**", "unix/home/.config/mise/tasks/**", "**/*.sh")
+    check = "python3 -I -B tasks/py/swallowed_lookup_lint.py {{ files }}"
+  }
   // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py315 elsewhere (#112). Keep the glob in
   // step with pyproject.toml per-file-target-version.
   ["py39-compat"] = new Step {
@@ -356,6 +362,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/metadata_gate_lint.py",
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
+        "tasks/py/swallowed_lookup_lint.py",
         "tasks/py/py39_compat.py",
       )
     check =
