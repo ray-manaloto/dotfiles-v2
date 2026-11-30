@@ -23,7 +23,7 @@ import threading
 import time
 
 STALE_HEAD = re.compile(
-    r"^(?:pr:ship: )?#(\d+) head is ([0-9a-f]{7,40}),? expected ([0-9a-f]{7,40})\s*$",
+    r"^(?:pr:ship: )?(?:REFUSED: )?#(\d+) head is ([0-9a-f]{7,40}),? expected ([0-9a-f]{7,40})\s*$",
     re.MULTILINE,
 )
 GH_CALL_TIMEOUT = 15

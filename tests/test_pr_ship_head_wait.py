@@ -23,9 +23,9 @@ case "$*" in
 *--skip-local-gates*) echo "pr:ship: READY #7 head $HEAD_SHA"; exit "${RERUN_CODE:-0}" ;;
 esac
 case "$SHIPKIT_MODE" in
-stale) echo "pr:ship: #7 head is $OLD_SHA, expected $HEAD_SHA"; exit 1 ;;
-twopr) echo "pr:ship: #3 head is $OLD_SHA, expected ${OLD_SHA}"; echo "pr:ship: #7 head is $OLD_SHA, expected $HEAD_SHA"; exit 1 ;;
-other) echo "pr:ship: #7 head is $OLD_SHA, expected ${OLD_SHA}"; exit 1 ;;
+stale) echo "pr:ship: REFUSED: #7 head is $OLD_SHA, expected $HEAD_SHA"; exit 3 ;;
+twopr) echo "pr:ship: REFUSED: #3 head is $OLD_SHA, expected ${OLD_SHA}"; echo "pr:ship: REFUSED: #7 head is $OLD_SHA, expected $HEAD_SHA"; exit 3 ;;
+other) echo "pr:ship: REFUSED: #7 head is $OLD_SHA, expected ${OLD_SHA}"; exit 1 ;;
 boom) echo "local gates failed (exit 2)"; exit 2 ;;
 noisy) printf 'bad \\xff\\xfe\\n'; head -c 400000 /dev/zero | tr "\\0" "x"; echo; exit 2 ;;
 esac
