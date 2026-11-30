@@ -56,10 +56,13 @@
       }
     },
     "Finding": {
-      "description": "fixed needs file (or null plus file_reason) and sha; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither. file and lines are optional on rejected, deferred and open findings.",
+      "description": "fixed needs file (or files) and sha; a null file (plus file_reason) is allowed only on low/nit; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither. file and lines are optional on rejected, deferred and open findings.",
       "oneOf": [
         {
-          "$ref": "#/$defs/FixedFinding"
+          "$ref": "#/$defs/FixedBlockingFinding"
+        },
+        {
+          "$ref": "#/$defs/FixedMinorFinding"
         },
         {
           "$ref": "#/$defs/ReasonedFinding"
@@ -68,43 +71,6 @@
           "$ref": "#/$defs/OpenFinding"
         }
       ]
-    },
-    "FixedFinding": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["id", "severity", "title", "disposition", "file", "sha"],
-      "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^F[0-9]{1,5}$"
-        },
-        "severity": {
-          "$ref": "#/$defs/Severity"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 500
-        },
-        "disposition": {
-          "const": "fixed"
-        },
-        "sha": {
-          "$ref": "#/$defs/FixShas"
-        },
-        "file": {
-          "$ref": "#/$defs/File"
-        },
-        "lines": {
-          "$ref": "#/$defs/Lines"
-        },
-        "file_reason": {
-          "type": "string",
-          "description": "Required when `file` is null: why no single file applies (a cross-cutting design point).",
-          "minLength": 1,
-          "maxLength": 1000
-        }
-      }
     },
     "ReasonedFinding": {
       "type": "object",
@@ -168,7 +134,7 @@
       }
     },
     "File": {
-      "description": "Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file (then `file_reason` is required on a fixed finding).",
+      "description": "Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file. A fixed critical/high/medium finding may not be null (use `files`); a fixed low/nit null needs `file_reason`.",
       "oneOf": [
         {
           "type": "string",
@@ -210,6 +176,139 @@
           }
         }
       ]
+    },
+    "Files": {
+      "type": "array",
+      "description": "Cross-cutting fix: every listed repo-relative path (same rules as `file`) must be changed by the cited sha(s), and every cited sha must change at least one of them. Use instead of `file`; not combinable with `file` or `lines`.",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    },
+    "BlockingSeverity": {
+      "type": "string",
+      "description": "critical, high and medium: a fixed finding of this severity must name its location.",
+      "enum": ["critical", "high", "medium"]
+    },
+    "MinorSeverity": {
+      "type": "string",
+      "description": "low and nit: a fixed finding of this severity may use a null file plus file_reason.",
+      "enum": ["low", "nit"]
+    },
+    "FilePath": {
+      "type": "string",
+      "description": "A repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head.",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "FixedBlockingFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "severity", "title", "disposition", "sha"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^F[0-9]{1,5}$"
+        },
+        "severity": {
+          "$ref": "#/$defs/BlockingSeverity"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "disposition": {
+          "const": "fixed"
+        },
+        "sha": {
+          "$ref": "#/$defs/FixShas"
+        },
+        "file": {
+          "$ref": "#/$defs/FilePath"
+        },
+        "lines": {
+          "$ref": "#/$defs/Lines"
+        },
+        "file_reason": {
+          "type": "string",
+          "description": "Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "files": {
+          "$ref": "#/$defs/Files"
+        }
+      },
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": ["file"]
+            },
+            {
+              "required": ["files"]
+            }
+          ]
+        }
+      ],
+      "description": "A fixed critical/high/medium finding: `file` must be a path (never null); use `files` for a cross-cutting fix."
+    },
+    "FixedMinorFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "severity", "title", "disposition", "sha"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^F[0-9]{1,5}$"
+        },
+        "severity": {
+          "$ref": "#/$defs/MinorSeverity"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "disposition": {
+          "const": "fixed"
+        },
+        "sha": {
+          "$ref": "#/$defs/FixShas"
+        },
+        "file": {
+          "$ref": "#/$defs/File"
+        },
+        "lines": {
+          "$ref": "#/$defs/Lines"
+        },
+        "file_reason": {
+          "type": "string",
+          "description": "Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "files": {
+          "$ref": "#/$defs/Files"
+        }
+      },
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": ["file"]
+            },
+            {
+              "required": ["files"]
+            }
+          ]
+        }
+      ],
+      "description": "A fixed low/nit finding: `file` may be null when `file_reason` says why no single file applies."
     }
   }
 }

@@ -42,14 +42,84 @@ One fixing commit, or a list of commits when the fix is spread over several; eac
 """
 
 
-class FixedFinding(BaseModel):
+class BlockingSeverity(StrEnum):
+    """
+    critical, high and medium: a fixed finding of this severity must name its location.
+    """
+
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+
+
+class MinorSeverity(StrEnum):
+    """
+    low and nit: a fixed finding of this severity may use a null file plus file_reason.
+    """
+
+    LOW = "low"
+    NIT = "nit"
+
+
+class FixedBlockingFinding(BaseModel):
+    """
+    A fixed critical/high/medium finding: `file` must be a path (never null); use `files` for a cross-cutting fix.
+    """
+
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
         frozen=True,
     )
     id: Annotated[StrictStr, Field(pattern="^F[0-9]{1,5}$")]
-    severity: Severity
+    severity: BlockingSeverity
+    title: Annotated[StrictStr, Field(max_length=500, min_length=1)]
+    disposition: Literal["fixed"]
+    sha: (
+        FixShas1
+        | Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{7,40}$", strict=True)]
+    )
+    """
+    One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.
+    """
+    file: Annotated[StrictStr | None, Field(max_length=500, min_length=1)] = None
+    """
+    A repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head.
+    """
+    lines: Annotated[list[Line] | None, Field(max_length=2, min_length=2)] = None
+    """
+    Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.
+    """
+    file_reason: Annotated[StrictStr | None, Field(max_length=1000, min_length=1)] = (
+        None
+    )
+    """
+    Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.
+    """
+    files: Annotated[
+        list[
+            Annotated[str, StringConstraints(min_length=1, max_length=500, strict=True)]
+        ]
+        | None,
+        Field(max_length=20, min_length=1),
+    ] = None
+    """
+    Cross-cutting fix: every listed repo-relative path (same rules as `file`) must be changed by the cited sha(s), and every cited sha must change at least one of them. Use instead of `file`; not combinable with `file` or `lines`.
+    """
+
+
+class FixedMinorFinding(BaseModel):
+    """
+    A fixed low/nit finding: `file` may be null when `file_reason` says why no single file applies.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    id: Annotated[StrictStr, Field(pattern="^F[0-9]{1,5}$")]
+    severity: MinorSeverity
     title: Annotated[StrictStr, Field(max_length=500, min_length=1)]
     disposition: Literal["fixed"]
     sha: (
@@ -62,9 +132,9 @@ class FixedFinding(BaseModel):
     file: (
         Annotated[str, StringConstraints(min_length=1, max_length=500, strict=True)]
         | None
-    )
+    ) = None
     """
-    Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file (then `file_reason` is required on a fixed finding).
+    Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file. A fixed critical/high/medium finding may not be null (use `files`); a fixed low/nit null needs `file_reason`.
     """
     lines: Annotated[list[Line] | None, Field(max_length=2, min_length=2)] = None
     """
@@ -74,7 +144,17 @@ class FixedFinding(BaseModel):
         None
     )
     """
-    Required when `file` is null: why no single file applies (a cross-cutting design point).
+    Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.
+    """
+    files: Annotated[
+        list[
+            Annotated[str, StringConstraints(min_length=1, max_length=500, strict=True)]
+        ]
+        | None,
+        Field(max_length=20, min_length=1),
+    ] = None
+    """
+    Cross-cutting fix: every listed repo-relative path (same rules as `file`) must be changed by the cited sha(s), and every cited sha must change at least one of them. Use instead of `file`; not combinable with `file` or `lines`.
     """
 
 
@@ -94,7 +174,7 @@ class ReasonedFinding(BaseModel):
         | None
     ) = None
     """
-    Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file (then `file_reason` is required on a fixed finding).
+    Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file. A fixed critical/high/medium finding may not be null (use `files`); a fixed low/nit null needs `file_reason`.
     """
     lines: Annotated[list[Line] | None, Field(max_length=2, min_length=2)] = None
     """
@@ -117,7 +197,7 @@ class OpenFinding(BaseModel):
         | None
     ) = None
     """
-    Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file (then `file_reason` is required on a fixed finding).
+    Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file. A fixed critical/high/medium finding may not be null (use `files`); a fixed low/nit null needs `file_reason`.
     """
     lines: Annotated[list[Line] | None, Field(max_length=2, min_length=2)] = None
     """
@@ -133,7 +213,8 @@ class Round(BaseModel):
     )
     round: Annotated[StrictInt, Field(ge=1, le=100000)]
     findings: Annotated[
-        list[FixedFinding | ReasonedFinding | OpenFinding], Field(max_length=1000)
+        list[FixedBlockingFinding | FixedMinorFinding | ReasonedFinding | OpenFinding],
+        Field(max_length=1000),
     ]
 
 

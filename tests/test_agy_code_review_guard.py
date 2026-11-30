@@ -157,7 +157,7 @@ def test_full_code_review_and_post_review_verification_gate() -> None:
             guard._verify_receipt(
                 wt,
                 "HEAD",
-                runs=["true"],
+                runs=["test -f app.py"],
                 evidence="",
                 proof="Ran app.py cleanly before review",
             )
@@ -195,7 +195,7 @@ def test_full_code_review_and_post_review_verification_gate() -> None:
             guard._verify_receipt(
                 wt,
                 "HEAD",
-                runs=["true"],
+                runs=["test -f app.py"],
                 evidence="",
                 proof="Should fail on dirty tracked file",
             )
@@ -216,6 +216,7 @@ def test_full_code_review_and_post_review_verification_gate() -> None:
             runs=[py_run],
             evidence="",
             proof="Observed app.py output 42 exit 0",
+            red_run="exit 3",
         )
         assert ver_res.get("verified") is True
         assert NS_TS_RE.fullmatch(str(ver_res.get("verified_at", "")))
@@ -239,7 +240,7 @@ def test_full_code_review_and_post_review_verification_gate() -> None:
         guard._verify_receipt(
             repo,
             "HEAD",
-            runs=["true"],
+            runs=["test -f app.py"],
             evidence="",
             proof="Re-verified app.py output 42",
         )
@@ -294,7 +295,7 @@ def test_full_code_review_and_post_review_verification_gate() -> None:
         guard._verify_receipt(
             repo,
             "HEAD",
-            runs=["true"],
+            runs=["test -f app.py"],
             evidence="",
             proof="Observed python3 app.py output v2 exit 0",
         )
@@ -962,6 +963,11 @@ def _schema_cases() -> list[Any]:
         {"unknown": 1},
         {"file": None},
         {"file": None, "file_reason": "design"},
+        {"file": None, "files": ["a.py"]},
+        {"files": ["a.py"]},
+        {"file": None, "file_reason": "d", "severity": "low"},
+        {"file": None, "file_reason": "d", "severity": "nit"},
+        {"file": "f.txt", "files": ["a.py"]},
         {"file": ""},
         {"file": 5},
         {"file_reason": ""},
@@ -1382,27 +1388,76 @@ def test_stage1_lines_are_checked_against_the_fix_pre_image(repo: Path) -> None:
         _record(guard, repo, _fixed_report(repo, file="a.py", lines=[1, 2, 3], sha=fix))
 
 
-def test_stage1_null_file_needs_a_reason_and_a_real_commit(repo: Path) -> None:
+def _low_report(repo: Path, **extra: Any) -> str:
+    return _report(_block(_head(repo), [_finding("F1", "low", "fixed", **extra)]))
+
+
+def test_stage1_null_file_is_only_for_low_and_nit_and_needs_a_reason(
+    repo: Path,
+) -> None:
     guard = _load_guard()
     fix = _git(repo, "rev-parse", "HEAD~1")
-    ok = _fixed_report(
-        repo, file=None, file_reason="cross-cutting design point", sha=fix
-    )
+    ok = _low_report(repo, file=None, file_reason="design note", sha=fix)
     assert _record(guard, repo, ok)["open"] == 0
     with pytest.raises(
         RuntimeError, match=r"file_reason: required when \"file\" is null"
     ):
-        _record(guard, repo, _fixed_report(repo, file=None, sha=fix))
+        _record(guard, repo, _low_report(repo, file=None, sha=fix))
+    for severity in ("critical", "high", "medium"):
+        finding = _finding("F1", severity, "fixed", file=None, file_reason="x", sha=fix)
+        with pytest.raises(RuntimeError) as err:
+            _record(guard, repo, _report(_block(_head(repo), [finding])))
+        text = str(err.value)
+        assert "may not use" in text and '"files"' in text
+        assert "--print-template --head" in text
     _git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
-    empty = _head(repo)
     with pytest.raises(RuntimeError, match=r"changes no file"):
-        _record(guard, repo, _fixed_report(repo, file=None, file_reason="x", sha=empty))
+        _record(
+            guard,
+            repo,
+            _low_report(repo, file=None, file_reason="x", sha=_head(repo)),
+        )
     with pytest.raises(RuntimeError, match=r"needs a file and start <= end"):
         _record(
             guard,
             repo,
-            _fixed_report(repo, file=None, file_reason="x", lines=[1, 2], sha=fix),
+            _low_report(repo, file=None, file_reason="x", lines=[1, 2], sha=fix),
         )
+
+
+def test_stage1_null_file_stays_allowed_for_rejected_deferred_open(
+    repo: Path,
+) -> None:
+    guard = _load_guard()
+    findings = [
+        _finding("F1", "high", "rejected", file=None),
+        _finding("F2", "medium", "rejected"),
+        _finding("F3", "low", "open", file=None),
+        _finding("F4", "nit", "deferred", file=None),
+    ]
+    assert _record(guard, repo, _report(_block(_head(repo), findings)))["open"] == 0
+
+
+def test_stage1_files_list_for_a_cross_cutting_fix(repo: Path) -> None:
+    guard = _load_guard()
+    fix = _git(repo, "rev-parse", "HEAD~1")  # adds f.txt
+    other = _git(repo, "rev-parse", "HEAD")  # touches g.txt only
+    both = _commit_file(repo, "h.txt", "h\n", "add h")
+    good = _finding("F1", "high", "fixed", files=["f.txt", "h.txt"], sha=[fix, both])
+    assert _record(guard, repo, _report(_block(_head(repo), [good])))["open"] == 0
+
+    def bad(msg: str, **extra: Any) -> None:
+        finding = _finding("F1", "high", "fixed", **extra)
+        with pytest.raises(RuntimeError, match=msg):
+            _record(guard, repo, _report(_block(_head(repo), [finding])))
+
+    bad("no cited commit touches h.txt", files=["f.txt", "h.txt"], sha=fix)
+    bad("does not touch any of the listed files", files=["f.txt"], sha=[fix, other])
+    bad("matches more than one alternative", files=["f.txt"], file="f.txt", sha=fix)
+    bad("not allowed with `files`", files=["f.txt"], lines=[1, 2], sha=fix)
+    bad("lists a path twice", files=["f.txt", "f.txt"], sha=fix)
+    bad(r"files\[1\]", files=["f.txt", "../x"], sha=fix)
+    bad("must have at least 1 item", files=[], sha=fix)
 
 
 @pytest.mark.parametrize("path", ["/etc/passwd", "../x", "a//b", "a/./b", "a\\b", ""])
@@ -1470,3 +1525,83 @@ def test_stage1_fix_must_be_on_the_branch_when_origin_main_is_known(repo: Path) 
     )
     with pytest.raises(RuntimeError, match=r"is not on this branch"):
         _record(guard, repo, _fixed_report(repo, file="f.txt", sha=old))
+
+
+def _stage2_repo(repo: Path) -> Path:
+    """Commit scripts for the Stage 2 classifier, then give HEAD a (report-less) Stage 1 receipt."""
+    (repo / "always0.sh").write_text(
+        "#!/bin/bash\nrc=0\nfalse || rc=$?\necho done\nexit 0\n"
+    )
+    (repo / "good.sh").write_text(
+        "#!/bin/bash\nset -euo pipefail\ntest -f f.txt\necho ok\n"
+    )
+    (repo / "viaexit.sh").write_text(
+        "#!/bin/bash\ntest -f f.txt || exit 1\necho ok\nexit 0\n"
+    )
+    _git(repo, "add", "always0.sh", "good.sh", "viaexit.sh")
+    _git(repo, "commit", "-q", "-m", "scripts")
+    _load_guard()._record_receipt(repo, "HEAD", "stage2 fixture")
+    return repo
+
+
+def _stage2(repo: Path, *runs: str, red: str = "") -> tuple[bool, str]:
+    guard = _load_guard()
+    try:
+        guard._verify_receipt(
+            repo,
+            "HEAD",
+            runs=list(runs),
+            evidence="",
+            proof="observed result text",
+            red_run=red,
+        )
+    except RuntimeError as exc:
+        return False, str(exc)
+    return True, ""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash always0.sh",
+        "true",
+        "make check || true",
+        "pytest -q; exit 0",
+        "pytest -q | tail -3",
+        "set +e; pytest -q",
+    ],
+)
+def test_stage2_refuses_commands_that_cannot_fail(repo: Path, command: str) -> None:
+    ok, why = _stage2(_stage2_repo(repo), command)
+    assert not ok and "cannot detect failure" in why
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash good.sh",
+        "bash viaexit.sh",
+        "test -f f.txt",
+        "grep -q . f.txt",
+        "set -o pipefail; test -f f.txt | tail -1",
+    ],
+)
+def test_stage2_accepts_failure_capable_commands(repo: Path, command: str) -> None:
+    ok, why = _stage2(_stage2_repo(repo), command)
+    assert ok, why
+
+
+def test_stage2_opaque_command_needs_a_red_run_that_fails(repo: Path) -> None:
+    repo = _stage2_repo(repo)
+    opaque = "python3 -c 'import sys; sys.exit(0)'"
+    ok, why = _stage2(repo, opaque)
+    assert not ok and "--red-run" in why
+    ok, why = _stage2(repo, opaque, red="true")
+    assert not ok and "--red-run exited 0" in why
+    ok, why = _stage2(repo, opaque, red=opaque)
+    assert not ok and "must differ" in why
+    ok, why = _stage2(repo, opaque, red="python3 -c 'import sys; sys.exit(3)'")
+    assert ok, why
+    guard = _load_guard()
+    receipts = guard._load_receipts(guard._resolve_repo_dirs(repo)[1])
+    assert receipts[_head(repo)]["verification"]["red_run"]["exit_code"] == 3
