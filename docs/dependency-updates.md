@@ -119,11 +119,13 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 ### Bump paths and `deps:apt-pin`
 
 - **LLVM (`apt.llvm.org`)**: Renovate's `deb` customManager handles daily/grouped
-  `llvm-23` updates directly, with `minimumReleaseAge: "1 hour"` matching
-  mise's global `minimum_release_age = "1h"` and
-  `minimumReleaseAgeBehaviour: "timestamp-optional"` so undated `deb` entries
-  without a release timestamp are not stalled indefinitely (undated entries
-  bypass the 1-hour wait).
+  `llvm-23` updates directly. `minimumReleaseAge: "1 hour"` (matching mise's
+  global `minimum_release_age = "1h"`) and `minimumReleaseAgeBehaviour:
+  "timestamp-optional"` for `deb` are provided by the shared
+  `ray-manaloto/renovate-config` preset (not duplicated in
+  [`.github/renovate.json5`](../.github/renovate.json5)), so undated `deb`
+  entries without a release timestamp are not stalled indefinitely (undated
+  entries bypass the 1-hour wait).
 - **Ubuntu archive (`stonking`)**: Renovate skips Ubuntu archive lookups while
   [renovatebot/renovate#48216](https://github.com/renovatebot/renovate/pull/48216)
   (SHA512 `InRelease` support) is open. Until `#48216` ships in the Renovate
