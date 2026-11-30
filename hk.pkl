@@ -410,6 +410,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/doppler_token_lint.py",
         "tasks/py/swallowed_lookup_lint.py",
         "tasks/py/usage_flag_parity.py",
+        "tasks/py/pr_finish.py",
         "tasks/py/py39_compat.py",
       )
     check =
