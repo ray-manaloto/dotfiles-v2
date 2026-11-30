@@ -49,7 +49,15 @@ ambiguous and has produced live settings without owner approval.
       finding's line number) when a critical/high/medium/important finding there lacks `fixed` or `rejected` (`deferred`
       does not close an important finding), or when the `Open ...: <n>` line disagrees with that count. Reports with no
       `## Round N` section (the old free-form shape) are refused; add the sections and finding lines. Receipts already
-      recorded are not re-checked.
+      recorded are not re-checked. Parsing rules: fenced code blocks (` ``` ` and `~~~`) are ignored for headings,
+      findings and the Open line (an unterminated fence is refused). A finding carries its severity as `[high]`,
+      `(high)`, a leading label (`- HIGH:`, `- HIGH - x`, `**High:** x`, `F3 HIGH x`, `### HIGH: x`), or as a list item
+      under a heading that is only a severity (`### HIGH`). A tally line (`- High: 0`, `High: 0, Medium: 1`) is not a
+      finding when every count is 0 (also `0 critical/high/medium findings; 2 low`); a nonzero critical/high/medium
+      count in one is a finding, as is a path-first line (`src/a.py:42 -- HIGH: race`), and needs a trailing
+      `-- fixed <sha>` or `-- rejected: <reason>`. The Open line accepts markdown emphasis (`**Open CRITICAL/HIGH/MEDIUM:** 0`),
+      and text after its count is checked as a finding. A `fixed <sha>` on a critical/high/medium finding must name a
+      commit that resolves in the repository (`git rev-parse --verify <sha>^{commit}`) and is an ancestor of the reviewed head. A critical/high/medium/important finding marked `-- deferred:` in an EARLIER round stays open (the report is refused) until the last round repeats the same finding text with a `-- fixed <sha>` or `-- rejected: <reason>` disposition. Also findings: `[sec: HIGH]`, `[**HIGH**]`, `HIGH/MEDIUM:`, a table cell that is a severity word, and any non-header line under a severity heading until a heading of equal or shallower depth.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
       --summary ...`) and Stage 2 (`--verify --run ... --proof ...`; the `--run` command must exit 0, and a failed
       `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).
