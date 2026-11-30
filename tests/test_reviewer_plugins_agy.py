@@ -95,3 +95,27 @@ def test_archive_install_refuses_sha_mismatch_and_traversal(tmp_path) -> None:
     rc, out = lib.agy_install_archive(agy, evil.as_uri(), digest, work)
     assert rc != 0 and "unsafe archive member" in out
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_archive_install_failures_never_raise(tmp_path, monkeypatch) -> None:
+    """An IncompleteRead-style error must come back as rc!=0 so sync() keeps going."""
+    import http.client
+
+    lib = _lib()
+
+    def boom(*_a, **_k):
+        raise http.client.IncompleteRead(b"abc", 997)
+
+    monkeypatch.setattr(lib.urllib.request, "urlopen", boom)
+    rc, out = lib.agy_install_archive(
+        "agy", "https://example.test/p.zip", "0" * 64, tmp_path
+    )
+    assert rc != 0 and "download failed" in out
+    monkeypatch.undo()
+    bad = tmp_path / "bad.zip"
+    digest = _zip(bad, {"plugin.json": "{}"})
+    bad.write_bytes(bad.read_bytes()[:-30])  # corrupt central directory
+    bad_digest = hashlib.sha256(bad.read_bytes()).hexdigest()
+    assert digest != bad_digest
+    rc, out = lib.agy_install_archive("agy", bad.as_uri(), bad_digest, tmp_path)
+    assert rc != 0 and "extract failed" in out

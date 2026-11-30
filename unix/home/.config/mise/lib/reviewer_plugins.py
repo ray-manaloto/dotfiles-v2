@@ -302,21 +302,21 @@ def agy_install_archive(
     try:
         with urllib.request.urlopen(url, timeout=60) as resp:  # https only
             blob = resp.read()
-    except (OSError, ValueError) as exc:  # fmt: skip
+    except Exception as exc:  # any failure must not abort the sync loop
         return 1, f"download failed: {exc}"
     if hashlib.sha256(blob).hexdigest() != digest:
         return 1, "sha256 mismatch"
     archive = workdir / "plugin.zip"
-    archive.write_bytes(blob)
     dest = workdir / "plugin"
     try:
+        archive.write_bytes(blob)
         with zipfile.ZipFile(archive) as zf:
             root = dest.resolve()
             for member in zf.namelist():
                 if not (root / member).resolve().is_relative_to(root):
                     return 1, f"unsafe archive member {member!r}"
             zf.extractall(dest)
-    except (OSError, zipfile.BadZipFile) as exc:  # fmt: skip
+    except Exception as exc:  # corrupt/unsupported archives raise many types
         return 1, f"extract failed: {exc}"
     return _run([agy, "plugin", "install", str(dest)])
 
