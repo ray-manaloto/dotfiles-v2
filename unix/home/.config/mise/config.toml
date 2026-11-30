@@ -182,6 +182,7 @@ exclude = ["*"]
 "~/.agents/skills/mise-bootstrap-ops" = { source = "mise-bootstrap-ops", mode = "symlink", main_checkout = true }
 "~/.agents/skills/post-task-learn" = { source = "post-task-learn", mode = "symlink", main_checkout = true }
 "~/.agents/skills/pwf-status" = { source = "pwf-status", mode = "symlink", main_checkout = true }
+"~/.agents/skills/task-agent-brief" = { source = "task-agent-brief", mode = "symlink", main_checkout = true }
 "~/.agents/skills/toolchain-update-review" = { source = "toolchain-update-review", mode = "symlink", main_checkout = true }
 "~/.agents/skills/vercel-board" = { source = "vercel-board", mode = "symlink", main_checkout = true }
 
@@ -219,6 +220,7 @@ exclude = ["*"]
 "~/.claude/settings.json/learn-hooks" = { source = "assets/claude/learn-hooks.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/model-routing" = { source = "assets/claude/model-routing.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/permissions" = { source = "assets/claude/permissions.json", merge = true, permissions = "0600" }
+"~/.claude/settings.json/repeat-error-hooks" = { source = "assets/claude/repeat-error-hooks.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/prompt-hooks" = { source = "assets/claude/prompt-hooks.json", merge = true, permissions = "0600" }
 "~/.claude/statusline.sh" = { main_checkout = true }
 "~/.codex/AGENTS.md" = { source = "assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
@@ -257,6 +259,8 @@ exclude = ["*"]
 "~/.gemini/config/mcp_config.json" = { permissions = "0600" }
 # TokenEconomizer's loop guard: `conservative` is its preset for long, productive turns; ship
 # turns here run 40+ tool calls, and `aggressive` redirected them at 1.8x a 15-call envelope.
+# The plugin's loop guard only redirects (never stops a turn) and has no setting that blocks, so
+# repeat-error-hooks adds a PostToolUse guard that blocks the 3rd identical error-like MCP result.
 "~/.tokeneconomizer/config.json/dotfiles-v2" = { source = "assets/tokeneconomizer/loopguard.json", merge = true, permissions = "0600" }
 "~/.hermes/SOUL.md/dotfiles-v2-global" = { block = '''
 {{ read_file(path="../../.agents/AGENTS.md") | trim }}

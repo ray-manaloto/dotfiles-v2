@@ -34,6 +34,12 @@ states, and treats an unknown or new state as keep. Check remote or foreign obje
 paths, another session's terminals) and symlinked paths explicitly. (#130: a status denylist would have
 closed blocked and remote-machine Herdr tabs.)
 
+## Safety gates allowlist the evaluated fields
+
+A gate or check that decides whether a guard ran unweakened allowlists the evaluated fields against an
+inert baseline; it never denylists known-bad shapes, since each missed bypass costs another review round.
+(#249, #254, #255: each denylist took 3-4 rounds to close.)
+
 ## Narrowed environments resolve the program first
 
 When code narrows `PATH` or the environment for a subprocess (`env -i`, `env -u`, a minimal `PATH`),
