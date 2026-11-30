@@ -47,7 +47,19 @@ Loop: commit, review that exact sha, fix every critical, high and medium finding
 commit the fixes, review again. For a diff over ~1,000 lines, fan out across read-only reviewers per the
 global "Large reviews fan out" rule. Done when a round reports zero open critical, high or medium.
 
-## 4. Record Stage 1 and Stage 2
+## 4. Gates and commits
+
+- `hk check --all`, then read its exit code.
+- `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise doctor project </dev/null`.
+- `MISE_YES=1 mise run py:test </dev/null`.
+- Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
+- End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
+  footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
+
+Done when all three gates exit 0 and the tree is clean. Run them before recording receipts:
+any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
+
+## 5. Record Stage 1 and Stage 2
 
 - Write `.planning/<PLAN_ID>/reviews/stage1.md`. Generate the skeleton with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <committed sha> --review-report <path>`
@@ -60,16 +72,6 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
   is wrong); the protocol doc's Stage 2 section says which shapes it refuses and when `--red-run` is needed.
 
 Done when both `--record` and `--verify` print `ok: true` with a `commit_sha` equal to the current HEAD.
-
-## 5. Gates and commits
-
-- `hk check --all`, then read its exit code.
-- `MISE_YES=1 mise doctor project </dev/null`.
-- Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
-- End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
-  footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
-
-Done when both gates exit 0 and the tree is clean.
 
 ## 6. dcg-safe habits
 
@@ -84,13 +86,13 @@ Done when both gates exit 0 and the tree is clean.
 
 `git -C <worktree> fetch origin` before shipping. When main moved, merge `origin/main`
 into the branch (a rebase rewrites the shas the receipts name). Receipts bind to a sha, so after
-the merge repeat step 4 for the new HEAD.
+the merge repeat steps 4 and 5 for the new HEAD.
 
 Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts match HEAD.
 
 ## 8. Ship, then stop
 
-`MISE_YES=1 mise run pr:ship --title "<conventional title>" --body-file <file> </dev/null`.
+`MISE_YES=1 mise run pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
 End the PR body with the footer your lead supplies (Claude Code agents use
 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`).
 Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5). After
@@ -101,8 +103,8 @@ Done when `pr:ship` prints the READY line. Stop there: leave merge and `pr:land`
 ## 9. Hard limits
 
 Keep out of committed files: secrets, private hostnames, `/Users` paths. Never print
-env vars or secrets, use `set -x`, mutate mise install dirs, bypass hooks with
-`--no-verify`, or weaken a safety setting.
+env vars or secrets, use `set -x`, mutate mise install dirs (set `MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0` in probes), bypass hooks with
+`--no-verify`, or weaken a safety setting. Commit only; propose live host or settings changes to the lead.
 
 ## 10. Report
 
