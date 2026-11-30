@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Run C++26 certification probes (and optional shipkit acceptance) in throwaway dual-arch containers without touching singleton dotfiles-v2 containers"
-#USAGE flag "--target <target>" default="all" help="Target Docker daemon: pc, mac, all, or local"
+#USAGE flag "--target <target>" help="Target Docker daemon: pc, mac, all, or local (default: all on macOS, pc otherwise)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
 #USAGE flag "--build" help="Build a throwaway dotfiles-v2-cpp-cert image from the current checkout first"
 #USAGE flag "--image <ref>" help="Existing image ref to inspect and run (cannot combine with --build)"
@@ -11,7 +11,9 @@
 #USAGE flag "--keep-image" help="Retain throwaway built image(s) after exit (reuse printed tag via --target <t> --image <ref>)"
 set -euo pipefail
 
-target="${usage_target:-all}"
+default_target="pc"
+[[ "$(uname -s)" == "Darwin" ]] && default_target="all"
+target="${usage_target:-${default_target}}"
 host="${usage_host:-pc}"
 do_build="${usage_build:-false}"
 image_ref="${usage_image:-}"
@@ -60,6 +62,11 @@ fi
 
 if [[ ${keep_image} == "true" && ${do_build} != "true" ]]; then
 	echo "cpp:cert: --keep-image requires --build" >&2
+	exit 2
+fi
+
+if [[ (${target} == "mac" || ${target} == "all") && "$(uname -s)" != "Darwin" ]]; then
+	echo "cpp:cert: --target ${target} must run on macOS" >&2
 	exit 2
 fi
 

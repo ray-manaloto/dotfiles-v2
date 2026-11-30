@@ -159,7 +159,14 @@ lsan_fires() {
 }
 
 dap_probe() {
-	timeout 120 python3 -I -B "${PROBE}/dap_probe.py" "$1" "$2" "${PROBE}/dap.cpp" 14 2>&1 | tail -1
+	local out rc=0 last=""
+	out="$(timeout 120 python3 -I -B "${PROBE}/dap_probe.py" "$1" "$2" "${PROBE}/dap.cpp" 14 2>&1)" || rc=$?
+	last="$(printf '%s\n' "${out}" | tail -n 1)"
+	if [[ ${rc} -ne 0 ]]; then
+		printf 'FAIL (rc=%d): %s\n' "${rc}" "${last:-no output}"
+		return 0
+	fi
+	printf '%s\n' "${last}"
 }
 
 PMU=""
@@ -992,7 +999,7 @@ import json, sys
 from pathlib import Path
 
 rows = []
-with open(sys.argv[1], encoding="utf-8", newline="\n") as fh:
+with open(sys.argv[1], encoding="utf-8", errors="replace", newline="\n") as fh:
 	for raw in fh:
 		raw = raw.removesuffix("\n")
 		if not raw:

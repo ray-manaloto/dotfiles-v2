@@ -1351,3 +1351,126 @@ def test_cpp_cert_shipkit_aborts_when_archive_extract_fails(tmp_path: Path) -> N
     )
     assert proc.returncode == 1
     assert "SK_PRESET=" not in log.read_text(encoding="utf-8")
+
+
+def test_dap_probe_requires_zero_exit_status(tmp_path: Path) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    (probes_dir / "dap.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    dapd = probes_dir / "dapd"
+    dapd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    dapd.chmod(0o755)
+    dap_stub = probes_dir / "dap_probe.py"
+    dap_stub.write_text("print('PASS')\nraise SystemExit(1)\n", encoding="utf-8")
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    timeout_stub = fake_bin / "timeout"
+    timeout_stub.write_text('#!/bin/sh\nshift\nexec "$@"\n', encoding="utf-8")
+    timeout_stub.chmod(0o755)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+
+    env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CLANGD": "/usr/bin/true",
+        "HOST_ARCH": "x86_64",
+        "HOST_BINFMT_X86": "no",
+    }
+
+    # DB3 must FAIL if dap_probe.py prints PASS and then exits non-zero.
+    proc_fail = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "DB3"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_fail.returncode == 1
+    assert "DB3   FAIL" in proc_fail.stdout, proc_fail.stdout
+    assert "rc=1" in proc_fail.stdout, proc_fail.stdout
+
+    # Positive control: exiting 0 with PASS passes DB3.
+    dap_stub.write_text("print('PASS')\n", encoding="utf-8")
+    proc_pass = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "DB3"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_pass.returncode == 0, proc_pass.stdout + proc_pass.stderr
+    assert "DB3   PASS" in proc_pass.stdout, proc_pass.stdout
+
+
+def test_cpp_cert_platform_aware_target_default_and_fail_fast(
+    tmp_path: Path,
+) -> None:
+    fake_bin, log = _write_cert_docker_stub(tmp_path)
+    docker_stub = fake_bin / "docker"
+    docker_stub.write_text(
+        docker_stub.read_text(encoding="utf-8").replace(
+            'printf "%s\\n" "$*" >>',
+            'printf "host=%s %s\\n" "${DOCKER_HOST:-}" "$*" >>',
+        ),
+        encoding="utf-8",
+    )
+    ssh_stub = fake_bin / "ssh"
+    ssh_stub.write_text("#!/bin/sh\necho no\n", encoding="utf-8")
+    ssh_stub.chmod(0o755)
+    uname_stub = fake_bin / "uname"
+    uname_stub.write_text(
+        '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi\n',
+        encoding="utf-8",
+    )
+    uname_stub.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+        "HOME": str(tmp_path),
+    }
+
+    # On Linux, omitting --target must default to pc (never all/mac).
+    proc_default = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={**base_env, "usage_container": "existing-ct"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_default.returncode == 0, proc_default.stderr
+    log_lines = log.read_text(encoding="utf-8").splitlines()
+    assert log_lines
+    assert all(line.startswith("host=ssh://pc ") for line in log_lines), log_lines
+
+    # Explicit --target all or --target mac on non-Darwin must fail fast before spawning pc.
+    for bad_target in ("all", "mac"):
+        log.unlink(missing_ok=True)
+        proc_bad = subprocess.run(
+            ["/bin/bash", str(CPP_CERT)],
+            cwd=REPO_ROOT,
+            env={**base_env, "usage_target": bad_target, "usage_build": "true"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_bad.returncode == 2
+        assert f"--target {bad_target} must run on macOS" in proc_bad.stderr
+        assert not log.exists()
