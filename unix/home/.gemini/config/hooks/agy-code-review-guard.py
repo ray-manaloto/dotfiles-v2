@@ -101,20 +101,20 @@ REVIEW_ROUND_RE = re.compile(
 )
 _REVIEW_SEV = r"(critical|high|medium|important|major|blocker|low|nit)"
 _REVIEW_SEV_WORD = r"(?:critical|high|medium|important|major|blocker|low|nit)"
-_REVIEW_SEV_MORE = r"(?:\s*[/,&]\s*" + _REVIEW_SEV_WORD + r")*"
+_REVIEW_SEV_MORE = r"(?:(?:\s*[/,&]\s*|\s+and\s+)" + _REVIEW_SEV_WORD + r")*"
 _REVIEW_ID = r"\(?[A-Za-z]{0,2}\d+[.:)]?\s+"  # a reviewer's finding id such as `F3 `, `M2 `, `N1 `
 # A finding is a line with a severity as `[sev]` or `(sev)` anywhere, or as a leading label: after an optional
 # list marker, heading hashes, id and emphasis, `HIGH:`, `HIGH -`, `**High:**`, `**High** -`, `| high |`.
 # The bare form `- High cli.py:3` / `F3 HIGH cli.py:3` (only whitespace after the word) needs a list marker or id.
-_REVIEW_BRACKET_TOKEN = r"[\w-]{1,20}"
 REVIEW_BRACKET_RE = re.compile(
-    r"[\[(]\s*(?:"
-    + _REVIEW_BRACKET_TOKEN
-    + r"\s*[:,/=]\s*)*"
+    r"[\[({<]\s*(?:[\w -]{1,30}?[\s:,/=-]+)?"
     + _REVIEW_SEV
-    + r"(?:\s*[:,/=]\s*"
-    + _REVIEW_BRACKET_TOKEN
-    + r")*\s*[\])]",
+    + r"\b(?:[\s:,/=-]+[\w -]{1,30})?\s*[\])}>]",
+    re.IGNORECASE,
+)
+# `Severity: High` / `priority=high` / `impact: high` anywhere on a line.
+REVIEW_TRAIL_LABEL_RE = re.compile(
+    r"\b(?:severity|sev|priority|impact|risk)\s*[:=]\s*[*_]*" + _REVIEW_SEV + r"\b",
     re.IGNORECASE,
 )
 REVIEW_LABEL_RES = (
@@ -124,7 +124,7 @@ REVIEW_LABEL_RES = (
         + r")?[*_]*"
         + _REVIEW_SEV
         + _REVIEW_SEV_MORE
-        + r"[*_]*(?:\s*[:|\uff1a]|\s+[-–—]+\s|\s*[–—])",
+        + r"(?:-(?:severity|risk|priority))?[*_]*(?:\s*[:|\uff1a]|\s+[-–—]+\s|\s*[–—])",
         re.IGNORECASE,
     ),
     re.compile(
@@ -134,7 +134,7 @@ REVIEW_LABEL_RES = (
         + _REVIEW_ID
         + r")[*_]*"
         + _REVIEW_SEV
-        + r"[*_]*(?=[\s.,(:;]|$)",
+        + r"(?:-(?:severity|risk|priority))?[*_]*(?=[\s.,(:;]|$)",
         re.IGNORECASE,
     ),
 )
@@ -143,7 +143,8 @@ REVIEW_FINDING_RES = (REVIEW_BRACKET_RE, *REVIEW_LABEL_RES)
 REVIEW_HEADING_SEV_RE = re.compile(
     r"^\s{0,3}#{1,6}\s+[^\w\s]*\s*[*_]*(?:severity\s*[:=-]?\s*)?"
     + _REVIEW_SEV
-    + r"[*_]*(?:\s*[:(\[]|[-\s]+(?:severity|priority|risk|findings?|issues?)\b|\s+and\s|[*_\s]*$)",
+    + _REVIEW_SEV_MORE
+    + r"[*_]*(?:\s*[:(\[]|[-\s]+(?:severity|priority|risk|findings?|issues?)\b|[*_\s]*$)",
     re.IGNORECASE,
 )
 # `- **F3** HIGH x`, `- F3 - HIGH - x`, `- (F3, high) x`, `- id=3 sev=HIGH x`: up to two short tokens (one with a
@@ -157,10 +158,22 @@ REVIEW_LOOSE_LABEL_RE = re.compile(
 REVIEW_ANY_IMPORTANT_RE = re.compile(
     r"\b(critical|high|medium|important|major|blocker)\b", re.IGNORECASE
 )
+REVIEW_ANY_SEV_RE = re.compile(r"\b" + _REVIEW_SEV + r"\b", re.IGNORECASE)
 REVIEW_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
 REVIEW_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)$")
+# A heading that only names a severity (`### High`, `### High findings: 0`, `### Severity: High`) sets scope.
+REVIEW_SCOPE_HEADING_RE = re.compile(
+    r"#{1,6}\s+(?:severity\s*[:=-]?\s*)?"
+    + _REVIEW_SEV_WORD
+    + _REVIEW_SEV_MORE
+    + r"(?:[-\s]+(?:severity|priority|risk))?(?:\s+(?:findings?|issues?))?"
+    + r"\s*[:(-]*\s*(?:\(?(?P<n>\d{1,6}|none|nil|n/?a)\)?)?\s*:?",
+    re.IGNORECASE,
+)
 REVIEW_NO_FINDING_RE = re.compile(
-    r"^[*_\s(]*(?:none|n/?a|nil|nothing|no\s+(?:\w+\s+){0,3}(?:findings?|issues?))\b[^\n]*$",
+    r"^[*_\s(>]*(?:none|n/?a|nil|nothing|zero|0|clean|resolved|all\s+resolved|not\s+applicable"
+    r"|there\s+(?:are|were)\s+no|no\s+(?:[\w-]+\s+){0,3}(?:findings?|issues?))\b[^\n]*$"
+    r"|^[\s>*_\-\u2013\u2014\u2705\u2714\ufe0f]*$",
     re.IGNORECASE,
 )
 # A tally line is only `<sev>: <n>` pairs (or `<n> <sev>`), e.g. `- High: 0` or `High: 0, Medium: 1`.
@@ -179,6 +192,16 @@ REVIEW_DISPOSITION_RE = re.compile(
     r"(?:--|—)\s*(?:fixed\s+(?:in\s+)?`?(?P<sha>[0-9a-f]{7,40})|rejected:\s*.*[A-Za-z].*?)[\s`*_.)\]]*$",
     re.IGNORECASE,
 )
+REVIEW_DEFERRED_RE = re.compile(r"(?:--|\u2014)\s*deferred:", re.IGNORECASE)
+
+
+def _finding_key(line: str) -> str:
+    """Match key for a finding across rounds: its text before the disposition, minus severity and punctuation."""
+    text = re.split(r"\s(?:--|\u2014)\s", line, maxsplit=1)[0]
+    text = re.sub(_REVIEW_SEV_WORD + r"|[^a-z0-9]+", " ", text.lower())
+    return " ".join(text.split())
+
+
 REVIEW_OPEN_RE = re.compile(
     r"^\s*(?:>\s*)?(?:[-*+]\s+)?[*_]*Open CRITICAL/HIGH/MEDIUM[*_\s]*:[*_\s]*(\d{1,6})\b",
     re.MULTILINE,
@@ -856,6 +879,18 @@ def _line_severities(
     `any_word` (text trailing an Open line) counts any critical/high/medium word as a finding.
     """
     line = re.sub(r"\s+", " ", line.strip())
+    line = re.sub(
+        r"^((?:>\s*)*(?:(?:[-*+]|\d+[.)]|#{1,6})\s+)?(?:\[[ xX]\]\s*)?)[^\w\s*_\[({<|>`#-]+\s*",
+        r"\1",
+        line,
+    )
+    scope = REVIEW_SCOPE_HEADING_RE.fullmatch(re.sub(r"[*_`]", "", line))
+    if scope:
+        count = scope.group("n")
+        word = REVIEW_ANY_SEV_RE.search(line)
+        if count and count.isdigit() and int(count) > 0 and word:
+            return {word.group(1).lower()}
+        return set()
     sevs = {
         found.group(1).lower()
         for found in REVIEW_BRACKET_RE.finditer(re.sub(r"[*_`]", "", line))
@@ -865,6 +900,7 @@ def _line_severities(
             word = re.sub(r"[*_`\s]", "", cell).lower()
             if re.fullmatch(_REVIEW_SEV_WORD, word):
                 sevs.add(word)
+    sevs |= {m.group(1).lower() for m in REVIEW_TRAIL_LABEL_RE.finditer(line)}
     if any_word:
         sevs |= {m.group(1).lower() for m in REVIEW_ANY_IMPORTANT_RE.finditer(line)}
     line = line[
@@ -899,7 +935,7 @@ def _line_severities(
         content = item.group(1) if item else line
         header_row = line.startswith("|") and any(
             re.fullmatch(
-                r"(?:#|id|file|issue|severity|finding|description|location|line|[-: ]*)",
+                r"(?:#|id|item|file|issue|severity|finding|finding id|description|location|line|status|disposition|fix|detail|details|resolution|notes?|[-: ]*)",
                 re.sub(r"[*_`]", "", cell).strip(),
                 re.IGNORECASE,
             )
@@ -940,7 +976,9 @@ def _check_review_findings(
     only by a trailing `-- fixed <sha>` (the sha must be a commit in `repo_root`, reachable from `head`, when given) or
     `-- rejected: <reason>`; `deferred:` does not close it. There must be exactly one
     `Open CRITICAL/HIGH/MEDIUM: <n>` line (emphasis allowed), after the last round heading, and n must
-    equal the count of unclosed findings (so a receipt always needs 0). Text after the count on the Open
+    equal the count of unclosed findings (so a receipt always needs 0). A critical/high/medium/important
+    finding marked `-- deferred:` in an EARLIER round stays open until the last round repeats the same finding
+    text with a `-- fixed <sha>` or `-- rejected: <reason>` disposition (matched on its text, severity ignored). Text after the count on the Open
     line is checked as a finding too.
     """
     lines = _mask_fenced_lines(rel, text.splitlines())
@@ -978,6 +1016,7 @@ def _check_review_findings(
     opens: list[tuple[int, int]] = []
     heading_sev: str | None = None
     heading_level = 0
+    closed_keys: set[str] = set()
     for idx, line in enumerate(lines):
         open_match = REVIEW_OPEN_RE.match(line)
         if open_match:
@@ -1004,6 +1043,8 @@ def _check_review_findings(
             continue
         sev = important[0]
         disposition = REVIEW_DISPOSITION_RE.search(line)
+        if disposition:
+            closed_keys.add(_finding_key(line))
         if not disposition:
             undisposed.append((idx + 1, sev, line.strip()))
         elif (
@@ -1012,6 +1053,13 @@ def _check_review_findings(
             and not _commit_exists(repo_root, disposition.group("sha"), head)
         ):
             unknown_shas.append((idx + 1, disposition.group("sha")))
+    for idx in range(last_start):
+        earlier = lines[idx]
+        if REVIEW_OPEN_RE.match(earlier) or not REVIEW_DEFERRED_RE.search(earlier):
+            continue
+        sevs = _line_severities(earlier, None) & REVIEW_IMPORTANT
+        if sevs and _finding_key(earlier) not in closed_keys:
+            undisposed.append((idx + 1, sorted(sevs)[0], earlier.strip()))
     if unknown_shas:
         detail = "; ".join(f"line {n}: {sha}" for n, sha in unknown_shas)
         msg = (

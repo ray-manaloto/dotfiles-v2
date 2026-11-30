@@ -1271,3 +1271,84 @@ def test_review_report_round3_shapes_are_findings(block: str) -> None:
 def test_review_report_round3_shapes_stay_accepted(block: str) -> None:
     guard = _load_guard()
     guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}")
+
+
+_DEFER = "- [medium] cache never expires -- deferred: later\n"
+
+
+def test_review_report_earlier_round_deferral_stays_open() -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{_DEFER}## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
+
+
+def test_review_report_earlier_deferral_closed_by_repeat_in_last_round() -> None:
+    guard = _load_guard()
+    for closing in ("fixed abc1234", "rejected: out of scope"):
+        text = (
+            f"{_REPORT_HEAD}## Round 1\n{_DEFER}## Round 2\n"
+            f"- [high] Cache never expires. -- {closing}\n{_OPEN0}"
+        )
+        guard._check_review_findings("r.md", text)
+
+
+def test_review_report_earlier_deferral_of_low_or_fenced_is_ignored() -> None:
+    guard = _load_guard()
+    text = (
+        f"{_REPORT_HEAD}## Round 1\n- [low] nit -- deferred: x\n```\n{_DEFER}```\n"
+        f"## Round 2\nNo findings.\n{_OPEN0}"
+    )
+    guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "- \U0001f534 High: crash on empty input",
+        "- \U0001f534 **High**: crash",
+        "- ⚠️ HIGH cli.py:3 crash",
+        "- [High Severity] crash",
+        "- [HIGH-RISK] crash",
+        "- [Critical Security] crash",
+        "- {high} crash",
+        "- <high> crash",
+        "### Critical / High\n- crash",
+        "### CRITICAL & HIGH\n- crash",
+        "- high-severity: crash",
+        "- cli.py:3 crash. Severity: High.",
+        "- Priority: High -- crash",
+        "### High: 2\n",
+    ],
+)
+def test_review_report_round4_shapes_are_findings(block: str) -> None:
+    guard = _load_guard()
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings(
+            "r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}"
+        )
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "### High: 0\n### Low\n- nit",
+        "### High (0)",
+        "### High: none",
+        "### High - none",
+        "### High findings: 0",
+        "### Severity: High\n- crash -- fixed abc1234",
+        "### High\n-",
+        "### High\n0 findings",
+        "### High\nZero findings.",
+        "### High\nNot applicable.",
+        "### High\nClean.",
+        "### High\nAll resolved.",
+        "### High\nThere are no high findings.",
+        "### High\n> none",
+        "### High\n| Item | Status |\n|---|---|",
+    ],
+)
+def test_review_report_round4_clean_shapes_stay_accepted(block: str) -> None:
+    guard = _load_guard()
+    guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}")
