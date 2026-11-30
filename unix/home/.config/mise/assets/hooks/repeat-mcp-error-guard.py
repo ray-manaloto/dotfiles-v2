@@ -25,11 +25,21 @@ from typing import Any
 THRESHOLD = 3
 MAX_TEXT = 4_000
 STATE_TTL_SECONDS = 86_400
-ERROR_RE = re.compile(
-    r"\"error\"\s*:|\bis_?error\b|\bTraceback\b|\bError:|\bnot found\b|\bcould not\b"
-    r"|\bno indexed repository\b|\bnothing_to_score\b|\bunauthori[sz]ed\b|\bfailed\b",
+WINDOW_SECONDS = 1_800
+# Specific non-answers that carry no isError flag, plus a plain-text error at the start of a result.
+MARKER_RE = re.compile(
+    r"\bno indexed repository\b|\bnothing_to_score\b|\bRepository not found\b",
     re.IGNORECASE,
 )
+LEADING_ERROR_RE = re.compile(r"\s*(?:Error|Traceback)\b", re.IGNORECASE)
+
+
+def _has_error_key(value: Any, depth: int = 0) -> bool:
+    if not isinstance(value, dict) or depth > 2:
+        return False
+    if value.get("error"):
+        return True
+    return any(_has_error_key(v, depth + 1) for v in value.values())
 
 
 def _text(value: Any) -> str:
@@ -46,7 +56,10 @@ def _is_error(response: Any, text: str) -> bool:
         response.get("is_error") or response.get("isError")
     ):
         return True
-    return bool(ERROR_RE.search(text[:MAX_TEXT]))
+    if _has_error_key(response):
+        return True
+    head = text[:MAX_TEXT]
+    return bool(MARKER_RE.search(head) or LEADING_ERROR_RE.match(head))
 
 
 def _signature(tool: str, tool_input: Any, text: str) -> str:
@@ -62,7 +75,8 @@ def _state_dir() -> Path:
     return Path(cache) / "dotfiles-v2" / "repeat-mcp-error-guard"
 
 
-def _bump(session: str, agent: str, sig: str) -> int:
+def _bump(session: str, agent: str, sig: str | None) -> int:
+    """Count one identical error (sig) or, with sig None, clear the run after a success."""
     root = _state_dir()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     now = time.time()
@@ -83,11 +97,24 @@ def _bump(session: str, agent: str, sig: str) -> int:
             counts = {}
         if not isinstance(counts, dict):
             counts = {}
-        counts[sig] = int(counts.get(sig, 0)) + 1
+        # Only recent repeats count, and any successful MCP result ends the run.
+        counts = {
+            k: v
+            for k, v in counts.items()
+            if isinstance(v, list)
+            and len(v) == 2
+            and now - float(v[1]) <= WINDOW_SECONDS
+        }
+        n = 0
+        if sig is None:
+            counts = {}
+        else:
+            n = int(counts.get(sig, [0, 0])[0]) + 1
+            counts[sig] = [n, now]
         fh.seek(0)
         fh.truncate()
         fh.write(json.dumps(counts))
-        return counts[sig]
+        return n
 
 
 def decide(payload: dict[str, Any]) -> dict[str, Any]:
@@ -96,12 +123,15 @@ def decide(payload: dict[str, Any]) -> dict[str, Any]:
         return {}
     response = payload.get("tool_response")
     text = _text(response)
+    session, agent = (
+        str(payload.get("session_id", "")),
+        str(payload.get("agent_id", "")),
+    )
     if not _is_error(response, text):
+        _bump(session, agent, None)
         return {}
     sig = _signature(tool, payload.get("tool_input"), text)
-    count = _bump(
-        str(payload.get("session_id", "")), str(payload.get("agent_id", "")), sig
-    )
+    count = _bump(session, agent, sig)
     if count < THRESHOLD:
         return {}
     reason = (

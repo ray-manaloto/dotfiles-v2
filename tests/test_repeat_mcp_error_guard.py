@@ -100,3 +100,35 @@ def test_fragment_keeps_existing_post_tool_use_hooks_and_the_guard() -> None:
     assert any("jouet hook claude post-edit" in c for c in commands)
     guard = [e for e in entries if "repeat-mcp-error-guard.py" in json.dumps(e)]
     assert len(guard) == 1 and guard[0]["matcher"] == "mcp__.*"
+
+
+def test_status_payloads_with_failed_or_null_error_are_not_errors(
+    tmp_path: Path,
+) -> None:
+    poll = _payload(
+        {
+            "status": "running",
+            "failed": 0,
+            "error": None,
+            "note": "file not found in cache",
+        }
+    )
+    assert all(_call(tmp_path, poll) == {} for _ in range(5))
+
+
+def test_a_success_between_errors_resets_the_run(tmp_path: Path) -> None:
+    bad = _payload(REPOWISE_UNKNOWN)
+    ok = _payload({"result": {"directive": {"status": "ok"}}}, tool="mcp__x__y")
+    _call(tmp_path, bad)
+    _call(tmp_path, bad)
+    assert _call(tmp_path, ok) == {}
+    assert _call(tmp_path, bad) == {}
+    assert _call(tmp_path, bad) == {}
+    assert _call(tmp_path, bad)["decision"] == "block"
+
+
+def test_error_key_and_leading_error_text_count(tmp_path: Path) -> None:
+    keyed = _payload({"result": {"error": "Repository not found: /x"}})
+    assert [bool(_call(tmp_path, keyed)) for _ in range(3)] == [False, False, True]
+    text = _payload("Error: connection refused", tool="mcp__x__z")
+    assert [bool(_call(tmp_path, text)) for _ in range(3)] == [False, False, True]
