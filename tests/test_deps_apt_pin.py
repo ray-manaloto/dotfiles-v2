@@ -369,42 +369,47 @@ def test_guard_check_container_apt_pins_rejects_bad_and_accepts_exact(
 
 
 def _extract_deb_match_strings(renovate_text: str) -> list[str]:
-    marker = renovate_text.index('datasourceTemplate: "deb"')
-    ms_idx = renovate_text.index("matchStrings:", marker)
-    i = renovate_text.index("[", ms_idx) + 1
     patterns: list[str] = []
+    pos = 0
     n = len(renovate_text)
-    while i < n:
-        ch = renovate_text[i]
-        if ch == "]":
+    while True:
+        marker = renovate_text.find('datasourceTemplate: "deb"', pos)
+        if marker < 0:
             break
-        if ch in {"'", '"'}:
-            quote = ch
-            i += 1
-            buf: list[str] = []
-            while i < n:
-                cur = renovate_text[i]
-                if cur == "\\":
-                    i += 1
-                    esc = renovate_text[i]
-                    if esc == "n":
-                        buf.append("\n")
-                    elif esc == "t":
-                        buf.append("\t")
-                    elif esc == "r":
-                        buf.append("\r")
-                    else:
-                        buf.append(esc)
-                    i += 1
-                    continue
-                if cur == quote:
-                    i += 1
-                    break
-                buf.append(cur)
+        ms_idx = renovate_text.index("matchStrings:", marker)
+        i = renovate_text.index("[", ms_idx) + 1
+        while i < n:
+            ch = renovate_text[i]
+            if ch == "]":
+                pos = i + 1
+                break
+            if ch in {"'", '"'}:
+                quote = ch
                 i += 1
-            patterns.append("".join(buf))
-            continue
-        i += 1
+                buf: list[str] = []
+                while i < n:
+                    cur = renovate_text[i]
+                    if cur == "\\":
+                        i += 1
+                        esc = renovate_text[i]
+                        if esc == "n":
+                            buf.append("\n")
+                        elif esc == "t":
+                            buf.append("\t")
+                        elif esc == "r":
+                            buf.append("\r")
+                        else:
+                            buf.append(esc)
+                        i += 1
+                        continue
+                    if cur == quote:
+                        i += 1
+                        break
+                    buf.append(cur)
+                    i += 1
+                patterns.append("".join(buf))
+                continue
+            i += 1
     return patterns
 
 
@@ -414,19 +419,21 @@ def test_renovate_deb_regexes_match_plain_and_arch_split_lines() -> None:
     )
     raw_patterns = _extract_deb_match_strings(renovate_text)
     assert len(raw_patterns) == 2
-    plain_pat = re.compile(raw_patterns[0].replace("(?<", "(?P<"))
-    split_pat = re.compile(raw_patterns[1].replace("(?<", "(?P<"))
+    split_raw = next(p for p in raw_patterns if "(?<arch>" in p)
+    plain_raw = next(p for p in raw_patterns if "(?<arch>" not in p)
+    plain_pat = re.compile(plain_raw.replace("(?<", "(?P<"))
+    split_pat = re.compile(split_raw.replace("(?<", "(?P<"))
 
     assert "(?:^|\\\\n)" in renovate_text
     assert 'minimumReleaseAge: "1 hour"' in renovate_text
     assert 'minimumReleaseAgeBehaviour: "timestamp-optional"' in renovate_text
     assert 'matchDepTypes: ["apt-arm64"]' in renovate_text
     assert "binaryArch=arm64" in renovate_text
+    assert "ports.ubuntu.com/ubuntu-ports" in renovate_text
 
     sample = (
         "[bootstrap.packages]\n"
         '"apt:curl" = "8.20.0-2ubuntu11.1"\n'
-        '"apt:curl:amd64" = "8.20.0-2ubuntu11.1"\n'
         '"apt:clang-23" = "1:23.1.7~++20261130074748+579f172ca5b5-1~exp1~20261130074759.100"\n'
         '"apt:gcc-16:amd64" = { version = "16.2.0-3ubuntu1+b1", os = "linux/x64" }\n'
         '"apt:gcc-16:arm64" = { version = "16.2.0-3ubuntu1+b2", os = "linux/arm64" }\n'

@@ -116,17 +116,26 @@
     },
     {
       customType: "regex",
-      description: 'Updates apt pins ("apt:<pkg>" = "<version>" and per-arch "apt:<pkg>:<arch>" = { version = "<version>", os = "..." } under [bootstrap.packages]) in the container mise configs via the deb datasource',
+      description: 'Updates per-arch apt pins ("apt:<pkg>:<arch>" = { version = "<version>", os = "..." } under [bootstrap.packages]) in the container mise configs via the deb datasource',
       managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/config\\.container[^/]*\\.toml$/"],
       datasourceTemplate: "deb",
       versioningTemplate: "deb",
-      depTypeTemplate: "{{#if arch}}apt-{{arch}}{{else}}apt{{/if}}",
-      // Default registry is the Ubuntu archive (suite and arch are lookup context only); LLVM packages override it below.
+      depTypeTemplate: "apt-{{arch}}",
+      // Default registry is the Ubuntu archive (ports.ubuntu.com for arm64, archive.ubuntu.com for amd64); LLVM packages override it below.
       registryUrlTemplate: '{{#if (equals arch "arm64")}}http://ports.ubuntu.com/ubuntu-ports?suite=stonking-updates&components=main,universe&binaryArch=arm64{{else}}https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64{{/if}}',
       matchStrings: [
-        '(?:^|\\n)[ \\t]*"apt:(?<depName>[^":]+)"[ \\t]*=[ \\t]*"(?<currentValue>[^"]+)"',
         '(?:^|\\n)[ \\t]*"apt:(?<depName>[^":]+):(?<arch>amd64|arm64)"[ \\t]*=[ \\t]*\\{[^\\n}]*\\bversion[ \\t]*=[ \\t]*"(?<currentValue>[^"]+)"[^\\n}]*\\}',
       ],
+    },
+    {
+      customType: "regex",
+      description: 'Updates apt pins ("apt:<pkg>" = "<version>" under [bootstrap.packages]) in the container mise configs via the deb datasource',
+      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/config\\.container[^/]*\\.toml$/"],
+      datasourceTemplate: "deb",
+      versioningTemplate: "deb",
+      // Default registry is the Ubuntu archive (suite and arch are lookup context only); LLVM packages override it below.
+      registryUrlTemplate: "https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64",
+      matchStrings: ['"apt:(?<depName>[^"]+)"\\s*=\\s*"(?<currentValue>[^"]+)"'],
     },
   ],
   packageRules: [
