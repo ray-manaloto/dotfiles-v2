@@ -351,11 +351,17 @@ def fetch_and_verify_apt_key(
     return armored
 
 
-def _validate_deb822_value(name: str, field: str, value: str) -> str:
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+def _validate_deb822_value(
+    name: str, field: str, raw_value: Any, *, default: str = ""
+) -> str:
+    if raw_value is None:
+        return default
+    raw_str = str(raw_value)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_str):
         msg = f"[bootstrap.apt.sources.{name}] {field} contains invalid control characters or newlines"
         raise AptPinConfigError(msg)
-    return value
+    stripped = raw_str.strip(" ")
+    return stripped if stripped else default
 
 
 def render_deb822_source(
@@ -367,25 +373,22 @@ def render_deb822_source(
     if _SOURCE_NAME_RE.fullmatch(name) is None:
         msg = f"invalid apt source name {name!r}"
         raise AptPinConfigError(msg)
-    raw_uris = _validate_deb822_value(
-        name, "uris", str(src_cfg.get("uris") or "").strip()
-    )
+    raw_uris = _validate_deb822_value(name, "uris", src_cfg.get("uris"))
     if not raw_uris:
         msg = f"[bootstrap.apt.sources.{name}] missing `uris`"
         raise AptPinConfigError(msg)
-    uri_tokens = raw_uris.split()
+    uri_tokens = raw_uris.split(" ")
+    uri_tokens = [tok for tok in uri_tokens if tok]
     suites = _validate_deb822_value(
-        name, "suites", str(src_cfg.get("suites") or "stonking").strip()
+        name, "suites", src_cfg.get("suites"), default="stonking"
     )
     raw_components = src_cfg.get("components")
     if raw_components is None:
         components = "" if suites.endswith("/") else "main"
     else:
-        components = _validate_deb822_value(
-            name, "components", str(raw_components).strip()
-        )
+        components = _validate_deb822_value(name, "components", raw_components)
     architectures = _validate_deb822_value(
-        name, "architectures", str(src_cfg.get("architectures") or "").strip()
+        name, "architectures", src_cfg.get("architectures")
     )
 
     lines = [

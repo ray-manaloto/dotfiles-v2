@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import tempfile
@@ -9,6 +10,9 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+from filelock import FileLock
+from filelock import Timeout as FileLockTimeout
 
 from dotfiles_py.generated.deps_apt_pin_schema import (
     AptArch,
@@ -29,8 +33,6 @@ _APT_KEY_RE = re.compile(r"^apt:([a-z0-9][a-z0-9+.-]+)(?::(amd64|arm64))?$")
 _UPSTREAM_RE = re.compile(r"^[0-9][A-Za-z0-9.+~:-]*$")
 _REVISION_RE = re.compile(r"^[A-Za-z0-9.+~]+$")
 
-_SECTION_RE = re.compile(r"^\s*\[([^\[\]\r\n#]+)\]\s*(?:#.*)?$")
-_ARRAY_TABLE_RE = re.compile(r"^\s*\[\[([^\[\]\r\n#]+)\]\]\s*(?:#.*)?$")
 _PLAIN_LINE_RE = re.compile(
     r"""^(?P<indent>[ \t]*)(?P<kq>["'])(?P<raw_key>apt:[^"'\r\n]+)(?P=kq)[ \t]*=[ \t]*(?P<vq>["'])(?P<ver>[^"'\r\n]*)(?P=vq)[ \t]*(?P<comment>#[^\r\n]*)?$"""
 )
@@ -148,8 +150,17 @@ def _verrevcmp(a: str, b: str) -> int:
 
 def _split_deb_version(ver: str) -> tuple[int, str, str]:
     epoch_str, sep, rest = ver.partition(":")
-    epoch = int(epoch_str) if sep else 0
-    if not sep:
+    if sep:
+        norm_epoch = epoch_str.lstrip("0") or "0"
+        if not (epoch_str.isascii() and epoch_str.isdigit()) or len(norm_epoch) > 10:
+            msg = f"invalid dpkg epoch in version {ver!r}"
+            raise ValueError(msg)
+        epoch = int(norm_epoch)
+        if epoch > _APT_MAX_EPOCH:
+            msg = f"dpkg epoch exceeds max ({_APT_MAX_EPOCH}) in version {ver!r}"
+            raise ValueError(msg)
+    else:
+        epoch = 0
         rest = ver
     upstream, rev_sep, revision = rest.rpartition("-")
     if not rev_sep:
@@ -174,8 +185,10 @@ def dpkg_compare(a: str, b: str) -> int:
     return 0
 
 
-def _update_multiline_quote(line: str, active_quote: str | None) -> str | None:
-    """Track unescaped multiline TOML `\"\"\"` / `'''` delimiters across lines."""
+def _update_toml_scan_state(
+    line: str, active_quote: str | None, bracket_depth: int
+) -> tuple[str | None, int]:
+    """Track unescaped multiline quotes (`\"\"\"` / `'''`) and array `[...]` depth across lines."""
     i = 0
     n = len(line)
     in_single_quote = False
@@ -226,8 +239,27 @@ def _update_multiline_quote(line: str, active_quote: str | None) -> str | None:
             in_double_quote = True
         elif ch == "'":
             in_single_quote = True
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
         i += 1
-    return active_quote
+    return active_quote, bracket_depth
+
+
+def _parse_toml_table_header(line: str) -> str | None:
+    """Return `'bootstrap.packages'` for `[bootstrap.packages]`, `''` for other headers, else `None`."""
+    if not line.lstrip(" \t").startswith("["):
+        return None
+    try:
+        parsed_hdr = tomllib.loads(line)
+    except tomllib.TOMLDecodeError:
+        return None
+    if not isinstance(parsed_hdr, dict) or not parsed_hdr:
+        return None
+    if parsed_hdr == {"bootstrap": {"packages": {}}}:
+        return "bootstrap.packages"
+    return ""
 
 
 def parse_config_apt_pins(text: str, rel_path: str) -> list[AptPinSpan]:
@@ -260,22 +292,22 @@ def parse_config_apt_pins(text: str, rel_path: str) -> list[AptPinSpan]:
     spans: list[AptPinSpan] = []
     seen_keys: set[str] = set()
     active_quote: str | None = None
+    bracket_depth = 0
     section = ""
     lines = text.splitlines()
 
     for idx, line in enumerate(lines):
         if active_quote is not None:
-            active_quote = _update_multiline_quote(line, active_quote)
+            active_quote, bracket_depth = _update_toml_scan_state(
+                line, active_quote, bracket_depth
+            )
             continue
 
-        if _ARRAY_TABLE_RE.match(line) is not None:
-            section = ""
-            continue
-
-        sec_match = _SECTION_RE.match(line)
-        if sec_match is not None:
-            section = sec_match.group(1).strip()
-            continue
+        if bracket_depth == 0:
+            hdr_section = _parse_toml_table_header(line)
+            if hdr_section is not None:
+                section = hdr_section
+                continue
 
         if section == "bootstrap.packages":
             plain_m = _PLAIN_LINE_RE.match(line)
@@ -362,7 +394,9 @@ def parse_config_apt_pins(text: str, rel_path: str) -> list[AptPinSpan]:
                         )
                     seen_keys.add(raw_key)
 
-        active_quote = _update_multiline_quote(line, active_quote)
+        active_quote, bracket_depth = _update_toml_scan_state(
+            line, active_quote, bracket_depth
+        )
 
     missing = set(apt_truth) - seen_keys
     if missing:
@@ -393,7 +427,20 @@ def _format_arch_line(indent: str, pkg: str, arch: str, version: str) -> str:
     return f'{indent}"apt:{pkg}:{arch}" = {{ version = "{version}", os = "{os_val}" }}'
 
 
-def _atomic_write(path: Path, content: str) -> None:
+_CONFIG_LOCK_TIMEOUT_S = 5.0
+
+
+def _config_lock_path(path: Path) -> Path:
+    digest = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"dotfiles-apt-pin-{digest}.lock"
+
+
+def _atomic_write(
+    path: Path,
+    content: str,
+    *,
+    expected_raw_text: str | None = None,
+) -> None:
     """Write *content* atomically via sibling temp file, preserving file mode."""
     mode = path.stat().st_mode & 0o7777
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
@@ -402,6 +449,12 @@ def _atomic_write(path: Path, content: str) -> None:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)
         os.chmod(tmp_path, mode)
+        if (
+            expected_raw_text is not None
+            and read_text_preserve_newlines(path) != expected_raw_text
+        ):
+            msg = f"{path.name}: file modified concurrently before atomic replace; aborting write"
+            raise AptPinConfigError(msg)
         os.replace(tmp_path, path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
@@ -678,14 +731,23 @@ def plan_and_rewrite_file(
                 msg = f"{rel_path}: rewritten TOML failed validation: {exc}"
                 raise AptPinConfigError(msg) from exc
             if not check_only:
-                if read_text_preserve_newlines(path) != raw_text:
-                    msg = (
-                        f"{rel_path}: file modified concurrently during resolution; "
-                        "aborting write"
-                    )
-                    raise AptPinConfigError(msg)
-                _atomic_write(path, new_text)
-                modified = True
+                lock = FileLock(
+                    str(_config_lock_path(path)),
+                    timeout=_CONFIG_LOCK_TIMEOUT_S,
+                )
+                try:
+                    with lock:
+                        if read_text_preserve_newlines(path) != raw_text:
+                            msg = (
+                                f"{rel_path}: file modified concurrently during resolution; "
+                                "aborting write"
+                            )
+                            raise AptPinConfigError(msg)
+                        _atomic_write(path, new_text, expected_raw_text=raw_text)
+                        modified = True
+                except FileLockTimeout as exc:
+                    msg = f"{rel_path}: timed out waiting for concurrent config lock: {exc}"
+                    raise AptPinConfigError(msg) from exc
 
     return items, modified
 

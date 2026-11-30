@@ -884,3 +884,122 @@ def test_invalid_utf8_and_doctor_inline_table_parity(
         "'apt:zsh:amd64'" in e and "unsupported inline-table keys" in e
         for e in parity_errors
     )
+
+
+def test_quoted_hash_table_header_and_leading_zero_epoch(tmp_path: Path) -> None:
+    # Unrelated quoted array-of-tables header containing `#` must exit [bootstrap.packages]
+    # and fail closed when the real bootstrap pin uses unsupported multiline syntax.
+    bad_cfg = _write_min_repo(
+        tmp_path,
+        '[bootstrap.packages]\n"apt:curl" = """1.0"""\n[["other#name"]]\n"apt:curl" = "2.0"\n',
+    )
+    with pytest.raises(rewriter.AptPinConfigError):
+        rewriter.parse_config_apt_pins(
+            rewriter.read_text_preserve_newlines(bad_cfg), bad_cfg.name
+        )
+
+    ok_cfg = _write_min_repo(
+        tmp_path,
+        '[bootstrap.packages]\n"apt:zsh" = "5.9-8ubuntu2"\n'
+        '[["other#name"]]\n"apt:curl" = "2.0"\n',
+    )
+    spans = rewriter.parse_config_apt_pins(
+        rewriter.read_text_preserve_newlines(ok_cfg), ok_cfg.name
+    )
+    assert [s.package for s in spans] == ["zsh"]
+    _, modified = rewriter.plan_and_rewrite_file(
+        ok_cfg,
+        ok_cfg.name,
+        {"amd64": {"zsh": "5.9-8ubuntu3"}, "arm64": {"zsh": "5.9-8ubuntu3"}},
+    )
+    assert modified is True
+    assert '[["other#name"]]\n"apt:curl" = "2.0"\n' in ok_cfg.read_text(
+        encoding="utf-8"
+    )
+
+    # 5,000 leading zeroes in epoch must not trigger CPython int_max_str_digits ValueError.
+    zero_epoch = ("0" * 5000) + ":1.0"
+    assert rewriter.is_exact_deb_version(zero_epoch)
+    assert rewriter.dpkg_compare(zero_epoch, "1.0") == 0
+    assert rewriter.dpkg_compare(zero_epoch, "2.0") < 0
+    assert _load_doctor_checks()._is_exact_apt_version(zero_epoch)
+    zcfg = _write_min_repo(
+        tmp_path, f'[bootstrap.packages]\n"apt:zsh" = "{zero_epoch}"\n'
+    )
+    items, zmod = rewriter.plan_and_rewrite_file(
+        zcfg, zcfg.name, {"amd64": {"zsh": "2.0"}, "arm64": {"zsh": "2.0"}}
+    )
+    assert zmod is True
+    assert items[0].status == AptPinStatus.UPDATED
+    assert '"apt:zsh" = "2.0"' in zcfg.read_text(encoding="utf-8")
+
+
+def test_deb822_rejects_leading_trailing_control_chars_before_strip() -> None:
+    _, armored, _ = _make_synthetic_pgp_v4_key(b"deb822-raw")
+    for field, bad_val in (
+        ("uris", "\nhttps://apt.llvm.org/resolute/"),
+        ("uris", "https://apt.llvm.org/resolute/\r"),
+        ("uris", "\thttps://apt.llvm.org/resolute/"),
+        ("suites", "\n"),
+        ("suites", "llvm-toolchain-resolute\n"),
+        ("components", "\nmain"),
+        ("architectures", "amd64\r"),
+    ):
+        cfg: dict[str, str] = {
+            "uris": "https://apt.llvm.org/resolute/",
+            "suites": "llvm",
+        }
+        cfg[field] = bad_val
+        with pytest.raises(resolver.AptPinConfigError, match="control characters"):
+            resolver.render_deb822_source("llvm", cfg, armored)
+
+    rendered = resolver.render_deb822_source(
+        "llvm",
+        {"uris": "  https://apt.llvm.org/resolute/  ", "suites": "  llvm  "},
+        armored,
+    )
+    assert "URIs: https://apt.llvm.org/resolute/\nSuites: llvm\n" in rendered
+
+
+def test_atomic_write_lock_and_pre_replace_race_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from filelock import FileLock
+
+    cfg = _write_min_repo(
+        tmp_path, '[bootstrap.packages]\n"apt:zsh" = "5.9-8ubuntu2"\n'
+    )
+    lock = FileLock(str(rewriter._config_lock_path(cfg)))
+    monkeypatch.setattr(rewriter, "_CONFIG_LOCK_TIMEOUT_S", 0.05)
+    with (
+        lock,
+        pytest.raises(rewriter.AptPinConfigError, match="concurrent config lock"),
+    ):
+        rewriter.plan_and_rewrite_file(
+            cfg,
+            cfg.name,
+            {"amd64": {"zsh": "5.9-8ubuntu3"}, "arm64": {"zsh": "5.9-8ubuntu3"}},
+        )
+    assert '"apt:zsh" = "5.9-8ubuntu2"' in cfg.read_text(encoding="utf-8")
+
+    # Simulate an uncooperative external writer between pre-write check and os.replace().
+    orig_chmod = os.chmod
+
+    def race_during_chmod(target: Path, mode: int) -> None:
+        orig_chmod(target, mode)
+        cfg.write_text(
+            '[bootstrap.packages]\n"apt:zsh" = "5.9-8ubuntu99"\n', encoding="utf-8"
+        )
+
+    monkeypatch.setattr(os, "chmod", race_during_chmod)
+    with pytest.raises(rewriter.AptPinConfigError, match="before atomic replace"):
+        rewriter.plan_and_rewrite_file(
+            cfg,
+            cfg.name,
+            {"amd64": {"zsh": "5.9-8ubuntu3"}, "arm64": {"zsh": "5.9-8ubuntu3"}},
+        )
+    assert '"apt:zsh" = "5.9-8ubuntu99"' in cfg.read_text(encoding="utf-8")
+    leftovers = [
+        p for p in cfg.parent.iterdir() if p.name.startswith(".config.container")
+    ]
+    assert leftovers == []
