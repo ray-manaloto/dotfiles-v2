@@ -2191,9 +2191,15 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
             errors.append(
                 "mise-version-parity: tasks/pc/doctor hardcodes a mise version; derive it from MISE_VER in tasks/pc/up"
             )
-        elif "EXPECTED_MISE_VER" not in pc_doctor_text:
+        elif not (
+            re.search(
+                r"\$\(mise --version\)\s*==[^\n]*EXPECTED_MISE_VER", pc_doctor_text
+            )
+            and re.search(r"EXPECTED_MISE_VER=%q", pc_doctor_text)
+            and re.search(r"MISE_VER=", pc_doctor_text)
+        ):
             errors.append(
-                "mise-version-parity: tasks/pc/doctor does not check EXPECTED_MISE_VER (derived from MISE_VER in tasks/pc/up)"
+                "mise-version-parity: tasks/pc/doctor must compare `mise --version` to EXPECTED_MISE_VER, exported from MISE_VER in tasks/pc/up"
             )
 
     env_doctor = repo_root / "tasks" / "env" / "doctor"

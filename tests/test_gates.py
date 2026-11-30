@@ -470,12 +470,24 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             "tasks/pc/doctor hardcodes a mise version" in e
             for e in doc_mod.check_mise_version_parity(root)
         )
+        # Exporting EXPECTED_MISE_VER without comparing it is not enough.
         (root / "tasks" / "pc" / "doctor").write_text(
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$v\"\nexpected=$(sed MISE_VER= up)\n",
+            encoding="utf-8",
+        )
+        assert any(
+            "must compare `mise --version` to EXPECTED_MISE_VER" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        (root / "tasks" / "pc" / "doctor").write_text(
+            "expected=$(sed -n 's/^MISE_VER=//p' up)\n"
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
             '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
             encoding="utf-8",
         )
         assert not any(
-            "hardcodes" in e for e in doc_mod.check_mise_version_parity(root)
+            "hardcodes" in e or "must compare" in e
+            for e in doc_mod.check_mise_version_parity(root)
         )
         skill = root / "unix" / "home" / ".agents" / "skills" / "mise-bootstrap-ops"
         skill.mkdir(parents=True)
