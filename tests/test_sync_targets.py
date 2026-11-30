@@ -360,3 +360,26 @@ def test_failed_git_status_is_not_read_as_a_clean_tree(
     assert git(checkout, "rev-parse", "HEAD") != git(
         checkout, "rev-parse", "origin/main"
     )
+
+
+def test_flock_exec_short_wait_does_not_overshoot_deadline(tmp_path: Path) -> None:
+    import time
+
+    holder = subprocess.Popen(
+        [sys.executable, "-I", "-B", str(FLOCK_EXEC), "t", "--", "sleep", "30"],
+        env={**CLEAN_ENV, "XDG_STATE_HOME": str(tmp_path / "state")},
+    )
+    try:
+        lock = tmp_path / "state/dotfiles-v2/t.lock"
+        for _ in range(200):
+            if lock.exists():
+                time.sleep(0.3)
+                break
+            time.sleep(0.05)
+        start = time.monotonic()
+        busy = flock_run(tmp_path, "--wait", "0.05", "t", "--", "true")
+        assert busy.returncode == 75
+        assert time.monotonic() - start < 0.19 + 1.0
+    finally:
+        holder.kill()
+        holder.wait()

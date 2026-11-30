@@ -619,6 +619,10 @@ main_checkout() {
 }
 
 check_mac_host() {
+	if [[ "$(uname -s)" != Darwin ]]; then
+		fail_row "mac-host" "not probed: this runner is $(uname -s), run env:doctor on the Mac host"
+		return
+	fi
 	local co have
 	co="$(main_checkout)"
 	# Each git call is checked: a failed `git status` must not read as "0 changes".

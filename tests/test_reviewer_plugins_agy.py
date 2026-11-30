@@ -183,3 +183,15 @@ def test_wrong_shape_claude_state_is_an_error_not_empty_state(
     monkeypatch.setattr(lib, "_json", lambda argv: payload)
     with pytest.raises(lib.StateError):
         lib.claude_state("claude")
+
+
+@pytest.mark.parametrize("payload", [None, [], {"installed": "x"}])
+def test_wrong_shape_codex_state_is_an_error(monkeypatch, payload) -> None:
+    lib = _lib()
+
+    def fake(argv):
+        return {"marketplaces": []} if "marketplace" in argv else payload
+
+    monkeypatch.setattr(lib, "_json", fake)
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")

@@ -39,10 +39,11 @@ def acquire(name: str, wait: float) -> int:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 os.close(fd)
                 return -1
-            time.sleep(0.2)
+            time.sleep(min(0.2, remaining))
         else:
             os.set_inheritable(fd, True)
             return fd

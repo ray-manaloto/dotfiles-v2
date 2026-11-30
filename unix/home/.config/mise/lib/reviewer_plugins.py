@@ -279,7 +279,11 @@ def codex_state(codex: str) -> tuple[set[str], set[str]]:
     for data in reads:
         if isinstance(data, StateError):
             raise data
-        for p in (data.get("installed") or []) if isinstance(data, dict) else []:
+        if not isinstance(data, dict) or not isinstance(
+            data.get("installed", []), list
+        ):
+            raise StateError("codex plugin list did not return an object with a list")
+        for p in data.get("installed") or []:
             if (
                 isinstance(p, dict)
                 and p.get("installed") is not False

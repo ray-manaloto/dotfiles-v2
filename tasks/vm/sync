@@ -61,7 +61,8 @@ if ! git -C "${co}" merge-base --is-ancestor HEAD "origin/${REF}" </dev/null \
   echo "vm:sync: refusing to move ${co} from $(git -C "${co}" rev-parse --short HEAD) to origin/${REF}: HEAD is not contained in it (pass --allow-rewind)" >&2
   exit 3
 fi
-git -C "${co}" checkout -q -B "${REF}" "origin/${REF}"
+# --no-overwrite-ignore: an ignored guest-local file at a newly tracked path aborts instead of vanishing.
+git -C "${co}" checkout -q --no-overwrite-ignore -B "${REF}" "origin/${REF}"
 if [[ -e "${HOME}/.config/mise" && ! -L "${HOME}/.config/mise" ]]; then
   rm -rf "${HOME}/.config/mise"
 fi
