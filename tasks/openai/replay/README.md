@@ -29,8 +29,18 @@ The report's production line uses the floor production posts at for each
 replayed repository: dotfiles-v2's `triage_min_severity` from `repo.json`
 (`0.0`), and `triage.MIN_SEVERITY` (`1.0`) for knowledge-base-v2, whose own
 `repo.json` does not set the key. The line names both floors. The threshold
-grid and the independent baseline still compare fixed thresholds. The cached
-Batch requests were built by the review prompt as of `df86a0d`, so a
-cache-only `finish` on a later checkout stops with "The prepared inputs differ
-from the submitted Batch requests." until a live replay refreshes the cache.
+grid and the independent baseline still compare fixed thresholds.
+
+`submit` records the review pipeline revision in `batch.json`
+(`pipeline = {sha, digest}`: the commit, plus a content hash of the
+`.github/openai-review/` files that feed request construction). Cache-only
+`finish` and `regrade` rebuild requests from that pinned revision, materialised
+with `git show <sha>:<path>` under `replay-cache/pipeline/<sha>/`, never from the
+working tree, so later changes to `review.py` do not break reproduction. If the
+pinned commit is missing (a shallow clone), the phase stops and names
+`git fetch --unshallow`. A cache submitted before pinning has no `pipeline`
+field: rerun with `--pipeline-revision <sha>` (`df86a0d` for the historical
+cache); the request digest verifies the choice and the pin is then recorded.
+Only the review pipeline files are pinned; a change to the replay code itself
+still shows up as a request digest mismatch.
 The committed report predates the per-repo floor.
