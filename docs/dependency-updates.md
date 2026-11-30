@@ -33,6 +33,19 @@ day with no human step.
 | `mise` version pins (`MISE_VER`, `min_version`, `mise-action`, `AGENTS.md`) | regex managers here, grouped as one `mise` PR |
 | apt pins `"apt:<pkg>" = "<version>"` in `config.container*.toml` | regex manager with the `deb` datasource |
 
+## Known behaviours
+
+- `before 6am` is UTC (no `timezone` is set). Merging is not time-limited
+  (`automergeSchedule` defaults to any time).
+- The `hk-config` commit pins in `hk.pkl` follow `main` of
+  `ray-manaloto/hk-config`, not its releases; only the SHA is bumped, so the
+  version in that file's header comment can go stale.
+- Docker, compose and runner-image major bumps merge on green CI, but no CI job
+  builds the image; the `mise` group PR note about `PACKSLIP_MISE_PIN` is
+  advisory and is not enforced before the automerge.
+- A new `ray-manaloto/renovate-config` release is itself an automerged update, so
+  it can change this policy without a human step.
+
 ## apt pins
 
 Pins must stay in the form `"apt:<pkg>" = "<version>"` under
@@ -40,7 +53,9 @@ Pins must stay in the form `"apt:<pkg>" = "<version>"` under
 
 - LLVM packages (`clang*`, `lld*`, `llvm*`, `lldb*`, ...) resolve against
   `apt.llvm.org` (SHA256 `InRelease`) and update today. The suite is
-  `resolute`; switch it to `stonking` when apt.llvm.org publishes it.
+  `resolute`; switch it to `stonking` when apt.llvm.org publishes it. That
+  suite is a nightly snapshot (versions like `1:24~++2026...`), so expect a PR
+  per day per pin and old pinned versions disappearing from the index.
 - Ubuntu archive pins are skipped (`enabled: false` for the `deb` datasource) because
   the Ubuntu 26.10 archive `InRelease` is SHA512-only and the `deb` datasource
   cannot validate it yet
