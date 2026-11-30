@@ -222,6 +222,22 @@ def run_cmd(
         }
     )
     log.info("api_run_settled", outcome=outcome)
+    overrun = round(actual - budget_usd, 6)
+    if overrun > 0:
+        # The true cost is recorded (never clamped), so the pool can pass its cap by the overrun;
+        # a caller whose budget does not cover its worst case must raise its floor.
+        log.warning(
+            "api_run_overrun",
+            pool=pool,
+            run_id=run_id,
+            budget_usd=budget_usd,
+            actual_usd=round(actual, 6),
+            overrun_usd=overrun,
+        )
+        sys.stderr.write(
+            f"WARNING api:run: {pool.value} run {run_id[:8]} settled ${actual:.4f}, "
+            f"over its ${budget_usd:.4f} reservation by ${overrun:.4f}\n"
+        )
     _emit(outcome, json_out)
     if not json_out:
         sys.stderr.write(

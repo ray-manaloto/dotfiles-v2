@@ -105,7 +105,10 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
   number, the file is a symlink, or the child failed or was killed. A run that dies before settling
   keeps its whole reservation, so the ledger can over-count but never under-count. Spend counts in the
   UTC month of the reservation, even when the run finishes in the next month. When the child exits,
-  anything it left running in its process group is killed.
+  anything it left running in its process group is killed. A reported cost above the reservation is
+  recorded as reported, never clamped, and `api:run` prints a `WARNING` with the overrun (logged as
+  `api_run_overrun`), because the pool can pass its cap by that amount. Each task sets its minimum
+  budget to cover its worst case.
 - **Stopping.** `mise run api:stop` refuses new runs and sends SIGTERM, then SIGKILL after
   `--grace-sec`, to every live run's process group. It matches on pid and process start time, so a
   reused pid is never signalled. It still works when the ledger has damaged lines or the lock is
@@ -150,8 +153,8 @@ shape `api:autofix --findings` takes. It picks the path per PR:
 
 The local run settles at the cost metered from OpenAI's reported token usage times 1.25. If any
 OpenAI response lacks usage, or the run fails, the whole `--budget-usd` (default `1.0`) is charged. Four
-review chunks and four Decisions requests bound the worst case at $0.49, so a budget under `0.50` is
-refused. `--dry-run` stops after the free collection pass. Nothing is posted to the PR. The result
+review chunks and four Decisions requests bound the metered worst case at $0.49, which settles at $0.612
+after the 1.25 margin, so a budget under `0.62` is refused. `--dry-run` stops after the free collection pass. Nothing is posted to the PR. The result
 line counts the findings that passed triage, those held below the thresholds, and the files the
 reviewer skipped, naming up to five skipped files with their reason. When a multi-chunk review
 exceeds the 16-finding cap, it also prints how many lower-severity findings the cap omitted. The

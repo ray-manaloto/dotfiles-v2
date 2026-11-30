@@ -1007,3 +1007,51 @@ def test_run_task_forwards_an_explicitly_empty_group(tmp_path, group, rc) -> Non
     assert proc.returncode == rc, proc.stderr
     if rc:
         assert "--group is empty" in proc.stderr
+
+
+def test_settle_above_reservation_is_recorded_and_flagged(
+    tmp_path, caps_file, capsys
+) -> None:
+    """A provider cost above the reserved budget is recorded truthfully and warned about (never clamped)."""
+    rc = cli.main(
+        [
+            "run",
+            "--pool",
+            "openai",
+            "--budget-usd",
+            "0.5",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            *child(tmp_path, "0.61"),
+        ]
+    )
+    err = capsys.readouterr().err
+    assert rc == 0
+    assert "over its $0.5000 reservation by $0.1100" in err
+    spend = Ledger(tmp_path / "s").spend(CAPS)
+    openai = next(p for p in spend if p.pool == ApiPool.OPENAI)
+    assert (openai.settled_usd, openai.reserved_usd) == (0.61, 0.0)
+
+
+def test_settle_within_reservation_has_no_overrun_warning(
+    tmp_path, caps_file, capsys
+) -> None:
+    cli.main(
+        [
+            "run",
+            "--pool",
+            "openai",
+            "--budget-usd",
+            "0.5",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            *child(tmp_path, "0.5"),
+        ]
+    )
+    assert "reservation by" not in capsys.readouterr().err

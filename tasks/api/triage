@@ -18,7 +18,8 @@ repo="ray-manaloto/dotfiles-v2"
 # uncached input only) and counting every byte as a token: up to 4 review chunks of
 # 24,000 patch bytes plus ~4,000 bytes of instructions and schema at $2/1M ($0.056 each) and 6,000 output
 # tokens at $10/1M ($0.06 each) is $0.464; up to 4 Decisions requests of 64,000 bytes at $0.10/1M add $0.026.
-min_budget_usd=0.50
+# The ledger settles at that metered cost x1.25 (replay.py SETTLE_MARGIN), so the floor covers $0.612.
+min_budget_usd=0.62
 
 pr="${usage_pr:?}"
 if [[ ! ${pr} =~ ^[1-9][0-9]{0,6}$ ]]; then
