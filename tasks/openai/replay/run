@@ -5,12 +5,21 @@
 #USAGE }
 #USAGE flag "--allow-private" help="Authorize private repository patches in prepare, submit, evidence, finish, or regrade"
 #USAGE flag "--cached-only" help="Use cached results only in finish or regrade"
+#USAGE flag "--pipeline-revision <sha>" help="Cache-only finish or regrade of a legacy cache: the commit that built its Batch requests"
 #USAGE flag "--retry-reserved" help="Authorize another charged attempt in submit, finish, or regrade"
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
 cd "${root}"
-export PYTHONPATH="${root}/tasks/openai/replay:${root}/.github/openai-review:${root}/unix/home/.config/mise/lib"
+pipeline="${root}/.github/openai-review"
+if [[ ${usage_cached_only:-false} == true ]]; then
+	# Cache-only phases rebuild requests from the pipeline revision pinned in batch.json,
+	# never from the working tree, so reports stay reproducible without the API.
+	pipeline="$("${root}/.venv/bin/python" -B "${root}/tasks/openai/replay/pin.py" \
+		--root "${root}" --cache "${root}/.planning/${PLAN_ID:?}/replay-cache" \
+		${usage_pipeline_revision:+--revision "${usage_pipeline_revision}"})"
+fi
+export PYTHONPATH="${root}/tasks/openai/replay:${pipeline}:${root}/unix/home/.config/mise/lib"
 cmd=("${root}/.venv/bin/python" -B tasks/openai/replay/run.py "${usage_phase:?}")
 if [[ ${usage_allow_private:-false} == true ]]; then
 	cmd+=(--allow-private)
@@ -20,6 +29,9 @@ if [[ ${usage_retry_reserved:-false} == true ]]; then
 fi
 if [[ ${usage_cached_only:-false} == true ]]; then
 	cmd+=(--cached-only)
+	if [[ -n ${usage_pipeline_revision:-} ]]; then
+		cmd+=(--pipeline-revision "${usage_pipeline_revision}")
+	fi
 	exec "${cmd[@]}"
 fi
 if [[ ${usage_phase} == prepare || ${usage_phase} == evidence ]]; then

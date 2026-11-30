@@ -469,3 +469,111 @@ def test_report_counts_production_at_each_row_floor(replay_modules):
     label = reporting.production_label()
     for repo in importlib.import_module("inputs").REPOS:
         assert f"for {repo.rsplit('/', 1)[1]}" in label
+
+
+def pipeline_repo(tmp_path, monkeypatch):
+    """A throwaway git repo holding a fake review pipeline; returns (root, first sha)."""
+    import subprocess
+
+    pin = importlib.import_module("pin")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+    root = tmp_path / "repo"
+    directory = root / pin.PIPELINE_DIR
+    directory.mkdir(parents=True)
+    for name in pin.PIPELINE_FILES:
+        (directory / name).write_text(f"{name} v1\n", encoding="utf-8")
+
+    def git(*args):
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "one")
+    first = pin.current(root)
+    (directory / "review.py").write_text("review.py v2\n", encoding="utf-8")
+    git("commit", "-qam", "two")
+    return root, first, pin
+
+
+def test_pin_rebuilds_from_pinned_revision_not_the_working_tree(
+    tmp_path, monkeypatch, replay_modules
+):
+    root, first, pin = pipeline_repo(tmp_path, monkeypatch)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "batch.json").write_text(json.dumps({"pipeline": first}), encoding="utf-8")
+
+    directory = pin.resolve(root, cache)
+
+    assert (directory / "review.py").read_text(encoding="utf-8") == "review.py v1\n"
+    assert (root / pin.PIPELINE_DIR / "review.py").read_text() == "review.py v2\n"
+    assert pin.digest(directory) == first["digest"] != pin.current(root)["digest"]
+
+
+def test_pin_refuses_unavailable_unknown_and_inconsistent_revisions(
+    tmp_path, monkeypatch, replay_modules
+):
+    root, first, pin = pipeline_repo(tmp_path, monkeypatch)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    receipt = cache / "batch.json"
+
+    receipt.write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="--pipeline-revision"):
+        pin.resolve(root, cache)
+    receipt.write_text(
+        json.dumps({"pipeline": {"sha": "1" * 40, "digest": "x"}}), encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match="git fetch --unshallow"):
+        pin.resolve(root, cache)
+    receipt.write_text(
+        json.dumps({"pipeline": {"sha": first["sha"], "digest": "bad"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="inconsistent"):
+        pin.resolve(root, cache)
+    (root / pin.PIPELINE_DIR / "triage.py").write_text("dirty\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Commit the pipeline change"):
+        pin.current(root)
+
+
+def test_pin_adopts_a_legacy_cache_once_the_revision_is_named(
+    tmp_path, monkeypatch, replay_modules
+):
+    root, first, pin = pipeline_repo(tmp_path, monkeypatch)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "batch.json").write_text("{}", encoding="utf-8")
+
+    directory = pin.resolve(root, cache, first["sha"][:8])
+    pin.adopt(cache, directory, pin.expand(root, first["sha"][:8]))
+
+    assert json.loads((cache / "batch.json").read_text())["pipeline"] == first
+    assert pin.resolve(root, cache) == directory
+
+
+def test_submit_records_the_pipeline_pin(tmp_path, monkeypatch, replay_modules):
+    _, _, batch, _ = replay_modules
+    monkeypatch.setattr(batch, "upload", lambda *_: "file-fixture")
+    monkeypatch.setattr(
+        batch, "api", lambda *_args, **_kwargs: b'{"id":"batch_success"}'
+    )
+    pipeline = {"sha": "a" * 40, "digest": "d" * 64}
+
+    batch.submit(tmp_path, "k", [{"custom_id": "x"}], {"batch": 1}, pipeline=pipeline)
+
+    assert json.loads((tmp_path / "batch.json").read_text())["pipeline"] == pipeline
