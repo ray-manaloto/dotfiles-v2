@@ -3972,7 +3972,13 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
                     f"({', '.join(disablers)}); it must run unconditionally on every push{drift_hint}"
                 )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
-    if not re.search(r"^DOTFILES_PR_SHIP=1 exec shipkit pr ship\b", ship, re.MULTILINE):
+    # The marker is set on the exec that runs shipkit: directly, or through the stale-head wrapper
+    # (pr_ship_head_wait.py), which inherits it and starts `shipkit pr ship` itself.
+    if not re.search(
+        r"^DOTFILES_PR_SHIP=1 exec (?:shipkit pr ship\b|/usr/bin/python3 -I -B \"\$\{here\}/\.\./py/pr_ship_head_wait\.py\")",
+        ship,
+        re.MULTILINE,
+    ):
         errors.append(
             "ship-protocol: tasks/pr/ship does not mark its own shipkit pr ship push"
         )
