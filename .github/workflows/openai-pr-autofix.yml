@@ -234,7 +234,7 @@ jobs:
         working-directory: candidate
         run: |
           mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
           MISE_YES=1 mise deps uv
           hk check --all --skip-step private-paths
           MISE_YES=1 mise run py:test

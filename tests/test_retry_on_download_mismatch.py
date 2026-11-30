@@ -1,0 +1,71 @@
+"""retry-on-download-mismatch.sh re-runs only on a download-integrity signature and stays fail-closed.
+
+GitHub's release CDN sometimes serves a 431-byte `618 jwt:expired` HTML body that mise saves as the
+archive, producing a `Checksum mismatch` against a correct lockfile (jdx/mise#16284).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "unix/home/.config/mise/lib/retry-on-download-mismatch.sh"
+MISMATCH = "Checksum mismatch for file /opt/mise/downloads/x.tar.gz:"
+PACKSLIP = "fnox.zsh: sha256 is " + "a" * 64 + ", the packslip says " + "b" * 64
+
+
+def _run(
+    tmp_path: Path, fail_times: int, message: str, attempts: int = 4
+) -> tuple[subprocess.CompletedProcess[str], int]:
+    """Drive a stub command that fails `fail_times` times with `message`, then succeeds."""
+    counter = tmp_path / "count"
+    counter.write_text("0", encoding="utf-8")
+    stub = tmp_path / "stub.sh"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'n=$(($(cat "{counter}") + 1)); echo "$n" > "{counter}"\n'
+        f'if [ "$n" -le {fail_times} ]; then echo "{message}" >&2; exit 7; fi\n'
+        "echo ok\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    env = {
+        "PATH": os.environ["PATH"],
+        "DOWNLOAD_RETRY_DELAY": "0",
+        "DOWNLOAD_RETRY_ATTEMPTS": str(attempts),
+    }
+    res = subprocess.run(
+        ["bash", str(SCRIPT), str(stub)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return res, int(counter.read_text(encoding="utf-8"))
+
+
+def test_recovers_from_transient_checksum_mismatch(tmp_path: Path) -> None:
+    res, calls = _run(tmp_path, fail_times=2, message=MISMATCH)
+    assert res.returncode == 0
+    assert calls == 3
+
+
+def test_recovers_from_transient_packslip_sha_mismatch(tmp_path: Path) -> None:
+    res, calls = _run(tmp_path, fail_times=1, message=PACKSLIP)
+    assert res.returncode == 0
+    assert calls == 2
+
+
+def test_persistent_mismatch_still_fails_closed(tmp_path: Path) -> None:
+    res, calls = _run(tmp_path, fail_times=99, message=MISMATCH, attempts=3)
+    assert res.returncode == 7
+    assert calls == 3
+    assert "persisted after 3 attempts" in res.stderr
+
+
+def test_unrelated_failure_is_not_retried(tmp_path: Path) -> None:
+    res, calls = _run(tmp_path, fail_times=99, message="mise ERROR: tool not found")
+    assert res.returncode == 7
+    assert calls == 1

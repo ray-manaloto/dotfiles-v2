@@ -57,9 +57,13 @@ jobs:
           install: false
 
       - name: Install locked global tools and project Python environment
+        env:
+          # Authenticated GitHub API calls avoid the anonymous 403 rate limit.
+          MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked
+          # Retries only on a download-integrity signature (GitHub CDN 618 bodies); checksums stay enforced.
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
           MISE_YES=1 mise deps uv
 
       - name: Verify mise lockfile and backend parity
@@ -107,17 +111,19 @@ jobs:
           install: false
 
       - name: Run idempotent 2x mise bootstrap and verify zero missing dotfiles
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
           # mise bootstrap --from must match the checkout's origin exactly (actions/checkout omits ".git").
           repo_url="$(git config --get remote.origin.url)"
-          MISE_YES=1 MISE_LOCKED=1 mise -E linux bootstrap \
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E linux bootstrap \
             --from "${repo_url}" \
             --from-dir "${PWD}" \
             --config-dir unix/home/.config/mise \
             --only dotfiles,tools,task \
             --force-dotfiles --yes
-          MISE_YES=1 MISE_LOCKED=1 mise -E linux bootstrap \
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E linux bootstrap \
             --from "${repo_url}" \
             --from-dir "${PWD}" \
             --config-dir unix/home/.config/mise \
