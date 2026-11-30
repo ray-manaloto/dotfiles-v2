@@ -1497,3 +1497,26 @@ def test_review_report_fixed_or_negated_earlier_mentions_are_not_deferrals(
     guard = _load_guard()
     text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
     guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "- [high] SQL injection in query() -- deferred, no time this sprint",
+        "- [high] SQL injection in query() -- deferred: no time",
+        "- [high] SQL injection in query() -- deferred (no owner)",
+        "- [high] SQL injection in query() -- deferred, 0 owners",
+        "- [high] missing check, no fix deferred",
+        "- [high] timeout of 1000000 ms too long -- deferred",
+        "- [high] cert expires 20261130 -- deferred",
+        "- [high] x -- deferred to PR 1234567",
+        "- [high] x -- deferred, tracked in issue #2026113",
+        "- [high] retry -- fixed abc1234\n- [high] Follow-up: retry backoff has no jitter",
+        "- [medium] cache -- fixed abc1234\n- [high] Deferred: cache invalidation race",
+    ],
+)
+def test_review_report_round8_false_negatives_stay_open(earlier: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)

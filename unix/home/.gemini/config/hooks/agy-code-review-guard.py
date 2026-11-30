@@ -213,8 +213,10 @@ REVIEW_DEFERRED_RE = re.compile(
     re.IGNORECASE,
 )
 # `none deferred`, `Deferred: 0`, `Follow-up: none`, `no follow-up`: a deferral word that negates itself.
-REVIEW_DEFER_NEGATED_RE = re.compile(
-    r"\b(?:none|no|nothing|zero|0)\s+\w{0,12}\s*$|^\W*(?:0|none|nothing|n/?a|nil|no)\b",
+REVIEW_DEFER_NEGATED_RE = re.compile(r"\b(?:none|nothing|zero|0|no)\s*$", re.IGNORECASE)
+# The text after the marker is a bare zero (`Deferred: 0`, `Follow-up: none (high risk avoided)`), not a reason.
+REVIEW_DEFER_NEGATED_AFTER_RE = re.compile(
+    r"^[\s:=\-]*(?:0|none|nothing|n/?a|nil|no)\b\s*(?:[.;(]|$|(?:\w+\s+)?(?:findings?|issues?|items?)\b)",
     re.IGNORECASE,
 )
 
@@ -242,7 +244,7 @@ def _finding_key(line: str, cut: int | None = None, end: int | None = None) -> s
 
 
 REVIEW_CLOSED_ANYWHERE_RE = re.compile(
-    r"\b(?:fixed|addressed|resolved)\b[^\n]{0,30}?\b[0-9a-f]{7,40}\b|\brejected:|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b",
+    r"\b(?:fixed|addressed|resolved)\b[^\n]{0,30}?\b[0-9a-f]{7,40}\b|\brejected:|\bcommit\s+`?(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b",
     re.IGNORECASE,
 )
 REVIEW_OPEN_RE = re.compile(
@@ -1132,10 +1134,10 @@ def _check_review_findings(
         marker_end = None
         if deferral:
             before = plain[: deferral.start()]
-            after = plain[deferral.end() : deferral.end() + 14]
-            if REVIEW_DEFER_NEGATED_RE.search(before) or REVIEW_DEFER_NEGATED_RE.search(
-                after
-            ):
+            after = plain[deferral.end() :]
+            if REVIEW_DEFER_NEGATED_RE.search(
+                before
+            ) or REVIEW_DEFER_NEGATED_AFTER_RE.search(after):
                 deferral = None
             else:
                 marker_end = deferral.end()
@@ -1149,7 +1151,9 @@ def _check_review_findings(
         marker_led = deferral is not None and not _finding_key(
             earlier, deferral.start()
         )
-        if marker_led and any(f and f in key for f in fixed_earlier_keys):
+        if marker_led and any(
+            f and (key == f or key.endswith(" " + f)) for f in fixed_earlier_keys
+        ):
             continue  # a `Follow-up:` note about a finding already fixed/rejected above
         if sevs and (not key or key not in closed_keys):
             undisposed.append((idx + 1, sorted(sevs)[0], earlier.strip()))
