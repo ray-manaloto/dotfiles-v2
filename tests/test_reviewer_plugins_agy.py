@@ -283,3 +283,44 @@ def test_sync_codex_skips_remote_install_needing_a_chatgpt_sign_in(
 def test_sync_codex_still_fails_other_install_errors(monkeypatch, pid, out) -> None:
     lib, log = _sync_codex_with_add_result(monkeypatch, pid, 1, out)
     assert lib.sync_failed(log), log
+
+
+@pytest.mark.parametrize(
+    ("pid", "failure", "expected"),
+    [
+        ("p@openai-curated-remote", AUTH, True),
+        ("p@openai-curated-remote", "codex plugin list failed: rc=2", False),
+        ("p@local-mp", AUTH, False),
+    ],
+)
+def test_needs_signin_only_for_a_remote_catalog_blocked_on_auth(
+    monkeypatch, pid, failure, expected
+) -> None:
+    lib = _lib()
+
+    def fake(argv):
+        raise lib.StateError(failure)
+
+    monkeypatch.setattr(lib, "_json", fake)
+    assert lib._needs_signin("codex", pid) is expected
+
+
+def _check_codex(lib, monkeypatch, tmp_path, signin: bool) -> list[str]:
+    monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
+    monkeypatch.setattr(lib, "_read_states", lambda bins: {"codex": (set(), set())})
+    monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+    monkeypatch.setattr(lib, "_needs_signin", lambda codex, pid: signin)
+    return lib.check(
+        {"codex": {"plugins": ["coderabbit@openai-curated-remote"]}},
+        tmp_path,
+        plugins_only=True,
+    )
+
+
+@pytest.mark.parametrize("signin", [True, False])
+def test_check_does_not_call_a_signin_blocked_remote_plugin_missing(
+    monkeypatch, tmp_path, signin
+) -> None:
+    errs = _check_codex(_lib(), monkeypatch, tmp_path, signin)
+    assert any("missing/disabled" in e for e in errs) is (not signin), errs

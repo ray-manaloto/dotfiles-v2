@@ -261,6 +261,18 @@ def is_connected(status: str | None) -> bool:
     return bool(status) and re.fullmatch(r"(?:✔\s*)?Connected", str(status)) is not None
 
 
+def _needs_signin(codex: str, pid: str) -> bool:
+    """True when `pid` lives in a remote catalog that is unreadable only for want of a ChatGPT sign-in."""
+    mp = pid.rpartition("@")[2]
+    if mp not in CODEX_REMOTE_MARKETPLACES:
+        return False
+    try:
+        _json([codex, "plugin", "list", "-m", mp, "--json"])
+    except StateError as exc:
+        return "authentication required" in str(exc)
+    return False
+
+
 def codex_state(codex: str) -> tuple[set[str], set[str]]:
     data = _json([codex, "plugin", "marketplace", "list", "--json"])
     mps = data.get("marketplaces", []) if isinstance(data, dict) else []
@@ -724,11 +736,16 @@ def check(
             for m in _marketplaces(spec, host)
             if m not in mps
         ]
-        errors += [
-            f"{name} plugin missing/disabled: {p}"
+        missing = [
+            p
             for p in spec.get("plugins", [])
             if p not in have and _applies(spec, p, host)
         ]
+        if name == "codex":
+            # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
+            # not call the same plugin missing while that sign-in is the only thing absent.
+            missing = [p for p in missing if not _needs_signin(bins["codex"], p)]
+        errors += [f"{name} plugin missing/disabled: {p}" for p in missing]
         if name == "claude" and require_connected and not plugins_only:
             errors += mcp_connection_errors(manifest, home)
     if _bin("opencode", home) and "opencode" in manifest:
