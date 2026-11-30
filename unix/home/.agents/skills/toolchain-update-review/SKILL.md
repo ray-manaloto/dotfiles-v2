@@ -50,10 +50,11 @@ Check every reported category:
    ```
 
    On an `hk` bump, also regenerate the ship-protocol gate baseline in the same PR:
-   run `python3 -I -B tasks/py/doctor_checks.py gate-baseline --step <name>` for each of `review-receipts`,
-   `betterleaks-commits` and `private-paths-outgoing`, paste each output over its `GATE_INERT_BASELINE[<name>]` entry
-   (an inlined argv is fine) and set `GATE_INERT_BASELINE_HK` in `tasks/py/doctor_checks.py`, then
-   confirm each with `gate-baseline --step <name> --check`. Keep the `hk.pkl` `hk@` package import on the same version. Otherwise `mise doctor project` fails on `ship-protocol`.
+   run `python3 -I -B tasks/py/doctor_checks.py gate-baseline` (one command, all three gated steps:
+   `review-receipts`, `betterleaks-commits`, `private-paths-outgoing`), paste its `GATE_INERT_BASELINE = {...}` literal
+   over the dict (an inlined argv is fine) and set `GATE_INERT_BASELINE_HK` in `tasks/py/doctor_checks.py`, then
+   confirm with `python3 -I -B tasks/py/doctor_checks.py gate-baseline --check` (checks every step, fails if any
+   differs; `--step <name>` limits either mode to one step). Keep the `hk.pkl` `hk@` package import on the same version. Otherwise `mise doctor project` fails on `ship-protocol`.
 
 2. Run full verification gates:
 

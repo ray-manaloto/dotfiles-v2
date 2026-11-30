@@ -3444,6 +3444,7 @@ SHIP_PACK_RULES = (
 
 HK_SHADOW_CONFIGS = (
     "hk.local.pkl",
+    ".hkrc.pkl",
     ".config/hk.local.pkl",
     ".config/hk.pkl",
     "hk.toml",
@@ -3457,6 +3458,123 @@ HK_TOP_LEVEL_KEYS = frozenset(
 )
 
 
+HK_SKIP_HOOK = "pre-push"
+HK_FALSY = frozenset({"0", "false", "no", "off", ""})
+
+
+def _git_hk_skip_error(repo_root: Path) -> str:
+    """Non-empty reason when git config (local, global or system) skips hk, or git cannot answer (fail closed)."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo_root), "config", "--get-regexp", r"^hk\.skip"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return "git config --get-regexp hk.skip timed out (fail closed)"
+    except OSError as exc:
+        return f"cannot run git to read hk.skip git config ({type(exc).__name__}: {exc}); fail closed"
+    if out.returncode == 0:
+        key = (out.stdout.split() or ["hk.skip*"])[0]
+        return f"git config {key} skips hk steps or hooks"
+    if out.returncode != 1:  # exit 1 is git's "no matching key"
+        detail = (out.stderr.strip().splitlines() or ["no output"])[-1]
+        return f"git config --get-regexp hk.skip exited {out.returncode} ({detail}); fail closed"
+    return ""
+
+
+def _skip_names(value: str) -> set[str]:
+    return {n for n in re.split(r"[,\s]+", value) if n}
+
+
+def _hk_env_skip_error(env: Mapping[str, str]) -> str:
+    """Non-empty reason when an hk env variable in `env` skips a gated step, the pre-push hook or hk itself.
+
+    Sees only this process's environment; agent shells are covered by dcg `custom.ship_protocol`.
+    """
+    for var in ("HK_SKIP_STEPS", "HK_SKIP_STEP"):
+        hit = sorted(_skip_names(env.get(var, "")) & set(GATE_STEPS))
+        if hit:
+            return (
+                f"{var} skips gated step {', '.join(hit)} in the doctor's environment"
+            )
+    for var in ("HK_SKIP_HOOK", "HK_SKIP_HOOKS"):
+        if HK_SKIP_HOOK in _skip_names(env.get(var, "")):
+            return f"{var} skips the {HK_SKIP_HOOK} hook in the doctor's environment"
+    if "HK" in env and env["HK"].strip().lower() in HK_FALSY:
+        return "HK is set to a false value (HK=0 bypasses hk's hook launcher) in the doctor's environment"
+    if env.get("HK_FILE"):
+        return "HK_FILE replaces the project hk.pkl the doctor evaluates"
+    if _skip_names(env.get("HK_EXCLUDE", "")):
+        return (
+            "HK_EXCLUDE excludes files from every hk step in the doctor's environment"
+        )
+    return ""
+
+
+def _hk_user_config_path(env: Mapping[str, str]) -> Path:
+    """User config hk 2.14 reads: $HK_CONFIG_DIR, else $XDG_CONFIG_HOME/hk, else ~/.config/hk, plus config.pkl."""
+    if env.get("HK_CONFIG_DIR"):
+        base = Path(env["HK_CONFIG_DIR"])
+    elif env.get("XDG_CONFIG_HOME"):
+        base = Path(env["XDG_CONFIG_HOME"]) / "hk"
+    else:
+        base = Path(env.get("HOME") or Path.home()) / ".config" / "hk"
+    return base / "config.pkl"
+
+
+def _hk_user_config_error(pkl: str, env: Mapping[str, str]) -> str:
+    """Non-empty reason when the user-level hk config skips a gated step or the pre-push hook, or cannot be read."""
+    path = _hk_user_config_path(env)
+    if not os.path.lexists(path):
+        return ""
+    try:
+        out = subprocess.run(
+            [pkl, "eval", "-f", "json", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=25,
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+        )
+        if out.returncode != 0:
+            tail = (out.stderr.strip().splitlines() or ["pkl eval failed"])[-1]
+            return f"cannot evaluate user hk config {path}: {tail} (fail closed)"
+        cfg = json.loads(out.stdout)
+        if not isinstance(cfg, dict):
+            return f"user hk config {path} did not evaluate to a mapping (fail closed)"
+        steps = cfg.get("skip_steps") or []
+        hooks = cfg.get("skip_hooks") or []
+        hit = sorted(set(steps) & set(GATE_STEPS))
+        if hit:
+            return f"user hk config {path} sets skip_steps covering gated step {', '.join(hit)}"
+        if HK_SKIP_HOOK in hooks:
+            return f"user hk config {path} sets skip_hooks covering {HK_SKIP_HOOK}"
+        if cfg.get("exclude"):
+            return f"user hk config {path} sets exclude (it can hide files from a gated step)"
+        # Top-level env reaches every gated step (an owner-push marker would pass review-receipts).
+        if cfg.get("env"):
+            return (
+                f"user hk config {path} sets env (it is merged into every gated step)"
+            )
+        if cfg.get("defaults"):
+            return f"user hk config {path} sets defaults (a skip_steps/skip_hooks/exclude source)"
+        pre_push = (cfg.get("hooks") or {}).get(HK_SKIP_HOOK)
+        if isinstance(pre_push, dict) and (
+            pre_push.get("enabled", True) is not True or pre_push.get("env")
+        ):
+            return (
+                f"user hk config {path} disables or sets env on the {HK_SKIP_HOOK} hook"
+            )
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        return f"cannot read user hk config {path}: {type(exc).__name__}: {exc} (fail closed)"
+    return ""
+
+
 def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, str]:
     """Return hooks["pre-push"].steps as evaluated by pkl, or (None, reason) when it cannot be read."""
     pkl = shutil.which("pkl")
@@ -3467,19 +3585,15 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
     shadows = [name for name in HK_SHADOW_CONFIGS if (repo_root / name).exists()]
     if shadows:
         return None, f"{', '.join(shadows)} overrides hk.pkl (it can skip a gated step)"
-    try:
-        skips = subprocess.run(
-            ["git", "-C", str(repo_root), "config", "--get-regexp", r"^hk\.skip"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15,
-            stdin=subprocess.DEVNULL,
-        ).stdout.split()
-    except (OSError, subprocess.SubprocessError):  # fmt: skip
-        skips = []
-    if skips:
-        return None, f"git config {skips[0]} skips hk steps or hooks"
+    skip_err = _git_hk_skip_error(repo_root)
+    if skip_err:
+        return None, skip_err
+    env_err = _hk_env_skip_error(os.environ)
+    if env_err:
+        return None, env_err
+    user_err = _hk_user_config_error(pkl, os.environ)
+    if user_err:
+        return None, user_err
     try:
         out = subprocess.run(
             [pkl, "eval", "-f", "json", str(repo_root / "hk.pkl")],
@@ -4902,7 +5016,12 @@ def main(argv: list[str] | None = None) -> int:
         "gate-baseline",
         help="print GATE_INERT_BASELINE regenerated from the pinned hk (--check compares)",
     )
-    p_base.add_argument("--step", default="review-receipts")
+    p_base.add_argument(
+        "--step",
+        default=None,
+        choices=sorted(GATE_STEPS),
+        help="one gated step (default: every gated step)",
+    )
     p_base.add_argument("--hk-version", default=None)
     p_base.add_argument("--check", action="store_true")
     sub.add_parser("python-ca-bundle")
@@ -5090,24 +5209,35 @@ def main(argv: list[str] | None = None) -> int:
         if not version:
             sys.stderr.write("gate-baseline: cannot read pinned [tools].hk\n")
             return 1
+        steps = [args.step] if args.step else list(GATE_STEPS)
+        fresh: dict[str, dict[str, Any]] = {}
         try:
-            fresh = regenerate_inert_baseline(version, args.step)
+            for name in steps:
+                fresh[name] = regenerate_inert_baseline(version, name)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:  # fmt: skip
             sys.stderr.write(f"gate-baseline: {exc}\n")
             return 1
         if args.check:
-            if fresh != GATE_INERT_BASELINE.get(args.step):
+            drifted = [n for n in steps if fresh[n] != GATE_INERT_BASELINE.get(n)]
+            for name in drifted:
                 sys.stderr.write(
-                    f"gate-baseline: GATE_INERT_BASELINE[{args.step!r}] differs from hk {version} evaluated defaults;"
+                    f"gate-baseline: GATE_INERT_BASELINE[{name!r}] differs from hk {version} evaluated defaults;"
                     f" regenerate it with `{GATE_BASELINE_REGEN_CMD}`\n"
                 )
+            if drifted:
                 return 1
-            sys.stdout.write(f"gate-baseline: {args.step} matches hk {version}\n")
+            sys.stdout.write(f"gate-baseline: {', '.join(steps)} match hk {version}\n")
             return 0
         sys.stdout.write(f'GATE_INERT_BASELINE_HK = "{version}"\n')
-        sys.stdout.write(
-            f"GATE_INERT_BASELINE[{args.step!r}] = {pformat(fresh, sort_dicts=False)}\n"
-        )
+        if args.step:
+            sys.stdout.write(
+                f"GATE_INERT_BASELINE[{args.step!r}] = {pformat(fresh[args.step], sort_dicts=False)}\n"
+            )
+        else:
+            # Every step as one dict literal; paste it over GATE_INERT_BASELINE (an inlined argv is fine).
+            sys.stdout.write(
+                f"GATE_INERT_BASELINE = {pformat(fresh, sort_dicts=False)}\n"
+            )
         return 0
     if args.cmd == "ship-protocol":
         errs, msg = check_ship_protocol(repo_root)
