@@ -317,3 +317,13 @@ def test_a_symlinked_report_inside_reviews_is_refused(repo, fake_bin):
     proc, seen = run_task(repo, fake_bin, "good", out="link.md")
     assert proc.returncode == 2 and "is a symlink" in proc.stderr
     assert seen is None
+
+
+def test_a_symlinked_plan_directory_is_refused(repo, fake_bin, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / ".planning").mkdir()
+    (repo / ".planning" / PLAN_ID).symlink_to(outside)
+    proc, seen = run_task(repo, fake_bin, "good")
+    assert proc.returncode == 2 and "is a symlink" in proc.stderr
+    assert seen is None and not any(outside.iterdir())

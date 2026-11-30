@@ -940,7 +940,7 @@ def procsub_hint_text(harness: str) -> str:
     )
 
 
-CLAUDE_PRINT_RE = re.compile(r"(?:^|[\s;&|(`'\"])(?:[^\s;&|]*/)?claude(?=\s)")
+CLAUDE_PRINT_RE = re.compile(r"(?:^|[\s;&|(`'\"])(?:[^\s;&|]*/)?claude(?=[\s'\"])")
 REVIEW_WORD_RE = re.compile(r"review|stage[\s_-]?1", re.IGNORECASE)
 VARIADIC_TOOL_FLAGS = {
     "--allowedTools",
@@ -959,7 +959,8 @@ REDIRECT_TOKEN_RE = re.compile(r"\d*(?:<<?<?|>>?|&>>?|>&|<&)")
 def _claude_segments(command: str) -> list[list[str]]:
     """Argument lists, one per `claude ... -p` call (up to the next ; & | or end of line)."""
     out: list[list[str]] = []
-    stripped = _strip_heredoc_bodies(command)
+    # A backslash-newline continues the same command.
+    stripped = re.sub(r"\\\r?\n", " ", _strip_heredoc_bodies(command))
     # Newlines end a command, but a quoted multi-line prompt spans them: tokenize line by line,
     # and fall back to the whole text only if the lines do not tokenize.
     lines = stripped.splitlines()

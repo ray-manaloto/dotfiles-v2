@@ -107,3 +107,19 @@ def test_post_tool_use_stays_quiet() -> None:
 def test_multi_line_quoted_prompt_is_still_seen() -> None:
     cmd = f"claude -p {RO} 'Stage 1 review.\nCheck the diff.\nPrint the report.' </dev/null"
     assert hint.find_raw_claude_review(cmd) == "no-disallow"
+
+
+def test_continuation_lines_belong_to_the_same_call() -> None:
+    cmd = "claude -p \\\n  --tools Read,Grep,Glob --strict-mcp-config \\\n  --output-format stream-json --verbose -- 'Review this diff'"
+    assert hint.find_raw_claude_review(cmd) is None
+
+
+def test_a_quoted_executable_path_is_seen() -> None:
+    cmd = "\"$HOME/.local/bin/claude\" -p 'Review this diff'"
+    assert hint.find_raw_claude_review(cmd) == "no-disallow"
+
+
+def test_a_continued_call_followed_by_another_line_keeps_its_flags() -> None:
+    # The continuation must be joined itself, not only rescued by the whole-text fallback.
+    cmd = "claude -p \\\n  --tools Read,Grep,Glob --output-format stream-json -- 'Review it'\necho done"
+    assert hint.find_raw_claude_review(cmd) is None

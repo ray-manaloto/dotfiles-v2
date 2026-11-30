@@ -110,7 +110,18 @@ def report_path(repo: Path, plan_id: str, out: str) -> Path:
             2,
             "PLAN_ID is missing or malformed; run inside a worktree:new worktree or pass --plan-id",
         )
-    reviews = (repo / ".planning" / plan_id / "reviews").resolve()
+    # No symlinked directory between the repo and reviews/: resolve() would follow one and
+    # move the allowed destination (and every report or stream write) outside the repo.
+    step = repo
+    for part in (".planning", plan_id, "reviews"):
+        step = step / part
+        if step.is_symlink():
+            raise Fail(
+                2, f"{step} is a symlink; the report directory must be a real directory"
+            )
+    reviews = step.resolve()
+    if reviews != repo.resolve() / ".planning" / plan_id / "reviews":
+        raise Fail(2, f"{step} does not resolve inside {repo}")
     raw = Path(out)
     given = raw if raw.is_absolute() else reviews / raw
     # Check the link before resolve(), which would follow it and hide it.
@@ -426,7 +437,17 @@ def run(args: argparse.Namespace) -> int:
         existing_text = (
             "```json stage1-findings\n" + json.dumps(existing_data, indent=2) + "\n```"
         )
+    checkout_is_head = git(repo, "rev-parse", "HEAD") == head and not git(
+        repo, "status", "--porcelain", "--untracked-files=no"
+    )
     diff = git(repo, "diff", "--no-ext-diff", "--no-color", f"{base}...{head}")
+    if len(diff) > MAX_DIFF_CHARS and not checkout_is_head:
+        # Without the full diff the reviewer reads files, which must then be the reviewed head.
+        raise Fail(
+            2,
+            f"the diff is {len(diff)} chars (limit {MAX_DIFF_CHARS}) and the working tree is not "
+            "a clean checkout of --head; check the head out cleanly, or review a smaller range",
+        )
     if len(diff) > MAX_DIFF_CHARS:
         stat = git(repo, "diff", "--no-ext-diff", "--stat", f"{base}...{head}")
         diff = (
@@ -438,9 +459,6 @@ def run(args: argparse.Namespace) -> int:
     # that touched the finding's file (the guard checks that binding).
     log = git(
         repo, "log", "--no-color", "--name-status", "--format=%H %s", f"{base}..{head}"
-    )
-    checkout_is_head = git(repo, "rev-parse", "HEAD") == head and not git(
-        repo, "status", "--porcelain", "--untracked-files=no"
     )
     prompt = build_prompt(
         head=head,
