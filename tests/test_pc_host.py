@@ -595,15 +595,39 @@ def test_smartd_notify_logs_to_the_journal_and_calls_hw_notify(tmp_path: Path) -
         ("NVME_MEDIA_ERRORS_BASELINE=-1\n", True, False),
         ("NVME_MEDIA_ERRORS_BASELINE=\n", True, False),
         ("SCRUTINY_PORT=8087\n", True, False),
+        ("NVME_MEDIA_ERRORS_BASELINE=99999999999999999999\n", True, False),
+        ("foo bar (\nNVME_MEDIA_ERRORS_BASELINE=5\n", False, True),
         (None, True, False),
     ],
 )
 def test_hw_watch_never_fails_open_on_a_bad_baseline(
     tmp_path: Path, conf: str | None, warns: bool, errs: bool
 ) -> None:
+    result = _run_hw_watch(tmp_path, conf, '{"media_errors": 50}')
+    assert result.returncode == 0
+    assert "integer expression" not in result.stderr
+    assert ("lacks a numeric media-error baseline" in result.stdout) is warns
+    assert ("media_errors rose" in result.stdout) is errs
+
+
+@pytest.mark.parametrize("nvme", ["", "{}", '{"media_errors": "x"}', "not json"])
+def test_hw_watch_warns_when_media_errors_is_unreadable(
+    tmp_path: Path, nvme: str
+) -> None:
+    result = _run_hw_watch(tmp_path, "NVME_MEDIA_ERRORS_BASELINE=5\n", nvme)
+    assert result.returncode == 0
+    assert "integer expression" not in result.stderr
+    assert "media_errors unreadable" in result.stdout
+    assert "media_errors rose" not in result.stdout
+
+
+def _run_hw_watch(
+    tmp_path: Path, conf: str | None, nvme: str
+) -> subprocess.CompletedProcess[str]:
+    (tmp_path / "nvme-out").write_text(nvme)
     for name, body in (
         ("sensors", "echo '{}'"),
-        ("nvme", "echo '{\"media_errors\": 50}'"),
+        ("nvme", f"cat {tmp_path / 'nvme-out'}"),
         ("hw-notify", "true"),
     ):
         stub = tmp_path / name
@@ -618,16 +642,14 @@ def test_hw_watch_never_fails_open_on_a_bad_baseline(
     conf_path = tmp_path / "disk-health.conf"
     if conf is not None:
         conf_path.write_text(conf)
-    result = subprocess.run(
+    return subprocess.run(
         ["/bin/sh", "-c", script],
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "DISK_HEALTH_CONF": str(conf_path),
+            "NVME_MEDIA_ERRORS_BASELINE": "1",  # must not leak past a missing conf
         },
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == 0
-    assert ("lacks a numeric media-error baseline" in result.stdout) is warns
-    assert ("media_errors rose" in result.stdout) is errs
