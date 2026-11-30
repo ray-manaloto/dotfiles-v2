@@ -43,7 +43,7 @@ block = "```json stage1-findings\n" + json.dumps({"schema": "dotfiles-v2/stage1-
 report = "# Stage 1 review\n\nOne low finding.\n\n" + block + "\n"
 def emit(ev):
     print(json.dumps(ev), flush=True)
-emit({"type": "system", "subtype": "init"})
+emit({"type": "system", "subtype": "init", "tools": ["Read", "Grep", "Glob"] + (["Artifact"] if mode == "extratools" else [])})
 def say(text):
     emit({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
 if mode == "pointer":
@@ -56,6 +56,10 @@ elif mode == "early-then-pointer":
     say(report)
     say("Done - see the report above.")
     emit({"type": "result", "subtype": "success", "is_error": False, "result": "Done - see the report above."})
+elif mode == "hang":
+    say("working")
+    import time
+    time.sleep(30)
 elif mode == "crash":
     sys.exit(7)
 else:
@@ -134,7 +138,7 @@ def report_file(repo: Path, name: str = "stage1.md") -> Path:
     ("mode", "needle"),
     [
         ("pointer", "no ```json stage1-findings block"),
-        ("sendmsg", "disallowed tools: SendUserMessage"),
+        ("sendmsg", "tools outside Read/Grep/Glob: SendUserMessage"),
         ("wronghead", "block head is"),
         ("crash", "claude -p failed"),
     ],
@@ -264,3 +268,30 @@ def test_reviewing_an_older_head_says_the_tree_is_newer(repo, fake_bin):
     proc, seen = run_task(repo, fake_bin, "good", head=older, base="HEAD~2")
     assert proc.returncode == 0, proc.stderr
     assert "The working tree is NOT at this commit" in seen["prompt"]
+
+
+def test_a_session_with_extra_tools_is_refused(repo, fake_bin):
+    """--tools/--strict-mcp-config must leave only Read/Grep/Glob; the init event proves it."""
+    proc, seen = run_task(repo, fake_bin, "extratools")
+    assert proc.returncode == 4 and "tools beyond Read/Grep/Glob" in proc.stderr
+    assert "init:Artifact" in proc.stderr
+    argv = seen["argv"]
+    assert argv[argv.index("--tools") + 1] == "Read,Grep,Glob"
+    assert "--strict-mcp-config" in argv
+
+
+def test_a_stale_round_is_refused_before_claude_runs(repo, fake_bin):
+    assert run_task(repo, fake_bin, "good")[0].returncode == 0
+    assert run_task(repo, fake_bin, "good", round="2")[0].returncode == 0
+    log = repo.parent / "claude-log.json"
+    log.unlink()
+    proc, seen = run_task(repo, fake_bin, "good", round="2")
+    assert proc.returncode == 2 and "must be greater than" in proc.stderr
+    assert seen is None
+
+
+def test_a_timeout_keeps_the_partial_stream(repo, fake_bin):
+    proc, _ = run_task(repo, fake_bin, "hang", timeout_sec="3")
+    assert proc.returncode == 4 and "timed out" in proc.stderr
+    raw = report_file(repo, "stage1.md.round1.stream.jsonl")
+    assert raw.exists() and '"subtype": "init"' in raw.read_text()

@@ -229,6 +229,12 @@ def claude_argv(
         "stream-json",
         "--verbose",
         "--no-session-persistence",
+        # An allowlist, not just a deny list: --tools limits the built-in set and
+        # --strict-mcp-config (with no --mcp-config) loads no MCP servers, so tools the user
+        # allows in settings (Artifact, SendMessage, Skill, mcp__*) never reach the reviewer.
+        "--tools",
+        ",".join(ALLOWED_TOOLS),
+        "--strict-mcp-config",
         "--permission-mode",
         "default",
         "--max-turns",
@@ -267,6 +273,12 @@ def assistant_text(stream: str) -> tuple[list[str], list[str], str | None, bool]
         if not isinstance(event, dict):
             continue
         kind = event.get("type")
+        if kind == "system" and event.get("subtype") == "init":
+            listed = event.get("tools")
+            if isinstance(listed, list):
+                tools.extend(f"init:{t}" for t in listed)
+            if event.get("mcp_servers"):
+                tools.append("init:mcp_servers")
         if kind == "assistant":
             message = event.get("message")
             content = message.get("content") if isinstance(message, dict) else None
@@ -347,12 +359,6 @@ def validate(
                 3,
                 "the reviewer changed or dropped an earlier round of the existing report",
             )
-        prior = [r.get("round") for r in before]
-        if prior and isinstance(prior[-1], int) and round_no <= prior[-1]:
-            raise Fail(
-                2,
-                f"--round {round_no} must be greater than the existing last round {prior[-1]}",
-            )
 
 
 def write_atomic(path: Path, text: str) -> None:
@@ -385,6 +391,18 @@ def run(args: argparse.Namespace) -> int:
             2,
             f"{out} already exists; pass --round N to add a round, or choose another --out",
         )
+    if existing_data is not None:
+        # Checked before claude runs, so a wrong --round never costs a review.
+        prior = [
+            r.get("round")
+            for r in existing_data.get("rounds") or []
+            if isinstance(r, dict)
+        ]
+        if prior and isinstance(prior[-1], int) and args.round <= prior[-1]:
+            raise Fail(
+                2,
+                f"--round {args.round} must be greater than the existing last round {prior[-1]}",
+            )
     if existing_data is not None and existing_data.get("head") != head:
         # A new round reviews the current head; earlier rounds stay as they were.
         existing_data = dict(existing_data, head=head)
@@ -442,14 +460,28 @@ def run(args: argparse.Namespace) -> int:
             timeout=args.timeout,
         )
     except subprocess.TimeoutExpired as exc:
-        raise Fail(4, f"claude -p timed out after {args.timeout}s") from exc
+        partial = exc.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode(errors="replace")
+        raw_path = out.with_name(out.name + f".round{args.round}.stream.jsonl")
+        write_atomic(raw_path, partial[-MAX_STREAM_BYTES:])
+        raise Fail(
+            4,
+            f"claude -p timed out after {args.timeout}s; partial stream kept at {raw_path}",
+        ) from exc
     except OSError as exc:
         raise Fail(4, f"could not run {args.claude}: {exc}") from exc
-    stream = (proc.stdout or "")[:MAX_STREAM_BYTES]
+    # Keep the tail: the result event that carries the report comes last.
+    stream = (proc.stdout or "")[-MAX_STREAM_BYTES:]
     raw_path = out.with_name(out.name + f".round{args.round}.stream.jsonl")
     texts, tools, result, is_error = assistant_text(stream)
-    blocked = sorted({t for t in tools if t in DISALLOWED_TOOLS})
+    blocked = sorted({t for t in tools if t.removeprefix("init:") not in ALLOWED_TOOLS})
     try:
+        if any(t.startswith("init:") for t in blocked):
+            raise Fail(
+                4,
+                "the reviewer session had tools beyond Read/Grep/Glob; refusing its report",
+            )
         if proc.returncode != 0 or is_error:
             raise Fail(
                 4,
@@ -461,9 +493,7 @@ def run(args: argparse.Namespace) -> int:
     except Fail as exc:
         write_atomic(raw_path, stream)
         note = (
-            f" (it also tried disallowed tools: {', '.join(blocked)})"
-            if blocked
-            else ""
+            f" (tools outside Read/Grep/Glob: {', '.join(blocked)})" if blocked else ""
         )
         raise Fail(exc.code, f"{exc}{note}; raw stream kept at {raw_path}") from exc
     write_atomic(out, report)

@@ -950,6 +950,9 @@ VARIADIC_TOOL_FLAGS = {
     "--tools",
 }
 SEGMENT_END = {";", "&", "&&", "|", "||", "(", ")", "|&", ";;"}
+TOOL_RULE_RE = re.compile(
+    r"[A-Za-z_][\w.-]*(?:\([^()]*\))?(?:,[A-Za-z_][\w.-]*(?:\([^()]*\))?)*"
+)
 REDIRECT_TOKEN_RE = re.compile(r"\d*(?:<<?<?|>>?|&>>?|>&|<&)")
 
 
@@ -1011,8 +1014,11 @@ def _review_flags(seg: list[str]) -> tuple[str, bool, str]:
                 k += 1
             if name.startswith("--disallowed"):
                 disallowed += " " + " ".join(vals)
-            # A second value at the very end is the prompt, eaten as a tool rule.
-            if len(vals) > 1 and k >= len(seg):
+            # The prompt eaten as a tool rule: a second value at the very end, or any later
+            # value that reads like prose rather than a rule such as `Bash(git diff:*)`.
+            if len(vals) > 1 and (
+                k >= len(seg) or any(not TOOL_RULE_RE.fullmatch(v) for v in vals[1:])
+            ):
                 swallowed = True
             continue
         if name == "--output-format":

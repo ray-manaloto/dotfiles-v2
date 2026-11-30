@@ -50,6 +50,16 @@ CASES = [
         f"cat prompt.md | claude -p {NO_MSG} > review.txt  # stage1",
         "text-output",
     ),
+    (
+        "prompt-then-option",
+        f"claude -p {STREAM} --disallowedTools SendUserMessage 'Review this' --model opus",
+        "variadic-prompt",
+    ),
+    (
+        "rules-with-spaces",
+        f"claude -p {STREAM} --allowedTools Read 'Bash(git diff:*)' {NO_MSG} < review.md",
+        None,
+    ),
     ("abs-path", f"/opt/bin/claude -p {RO} -- 'code review please'", "no-disallow"),
     (
         "good-recipe",
