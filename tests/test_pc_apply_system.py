@@ -1,0 +1,505 @@
+"""pc:apply-system routing (pc:up / pc:sync / pc:apply-system) and its guards, classifier and restarts."""
+
+import base64
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+PC_UP = ROOT / "tasks/pc/up"
+PC_SYNC = ROOT / "tasks/pc/sync"
+APPLY = ROOT / "tasks/pc/apply-system"
+HELPER = ROOT / "tasks/py/pc_system_apply.py"
+
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+}
+_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in _REPO_VARS}
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        check=True,
+        text=True,
+        capture_output=True,
+        env={**CLEAN_ENV, **GIT_ENV},
+    ).stdout.strip()
+
+
+def only_parts(path: Path) -> list[set[str]]:
+    return [
+        set(m.split(",")) for m in re.findall(r"--only ([a-z,]+)", path.read_text())
+    ]
+
+
+# --- routing ------------------------------------------------------------------------------------
+
+
+def test_sync_never_applies_system_parts() -> None:
+    parts = only_parts(PC_SYNC)
+    assert parts and all(p == {"dotfiles", "tools", "task"} for p in parts)
+
+
+def test_up_only_installs_mise_and_delegates_to_sync() -> None:
+    text = PC_UP.read_text()
+    assert "--only" not in text
+    assert text.rstrip().endswith('exec mise run pc:sync --host "$host"')
+    assert "apply-system" not in text.split("<<'REMOTE'")[1]
+
+
+def test_apply_system_applies_only_system_parts() -> None:
+    parts = only_parts(APPLY)
+    assert {"files"} in parts and {"services", "firewall"} in parts
+    for part in parts:
+        assert part <= {"files", "services", "firewall"}
+    assert "--force-dotfiles" not in APPLY.read_text()
+
+
+def test_apply_system_usage_and_dry_run() -> None:
+    subprocess.run(["usage", "lint", "-W", "-q", str(APPLY)], check=True)
+    out = subprocess.run(
+        [str(APPLY), "--dry-run", "--host", "fixture"],
+        text=True,
+        capture_output=True,
+        check=True,
+        env=CLEAN_ENV,
+    ).stdout
+    assert "pc:apply-system dry-run (fixture, preview)" in out
+    out = subprocess.run(
+        [str(APPLY), "--dry-run", "--apply"],
+        text=True,
+        capture_output=True,
+        check=True,
+        env=CLEAN_ENV,
+    ).stdout
+    assert "(pc, apply)" in out
+
+
+# --- classifier ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def helper() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("pc_system_apply", HELPER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def res(kind: str, name: str, action: str) -> dict:
+    return {"id": {"kind": kind, "name": name}, "action": action}
+
+
+def test_classify_clean_plan_is_exit_0(helper: ModuleType) -> None:
+    assert helper.decide(
+        {"resources": [res("file", "/etc/smartd.conf", "noop")]}, False
+    ) == (0, [])
+
+
+def test_classify_disk_health_apply_restarts_only_its_units(helper: ModuleType) -> None:
+    plan = {
+        "resources": [
+            res("file", "/etc/smartd.conf", "update"),
+            res("file", "/usr/local/sbin/smartd-notify", "create"),
+            res("file", "/etc/disk-health.conf", "create"),
+            res("file", "/etc/systemd/system/scrutiny.service", "create"),
+            res("file", "/usr/local/sbin/hw-watch", "update"),
+            res("service", "smartd.service", "update"),
+            res("service", "scrutiny.service", "unknown"),
+            res("package", "pacman:zsh", "update"),
+            res("hook", "pre-dotfiles:1", "run"),
+        ]
+    }
+    code, lines = helper.decide(plan, False)
+    assert code == 10
+    assert [ln for ln in lines if ln.startswith("RESTART")] == [
+        "RESTART smartd.service",
+        "RESTART scrutiny.service",
+    ]
+    assert not [ln for ln in lines if ln.startswith(("RUNNER", "REFUSE"))]
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("file", "/usr/local/sbin/gha-slot"),
+        ("file", "/etc/systemd/system/gha-slot@.service"),
+        ("file", "/etc/systemd/system/gha-fence.service"),
+        ("file", "/etc/gha-runner/fence.rules"),
+        ("file", "/etc/ufw/before.rules"),
+        ("file", "/etc/systemd/system/acu-trial.service"),
+        ("service", "gha-slot@glaze"),
+        ("service", "ufw"),
+        ("firewall", "default"),
+    ],
+)
+def test_classify_runner_content_needs_the_flag(
+    helper: ModuleType, kind: str, name: str
+) -> None:
+    plan = {"resources": [res(kind, name, "update")]}
+    code, lines = helper.decide(plan, False)
+    assert code == 11 and any(ln.startswith("REFUSE") for ln in lines)
+    code, lines = helper.decide(plan, True)
+    assert code == 10 and any(ln.startswith("RUNNER") for ln in lines)
+    # Runner units are never in the restart set, flag or not.
+    assert not [ln for ln in lines if ln.startswith("RESTART")]
+
+
+def test_classify_unknown_needs_a_created_unit_file(helper: ModuleType) -> None:
+    assert (
+        helper.decide(
+            {"resources": [res("service", "scrutiny.service", "unknown")]}, True
+        )[0]
+        == 11
+    )
+    assert (
+        helper.decide({"resources": [res("service", "gha-slot@x", "unknown")]}, True)[0]
+        == 11
+    )
+    created = {
+        "resources": [
+            res("file", "/etc/systemd/system/scrutiny.service", "create"),
+            res("service", "scrutiny.service", "unknown"),
+        ]
+    }
+    assert helper.decide(created, False)[0] == 10
+
+
+def test_classify_cooling_is_reported_not_restarted(helper: ModuleType) -> None:
+    plan = {
+        "resources": [res("file", "/etc/systemd/system/h1-pump-full.service", "update")]
+    }
+    code, lines = helper.decide(plan, False)
+    assert code == 10
+    assert any(ln.startswith("MANUAL") for ln in lines)
+    assert not [ln for ln in lines if ln.startswith("RESTART")]
+
+
+def test_classify_unreadable_plan_is_exit_12(tmp_path: Path) -> None:
+    bad = tmp_path / "plan.json"
+    bad.write_text("not json")
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", str(HELPER), "classify", str(bad)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 12
+
+
+# --- guarded payload ----------------------------------------------------------------------------
+
+DIRTY_PLAN = {
+    "resources": [
+        res("file", "/etc/smartd.conf", "update"),
+        res("file", "/etc/systemd/system/scrutiny.service", "create"),
+        res("service", "smartd.service", "update"),
+        res("service", "scrutiny.service", "unknown"),
+    ]
+}
+RUNNER_PLAN = {"resources": [res("file", "/usr/local/sbin/gha-slot", "update")]}
+CLEAN_PLAN: dict = {"resources": []}
+
+
+def payload() -> str:
+    return APPLY.read_text().split("<<'REMOTE'\n", 1)[1].removesuffix("REMOTE\n")
+
+
+@pytest.fixture
+def host(tmp_path: Path) -> Path:
+    """$HOME/dev/dotfiles-v2 (clone of a bare origin) with the mise config linked like pc:sync does."""
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    git(seed, "init", "-q", "-b", "main")
+    cfg = seed / "unix/home/.config/mise"
+    cfg.mkdir(parents=True)
+    (cfg / "config.pc.toml").write_text("")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "one")
+    bare = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(seed), str(bare)],
+        check=True,
+        env={**CLEAN_ENV, **GIT_ENV},
+    )
+    dest = tmp_path / "dev/dotfiles-v2"
+    dest.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "clone", "-q", str(bare), str(dest)],
+        check=True,
+        env={**CLEAN_ENV, **GIT_ENV},
+    )
+    (tmp_path / ".config").mkdir()
+    (tmp_path / ".config/mise").symlink_to(dest / "unix/home/.config/mise")
+    return dest
+
+
+def stub(bindir: Path, name: str, body: str) -> None:
+    path = bindir / name
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+
+
+def run_apply(
+    tmp_path: Path,
+    *,
+    mode: str = "apply",
+    allow: str = "false",
+    plans: tuple[dict, ...] = (DIRTY_PLAN, CLEAN_PLAN),
+    active: str = "smartd.service",
+    busy_rc: str = "1",
+    move_slots: bool = False,
+    flock_rc: int = 0,
+) -> tuple[subprocess.CompletedProcess, list[str]]:
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    calls = tmp_path / "calls"
+    calls.write_text("")
+    for i, plan in enumerate(plans):
+        (tmp_path / f"plan{i}.json").write_text(json.dumps(plan))
+    (tmp_path / "stamp").write_text("100")
+    stub(bindir, "flock", f"exit {flock_rc}")
+    stub(bindir, "sudo", 'shift; exec "$@"')
+    # The first `plan -J` returns plan0, later ones the next fixture (the last repeats).
+    stub(
+        bindir,
+        "mise",
+        f"""case "$*" in
+"bootstrap plan -J") n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); f="{tmp_path}/plan$n.json"
+  [ -f "$f" ] || f="{tmp_path}/plan$((n-1)).json"; echo $((n+1)) > "{tmp_path}/n"; cat "$f";;
+*--dry-run*) echo "would write file /etc/smartd.conf";;
+*"--only services"*) {'echo 200 > "' + str(tmp_path) + '/stamp"' if move_slots else ":"}; echo "mise $*" >> "{calls}";;
+*) echo "mise $*" >> "{calls}";;
+esac""",
+    )
+    stub(
+        bindir,
+        "systemctl",
+        f"""case "$1" in
+is-active) case " {active} " in *" $3 "*) exit 0;; *) exit 3;; esac;;
+list-units) echo "gha-slot@glaze.service loaded active running x"; echo "gha-slot@dotfiles.service loaded active running x";;
+show) cat "{tmp_path}/stamp";;
+*) echo "systemctl $*" >> "{calls}";;
+esac""",
+    )
+    stub(
+        bindir,
+        "docker",
+        f"""case "$1" in
+ps) echo pc-x86-glaze-20261130150017; echo pc-hub-caddy;;
+exec) exit {busy_rc};;
+esac""",
+    )
+    b64 = base64.b64encode(HELPER.read_bytes()).decode()
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-s", "--", mode, allow, b64],
+        input=payload(),
+        text=True,
+        capture_output=True,
+        env={
+            **CLEAN_ENV,
+            **GIT_ENV,
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+            "PATH": f"{bindir}:{os.environ['PATH']}",
+            "PC_APPLY_PYTHON": sys.executable,
+        },
+    )
+    return result, calls.read_text().splitlines()
+
+
+def test_preview_changes_nothing(tmp_path: Path, host: Path) -> None:
+    result, calls = run_apply(tmp_path, mode="preview")
+    assert result.returncode == 0, result.stderr
+    assert "CHANGE update file:/etc/smartd.conf" in result.stdout
+    assert "preview only" in result.stdout
+    assert calls == []
+
+
+def test_apply_restarts_only_changed_units_that_were_active(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert calls == [
+        "mise bootstrap --only files --yes",
+        "systemctl daemon-reload",
+        "mise bootstrap --only services,firewall --yes",
+        "systemctl reload-or-restart smartd.service",
+    ]
+    assert "applied; plan is clean" in result.stdout
+
+
+def test_nothing_to_apply_is_a_noop(tmp_path: Path, host: Path) -> None:
+    result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
+    assert result.returncode == 0 and "nothing to apply" in result.stdout
+    assert calls == []
+
+
+def test_runner_change_is_refused_without_the_flag(tmp_path: Path, host: Path) -> None:
+    result, calls = run_apply(tmp_path, plans=(RUNNER_PLAN, CLEAN_PLAN))
+    assert result.returncode == 6 and "--allow-runner-change" in result.stdout
+    assert calls == []
+
+
+def test_runner_change_is_refused_while_a_slot_is_busy(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path, allow="true", plans=(RUNNER_PLAN, CLEAN_PLAN), busy_rc="0"
+    )
+    assert result.returncode == 5 and "BUSY" in result.stdout
+    assert calls == []
+
+
+def test_unknown_slot_state_counts_as_busy(tmp_path: Path, host: Path) -> None:
+    result, calls = run_apply(
+        tmp_path, allow="true", plans=(RUNNER_PLAN, CLEAN_PLAN), busy_rc="125"
+    )
+    assert result.returncode == 5 and calls == []
+
+
+def test_runner_change_with_flag_and_idle_slots_applies_without_restarting_runners(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(tmp_path, allow="true", plans=(RUNNER_PLAN, CLEAN_PLAN))
+    assert result.returncode == 0, result.stderr
+    assert "idle" in result.stdout
+    assert not [c for c in calls if "gha-" in c and "systemctl" in c]
+    assert not [c for c in calls if "restart" in c]
+
+
+def test_a_moved_slot_timestamp_fails_the_apply(tmp_path: Path, host: Path) -> None:
+    result, _ = run_apply(tmp_path, move_slots=True)
+    assert result.returncode == 7 and "ActiveEnterTimestamp" in result.stderr
+
+
+def test_remaining_drift_after_apply_fails(tmp_path: Path, host: Path) -> None:
+    result, _ = run_apply(tmp_path, plans=(DIRTY_PLAN,))
+    assert result.returncode == 8 and "drift remains" in result.stderr
+
+
+def test_unreadable_plan_is_refused(tmp_path: Path, host: Path) -> None:
+    result, _calls = run_apply(
+        tmp_path
+    )  # then corrupt: rerun with a stub plan that is not JSON
+    assert result.returncode == 0
+    (tmp_path / "plan0.json").write_text("nope")
+    (tmp_path / "n").write_text("0")
+    bindir = tmp_path / "bin"
+    run = subprocess.run(
+        [
+            "bash",
+            "-euo",
+            "pipefail",
+            "-s",
+            "--",
+            "apply",
+            "false",
+            base64.b64encode(HELPER.read_bytes()).decode(),
+        ],
+        input=payload(),
+        text=True,
+        capture_output=True,
+        env={
+            **CLEAN_ENV,
+            **GIT_ENV,
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+            "PATH": f"{bindir}:{os.environ['PATH']}",
+            "PC_APPLY_PYTHON": sys.executable,
+        },
+    )
+    assert run.returncode == 6 and "could not be read" in run.stderr
+
+
+def test_busy_lock_is_rc75(tmp_path: Path, host: Path) -> None:
+    result, _ = run_apply(tmp_path, flock_rc=1)
+    assert result.returncode == 75
+
+
+def test_dirty_checkout_is_rc3(tmp_path: Path, host: Path) -> None:
+    (host / "stray").write_text("x")
+    result, calls = run_apply(tmp_path)
+    assert result.returncode == 3 and "uncommitted" in result.stderr and calls == []
+
+
+def test_checkout_must_be_main_and_in_origin_main(tmp_path: Path, host: Path) -> None:
+    git(host, "switch", "-q", "-c", "feature")
+    result, _ = run_apply(tmp_path)
+    assert result.returncode == 3 and "not main" in result.stderr
+    git(host, "switch", "-q", "main")
+    (host / "local").write_text("x")
+    git(host, "add", "local")
+    git(host, "commit", "-q", "-m", "local")
+    result, calls = run_apply(tmp_path)
+    assert result.returncode == 3 and "not an ancestor" in result.stderr and calls == []
+
+
+def test_unlinked_config_is_rc3(tmp_path: Path, host: Path) -> None:
+    (tmp_path / ".config/mise").unlink()
+    result, _ = run_apply(tmp_path)
+    assert result.returncode == 3 and "not linked" in result.stderr
+
+
+def test_offline_target_is_rc4(tmp_path: Path) -> None:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    stub(bindir, "ssh", "exit 255")
+    result = subprocess.run(
+        ["bash", str(APPLY)],
+        text=True,
+        capture_output=True,
+        env={**CLEAN_ENV, "PATH": f"{bindir}:{os.environ['PATH']}"},
+    )
+    assert result.returncode == 4 and "offline" in result.stderr
+
+
+def test_doctor_drift_names_the_remedy(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "pc_stack_doctor", ROOT / "tasks/py/pc_stack_doctor.py"
+    )
+    assert spec is not None and spec.loader is not None
+    doctor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(doctor)
+
+    def fake_run(*args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        entry = {
+            "id": {"kind": "file", "name": "/etc/smartd.conf"},
+            "origin": {"environment": ["pc"]},
+            "action": "update",
+        }
+        required = [
+            {
+                "id": {"kind": k, "name": n},
+                "origin": {"environment": ["pc"]},
+                "action": "noop",
+            }
+            for k, n in (
+                tuple(r.split(":", 1))
+                for r in sorted(
+                    doctor.PC_BOOTSTRAP_REQUIRED - {"file:/etc/smartd.conf"}
+                )
+            )
+        ]
+        report = {"files": [*required, entry], "services": []}
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(report))
+
+    monkeypatch.setattr(doctor, "run", fake_run)
+    with pytest.raises(ValueError) as error:
+        doctor.bootstrap("status")
+    assert "mise run pc:apply-system" in str(error.value)

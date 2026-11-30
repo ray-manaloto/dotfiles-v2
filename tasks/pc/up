@@ -4,6 +4,8 @@
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 #USAGE flag "--dry-run" help="Describe provisioning without connecting"
 #USAGE flag "--upgrade-omarchy" default="false" help="Authorize switching to the pinned Omarchy channel and a system update before provisioning"
+# pc:up installs mise and runs pc:sync (dotfiles, tools, task). It does not apply system files, services or
+# the firewall: use `mise run pc:apply-system` (preview) and `--apply` for those.
 set -euo pipefail
 
 host="${usage_host:-pc}"

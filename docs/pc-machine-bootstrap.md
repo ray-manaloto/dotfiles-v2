@@ -70,6 +70,32 @@ on a rebuild. These files carry host-specific notification details. Without
 them, hardware watch still logs sensor readings to the journal, but phone
 and desktop alerts and the weekly heartbeat are unavailable.
 
+## Applying system files
+
+`pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
+Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
+`linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
+`mise run pc:doctor` reports it as `pc resources differ` with the command to run.
+
+`mise run pc:apply-system` is the guarded path (`--host` selects another alias):
+
+1. It takes the `pc-sync.lock` flock, requires a clean checkout on `main` whose HEAD is contained in
+   `origin/main`, requires `~/.config/mise` linked to that checkout, and exits 4 when pc is offline.
+   It never advances the checkout; run `pc:sync` first to pick up a merged change.
+2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
+   the `--only files,services,firewall --dry-run` output. Without `--apply` it stops here.
+3. Runner or firewall content (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
+   `acu-trial`, any firewall resource) is refused unless `--allow-runner-change` is passed. Even then
+   it checks every `pc-x86-*` runner container for a `Runner.Worker` process and refuses (exit 5)
+   while any slot runs a job or its state is unknown.
+4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
+   `--only services,firewall`. Files do not notify services, so the task itself runs
+   `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
+   (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers). It never restarts `gha-slot@*`,
+   `gha-fence` or the cooling units.
+5. It compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
+   moved) and re-plans, failing with exit 8 when drift remains.
+
 ## Disk health
 
 pc's only drive is a Sabrent Rocket 4.0 1TB NVMe (`/dev/nvme0`, btrfs on `/dev/mapper/root`). Its
@@ -109,5 +135,5 @@ If `media_errors` grows (the `nvme-media-errors` line of `pc:doctor` fails, `hw-
    needs a second look before accepting it: only then raise `NVME_MEDIA_ERRORS_BASELINE`
    in `disk-health.conf` in a reviewed change.
 
-After changing `smartd.conf` or `scrutiny.service`, run `sudo systemctl reload smartd` or
-`sudo systemctl restart scrutiny` on pc, as file changes do not restart services.
+`mise run pc:apply-system --apply` deploys these files and reload-or-restarts `smartd` or `scrutiny`
+when it was already active and its file changed (see "Applying system files").

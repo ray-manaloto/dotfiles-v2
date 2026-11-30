@@ -1,0 +1,177 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Preview or apply pc's system files, services and firewall (mise bootstrap --only files,services,firewall) from the clean checkout, never restarting runner slots"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
+#USAGE flag "--dry-run" help="Describe the task without connecting"
+#USAGE flag "--apply" help="Apply after the preview; without it the task only previews"
+#USAGE flag "--allow-runner-change" help="Permit gha-slot, gha-fence, ufw or firewall content to change (still refused while any slot runs a job; the task never restarts runner units)"
+# pc:sync applies only `dotfiles,tools,task`; pc:up only installs mise and runs pc:sync. This is the one
+# path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
+# (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
+# Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 5 a runner slot is busy
+# or its state unknown, 6 refused by the classifier (runner content without --allow-runner-change, or an
+# unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 75 another
+# pc:sync/pc:apply-system holds the lock. Restarts: mise files do not notify services, so after the apply the
+# task runs `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
+# (smartd, scrutiny, hw-watch and hw-heartbeat timers). Runner units and cooling units are never restarted.
+set -euo pipefail
+
+host="${usage_host:-pc}"
+mode=preview
+[[ ${usage_apply:-false} == true ]] && mode=apply
+allow="${usage_allow_runner_change:-false}"
+ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
+if [[ ${usage_dry_run:-false} == true ]]; then
+	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) mise bootstrap --only files then services,firewall (linux,pc) and reload-or-restart only the changed non-runner units; fail if any gha-slot ActiveEnterTimestamp moved"
+	exit 0
+fi
+taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+helper_b64=$(base64 <"$taskdir/../py/pc_system_apply.py" | tr -d '\n')
+if ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
+	echo "pc:apply-system: ${host} is offline (ssh connect failed); nothing applied" >&2
+	exit 4
+fi
+ssh "${ssh_opts[@]}" -- "$host" /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" <<'REMOTE'
+mode=${1:?}
+allow=${2:?}
+helper_b64=${3:?}
+lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2"
+mkdir -p "$lock_dir"
+exec 9>"$lock_dir/pc-sync.lock"
+if ! flock -n 9; then
+	echo "pc:apply-system: another sync holds $lock_dir/pc-sync.lock" >&2
+	exit 75
+fi
+case ":$PATH:" in
+*:/usr/local/bin:*) ;;
+*) export PATH="/usr/local/bin:$PATH" ;;
+esac
+export MISE_SYSTEM_CONFIG_DIR=/nonexistent
+checkout="$HOME/dev/dotfiles-v2"
+config="$HOME/.config/mise"
+target="$checkout/unix/home/.config/mise"
+[[ -d "$checkout/.git" ]] || {
+	echo "pc:apply-system: no checkout at $checkout (run pc:sync first)" >&2
+	exit 3
+}
+git -c core.hooksPath=/dev/null -C "$checkout" fetch -q origin main </dev/null
+dirty=$(git -C "$checkout" status --porcelain --untracked-files=normal </dev/null)
+if [[ -n $dirty ]]; then
+	echo "pc:apply-system: refusing, $checkout has uncommitted changes" >&2
+	exit 3
+fi
+branch=$(git -C "$checkout" symbolic-ref --short -q HEAD </dev/null || true)
+if [[ $branch != main ]]; then
+	echo "pc:apply-system: refusing, $checkout is on '${branch:-detached HEAD}', not main" >&2
+	exit 3
+fi
+if ! git -C "$checkout" merge-base --is-ancestor HEAD origin/main </dev/null; then
+	echo "pc:apply-system: refusing, $checkout HEAD $(git -C "$checkout" rev-parse --short HEAD) is not an ancestor of origin/main" >&2
+	exit 3
+fi
+if [[ ! -L $config || ! $config -ef $target ]]; then
+	echo "pc:apply-system: refusing, $config is not linked to $target (run pc:sync first)" >&2
+	exit 3
+fi
+echo "pc:apply-system: checkout $(git -C "$checkout" rev-parse --short HEAD) (origin/main $(git -C "$checkout" rev-parse --short origin/main)), mode $mode"
+export MISE_ENV=linux,pc MISE_YES=1 MISE_LOCKED=1 MISE_AUTO_INSTALL=0
+export MISE_TRUSTED_CONFIG_PATHS="$checkout:$config"
+cd "$HOME"
+helper="$lock_dir/pc_system_apply.py"
+printf '%s' "$helper_b64" | base64 -d >"$helper"
+plan_json="$lock_dir/apply-system.plan.json"
+classify_flags=()
+[[ $allow == true ]] && classify_flags+=(--allow-runner-change)
+
+plan() {
+	# `plan -J` prints the report even when a resource is unknown; the classifier refuses what it cannot read.
+	mise bootstrap plan -J </dev/null >"$plan_json" 2>"$lock_dir/apply-system.plan.err" || true
+	rc=0
+	# local-python-ok: this heredoc runs on pc over ssh, where the stdlib /usr/bin/python3 is the interpreter
+	"${PC_APPLY_PYTHON:-/usr/bin/python3}" -I -B "$helper" classify "$plan_json" ${classify_flags[@]+"${classify_flags[@]}"} >"$lock_dir/apply-system.decision" || rc=$?
+	cat "$lock_dir/apply-system.decision"
+}
+slot_units() { systemctl list-units --plain --no-legend --all 'gha-slot@*' | awk '{print $1}' | grep -E '^gha-slot@.+\.service$' || true; }
+slot_stamps() {
+	local u
+	for u in $(slot_units); do printf '%s %s\n' "$u" "$(systemctl show "$u" -p ActiveEnterTimestampMonotonic --value)"; done
+}
+slots_busy=0
+check_slots() {
+	local names c rc
+	names=$(docker ps --format '{{.Names}}')
+	slots_busy=0
+	while read -r c; do
+		[[ -n $c ]] || continue
+		rc=0
+		docker exec "$c" pgrep -f Runner.Worker >/dev/null 2>&1 || rc=$?
+		case $rc in
+		0) echo "slot $c: BUSY (job running)" && slots_busy=1 ;;
+		1) echo "slot $c: idle" ;;
+		*) echo "slot $c: state unknown (docker exec rc $rc), treated as busy" && slots_busy=1 ;;
+		esac
+	done < <(grep -E '^pc-x86-.*-[0-9]{14}$' <<<"$names" || true)
+}
+
+echo "--- mise bootstrap plan (declared vs on disk) ---"
+rc=0
+plan
+decision=$rc
+echo "--- mise bootstrap --only files,services,firewall --dry-run ---"
+mise bootstrap --only files,services,firewall --dry-run </dev/null 2>&1 | grep -E '^(would |mise bootstrap:|mise WARN)' || true
+if ((decision == 12)); then
+	echo "pc:apply-system: the plan could not be read; see $lock_dir/apply-system.plan.err" >&2
+	exit 6
+fi
+if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
+	echo "--- runner slots ---"
+	check_slots
+fi
+if ((decision == 11)); then
+	echo "pc:apply-system: refused (see REFUSE lines above)" >&2
+	exit 6
+fi
+if ((decision == 0)); then
+	echo "pc:apply-system: nothing to apply"
+	exit 0
+fi
+if [[ $mode != apply ]]; then
+	echo "pc:apply-system: preview only; rerun with --apply to apply the changes above"
+	exit 0
+fi
+if grep -q '^RUNNER ' "$lock_dir/apply-system.decision" && ((slots_busy)); then
+	echo "pc:apply-system: refusing, a runner slot is busy or its state is unknown; wait for the jobs to finish" >&2
+	exit 5
+fi
+
+restarts=$(sed -n 's/^RESTART //p' "$lock_dir/apply-system.decision")
+was_active=()
+for u in $restarts; do
+	if systemctl is-active --quiet "$u"; then was_active+=("$u"); fi
+done
+slots_before=$(slot_stamps)
+
+mise bootstrap --only files --yes </dev/null
+sudo -n systemctl daemon-reload
+mise bootstrap --only services,firewall --yes </dev/null
+for u in ${was_active[@]+"${was_active[@]}"}; do
+	echo "restart: $u (active before, its file changed)"
+	sudo -n systemctl reload-or-restart "$u"
+done
+
+slots_after=$(slot_stamps)
+if [[ $slots_before != "$slots_after" ]]; then
+	echo "pc:apply-system: a gha-slot unit changed ActiveEnterTimestamp during the apply" >&2
+	diff <(printf '%s\n' "$slots_before") <(printf '%s\n' "$slots_after") >&2 || true
+	exit 7
+fi
+echo "gha-slot units untouched: $(grep -c . <<<"$slots_after") slot(s) kept their ActiveEnterTimestamp"
+rc=0
+plan >/dev/null
+if ((rc != 0)); then
+	echo "pc:apply-system: drift remains after apply:" >&2
+	cat "$lock_dir/apply-system.decision" >&2
+	exit 8
+fi
+echo "pc:apply-system: applied; plan is clean"
+REMOTE

@@ -112,6 +112,8 @@ REVIEWER_CLAUDE_PLUGINS = (
     "typescript-native-lsp@dotfiles",
 )
 MISE = "/usr/local/bin/mise"
+# pc:sync applies only dotfiles, tools and task; declared files, services and firewall need this task.
+APPLY_HINT = "preview with `mise run pc:apply-system`, apply with `mise run pc:apply-system --apply`"
 UPDATE = re.compile(r"\S+ \S+ -> \S+(?: \[(?:-?\d+[dhm]){1,2}\])?")
 
 
@@ -138,14 +140,17 @@ def bootstrap(check: str) -> str:
     flag, drift_exit = (
         ("--missing", 1) if check == "status" else ("--detailed-exitcode", 2)
     )
-    result = run(
-        "/usr/local/bin/mise",
-        "bootstrap",
-        check,
-        "--json",
-        flag,
-        accepted=(0, drift_exit),
-    )
+    try:
+        result = run(
+            "/usr/local/bin/mise",
+            "bootstrap",
+            check,
+            "--json",
+            flag,
+            accepted=(0, drift_exit),
+        )
+    except ValueError as error:
+        raise ValueError(f"{error}; {APPLY_HINT}") from error
     report = json.loads(result.stdout)
     if check == "status":
         entries = report["files"] + report["services"]
@@ -171,7 +176,7 @@ def bootstrap(check: str) -> str:
         f"{name} ({action})" for name, action in resources.items() if action != "noop"
     ]
     if drift:
-        raise ValueError("pc resources differ: " + ", ".join(drift))
+        raise ValueError("pc resources differ: " + ", ".join(drift) + f"; {APPLY_HINT}")
     return f"{len(resources)} pc resources match"
 
 
