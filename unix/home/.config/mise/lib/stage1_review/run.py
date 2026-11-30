@@ -8,7 +8,9 @@ prop-6dfc7641ae4d):
   pointer ("I sent you the full report") instead of the report. Here the run uses
   `--output-format stream-json --verbose`, and every assistant text block is kept.
 * A reviewer that can send messages or write files puts the report there instead of stdout.
-  SendUserMessage, Edit, Write and the other writing or messaging tools are disallowed.
+  SendUserMessage, Bash, Edit, Write and the other writing or messaging tools are disallowed;
+  the wrapper runs git itself and puts the commits and diff in the prompt (git diff/log/show
+  can write files with `--output`, so the reviewer gets no Bash at all).
 * `--allowedTools` and `--disallowedTools` take several values, so a prompt placed after them
   is parsed as a tool rule. The prompt goes over stdin, never argv (it also stays out of `ps`).
 
@@ -42,22 +44,13 @@ BLOCK_RE = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 SHA_RE = re.compile(r"[0-9a-f]{40}")
-TODO_RE = re.compile(r"\bTODO\b")
 PLAN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-ALLOWED_TOOLS = (
-    "Read",
-    "Grep",
-    "Glob",
-    "Bash(git diff:*)",
-    "Bash(git log:*)",
-    "Bash(git show:*)",
-    "Bash(git status:*)",
-    "Bash(git blame:*)",
-    "Bash(git rev-parse:*)",
-    "Bash(git merge-base:*)",
-)
+# No Bash: even `git diff`/`git log`/`git show` can write files (`--output=<file>`). The wrapper
+# runs git itself and puts the diff in the prompt; the reviewer only reads.
+ALLOWED_TOOLS = ("Read", "Grep", "Glob")
 DISALLOWED_TOOLS = (
     "SendUserMessage",
+    "Bash",
     "Edit",
     "Write",
     "MultiEdit",
@@ -68,6 +61,7 @@ DISALLOWED_TOOLS = (
     "WebSearch",
     "ExitPlanMode",
 )
+MAX_DIFF_CHARS = 400_000
 SUBSCRIPTION_ONLY_UNSET = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 DEFAULT_GUARD = Path(
     os.environ.get("STAGE1_REVIEW_GUARD")
@@ -180,23 +174,35 @@ def build_prompt(
     skeleton: str,
     existing: str | None,
     extra: str,
+    diff: str,
+    log: str,
+    checkout_is_head: bool,
 ) -> str:
+    where = (
+        "The working tree is at this commit, so Read/Grep/Glob show the reviewed code."
+        if checkout_is_head
+        else "The working tree is NOT at this commit; judge the code from the diff below, and "
+        "treat files you Read as possibly newer."
+    )
     parts = [
         f"You are an independent, read-only Stage 1 code reviewer. Review commit {head} against "
-        f"base {base}: run `git diff {base}...{head}` and read the changed files yourself. Apply "
-        "~/.agents/review-standards.md if it is readable. This is review round "
-        f"{round_no}.",
+        f"base {base} (the merge base). You have Read, Grep and Glob only; the commits and diff "
+        f"are below. {where} Apply ~/.agents/review-standards.md if it is readable. This is "
+        f"review round {round_no}.",
         "Report real defects only (correctness, security, data loss, contract or doc drift), "
         "each with a severity of critical, high, medium, low or nit, a repo-relative `file` and, "
-        "where you can, `lines`. A finding you raise is `open`; only the author marks it fixed.",
+        "where you can, `lines`. Every new finding is `open`.",
+        f"Commits ({base[:12]}..{head[:12]}):\n{log}",
+        f"Diff:\n```diff\n{diff}\n```",
     ]
     if existing is not None:
         parts.append(
             "The report so far is below. Copy every earlier round into your block unchanged, then "
             f"add round {round_no}. In round {round_no}, re-check each earlier finding at this "
-            "head: list it with the same id and severity, mark it `fixed` (with the fixing "
+            "head and list it with the same id and severity: confirm it `fixed` (with the fixing "
             "commit `sha` on this branch and the `file`/`files` it touched) only when the code at "
-            "this head shows the fix, and keep new findings `open`.\n\n" + existing
+            "this head shows the fix, otherwise keep it `open`; new findings are `open`.\n\n"
+            + existing
         )
     if extra.strip():
         parts.append("Extra instructions from the author:\n" + extra.strip())
@@ -302,13 +308,24 @@ def pick_report(texts: list[str], result: str | None) -> tuple[str, str]:
     )
 
 
+def _has_placeholder(value: object) -> bool:
+    """True when any string value is exactly the template's "TODO" (prose mentioning TODO is fine)."""
+    if isinstance(value, str):
+        return value.strip().upper() == "TODO"
+    if isinstance(value, dict):
+        return any(_has_placeholder(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_placeholder(v) for v in value)
+    return False
+
+
 def validate(
     data: dict[str, Any], head: str, round_no: int, existing: dict[str, Any] | None
 ) -> None:
     if data.get("schema") != SCHEMA:
         raise Fail(3, f"block schema is {data.get('schema')!r}, expected {SCHEMA!r}")
-    if TODO_RE.search(json.dumps(data)):
-        # --print-template marks fields the reviewer must fill (e.g. research routes) as TODO.
+    if _has_placeholder(data):
+        # --print-template marks values the reviewer must fill (e.g. research routes) as "TODO".
         raise Fail(3, "the block still holds TODO placeholders from the template")
     if data.get("head") != head:
         raise Fail(3, f"block head is {data.get('head')!r}, expected {head}")
@@ -380,6 +397,18 @@ def run(args: argparse.Namespace) -> int:
         existing_text = (
             "```json stage1-findings\n" + json.dumps(existing_data, indent=2) + "\n```"
         )
+    diff = git(repo, "diff", "--no-ext-diff", "--no-color", f"{base}...{head}")
+    if len(diff) > MAX_DIFF_CHARS:
+        stat = git(repo, "diff", "--no-ext-diff", "--stat", f"{base}...{head}")
+        diff = (
+            f"(diff is {len(diff)} chars, over the {MAX_DIFF_CHARS} limit; the stat is below. "
+            "Read the changed files, or pass --prompt-file with a slice to review.)\n"
+            + stat
+        )
+    log = git(repo, "log", "--no-color", "--format=%H %s", f"{base}..{head}")
+    checkout_is_head = git(repo, "rev-parse", "HEAD") == head and not git(
+        repo, "status", "--porcelain", "--untracked-files=no"
+    )
     prompt = build_prompt(
         head=head,
         base=base,
@@ -387,6 +416,9 @@ def run(args: argparse.Namespace) -> int:
         skeleton=skeleton,
         existing=existing_text,
         extra=extra,
+        diff=diff,
+        log=log,
+        checkout_is_head=checkout_is_head,
     )
     argv = claude_argv(args.claude, args.model, args.effort, args.max_turns)
     if args.dry_run:

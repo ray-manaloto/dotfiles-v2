@@ -38,7 +38,7 @@ if mode == "wronghead":
 if mode == "dropround":
     rounds = []
 extra = {"research": [{"route": "local", "query": "TODO", "result": "TODO", "note": "TODO"}]} if mode == "todo" else {}
-rounds = rounds + [{"round": rnd, "findings": [{"id": "F1", "severity": "low", "title": "t", "disposition": "open", "file": "a.txt"}]}]
+rounds = rounds + [{"round": rnd, "findings": [{"id": "F1", "severity": "low", "title": "a TODO comment is stale" if mode == "todo-in-title" else "t", "disposition": "open", "file": "a.txt"}]}]
 block = "```json stage1-findings\n" + json.dumps({"schema": "dotfiles-v2/stage1-findings/1", "head": head, "reviewer": "fake", **extra, "rounds": rounds}, indent=2) + "\n```"
 report = "# Stage 1 review\n\nOne low finding.\n\n" + block + "\n"
 def emit(ev):
@@ -165,7 +165,16 @@ def test_good_run_writes_a_report_the_guard_reads(repo, fake_bin):
     # The prompt travels on stdin: nothing after the variadic tool flags can be eaten.
     assert seen["prompt"] and seen["prompt"] not in argv
     disallowed = argv[argv.index("--disallowedTools") + 1].split(",")
-    assert {"SendUserMessage", "Edit", "Write"} <= set(disallowed)
+    assert {"SendUserMessage", "Bash", "Edit", "Write"} <= set(disallowed)
+    allowed = argv[argv.index("--allowedTools") + 1].split(",")
+    assert allowed == [
+        "Read",
+        "Grep",
+        "Glob",
+    ]  # git diff/log/show --output could write files
+    # The wrapper ran git itself: the diff and commits are in the prompt.
+    assert "+two" in seen["prompt"] and "change" in seen["prompt"]
+    assert "The working tree is at this commit" in seen["prompt"]
     assert (
         argv[argv.index("--output-format") + 1] == "stream-json" and "--verbose" in argv
     )
@@ -238,3 +247,20 @@ def test_template_fields_reach_the_prompt_and_todo_is_refused(repo, fake_bin, tm
     proc, _ = run_task(repo, fake_bin, "todo", guard=guard, out="todo.md")
     assert proc.returncode == 3 and "TODO placeholders" in proc.stderr
     assert not report_file(repo, "todo.md").exists()
+
+
+def test_a_finding_that_mentions_todo_is_not_a_placeholder(repo, fake_bin):
+    proc, _ = run_task(repo, fake_bin, "todo-in-title")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_reviewing_an_older_head_says_the_tree_is_newer(repo, fake_bin):
+    first = _git(repo, "rev-parse", "HEAD~1")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+    (repo / "a.txt").write_text("three\n")
+    _git(repo, "commit", "-qam", "later")
+    older = _git(repo, "rev-parse", "HEAD~1")
+    assert older != first
+    proc, seen = run_task(repo, fake_bin, "good", head=older, base="HEAD~2")
+    assert proc.returncode == 0, proc.stderr
+    assert "The working tree is NOT at this commit" in seen["prompt"]
