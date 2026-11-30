@@ -109,3 +109,17 @@ def test_flags_shebang_and_ssh_path_lookalike(tmp_path: Path) -> None:
         )
     )
     assert sp.returncode == 1
+
+
+def test_flags_python_file_shebang(tmp_path: Path) -> None:
+    p = run(
+        write(tmp_path, "h.py", "#!/usr/bin/env -S /usr/bin/python3 -I -B\nx = 1\n")
+    )
+    assert p.returncode == 1
+    ok = run(write(tmp_path, "ok.py", "#!/usr/bin/env -S python3 -I -B\nx = 1\n"))
+    assert ok.returncode == 0
+
+
+def test_ssh_after_the_command_does_not_exempt(tmp_path: Path) -> None:
+    p = run(write(tmp_path, "t", '/usr/bin/python3 -c 1; ssh h "x"\n'))
+    assert p.returncode == 1

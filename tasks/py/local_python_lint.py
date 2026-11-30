@@ -25,7 +25,8 @@ SSH_WORD = re.compile(r"""(?:^\s*|[;&|(\[,]\s*|\bexec\s+)["']?ssh["']?(?=[\s,\]]
 
 def exempt(lines: list, index: int) -> bool:
     line = lines[index]
-    if MARKER in line or SSH_WORD.search(line):
+    head = line.split(NEEDLE)[0] if NEEDLE in line else line
+    if MARKER in line or SSH_WORD.search(head):
         return True
     return index > 0 and MARKER in lines[index - 1]
 
@@ -92,7 +93,11 @@ def lint(path: str) -> list:
         return []
     lines = source.splitlines()
     if path.endswith(".py"):
-        return lint_python(lines, source, path)
+        found = lint_python(lines, source, path)
+        shebang = bool(lines) and lines[0].startswith("#!") and NEEDLE in lines[0]
+        if shebang and not exempt(lines, 0):
+            found.append((path, 1))
+        return found
     return lint_text(lines, path)
 
 
