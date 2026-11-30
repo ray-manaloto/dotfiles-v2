@@ -20,6 +20,18 @@ if [[ ${check} == true && (-n ${CI:-} || ${DOTFILES_DOCTOR_SCOPE:-full} == repo)
 	echo "host:trust: skipped (live host check; CI or DOTFILES_DOCTOR_SCOPE=repo)"
 	exit 0
 fi
+# Serialize writers: concurrent syncs (container:sync, vm:sync, pc:sync and doctor repairs) would
+# otherwise race the read-modify-write of agy settings.json and ~/.codex/config.toml. The lock is
+# taken through python3 (macOS has no flock(1)) and held by the helper for exactly the life of the command; --check
+# only reads, so it never waits. Without python3 the task proceeds unlocked, with a warning.
+if [[ ${check} != true && -z ${DOTFILES_HOST_TRUST_LOCKED:-} ]]; then
+	lock_helper="$(cd "$(dirname "$0")/../../lib" && pwd)/flock_exec.py"
+	if command -v python3 >/dev/null 2>&1 && [[ -f ${lock_helper} ]]; then
+		export DOTFILES_HOST_TRUST_LOCKED=1
+		exec python3 -I -B "${lock_helper}" --wait 60 host-trust -- "$0" "$@"
+	fi
+	echo "host:trust: WARN python3 or ${lock_helper} missing; running without the write lock" >&2
+fi
 agy_settings="${HOME}/.gemini/antigravity-cli/settings.json"
 codex_config="${HOME}/.codex/config.toml"
 owner_re='^((https|ssh)://)?([^@/]+@)?github\.com[:/](ray-manaloto|sortakool)/'

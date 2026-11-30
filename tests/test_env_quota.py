@@ -103,6 +103,8 @@ def test_doctor_host_snapshot_before_parallel_targets(tmp_path, smoke):
     probes = """
 check_container() { echo "$1:$skip_claude:$skip_opencode:$skip_zcode" >> "$CALLS"; }
 check_vm() { check_container vm; }
+check_mac_host() { check_container mac-host; }
+check_pc_host() { check_container pc-host; }
 """
     script = (
         DOCTOR[: DOCTOR.index("check_container()")]
@@ -126,13 +128,19 @@ check_vm() { check_container vm; }
     lines = calls.read_text().splitlines()
     if smoke:
         assert lines[0] == "run env:quota --json"
-        assert sorted(lines[1:-1]) == [
+        assert sorted(lines[1:-1]) == sorted(
             f"{target}:SKIP_QUOTA(claude resets next-week)::SKIP_QUOTA(zcode resets unknown)"
-            for target in ("mac", "pc", "vm")
-        ]
+            for target in ("mac", "pc", "vm", "mac-host", "pc-host")
+        )
         assert lines[-1] == "run env:smoke --harness codex,agy,opencode,hermes"
     else:
-        assert sorted(lines) == ["mac:::", "pc:::", "vm:::"]
+        assert sorted(lines) == [
+            "mac-host:::",
+            "mac:::",
+            "pc-host:::",
+            "pc:::",
+            "vm:::",
+        ]
 
 
 @pytest.mark.parametrize("delimiter", ["CONTAINER", "GUEST"])

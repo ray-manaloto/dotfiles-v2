@@ -7,6 +7,7 @@ import importlib.util
 import json
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -119,3 +120,257 @@ def test_archive_install_failures_never_raise(tmp_path, monkeypatch) -> None:
     assert digest != bad_digest
     rc, out = lib.agy_install_archive("agy", bad.as_uri(), bad_digest, tmp_path)
     assert rc != 0 and "extract failed" in out
+
+
+def _stub_agy_only(lib, monkeypatch, runs: list[list[str]], state) -> None:
+    monkeypatch.setattr(
+        lib, "_bin", lambda name, home: "agy" if name == "agy" else None
+    )
+    monkeypatch.setattr(lib, "_json", state)
+
+    def fake_run(argv, timeout=180):
+        runs.append(list(argv))
+        return 0, ""
+
+    monkeypatch.setattr(lib, "_run", fake_run)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"archive": "https://example.test/p.zip"},
+        {"archive": "https://example.test/p.zip", "sha256": "abc"},
+        {"sha256": "0" * 64},
+    ],
+)
+def test_sync_rejects_malformed_agy_archive_instead_of_stringifying_it(
+    tmp_path, monkeypatch, target
+) -> None:
+    """#271 F1: a bad archive object must FAIL with the manifest error, never reach `agy plugin install <dict>`."""
+    lib = _lib()
+    runs: list[list[str]] = []
+    _stub_agy_only(lib, monkeypatch, runs, lambda argv: [])
+    log = lib.sync({"agy": {"plugins": {"p": target}}}, tmp_path)
+    assert lib.sync_failed(log), log
+    assert any("archive needs an https url" in ln for ln in log), log
+    assert not [r for r in runs if "install" in r], runs
+
+
+def test_unreadable_state_fails_the_harness_instead_of_reinstalling(
+    tmp_path, monkeypatch
+) -> None:
+    """A failed `plugin list` used to read as 'nothing installed' and re-run every install."""
+    lib = _lib()
+    runs: list[list[str]] = []
+
+    def boom(argv):
+        raise lib.StateError("agy plugin list failed: rc=1")
+
+    _stub_agy_only(lib, monkeypatch, runs, boom)
+    target = "https://github.com/ray-manaloto/skills"
+    log = lib.sync({"agy": {"plugins": {"skills": target}}}, tmp_path)
+    assert lib.sync_failed(log), log
+    assert any("cannot read agy plugin state" in ln for ln in log), log
+    assert not [r for r in runs if "install" in r], runs
+    errs = lib.check({"agy": {"plugins": {"skills": target}}}, tmp_path)
+    assert any("cannot read agy plugin state" in e for e in errs), errs
+
+
+@pytest.mark.parametrize("payload", [None, {"error": "x"}, "oops"])
+def test_wrong_shape_claude_state_is_an_error_not_empty_state(
+    monkeypatch, payload
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_json", lambda argv: payload)
+    with pytest.raises(lib.StateError):
+        lib.claude_state("claude")
+
+
+@pytest.mark.parametrize("payload", [None, [], {"installed": "x"}])
+def test_wrong_shape_codex_state_is_an_error(monkeypatch, payload) -> None:
+    lib = _lib()
+
+    def fake(argv):
+        return {"marketplaces": []} if "marketplace" in argv else payload
+
+    monkeypatch.setattr(lib, "_json", fake)
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")
+
+
+def test_codex_state_requires_the_installed_key(monkeypatch) -> None:
+    lib = _lib()
+
+    def fake(argv):
+        return {"marketplaces": []} if "marketplace" in argv else {}
+
+    monkeypatch.setattr(lib, "_json", fake)
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")
+
+
+def _codex_fake(lib, failures):
+    def fake(argv):
+        if "marketplace" in argv:
+            return {"marketplaces": [{"name": "local-mp"}]}
+        mp = argv[argv.index("-m") + 1]
+        if mp in failures:
+            raise lib.StateError(failures[mp])
+        return {"installed": []}
+
+    return fake
+
+
+AUTH = "codex plugin list failed: rc=1 Error: chatgpt authentication required"
+
+
+def test_codex_state_tolerates_unauthenticated_remote_catalog(monkeypatch) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_json", _codex_fake(lib, {"openai-curated-remote": AUTH}))
+    assert lib.codex_state("codex") == (set(), {"local-mp"}, {"openai-curated-remote"})
+
+
+def test_codex_state_keeps_other_remote_failures_fatal(monkeypatch) -> None:
+    lib = _lib()
+    monkeypatch.setattr(
+        lib,
+        "_json",
+        _codex_fake(lib, {"openai-curated-remote": "codex plugin list failed: rc=2"}),
+    )
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")
+
+
+def test_codex_state_keeps_auth_failure_on_a_local_marketplace_fatal(
+    monkeypatch,
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_json", _codex_fake(lib, {"local-mp": AUTH}))
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")
+
+
+def _sync_codex_with_add_result(
+    monkeypatch, pid: str, rc: int, out: str
+) -> tuple[Any, list[str]]:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_run", lambda argv: (rc, out))
+    monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+    return lib, lib._sync_codex({"plugins": [pid]}, {}, "codex", (set(), set(), set()))
+
+
+def test_sync_codex_skips_remote_install_needing_a_chatgpt_sign_in(
+    monkeypatch,
+) -> None:
+    lib, log = _sync_codex_with_add_result(
+        monkeypatch,
+        "coderabbit@openai-curated-remote",
+        1,
+        "Error: chatgpt authentication required for remote plugin catalog",
+    )
+    assert not lib.sync_failed(log), log
+    assert any(ln.startswith("SKIP:") for ln in log), log
+
+
+@pytest.mark.parametrize(
+    ("pid", "out"),
+    [
+        ("coderabbit@openai-curated-remote", "Error: boom"),
+        ("p@local-mp", "Error: chatgpt authentication required"),
+    ],
+)
+def test_sync_codex_still_fails_other_install_errors(monkeypatch, pid, out) -> None:
+    lib, log = _sync_codex_with_add_result(monkeypatch, pid, 1, out)
+    assert lib.sync_failed(log), log
+
+
+def _check_codex(lib, monkeypatch, tmp_path, blocked: set[str]) -> list[str]:
+    monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
+    monkeypatch.setattr(
+        lib, "_read_states", lambda bins: {"codex": (set(), set(), blocked)}
+    )
+    monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+    return lib.check(
+        {"codex": {"plugins": ["coderabbit@openai-curated-remote"]}},
+        tmp_path,
+        plugins_only=True,
+    )
+
+
+@pytest.mark.parametrize("signin", [True, False])
+def test_check_does_not_call_a_signin_blocked_remote_plugin_missing(
+    monkeypatch, tmp_path, signin
+) -> None:
+    lib = _lib()
+
+    def no_requery(*a, **k):
+        raise AssertionError("check must not re-query a catalog per plugin")
+
+    monkeypatch.setattr(lib, "_json", no_requery)
+    blocked = {"openai-curated-remote"} if signin else set()
+    errs = _check_codex(lib, monkeypatch, tmp_path, blocked)
+    assert any("missing/disabled" in e for e in errs) is (not signin), errs
+
+
+def test_check_still_reports_a_plugin_from_an_unblocked_marketplace(
+    monkeypatch, tmp_path
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
+    monkeypatch.setattr(
+        lib,
+        "_read_states",
+        lambda bins: {"codex": (set(), set(), {"openai-curated-remote"})},
+    )
+    monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+    errs = lib.check(
+        {"codex": {"plugins": ["p@local-mp", "q@openai-curated-remote"]}},
+        tmp_path,
+        plugins_only=True,
+    )
+    assert errs == ["codex plugin missing/disabled: p@local-mp"], errs
+
+
+@pytest.mark.parametrize("payload", [{}, {"marketplaces": None}, {"marketplaces": {}}])
+def test_codex_marketplace_list_with_the_wrong_shape_is_a_state_error(
+    monkeypatch, payload
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_json", lambda argv: payload)
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")
+
+
+def test_auth_failure_is_classified_from_the_full_output_not_the_excerpt(
+    monkeypatch,
+) -> None:
+    lib = _lib()
+    out = "Error: chatgpt authentication required\n" + "x" * 400
+    monkeypatch.setattr(lib, "_run", lambda argv: (1, out))
+    with pytest.raises(lib.StateError) as err:
+        lib._json(["codex", "plugin", "list"])
+    assert "authentication required" not in str(err.value)
+    assert err.value.auth_required is True
+
+
+@pytest.mark.parametrize(
+    ("rows", "mps"),
+    [
+        ([{"enabled": True}], []),
+        ([{"id": ""}], []),
+        ([{"id": "a@b"}], [{"nme": "x"}]),
+        (["a@b"], []),
+    ],
+)
+def test_claude_rows_without_a_string_id_or_name_are_an_error(
+    monkeypatch, rows, mps
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(
+        lib, "_json", lambda argv: mps if "marketplace" in argv else rows
+    )
+    with pytest.raises(lib.StateError):
+        lib.claude_state("claude")
