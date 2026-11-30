@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,7 @@ case "$*" in
 esac
 case "$SHIPKIT_MODE" in
 stale) echo "pr:ship: #7 head is $OLD_SHA, expected $HEAD_SHA"; exit 1 ;;
+twopr) echo "pr:ship: #3 head is $OLD_SHA, expected ${OLD_SHA}"; echo "pr:ship: #7 head is $OLD_SHA, expected $HEAD_SHA"; exit 1 ;;
 other) echo "pr:ship: #7 head is $OLD_SHA, expected ${OLD_SHA}"; exit 1 ;;
 boom) echo "local gates failed (exit 2)"; exit 2 ;;
 noisy) printf 'bad \\xff\\xfe\\n'; head -c 400000 /dev/zero | tr "\\0" "x"; echo; exit 2 ;;
@@ -31,6 +33,7 @@ esac
 
 GH = """#!/usr/bin/env bash
 echo "$*" >> "$SHIM_DIR/gh.calls"
+[ -n "$GH_SLEEP" ] && sleep "$GH_SLEEP"
 [ -n "$MOVE_HEAD" ] && git commit -q --allow-empty -m moved
 [ -n "$DIRTY" ] && echo x > tracked.txt
 n=$(wc -l < "$SHIM_DIR/gh.calls")
@@ -182,3 +185,21 @@ def test_invalid_utf8_and_large_output_do_not_hang(tmp_path):
     proc, calls = _drive(tmp_path, "noisy", stale_calls=0)
     assert proc.returncode == 2
     assert len(calls("shipkit")) == 1
+
+
+def test_polls_the_pr_of_the_matching_refusal_line(tmp_path):
+    proc, calls = _drive(tmp_path, "twopr", stale_calls=1)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert all(c.split()[:3] == ["pr", "view", "7"] for c in calls("gh")), calls("gh")
+
+
+def test_a_slow_gh_call_cannot_outlive_the_wait_budget(tmp_path):
+    start = time.monotonic()
+    proc, calls = _drive(
+        tmp_path, "stale", stale_calls=0, wait="1", extra={"GH_SLEEP": "20"}
+    )
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 3, out
+    assert len(calls("shipkit")) == 1
+    # the 15s per-call cap alone would take 15s; the 1s budget must cut the call short
+    assert time.monotonic() - start < 10, "gh call outlived the wait budget"

@@ -23,10 +23,9 @@ import threading
 import time
 
 STALE_HEAD = re.compile(
-    r"^(?:pr:ship: )?#\d+ head is ([0-9a-f]{7,40}),? expected ([0-9a-f]{7,40})\s*$",
+    r"^(?:pr:ship: )?#(\d+) head is ([0-9a-f]{7,40}),? expected ([0-9a-f]{7,40})\s*$",
     re.MULTILINE,
 )
-PR_NUMBER = re.compile(r"#(\d+)\s+head is")
 GH_CALL_TIMEOUT = 15
 DEFAULT_WAIT_SECONDS = 60.0
 MAX_DELAY = 8.0
@@ -42,12 +41,12 @@ def say(msg: str) -> None:
 
 
 def stale_head_refusal(output: str):
-    """Return (stale, expected) from shipkit's refusal text, or None."""
+    """Return (pr, stale, expected) from the last refusal line of shipkit's output, or None."""
     found = STALE_HEAD.findall(output)
     return found[-1] if found else None
 
 
-def pr_head(cwd: str, pr: str = "") -> str:
+def pr_head(cwd: str, pr: str = "", call_timeout: float = GH_CALL_TIMEOUT) -> str:
     argv = [
         "gh",
         "pr",
@@ -65,7 +64,7 @@ def pr_head(cwd: str, pr: str = "") -> str:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=GH_CALL_TIMEOUT,
+            timeout=call_timeout,
         )
     except subprocess.TimeoutExpired:
         return ""
@@ -86,7 +85,9 @@ def wait_for_head(
     delay = first_delay
     seen = ""
     while True:
-        seen = pr_head(cwd, pr) or seen
+        # Never let one gh call run past the overall budget.
+        budget = max(deadline - clock(), 0.1)
+        seen = pr_head(cwd, pr, min(GH_CALL_TIMEOUT, budget)) or seen
         if seen == expected:
             return
         remaining = deadline - clock()
@@ -171,7 +172,7 @@ def ship(args: list, cwd: str, timeout: float, first_delay: float) -> int:
     refusal = stale_head_refusal(out)
     if refusal is None:
         return code
-    stale, expected = refusal
+    pr, stale, expected = refusal
     head = local_head(cwd)
     if not head.startswith(expected):
         say(
@@ -182,8 +183,7 @@ def ship(args: list, cwd: str, timeout: float, first_delay: float) -> int:
         f"PR head {stale} lags the push of {expected}; polling GitHub up to {timeout:g}s"
     )
     try:
-        num = PR_NUMBER.search(out)
-        wait_for_head(head, cwd, timeout, first_delay, num.group(1) if num else "")
+        wait_for_head(head, cwd, timeout, first_delay, pr)
     except Fail as exc:
         say(str(exc))
         return 3
