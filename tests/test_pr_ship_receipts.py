@@ -240,3 +240,54 @@ def test_table_parser_and_ancestor_free_repo_pass() -> None:
     assert mod.errors_table_rows("# nothing\n") is None
     sub = "## Errors Encountered\n| a | b |\n|---|---|\n### Sub\n| x | y |\n"
     assert mod.errors_table_rows(sub) == 1  # a ### sub-heading does not end the section
+
+
+OTHER_PLAN = "other-plan"
+
+
+def test_rerecord_hint_names_this_worktrees_plan_not_the_newest_receipt(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """Two worktrees share one common dir; the other plan's receipt is recorded last and lands on main."""
+    head = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE + "| medium F1 | fixed in head |\n")
+    repo.record(head, head)
+    other = tmp_path / "other-wt"
+    repo.git("worktree", "add", "-q", "-b", "wt/other", str(other), "origin/main")
+    other_env = {**repo.env, "PLAN_ID": OTHER_PLAN}
+
+    def run_other(*args: str) -> str:
+        return subprocess.run(
+            list(args), cwd=other, check=True, capture_output=True, text=True, env=other_env
+        ).stdout.strip()  # fmt: skip
+
+    (other / "o.txt").write_text("o\n")
+    run_other("git", "add", "o.txt")
+    run_other("git", "commit", "-q", "-m", "other change")
+    other_head = run_other("git", "rev-parse", "HEAD")
+    (other / f".planning/{OTHER_PLAN}/reviews").mkdir(parents=True)
+    block = {
+        "schema": "dotfiles-v2/stage1-findings/1",
+        "head": other_head,
+        "reviewer": "test",
+        "research": research(),
+        "rounds": [{"round": 1, "findings": []}],
+    }
+    report = f".planning/{OTHER_PLAN}/reviews/stage1.md"
+    (other / report).write_text(
+        f"# review\n\n```json stage1-findings\n{json.dumps(block, indent=2)}\n```\n"
+    )
+    guard = ["python3", "-I", "-B", str(GUARD), "--repo", str(other)]
+    run_other(*guard, "--record", "--review-report", report, "--summary", "other done")
+    run_other(
+        *guard, "--verify", "--run", "test -f o.txt", "--proof", "o.txt exists here"
+    )
+    run_other(
+        "git", "push", "-q", "origin", "wt/other:main"
+    )  # the other branch lands on main
+    repo.git("fetch", "-q", "origin")
+    repo.git("merge", "-q", "--no-ff", "-m", "merge origin/main", "origin/main")
+    red = repo.gate()
+    assert red.returncode == 1, red.stderr
+    assert f".planning/{PLAN}/reviews/stage1.md" in red.stderr, red.stderr
+    assert OTHER_PLAN not in red.stderr and other_head[:7] not in red.stderr, red.stderr

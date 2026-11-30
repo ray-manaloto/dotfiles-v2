@@ -73,12 +73,53 @@ def _ns(entry: dict[str, Any]) -> int:
     return val if isinstance(val, int) and not isinstance(val, bool) else 0
 
 
+PLAN_ID_LINE_RE = re.compile(r'^\s*PLAN_ID\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
+
+
+def worktree_plan_id(root: Path) -> str:
+    """This worktree's PLAN_ID: its git-ignored mise.local.toml wins over a possibly stale environment."""
+    try:
+        match = PLAN_ID_LINE_RE.search(
+            (root / "mise.local.toml").read_text(encoding="utf-8", errors="replace")
+        )
+    except OSError:
+        match = None
+    return match.group(1) if match else os.environ.get("PLAN_ID", "")
+
+
+def own_commits(root: Path, head: str) -> set[str] | None:
+    """Commits on this branch that are not on origin/main (None without that ref)."""
+    for base in ("origin/main", "origin/master"):
+        if _git(root, "rev-parse", "--verify", "-q", base)[0] == 0:
+            rc, out = _git(root, "rev-list", f"{base}..{head}")
+            return set(out.split()) if rc == 0 else None
+    return None
+
+
+def _in_plan(entry: dict[str, Any], plan_id: str) -> bool:
+    report = entry.get("review_report")
+    path = report.get("path") if isinstance(report, dict) else None
+    return isinstance(path, str) and path.startswith(f".planning/{plan_id}/")
+
+
 def newest_ancestor(
     root: Path, receipts: dict[str, dict[str, Any]], head: str, want_verified: bool
 ) -> dict[str, Any] | None:
+    """The newest receipt for one of THIS branch's own commits, recorded under THIS worktree's PLAN_ID.
+
+    The receipt file is shared by every worktree through the git common dir, and `git merge origin/main`
+    makes other branches' reviewed commits ancestors of HEAD, so "newest ancestor" alone can name another
+    plan's report. Receipts of commits already on origin/main, or of another plan, never feed the hint.
+    """
     best: dict[str, Any] | None = None
+    plan_id = worktree_plan_id(root)
+    own = own_commits(root, head)
     for sha, entry in receipts.items():
         if sha == head or (want_verified and not _verified(entry)):
+            continue
+        if own is not None and sha not in own:
+            continue
+        if plan_id and not _in_plan(entry, plan_id):
             continue
         if _git(root, "merge-base", "--is-ancestor", sha, head)[0] != 0:
             continue

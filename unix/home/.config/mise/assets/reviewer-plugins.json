@@ -79,11 +79,20 @@
   "agy": {
     "plugins": {
       "astral": "https://github.com/astral-sh/agent-plugins/tree/main/plugins/astral",
-      "chrome-devtools-plugin": "chrome-devtools-plugin@antigravity-plugins-official",
+      "chrome-devtools-plugin": {
+        "archive": "https://www.gstatic.com/antigravity/plugins/chrome-devtools-plugin/chrome-devtools-plugin.zip?v=562716fee105",
+        "sha256": "562716fee105e411533e2ef4134714a2eb30a7f8adf5907a2aca7e1c5b0c5ec9"
+      },
       "code-review": "https://github.com/gemini-cli-extensions/code-review",
-      "coderabbit": "coderabbit@antigravity-plugins-partners",
+      "coderabbit": {
+        "archive": "https://www.gstatic.com/antigravity/plugins-partners/coderabbit/coderabbit.zip?v=8a7f91a9ec70",
+        "sha256": "8a7f91a9ec706e9a238e73b49e0674f3b6ec9bc1fe34babca904f42bf2aa1723"
+      },
       "egm": "https://github.com/google/elephant-goldfish-model",
-      "google-antigravity-sdk": "google-antigravity-sdk@antigravity-plugins-official",
+      "google-antigravity-sdk": {
+        "archive": "https://www.gstatic.com/antigravity/plugins/google-antigravity-sdk/google-antigravity-sdk.zip?v=fe4811336cca",
+        "sha256": "fe4811336ccaa92eb980c2a536a1274ec97ac2036c4168f1461c64f4f75407c6"
+      },
       "graphify": "https://github.com/Graphify-Labs/graphify-antigravity",
       "last30days-skill": "https://github.com/mvanhorn/last30days-skill",
       "skills": "https://github.com/ray-manaloto/skills"
