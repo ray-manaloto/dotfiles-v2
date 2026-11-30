@@ -77,9 +77,10 @@ re-add a rule the preset covers; change the preset instead.
   `timestamp-optional` only for the datasources that publish no release timestamp
   (`deb`, `docker`, `git-refs`, `git-tags`, `github-release-attachments`, `java-version`)
   and for digest bumps; everything else, including `github-releases`, `github-tags`,
-  `npm` and `pypi`, stays `timestamp-required`. Verified with a lookup dry run: every
-  datasource this repo uses that lacks timestamps (`deb`, `git-refs`, `docker`) is in
-  that list, so none freezes.
+  `npm` and `pypi`, stays `timestamp-required`. By inspection of the preset and a lookup
+  dry run (which exercised `github-releases`, `github-tags`, `git-refs`, `docker` and
+  `github-release-attachments`, but not `deb`, whose Ubuntu lookups are disabled), every
+  datasource this repo uses that lacks timestamps is in that list, so none freezes.
 - The mise version is pinned in many files; `tasks/pc/doctor` derives its expectation
   from `MISE_VER` in `tasks/pc/up`, and `mise-version-parity` rejects a hardcoded
   version there. `PACKSLIP_MISE_PIN` is a publisher identity that Renovate cannot bump;
