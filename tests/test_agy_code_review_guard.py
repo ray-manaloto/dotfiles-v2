@@ -1572,3 +1572,20 @@ def test_review_report_negated_labels_and_section_breaks_end_deferral_scope(
     guard = _load_guard()
     text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
     guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "- [high] cache race in store -- deferred: blocked on commit abc1234 landing",
+        "- [high] cache race -- deferred: waits for resolved ref abc1234",
+        "- [high] cache race -- deferred: the rejected: approach failed",
+        "- [high] cache race -- no follow-up needed; deferred: later",
+        "1. Deferred:\n   - [high] cache race",
+    ],
+)
+def test_review_report_round11_false_negatives_stay_open(earlier: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)

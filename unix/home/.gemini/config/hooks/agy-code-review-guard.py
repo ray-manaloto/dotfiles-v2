@@ -245,7 +245,7 @@ def _finding_key(line: str, cut: int | None = None, end: int | None = None) -> s
 
 REVIEW_THEMATIC_BREAK_RE = re.compile(r"^\s*([-*_])(?:\s*\1){2,}\s*$")
 REVIEW_LABEL_LINE_RE = re.compile(
-    r"^\s*(?:>\s*)?(?:[-*+]\s+)?(?:[*_`]*[A-Za-z][^\n]*:[*_`\s]*|\*\*[^*\n]+\*\*\s*)$"
+    r"^\s*(?:>\s*)?(?:(?:[-*+]|\d+[.)])\s+)?(?:[*_`]*[A-Za-z][^\n]*:[*_`\s]*|\*\*[^*\n]+\*\*\s*)$"
 )
 REVIEW_CLOSED_ANYWHERE_RE = re.compile(
     r"\b(?:fixed|addressed|resolved)\b[^\n]{0,30}?\b[0-9a-f]{7,40}\b|\brejected:|\bcommit\s+`?(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b",
@@ -1147,20 +1147,23 @@ def _check_review_findings(
             plain
         ):
             fixed_earlier_keys.append(_finding_key(earlier))
-        deferral = REVIEW_DEFERRED_RE.search(plain)
+        deferral = None
         marker_end = None
-        if deferral:
-            before = plain[: deferral.start()]
-            after = plain[deferral.end() :]
-            if REVIEW_DEFER_NEGATED_RE.search(
-                before
-            ) or REVIEW_DEFER_NEGATED_AFTER_RE.search(after):
-                deferral = None
-            else:
-                marker_end = deferral.end()
+        for found in REVIEW_DEFERRED_RE.finditer(plain):
+            if not (
+                REVIEW_DEFER_NEGATED_RE.search(plain[: found.start()])
+                or REVIEW_DEFER_NEGATED_AFTER_RE.search(plain[found.end() :])
+            ):
+                deferral, marker_end = found, found.end()
+                break
+        closed_here = REVIEW_CLOSED_ANYWHERE_RE.search(plain)
+        if closed_here and deferral:
+            # A fix cited after the deferral word (`deferred: blocked on commit abc1234`) is not a fix.
+            closed_here = closed_here.start() < deferral.start() or re.search(
+                r"\bfix(?:es|ed)\b", plain, re.IGNORECASE
+            )
         if not (deferral or in_deferred_scope) or (
-            REVIEW_DISPOSITION_RE.search(plain)
-            or REVIEW_CLOSED_ANYWHERE_RE.search(plain)
+            REVIEW_DISPOSITION_RE.search(plain) or closed_here
         ):
             continue
         sevs = _line_severities(earlier, early_heading) & REVIEW_IMPORTANT
