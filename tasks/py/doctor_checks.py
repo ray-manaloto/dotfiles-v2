@@ -3446,12 +3446,16 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     errors: list[str] = []
     hk_text = (repo_root / "hk.pkl").read_text(encoding="utf-8")
     # The pre-push steps live in `prePushSteps` (hk.pkl parity guard), ahead of the hook.
-    pre_push = hk_text.split("local const prePushSteps", 1)[-1].split(
-        '["post-merge"]', 1
-    )[0]
-    if '["review-receipts"]' not in pre_push or '"--check-push"' not in pre_push:
+    _head, sep, tail = hk_text.partition("local const prePushSteps")
+    pre_push = tail.split("local const prePushRequired", 1)[0] if sep else ""
+    wired = 'steps = if (prePushParityError == "") prePushSteps' in hk_text
+    if (
+        not wired
+        or '["review-receipts"]' not in pre_push
+        or '"--check-push"' not in pre_push
+    ):
         errors.append(
-            "ship-protocol: hk.pkl pre-push lacks the review-receipts step (agy-code-review-guard.py --check-push)"
+            "ship-protocol: hk.pkl prePushSteps lacks the review-receipts step (agy-code-review-guard.py --check-push) or the pre-push hook does not use it"
         )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
     if not re.search(r"^DOTFILES_PR_SHIP=1 exec shipkit pr ship\b", ship, re.MULTILINE):
