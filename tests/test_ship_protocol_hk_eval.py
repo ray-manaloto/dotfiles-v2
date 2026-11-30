@@ -38,3 +38,10 @@ def test_step_name_only_in_a_comment_is_rejected(tmp_path: Path) -> None:
     )
     errors = _run(tmp_path, hollow)
     assert errors, "a comment must not satisfy the gate"
+
+
+def test_gate_without_check_push_flag_is_rejected(tmp_path: Path) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    assert '"--check-push"' in text
+    errors = _run(tmp_path, text.replace('"--check-push"', '"--noop"', 1))
+    assert errors, "the gate must keep --check-push in its evaluated argv"
