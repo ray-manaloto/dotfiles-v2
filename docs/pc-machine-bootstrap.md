@@ -84,14 +84,18 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
    It never advances the checkout; run `pc:sync` first to pick up a merged change.
 2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
    the `--only files,services,firewall --dry-run` output. Without `--apply` it stops here.
-3. Runner or firewall content (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
-   `acu-trial`, any firewall resource) is refused unless `--allow-runner-change` is passed. Even then
-   it checks every `pc-x86-*` runner container for a `Runner.Worker` process and refuses (exit 5)
-   while any slot runs a job or its state is unknown.
+3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch
+   and hw-heartbeat units, the btrfs scrub timer, the cooling units). Every other file, directory,
+   service or firewall resource (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
+   `acu-trial`, docker, CDI, anything new) is runner-affecting: it is refused unless
+   `--allow-runner-change` is passed, and then the task checks every `pc-x86-*` runner container for a
+   `Runner.Worker` process, twice (preview and right before applying), and refuses (exit 5) while any
+   slot runs a job, `docker ps` fails, or active slot units have no matching container. A classifier
+   crash or unknown exit code also refuses (exit 6).
 4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
    `--only services,firewall`. Files do not notify services, so the task itself runs
    `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers). It never restarts `gha-slot@*`,
+   (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). It never restarts `gha-slot@*`,
    `gha-fence` or the cooling units.
 5. It compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
