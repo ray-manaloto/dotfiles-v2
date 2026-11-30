@@ -3,6 +3,9 @@
 Shared by Antigravity (`hooks.json`), Claude Code, and Codex CLI (`dcg-hooks.json` assets).
 dcg often blocks inline scripts (heredoc bodies that mention secrets tooling, `mv`/`rm`
 under home, inline launchers); the fix every time was to write the body to a file first.
+It also names three redirect shapes dcg refuses outright: a `> $VAR` target, a program read
+from `<(...)`, and a truncating redirect to an existing or parentless path under the home
+directory (escalated from learn proposal prop-3f42488ef1f5 after five recurrences).
 This hook only ever adds a hint: it never denies, and it exits 0 on any error.
 Codex also runs it as PostToolUse (`--event post-tool-use`); see `render()` for why.
 """
@@ -13,7 +16,9 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -663,6 +668,8 @@ PROCSUB_PROGRAM_RE = re.compile(
 )
 HEREDOC_START_RE = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 TARGET_END = " \t\n;|&<>()"
+# Characters dcg will not resolve in a redirect target, quoted or not (checked with `dcg test`).
+SPECIAL_TARGET_CHARS = frozenset("\\*?[]{}#!^")
 
 
 def _strip_heredoc_bodies(command: str) -> str:
@@ -741,6 +748,173 @@ def find_dynamic_redirect(command: str) -> bool:
 def find_procsub_program(command: str) -> bool:
     """True when an interpreter or `source`/`.` reads its program from `<(...)`."""
     return bool(PROCSUB_PROGRAM_RE.search(_unquoted(command)))
+
+
+def _redirect_targets(command: str) -> list[tuple[str, bool] | None]:
+    """Unquoted targets of truncating redirects (`>`, `>|`, `N>`, `&>`, `>&file`).
+
+    A target built from `$` or a backquote is `None` (the dynamic-path hint covers it). Quotes
+    around a literal target are removed. Appends (`>>`), `<>`, fd duplication (`2>&1`, `>&-`)
+    and output process substitution (`>(...)`) are skipped, as are quoted text, heredoc
+    bodies and comments, which dcg does not read as redirects either.
+    """
+    text = _strip_heredoc_bodies(command)
+    out: list[tuple[str, bool] | None] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            j = text.find("'", i + 1)
+            i = n if j == -1 else j + 1
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            j = text.find("\n", i)
+            i = n if j == -1 else j
+            continue
+        if c != ">":
+            i += 1
+            continue
+        if i > 0 and text[i - 1] == "<":
+            i += 1
+            continue  # `<>` opens read-write
+        if i + 1 < n and text[i + 1] == ">":
+            while i < n and text[i] == ">":
+                i += 1
+            continue  # `>>` appends
+        j = i + 1
+        if j < n and text[j] == "|":
+            j += 1
+        elif j < n and text[j] == "&":
+            if j + 1 < n and (text[j + 1].isdigit() or text[j + 1] == "-"):
+                i = j + 2
+                continue  # fd duplication such as `2>&1`
+            j += 1
+        if j < n and text[j] == "(":
+            i = j + 1
+            continue  # `>(...)`
+        while j < n and text[j] in " \t":
+            j += 1
+        word: list[str] = []
+        dynamic = False
+        # dcg cannot resolve (and so refuses under home) a target with a SPECIAL_TARGET_CHARS
+        # character (quoted or not), whitespace, a quoted `~`, or quotes mixed with other text;
+        # one whole quoted plain literal (`> "/abs/f"`) it reads like the bare path.
+        special = False
+        quoted = 0
+        bare = False
+        k = j
+        while k < n and text[k] not in TARGET_END:
+            ch = text[k]
+            if ch == "'":
+                end = text.find("'", k + 1)
+                end = n if end == -1 else end
+                word.append(text[k + 1 : end])
+                special = special or any(
+                    c in SPECIAL_TARGET_CHARS or c in "$`" for c in word[-1]
+                )  # a literal `$`/backquote: the shell keeps it, dcg refuses it
+                quoted += 1
+                k = end + 1
+            elif ch == '"':
+                end = k + 1
+                while end < n and text[end] != '"':
+                    end += 2 if text[end] == "\\" else 1
+                inner = text[k + 1 : end]
+                dynamic = dynamic or "$" in inner or "`" in inner
+                special = special or any(c in SPECIAL_TARGET_CHARS for c in inner)
+                quoted += 1
+                word.append(inner)
+                k = end + 1
+            elif ch == "\\" and k + 1 < n:
+                word.append(text[k + 1])  # `\x` is a literal `x`, as the shell reads it
+                special = True
+                k += 2
+            else:
+                dynamic = dynamic or ch in "$`"
+                special = special or ch in SPECIAL_TARGET_CHARS
+                bare = True
+                word.append(ch)
+                k += 1
+        if k > j:
+            literal = "".join(word)
+            special = (
+                special
+                or (quoted > 0 and (bare or quoted > 1))
+                or (quoted > 0 and literal.startswith("~"))
+                or any(c.isspace() for c in literal)
+            )
+            out.append(None if dynamic else (literal, special))
+        i = max(k, i + 1)
+    return out
+
+
+def find_home_truncate(command: str, home: str | None = None) -> tuple[str, str] | None:
+    """`(target, reason)` when dcg's redirect-truncate-root-home rule would block `command`.
+
+    dcg refuses a truncating redirect to a literal path under the home directory unless the
+    target is absent and its parent directory exists, checked before anything in the command
+    runs (so `mkdir -p d && cmd > d/f` is refused too), and any target it cannot resolve to a
+    literal path (see `_redirect_targets`). `reason` is `exists`, `no-parent` or `special`.
+    """
+    home = os.path.normpath(home or os.path.expanduser("~"))
+    if not home or home == "/":
+        return None
+    for item in _redirect_targets(command):
+        if not item:
+            continue
+        target, special = item
+        if target == "~" or target.startswith("~/"):
+            raw = home + target[1:]
+        elif target.startswith("~"):
+            raw = os.path.expanduser(target)  # `~user/...`; dcg blocks it too
+        else:
+            raw = target
+        # dcg drops a trailing `/.` and trailing slashes, then applies the rule.
+        while len(raw) > 2 and raw.endswith("/."):
+            raw = raw[:-2]
+        if len(raw) > 1 and raw.endswith("/"):
+            raw = raw.rstrip("/") or "/"
+        if not raw.startswith("/"):
+            continue  # relative (or unknown `~user`): dcg allows a relative target
+        norm = os.path.normpath(raw)
+        if norm != home and not norm.startswith(home + "/"):
+            continue
+        if special:
+            return target, "special"
+        # Check the raw path: `missing/../f` fails at `missing`, as it does for dcg.
+        if os.path.lexists(raw):
+            return target, "exists"
+        if not os.path.isdir(os.path.dirname(raw)):
+            return target, "no-parent"
+    return None
+
+
+def home_redirect_hint_text(target: str, reason: str, harness: str) -> str:
+    why = (
+        "already exists"
+        if reason == "exists"
+        else "is spelled with a backslash, glob, brace, `#`, `!`, `^`, whitespace, a quoted "
+        "`~` or partial quoting, which dcg cannot resolve to a literal path"
+        if reason == "special"
+        else "has no existing parent directory (a `mkdir -p` earlier in the same command "
+        "runs too late: dcg checks before anything runs)"
+    )
+    return (
+        f"{HOOK_KEY}: this command truncates `{target}`, which {why}. dcg blocks a "
+        "truncating redirect to an existing or parentless path under your home directory "
+        "(core.filesystem:redirect-truncate-root-home), and rewording rarely helps. Write the "
+        f"file with {WRITE_TOOL[harness]}; or create the directory in an earlier, separate "
+        "command and then redirect (or pipe into `dcg create-new <path>`) to a path that does "
+        "not exist yet; or use `>>` when appending is what you mean; or redirect under /tmp. This is a non-blocking hint; the command still goes through the normal guards."
+    )
 
 
 def redirect_hint_text(harness: str) -> str:
@@ -838,6 +1012,10 @@ def run_hook(raw: str, harness: str, event: str = "pre-tool-use") -> dict[str, A
             hint = procsub_hint_text(harness)
         elif find_dynamic_redirect(cmd):
             hint = redirect_hint_text(harness)
+        else:
+            found = find_home_truncate(cmd)
+            if found:
+                hint = home_redirect_hint_text(found[0], found[1], harness)
     return render(harness, hint, event)
 
 
@@ -913,6 +1091,36 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
         and "script-file" in post["additionalContext"]
     )
     checks.append("harness_outputs_non_blocking")
+
+    # Fixture targets are `~/`-relative against this fake home, so the configured TMPDIR is
+    # used as is and its spelling (spaces, `;`, quotes) never reaches the scanner.
+    home = tempfile.mkdtemp(prefix="heredoc-hint-home-")
+    try:
+        os.mkdir(os.path.join(home, "d"))
+        with open(os.path.join(home, "d", "f"), "w", encoding="utf-8") as stream:
+            stream.write("x\n")
+        hinted_home = {
+            "echo a > ~/d/f": "exists",
+            "echo a 2> ~/d/f": "exists",
+            "echo a >| ~/d/": "exists",
+            "mkdir -p ~/n && cat > ~/n/t.md <<'EOF'\nx\nEOF": "no-parent",
+            "echo a > ~/d/zz*": "special",
+        }
+        for cmd, reason in hinted_home.items():
+            found = find_home_truncate(cmd, home=home)
+            assert found is not None and found[1] == reason, cmd
+        for cmd in (
+            "echo a > ~/d/new",
+            "echo a >> ~/d/f",
+            "cmd 2>&1 | tee ~/d/f",
+            "echo '> ~/d/f'",
+            "echo a > /tmp/x",
+            "echo a > rel.txt",
+        ):
+            assert find_home_truncate(cmd, home=home) is None, cmd
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    checks.append("home_truncate_redirects_hinted")
 
     if hooks_json_path is not None:
         _check_hooks_json(hooks_json_path)
