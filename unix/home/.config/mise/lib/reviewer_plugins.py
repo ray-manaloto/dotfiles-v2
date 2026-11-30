@@ -13,6 +13,7 @@ manifest lists them for repo and live checks.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -20,7 +21,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.request
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -259,6 +263,64 @@ def codex_state(codex: str) -> tuple[set[str], set[str]]:
     return installed, names
 
 
+def agy_archive_spec(target: object) -> tuple[str, str] | None:
+    """(https url, sha256) for an agy plugin declared as an archive object, else None."""
+    if not isinstance(target, dict):
+        return None
+    url, digest = target.get("archive"), target.get("sha256")
+    if (
+        isinstance(url, str)
+        and url.startswith("https://")
+        and isinstance(digest, str)
+        and re.fullmatch(r"[0-9a-f]{64}", digest)
+    ):
+        return url, digest
+    return None
+
+
+def agy_target_errors(name: str, target: object) -> list[str]:
+    """Manifest rule: a name@marketplace id only resolves while agy is signed in.
+
+    A signed-out host (pc) answers `unknown marketplace`, so agy plugins are declared as a GitHub
+    URL or as a sha256-pinned archive that sync downloads and installs from a local directory.
+    """
+    if isinstance(target, str):
+        if target.startswith("https://github.com/"):
+            return []
+        return [
+            f"agy plugin {name}: {target!r} must be a GitHub URL or an archive object"
+        ]
+    if agy_archive_spec(target) is None:
+        return [f"agy plugin {name}: archive needs an https url and a 64-hex sha256"]
+    return []
+
+
+def agy_install_archive(
+    agy: str, url: str, digest: str, workdir: Path
+) -> tuple[int, str]:
+    """Download `url`, verify its sha256, extract it safely and `agy plugin install <dir>`."""
+    try:
+        with urllib.request.urlopen(url, timeout=60) as resp:  # https only
+            blob = resp.read()
+    except Exception as exc:  # any failure must not abort the sync loop
+        return 1, f"download failed: {exc}"
+    if hashlib.sha256(blob).hexdigest() != digest:
+        return 1, "sha256 mismatch"
+    archive = workdir / "plugin.zip"
+    dest = workdir / "plugin"
+    try:
+        archive.write_bytes(blob)
+        with zipfile.ZipFile(archive) as zf:
+            root = dest.resolve()
+            for member in zf.namelist():
+                if not (root / member).resolve().is_relative_to(root):
+                    return 1, f"unsafe archive member {member!r}"
+            zf.extractall(dest)
+    except Exception as exc:  # corrupt/unsupported archives raise many types
+        return 1, f"extract failed: {exc}"
+    return _run([agy, "plugin", "install", str(dest)])
+
+
 def agy_state(agy: str) -> set[str]:
     rows = _json([agy, "plugin", "list", "--json"])
     return {
@@ -464,8 +526,15 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
         spec = manifest["agy"]
         for name, target in spec.get("plugins", {}).items():
             if name not in have and _applies(spec, name, host):
-                rc, out = _run([agy, "plugin", "install", target])
-                log.append(_result(f"agy plugin install {target}", rc, out))
+                archive = agy_archive_spec(target)
+                if archive:
+                    with tempfile.TemporaryDirectory(prefix="agy-plugin-") as tmp:
+                        rc, out = agy_install_archive(agy, *archive, Path(tmp))
+                    label = f"agy plugin install {name} (archive)"
+                else:
+                    rc, out = _run([agy, "plugin", "install", str(target)])
+                    label = f"agy plugin install {target}"
+                log.append(_result(label, rc, out))
     if plugins_only:
         return log
     repowise = _bin("repowise", home)
