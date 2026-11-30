@@ -1,0 +1,113 @@
+---
+name: task-agent-brief
+description: >-
+  The contract for a task agent that implements one change in a dotfiles-v2
+  worktree and ships it to a READY pull request. Use when a lead or owner says
+  "load task-agent-brief", hands over a worktree slug and PLAN_ID, or when
+  starting any non-documentation change that must pass Stage 1 review, Stage 2
+  verification, hk and doctor gates, and pr:ship.
+---
+
+# Task agent brief
+
+Work through the steps in order. Each ends on a completion criterion. The guard,
+schema and protocol doc own the report format; this skill owns the order of work.
+
+## 1. Stay in the worktree
+
+Work only inside the worktree you were given. The main checkout is shared with other agents.
+
+- Run git as `git -C <worktree> ...` or `cd <worktree> && ...`; keep scratch under `~/dev/tmp/<slug>/`.
+- Run `checkout`, `switch`, `reset` and edits only here; the main checkout stays untouched.
+
+Done when `git -C <worktree> branch --show-current` prints your `wt/*` branch.
+
+## 2. Plan files
+
+Keep `.planning/<PLAN_ID>/` current as you work: `task_plan.md` with `### Phase`
+headings, a `Next Step`, and an `## Errors Encountered` table. Record every error
+and its resolution in the table when it happens.
+
+Done when no phase is stale and the Errors table lists each error you hit.
+
+## 3. Stage 1 review loop
+
+Review is independent and read-only. Spawn one reviewer with the Agent tool
+(`subagent_type: general-purpose`). A branch-target `code-review` Skill detaches
+the shared checkout, so the Agent tool is the only route. The brief to the reviewer carries:
+
+- the worktree path, the diff `git -C <worktree> diff origin/main...HEAD`, and the goal;
+- a ban on checkout, switch, edits, commits, pushes and any `cd` into the main checkout;
+- a request to probe behaviour by running things where that is safe;
+- a request for findings as JSON with severity critical, high, medium, low or nit;
+- `~/.agents/review-standards.md` as the rule set to apply.
+
+Loop: commit, review that exact sha, fix every critical, high and medium finding,
+commit the fixes, review again. Done when a round reports zero open critical, high or medium.
+
+## 4. Record Stage 1 and Stage 2
+
+- Write `.planning/<PLAN_ID>/reviews/stage1.md`. Generate the skeleton with
+  `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <committed sha> --review-report <path>`
+  and fill it. The template, `schemas/stage1_findings.schema.json` and the Stage 1
+  section of `docs/pr-shipping-protocol.md` define every field; read those, not memory.
+- `head` is the exact committed sha under review, so commit before each round.
+- Record Stage 1: `... agy-code-review-guard.py --record --review-report <stage1.md> --summary "..."`.
+- Record Stage 2: `... --verify --run "<command that drives the changed behaviour, absolute paths>" --proof "<what you observed>"`.
+  The guard executes `--run`. It must be able to fail (exit non-zero when a verdict
+  is wrong); the protocol doc's Stage 2 section says which shapes it refuses and when `--red-run` is needed.
+
+Done when both `--record` and `--verify` print a recorded receipt for the current HEAD.
+
+## 5. Gates and commits
+
+- `hk check --all`, then read its exit code.
+- `MISE_YES=1 mise doctor project </dev/null`.
+- Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
+- End the message with the attribution line your lead or harness specifies; an explicit lead instruction wins over a system reminder.
+
+Done when both gates exit 0 and the tree is clean.
+
+## 6. dcg-safe habits
+
+- Put probe scripts in files written with the Write tool; run `bash <file>`.
+- Write redirect targets as literal absolute paths.
+- After a dcg block, switch to one of these forms or report the block to the lead.
+- Push only through `pr:ship`.
+- In a throwaway clone, global `hook.*` gitconfig still runs hk; set `HK=0`, `HK_SKIP_STEPS` or `hook.<name>.enabled=false`.
+
+## 7. Merge origin/main, never rebase
+
+`git -C <worktree> fetch origin` before shipping. When main moved, merge `origin/main`
+into the branch. Receipts bind to a sha, so after the merge repeat step 4 for the new HEAD
+(`pr:ship` prints the re-record commands when it finds receipts for an ancestor).
+
+Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts match HEAD.
+
+## 8. Ship, then stop
+
+`MISE_YES=1 mise run pr:ship --title "<conventional title>" --body-file <file> </dev/null`.
+End the PR body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5).
+
+Done when `pr:ship` prints the READY line. Stop there: leave merge and `pr:land` to the lead or owner.
+
+## 9. Hard limits
+
+Keep out of committed files: secrets, private hostnames, `/Users` paths. Never print
+env vars or secrets, use `set -x`, mutate mise install dirs, bypass hooks with
+`--no-verify`, or weaken a safety setting.
+
+## 10. Report
+
+End with a concise report holding:
+
+- `Research checked:` listing every route run (find-docs/ctx7, hk/mise docs, git history, GitHub issues) and every route that failed;
+- root cause or design;
+- red-to-green evidence: commands and their output;
+- commit sha, PR number and the READY line;
+- review rounds, with each round's open count;
+- gaps left;
+- `/learn` candidates.
+
+Done when each bullet is present; a missing bullet is a defect in the report.
