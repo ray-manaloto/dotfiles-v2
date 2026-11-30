@@ -8,8 +8,10 @@ day with no human step.
 
 1. **Daily window.** `schedule` is `before 6am`; the app runs hourly, so each
    update branch is created in that window and merged on a later run.
-2. **PR and checks.** Every update, majors included, is a normal PR. CI runs on
-   it as on any other PR.
+2. **PR and checks.** Every non-major update is a normal PR; CI runs on it as on
+   any other PR. Majors, `hk` and `tailscale` wait for approval on the Dependency
+   Dashboard (see Known behaviours), because required CI cannot catch what they
+   break.
 3. **Renovate merges it.** `platformAutomerge: false` and `automergeType: "pr"`:
    this repo has `allow_auto_merge=false` and no branch protection, so
    GitHub-native auto-merge never fires. Renovate merges its own PR when every
@@ -40,7 +42,26 @@ day with no human step.
 - The `hk-config` commit pins in `hk.pkl` follow `main` of
   `ray-manaloto/hk-config`, not its releases; only the SHA is bumped, so the
   version in that file's header comment can go stale.
-- Docker, compose and runner-image major bumps merge on green CI. The `Image Build`
+- Every major (for example `valkey/valkey` 8 to 9, or the runner image `ubuntu` 24.04 to
+  26.04, which Renovate titles "update dependency ubuntu to v26") needs a tick on the
+  Dependency Dashboard (`dependencyDashboardApproval`). The `ubuntu:26.10` Docker tag
+  is not rewritten: its rule only allows `NN.MM` tags.
+- `hk` is held on the dashboard: a new `hk` breaks knowledge-base-v2's `hk-pin-match`
+  doctor check and `GATE_INERT_BASELINE_HK`. Its PR already moves `[tools].hk` and the
+  `hk.pkl` `Builtins.pkl` package tag together (the preset's `hk` manager); approve it
+  only when knowledge-base-v2 can follow in lockstep.
+- `tailscale` is held on the dashboard while its release asset 404s on
+  `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
+- `minimumReleaseAge` is `1 hour` (mise's global `minimum_release_age = "1h"`), and
+  `0 days` for `ray-manaloto/*` and `jdx/*` packages (mise's per-tool `"0s"` overrides).
+  `minimumReleaseAgeBehaviour: "timestamp-optional"` keeps datasources without release
+  timestamps (`deb`, `git-refs`, `github-release-attachments`) from being held forever.
+- The mise version is pinned in many files; `tasks/pc/doctor` derives its expectation
+  from `MISE_VER` in `tasks/pc/up`, and `mise-version-parity` rejects a hardcoded
+  version there. `PACKSLIP_MISE_PIN` is a publisher identity that Renovate cannot bump;
+  it stays valid across mise releases, and the `packslip-mise-pin` check fails the
+  `mise` PR if a release stops matching it.
+- Docker and compose digest and minor bumps merge on green CI. The `Image Build`
   check builds `docker/ubuntu/Dockerfile` (linux/amd64 and linux/arm64, GHA
   BuildKit cache) and runs `docker compose config` on every compose file.
   It skips the pc-only apt cache, so it does not exercise `DOTFILES_APT_CACHE`.
