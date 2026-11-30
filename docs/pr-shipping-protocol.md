@@ -122,7 +122,8 @@ ambiguous and has produced live settings without owner approval.
    `mise run pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
    from the task worktree: it verifies head == `--sha`, the required checks and `MERGEABLE`, prints the bot line comment count, merges with exactly
    that command (skipped when the PR is already MERGED at the same sha), records each proposal and the review (computing `plan-sha256`), runs `pr:land`
-   and prints the merge sha and the main checkout's branch and head. `--dry-run` runs only the read-only checks and prints the rest.
+   and prints the merge sha and the main checkout's branch and head. `--dry-run` runs only the read-only checks and prints the rest. It validates proposals (each needs provenance) and the plan-error-ref rule before any merge.
+   A re-run after a late failure skips the merge but appends another review record, so fix the cause and re-run only the failed step by hand when the review is already recorded.
 7. **Learn**: run the `post-task-learn` skill for the worktree and record its review
    (`mise run learn:record-review --worktree-slug <slug> --plan-id <PLAN_ID> ...`, `no_new_proposals` with provenance when
    nothing survives). The retro is this step: corrections, failed attempts and bot findings become ledger proposals.

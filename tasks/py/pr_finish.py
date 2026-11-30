@@ -111,9 +111,15 @@ def load_proposals(path: str) -> list:
         ]
         if missing:
             raise Fail(f"proposal {i} is missing {missing}")
+        if not (item.get("transcript_step") or item.get("plan_error_ref")):
+            raise Fail(
+                f"proposal {i} needs transcript_step or plan_error_ref (learn provenance)"
+            )
         for k, v in item.items():
             if not isinstance(v, str):
                 raise Fail(f"proposal {i} key {k} must be a string")
+            if v.startswith("-"):
+                raise Fail(f"proposal {i} key {k} must not start with '-'")
     return data
 
 
@@ -293,6 +299,8 @@ def finish(args) -> int:
     if args.no_new_proposals and len(args.reason.strip()) < 40:
         raise Fail("--no-new-proposals needs --reason of at least 40 characters")
     proposals = load_proposals(args.proposals) if args.proposals else []
+    if args.reason.startswith("-"):
+        raise Fail("--reason must not start with '-'")
 
     plan_id = os.environ.get("PLAN_ID", "")
     if not plan_id:
@@ -311,6 +319,10 @@ def finish(args) -> int:
     plan_bytes = plan_file.read_bytes()
     plan_sha = hashlib.sha256(plan_bytes).hexdigest()
     errors = count_plan_errors(plan_bytes.decode("utf-8", "replace"))
+    if errors and not proposals and len(args.plan_error_ref) == 0:
+        raise Fail(
+            f"the plan logged {errors} error(s); a no_new_proposals review needs --plan-error-ref"
+        )
     main_root = str(
         Path(
             run(
@@ -367,12 +379,10 @@ def finish(args) -> int:
         if args.dry_run:
             ids.append(item.get("proposal_id", "<proposal-id>"))
             continue
-        m = re.search(r'"proposal_id"\s*:\s*"([^"]+)"', out)
-        if not m:
-            raise Fail(
-                "learn:propose for {} printed no proposal_id".format(item["dedup_key"])
-            )
-        ids.append(m.group(1))
+        pid = find_proposal_id(out)
+        if not pid:
+            raise Fail(f"learn:propose for {item['dedup_key']} printed no proposal_id")
+        ids.append(pid)
     outcome = "proposed" if proposals else "no_new_proposals"
     tail = ": " + args.reason.strip() if args.reason else ""
     step_text = f"pr:finish #{args.pr} ({args.sha[:7]}){tail}"
@@ -409,9 +419,37 @@ def finish(args) -> int:
     cbranch = run(["git", "-C", main_root, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
     chead = run(["git", "-C", main_root, "rev-parse", "HEAD"]).strip()
     say(f"merge sha {msha}; main checkout on {cbranch} at {chead}")
+    if msha:
+        ancestor = subprocess.run(
+            ["git", "-C", main_root, "merge-base", "--is-ancestor", msha, chead],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+        if ancestor.returncode != 0:
+            raise Fail(
+                f"merge commit {msha} is not an ancestor of the main checkout head"
+            )
     if cbranch != "main":
         raise Fail(f"main checkout is on {cbranch}, not main")
     return 0
+
+
+def find_proposal_id(out: str):
+    """The proposal id from learn:propose output: parsed JSON first, the first `proposal_id` field otherwise."""
+    try:
+        stack = [json.loads(out)]
+    except ValueError:
+        stack = []
+    while stack:
+        node = stack.pop(0)
+        if isinstance(node, dict):
+            if isinstance(node.get("proposal_id"), str):
+                return node["proposal_id"]
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    m = re.search(r'"proposal_id"\s*:\s*"([^"]+)"', out)
+    return m.group(1) if m else ""
 
 
 def _q(arg: str) -> str:

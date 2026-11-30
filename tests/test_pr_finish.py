@@ -181,7 +181,7 @@ def test_dry_run_open_prints_merge_without_running_it(tmp_path):
         "would run: gh pr merge 9" in r.stdout
         and "--match-head-commit " + SHA in r.stdout
     )
-    assert "pr merge" not in s["calls"].read_text()
+    assert "pr merge" not in (s["calls"].read_text() if s["calls"].exists() else "")
 
 
 @pytest.mark.parametrize(
@@ -197,7 +197,7 @@ def test_fail_closed_before_merge(tmp_path, kw, needle):
     s = _stubs(tmp_path, **kw)
     r = _finish(tmp_path, s, "--no-new-proposals", "--reason", REASON)
     assert r.returncode == 1 and needle in r.stderr
-    assert "pr merge" not in s["calls"].read_text()
+    assert "pr merge" not in (s["calls"].read_text() if s["calls"].exists() else "")
 
 
 def test_requires_exactly_one_of_proposals_or_no_new(tmp_path):
@@ -221,6 +221,7 @@ def test_real_run_order_merges_proposes_records_lands(tmp_path):
                     "target_path": "p",
                     "tier": "skill",
                     "retention_class": "workflow-skill",
+                    "transcript_step": "s",
                 }
             ]
         )
@@ -241,3 +242,53 @@ def test_real_run_order_merges_proposes_records_lands(tmp_path):
     assert order == sorted(order)
     assert "--proposal-id prop-fixture1" in s["calls"].read_text()
     assert r.returncode == 1 and "after merge" in r.stderr
+
+
+def test_errors_without_error_ref_fail_before_merge(tmp_path):
+    s = _stubs(tmp_path)
+    repo = _repo(tmp_path)
+    plan = repo / ".planning/PID/task_plan.md"
+    plan.write_text(plan.read_text() + "| boom | fixed |\n")
+    r = _finish(tmp_path, s, "--no-new-proposals", "--reason", REASON, "--dry-run")
+    assert r.returncode == 1 and "--plan-error-ref" in r.stderr
+    assert "pr merge" not in (s["calls"].read_text() if s["calls"].exists() else "")
+    r = _finish(
+        tmp_path,
+        s,
+        "--no-new-proposals",
+        "--reason",
+        REASON,
+        "--plan-error-ref",
+        "boom row",
+        "--dry-run",
+    )
+    assert r.returncode == 0, r.stderr
+
+
+def test_proposal_without_provenance_or_dash_value_is_rejected(tmp_path):
+    base = {
+        "dedup_key": "k",
+        "title": "t",
+        "summary": "s",
+        "target_path": "p",
+        "tier": "skill",
+        "retention_class": "workflow-skill",
+    }
+    f = tmp_path / "p.json"
+    f.write_text(json.dumps([base]))
+    with pytest.raises(pf.Fail):
+        pf.load_proposals(str(f))
+    f.write_text(json.dumps([{**base, "transcript_step": "--admin"}]))
+    with pytest.raises(pf.Fail):
+        pf.load_proposals(str(f))
+    f.write_text(json.dumps([{**base, "transcript_step": "step"}]))
+    assert pf.load_proposals(str(f))
+
+
+def test_find_proposal_id_parses_nested_json_and_falls_back():
+    assert (
+        pf.find_proposal_id('{"returns": [{"proposal": {"proposal_id": "prop-1"}}]}')
+        == "prop-1"
+    )
+    assert pf.find_proposal_id('noise "proposal_id": "prop-2" noise') == "prop-2"
+    assert pf.find_proposal_id("nothing") == ""
