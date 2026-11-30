@@ -232,12 +232,11 @@ run_one_target() (
 		-e "HOST_ARCH=${host_arch}"
 		-e "HOST_BINFMT_X86=${host_binfmt}"
 	)
-	[[ -n ${only} ]] && exec_env+=(-e "ONLY=${only}")
 	jout="$(json_path_for "${json_out}" "${label}")"
 	local remote_json="${cert_tmp}/result.json"
 	[[ -n ${jout} ]] && exec_env+=(-e "JSON_OUT=${remote_json}")
 
-	"${dcmd[@]}" exec "${exec_env[@]}" "${cname}" bash "${cert_tmp}/ubuntu-probes.sh" --probes "${cert_tmp}/probes" </dev/null || rc=$?
+	"${dcmd[@]}" exec "${exec_env[@]}" "${cname}" bash "${cert_tmp}/ubuntu-probes.sh" --probes "${cert_tmp}/probes" --only "${only}" </dev/null || rc=$?
 
 	if [[ -n ${jout} ]]; then
 		mkdir -p "$(dirname "${jout}")"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -862,3 +863,292 @@ def test_cpp_cert_shipkit_derives_arch_from_container_uname(tmp_path: Path) -> N
     assert proc_bad.returncode == 1
     assert "unsupported container architecture 'riscv64'" in proc_bad.stderr
     assert "SK_PRESET=" not in log.read_text(encoding="utf-8")
+
+
+def test_cpp_cert_passes_only_flag_unconditionally(tmp_path: Path) -> None:
+    fake_bin, log = _write_cert_docker_stub(tmp_path)
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(tmp_path),
+            "usage_target": "local",
+            "usage_container": "existing-ct",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    log_txt = log.read_text(encoding="utf-8")
+    assert "-e ONLY=" not in log_txt
+    assert "--probes /tmp/cpp-cert.stub12/probes --only " in log_txt
+
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    pbin = tmp_path / "probe-bin"
+    pbin.mkdir()
+    (pbin / "python3").symlink_to(sys.executable)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+    ):
+        p = pbin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+    proc_only = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "A3",
+        ],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{pbin}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "CLANGD": "/usr/bin/true",
+            "HOST_ARCH": "x86_64",
+            "HOST_BINFMT_X86": "no",
+            "ONLY": "NONEXISTENT",
+            "usage_only": "NONEXISTENT",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_only.returncode == 0, proc_only.stdout + proc_only.stderr
+    assert "A3    PASS" in proc_only.stdout, proc_only.stdout
+
+
+def test_ubuntu_probes_relative_json_out_b2_t6_u5_and_msan(
+    tmp_path: Path,
+) -> None:
+    msan_cpp = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "probes" / "msan.cpp"
+    assert msan_cpp.is_file()
+    msan_src = msan_cpp.read_text(encoding="utf-8")
+    assert "a[argc - 1]" in msan_src
+    assert "new int[" not in msan_src
+    assert "std::thread" not in msan_src
+
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_txt = probes_sh.read_text(encoding="utf-8")
+    assert (
+        'memory) san_fires "${cxx}" memory \'use-of-uninitialized-value\' "${tag}" "${flags}" "${PROBE}/msan.cpp" && fired="${fired} msan" ;;'
+        in probes_txt
+    )
+    assert '[[ ${f} == "asan tsan ubsan msan" ]]' in probes_txt
+    assert '"${PROBE}/u5a")" &&' in probes_txt
+    assert '"${PROBE}/u5r")" || ref=""' in probes_txt
+
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    (probes_dir / "p.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+
+    cppcheck = fake_bin / "cppcheck"
+    cppcheck.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                'if [ "$1" = "--version" ]; then echo "Cppcheck 2.18"; exit 0; fi',
+                'case "$*" in *cppcheck_bad.cpp*) exit 137 ;; esac',
+                "exit 0",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cppcheck.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CLANGD": "/usr/bin/true",
+        "HOST_ARCH": "x86_64",
+        "HOST_BINFMT_X86": "no",
+    }
+
+    # 1. Relative --json-out must survive cd "${PROBE}" and persist in caller cwd.
+    proc_json = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "A3",
+            "--json-out",
+            "rel-out.json",
+        ],
+        cwd=tmp_path,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_json.returncode == 0, proc_json.stdout + proc_json.stderr
+    rel_out = tmp_path / "rel-out.json"
+    assert rel_out.is_file()
+    assert json.loads(rel_out.read_text(encoding="utf-8"))["pass"] == 1
+
+    # 2. B2 must FAIL with gcc-16->missing when required compilers are absent from PATH.
+    b2_bin = tmp_path / "b2-bin"
+    b2_bin.mkdir()
+    for tool in ("cp", "cut", "grep", "mktemp", "rm", "tr", "wc"):
+        resolved = shutil.which(tool)
+        if resolved:
+            (b2_bin / tool).symlink_to(resolved)
+    for stub in fake_bin.iterdir():
+        if stub.name not in {"cp", "cut", "grep", "mktemp", "rm", "tr", "wc"}:
+            (b2_bin / stub.name).symlink_to(stub)
+    proc_b2 = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "B2",
+        ],
+        cwd=tmp_path,
+        env={**base_env, "PATH": str(b2_bin)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_b2.returncode == 1
+    assert "B2    FAIL" in proc_b2.stdout
+    assert "gcc-16->missing" in proc_b2.stdout
+
+    # 3. T6 must FAIL if negative run crashes (137, no diagnostic), then PASS with code 42 + OOB text.
+    proc_t6_bad = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "T6",
+        ],
+        cwd=tmp_path,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_t6_bad.returncode == 1
+    assert "T6    FAIL" in proc_t6_bad.stdout
+
+    cppcheck.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                'if [ "$1" = "--version" ]; then echo "Cppcheck 2.18"; exit 0; fi',
+                'case "$*" in *cppcheck_bad.cpp*) echo "cppcheck_bad.cpp:1:32: error: Array \'a[2]\' accessed at index 3, which is out of bounds. [arrayIndexOutOfBounds]" >&2; exit 42 ;; esac',
+                "exit 0",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    proc_t6_good = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "T6",
+        ],
+        cwd=tmp_path,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_t6_good.returncode == 0, proc_t6_good.stdout + proc_t6_good.stderr
+    assert "T6    PASS" in proc_t6_good.stdout
+
+
+def test_dap_probe_reports_launch_rejection_immediately(tmp_path: Path) -> None:
+    dap_probe = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "probes" / "dap_probe.py"
+    adapter = tmp_path / "dap_stub.py"
+    adapter.write_text(
+        "\n".join(
+            [
+                "#!" + sys.executable,
+                "import json, sys",
+                "def read_msg():",
+                "    hdr = b''",
+                "    while b'\\r\\n\\r\\n' not in hdr:",
+                "        c = sys.stdin.buffer.read(1)",
+                "        if not c: return None",
+                "        hdr += c",
+                "    n = int(hdr.decode().split('Content-Length:')[1].split('\\r\\n')[0])",
+                "    return json.loads(sys.stdin.buffer.read(n).decode())",
+                "def send_msg(obj):",
+                "    raw = json.dumps(obj).encode()",
+                "    sys.stdout.buffer.write(f'Content-Length: {len(raw)}\\r\\n\\r\\n'.encode() + raw)",
+                "    sys.stdout.buffer.flush()",
+                "while True:",
+                "    req = read_msg()",
+                "    if req is None: break",
+                "    cmd = req.get('command')",
+                "    ok = cmd != 'launch'",
+                "    resp = {'seq': req['seq'], 'type': 'response', 'request_seq': req['seq'], 'command': cmd, 'success': ok}",
+                "    if not ok:",
+                "        resp['message'] = 'launch denied'",
+                "    send_msg(resp)",
+                "    if not ok: break",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    adapter.chmod(0o755)
+    proc = subprocess.run(
+        [
+            "python3",
+            "-I",
+            "-B",
+            str(dap_probe),
+            str(adapter),
+            "/bin/true",
+            "/dev/null",
+            "1",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "FAIL: RuntimeError: launch: launch denied" in proc.stdout

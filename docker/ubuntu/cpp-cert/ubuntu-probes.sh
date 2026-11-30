@@ -74,6 +74,9 @@ cleanup() {
 	[[ -n ${V4_TMP} ]] && rm -rf "${V4_TMP}"
 }
 trap cleanup EXIT
+if [[ -n ${json_out} && ${json_out} != /* ]]; then
+	json_out="${PWD}/${json_out}"
+fi
 cp -r "${probes}"/. "${PROBE}"/
 cd "${PROBE}" || exit 2
 
@@ -141,7 +144,7 @@ san_set() {
 		address) san_fires "${cxx}" address 'heap-buffer-overflow' "${tag}" "${flags}" && fired="${fired} asan" ;;
 		thread) san_fires "${cxx}" thread 'data race' "${tag}" "${flags}" && fired="${fired} tsan" ;;
 		undefined) san_fires "${cxx}" undefined 'signed integer overflow' "${tag}" "${flags}" "${PROBE}/ubsan.cpp" && fired="${fired} ubsan" ;;
-		memory) san_fires "${cxx}" memory 'use-of-uninitialized-value' "${tag}" "${flags}" && fired="${fired} msan" ;;
+		memory) san_fires "${cxx}" memory 'use-of-uninitialized-value' "${tag}" "${flags}" "${PROBE}/msan.cpp" && fired="${fired} msan" ;;
 		esac
 	done
 	printf '%s' "${fired# }"
@@ -327,12 +330,19 @@ fi
 
 if want B2; then
 	bad=""
-	for t in cc c++ gcc g++ gcc-16 g++-16 clang clang++ lldb clangd; do
+	for t in gcc-16 g++-16 clang clang++ lldb clangd; do
 		c="$(command -v "${t}" || true)"
 		p=""
 		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
-		[[ -z ${p} || ${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/* || (${t} == "clangd" && ${p} == /opt/llvm-23.*/bin/clangd) ]] ||
-			bad="${bad} ${t}->${p}"
+		[[ -n ${p} && (${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/* || (${t} == "clangd" && ${p} == /opt/llvm-23.*/bin/clangd)) ]] ||
+			bad="${bad} ${t}->${p:-missing}"
+	done
+	for t in cc c++ gcc g++; do
+		c="$(command -v "${t}" || true)"
+		[[ -n ${c} ]] || continue
+		p="$(readlink -f "${c}")"
+		[[ ${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/* ]] ||
+			bad="${bad} ${t}->${p:-unresolved}"
 	done
 	others="$(dpkg-query -W -f '${Package}\n' 'llvm-[0-9]*' 'clang-[0-9]*' 'gcc-15*' 'g++-15*' 2>/dev/null | grep -vE -- '^gcc-15-base$|-23(-|$)' | tr '\n' ' ')"
 	stray=""
@@ -459,7 +469,7 @@ else
 
 	if want C6; then
 		f="$(san_set "${L}" c6 -stdlib=libc++ address thread undefined memory)"
-		[[ ${f} == "asan tsan ubsan"* ]] &&
+		[[ ${f} == "asan tsan ubsan msan" ]] &&
 			res C6 PASS "fired: ${f} ${HK}" ||
 			res C6 FAIL "fired: ${f:-none} ${HK}"
 	fi
@@ -737,12 +747,12 @@ fi
 if want T6; then
 	cv="$(cppcheck --version 2>&1 | head -1 || true)"
 	printf 'int main(){ int a[2] = {0,1}; return a[3]; }\n' >"${PROBE}/cppcheck_bad.cpp"
-	cppcheck --enable=warning --error-exitcode=1 "${PROBE}/p.cpp" >/dev/null 2>&1
+	cppcheck --enable=warning --error-exitcode=42 "${PROBE}/p.cpp" >/dev/null 2>&1
 	clean_rc=$?
-	cppcheck --enable=warning --error-exitcode=1 "${PROBE}/cppcheck_bad.cpp" >/dev/null 2>&1
+	bad_out="$(cppcheck --enable=warning --error-exitcode=42 "${PROBE}/cppcheck_bad.cpp" 2>&1)"
 	bad_rc=$?
-	[[ -n ${cv} && ${clean_rc} == "0" && ${bad_rc} -ne 0 ]] &&
-		res T6 PASS "${cv}; clean=0 bug=${bad_rc}" ||
+	[[ -n ${cv} && ${clean_rc} == "0" && ${bad_rc} == "42" && (${bad_out} == *"out of bounds"* || ${bad_out} == *"arrayIndexOutOfBounds"*) ]] &&
+		res T6 PASS "${cv}; clean=0 bug=${bad_rc} (out-of-bounds detected)" ||
 		res T6 FAIL "${cv:-missing}; clean=${clean_rc} bug=${bad_rc}"
 fi
 
@@ -858,18 +868,20 @@ fi
 want U2 && res U2 N/A "ISA extension diff informational only (targets verified in U1)"
 
 if want U5; then
-	ref="$("${G}" -std=c++26 -O2 "${PROBE}/bench.cpp" -o "${PROBE}/u5r" && "${PROBE}/u5r" || true)"
+	ref="$("${G}" -std=c++26 -O2 "${PROBE}/bench.cpp" -o "${PROBE}/u5r" && "${PROBE}/u5r")" || ref=""
 	ok=""
-	[[ -n ${ref} ]] && [[ "$("${G}" -std=c++26 -O2 -flto=auto "${PROBE}/bench.cpp" -o "${PROBE}/u5a" 2>&1 && "${PROBE}/u5a" || true)" == "${ref}" ]] && ok="${ok} gcc-lto"
-	[[ -n ${ref} ]] && [[ "$("${L}" -std=c++26 -O2 -flto=thin -fuse-ld=lld "${PROBE}/bench.cpp" -o "${PROBE}/u5b" 2>&1 && "${PROBE}/u5b" || true)" == "${ref}" ]] && ok="${ok} clang-thinlto"
-	"${G}" -std=c++26 -O2 -fprofile-generate="${PROBE}" "${PROBE}/bench.cpp" -o "${PROBE}/u5g" >/dev/null 2>&1 &&
+	[[ -n ${ref} ]] && out="$("${G}" -std=c++26 -O2 -flto=auto "${PROBE}/bench.cpp" -o "${PROBE}/u5a" 2>&1 && "${PROBE}/u5a")" && [[ ${out} == "${ref}" ]] && ok="${ok} gcc-lto"
+	[[ -n ${ref} ]] && out="$("${L}" -std=c++26 -O2 -flto=thin -fuse-ld=lld "${PROBE}/bench.cpp" -o "${PROBE}/u5b" 2>&1 && "${PROBE}/u5b")" && [[ ${out} == "${ref}" ]] && ok="${ok} clang-thinlto"
+	[[ -n ${ref} ]] && "${G}" -std=c++26 -O2 -fprofile-generate="${PROBE}" "${PROBE}/bench.cpp" -o "${PROBE}/u5g" >/dev/null 2>&1 &&
 		"${PROBE}/u5g" >/dev/null &&
-		[[ "$("${G}" -std=c++26 -O2 -fprofile-use="${PROBE}" -Werror=missing-profile "${PROBE}/bench.cpp" -o "${PROBE}/u5g" 2>&1 && "${PROBE}/u5g" || true)" == "${ref}" ]] &&
+		out="$("${G}" -std=c++26 -O2 -fprofile-use="${PROBE}" -Werror=missing-profile "${PROBE}/bench.cpp" -o "${PROBE}/u5g" 2>&1 && "${PROBE}/u5g")" &&
+		[[ ${out} == "${ref}" ]] &&
 		ok="${ok} gcc-pgo"
-	"${L}" -std=c++26 -O2 -fprofile-generate "${PROBE}/bench.cpp" -o "${PROBE}/u5c" >/dev/null 2>&1 &&
+	[[ -n ${ref} ]] && "${L}" -std=c++26 -O2 -fprofile-generate "${PROBE}/bench.cpp" -o "${PROBE}/u5c" >/dev/null 2>&1 &&
 		LLVM_PROFILE_FILE="${PROBE}/u5.profraw" "${PROBE}/u5c" >/dev/null &&
 		llvm-profdata-23 merge -o "${PROBE}/u5.profdata" "${PROBE}/u5.profraw" &&
-		[[ "$("${L}" -std=c++26 -O2 -fprofile-use="${PROBE}/u5.profdata" "${PROBE}/bench.cpp" -o "${PROBE}/u5d" 2>&1 && "${PROBE}/u5d" || true)" == "${ref}" ]] &&
+		out="$("${L}" -std=c++26 -O2 -fprofile-use="${PROBE}/u5.profdata" "${PROBE}/bench.cpp" -o "${PROBE}/u5d" 2>&1 && "${PROBE}/u5d")" &&
+		[[ ${out} == "${ref}" ]] &&
 		ok="${ok} clang-pgo"
 	[[ ${ok} == " gcc-lto clang-thinlto gcc-pgo clang-pgo" ]] &&
 		res U5 PASS "LTO + PGO match ref output:${ok}" ||

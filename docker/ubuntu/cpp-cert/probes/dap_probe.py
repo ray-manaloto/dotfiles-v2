@@ -110,15 +110,38 @@ def main() -> int:
             },
         )
         launch_seq = send("launch", {"program": prog})
-        wait(event("initialized"))
+        launch_resp: dict[str, Any] | None = None
+        while True:
+            msg = wait(
+                lambda m: (
+                    (m.get("type") == "event" and m.get("event") == "initialized")
+                    or (
+                        m.get("type") == "response"
+                        and m.get("request_seq") == launch_seq
+                    )
+                )
+            )
+            if msg.get("type") == "response":
+                launch_resp = msg
+                if not launch_resp.get("success"):
+                    err = (launch_resp.get("body") or {}).get("error", {}).get("format")
+                    raise RuntimeError(f"launch: {launch_resp.get('message') or err}")
+            else:
+                break
         bp = req(
             "setBreakpoints",
             {"source": {"path": src}, "breakpoints": [{"line": line}]},
         )["breakpoints"][0]
         req("configurationDone")
-        wait(
-            lambda m: m.get("type") == "response" and m.get("request_seq") == launch_seq
-        )
+        if launch_resp is None:
+            launch_resp = wait(
+                lambda m: (
+                    m.get("type") == "response" and m.get("request_seq") == launch_seq
+                )
+            )
+            if not launch_resp.get("success"):
+                err = (launch_resp.get("body") or {}).get("error", {}).get("format")
+                raise RuntimeError(f"launch: {launch_resp.get('message') or err}")
         stop = wait(event("stopped", "exited", "terminated"))
         reason = stop.get("body", {}).get("reason")
         if stop["event"] != "stopped":
