@@ -156,8 +156,9 @@ def test_hook_quiet_for_allowed_redirect(home: Path) -> None:
     assert proc.returncode == 0 and json.loads(proc.stdout) == {}
 
 
-def test_self_check_survives_tmpdir_with_space(tmp_path: Path) -> None:
-    spaced = tmp_path / "tmp dir"
+@pytest.mark.parametrize("name", ["tmp dir", "tmp;dir", "tmp(dir)", "tmp&dir"])
+def test_self_check_survives_unsafe_tmpdir(tmp_path: Path, name: str) -> None:
+    spaced = tmp_path / name
     spaced.mkdir()
     proc = subprocess.run(
         [sys.executable, "-I", "-B", str(HOOK), "--self-check"],

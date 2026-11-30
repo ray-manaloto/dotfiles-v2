@@ -1094,7 +1094,8 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
 
     # The fixtures splice this path into commands unquoted, so it must be a plain literal.
     base = tempfile.gettempdir()
-    if any(c.isspace() or c in SPECIAL_TARGET_CHARS or c in "$`\x27\x22" for c in base):
+    unsafe = SPECIAL_TARGET_CHARS | set(TARGET_END) | set("$`~\x27\x22")
+    if any(c.isspace() or c in unsafe for c in base):
         base = "/tmp"
     home = tempfile.mkdtemp(prefix="heredoc-hint-home-", dir=base)
     try:
