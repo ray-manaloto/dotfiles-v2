@@ -1478,10 +1478,39 @@ def _stage2_script_problem(repo_root: Path, words: list[str]) -> str | None:
     return None
 
 
+def _stage2_mask(command: str) -> str:
+    """Blank quoted text and `#` comments so operator checks only see real shell syntax (newlines kept)."""
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+                out.append(ch)
+            elif ch == "\\" and quote == '"' and i + 1 < len(command):
+                out.append("__")
+                i += 1
+            else:
+                out.append("_" if ch != "\n" else ch)
+        elif ch in "'\"":
+            quote = ch
+            out.append(ch)
+        elif ch == "#" and (i == 0 or command[i - 1] in " \t\n;"):
+            while i < len(command) and command[i] != "\n":
+                i += 1
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
     """("reject", why) | ("verifier", "") | ("script", "") | ("opaque", "") for one --run command."""
     stripped = command.strip()
-    flat = re.sub(r"\s*\n\s*", "; ", stripped)
+    flat = re.sub(r"\s*\n\s*", "; ", _stage2_mask(stripped))
     stmts = [p.strip() for p in re.split(r";", flat) if p.strip()]
     last_stmt = stmts[-1] if stmts else ""
     if re.fullmatch(
@@ -1493,7 +1522,10 @@ def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
         )
     for m in re.finditer(r"\|\|", last_stmt):
         rhs = last_stmt[m.end() :]
-        if not re.search(r"\bexit\s+(?:[1-9]\d*|\$)|\breturn\s+[1-9]|\bfalse\b", rhs):
+        if not re.search(
+            r"\bexit\s+(?:[1-9]\d*|\$)|\bexit\s*(?:$|;|\})|\breturn\s+[1-9]|\bfalse\b",
+            rhs,
+        ):
             return "reject", (
                 "a `||` fallback that does not fail (`|| true`, `|| echo ...`) hides the check's status; "
                 "use `|| exit 1` or drop it"

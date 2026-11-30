@@ -101,7 +101,8 @@ ambiguous and has produced live settings without owner approval.
         (`verification.red_run`). It is a reviewable red/green record, not a proof: flags such as `--exit-zero` or
         `--collect-only` on a recognised verifier are not inspected. This is the
         red/green requirement; tiers 1-2 are the cheap guard against the common mistakes.
-     The classification is a heuristic on the command text and one script file, not a proof; the reviewer still reads
+     The classification is a heuristic on the command text (quotes and comments are masked) and one script file, not a
+     proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →

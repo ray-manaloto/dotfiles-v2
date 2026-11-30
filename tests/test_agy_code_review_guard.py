@@ -1629,3 +1629,22 @@ def test_stage2_classifies_real_checks_after_an_echo_as_verifiers(
 ) -> None:
     kind, why = _load_guard()._stage2_command_class(repo, command)
     assert kind == "verifier", why
+
+
+@pytest.mark.parametrize(
+    ("command", "kind"),
+    [
+        ("grep -rE 'foo|bar' src", "verifier"),
+        ("pytest -k 'a||b'", "verifier"),
+        ("pytest # || true", "verifier"),
+        ("pytest || exit", "verifier"),
+        ('pytest || echo "exit 1"', "reject"),
+        ("pytest || echo ok # false", "reject"),
+        ('pytest; echo "a;b"', "reject"),
+    ],
+)
+def test_stage2_ignores_quoted_operators_and_comments(
+    repo: Path, command: str, kind: str
+) -> None:
+    got, why = _load_guard()._stage2_command_class(repo, command)
+    assert got == kind, why
