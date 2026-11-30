@@ -544,6 +544,9 @@ def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> N
     fake_bin, log = _write_cert_docker_stub(tmp_path)
     shipkit_stub = tmp_path / "shipkit-src"
     shipkit_stub.mkdir()
+    ssh_stub = fake_bin / "ssh"
+    ssh_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    ssh_stub.chmod(0o755)
     git_bin = fake_bin / "git"
     git_bin.write_text(
         "\n".join(
@@ -628,3 +631,153 @@ def test_cpp_cert_json_out_fails_closed_and_keeps_existing_file_on_cp_error(
     assert proc.returncode == 1
     assert "failed to copy JSON report" in proc.stderr
     assert jout.read_text(encoding="utf-8") == '{"previous": true}\n'
+
+
+def test_ubuntu_probes_k2_h2_and_json_out_failure_propagation(
+    tmp_path: Path,
+) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_txt = probes_sh.read_text(encoding="utf-8")
+    assert (
+        "static_assert(_LIBCPP_HARDENING_MODE == _LIBCPP_HARDENING_MODE_NONE)"
+        in probes_txt
+    )
+    assert '${a} == "0"' in probes_txt
+    assert "a -le 125" not in probes_txt
+
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    for name in ("zip", "unzip", "pkg-config", "xz", "tar"):
+        p = fake_bin / name
+        p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        p.chmod(0o755)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+
+    vcpkg_bin = fake_bin / "vcpkg"
+    vcpkg_bin.write_text(
+        "#!/bin/sh\necho 'error: unknown command: version'\nexit 1\n",
+        encoding="utf-8",
+    )
+    vcpkg_bin.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CLANGD": "/usr/bin/true",
+        "HOST_ARCH": "x86_64",
+        "HOST_BINFMT_X86": "no",
+    }
+    proc_k2_bad = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "K2",
+        ],
+        cwd=tmp_path,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_k2_bad.returncode == 1
+    assert "K2    FAIL" in proc_k2_bad.stdout, proc_k2_bad.stdout
+
+    vcpkg_bin.write_text(
+        "#!/bin/sh\necho 'vcpkg package management program version 2026-10-29'\nexit 0\n",
+        encoding="utf-8",
+    )
+    proc_k2_good = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "K2",
+        ],
+        cwd=tmp_path,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_k2_good.returncode == 0, proc_k2_good.stdout + proc_k2_good.stderr
+    assert "K2    PASS" in proc_k2_good.stdout, proc_k2_good.stdout
+
+    # Passing A3 must still exit non-zero when --json-out cannot be written.
+    proc_json_fail = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "A3",
+            "--json-out",
+            str(tmp_path / "missing-dir" / "out.json"),
+        ],
+        cwd=tmp_path,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_json_fail.returncode != 0
+    assert "A3    PASS" in proc_json_fail.stdout, proc_json_fail.stdout
+
+
+def test_cpp_cert_pc_unsets_docker_context(tmp_path: Path) -> None:
+    fake_bin, log = _write_cert_docker_stub(tmp_path)
+    docker_stub = fake_bin / "docker"
+    docker_stub.write_text(
+        docker_stub.read_text(encoding="utf-8").replace(
+            'printf "%s\\n" "$*" >>',
+            'printf "ctx=%s host=%s %s\\n" "${DOCKER_CONTEXT:-}" "${DOCKER_HOST:-}" "$*" >>',
+        ),
+        encoding="utf-8",
+    )
+    ssh_stub = fake_bin / "ssh"
+    ssh_stub.write_text("#!/bin/sh\necho no\n", encoding="utf-8")
+    ssh_stub.chmod(0o755)
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(tmp_path),
+            "DOCKER_CONTEXT": "desktop-linux",
+            "usage_target": "pc",
+            "usage_container": "existing-ct",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines
+    assert all(line.startswith("ctx= host=ssh://pc ") for line in lines), lines
+    cert_txt = CPP_CERT.read_text(encoding="utf-8")
+    assert (
+        'run_one_target pc env -u DOCKER_CONTEXT "DOCKER_HOST=ssh://${host}" docker'
+        in cert_txt
+    )

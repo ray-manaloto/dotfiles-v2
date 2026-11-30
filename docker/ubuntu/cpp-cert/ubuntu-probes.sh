@@ -622,38 +622,41 @@ fi
 want H1 && res H1 N/A "project rule: libc++ defaults to NONE (H2); project presets set _LIBCPP_HARDENING_MODE"
 
 if want H2; then
-	printf '#include <vector>\nint main(){std::vector<int> v(1); return v[5];}\n' >"${PROBE}/h.cpp"
+	printf '#include <vector>\nstatic_assert(_LIBCPP_HARDENING_MODE == _LIBCPP_HARDENING_MODE_NONE);\nint main(){std::vector<int> v{42}; return v[0] == 42 ? 0 : 1;}\n' >"${PROBE}/h_ctrl.cpp"
+	printf '#include <vector>\nint main(){std::vector<int> v(1); return v[5];}\n' >"${PROBE}/h_oob.cpp"
 	run_bin() {
 		"$1" >/dev/null 2>&1
 		echo $?
 	}
 	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/c++/v1/__config_site 2>/dev/null | awk '{print $3}')"
 	cbad=""
-	"${L}" -std=c++26 -stdlib=libc++ "${PROBE}/h.cpp" -o "${PROBE}/h_none" >/dev/null 2>&1 || cbad="${cbad} h0"
-	"${L}" -std=c++26 -stdlib=libc++ -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE "${PROBE}/h.cpp" -o "${PROBE}/h_ext" >/dev/null 2>&1 || cbad="${cbad} h1"
-	"${G}" -std=c++26 -D_GLIBCXX_ASSERTIONS "${PROBE}/h.cpp" -o "${PROBE}/h_gcc" >/dev/null 2>&1 || cbad="${cbad} h2"
+	"${L}" -std=c++26 -stdlib=libc++ "${PROBE}/h_ctrl.cpp" -o "${PROBE}/h_none" >/dev/null 2>&1 || cbad="${cbad} h0"
+	"${L}" -std=c++26 -stdlib=libc++ -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE "${PROBE}/h_oob.cpp" -o "${PROBE}/h_ext" >/dev/null 2>&1 || cbad="${cbad} h1"
+	"${G}" -std=c++26 -D_GLIBCXX_ASSERTIONS "${PROBE}/h_oob.cpp" -o "${PROBE}/h_gcc" >/dev/null 2>&1 || cbad="${cbad} h2"
 	a="$(run_bin "${PROBE}/h_none")"
 	b="$(run_bin "${PROBE}/h_ext")"
 	c="$(run_bin "${PROBE}/h_gcc")"
 	[[ ${ARCH} == "aarch64" ]] && tr_=133 trn=SIGTRAP || tr_=132 trn=SIGILL
-	if [[ -z ${cbad} && ${def} == "2" && ${a} -le 125 && ${b} == "${tr_}" && ${c} == "134" ]]; then
+	if [[ -z ${cbad} && ${def} == "2" && ${a} == "0" && ${b} == "${tr_}" && ${c} == "134" ]]; then
 		res H2 PASS "libc++ NONE(${def})=${a}; EXTENSIVE=${b}(${trn}); _GLIBCXX_ASSERTIONS=${c}(SIGABRT)"
 	else
-		res H2 FAIL "compile:${cbad:-ok}; def=${def} a=${a} b=${b}(want ${tr_}) c=${c}(want 134)"
+		res H2 FAIL "compile:${cbad:-ok}; def=${def} a=${a}(want 0) b=${b}(want ${tr_}) c=${c}(want 134)"
 	fi
 fi
 
 want K1 && res K1 N/A "triplets live in consumer repos (verified via --shipkit acceptance)"
 
 if want K2; then
-	kv="$(vcpkg version 2>&1 | head -1 || true)"
+	kv_rc=0
+	kv_out="$(vcpkg version 2>&1)" || kv_rc=$?
+	kv="$(printf '%s\n' "${kv_out}" | head -1)"
 	kmiss=""
 	for pt in zip unzip pkg-config xz tar; do
 		command -v "${pt}" >/dev/null 2>&1 || kmiss="${kmiss} ${pt}"
 	done
-	[[ ${kv} == *version* && -z ${kmiss} ]] &&
+	[[ ${kv_rc} -eq 0 && ${kv} == "vcpkg package management program version "* && -z ${kmiss} ]] &&
 		res K2 PASS "${kv}; OS prereqs present" ||
-		res K2 FAIL "${kv:-vcpkg missing}; missing:${kmiss:- none}"
+		res K2 FAIL "rc=${kv_rc} '${kv:-vcpkg missing}'; missing:${kmiss:- none}"
 fi
 
 # --- E. Editor ----------------------------------------------------------------
@@ -937,8 +940,9 @@ fi
 total=$((pass_cnt + fail_cnt + na_cnt))
 printf 'SUMMARY pass=%d fail=%d na=%d total=%d\n' "${pass_cnt}" "${fail_cnt}" "${na_cnt}" "${total}"
 
+json_rc=0
 if [[ -n ${json_out} ]]; then
-	python3 -I -B - "${results_jsonl}" "${json_out}" "${pass_cnt}" "${fail_cnt}" "${na_cnt}" "${ARCH}" "${IMAGE_BASE}" <<'PY'
+	python3 -I -B - "${results_jsonl}" "${json_out}" "${pass_cnt}" "${fail_cnt}" "${na_cnt}" "${ARCH}" "${IMAGE_BASE}" <<'PY' || json_rc=$?
 import json, sys
 from pathlib import Path
 
@@ -958,4 +962,4 @@ Path(sys.argv[2]).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf
 PY
 fi
 
-[[ ${total} -gt 0 && ${fail_cnt} -eq 0 ]]
+[[ ${json_rc} -eq 0 && ${total} -gt 0 && ${fail_cnt} -eq 0 ]]

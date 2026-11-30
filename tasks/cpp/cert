@@ -177,6 +177,8 @@ run_one_target() (
 	host_arch="$("${dcmd[@]}" info -f '{{.Architecture}}')"
 	if [[ ${label} == "pc" ]]; then
 		host_binfmt="$(ssh -o BatchMode=yes "${host}" 'test -e /proc/sys/fs/binfmt_misc/qemu-x86_64 && echo yes || echo no')"
+	elif [[ ${label} == "local" && "$(uname -s)" == "Linux" ]]; then
+		[[ -e /proc/sys/fs/binfmt_misc/qemu-x86_64 ]] && host_binfmt="yes" || host_binfmt="no"
 	fi
 
 	if [[ ${do_build} == "true" ]]; then
@@ -270,7 +272,7 @@ run_all_targets() {
 	log_pc="${_tmp_cert_dir}/pc.log"
 	log_mac="${_tmp_cert_dir}/mac.log"
 
-	run_one_target pc env "DOCKER_HOST=ssh://${host}" docker >"${log_pc}" 2>&1 &
+	run_one_target pc env -u DOCKER_CONTEXT "DOCKER_HOST=ssh://${host}" docker >"${log_pc}" 2>&1 &
 	pid_pc=$!
 	run_one_target mac env -u DOCKER_HOST docker --context desktop-linux >"${log_mac}" 2>&1 &
 	pid_mac=$!
@@ -290,7 +292,7 @@ run_all_targets() {
 }
 
 case "${target}" in
-pc) run_one_target pc env "DOCKER_HOST=ssh://${host}" docker ;;
+pc) run_one_target pc env -u DOCKER_CONTEXT "DOCKER_HOST=ssh://${host}" docker ;;
 mac) run_one_target mac env -u DOCKER_HOST docker --context desktop-linux ;;
 local) run_one_target local env docker ;;
 all) run_all_targets ;;
