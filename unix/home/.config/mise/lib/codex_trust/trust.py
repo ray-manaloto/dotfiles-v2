@@ -424,9 +424,13 @@ def _is_repo_managed_user_hook(
     if row.get("source") != "user":
         return False
     # Compare resolved paths so a symlinked CODEX_HOME (or /var vs /private/var) still matches.
-    if Path(source_path).resolve(strict=False) != (codex_home / "hooks.json").resolve(
-        strict=False
-    ):
+    try:
+        same = Path(source_path).resolve(strict=False) == (
+            codex_home / "hooks.json"
+        ).resolve(strict=False)
+    except OSError, RuntimeError:  # a symlink loop is a non-match, never a crash
+        return False
+    if not same:
         return False
     command = str(row.get("command") or "")
     event = row.get("eventName")

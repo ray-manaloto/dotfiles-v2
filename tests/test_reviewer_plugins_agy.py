@@ -354,3 +354,23 @@ def test_auth_failure_is_classified_from_the_full_output_not_the_excerpt(
         lib._json(["codex", "plugin", "list"])
     assert "authentication required" not in str(err.value)
     assert err.value.auth_required is True
+
+
+@pytest.mark.parametrize(
+    ("rows", "mps"),
+    [
+        ([{"enabled": True}], []),
+        ([{"id": ""}], []),
+        ([{"id": "a@b"}], [{"nme": "x"}]),
+        (["a@b"], []),
+    ],
+)
+def test_claude_rows_without_a_string_id_or_name_are_an_error(
+    monkeypatch, rows, mps
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(
+        lib, "_json", lambda argv: mps if "marketplace" in argv else rows
+    )
+    with pytest.raises(lib.StateError):
+        lib.claude_state("claude")

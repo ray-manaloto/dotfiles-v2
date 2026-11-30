@@ -755,3 +755,17 @@ def test_repo_managed_hook_source_path_is_compared_resolved(tmp_path: Path) -> N
     assert trust._is_repo_managed_user_hook(row, real, str(link / "hooks.json"))
     assert trust._is_repo_managed_user_hook(row, link, str(real / "hooks.json"))
     assert not trust._is_repo_managed_user_hook(row, real, str(tmp_path / "hooks.json"))
+
+
+def test_repo_managed_hook_symlink_loop_is_a_non_match(tmp_path: Path) -> None:
+    from codex_trust import trust
+
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    row = {
+        "source": "user",
+        "eventName": "preToolUse",
+        "command": "/shims/dcg --agent codex",
+    }
+    assert not trust._is_repo_managed_user_hook(row, tmp_path, str(loop / "hooks.json"))
+    assert not trust._is_repo_managed_user_hook(row, loop, str(tmp_path / "hooks.json"))
