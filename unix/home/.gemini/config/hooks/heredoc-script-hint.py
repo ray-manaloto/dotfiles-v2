@@ -819,6 +819,9 @@ def _redirect_targets(command: str) -> list[str | None]:
                 dynamic = dynamic or "$" in inner or "`" in inner
                 word.append(inner)
                 k = end + 1
+            elif ch == "\\" and k + 1 < n:
+                word.append(text[k + 1])  # `\x` is a literal `x`, as the shell reads it
+                k += 2
             else:
                 dynamic = dynamic or ch in "$`"
                 word.append(ch)
@@ -843,15 +846,20 @@ def find_home_truncate(command: str, home: str | None = None) -> tuple[str, str]
         if not target:
             continue
         if target == "~" or target.startswith("~/"):
-            target = home + target[1:]
-        if not target.startswith("/"):
-            continue  # relative or `~user`: dcg allows a relative target
-        path = os.path.normpath(target)
-        if path != home and not path.startswith(home + "/"):
+            raw = home + target[1:]
+        elif target.startswith("~"):
+            raw = os.path.expanduser(target)  # `~user/...`; dcg blocks it too
+        else:
+            raw = target
+        if not raw.startswith("/"):
+            continue  # relative (or unknown `~user`): dcg allows a relative target
+        norm = os.path.normpath(raw)
+        if norm != home and not norm.startswith(home + "/"):
             continue
-        if os.path.lexists(path):
+        # Check the raw path: `missing/../f` fails at `missing`, as it does for dcg.
+        if os.path.lexists(raw):
             return target, "exists"
-        if not os.path.isdir(os.path.dirname(path)):
+        if not os.path.isdir(os.path.dirname(raw)):
             return target, "no-parent"
     return None
 
@@ -860,16 +868,16 @@ def home_redirect_hint_text(target: str, reason: str, harness: str) -> str:
     why = (
         "already exists"
         if reason == "exists"
-        else "is in a directory that does not exist yet (a `mkdir -p` earlier in the same "
-        "command runs too late: dcg checks before anything runs)"
+        else "has no existing parent directory (a `mkdir -p` earlier in the same command "
+        "runs too late: dcg checks before anything runs)"
     )
     return (
         f"{HOOK_KEY}: this command truncates `{target}`, which {why}. dcg blocks a "
         "truncating redirect to an existing or parentless path under your home directory "
         "(core.filesystem:redirect-truncate-root-home), and rewording rarely helps. Write the "
-        f"file with {WRITE_TOOL[harness]}, append with `>>`, create the directory in an "
-        "earlier command, pipe into `dcg create-new <path>` for a new file, or redirect under "
-        "/tmp. This is a non-blocking hint; the command still goes through the normal guards."
+        f"file with {WRITE_TOOL[harness]}; or create the directory in an earlier, separate "
+        "command and then redirect (or pipe into `dcg create-new <path>`) to a path that does "
+        "not exist yet; or use `>>` when appending is what you mean; or redirect under /tmp. This is a non-blocking hint; the command still goes through the normal guards."
     )
 
 

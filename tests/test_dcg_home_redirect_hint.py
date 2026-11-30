@@ -58,13 +58,49 @@ def cases(h: Path) -> list[tuple[str, str | None]]:
         (f"cat <<'EOF'\necho a > {h}/dev/existing.txt\nEOF", None),  # heredoc body
         (f"diff <(ls) > {h}/dev/new.txt", None),
         ("echo a > $OUT/x", None),  # dynamic: the existing dynamic-path hint covers it
+        (
+            f"echo a > {h}/dev/nodir/../new.txt",
+            "no-parent",
+        ),  # raw path, as dcg checks it
+        (f"echo a > {h}/dev/exist\\ing.txt", "exists"),  # backslash escape
+        (f"echo a >&{h}/dev/existing.txt", "exists"),
+        (f"echo a <> {h}/dev/existing.txt", None),  # read-write open
+        (f"tee >({h}/x) </dev/null", None),  # output process substitution
+        (f"ls # > {h}/dev/existing.txt", None),  # comment
     ]
 
 
-def test_find_home_truncate(home: Path) -> None:
-    for cmd, reason in cases(home):
-        got = hint.find_home_truncate(cmd, home=str(home))
-        assert (got[1] if got else None) == reason, cmd
+CASE_IDS = range(24)
+
+
+@pytest.mark.parametrize("idx", CASE_IDS)
+def test_find_home_truncate(home: Path, idx: int) -> None:
+    cmd, reason = cases(home)[idx]
+    got = hint.find_home_truncate(cmd, home=str(home))
+    assert (got[1] if got else None) == reason, cmd
+
+
+def test_case_ids_cover_all(home: Path) -> None:
+    assert len(cases(home)) == len(CASE_IDS)
+
+
+def test_tilde_user_target(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        hint.os.path, "expanduser", lambda p: str(home) + p[len("~me") :]
+    )
+    got = hint.find_home_truncate("echo a > ~me/dev/existing.txt", home=str(home))
+    assert got == ("~me/dev/existing.txt", "exists")
+
+
+def test_post_tool_use_stays_quiet(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(home))
+    raw = json.dumps(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": f"echo a > {home}/dev/existing.txt"},
+        }
+    )
+    assert hint.run_hook(raw, "codex", "post-tool-use") == {}
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])
