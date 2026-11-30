@@ -4877,7 +4877,7 @@ def check_main_checkout_plan_pin(
         reasons.append(f".planning/{pin}/ does not exist")
     else:
         mtimes = [p.stat().st_mtime for p in plan_dir.rglob("*") if p.is_file()]
-        newest = max(mtimes, default=0.0)
+        newest = max(mtimes, default=plan_dir.stat().st_mtime)
         age_days = ((time.time() if now is None else now) - newest) / 86400
         if age_days > MAIN_PLAN_PIN_STALE_DAYS:
             reasons.append(
@@ -4888,6 +4888,7 @@ def check_main_checkout_plan_pin(
     if _PLAN_SLUG.fullmatch(slug) and _git_ok(
         main_root, "rev-parse", "-q", "--verify", branch
     ):
+        # Heuristic: squash-merged branches are not ancestors (missed); a branch with no commits yet is.
         for ref in ("refs/remotes/origin/main", "refs/heads/main"):
             if _git_ok(main_root, "merge-base", "--is-ancestor", branch, ref):
                 reasons.append(f"worktree branch wt/{slug} already landed")
