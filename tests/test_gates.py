@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -2010,10 +2011,19 @@ def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> 
     opencode = tmp_path / "unix/home/.config/opencode"
     opencode.mkdir(parents=True)
     shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
-    codex = tmp_path / "unix/home/.config/mise/assets/codex/team-defaults.toml"
+    codex = tmp_path / "unix/home/.config/mise/assets/codex/config-common.toml"
     private_value = "private-" + "transport-value"
-    with codex.open("a", encoding="utf-8") as handle:
-        handle.write(f'\n[mcp_servers.{server}]\ncommand = "{private_value}"\n')
+    # config-common.toml already declares the (disabled) openaiDeveloperDocs table: drop it so the
+    # appended table is the only declaration of `server` (a duplicate table is invalid TOML).
+    base = re.sub(
+        rf"\n\[mcp_servers\.{server}\]\n(?:[^\[\n][^\n]*\n|\n)*",
+        "\n",
+        codex.read_text(encoding="utf-8"),
+    )
+    codex.write_text(
+        f'{base}\n[mcp_servers.{server}]\ncommand = "{private_value}"\n',
+        encoding="utf-8",
+    )
     errors, message = doc_mod.check_mcp_policy(tmp_path)
     assert private_value not in "\n".join(errors)
     if decision is None:
@@ -2049,7 +2059,7 @@ def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
     [
         "unix/home/.config/opencode/opencode.json",
         # tomllib.loads("") is {}: an empty managed TOML must fail too.
-        "unix/home/.config/mise/assets/codex/mcp-fnox-policy.toml",
+        "unix/home/.config/mise/assets/codex/config-common.toml",
     ],
 )
 def test_mcp_policy_still_fails_on_empty_managed_file(
@@ -2202,7 +2212,7 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     root = Path(__file__).resolve().parents[1]
     assets = "unix/home/.config/mise/assets"
     shutil.copytree(root / assets, tmp_path / assets)
-    permissions = tmp_path / assets / "claude/permissions.json"
+    permissions = tmp_path / assets / "claude/settings-common.json"
     data = json.loads(permissions.read_text(encoding="utf-8"))
     data["deniedMcpServers"].remove({"serverName": "github"})
     permissions.write_text(json.dumps(data), encoding="utf-8")
@@ -2924,8 +2934,9 @@ def test_claude_ship_env_flags_managed_settings(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     assets = tmp_path / "unix/home/.config/mise/assets/claude"
     assets.mkdir(parents=True)
-    (assets / "env-common.json").write_text('{"env": {"CLAUDE_CODE_BRIEF": "1"}}')
-    (assets / "permissions.json").write_text('{"disableClaudeAiConnectors": true}')
+    (assets / "settings-common.json").write_text(
+        '{"env": {"CLAUDE_CODE_BRIEF": "1"}, "disableClaudeAiConnectors": true}'
+    )
     errors, msg = doc_mod.check_claude_ship_env(tmp_path)
     assert errors == [] and "not probed" in msg
     (assets / "bad.json").write_text(
@@ -3313,7 +3324,7 @@ def test_real_managed_claude_settings_keep_connectors_off() -> None:
     data = json.loads(
         (
             Path(__file__).resolve().parents[1]
-            / "unix/home/.config/mise/assets/claude/permissions.json"
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
         ).read_text()
     )
     assert data["disableClaudeAiConnectors"] is True
@@ -3537,7 +3548,7 @@ def _codex_policy() -> tuple[dict, dict, dict]:
     import tomllib
 
     defaults = tomllib.loads(
-        (root / "codex/team-defaults.toml").read_text(encoding="utf-8")
+        (root / "codex/config-common.toml").read_text(encoding="utf-8")
     )
     reviewer = json.loads((root / "reviewer-plugins.json").read_text(encoding="utf-8"))
     return policy, defaults, reviewer
@@ -4023,3 +4034,26 @@ def test_main_checkout_plan_pin_flags_missing_stale_and_landed(
     assert doc_mod.check_main_checkout_plan_pin(main)[0] == []
     monkeypatch.delenv("CI")
     assert doc_mod.main(["main-checkout-plan-pin"]) == 0  # warn-only exit code
+
+
+def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
+    tmp_path, monkeypatch
+) -> None:
+    """The check fails when a managed fragment loses either value and passes on the real repo."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    errors, _ = doc_mod.check_claude_model_routing(Path(__file__).resolve().parents[1])
+    assert errors == []
+    assets = tmp_path / "unix/home/.config/mise/assets/claude"
+    assets.mkdir(parents=True)
+    (assets / "a.json").write_text('{"advisorModel": "opus"}')
+    (assets / "b.json").write_text('{"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"}}')
+    errors, _ = doc_mod.check_claude_model_routing(tmp_path)
+    assert [e.split(" expected")[0] for e in errors] == [
+        "claude-model-routing: managed settings fragments advisorModel='opus',",
+        "claude-model-routing: managed settings fragments env.CLAUDE_CODE_SUBAGENT_MODEL='haiku',",
+    ], errors
+    (assets / "a.json").write_text('{"advisorModel": "fable"}')
+    (assets / "b.json").write_text('{"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}')
+    errors, _ = doc_mod.check_claude_model_routing(tmp_path)
+    assert errors == []

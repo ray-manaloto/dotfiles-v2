@@ -517,6 +517,11 @@ description = "Managed and live Claude settings never disable feature-flag fetch
 run = "python3 -I -B tasks/py/doctor_checks.py claude-ship-env"
 hint = "Remove the flagged env var / override; keep disableClaudeAiConnectors=true unless a connector is really needed; scope telemetry opt-outs to a single command. See docs/pr-shipping-protocol.md. Details: `mise run doctor:explain claude-ship-env`."
 
+[doctor.checks.claude-model-routing]
+description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Sonnet (env CLAUDE_CODE_SUBAGENT_MODEL)"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-model-routing"
+hint = "Set advisorModel=fable and env.CLAUDE_CODE_SUBAGENT_MODEL=sonnet in unix/home/.config/mise/assets/claude/settings-common.json, then `mise dot apply`. A subagent definition's own `model:` or the Agent tool's model parameter still wins over the env var. Details: `mise run doctor:explain claude-model-routing`."
+
 [doctor.checks.board-pc-only]
 description = "Boards are hosted only on pc: no board daemon, port-4100 listener, tailscale serve route, or local BOARD_URL on a Mac"
 run = "python3 -I -B tasks/py/doctor_checks.py board-pc-only"
