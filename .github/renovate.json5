@@ -116,18 +116,22 @@
     },
     {
       customType: "regex",
-      description: 'Updates apt pins ("apt:<pkg>" = "<version>" under [bootstrap.packages]) in the container mise configs via the deb datasource',
+      description: 'Updates apt pins ("apt:<pkg>" = "<version>" and per-arch "apt:<pkg>:<arch>" = { version = "<version>", os = "..." } under [bootstrap.packages]) in the container mise configs via the deb datasource',
       managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/config\\.container[^/]*\\.toml$/"],
       datasourceTemplate: "deb",
       versioningTemplate: "deb",
+      depTypeTemplate: "{{#if arch}}apt-{{arch}}{{else}}apt{{/if}}",
       // Default registry is the Ubuntu archive (suite and arch are lookup context only); LLVM packages override it below.
-      registryUrlTemplate: "https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64",
-      matchStrings: ['"apt:(?<depName>[^"]+)"\\s*=\\s*"(?<currentValue>[^"]+)"'],
+      registryUrlTemplate: '{{#if (equals arch "arm64")}}http://ports.ubuntu.com/ubuntu-ports?suite=stonking-updates&components=main,universe&binaryArch=arm64{{else}}https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64{{/if}}',
+      matchStrings: [
+        '(?:^|\\n)[ \\t]*"apt:(?<depName>[^":]+)"[ \\t]*=[ \\t]*"(?<currentValue>[^"]+)"',
+        '(?:^|\\n)[ \\t]*"apt:(?<depName>[^":]+):(?<arch>amd64|arm64)"[ \\t]*=[ \\t]*\\{[^\\n}]*\\bversion[ \\t]*=[ \\t]*"(?<currentValue>[^"]+)"[^\\n}]*\\}',
+      ],
     },
   ],
   packageRules: [
     {
-      description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Remove this rule once #48216 ships in the Renovate release in use.",
+      description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Until #48216 ships in the Renovate release in use, `mise run deps:apt-pin` (on demand and via the scheduled update pipeline from the update-egm plan) is the bump path; remove this rule once #48216 ships.",
       matchDatasources: ["deb"],
       enabled: false,
     },
@@ -155,6 +159,12 @@
       matchPackageNames: ["ubuntu"],
       matchUpdateTypes: ["major", "minor"],
       automerge: false,
+    },
+    {
+      description: "Mirror mise's global minimum_release_age = 1h on deb pins; deb indices carry no per-version release timestamps, so timestamp-optional lets apt.llvm.org (and Ubuntu once #48216 ships) update instead of holding forever.",
+      matchDatasources: ["deb"],
+      minimumReleaseAge: "1 hour",
+      minimumReleaseAgeBehaviour: "timestamp-optional",
     },
     {
       description: "Group every mise pin that mise-version-parity checks (Dockerfile, CI, vm:up, pc:up, min_version, env:doctor, AGENTS.md) into one PR",

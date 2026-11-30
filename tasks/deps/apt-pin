@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+#MISE description="Resolve and check or rewrite exact amd64/arm64 apt pins in config.container*.toml inside throwaway ubuntu:26.10 containers"
+#USAGE flag "--repo <path>" help="Repository root (default: this repository)"
+#USAGE flag "--check" help="Exit non-zero on drift or non-exact pins without modifying files"
+#USAGE flag "--file <path>" var=#true help="Filter to specific config.container*.toml path(s) (repeatable)"
+#USAGE flag "--package <name>" var=#true help="Filter to specific apt package name(s) (repeatable)"
+#USAGE flag "--json" help="Emit schema-validated AptPinResponse JSON"
+#USAGE flag "--docker-context <name>" help="Docker context to use for throwaway ubuntu containers"
+#USAGE flag "--no-cache" help="Bypass acu-trial apt cache proxy on pc:3142 even when reachable"
+#USAGE flag "--allow-downgrade" help="Allow rewriting an exact pin to an older candidate version"
+#USAGE flag "--state-dir <path>" help="Override state directory for JSONL logs"
+#USAGE flag "--write-log" help="Append structured JSONL log to state directory"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
+lib_dir="${repo_root}/unix/home/.config/mise/lib"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+
+if [[ ! -x ${venv_py} ]]; then
+	echo "deps:apt-pin: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+if [[ ${1:-} == "--help" || ${1:-} == "-h" ]]; then
+	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_apt_pin.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" --help
+fi
+
+target_repo="${repo_root}"
+if [[ -n ${usage_repo:-} ]]; then
+	case "${usage_repo}" in
+	/*) target_repo="${usage_repo}" ;;
+	*) target_repo="${caller_cwd}/${usage_repo}" ;;
+	esac
+fi
+
+args=(--repo "${target_repo}")
+[[ ${usage_check:-false} == "true" ]] && args+=(--check)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ -n ${usage_docker_context:-} ]] && args+=(--docker-context "${usage_docker_context}")
+[[ ${usage_no_cache:-false} == "true" ]] && args+=(--no-cache)
+[[ ${usage_allow_downgrade:-false} == "true" ]] && args+=(--allow-downgrade)
+if [[ -n ${usage_state_dir:-} ]]; then
+	case "${usage_state_dir}" in
+	/*) args+=(--state-dir "${usage_state_dir}") ;;
+	*) args+=(--state-dir "${caller_cwd}/${usage_state_dir}") ;;
+	esac
+fi
+[[ ${usage_write_log:-false} == "true" ]] && args+=(--write-log)
+
+split_flag() {
+	local flag="$1" values="$2" item
+	[[ -n ${values} ]] || return 0
+	while IFS= read -r -d '' item; do
+		args+=("${flag}" "${item}")
+	done < <("${venv_py}" -I -B -c 'import shlex, sys; sys.stdout.write("".join(v + "\0" for v in shlex.split(sys.argv[1])))' "${values}")
+}
+split_flag --file "${usage_file:-}"
+split_flag --package "${usage_package:-}"
+
+exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_apt_pin.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"

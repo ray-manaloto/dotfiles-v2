@@ -70,6 +70,42 @@ Pins must stay in the form `"apt:<pkg>" = "<version>"` under
   not automerged, because it needs re-pinned apt packages. Digest updates for the
   current release are automerged.
 
+### Bump paths and `deps:apt-pin`
+
+- **LLVM (`apt.llvm.org`)**: Renovate's `deb` customManager handles daily/grouped
+  `llvm-23` updates directly, with `minimumReleaseAge: "1 hour"` and
+  `minimumReleaseAgeBehaviour: "timestamp-optional"` matching mise's global
+  `minimum_release_age = "1h"`.
+- **Ubuntu archive (`stonking`)**: Renovate skips Ubuntu archive lookups while
+  [renovatebot/renovate#48216](https://github.com/renovatebot/renovate/pull/48216)
+  (SHA512 `InRelease` support) is open. Until `#48216` ships in the Renovate
+  release in use, **`mise run deps:apt-pin`** (run on demand, and invoked by
+  the scheduled update pipeline from the `update-egm` plan) is the bump path.
+  Once `#48216` ships, remove the Ubuntu-disabled `packageRules` entry in
+  [`.github/renovate.json5`](../.github/renovate.json5) so Renovate bumps
+  Ubuntu archive pins automatically too.
+- **How `deps:apt-pin` works**: it reads the pinned `ubuntu:26.10@sha256:...`
+  image from [`docker/ubuntu/Dockerfile`](../docker/ubuntu/Dockerfile), verifies
+  any declared `[bootstrap.apt.sources.*]` keys by OpenPGP fingerprint, resolves
+  `apt-cache policy` candidates inside throwaway `-e container=docker`
+  containers for both `amd64` and `arm64` (probing `acu-trial` on `pc:3142`
+  first when reachable), and rewrites exact pins atomically in
+  `config.container*.toml` (`mise` does not lock `[bootstrap.packages]`).
+- **Per-arch skew & exact-pin guard**: matching candidates across both arches
+  stay `"apt:<pkg>" = "<ver>"`; packages whose candidate differs by arch split
+  into `"apt:<pkg>:amd64" = { version = "...", os = "linux/x64" }` and
+  `"apt:<pkg>:arm64" = { version = "...", os = "linux/arm64" }` (and collapse
+  back once versions align again). Both forms match Renovate's `deb` manager.
+  The `container-apt-pins` hk step and `mise doctor project` check fail if any
+  `config.container*.toml` uses `"latest"` or any non-exact value.
+
+```sh
+mise run deps:apt-pin --check              # exit non-zero on drift or non-exact pins
+mise run deps:apt-pin                      # update pins in place across amd64 & arm64
+mise run deps:apt-pin --file config.container.toml --package curl --json
+mise run deps:apt-pin --no-cache           # bypass pc:3142 acu-trial cache
+```
+
 ## Verify locally
 
 ```sh

@@ -1,0 +1,438 @@
+"""Cyclopts-backed CLI entrypoint for `mise run deps:apt-pin`."""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Annotated
+
+import cyclopts
+import orjson
+
+from deps_apt_pin.resolver import (
+    AptPinDockerError,
+    AptPinKeyError,
+    AptPinResolveError,
+    find_ca_bundle,
+    parse_dockerfile_ubuntu_image,
+    prepare_extra_sources,
+    probe_apt_cache_url,
+    resolve_for_spans,
+)
+from deps_apt_pin.rewriter import (
+    AptPinConfigError,
+    AptPinDowngradeError,
+    list_container_config_files,
+    parse_config_apt_pins,
+    plan_and_rewrite_file,
+)
+from dotfiles_py.generated.deps_apt_pin_schema import (
+    AptPinAction,
+    AptPinErrorCode,
+    AptPinErrorEntry,
+    AptPinItem,
+    AptPinResponse,
+    AptPinReturnCode,
+    AptPinReturnEntry,
+    AptPinStatus,
+    AptPinSummary,
+)
+from dotfiles_py.logging import configure_logging, get_logger
+from dotfiles_py.time_ns import now_ns_pair
+
+logger = get_logger("deps_apt_pin")
+
+
+def resolve_apt_pin_state_dir(override: Path | None = None) -> Path:
+    """Resolve `$XDG_STATE_HOME/dotfiles-v2` cleanly."""
+    if override is not None:
+        return override
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = (
+        Path(os.path.expanduser(xdg_state))
+        if xdg_state
+        else Path.home() / ".local" / "state"
+    )
+    return base / "dotfiles-v2"
+
+
+def _configure_logging(
+    state_dir: Path | None,
+    *,
+    json_mode: bool,
+    write_log: bool,
+) -> None:
+    resolved = resolve_apt_pin_state_dir(state_dir)
+    jsonl_path = (resolved / "deps-apt-pin.log.jsonl") if write_log else None
+    configured = configure_logging(
+        jsonl_path=jsonl_path,
+        level=logging.WARNING if json_mode else logging.INFO,
+        file_level=logging.INFO,
+        logger_name="deps_apt_pin",
+    )
+    if json_mode:
+        for handler in configured.handlers:
+            if isinstance(handler, logging.StreamHandler) and not isinstance(
+                handler, logging.FileHandler
+            ):
+                handler.setLevel(logging.WARNING)
+
+
+def _normalize_multi_filters(values: Sequence[str] | None) -> list[str]:
+    out: list[str] = []
+    if not values:
+        return out
+    for raw in values:
+        for part in str(raw).split(","):
+            tok = part.strip()
+            if tok:
+                out.append(tok)
+    return out
+
+
+def _build_response(
+    *,
+    repo_root: Path,
+    base_image: str | None,
+    check_only: bool,
+    apt_cache_used: bool,
+    files_checked: int,
+    files_modified: int,
+    items: list[AptPinItem],
+    errors: list[AptPinErrorEntry],
+) -> AptPinResponse:
+    ts, ns = now_ns_pair()
+    current_cnt = sum(1 for i in items if i.status == AptPinStatus.CURRENT)
+    updated_cnt = sum(1 for i in items if i.status == AptPinStatus.UPDATED)
+    drifted_cnt = sum(
+        1 for i in items if i.status in {AptPinStatus.DRIFTED, AptPinStatus.SKEWED}
+    )
+    skewed_cnt = sum(
+        1
+        for i in items
+        if i.candidate_amd64 is not None
+        and i.candidate_arm64 is not None
+        and i.candidate_amd64 != i.candidate_arm64
+    )
+    errors_cnt = len(errors) + sum(1 for i in items if i.status == AptPinStatus.ERROR)
+
+    if errors:
+        rc = 2
+        ret_code = AptPinReturnCode.RET_ERROR
+    elif check_only and any(i.action != AptPinAction.UNCHANGED for i in items):
+        rc = 1
+        ret_code = AptPinReturnCode.RET_DRIFT
+    elif updated_cnt > 0:
+        rc = 0
+        ret_code = AptPinReturnCode.RET_UPDATED
+    else:
+        rc = 0
+        ret_code = AptPinReturnCode.RET_OK
+
+    returns = [AptPinReturnEntry(code=ret_code)]
+    summary = AptPinSummary(
+        files_checked=files_checked,
+        files_modified=files_modified,
+        total=len(items),
+        current=current_cnt,
+        updated=updated_cnt,
+        drifted=drifted_cnt,
+        skewed=skewed_cnt,
+        errors_count=errors_cnt,
+        timestamp=ts,
+        timestamp_unix_ns=ns,
+        errors=errors,
+        returns=returns,
+    )
+    return AptPinResponse(
+        command="deps:apt-pin",
+        repo_root=str(repo_root),
+        base_image=base_image,
+        check_only=check_only,
+        apt_cache_used=apt_cache_used,
+        rc=rc,
+        summary=summary,
+        items=items,
+        timestamp=ts,
+        timestamp_unix_ns=ns,
+        errors=errors,
+        returns=returns,
+    )
+
+
+def run_apt_pin(
+    repo_root: Path,
+    *,
+    check_only: bool = False,
+    files: Sequence[str] | None = None,
+    packages: Sequence[str] | None = None,
+    docker_context: str | None = None,
+    no_cache: bool = False,
+    allow_downgrade: bool = False,
+) -> AptPinResponse:
+    """Resolve and check or rewrite `apt:*` pins across container mise configs."""
+    resolved_root = repo_root.resolve()
+    file_filters = _normalize_multi_filters(files)
+    pkg_filters_list = _normalize_multi_filters(packages)
+    pkg_filter = set(pkg_filters_list) if pkg_filters_list else None
+
+    errors: list[AptPinErrorEntry] = []
+    items: list[AptPinItem] = []
+    base_image: str | None = None
+    apt_cache_used = False
+    files_checked = 0
+    files_modified = 0
+
+    try:
+        base_image = parse_dockerfile_ubuntu_image(
+            resolved_root / "docker" / "ubuntu" / "Dockerfile"
+        )
+    except AptPinResolveError as exc:
+        errors.append(
+            AptPinErrorEntry(code=AptPinErrorCode.ERR_RESOLVE_FAILED, message=str(exc))
+        )
+        return _build_response(
+            repo_root=resolved_root,
+            base_image=None,
+            check_only=check_only,
+            apt_cache_used=False,
+            files_checked=0,
+            files_modified=0,
+            items=items,
+            errors=errors,
+        )
+
+    target_files = list_container_config_files(resolved_root, file_filters)
+    if not target_files:
+        detail_msg = (
+            f"no config.container*.toml matched --file {file_filters!r}"
+            if file_filters
+            else "no unix/home/.config/mise/config.container*.toml files found"
+        )
+        errors.append(
+            AptPinErrorEntry(
+                code=AptPinErrorCode.ERR_INVALID_INPUT,
+                message=detail_msg,
+            )
+        )
+        return _build_response(
+            repo_root=resolved_root,
+            base_image=base_image,
+            check_only=check_only,
+            apt_cache_used=False,
+            files_checked=0,
+            files_modified=0,
+            items=items,
+            errors=errors,
+        )
+
+    apt_cache_url = None if no_cache else probe_apt_cache_url()
+    ca_bundle = find_ca_bundle()
+    key_cache: dict[tuple[str, tuple[str, ...]], str] = {}
+    matched_packages: set[str] = set()
+
+    for cfg_path in target_files:
+        rel = cfg_path.relative_to(resolved_root).as_posix()
+        files_checked += 1
+        try:
+            raw_text = cfg_path.read_text(encoding="utf-8")
+            spans = parse_config_apt_pins(raw_text, rel)
+            filtered_spans = (
+                [s for s in spans if s.package in pkg_filter]
+                if pkg_filter is not None
+                else spans
+            )
+            matched_packages.update(s.package for s in filtered_spans)
+            if not filtered_spans:
+                continue
+
+            extra_sources = prepare_extra_sources(raw_text, rel, key_cache=key_cache)
+            candidates, used_cache = resolve_for_spans(
+                image=base_image,
+                spans=filtered_spans,
+                extra_sources=extra_sources,
+                apt_cache_url=apt_cache_url,
+                docker_context=docker_context,
+                ca_bundle=ca_bundle,
+            )
+            apt_cache_used = apt_cache_used or used_cache
+            file_items, modified = plan_and_rewrite_file(
+                cfg_path,
+                rel,
+                candidates,
+                package_filter=pkg_filter,
+                check_only=check_only,
+                allow_downgrade=allow_downgrade,
+            )
+            items.extend(file_items)
+            if modified:
+                files_modified += 1
+        except AptPinConfigError as exc:
+            errors.append(
+                AptPinErrorEntry(
+                    code=AptPinErrorCode.ERR_CONFIG_PARSE, message=str(exc)
+                )
+            )
+        except AptPinKeyError as exc:
+            errors.append(
+                AptPinErrorEntry(
+                    code=AptPinErrorCode.ERR_KEY_FINGERPRINT, message=str(exc)
+                )
+            )
+        except AptPinDockerError as exc:
+            errors.append(
+                AptPinErrorEntry(
+                    code=AptPinErrorCode.ERR_DOCKER_FAILED, message=str(exc)
+                )
+            )
+        except AptPinDowngradeError as exc:
+            errors.append(
+                AptPinErrorEntry(
+                    code=AptPinErrorCode.ERR_DOWNGRADE_REFUSED, message=str(exc)
+                )
+            )
+        except AptPinResolveError as exc:
+            errors.append(
+                AptPinErrorEntry(
+                    code=AptPinErrorCode.ERR_RESOLVE_FAILED, message=str(exc)
+                )
+            )
+        except OSError as exc:
+            errors.append(
+                AptPinErrorEntry(code=AptPinErrorCode.ERR_IO_FAILURE, message=str(exc))
+            )
+
+    if pkg_filter is not None and not errors:
+        unmatched = sorted(pkg_filter - matched_packages)
+        if unmatched:
+            errors.append(
+                AptPinErrorEntry(
+                    code=AptPinErrorCode.ERR_INVALID_INPUT,
+                    message=f"package(s) not declared in selected files: {unmatched}",
+                )
+            )
+
+    return _build_response(
+        repo_root=resolved_root,
+        base_image=base_image,
+        check_only=check_only,
+        apt_cache_used=apt_cache_used,
+        files_checked=files_checked,
+        files_modified=files_modified,
+        items=items,
+        errors=errors,
+    )
+
+
+def _emit_json(resp: AptPinResponse) -> None:
+    sys.stdout.write(orjson.dumps(resp.model_dump(mode="json")).decode("utf-8") + "\n")
+
+
+def _emit_human(resp: AptPinResponse) -> None:
+    s = resp.summary
+    sys.stdout.write(
+        f"deps:apt-pin image={resp.base_image or '-'} files={s.files_checked} "
+        f"modified={s.files_modified} total={s.total} current={s.current} "
+        f"updated={s.updated} drifted={s.drifted} skewed={s.skewed} "
+        f"errors={s.errors_count} cache={resp.apt_cache_used} check={resp.check_only}\n"
+    )
+    for item in resp.items:
+        cur = (
+            item.current_amd64
+            if item.current_amd64 == item.current_arm64
+            else f"amd64={item.current_amd64 or '-'},arm64={item.current_arm64 or '-'}"
+        )
+        cand = (
+            item.candidate_amd64
+            if item.candidate_amd64 == item.candidate_arm64
+            else f"amd64={item.candidate_amd64 or '-'},arm64={item.candidate_arm64 or '-'}"
+        )
+        note_part = f" ({item.note})" if item.note else ""
+        if item.action != AptPinAction.UNCHANGED or item.status != AptPinStatus.CURRENT:
+            sys.stdout.write(
+                f"  [{item.status.value}/{item.action.value}] {item.file_path} "
+                f"{item.package}: {cur} -> {cand}{note_part}\n"
+            )
+    for err in resp.errors:
+        sys.stderr.write(f"  [error:{err.code.value}] {err.message or ''}\n")
+
+
+def _build_app() -> cyclopts.App:
+    app = cyclopts.App(
+        name="deps-apt-pin",
+        help="Resolve exact amd64/arm64 apt package pins inside throwaway ubuntu containers.",
+        version_flags=(),
+    )
+
+    @app.default
+    def apt_pin_cmd(
+        *,
+        repo: Annotated[Path | None, cyclopts.Parameter(name="--repo")] = None,
+        check: Annotated[bool, cyclopts.Parameter(name="--check", negative="")] = False,
+        file: Annotated[
+            list[str] | None, cyclopts.Parameter(name="--file", negative="")
+        ] = None,
+        package: Annotated[
+            list[str] | None, cyclopts.Parameter(name="--package", negative="")
+        ] = None,
+        json_out: Annotated[
+            bool, cyclopts.Parameter(name="--json", negative="")
+        ] = False,
+        docker_context: Annotated[
+            str | None, cyclopts.Parameter(name="--docker-context")
+        ] = None,
+        no_cache: Annotated[
+            bool, cyclopts.Parameter(name="--no-cache", negative="")
+        ] = False,
+        allow_downgrade: Annotated[
+            bool, cyclopts.Parameter(name="--allow-downgrade", negative="")
+        ] = False,
+        state_dir: Annotated[
+            Path | None, cyclopts.Parameter(name="--state-dir")
+        ] = None,
+        write_log: Annotated[
+            bool, cyclopts.Parameter(name="--write-log", negative="")
+        ] = False,
+    ) -> int:
+        """Resolve and check or update apt:* pins across config.container*.toml."""
+        _configure_logging(state_dir, json_mode=json_out, write_log=write_log)
+        resp = run_apt_pin(
+            repo or Path.cwd().resolve(),
+            check_only=check,
+            files=file,
+            packages=package,
+            docker_context=docker_context,
+            no_cache=no_cache,
+            allow_downgrade=allow_downgrade,
+        )
+        logger.info(
+            "deps_apt_pin_complete",
+            rc=resp.rc,
+            files_checked=resp.summary.files_checked,
+            files_modified=resp.summary.files_modified,
+            total=resp.summary.total,
+            drifted=resp.summary.drifted,
+            updated=resp.summary.updated,
+            skewed=resp.summary.skewed,
+            apt_cache_used=resp.apt_cache_used,
+        )
+        if json_out:
+            _emit_json(resp)
+        else:
+            _emit_human(resp)
+        return resp.rc
+
+    return app
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    app = _build_app()
+    result = app(argv, result_action="return_value")
+    return result if isinstance(result, int) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
