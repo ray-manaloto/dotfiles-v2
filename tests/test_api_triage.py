@@ -300,6 +300,28 @@ esac
 """
 
 
+def _example_task(tmp_path: Path) -> tuple[Path, Path]:
+    """Install FAKE_GH in a bin dir and a copy of the task aimed at example/repo.
+
+    The copy resolves repo_root from its own location, so point it back at the checkout.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    text = TASK.read_text().replace(
+        'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
+    )
+    script = tmp_path / "triage"
+    script.write_text(
+        text.replace(
+            'repo_root="$(cd "${script_dir}/../.." && pwd -P)"', f'repo_root="{ROOT}"'
+        )
+    )
+    return bin_dir, script
+
+
 @pytest.mark.parametrize(
     ("fail_on", "step"),
     [
@@ -321,11 +343,7 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
 ) -> None:
     # "^never$" keeps every call working but gives the artifact a run from another workflow.
     run_json = {"path": ".github/workflows/other.yml"} if fail_on == "^never$" else None
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    gh = bin_dir / "gh"
-    gh.write_text(FAKE_GH)
-    gh.chmod(0o755)
+    bin_dir, script = _example_task(tmp_path)
     base, head = "b" * 40, "a" * 40
     name = f"openai-review-auto-7-{base}-{head}-ready"
     artifact = json.dumps(
@@ -362,22 +380,13 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
         "ZIP": str(tmp_path / "missing.zip"),
         "CLOSED_PR": str(tmp_path / "closed.json"),
     }
-    text = TASK.read_text().replace(
-        'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
-    )
-    script = tmp_path / "triage"
-    # The copy resolves repo_root from its own location; point it back at the checkout.
-    script.write_text(
-        text.replace(
-            'repo_root="$(cd "${script_dir}/../.." && pwd -P)"', f'repo_root="{ROOT}"'
-        )
-    )
     proc = subprocess.run(
         ["bash", str(script)], env=env, capture_output=True, text=True, check=False
     )
     assert f"{step}; reviewing locally (dry run, no OpenAI request)" in proc.stdout, (
         proc.stderr
     )
+    assert proc.stdout.count("reviewing locally") == 1
     # Reached the local path: the collect pass declined the (now closed) PR without spending.
     assert proc.returncode == 3 and "nothing spent" in proc.stdout
 
@@ -424,12 +433,7 @@ def test_summarize_refuses_a_malformed_file(tmp_path) -> None:
 def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
     tmp_path, tamper
 ) -> None:
-
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    gh = bin_dir / "gh"
-    gh.write_text(FAKE_GH)
-    gh.chmod(0o755)
+    bin_dir, script = _example_task(tmp_path)
     base, head = "b" * 40, "a" * 40
     name = f"openai-review-auto-7-{base}-{head}-ready"
     created = "2026-11-29T10:00:00Z"
@@ -461,14 +465,6 @@ def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
                 | tamper
             ),
         )
-    text = TASK.read_text().replace(
-        'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
-    )
-    text = text.replace(
-        'repo_root="$(cd "${script_dir}/../.." && pwd -P)"', f'repo_root="{ROOT}"'
-    )
-    script = tmp_path / "triage"
-    script.write_text(text)
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "HOME": str(tmp_path),
@@ -544,3 +540,34 @@ def test_summarize_refuses_a_malformed_omitted_count(tmp_path) -> None:
     for bad in ("3", -1, True, 1.5):
         path.write_text(json.dumps({"findings": [], "omitted": bad}))
         assert replay.summarize(path) == 2
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "cost"),
+    [("true", "dry run, no OpenAI request"), ("false", "paid, up to $1.0")],
+)
+def test_local_flag_prints_the_cost_line_once(tmp_path, dry_run, cost) -> None:
+    # --local skips the CI lookup, so any artifact or run call fails loudly; the collect pass
+    # then declines the (now closed) PR at $0, so the paid variant spends nothing.
+    bin_dir, script = _example_task(tmp_path)
+    (tmp_path / "closed.json").write_text(json.dumps(pr("closed")))
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "usage_pr": "7",
+        "usage_local": "true",
+        "usage_dry_run": dry_run,
+        "FAIL_ON": "actions/",
+        "BASE": "b" * 40,
+        "HEAD": "a" * 40,
+        "CLOSED_PR": str(tmp_path / "closed.json"),
+    }
+    proc = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, check=False
+    )
+    line = f"--local; reviewing locally ({cost})"
+    assert proc.stdout.count(line) == 1, (proc.stdout, proc.stderr)
+    assert proc.stdout.count("reviewing locally") == 1
+    assert "CI review lookup" not in proc.stdout + proc.stderr
+    assert proc.returncode == 3 and "nothing spent" in proc.stdout
