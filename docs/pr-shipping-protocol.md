@@ -56,7 +56,7 @@ ambiguous and has produced live settings without owner approval.
       finding when every count is 0; a nonzero critical/high/medium count in one is a finding and needs a trailing
       `-- fixed <sha>` or `-- rejected: <reason>`. The Open line accepts markdown emphasis (`**Open CRITICAL/HIGH/MEDIUM:** 0`),
       and text after its count is checked as a finding. A `fixed <sha>` on a critical/high/medium finding must name a
-      commit that exists in the repository (`git cat-file -e <sha>^{commit}`).
+      commit that resolves in the repository (`git rev-parse --verify <sha>^{commit}`) and is an ancestor of the reviewed head. Also findings: `[sec: HIGH]`, `[**HIGH**]`, `HIGH/MEDIUM:`, a table cell that is a severity word, and any non-header line under a severity heading until a heading of equal or shallower depth.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
       --summary ...`) and Stage 2 (`--verify --run ... --proof ...`; the `--run` command must exit 0, and a failed
       `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).

@@ -101,18 +101,30 @@ REVIEW_ROUND_RE = re.compile(
 )
 _REVIEW_SEV = r"(critical|high|medium|important|major|blocker|low|nit)"
 _REVIEW_SEV_WORD = r"(?:critical|high|medium|important|major|blocker|low|nit)"
+_REVIEW_SEV_MORE = r"(?:\s*[/,&]\s*" + _REVIEW_SEV_WORD + r")*"
 _REVIEW_ID = r"\(?[A-Za-z]{0,2}\d+[.:)]?\s+"  # a reviewer's finding id such as `F3 `, `M2 `, `N1 `
 # A finding is a line with a severity as `[sev]` or `(sev)` anywhere, or as a leading label: after an optional
 # list marker, heading hashes, id and emphasis, `HIGH:`, `HIGH -`, `**High:**`, `**High** -`, `| high |`.
 # The bare form `- High cli.py:3` / `F3 HIGH cli.py:3` (only whitespace after the word) needs a list marker or id.
-REVIEW_BRACKET_RE = re.compile(r"[\[(]" + _REVIEW_SEV + r"[\])]", re.IGNORECASE)
+_REVIEW_BRACKET_TOKEN = r"[\w-]{1,20}"
+REVIEW_BRACKET_RE = re.compile(
+    r"[\[(]\s*(?:"
+    + _REVIEW_BRACKET_TOKEN
+    + r"\s*[:,/=]\s*)*"
+    + _REVIEW_SEV
+    + r"(?:\s*[:,/=]\s*"
+    + _REVIEW_BRACKET_TOKEN
+    + r")*\s*[\])]",
+    re.IGNORECASE,
+)
 REVIEW_LABEL_RES = (
     re.compile(
         r"^\s*(?:>\s*)?(?:#{1,6}\s+|[-*+|]\s*|\d+[.)]\s*)?(?:"
         + _REVIEW_ID
         + r")?[*_]*"
         + _REVIEW_SEV
-        + r"[*_]*(?:\s*[:|]|\s+[-–—]+\s|\s*[–—])",
+        + _REVIEW_SEV_MORE
+        + r"[*_]*(?:\s*[:|\uff1a]|\s+[-–—]+\s|\s*[–—])",
         re.IGNORECASE,
     ),
     re.compile(
@@ -129,9 +141,9 @@ REVIEW_LABEL_RES = (
 REVIEW_FINDING_RES = (REVIEW_BRACKET_RE, *REVIEW_LABEL_RES)
 # `### HIGH` (a heading that is only a severity) makes each list item under it a finding of that severity.
 REVIEW_HEADING_SEV_RE = re.compile(
-    r"^\s{0,3}#{1,6}\s+[*_]*(?:severity\s*[:=-]?\s*)?"
+    r"^\s{0,3}#{1,6}\s+[^\w\s]*\s*[*_]*(?:severity\s*[:=-]?\s*)?"
     + _REVIEW_SEV
-    + r"[*_]*(?:\s*[:(\[]|\s+(?:severity|priority|findings?|issues?)\b|[*_\s]*$)",
+    + r"[*_]*(?:\s*[:(\[]|[-\s]+(?:severity|priority|risk|findings?|issues?)\b|\s+and\s|[*_\s]*$)",
     re.IGNORECASE,
 )
 # `- **F3** HIGH x`, `- F3 - HIGH - x`, `- (F3, high) x`, `- id=3 sev=HIGH x`: up to two short tokens (one with a
@@ -843,7 +855,16 @@ def _line_severities(
 
     `any_word` (text trailing an Open line) counts any critical/high/medium word as a finding.
     """
-    sevs = {found.group(1).lower() for found in REVIEW_BRACKET_RE.finditer(line)}
+    line = re.sub(r"\s+", " ", line.strip())
+    sevs = {
+        found.group(1).lower()
+        for found in REVIEW_BRACKET_RE.finditer(re.sub(r"[*_`]", "", line))
+    }
+    if line.startswith("|"):
+        for cell in line.strip("|").split("|"):
+            word = re.sub(r"[*_`\s]", "", cell).lower()
+            if re.fullmatch(_REVIEW_SEV_WORD, word):
+                sevs.add(word)
     if any_word:
         sevs |= {m.group(1).lower() for m in REVIEW_ANY_IMPORTANT_RE.finditer(line)}
     line = line[
@@ -859,7 +880,10 @@ def _line_severities(
     for pattern in REVIEW_LABEL_RES:
         found = pattern.match(norm)
         if found:
-            sevs.add(found.group(1).lower())
+            sevs |= {
+                m.group(0).lower()
+                for m in re.finditer(_REVIEW_SEV_WORD, found.group(0), re.IGNORECASE)
+            }
     if not sevs:
         plain = re.sub(r"[*_`]", "", line).strip()
         plain = re.sub(
@@ -872,7 +896,20 @@ def _line_severities(
             sevs.add(loose.group(1).lower())
     if not sevs and heading_sev:
         item = REVIEW_LIST_ITEM_RE.match(line)
-        if item and not REVIEW_NO_FINDING_RE.match(item.group(1)):
+        content = item.group(1) if item else line
+        header_row = line.startswith("|") and any(
+            re.fullmatch(
+                r"(?:#|id|file|issue|severity|finding|description|location|line|[-: ]*)",
+                re.sub(r"[*_`]", "", cell).strip(),
+                re.IGNORECASE,
+            )
+            for cell in line.strip("|").split("|")
+        )
+        if (
+            not REVIEW_HEADING_RE.match(line)
+            and not header_row
+            and not REVIEW_NO_FINDING_RE.match(content)
+        ):
             sevs.add(heading_sev)
     return sevs
 
@@ -940,6 +977,7 @@ def _check_review_findings(
     unknown_shas: list[tuple[int, str]] = []
     opens: list[tuple[int, int]] = []
     heading_sev: str | None = None
+    heading_level = 0
     for idx, line in enumerate(lines):
         open_match = REVIEW_OPEN_RE.match(line)
         if open_match:
@@ -955,7 +993,11 @@ def _check_review_findings(
             continue
         if REVIEW_HEADING_RE.match(line):
             sev_head = REVIEW_HEADING_SEV_RE.match(line)
-            heading_sev = sev_head.group(1).lower() if sev_head else None
+            level = len(line.lstrip().split(" ", 1)[0])
+            if sev_head:
+                heading_sev, heading_level = sev_head.group(1).lower(), level
+            elif heading_sev and level <= heading_level:
+                heading_sev = None
         sevs = _line_severities(line, heading_sev, any_word=trailing)
         important = sorted(sevs & REVIEW_IMPORTANT)
         if not important:

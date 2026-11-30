@@ -1226,3 +1226,48 @@ def test_review_report_odd_input_raises_runtime_error_or_is_fast() -> None:
     ):
         with contextlib.suppress(RuntimeError):
             guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "- [**HIGH**] foo",
+        "- [`high`] foo",
+        "- (**High**) foo",
+        "- [sec: HIGH] foo",
+        "- [High, security] foo",
+        "- [security/high] foo",
+        "- CRITICAL/HIGH: foo",
+        "- High/Medium: foo",
+        "- HIGH： foo",
+        "| 1 | a.py:3 | High | x |",
+        "| 1 | a.py | **High** | x |",
+        "-" + " " * 600 + "HIGH: foo",
+        "### High\n#### F1 foo.py:3\nbody text here",
+        "### High\nsome paragraph about foo.py",
+        "### High-severity findings\n- foo",
+        "### \U0001f534 High\n- foo",
+        "### Critical and High\n- foo",
+        "### High\n| 1 | foo.py | bug |",
+    ],
+)
+def test_review_report_round3_shapes_are_findings(block: str) -> None:
+    guard = _load_guard()
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings(
+            "r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}"
+        )
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "### High\nNo findings.\n### Low\n- nit",
+        "| # | File | Severity | Issue |\n|---|---|---|---|\n| 1 | a.py | Low | x |",
+        "### High\n- None\n## Notes\n- high-level overview is fine",
+        "- [low] x -- fixed abc",
+    ],
+)
+def test_review_report_round3_shapes_stay_accepted(block: str) -> None:
+    guard = _load_guard()
+    guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}")
