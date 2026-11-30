@@ -96,7 +96,9 @@ MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
 REVIEW_REPORT_REQUIRED_LINES = ("Reviewer:", "Open CRITICAL/HIGH/MEDIUM: 0")
-REVIEW_ROUND_RE = re.compile(r"^#{1,6}\s+(?:Review\s+)?Round\s+(\d+)\b", re.IGNORECASE)
+REVIEW_ROUND_RE = re.compile(
+    r"^#{1,6}\s+(?:Review\s+)?Round\s+(\d{1,6})\b", re.IGNORECASE
+)
 _REVIEW_SEV = r"(critical|high|medium|important|major|blocker|low|nit)"
 _REVIEW_SEV_WORD = r"(?:critical|high|medium|important|major|blocker|low|nit)"
 _REVIEW_ID = r"\(?[A-Za-z]{0,2}\d+[.:)]?\s+"  # a reviewer's finding id such as `F3 `, `M2 `, `N1 `
@@ -135,7 +137,7 @@ REVIEW_HEADING_SEV_RE = re.compile(
 # `- **F3** HIGH x`, `- F3 - HIGH - x`, `- (F3, high) x`, `- id=3 sev=HIGH x`: up to two short tokens (one with a
 # digit, or `severity`/`id`) before the severity word, after emphasis and a list marker or heading are stripped.
 REVIEW_LOOSE_LABEL_RE = re.compile(
-    r"^(?:\S{1,12}[\s/,:=\-\u2013\u2014]+){1,2}\(?(?:sev(?:erity)?\s*[:=]?\s*)?"
+    r"^(?:[^\s/,:=\-\u2013\u2014]{1,12}[\s/,:=\-\u2013\u2014]+){1,2}\(?(?:sev(?:erity)?\s*[:=]?\s*)?"
     + _REVIEW_SEV
     + r"\b(?!-)",
     re.IGNORECASE,
@@ -153,8 +155,8 @@ REVIEW_NO_FINDING_RE = re.compile(
 REVIEW_TALLY_ITEM_RE = re.compile(
     r"\s*(?:(?:,|;|/|\||and)\s*)?(?:("
     + _REVIEW_SEV_WORD
-    + r")\s*[:=]?\s*\(?(\d+|none)\)?"
-    r"|(\d+)\s+(" + _REVIEW_SEV_WORD + r"))",
+    + r")\s*[:=]?\s*\(?(\d{1,6}|none)\)?"
+    r"|(\d{1,6})\s+(" + _REVIEW_SEV_WORD + r"))",
     re.IGNORECASE,
 )
 REVIEW_TALLY_REST_RE = re.compile(
@@ -166,7 +168,7 @@ REVIEW_DISPOSITION_RE = re.compile(
     re.IGNORECASE,
 )
 REVIEW_OPEN_RE = re.compile(
-    r"^\s*(?:>\s*)?(?:[-*+]\s+)?[*_]*Open CRITICAL/HIGH/MEDIUM[*_\s]*:[*_\s]*(\d+)\b",
+    r"^\s*(?:>\s*)?(?:[-*+]\s+)?[*_]*Open CRITICAL/HIGH/MEDIUM[*_\s]*:[*_\s]*(\d{1,6})\b",
     re.MULTILINE,
 )
 REVIEW_IMPORTANT = frozenset(
@@ -823,7 +825,13 @@ def _tally_counts(line: str) -> dict[str, int] | None:
         num = item.group(2) or item.group(3)
         counts[sev] = counts.get(sev, 0) + (0 if num.lower() == "none" else int(num))
         pos = item.end()
-    if not counts or not REVIEW_TALLY_REST_RE.match(body[pos:].strip(" .|")):
+    rest = body[pos:].strip(" .|")
+    if (
+        not counts
+        or not REVIEW_TALLY_REST_RE.match(rest)
+        or REVIEW_ANY_IMPORTANT_RE.search(rest)
+        or REVIEW_TALLY_ITEM_RE.search(rest)
+    ):
         return None
     return counts
 
@@ -839,7 +847,7 @@ def _line_severities(
     if any_word:
         sevs |= {m.group(1).lower() for m in REVIEW_ANY_IMPORTANT_RE.finditer(line)}
     line = line[
-        :2000
+        :500
     ]  # the label regexes are quadratic on huge whitespace runs; real findings are short
     tally = _tally_counts(line)
     if tally is not None:

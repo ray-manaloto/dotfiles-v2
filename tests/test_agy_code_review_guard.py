@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -1190,3 +1191,38 @@ def test_review_report_fixed_sha_must_be_reachable_from_head(tmp_path: Path) -> 
     guard._check_review_findings("r.md", body.format(head[:9]), tmp_path, head)
     with pytest.raises(RuntimeError, match="do not exist"):
         guard._check_review_findings("r.md", body.format(side[:9]), tmp_path, head)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- Critical: 0 findings; High: 2 findings",
+        "- Medium: 0 remaining, High: 1 remaining",
+        "- High: 0 open, Medium: 3 open",
+        "- High: 0 (Medium: 3)",
+        "- High: 0 — Medium crash in x",
+    ],
+)
+def test_review_report_tally_cannot_hide_a_second_count(line: str) -> None:
+    guard = _load_guard()
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings(
+            "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{line}\n{_OPEN0}"
+        )
+
+
+def test_review_report_odd_input_raises_runtime_error_or_is_fast() -> None:
+    import time
+
+    guard = _load_guard()
+    start = time.monotonic()
+    guard._check_review_findings(
+        "r.md", f"{_REPORT_HEAD}## Round 1\n- {'-' * 1990}\n{_OPEN0}"
+    )
+    assert time.monotonic() - start < 2
+    for text in (
+        f"{_REPORT_HEAD}## Round 1\n## Round {'9' * 5000}\n- x\n{_OPEN0}",
+        f"{_REPORT_HEAD}## Round 1\n- x\nOpen CRITICAL/HIGH/MEDIUM: {'9' * 5000}\n",
+    ):
+        with contextlib.suppress(RuntimeError):
+            guard._check_review_findings("r.md", text)
