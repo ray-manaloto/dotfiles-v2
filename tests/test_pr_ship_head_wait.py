@@ -12,8 +12,6 @@ import stat
 import subprocess
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 SHIP = Path(os.environ.get("PR_SHIP_UNDER_TEST", ROOT / "tasks/pr/ship"))
 OLD = "1" * 40
@@ -21,7 +19,7 @@ OLD = "1" * 40
 SHIPKIT = """#!/usr/bin/env bash
 echo "$*" >> "$SHIM_DIR/shipkit.calls"
 case "$*" in
-*--skip-local-gates*) echo "pr:ship: READY #7 head $HEAD_SHA"; exit 0 ;;
+*--skip-local-gates*) echo "pr:ship: READY #7 head $HEAD_SHA"; exit "${RERUN_CODE:-0}" ;;
 esac
 case "$SHIPKIT_MODE" in
 stale) echo "pr:ship: #7 head is $OLD_SHA, expected $HEAD_SHA"; exit 1 ;;
@@ -32,6 +30,7 @@ esac
 
 GH = """#!/usr/bin/env bash
 echo "$*" >> "$SHIM_DIR/gh.calls"
+[ -n "$MOVE_HEAD" ] && git commit -q --allow-empty -m moved
 n=$(wc -l < "$SHIM_DIR/gh.calls")
 if [ "$n" -le "$GH_STALE_CALLS" ]; then echo "$OLD_SHA"; else echo "$HEAD_SHA"; fi
 """
@@ -42,7 +41,14 @@ def _shim(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def _drive(tmp_path: Path, mode: str, stale_calls: int, wait: str = "30"):
+def _drive(
+    tmp_path: Path,
+    mode: str,
+    stale_calls: int,
+    wait: str = "30",
+    extra=None,
+    ship_args=(),
+):
     work = tmp_path / "work"
     shims = tmp_path / "shims"
     work.mkdir()
@@ -78,8 +84,9 @@ def _drive(tmp_path: Path, mode: str, stale_calls: int, wait: str = "30"):
         PR_SHIP_HEAD_FIRST_DELAY="0.05",
         PR_SHIP_HEAD_WAIT_SECONDS=wait,
     )
+    env.update(extra or {})
     proc = subprocess.run(
-        ["bash", str(SHIP)],
+        ["bash", str(SHIP), *ship_args],
         cwd=work, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL,
     )  # fmt: skip
 
@@ -115,8 +122,26 @@ def test_refusal_for_another_sha_is_not_polled(tmp_path):
     assert calls("gh") == [] and len(calls("shipkit")) == 1
 
 
-@pytest.mark.parametrize("code", [2])
-def test_other_failures_keep_their_exit_code(tmp_path, code):
+def test_other_failures_keep_their_exit_code(tmp_path):
     proc, calls = _drive(tmp_path, "boom", stale_calls=0)
-    assert proc.returncode == code
+    assert proc.returncode == 2
     assert calls("gh") == [] and len(calls("shipkit")) == 1
+
+
+def test_head_moving_during_the_wait_fails_closed(tmp_path):
+    proc, calls = _drive(tmp_path, "stale", stale_calls=0, extra={"MOVE_HEAD": "1"})
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert len(calls("shipkit")) == 1  # the rerun would have skipped the gates
+
+
+def test_rerun_failure_exit_code_propagates_and_args_forward(tmp_path):
+    proc, calls = _drive(
+        tmp_path,
+        "stale",
+        stale_calls=1,
+        extra={"RERUN_CODE": "4", "usage_title": "T"},
+    )
+    assert proc.returncode == 4
+    first, second = calls("shipkit")
+    assert "--title T" in first and "--title T" in second
+    assert second.count("--skip-local-gates") == 1

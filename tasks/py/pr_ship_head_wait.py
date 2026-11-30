@@ -22,6 +22,8 @@ import sys
 import time
 
 STALE_HEAD = re.compile(r"head is ([0-9a-f]{7,40}),? expected ([0-9a-f]{7,40})")
+PR_NUMBER = re.compile(r"#(\d+)\s+head is")
+GH_CALL_TIMEOUT = 15
 DEFAULT_WAIT_SECONDS = 60.0
 MAX_DELAY = 8.0
 
@@ -41,14 +43,28 @@ def stale_head_refusal(output: str):
     return found[-1] if found else None
 
 
-def pr_head(cwd: str) -> str:
-    proc = subprocess.run(
-        ["gh", "pr", "view", "--json", "headRefOid", "--jq", ".headRefOid"],
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-    )
+def pr_head(cwd: str, pr: str = "") -> str:
+    argv = [
+        "gh",
+        "pr",
+        "view",
+        *([pr] if pr else []),
+        "--json",
+        "headRefOid",
+        "--jq",
+        ".headRefOid",
+    ]
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=GH_CALL_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return ""
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
@@ -57,6 +73,7 @@ def wait_for_head(
     cwd: str,
     timeout: float = DEFAULT_WAIT_SECONDS,
     first_delay: float = 1.0,
+    pr: str = "",
     sleep=time.sleep,
     clock=time.monotonic,
 ) -> None:
@@ -65,7 +82,7 @@ def wait_for_head(
     delay = first_delay
     seen = ""
     while True:
-        seen = pr_head(cwd) or seen
+        seen = pr_head(cwd, pr) or seen
         if seen == expected:
             return
         remaining = deadline - clock()
@@ -110,6 +127,17 @@ def local_head(cwd: str) -> str:
     return proc.stdout.strip()
 
 
+def tree_dirty(cwd: str) -> bool:
+    proc = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode != 0 or bool(proc.stdout.strip())
+
+
 def ship(args: list, cwd: str, timeout: float, first_delay: float) -> int:
     code, out = run_shipkit(args, cwd)
     if code == 0:
@@ -128,9 +156,15 @@ def ship(args: list, cwd: str, timeout: float, first_delay: float) -> int:
         f"PR head {stale} lags the push of {expected}; polling GitHub up to {timeout:g}s"
     )
     try:
-        wait_for_head(head, cwd, timeout, first_delay)
+        num = PR_NUMBER.search(out)
+        wait_for_head(head, cwd, timeout, first_delay, num.group(1) if num else "")
     except Fail as exc:
         say(str(exc))
+        return 3
+    if local_head(cwd) != head or tree_dirty(cwd):
+        say(
+            "HEAD moved or the tracked tree changed while waiting; gates would be skipped, failing closed"
+        )
         return 3
     say(
         "PR head caught up; resuming (--skip-local-gates, gates already passed on this head)"
