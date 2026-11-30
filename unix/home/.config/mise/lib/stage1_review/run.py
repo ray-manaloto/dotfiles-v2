@@ -42,6 +42,7 @@ BLOCK_RE = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 SHA_RE = re.compile(r"[0-9a-f]{40}")
+TODO_RE = re.compile(r"\bTODO\b")
 PLAN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 ALLOWED_TOOLS = (
     "Read",
@@ -306,6 +307,9 @@ def validate(
 ) -> None:
     if data.get("schema") != SCHEMA:
         raise Fail(3, f"block schema is {data.get('schema')!r}, expected {SCHEMA!r}")
+    if TODO_RE.search(json.dumps(data)):
+        # --print-template marks fields the reviewer must fill (e.g. research routes) as TODO.
+        raise Fail(3, "the block still holds TODO placeholders from the template")
     if data.get("head") != head:
         raise Fail(3, f"block head is {data.get('head')!r}, expected {head}")
     rounds = data.get("rounds")

@@ -37,8 +37,9 @@ if mode == "wronghead":
     head = "0" * 40
 if mode == "dropround":
     rounds = []
+extra = {"research": [{"route": "local", "query": "TODO", "result": "TODO", "note": "TODO"}]} if mode == "todo" else {}
 rounds = rounds + [{"round": rnd, "findings": [{"id": "F1", "severity": "low", "title": "t", "disposition": "open", "file": "a.txt"}]}]
-block = "```json stage1-findings\n" + json.dumps({"schema": "dotfiles-v2/stage1-findings/1", "head": head, "reviewer": "fake", "rounds": rounds}, indent=2) + "\n```"
+block = "```json stage1-findings\n" + json.dumps({"schema": "dotfiles-v2/stage1-findings/1", "head": head, "reviewer": "fake", **extra, "rounds": rounds}, indent=2) + "\n```"
 report = "# Stage 1 review\n\nOne low finding.\n\n" + block + "\n"
 def emit(ev):
     print(json.dumps(ev), flush=True)
@@ -95,7 +96,7 @@ def fake_bin(tmp_path: Path) -> Path:
     return b
 
 
-def run_task(repo: Path, fake_bin: Path, mode: str, **flags: str):
+def run_task(repo: Path, fake_bin: Path, mode: str, guard: Path = GUARD, **flags: str):
     log = repo.parent / "claude-log.json"
     env = {
         k: v
@@ -108,7 +109,7 @@ def run_task(repo: Path, fake_bin: Path, mode: str, **flags: str):
         FAKE_CLAUDE_LOG=str(log),
         MISE_ORIGINAL_CWD=str(repo),
         PLAN_ID=PLAN_ID,
-        STAGE1_REVIEW_GUARD=str(GUARD),
+        STAGE1_REVIEW_GUARD=str(guard),
         ANTHROPIC_API_KEY="not" + "-a-real-key",
     )
     for key, value in flags.items():
@@ -215,3 +216,25 @@ def test_round_one_never_overwrites_an_existing_report(repo, fake_bin):
     assert run_task(repo, fake_bin, "good")[0].returncode == 0
     proc, _ = run_task(repo, fake_bin, "good")
     assert proc.returncode == 2 and "already exists" in proc.stderr
+
+
+FAKE_GUARD = r"""import sys
+head = sys.argv[sys.argv.index("--head") + 1]
+print("# Stage 1 review\n\nFill every research route.\n\n```json stage1-findings")
+print('{"schema": "dotfiles-v2/stage1-findings/1", "head": "%s", "reviewer": "x",' % head)
+print(' "research": [{"route": "local", "query": "TODO", "result": "TODO", "note": "TODO"}],')
+print(' "rounds": [{"round": 1, "findings": []}]}')
+print("```")
+"""
+
+
+def test_template_fields_reach_the_prompt_and_todo_is_refused(repo, fake_bin, tmp_path):
+    """A guard format change (e.g. #262's required `research` array) flows in via --print-template."""
+    guard = tmp_path / "guard.py"
+    guard.write_text(FAKE_GUARD)
+    proc, seen = run_task(repo, fake_bin, "good", guard=guard)
+    assert proc.returncode == 0, proc.stderr
+    assert '"research": [{"route": "local"' in seen["prompt"]
+    proc, _ = run_task(repo, fake_bin, "todo", guard=guard, out="todo.md")
+    assert proc.returncode == 3 and "TODO placeholders" in proc.stderr
+    assert not report_file(repo, "todo.md").exists()
