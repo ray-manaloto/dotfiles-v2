@@ -99,8 +99,8 @@ def reuse_commands(
         summary = str(stage1.get("summary") or "re-recorded after merging origin/main")
         if path:
             lines.append(
-                f"1. bump the stage1 head:  perl -pi -e 's/{old}/{head}/g' {shlex.quote(str(path))}"
-                "   (re-review first if the merge touched files the report cites)"
+                f"1. bump the stage1 head (re-review first if the merge touched files the report cites):\n"
+                f'      perl -pi -e \'s/("head":\\s*")\\Q{old}\\E/${{1}}{head}/\' {shlex.quote(str(path))}'
             )
             lines.append(
                 f"2. {GUARD_CMD} --record --review-report {shlex.quote(str(path))} "

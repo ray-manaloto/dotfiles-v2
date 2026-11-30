@@ -166,8 +166,8 @@ def test_receipt_for_ancestor_after_merge_prints_rerecord_commands(
     repo: Repo, tmp_path: Path
 ) -> None:
     head = repo.commit("f.txt", "1\n")
-    repo.plan(EMPTY_TABLE)
-    repo.record(head, None)
+    repo.plan(EMPTY_TABLE + "| medium F1 | fixed in head |\n")
+    repo.record(head, head)  # the reviewed head is also the cited fix commit
     assert repo.gate().returncode == 0
     # origin/main moves; merge it into the branch (never rebase).
     other = tmp_path / "other"
@@ -187,7 +187,11 @@ def test_receipt_for_ancestor_after_merge_prints_rerecord_commands(
     red = repo.gate()
     assert red.returncode == 1, red.stderr
     assert "ancestor of HEAD" in red.stderr
-    assert f"s/{head}/{new_head}/g" in red.stderr  # bump stage1 head
+    lines = red.stderr.splitlines()
+    cmd = lines[
+        next(i for i, ln in enumerate(lines) if "bump the stage1 head" in ln) + 1
+    ].strip()
+    assert new_head in cmd
     assert (
         "--record --review-report" in red.stderr
         and "--summary 'round 1 clean'" in red.stderr
@@ -196,7 +200,16 @@ def test_receipt_for_ancestor_after_merge_prints_rerecord_commands(
     # Green: do what it says.
     rel = f".planning/{PLAN}/reviews/stage1.md"
     report = repo.work / rel
-    report.write_text(report.read_text().replace(head, new_head))
+    subprocess.run(
+        ["bash", "-c", cmd], cwd=repo.work, check=True
+    )  # the printed command, verbatim
+    bumped = json.loads(
+        report.read_text().split("```json stage1-findings\n")[1].split("```")[0]
+    )
+    assert bumped["head"] == new_head
+    assert (
+        bumped["rounds"][0]["findings"][0]["sha"] == head
+    )  # the fix sha is left alone
     repo.guard("--record", "--review-report", rel, "--summary", "round 1 clean")
     stage1_only = repo.gate()
     assert (
