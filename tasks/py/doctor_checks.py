@@ -5465,6 +5465,12 @@ def main(argv: list[str] | None = None) -> int:
         pin_errors, pin_warnings = check_packslip_mise_pin(repo_root)
         for warning in pin_warnings:
             sys.stdout.write(warning + "\n")
+        if os.environ.get("CI") and pin_warnings:
+            # CI has network: a skipped signer check must not pass as green.
+            pin_errors = [
+                *pin_errors,
+                "packslip-mise-pin: signer verification was skipped in CI (strict mode)",
+            ]
         return _report(
             "packslip-mise-pin",
             pin_errors,

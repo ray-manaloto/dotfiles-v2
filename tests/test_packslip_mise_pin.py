@@ -189,3 +189,37 @@ def test_cached_binary_is_reused_and_poisoned_one_replaced(
         repo, fetch=fetch, run=_run(0), cache_dir=cache
     )
     assert errs == [] and any("packslip-v1.11.5" in u for u in calls)
+
+
+def _cli(env_extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    import os
+
+    script = Path(__file__).resolve().parents[1] / "tasks" / "py" / "doctor_checks.py"
+    env = {k: v for k, v in os.environ.items() if k != "CI"}
+    env.update(env_extra)
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(script), "packslip-mise-pin"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        cwd=script.parents[2],
+    )
+
+
+def test_cli_skip_is_warning_locally_but_error_in_ci() -> None:
+    offline = {"XDG_CACHE_HOME": "/nonexistent/x", "HOME": "/nonexistent/h"}
+    assert _cli(offline).returncode == 0
+    strict = _cli({**offline, "CI": "true"})
+    assert strict.returncode != 0
+    assert "skipped in CI" in strict.stdout + strict.stderr
+
+
+def test_pin_with_trailing_characters_is_malformed(doc_mod, repo, tmp_path) -> None:
+    for rel in ("vm", "pc"):
+        f = repo / "tasks" / rel / "up"
+        f.write_text(f.read_text().replace(PIN + '"', PIN + 'zz"'), encoding="utf-8")
+    errors, _ = doc_mod.check_packslip_mise_pin(
+        repo, fetch=lambda *_: None, cache_dir=tmp_path / "c"
+    )
+    assert any("well-formed" in e for e in errors)
