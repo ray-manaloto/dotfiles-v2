@@ -3442,6 +3442,7 @@ SHIP_PACK_RULES = (
 )
 
 
+HK_TOP_LEVEL_ENV = {"GIT_OPTIONAL_LOCKS": "0"}
 HK_TOP_LEVEL_KEYS = frozenset(
     {"min_hk_version", "env", "recheck_after_fix", "hooks", "steps"}
 )
@@ -3466,8 +3467,9 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
         # Top-level skip_steps / skip_hooks / exclude / profiles ... make hk skip a gate without touching the
         # step, so the config may carry only these keys (and no HK_* env).
         extra = sorted(set(config) - HK_TOP_LEVEL_KEYS)
-        env = config.get("env") or {}
-        if not isinstance(env, dict) or any(str(k).startswith("HK_") for k in env):
+        # Top-level env is merged into every step's environment (an owner-push marker would pass
+        # review-receipts), so it must be exactly the one benign variable hk.pkl sets.
+        if config.get("env") != HK_TOP_LEVEL_ENV:
             extra.append("env")
         if extra:
             return (
@@ -3480,8 +3482,11 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
         odd = sorted(
             k
             for k, v in hook.items()
-            if k not in ("steps", "enabled", "fail_on_fix")
-            and not (k == "env" and v == {})
+            if (
+                k not in ("steps", "enabled", "fail_on_fix")
+                and not (k == "env" and v == {})
+            )
+            or (k == "fail_on_fix" and v is not False)
         )
         if odd:
             return (

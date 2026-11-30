@@ -336,5 +336,16 @@ def test_gated_steps_have_baselines() -> None:
 def test_top_level_skip_setting_is_rejected(tmp_path: Path, line: str) -> None:
     text = (ROOT / "hk.pkl").read_text()
     errors = _run(tmp_path, text + f"\n{line}\n")
-    assert any("top-level" in e or "pre-push" in e for e in errors), errors
-    assert errors, "a top-level skip setting must fail the doctor"
+    key = line.split(" ", 1)[0]
+    assert any(f"top-level {key}" in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    "extra", ['["OWNER_MARKER"] = "1"', '["PATH"] = "/nonexistent"']
+)
+def test_top_level_env_injection_is_rejected(tmp_path: Path, extra: str) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    anchor = 'env { ["GIT_OPTIONAL_LOCKS"] = "0" }'
+    assert anchor in text
+    errors = _run(tmp_path, text.replace(anchor, anchor[:-2] + f"\n  {extra}\n}}", 1))
+    assert any("top-level env" in e for e in errors), errors
