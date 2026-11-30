@@ -26,6 +26,7 @@ issue itself, so paste the tables below into #95.
   files) and `hk check --all` does not count. For such a step, the pytest copy is
   the only whole-tree run at push time. Deleting the copy would let a
   `--no-verify` commit reach the remote unchecked.
+  `hk.pkl` fails to evaluate when a `fastSteps`/`checkSteps` step is neither in `hooks["pre-push"]` nor in `prePushExcluded` (with a reason), so wiring cannot silently drift.
 
 A module marked migrate or done keeps all of its other tests.
 
@@ -70,10 +71,10 @@ including parametrized cases.
 | `tests/test_deps_audit.py` | 3 | 0.62 | migrate | new doctor `deps-audit-offline` |
 | `tests/test_dotfiles_py.py` | 4 | 0.60 | done | hk `codegen-check` |
 | `unix/home/.config/mise/lib/herdr_roll/tests/test_engine.py` | 20 | 0.29 | keep | also run by doctor `herdr-roll` (see below) |
-| `tests/test_remote_ssh_lint.py` | 6 | 0.28 | migrate | add hk `remote-ssh-lint` to `hooks["pre-push"]` (it runs only in pre-commit and `hk check --all` today) |
-| `tests/test_metadata_gate_lint.py` | 5 | 0.18 | migrate | add hk `metadata-gate-lint` to `hooks["pre-push"]` (same gap) |
+| `tests/test_remote_ssh_lint.py` | 6 | 0.28 | migrate | hk `remote-ssh-lint` is now in `hooks["pre-push"]` (pushed-range files only) |
+| `tests/test_metadata_gate_lint.py` | 5 | 0.18 | migrate | hk `metadata-gate-lint` is now in `hooks["pre-push"]` (pushed-range files only) |
 | `tests/test_codex_trust.py` | 9 | 0.16 | keep | |
-| `tests/test_py39_compat.py` | 5 | 0.13 | migrate | add hk `py39-compat` to `hooks["pre-push"]`, `py39-compat` glob parity, new `pin-parity` |
+| `tests/test_py39_compat.py` | 5 | 0.13 | migrate | hk `py39-compat` is now in `hooks["pre-push"]` (pushed-range files only), `py39-compat` glob parity, new `pin-parity` |
 | `tests/test_env_quota.py` | 6 | 0.13 | keep | |
 | `tests/test_openai_replay.py` | 21 | 0.05 | keep | |
 | `unix/home/.config/mise/lib/herdr_roll/tests/test_adapters.py` | 17 | 0.03 | keep | also run by doctor `herdr-roll` (see below) |
@@ -84,8 +85,8 @@ Modules added after the timing run (2026-11-27, not in the totals above):
 
 | Module | Tests | Seconds | Verdict | Target check / note |
 | --- | --- | --- | --- | --- |
-| `tests/test_doppler_token_lint.py` | 9 | n/a | migrate | one test lints the real tracked tree; hk `doppler-token-lint` covers it at commit time, so add it to `hooks["pre-push"]` (same gap as `metadata-gate-lint`) |
-| `tests/test_swallowed_lookup_lint.py` | 8 | n/a | migrate | one test lints the real tracked shell tree; hk `swallowed-lookup-lint` covers it at commit time, so add it to `hooks["pre-push"]` (same gap as `metadata-gate-lint`) |
+| `tests/test_doppler_token_lint.py` | 9 | n/a | migrate | one test lints the real tracked tree; hk `doppler-token-lint` covers it at commit time, and it is in `hooks["pre-push"]` (pushed-range files only) |
+| `tests/test_swallowed_lookup_lint.py` | 8 | n/a | migrate | one test lints the real tracked shell tree; hk `swallowed-lookup-lint` covers it at commit time, and it is in `hooks["pre-push"]` (pushed-range files only) |
 | `tests/test_env_board.py` | 11 | n/a | keep | `env:board` parsing and rendering with fixtures |
 | `tests/test_herdr_tidy.py` | 6 | n/a | keep | `shipkit herdr tidy` / `tasks/herdr/tidy` rules with a fake `hc` |
 
@@ -110,7 +111,7 @@ come from a separate serial rerun of the single test, not from the run above.
 | `test_gates::test_real_managed_claude_settings_keep_connectors_off` | 0.00 | `permissions.json` has `disableClaudeAiConnectors`, the apify deny and the `server-pdf` deny | migrate | the connector flag and the apify deny are already covered by `claude-ship-env` and `mcp-policy`. Add `serverCommand` denies (`@modelcontextprotocol/server-pdf`) to `mcp-policy` |
 | `test_gates::test_host_hygiene_shim_classification_and_ignored_tracked_configs` (lines 1450-1453 only) | 0.01 | `miserc.toml` keeps the opencode offline path | migrate | `config-hygiene` |
 | `test_gates::test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership` (lines 1512-1549 only) | 0.01 | shim-first PATH order in Dockerfile, container env, VM env and `env:doctor`; the `herdr-roll` doctor check depends on `py-deps-fresh` | migrate | new `guest-path-order` for PATH order; new `doctor-config` for the `depends` wiring |
-| `test_gates::test_reviewer_plugins_lib_parses_on_python39` | 0.00 | `unix/home/.config/mise/lib/reviewer_plugins.py` parses as Python 3.9 | migrate | add the file to the hk `py39-compat` glob and to `pyproject.toml` `per-file-target-version`, and add `py39-compat` to `hooks["pre-push"]` |
+| `test_gates::test_reviewer_plugins_lib_parses_on_python39` | 0.00 | `unix/home/.config/mise/lib/reviewer_plugins.py` parses as Python 3.9 | migrate | add the file to the hk `py39-compat` glob and to `pyproject.toml` `per-file-target-version`, and `py39-compat` is now in `hooks["pre-push"]` |
 | `test_wrappers_and_tasks::test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it` | 0.01 | `mise.toml` host-only doctor checks are wrapped by `host_check.sh`; the gh-doctor pre-push block sets `DOTFILES_DOCTOR_SCOPE=repo` | migrate | new `doctor-config` (lint of `[doctor.checks]` wiring) |
 | `test_wrappers_and_tasks::test_sync_gemini_and_6harness_parity_retire_legacy_mirrors` (lines 949-980 only) | 0.29 | the `[dotfiles]` gitconfig hook blocks parse with `git config` and end in the expected commands | migrate | `config-hygiene` |
 | `test_agy_code_review_guard::test_agy_code_review_guard_macos_python3_9_compatible` | 0.20 | the hook `--self-check` passes under `/usr/bin/python3` (3.9) | migrate | doctor `agy-code-review-guard`: run under `/usr/bin/python3` when it exists (hk `py39-compat` checks only syntax) |
@@ -129,9 +130,9 @@ come from a separate serial rerun of the single test, not from the run above.
 | `test_pc_host::test_pc_reviewer_plugins_match_manifest` | 0.00 | the plugin list inlined in pc stack-doctor matches `reviewer-plugins.json` | migrate | `reviewer-plugins` repo scope (hk `reviewer-plugins-declared`) |
 | `test_deps_audit::test_deps_audit_cli_help_and_repo_offline_json` (rc and items part) | 0.58 | `deps:audit --offline` exits 0 on the real repo | migrate | new `deps-audit-offline` (`mise run deps:audit --offline`) |
 | `test_dotfiles_py::test_datamodel_codegen_check_passes` | 0.60 | `datamodel-codegen --check` | done | hk `codegen-check` (also in pre-push) |
-| `test_remote_ssh_lint::test_repo_tasks_are_clean` | 0.06 | lint over `tasks/hub` and `tasks/pc` | migrate | add hk `remote-ssh-lint` to `hooks["pre-push"]`. Today it runs only in pre-commit (staged files) and `hk check --all`, so this test is the only whole-tree run at push time |
-| `test_metadata_gate_lint::test_repo_workflows_and_review_code_are_clean` | 0.03 | lint over `.github/openai-review/*.py` and workflows | migrate | add hk `metadata-gate-lint` to `hooks["pre-push"]` (same gap). The test also lints `.github/openai-review/test_*.py`, which the hk step excludes |
-| `test_py39_compat::test_real_targets_pass_and_globs_match_ruff_override` | 0.07 | the real targets pass, and the hk glob equals ruff `per-file-target-version` | migrate | add hk `py39-compat` to `hooks["pre-push"]` for the real-targets part (same gap). Teach `tasks/py/py39_compat.py` to compare its globs with `pyproject.toml` |
+| `test_remote_ssh_lint::test_repo_tasks_are_clean` | 0.06 | lint over `tasks/hub` and `tasks/pc` | migrate | hk `remote-ssh-lint` is now in `hooks["pre-push"]` (pushed-range files only). It still runs over the pushed range only, so this test remains the whole-tree run at push time |
+| `test_metadata_gate_lint::test_repo_workflows_and_review_code_are_clean` | 0.03 | lint over `.github/openai-review/*.py` and workflows | migrate | hk `metadata-gate-lint` is now in `hooks["pre-push"]` (pushed-range files only). The test also lints `.github/openai-review/test_*.py`, which the hk step excludes |
+| `test_py39_compat::test_real_targets_pass_and_globs_match_ruff_override` | 0.07 | the real targets pass, and the hk glob equals ruff `per-file-target-version` | migrate | hk `py39-compat` is now in `hooks["pre-push"]` (pushed-range files only) for the real-targets part. Teach `tasks/py/py39_compat.py` to compare its globs with `pyproject.toml` |
 | `test_py39_compat::test_pc_ollama_pin_matches_hub_up` | 0.00 | `config.pc.toml`, `mise.pc.lock` and `hub:up` agree on the ollama version | migrate | new `pin-parity` |
 
 ## Findings
