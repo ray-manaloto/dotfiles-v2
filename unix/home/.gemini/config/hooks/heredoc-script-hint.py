@@ -5,7 +5,8 @@ dcg often blocks inline scripts (heredoc bodies that mention secrets tooling, `m
 under home, inline launchers); the fix every time was to write the body to a file first.
 It also names three redirect shapes dcg refuses outright: a `> $VAR` target, a program read
 from `<(...)`, and a truncating redirect to an existing or parentless path under the home
-directory (escalated from learn proposal prop-3f42488ef1f5 after five recurrences).
+directory (escalated from learn proposal prop-3f42488ef1f5 after five recurrences), and a
+hand-rolled headless `claude -p` review that would lose its report (prop-52f05b2fa8d2).
 This hook only ever adds a hint: it never denies, and it exits 0 on any error.
 Codex also runs it as PostToolUse (`--event post-tool-use`); see `render()` for why.
 """
@@ -16,6 +17,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -938,6 +940,149 @@ def procsub_hint_text(harness: str) -> str:
     )
 
 
+CLAUDE_PRINT_RE = re.compile(r"(?:^|[\s;&|(`'\"])(?:[^\s;&|]*/)?claude(?=[\s'\"])")
+REVIEW_WORD_RE = re.compile(r"review|stage[\s_-]?1", re.IGNORECASE)
+VARIADIC_TOOL_FLAGS = {
+    "--allowedTools",
+    "--allowed-tools",
+    "--disallowedTools",
+    "--disallowed-tools",
+    "--tools",
+}
+SEGMENT_END = {";", "&", "&&", "|", "||", "(", ")", "|&", ";;"}
+TOOL_RULE_RE = re.compile(
+    r"[A-Za-z_][\w.-]*(?:\([^()]*\))?(?:,[A-Za-z_][\w.-]*(?:\([^()]*\))?)*"
+)
+REDIRECT_TOKEN_RE = re.compile(r"\d*(?:<<?<?|>>?|&>>?|>&|<&)")
+
+
+def _claude_segments(command: str) -> list[list[str]]:
+    """Argument lists, one per `claude ... -p` call (up to the next ; & | or end of line)."""
+    out: list[list[str]] = []
+    # A backslash-newline continues the same command.
+    stripped = re.sub(r"\\\r?\n", " ", _strip_heredoc_bodies(command))
+    # Newlines end a command, but a quoted multi-line prompt spans them: tokenize line by line,
+    # and fall back to the whole text only if the lines do not tokenize.
+    lines = stripped.splitlines()
+    try:
+        for line in lines:
+            shlex.split(line)
+    except ValueError:
+        lines = [stripped]
+    for line in lines:
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+            lex.whitespace_split = True
+            tokens = list(lex)
+        except ValueError:
+            continue
+        i = 0
+        while i < len(tokens):
+            if tokens[i].rsplit("/", 1)[-1] == "claude":
+                j = i + 1
+                seg = []
+                while j < len(tokens) and tokens[j] not in SEGMENT_END:
+                    m = REDIRECT_TOKEN_RE.match(tokens[j])
+                    if m:
+                        # Drop the redirect and its target: they are not claude arguments.
+                        j += 2 if m.end() == len(tokens[j]) else 1
+                        continue
+                    seg.append(tokens[j])
+                    j += 1
+                if "-p" in seg or "--print" in seg:
+                    out.append(seg)
+                i = j
+            i += 1
+    return out
+
+
+def _review_flags(seg: list[str]) -> tuple[str | None, str, bool, str]:
+    """(--tools values or None, disallowed values, prompt swallowed by a variadic flag, format)."""
+    tools: str | None = None
+    disallowed = ""
+    swallowed = False
+    fmt = "text"
+    k = 0
+    while k < len(seg):
+        tok = seg[k]
+        if tok == "--":
+            break
+        name, _, inline = tok.partition("=")
+        if name in VARIADIC_TOOL_FLAGS:
+            vals = [inline] if inline else []
+            k += 1
+            while k < len(seg) and not seg[k].startswith("-"):
+                vals.append(seg[k])
+                k += 1
+            if name.startswith("--disallowed"):
+                disallowed += " " + " ".join(vals)
+            elif name == "--tools":
+                tools = (tools or "") + " " + " ".join(vals)
+            # The prompt eaten as a tool rule: a second value at the very end, or any later
+            # value that reads like prose rather than a rule such as `Bash(git diff:*)`.
+            if len(vals) > 1 and (
+                k >= len(seg) or any(not TOOL_RULE_RE.fullmatch(v) for v in vals[1:])
+            ):
+                swallowed = True
+            continue
+        if name == "--output-format":
+            fmt = inline or (seg[k + 1] if k + 1 < len(seg) else "")
+        k += 1
+    return tools, disallowed, swallowed, fmt
+
+
+def find_raw_claude_review(command: str) -> str | None:
+    """Why a hand-rolled headless claude review would lose its report, or None.
+
+    * "no-disallow": SendUserMessage is not in --disallowedTools, so the reviewer can route the
+      report to a message and print only a pointer (prop-45396b445695).
+    * "variadic-prompt": the positional prompt follows a variadic tool flag with no `--`, so
+      claude parses it as a tool rule (prop-6dfc7641ae4d).
+    * "text-output": the run keeps only the final message, which is often a pointer
+      (prop-52f05b2fa8d2); stream-json keeps every assistant text block.
+    * "no-allowlist": only a deny list; tools the user allows in settings (Artifact,
+      SendMessage, MCP tools) still reach the reviewer. `--tools Read,Grep,Glob` is an allowlist.
+    """
+    if "review:stage1" in command or not CLAUDE_PRINT_RE.search(command):
+        return None
+    if not REVIEW_WORD_RE.search(command):
+        return None
+    for seg in _claude_segments(command):
+        tools, disallowed, swallowed, fmt = _review_flags(seg)
+        allowlisted = tools is not None and "SendUserMessage" not in tools
+        if not allowlisted and "SendUserMessage" not in disallowed:
+            return "no-disallow"
+        if swallowed:
+            return "variadic-prompt"
+        if fmt != "stream-json":
+            return "text-output"
+        if tools is None:
+            return "no-allowlist"
+    return None
+
+
+def claude_review_hint_text(reason: str) -> str:
+    why = {
+        "no-disallow": "neither --tools nor --disallowedTools keeps SendUserMessage out, so the "
+        "reviewer can send "
+        "the report as a message and print only a pointer",
+        "variadic-prompt": "the prompt comes after a variadic --allowedTools/--disallowedTools "
+        "value list, so claude reads it as a tool rule",
+        "text-output": "the output format keeps only the final message, which is often a "
+        "pointer such as 'I sent you the report'",
+        "no-allowlist": "it only denies tools, so tools your settings allow (Artifact, "
+        "SendMessage, MCP tools) still reach the reviewer; `--tools Read,Grep,Glob "
+        "--strict-mcp-config` is an allowlist",
+    }[reason]
+    return (
+        f"{HOOK_KEY}: this looks like a hand-rolled headless `claude -p` review, and {why}. "
+        "Use `mise run review:stage1 --head <sha> [--round N]` instead: it runs the reviewer "
+        "read-only on the subscription, captures stream-json, and fails unless the report "
+        "holds a json stage1-findings block. This is a non-blocking hint; the command still "
+        "goes through the normal guards."
+    )
+
+
 def extract_command(payload: dict[str, Any]) -> str | None:
     tool_call = payload.get("toolCall")
     sources: list[Any] = []
@@ -1016,6 +1161,10 @@ def run_hook(raw: str, harness: str, event: str = "pre-tool-use") -> dict[str, A
             found = find_home_truncate(cmd)
             if found:
                 hint = home_redirect_hint_text(found[0], found[1], harness)
+            else:
+                review = find_raw_claude_review(cmd)
+                if review:
+                    hint = claude_review_hint_text(review)
     return render(harness, hint, event)
 
 
