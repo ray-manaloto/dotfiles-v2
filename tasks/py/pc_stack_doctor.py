@@ -1,5 +1,6 @@
 """Read-only inventory of pc's bootstrap resources and runtime guards."""
 
+import http.client
 import ipaddress
 import json
 import os
@@ -389,7 +390,7 @@ def scrutiny() -> str:
     try:
         with urlopen(url, timeout=10) as response:
             payload = json.loads(response.read()) if response.status == 200 else None
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise ValueError(f"scrutiny is not answering on {address}:{port}") from error
     except ValueError:
         payload = None

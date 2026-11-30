@@ -1,3 +1,4 @@
+import http.client
 import importlib.util
 import json
 import os
@@ -530,6 +531,13 @@ def test_doctor_scrutiny_must_answer_on_the_tailnet_address(
         raise OSError("refused")
 
     monkeypatch.setattr(pc_stack_doctor, "urlopen", refuse)
+    with pytest.raises(ValueError, match="not answering"):
+        pc_stack_doctor.scrutiny()
+
+    def truncated(url: str, timeout: float) -> Response:
+        raise http.client.IncompleteRead(b"")
+
+    monkeypatch.setattr(pc_stack_doctor, "urlopen", truncated)
     with pytest.raises(ValueError, match="not answering"):
         pc_stack_doctor.scrutiny()
 
