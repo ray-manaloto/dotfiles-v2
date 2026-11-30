@@ -144,7 +144,7 @@ run_one_target() (
 	local -a dcmd=("$@")
 	local apt_cache="" host_threads host_arch host_binfmt="ignored"
 	local run_id="${label}-${BASHPID:-$$}-${RANDOM}" target_image="${image_ref}"
-	local cname="" build_vol="" cert_tmp="" sk_root="" built_here=0 sk_arch img_base="" jout="" rc=0
+	local cname="" build_vol="" cert_tmp="" sk_root="" built_here=0 container_arch="" sk_arch="" img_base="" jout="" rc=0
 
 	if [[ ${label} == "mac" && "$(uname -s)" != "Darwin" ]]; then
 		echo "cpp:cert: mac target must run on macOS" >&2
@@ -218,7 +218,6 @@ run_one_target() (
 	fi
 
 	img_base="$("${dcmd[@]}" inspect -f '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "${target_image:-$cname}" 2>/dev/null || true)"
-	[[ ${host_arch} == "x86_64" || ${host_arch} == "amd64" ]] && sk_arch="x64" || sk_arch="arm64"
 
 	cert_tmp="$("${dcmd[@]}" exec -i "${cname}" mktemp -d /tmp/cpp-cert.XXXXXX </dev/null)"
 	COPYFILE_DISABLE=1 tar ${tar_xattr_flags[@]+"${tar_xattr_flags[@]}"} -C "${cert_dir}" -cf - . | "${dcmd[@]}" exec -i "${cname}" tar -C "${cert_tmp}" -xf -
@@ -254,8 +253,23 @@ run_one_target() (
 	fi
 
 	if [[ ${rc} -eq 0 && -n ${shipkit_dir} ]]; then
-		sk_root="$("${dcmd[@]}" exec -i "${cname}" sh -eu -c '{ mkdir -p /build 2>/dev/null && mktemp -d /build/.cpp-cert-shipkit.XXXXXX; } || mktemp -d /tmp/.cpp-cert-shipkit.XXXXXX' </dev/null)"
-		run_shipkit_in_container "${cname}" "${sk_arch}" "${sk_root}" "${dcmd[@]}" || rc=$?
+		if ! container_arch="$("${dcmd[@]}" exec -i "${cname}" uname -m </dev/null)"; then
+			echo "cpp:cert [${label}]: failed to query container architecture for shipkit" >&2
+			rc=1
+		else
+			case "${container_arch}" in
+			x86_64 | amd64) sk_arch="x64" ;;
+			aarch64 | arm64) sk_arch="arm64" ;;
+			*)
+				echo "cpp:cert [${label}]: unsupported container architecture '${container_arch}' for shipkit" >&2
+				rc=1
+				;;
+			esac
+		fi
+		if [[ ${rc} -eq 0 ]]; then
+			sk_root="$("${dcmd[@]}" exec -i "${cname}" sh -eu -c '{ mkdir -p /build 2>/dev/null && mktemp -d /build/.cpp-cert-shipkit.XXXXXX; } || mktemp -d /tmp/.cpp-cert-shipkit.XXXXXX' </dev/null)"
+			run_shipkit_in_container "${cname}" "${sk_arch}" "${sk_root}" "${dcmd[@]}" || rc=$?
+		fi
 	fi
 
 	exit "${rc}"

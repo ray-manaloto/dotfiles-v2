@@ -506,6 +506,7 @@ def _write_cert_docker_stub(
     tmp_path: Path,
     *,
     cp_exit: int = 0,
+    container_arch: str = "aarch64",
 ) -> tuple[Path, Path]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(parents=True, exist_ok=True)
@@ -522,6 +523,7 @@ def _write_cert_docker_stub(
                 "  exec)",
                 '    for arg in "$@"; do :; done',
                 '    case "$*" in',
+                f'      *"uname -m"*) echo "{container_arch}" ;;',
                 '      *"mktemp -d /tmp/cpp-cert.XXXXXX"*) echo "/tmp/cpp-cert.stub12" ;;',
                 '      *"mktemp -d /build/.cpp-cert-shipkit.XXXXXX"*) echo "/build/.cpp-cert-shipkit.stub99" ;;',
                 "    esac",
@@ -781,3 +783,82 @@ def test_cpp_cert_pc_unsets_docker_context(tmp_path: Path) -> None:
         'run_one_target pc env -u DOCKER_CONTEXT "DOCKER_HOST=ssh://${host}" docker'
         in cert_txt
     )
+
+
+def test_ubuntu_probes_v4_isolated_temp_dir_and_ubsan_fixture() -> None:
+    ubsan_cpp = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "probes" / "ubsan.cpp"
+    assert ubsan_cpp.is_file()
+    ubsan_src = ubsan_cpp.read_text(encoding="utf-8")
+    assert "INT_MAX" in ubsan_src
+    assert "new int[" not in ubsan_src
+
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_txt = probes_sh.read_text(encoding="utf-8")
+    assert 'mktemp -d "${BUILD_DIR}/.v4_cm.XXXXXX"' in probes_txt
+    assert "${BUILD_DIR}/v4_cm" not in probes_txt
+    assert (
+        'san_fires "${cxx}" undefined \'signed integer overflow\' "${tag}" "${flags}" "${PROBE}/ubsan.cpp"'
+        in probes_txt
+    )
+
+
+def test_cpp_cert_shipkit_derives_arch_from_container_uname(tmp_path: Path) -> None:
+    shipkit_stub = tmp_path / "shipkit-src"
+    shipkit_stub.mkdir()
+    fake_bin, log = _write_cert_docker_stub(tmp_path, container_arch="x86_64")
+    ssh_stub = fake_bin / "ssh"
+    ssh_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    ssh_stub.chmod(0o755)
+    git_bin = fake_bin / "git"
+    git_bin.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                f'if [ "$1" = "-C" ] && [ "$2" = "{shipkit_stub}" ]; then',
+                "  printf 'tar-stream'",
+                "  exit 0",
+                "fi",
+                f'exec "{shutil.which("git")}" "$@"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    git_bin.chmod(0o755)
+
+    env = {
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+        "HOME": str(tmp_path),
+        "usage_target": "local",
+        "usage_container": "existing-ct",
+        "usage_shipkit": str(shipkit_stub),
+    }
+
+    # docker info returns aarch64, but container uname -m returns x86_64 -> must select x64.
+    proc_x64 = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_x64.returncode == 0, proc_x64.stderr
+    log_x64 = log.read_text(encoding="utf-8")
+    assert "SK_PRESET=linux-x64-gcc16-debug" in log_x64
+    assert "SK_CLANG_TRIPLET=x64-linux-clang23" in log_x64
+
+    # Unsupported container uname -m must fail closed before running shipkit.
+    _write_cert_docker_stub(tmp_path, container_arch="riscv64")
+    log.unlink()
+    proc_bad = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_bad.returncode == 1
+    assert "unsupported container architecture 'riscv64'" in proc_bad.stderr
+    assert "SK_PRESET=" not in log.read_text(encoding="utf-8")

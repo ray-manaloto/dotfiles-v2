@@ -67,7 +67,13 @@ HOST_THREADS="${HOST_THREADS:-}"
 HK='[host kernel]'
 
 PROBE="$(mktemp -d /tmp/certify-ubuntu.XXXXXX)"
-trap 'rm -rf "${PROBE}"' EXIT
+V4_TMP=""
+# shellcheck disable=SC2329
+cleanup() {
+	rm -rf "${PROBE}"
+	[[ -n ${V4_TMP} ]] && rm -rf "${V4_TMP}"
+}
+trap cleanup EXIT
 cp -r "${probes}"/. "${PROBE}"/
 cd "${PROBE}" || exit 2
 
@@ -114,10 +120,10 @@ cmake_probe() {
 }
 
 san_fires() {
-	local cxx="$1" san="$2" needle="$3" tag="$4" flags="${5:-}"
+	local cxx="$1" san="$2" needle="$3" tag="$4" flags="${5:-}" src="${6:-${PROBE}/san.cpp}"
 	local exe="${PROBE}/s_${san}_${tag}"
 	# shellcheck disable=SC2086
-	"${cxx}" -g -std=c++26 ${flags} -fsanitize="${san}" "${PROBE}/san.cpp" -o "${exe}" >"${exe}.log" 2>&1 || return 2
+	"${cxx}" -g -std=c++26 ${flags} -fsanitize="${san}" "${src}" -o "${exe}" >"${exe}.log" 2>&1 || return 2
 	local out i n=1
 	[[ ${san} == "thread" ]] && n=3
 	for ((i = 1; i <= n; i++)); do
@@ -134,7 +140,7 @@ san_set() {
 		case "${san}" in
 		address) san_fires "${cxx}" address 'heap-buffer-overflow' "${tag}" "${flags}" && fired="${fired} asan" ;;
 		thread) san_fires "${cxx}" thread 'data race' "${tag}" "${flags}" && fired="${fired} tsan" ;;
-		undefined) san_fires "${cxx}" undefined 'runtime error' "${tag}" "${flags}" && fired="${fired} ubsan" ;;
+		undefined) san_fires "${cxx}" undefined 'signed integer overflow' "${tag}" "${flags}" "${PROBE}/ubsan.cpp" && fired="${fired} ubsan" ;;
 		memory) san_fires "${cxx}" memory 'use-of-uninitialized-value' "${tag}" "${flags}" && fired="${fired} msan" ;;
 		esac
 	done
@@ -924,11 +930,15 @@ fi
 if want V4; then
 	fs="$(stat -fc %T "${BUILD_DIR}" 2>/dev/null || true)"
 	if [[ -d ${BUILD_DIR} && -w ${BUILD_DIR} && ${fs} != overlay* ]]; then
-		mkdir -p "${BUILD_DIR}/v4_cm"
-		cmake -S "${PROBE}/cmake" -B "${BUILD_DIR}/v4_cm" -G Ninja -DCMAKE_CXX_COMPILER="${G}" >"${BUILD_DIR}/v4_cm.log" 2>&1 &&
-			cmake --build "${BUILD_DIR}/v4_cm" >>"${BUILD_DIR}/v4_cm.log" 2>&1 &&
-			out="$("${BUILD_DIR}/v4_cm/m" 2>&1 || true)"
-		rm -rf "${BUILD_DIR}/v4_cm" "${BUILD_DIR}/v4_cm.log"
+		V4_TMP="$(mktemp -d "${BUILD_DIR}/.v4_cm.XXXXXX" 2>/dev/null || true)"
+		out=""
+		if [[ -n ${V4_TMP} && -d ${V4_TMP} ]]; then
+			cmake -S "${PROBE}/cmake" -B "${V4_TMP}/build" -G Ninja -DCMAKE_CXX_COMPILER="${G}" >"${V4_TMP}/build.log" 2>&1 &&
+				cmake --build "${V4_TMP}/build" >>"${V4_TMP}/build.log" 2>&1 &&
+				out="$("${V4_TMP}/build/m" 2>&1 || true)"
+			rm -rf "${V4_TMP}"
+			V4_TMP=""
+		fi
 		[[ ${out} == *"import std ok"* ]] &&
 			res V4 PASS "BUILD_DIR ${BUILD_DIR} on ${fs} (non-overlayfs), writable, CMake build ok" ||
 			res V4 FAIL "BUILD_DIR ${BUILD_DIR} (${fs}) CMake probe failed"
