@@ -849,8 +849,12 @@ def _fix_binding_problem(
             if full not in followed:
                 return f"{sha} does not touch {file}"
             continue
-        _, old, new = direct[0]
-        if lines is not None and _lines_overlap(repo_root, full, old, new, lines):
+        status, old, new = direct[0]
+        if (
+            lines is not None
+            and status != "A"
+            and _lines_overlap(repo_root, full, old, new, lines)
+        ):
             line_ok = True
     if not line_ok and lines is not None:
         return (

@@ -1451,6 +1451,8 @@ def test_stage1_lines_are_not_satisfied_by_the_file_creating_commit(repo: Path) 
         _record(
             guard, repo, _fixed_report(repo, file="a.py", lines=[500, 510], sha=added)
         )
+    with pytest.raises(RuntimeError, match=r"within 20 lines of 1-5"):
+        _record(guard, repo, _fixed_report(repo, file="a.py", lines=[1, 5], sha=added))
     assert (
         _record(guard, repo, _fixed_report(repo, file="a.py", sha=added))["open"] == 0
     )

@@ -16,12 +16,12 @@ Applies to every agent-authored change in this public repository.
 
 ## Roles
 
-| Role | Does | Never |
-|---|---|---|
-| Lead agent | edits in its own worktree, runs gates, pushes `wt/*`, opens PRs, merges with the sanctioned form | force-push, delete branches, `--auto`, `--squash`, `--rebase`, `--admin` |
-| Independent reviewer (fresh subagent) | reviews the exact diff read-only, reports verified findings | edits files |
-| Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens | block a merge (advisory; quota-skipped is a pass) |
-| Owner | decisions, OAuth sign-ins | routine steps |
+| Role                                                   | Does                                                                                             | Never                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| Lead agent                                             | edits in its own worktree, runs gates, pushes `wt/*`, opens PRs, merges with the sanctioned form | force-push, delete branches, `--auto`, `--squash`, `--rebase`, `--admin` |
+| Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
+| Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |
+| Owner                                                  | decisions, OAuth sign-ins                                                                        | routine steps                                                            |
 
 Single writer: one agent owns a worktree until its PR merges or closes.
 
@@ -44,12 +44,12 @@ ambiguous and has produced live settings without owner approval.
       `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored). Its machine-checked part is exactly one fenced block
       tagged ` ```json stage1-findings ` (schema: `schemas/stage1_findings.schema.json`); prose around it is for humans
       and is never parsed for findings. Do not hand-write it: `agy-code-review-guard.py --print-template [--head <sha>]
-      [--review-report .planning/<PLAN_ID>/reviews/<name>.md]` prints (or, with `--review-report`, writes, never
+[--review-report .planning/<PLAN_ID>/reviews/<name>.md]` prints (or, with `--review-report`, writes, never
       overwriting) a valid skeleton for the head. The block holds `{"schema": "dotfiles-v2/stage1-findings/1", "head":
-      "<40-hex>", "reviewer": "...", "rounds": [{"round": 1, "findings": [{"id": "F1", "severity":
-      "critical|high|medium|low|nit", "title": "...", "disposition": "fixed|rejected|deferred|open", "file": "<path>",
-      "lines": [start, end], "file_reason": "<iff file is null>", "sha": "<iff fixed: commit or [commits]>",
-      "reason": "<iff rejected or deferred>"}]}]}`. `--record` refuses the report, naming the JSON path, when: the block is
+"<40-hex>", "reviewer": "...", "rounds": [{"round": 1, "findings": [{"id": "F1", "severity":
+"critical|high|medium|low|nit", "title": "...", "disposition": "fixed|rejected|deferred|open", "file": "<path>",
+"lines": [start, end], "file_reason": "<iff file is null>", "sha": "<iff fixed: commit or [commits]>",
+"reason": "<iff rejected or deferred>"}]}]}`. `--record` refuses the report, naming the JSON path, when: the block is
       missing, duplicated, unterminated, not valid JSON (duplicate keys count) or violates the schema; `head` is not the
       recorded commit; round numbers do not strictly increase; an id repeats within a round or changes severity between
       rounds; a `fixed` sha is not a commit that is an ancestor of the reviewed head, or is a merge commit, or does not
@@ -76,12 +76,12 @@ ambiguous and has produced live settings without owner approval.
         old-side line numbers, because the reviewer read the code before the fix) within 20 lines of the range. Commits
         that add the file or touch it only through a `--follow` rename chain have no pre-image and never satisfy `lines`.
       - When `origin/main` (or `origin/master`) exists and the head is ahead of it, every cited commit must be on the
-        branch (not an ancestor of the merge-base), so a months-old commit that happens to touch the file cannot be cited. Intervening commits
+        branch (not an ancestor of the merge-base), so a months-old commit that happens to touch the file cannot be cited. The check is skipped when no `origin/main`/`origin/master` ref exists or the head is already on it. Intervening commits
         shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not.
-      Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
-      points at `--print-template`.
+        Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
+        points at `--print-template`.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
-      --summary ...`) and Stage 2 (`--verify --run ... --proof ...`; the `--run` command must exit 0, and a failed
+--summary ...`) and Stage 2 (`--verify --run ... --proof ...`; the `--run` command must exit 0, and a failed
       `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
@@ -156,14 +156,14 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
 
 ## Preconditions kept by guards
 
-| Precondition | Guard |
-|---|---|
-| No global env var that turns off Claude Code feature-flag fetching (`DO_NOT_TRACK`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_SHIP`) in mise `[env]`, Dockerfile `ENV` or managed shell start-up files | `config-hygiene` doctor check |
-| Same for managed Claude settings (`env`, `skillOverrides`, `disableBundledSkills`) and, on the live host, `~/.claude/settings.json` and the current shell | `claude-ship-env` doctor check |
-| No checkout `.venv` on PATH (`python.uv_venv_auto = false`; tasks use `uv run` or `.venv/bin/python`) | `config-hygiene` |
-| Claude Code runtime state under `.claude/` (for example `scheduled_tasks.lock`) never fails a check; only `.claude/skills` and `.agents/skills` are forbidden at the repository root | `no-repo-skills` |
-| Repository auto-merge stays off | `pr:ship` preflight |
-| A merged worktree is landed only after its learn review is recorded and nothing unshipped remains | `pr:land` |
+| Precondition                                                                                                                                                                                                                                                                                                  | Guard                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| No global env var that turns off Claude Code feature-flag fetching (`DO_NOT_TRACK`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_SHIP`) in mise `[env]`, Dockerfile `ENV` or managed shell start-up files | `config-hygiene` doctor check  |
+| Same for managed Claude settings (`env`, `skillOverrides`, `disableBundledSkills`) and, on the live host, `~/.claude/settings.json` and the current shell                                                                                                                                                     | `claude-ship-env` doctor check |
+| No checkout `.venv` on PATH (`python.uv_venv_auto = false`; tasks use `uv run` or `.venv/bin/python`)                                                                                                                                                                                                         | `config-hygiene`               |
+| Claude Code runtime state under `.claude/` (for example `scheduled_tasks.lock`) never fails a check; only `.claude/skills` and `.agents/skills` are forbidden at the repository root                                                                                                                          | `no-repo-skills`               |
+| Repository auto-merge stays off                                                                                                                                                                                                                                                                               | `pr:ship` preflight            |
+| A merged worktree is landed only after its learn review is recorded and nothing unshipped remains                                                                                                                                                                                                             | `pr:land`                      |
 
 Scope telemetry opt-outs to the one command that needs them (for example `DO_NOT_TRACK=1 repowise init`), never globally.
 
