@@ -243,6 +243,10 @@ def _finding_key(line: str, cut: int | None = None, end: int | None = None) -> s
     return key
 
 
+REVIEW_THEMATIC_BREAK_RE = re.compile(r"^\s*([-*_])(?:\s*\1){2,}\s*$")
+REVIEW_LABEL_LINE_RE = re.compile(
+    r"^\s*(?:>\s*)?(?:[-*+]\s+)?(?:[*_`]*[A-Za-z][^\n]*:[*_`\s]*|\*\*[^*\n]+\*\*\s*)$"
+)
 REVIEW_CLOSED_ANYWHERE_RE = re.compile(
     r"\b(?:fixed|addressed|resolved)\b[^\n]{0,30}?\b[0-9a-f]{7,40}\b|\brejected:|\bcommit\s+`?(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b",
     re.IGNORECASE,
@@ -1123,9 +1127,19 @@ def _check_review_findings(
                 deferred_scope_level = 0
             if REVIEW_DEFERRED_RE.search(earlier):
                 deferred_scope_level = level
-        elif re.match(r"^\s*(?:>\s*)?[*_`]*[A-Za-z][^\n]*:[*_`\s]*$", earlier):
-            # A plain or bold label line (`**Deferred:**`, `Fixed:`) scopes the items under it.
-            deferred_scope_level = 7 if REVIEW_DEFERRED_RE.search(earlier) else 0
+        elif REVIEW_THEMATIC_BREAK_RE.match(earlier):
+            deferred_scope_level = 0
+        elif REVIEW_LABEL_LINE_RE.match(earlier):
+            # A plain, bullet or bold label line (`**Deferred:**`, `- Deferred:`, `Fixed:`) scopes the items under it.
+            label = re.sub(r"[*_`]", "", earlier)
+            marker = REVIEW_DEFERRED_RE.search(label)
+            deferred_scope_level = (
+                7
+                if marker
+                and not REVIEW_DEFER_NEGATED_RE.search(label[: marker.start()])
+                and not REVIEW_DEFER_NEGATED_AFTER_RE.search(label[marker.end() :])
+                else 0
+            )
         elif deferred_scope_level:
             in_deferred_scope = True
         plain = re.sub(r"[*_`]", "", earlier)

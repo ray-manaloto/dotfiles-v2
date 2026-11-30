@@ -1537,3 +1537,38 @@ def test_review_report_other_label_line_ends_deferral_scope() -> None:
     guard = _load_guard()
     text = f"{_REPORT_HEAD}## Round 1\n**Deferred:**\n- [low] nit\n**Fixed:**\n- [high] foo bar -- fixed deadbee\n## Round 2\nNo findings.\n{_OPEN0}"
     guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "- **Deferred:**\n  - [high] qq",
+        "- Deferred:\n  - [high] qq",
+        "**Deferred**\n- [high] qq",
+    ],
+)
+def test_review_report_bullet_and_bold_deferral_labels_scope_items(
+    earlier: str,
+) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "No deferred items:\n- [high] real finding -- fixed deadbee\n- High-risk path reviewed",
+        "Fixed (no follow-up needed):\n- Medium: auth bug handled",
+        "No follow-ups:\n- High risk noted in summary line",
+        "Deferred:\n- [low] z\n---\n- [high] unrelated -- fixed deadbee\n- High-level summary",
+        "**Deferred:**\n- [low] z\n**Summary**\n- Medium: all fixed",
+    ],
+)
+def test_review_report_negated_labels_and_section_breaks_end_deferral_scope(
+    earlier: str,
+) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    guard._check_review_findings("r.md", text)
