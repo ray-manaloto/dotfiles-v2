@@ -14,15 +14,40 @@ Output lines are `CHANGE`, `RUNNER`, `MANUAL`, `REFUSE` and `RESTART <unit>`; th
 import json
 import sys
 
-# Content of these files or state of these units can end a running job or open the fence.
-RUNNER_FILE_PREFIXES = (
-    "/etc/systemd/system/gha-",
-    "/etc/gha-runner/",
-    "/etc/ufw/",
-    "/usr/local/sbin/gha-slot",
-    "/etc/systemd/system/acu-trial.",
+# Allowlist: only these resources may change without --allow-runner-change. Every other file, directory,
+# service or firewall resource (gha-*, ufw, docker, sysctl, CDI, any new declaration) counts as runner
+# affecting, because it can end a running job or open the fence. Fail closed on anything unlisted.
+SAFE_FILES = frozenset(
+    {
+        "/etc/smartd.conf",
+        "/etc/disk-health.conf",
+        "/usr/local/sbin/smartd-notify",
+        "/usr/local/sbin/hw-watch",
+        "/etc/systemd/system/scrutiny.service",
+        "/etc/systemd/system/hw-watch.service",
+        "/etc/systemd/system/hw-watch.timer",
+        "/etc/systemd/system/hw-heartbeat.service",
+        "/etc/systemd/system/hw-heartbeat.timer",
+        "/etc/systemd/system/h1-pump-full.service",
+        "/etc/systemd/system/h1-radfan-curve.service",
+        "/usr/local/sbin/h1-pump-full",
+        "/usr/local/sbin/h1-radfan-curve",
+        "/etc/modules-load.d/nct6775.conf",
+    }
 )
-RUNNER_SERVICE_PREFIXES = ("gha-slot@", "gha-fence", "ufw", "acu-trial")
+SAFE_DIRECTORIES = frozenset({"/var/lib/scrutiny"})
+SAFE_SERVICES = frozenset(
+    {
+        "smartd.service",
+        "scrutiny.service",
+        "hw-watch.timer",
+        "hw-heartbeat.timer",
+        "btrfs-scrub@-.timer",
+        "agent-secrets",
+        "h1-pump-full.service",
+        "h1-radfan-curve.service",
+    }
+)
 # config.pc.toml: "Keep cooling restarts explicit"; the task never restarts these.
 COOLING_MARKERS = ("h1-pump-full", "h1-radfan-curve")
 # Changed file -> units that keep running with the old content until restarted. Files do not notify
@@ -39,12 +64,14 @@ SYSTEM_UNIT_DIR = "/etc/systemd/system/"
 APPLIED_KINDS = {"file", "directory", "service", "user-service", "firewall"}
 
 
-def is_runner_file(path: str) -> bool:
-    return path.startswith(RUNNER_FILE_PREFIXES)
-
-
-def is_runner_service(name: str) -> bool:
-    return name.startswith(RUNNER_SERVICE_PREFIXES)
+def is_protected(kind: str, name: str) -> bool:
+    if kind == "file":
+        return name not in SAFE_FILES
+    if kind == "directory":
+        return name not in SAFE_DIRECTORIES
+    if kind in ("service", "user-service"):
+        return name not in SAFE_SERVICES
+    return True
 
 
 def is_cooling(name: str) -> bool:
@@ -82,12 +109,7 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
                 f"REFUSE {kind}:{name} has an unknown state the apply cannot resolve"
             )
             continue
-        protected = (
-            kind == "firewall"
-            or (kind == "file" and is_runner_file(name))
-            or (kind == "service" and is_runner_service(name))
-        )
-        if protected:
+        if is_protected(kind, name):
             runner = True
             lines.append(f"RUNNER {kind}:{name} ({action})")
             if action == "unknown":

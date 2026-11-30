@@ -10,7 +10,7 @@
 # (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 5 a runner slot is busy
 # or its state unknown, 6 refused by the classifier (runner content without --allow-runner-change, or an
-# unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 75 another
+# unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
 # pc:sync/pc:apply-system holds the lock. Restarts: mise files do not notify services, so after the apply the
 # task runs `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
 # (smartd, scrutiny, hw-watch and hw-heartbeat timers). Runner units and cooling units are never restarted.
@@ -98,19 +98,28 @@ slot_stamps() {
 }
 slots_busy=0
 check_slots() {
-	local names c rc
-	names=$(docker ps --format '{{.Names}}')
+	local names c rc seen=0
 	slots_busy=0
+	if ! names=$(docker ps --format '{{.Names}}' </dev/null); then
+		echo "slot check: docker ps failed, treated as busy"
+		slots_busy=1
+		return 0
+	fi
 	while read -r c; do
 		[[ -n $c ]] || continue
+		seen=$((seen + 1))
 		rc=0
-		docker exec "$c" pgrep -f Runner.Worker >/dev/null 2>&1 || rc=$?
+		docker exec "$c" pgrep -f Runner.Worker >/dev/null 2>&1 </dev/null || rc=$?
 		case $rc in
 		0) echo "slot $c: BUSY (job running)" && slots_busy=1 ;;
 		1) echo "slot $c: idle" ;;
 		*) echo "slot $c: state unknown (docker exec rc $rc), treated as busy" && slots_busy=1 ;;
 		esac
 	done < <(grep -E '^pc-x86-.*-[0-9]{14}$' <<<"$names" || true)
+	if ((seen == 0)) && systemctl is-active --quiet 'gha-slot@*'; then
+		echo "slot check: gha-slot units are active but no runner container matched, treated as busy"
+		slots_busy=1
+	fi
 }
 
 echo "--- mise bootstrap plan (declared vs on disk) ---"
@@ -123,6 +132,13 @@ if ((decision == 12)); then
 	echo "pc:apply-system: the plan could not be read; see $lock_dir/apply-system.plan.err" >&2
 	exit 6
 fi
+case $decision in
+0 | 10 | 11) ;;
+*)
+	echo "pc:apply-system: the classifier failed (rc $decision); nothing applied" >&2
+	exit 6
+	;;
+esac
 if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
 	echo "--- runner slots ---"
 	check_slots
@@ -139,9 +155,13 @@ if [[ $mode != apply ]]; then
 	echo "pc:apply-system: preview only; rerun with --apply to apply the changes above"
 	exit 0
 fi
-if grep -q '^RUNNER ' "$lock_dir/apply-system.decision" && ((slots_busy)); then
-	echo "pc:apply-system: refusing, a runner slot is busy or its state is unknown; wait for the jobs to finish" >&2
-	exit 5
+if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
+	echo "--- runner slots (recheck right before applying) ---"
+	check_slots
+	if ((slots_busy)); then
+		echo "pc:apply-system: refusing, a runner slot is busy or its state is unknown; wait for the jobs to finish" >&2
+		exit 5
+	fi
 fi
 
 restarts=$(sed -n 's/^RESTART //p' "$lock_dir/apply-system.decision")
@@ -151,13 +171,22 @@ for u in $restarts; do
 done
 slots_before=$(slot_stamps)
 
-mise bootstrap --only files --yes </dev/null
-sudo -n systemctl daemon-reload
-mise bootstrap --only services,firewall --yes </dev/null
+# Restarts run even when a later stage fails: the files are already on disk, and a rerun would no
+# longer see them as changed, so skipping the restart would leave the old config running.
+apply_rc=0
+mise bootstrap --only files --yes </dev/null || apply_rc=$?
+if ((apply_rc == 0)); then
+	sudo -n systemctl daemon-reload </dev/null || apply_rc=$?
+	mise bootstrap --only services,firewall --yes </dev/null || apply_rc=$?
+fi
 for u in ${was_active[@]+"${was_active[@]}"}; do
 	echo "restart: $u (active before, its file changed)"
-	sudo -n systemctl reload-or-restart "$u"
+	sudo -n systemctl reload-or-restart "$u" </dev/null || apply_rc=$?
 done
+if ((apply_rc != 0)); then
+	echo "pc:apply-system: a bootstrap stage failed (rc $apply_rc); restarts of changed units were still attempted" >&2
+	exit 9
+fi
 
 slots_after=$(slot_stamps)
 if [[ $slots_before != "$slots_after" ]]; then

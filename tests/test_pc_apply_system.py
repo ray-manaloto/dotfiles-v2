@@ -264,6 +264,9 @@ def run_apply(
     busy_rc: str = "1",
     move_slots: bool = False,
     flock_rc: int = 0,
+    docker_ps: str = "echo pc-x86-glaze-20261130150017; echo pc-hub-caddy",
+    python: str = sys.executable,
+    fail_services: bool = False,
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -282,7 +285,7 @@ def run_apply(
 "bootstrap plan -J") n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); f="{tmp_path}/plan$n.json"
   [ -f "$f" ] || f="{tmp_path}/plan$((n-1)).json"; echo $((n+1)) > "{tmp_path}/n"; cat "$f";;
 *--dry-run*) echo "would write file /etc/smartd.conf";;
-*"--only services"*) {'echo 200 > "' + str(tmp_path) + '/stamp"' if move_slots else ":"}; echo "mise $*" >> "{calls}";;
+*"--only services"*) {"echo failing >&2; exit 1" if fail_services else ":"}; {'echo 200 > "' + str(tmp_path) + '/stamp"' if move_slots else ":"}; echo "mise $*" >> "{calls}";;
 *) echo "mise $*" >> "{calls}";;
 esac""",
     )
@@ -300,7 +303,7 @@ esac""",
         bindir,
         "docker",
         f"""case "$1" in
-ps) echo pc-x86-glaze-20261130150017; echo pc-hub-caddy;;
+ps) {docker_ps};;
 exec) exit {busy_rc};;
 esac""",
     )
@@ -316,7 +319,7 @@ esac""",
             "HOME": str(tmp_path),
             "XDG_STATE_HOME": str(tmp_path / "state"),
             "PATH": f"{bindir}:{os.environ['PATH']}",
-            "PC_APPLY_PYTHON": sys.executable,
+            "PC_APPLY_PYTHON": python,
         },
     )
     return result, calls.read_text().splitlines()
@@ -503,3 +506,65 @@ def test_doctor_drift_names_the_remedy(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError) as error:
         doctor.bootstrap("status")
     assert "mise run pc:apply-system" in str(error.value)
+
+
+@pytest.mark.parametrize("python", ["/bin/false", "/nonexistent/python3"])
+def test_classifier_failure_applies_nothing(
+    tmp_path: Path, host: Path, python: str
+) -> None:
+    result, calls = run_apply(tmp_path, python=python)
+    assert result.returncode == 6 and calls == []
+    assert "classifier failed" in result.stderr
+
+
+def test_docker_ps_failure_counts_as_busy(tmp_path: Path, host: Path) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        plans=(RUNNER_PLAN, CLEAN_PLAN),
+        docker_ps="exit 1",
+    )
+    assert result.returncode == 5 and calls == []
+
+
+def test_active_slots_without_matching_containers_count_as_busy(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        plans=(RUNNER_PLAN, CLEAN_PLAN),
+        active="gha-slot@*",
+        docker_ps="echo pc-hub-caddy",
+    )
+    assert result.returncode == 5 and calls == []
+    assert "no runner container matched" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("file", "/etc/docker/daemon.json"),
+        ("file", "/etc/sysctl.d/99-x.conf"),
+        ("file", "/usr/local/sbin/gha-newhelper"),
+        ("directory", "/etc/ufw"),
+        ("directory", "/etc/gha-runner"),
+        ("service", "docker.service"),
+        ("service", "gha-newtimer.timer"),
+    ],
+)
+def test_unlisted_resources_need_the_flag(
+    helper: ModuleType, kind: str, name: str
+) -> None:
+    code, lines = helper.decide({"resources": [res(kind, name, "update")]}, False)
+    assert code == 11, lines
+    code, _ = helper.decide({"resources": [res(kind, name, "update")]}, True)
+    assert code == 10
+
+
+def test_restarts_still_run_when_the_services_stage_fails(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(tmp_path, fail_services=True)
+    assert result.returncode == 9, result.stderr
+    assert "systemctl reload-or-restart smartd.service" in calls
