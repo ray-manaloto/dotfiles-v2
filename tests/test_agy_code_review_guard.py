@@ -957,3 +957,139 @@ def test_review_report_accepts_fixed_in_sha_and_bulleted_open_line() -> None:
         "r.md",
         f"{_REPORT_HEAD}## Round 1\n- [high] a -- fixed in abc1234\n- Open CRITICAL/HIGH/MEDIUM: 0\n",
     )
+
+
+_OPEN0 = "Open CRITICAL/HIGH/MEDIUM: 0\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "```\n## Round 2\nNo findings.\n```\n",
+        "~~~\n## Round 2\nNo findings.\n~~~\n",
+        "````\n## Round 2\n```\nnested\n```\nNo findings.\n````\n",
+    ],
+)
+def test_review_report_fenced_round_heading_is_not_a_round(body: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n- [high] bug\n{body}{_OPEN0}"
+    with pytest.raises(RuntimeError, match="line 4 \\[high\\]"):
+        guard._check_review_findings("r.md", text)
+
+
+def test_review_report_ignores_findings_and_open_line_in_fences() -> None:
+    guard = _load_guard()
+    guard._check_review_findings(
+        "r.md",
+        f"{_REPORT_HEAD}## Round 1\n- [low] ok\n```\n- [high] example\nOpen CRITICAL/HIGH/MEDIUM: 5\n```\n{_OPEN0}",
+    )
+    with pytest.raises(RuntimeError, match="exactly one"):
+        guard._check_review_findings(
+            "r.md",
+            f"{_REPORT_HEAD}## Round 1\n- [low] ok\n```\n{_OPEN0}```\n",
+        )
+    with pytest.raises(RuntimeError, match="unterminated code fence opened at line 6"):
+        guard._check_review_findings(
+            "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{_OPEN0}```\n- [high] x\n"
+        )
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [
+        "- bug (high)",
+        "- HIGH - bug",
+        "- High — bug",
+        "### HIGH\n- bug under a severity heading",
+        "### MEDIUM\n1. bug",
+        "### High: bug",
+        "**High:** bug",
+        "**High** - bug",
+        "F3 HIGH cli.py:1 bug",
+        "M3 (MEDIUM) bug",
+        "N1 MEDIUM cli.py:152 bug",
+        "- High cli.py:3 bug",
+        "1. **MEDIUM — bug**",
+        "High: 0, Medium: 1",
+        "- 2 high",
+        "- Open CRITICAL/HIGH/MEDIUM: 0 [high] hidden",
+    ],
+)
+def test_review_report_recognizes_more_severity_spellings(finding: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{finding}\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"undisposed|without a trailing"):
+        guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- High: 0",
+        "High: 0, Medium: 0",
+        "- **High**: 0 / **Medium**: 0",
+        "- 0 high, 0 medium",
+        "- Critical: 0, High: 0, Medium: 0 findings",
+        "### HIGH\n- None",
+        "### HIGH\nNo findings.",
+        "- High-level summary is fine",
+        "- Highly readable",
+        "- Medium: 1 -- rejected: counted twice",
+        "- bug (high) -- fixed abc1234",
+    ],
+)
+def test_review_report_accepts_zero_tallies_and_closed_lines(line: str) -> None:
+    guard = _load_guard()
+    guard._check_review_findings(
+        "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{line}\n{_OPEN0}"
+    )
+
+
+@pytest.mark.parametrize(
+    "open_line",
+    [
+        "- **Open CRITICAL/HIGH/MEDIUM:** 0",
+        "**Open CRITICAL/HIGH/MEDIUM: 0**",
+        "**Open CRITICAL/HIGH/MEDIUM**: 0",
+        "> Open CRITICAL/HIGH/MEDIUM: 0",
+    ],
+)
+def test_review_report_open_line_accepts_markdown_emphasis(open_line: str) -> None:
+    guard = _load_guard()
+    guard._check_review_findings(
+        "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{open_line}\n"
+    )
+
+
+def test_review_report_fixed_sha_must_be_a_real_commit(tmp_path: Path) -> None:
+    guard = _load_guard()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for cmd in (
+        ["init", "-q", "."],
+        [
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    ):
+        subprocess.run(["git", *cmd], cwd=tmp_path, env=env, check=True)
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    ok = f"{_REPORT_HEAD}## Round 1\n- [high] a -- fixed {sha[:7]}\n{_OPEN0}"
+    guard._check_review_findings("r.md", ok, tmp_path)
+    bad = f"{_REPORT_HEAD}## Round 1\n- [high] a -- fixed deadbee\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"do not exist.*line 4: deadbee"):
+        guard._check_review_findings("r.md", bad, tmp_path)
+    guard._check_review_findings("r.md", bad)  # no repo given: format-only check
