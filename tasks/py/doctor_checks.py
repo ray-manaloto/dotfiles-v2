@@ -4828,6 +4828,28 @@ _PLAN_DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 _PLAN_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
+def _on_first_parent_chain(repo: Path, branch: str, ref: str) -> bool:
+    """True when the branch tip is on ``ref``'s first-parent chain (never diverged)."""
+    try:
+        tip = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", branch],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        ).stdout.strip()
+        chain = subprocess.run(
+            ["git", "-C", str(repo), "rev-list", "--first-parent", "-n", "5000", ref],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        ).stdout.split()
+    except OSError, subprocess.SubprocessError:
+        return True
+    return bool(tip) and tip in chain
+
+
 def _git_ok(repo: Path, *args: str) -> bool:
     try:
         return (
@@ -4876,21 +4898,29 @@ def check_main_checkout_plan_pin(
     if not _PLAN_SLUG.fullmatch(pin) or not plan_dir.is_dir():
         reasons.append(f".planning/{pin}/ does not exist")
     else:
-        mtimes = [p.stat().st_mtime for p in plan_dir.rglob("*") if p.is_file()]
-        newest = max(mtimes, default=plan_dir.stat().st_mtime)
-        age_days = ((time.time() if now is None else now) - newest) / 86400
-        if age_days > MAIN_PLAN_PIN_STALE_DAYS:
-            reasons.append(
-                f"its plan files are {int(age_days)} days old (limit {MAIN_PLAN_PIN_STALE_DAYS})"
-            )
+        try:
+            mtimes = [p.stat().st_mtime for p in plan_dir.rglob("*") if p.is_file()]
+            newest = max(mtimes, default=plan_dir.stat().st_mtime)
+        except OSError:
+            newest = None  # plan files changed mid-scan: advisory only, never fail
+        if newest is not None:
+            age_days = ((time.time() if now is None else now) - newest) / 86400
+            if age_days > MAIN_PLAN_PIN_STALE_DAYS:
+                reasons.append(
+                    f"its plan files are {int(age_days)} days old (limit {MAIN_PLAN_PIN_STALE_DAYS})"
+                )
     slug = _PLAN_DATE_PREFIX.sub("", pin)
     branch = f"refs/heads/wt/{slug}"
     if _PLAN_SLUG.fullmatch(slug) and _git_ok(
         main_root, "rev-parse", "-q", "--verify", branch
     ):
-        # Heuristic: squash-merged branches are not ancestors (missed); a branch with no commits yet is.
+        # Landed = merged with a merge commit (the repo's --merge flow): the tip is an ancestor of main
+        # but off its first-parent chain. A fresh commit-less branch sits on that chain, so it never
+        # matches; squash or fast-forward merges are missed (a false negative, never a false alarm).
         for ref in ("refs/remotes/origin/main", "refs/heads/main"):
-            if _git_ok(main_root, "merge-base", "--is-ancestor", branch, ref):
+            if _git_ok(
+                main_root, "merge-base", "--is-ancestor", branch, ref
+            ) and not _on_first_parent_chain(main_root, branch, ref):
                 reasons.append(f"worktree branch wt/{slug} already landed")
                 break
     if not reasons:
@@ -4900,7 +4930,12 @@ def check_main_checkout_plan_pin(
         + "; ".join(reasons)
         + ". The planning hook injects it into every prompt. Clear it: delete the PLAN_ID line from "
         "mise.local.toml in the main checkout (agents never pin a plan there; use "
-        f"`mise run worktree:new <slug>`), then archive the plan: mv .planning/{pin} .planning/.archive/"
+        "`mise run worktree:new <slug>`)"
+        + (
+            f", then archive the plan: mv .planning/{pin} .planning/.archive/"
+            if _PLAN_SLUG.fullmatch(pin) and plan_dir.is_dir()
+            else ""
+        )
     ], ""
 
 

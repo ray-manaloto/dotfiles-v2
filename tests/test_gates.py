@@ -3998,6 +3998,17 @@ def test_main_checkout_plan_pin_flags_missing_stale_and_landed(
     warns, _ = doc_mod.check_main_checkout_plan_pin(main, now=future)
     assert len(warns) == 1 and "3 days old" in warns[0], warns
 
+    # A brand-new commit-less wt/* branch is an ancestor of main but not landed; no false alarm.
+    git("branch", "wt/fresh", cwd=main)
+    pin.write_text('[env]\nPLAN_ID = "fresh"\n', encoding="utf-8")
+    (main / ".planning" / "fresh").mkdir()
+    (main / ".planning" / "fresh" / "task_plan.md").write_text("x")
+    assert doc_mod.check_main_checkout_plan_pin(main)[0] == []
+    # A malformed pin never reaches a copy-pasteable shell command in the hint.
+    pin.write_text('[env]\nPLAN_ID = "x; touch pwned"\n', encoding="utf-8")
+    warns, _ = doc_mod.check_main_checkout_plan_pin(main)
+    assert len(warns) == 1 and "mv " not in warns[0], warns
+
     # Slug names a wt/* branch that is merged: warns even with a fresh plan; unmerged does not.
     pin.write_text('[env]\nPLAN_ID = "2026-11-29-slug"\n', encoding="utf-8")
     (main / ".planning" / "2026-11-29-slug").mkdir()
