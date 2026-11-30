@@ -95,7 +95,21 @@ run_shipkit_in_container() {
 	echo "=== shipkit acceptance (${preset} + ${clang_triplet}) ==="
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -i "${cname}" sh -eu -c 'rm -rf "$1/src" && mkdir -p "$1/src"' sh "${sk_root}" </dev/null || return 1
-	git -C "${shipkit_dir}" archive --format=tar HEAD | "${dcmd[@]}" exec -i "${cname}" tar -C "${sk_root}/src" -xf - || return 1
+	python3 -I -B - "${shipkit_dir}" <<'PY' | "${dcmd[@]}" exec -i "${cname}" tar -C "${sk_root}/src" -xf - || return 1
+import sys, tarfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+skip_top = {".git", "build", "out", ".rumdl_cache", "vcpkg_installed"}
+try:
+	with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tf:
+		for entry in sorted(root.iterdir(), key=lambda p: p.name):
+			if entry.name in skip_top or entry.name.startswith("build-"):
+				continue
+			tf.add(entry, arcname=entry.name, recursive=True)
+except BrokenPipeError:
+	raise SystemExit(1)
+PY
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -i -e "SK_PRESET=${preset}" -e "SK_CLANG_TRIPLET=${clang_triplet}" -e "SK_ROOT=${sk_root}" "${cname}" bash -euo pipefail -c '
 		export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0
@@ -188,7 +202,20 @@ run_one_target() (
 	if [[ ${label} == "pc" ]]; then
 		host_binfmt="$(ssh -o BatchMode=yes "${host}" 'test -e /proc/sys/fs/binfmt_misc/qemu-x86_64 && echo yes || echo no')"
 	elif [[ ${label} == "local" && "$(uname -s)" == "Linux" ]]; then
-		[[ -e /proc/sys/fs/binfmt_misc/qemu-x86_64 ]] && host_binfmt="yes" || host_binfmt="no"
+		host_binfmt="unknown"
+		if [[ -z ${DOCKER_HOST:-} ]]; then
+			local local_ctx="${DOCKER_CONTEXT:-}" local_ep=""
+			if [[ -z ${local_ctx} ]]; then
+				local_ctx="$("${dcmd[@]}" context show 2>/dev/null)" || local_ctx="__err__"
+			fi
+			if [[ ${local_ctx} == "default" ]]; then
+				if local_ep="$("${dcmd[@]}" context inspect default --format '{{.Endpoints.docker.Host}}' 2>/dev/null)"; then
+					if [[ ${local_ep} == unix://* ]]; then
+						[[ -e /proc/sys/fs/binfmt_misc/qemu-x86_64 ]] && host_binfmt="yes" || host_binfmt="no"
+					fi
+				fi
+			fi
+		fi
 	fi
 
 	if [[ ${do_build} == "true" ]]; then
@@ -244,9 +271,10 @@ run_one_target() (
 	)
 	jout="$(json_path_for "${json_out}" "${label}")"
 	local remote_json="${cert_tmp}/result.json"
-	[[ -n ${jout} ]] && exec_env+=(-e "JSON_OUT=${remote_json}")
+	local probe_json_out=""
+	[[ -n ${jout} ]] && probe_json_out="${remote_json}"
 
-	"${dcmd[@]}" exec "${exec_env[@]}" "${cname}" bash "${cert_tmp}/ubuntu-probes.sh" --probes "${cert_tmp}/probes" --only "${only}" </dev/null || rc=$?
+	"${dcmd[@]}" exec "${exec_env[@]}" "${cname}" bash "${cert_tmp}/ubuntu-probes.sh" --probes "${cert_tmp}/probes" --only "${only}" --json-out "${probe_json_out}" </dev/null || rc=$?
 
 	if [[ -n ${jout} ]]; then
 		mkdir -p "$(dirname "${jout}")"

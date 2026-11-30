@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -438,6 +439,7 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
                 "URIs: https://apt.llvm.org/resolute/",
                 "Suites: llvm-toolchain-stonking-23",
                 "Components: main",
+                "Signed-By: invalid",
                 "",
             ]
         ),
@@ -508,7 +510,11 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
         check=False,
     )
     assert proc_good.stderr == "", proc_good.stderr
-    assert "A3    PASS" in proc_good.stdout, proc_good.stdout
+    assert (
+        "A3    PASS amd64 x86_64; Docker host x86_64; no qemu-x86_64 in host binfmt_misc: native\n"
+        in proc_good.stdout
+    ), proc_good.stdout
+    assert "(non-privileged)" not in probes_sh.read_text(encoding="utf-8")
     assert "A7    FAIL mise-llvm.sources (yes)" in proc_good.stdout, proc_good.stdout
 
 
@@ -517,18 +523,35 @@ def _write_cert_docker_stub(
     *,
     cp_exit: int = 0,
     container_arch: str = "aarch64",
+    tar_extract_exit: int = 0,
+    capture_shipkit_tar: Path | None = None,
+    context_name: str = "default",
+    context_endpoint: str = "unix:///var/run/docker.sock",
+    argv_jsonl: Path | None = None,
 ) -> tuple[Path, Path]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(parents=True, exist_ok=True)
     log = tmp_path / "docker.log"
+    argv_hook = ""
+    if argv_jsonl is not None:
+        argv_hook = f'"{sys.executable}" -I -B -c \'import json, sys; open(sys.argv[1], "a", encoding="utf-8").write(json.dumps(sys.argv[2:]) + "\\n")\' "{argv_jsonl}" "$@"'
+    tar_capture = (
+        f'cat > "{capture_shipkit_tar}"' if capture_shipkit_tar else "cat >/dev/null"
+    )
     docker_stub = fake_bin / "docker"
     docker_stub.write_text(
         "\n".join(
             [
                 "#!/bin/sh",
                 f'printf "%s\\n" "$*" >> "{log}"',
+                argv_hook,
                 'case "$1" in',
                 '  info) if [ "$3" = "{{.NCPU}}" ]; then echo 4; else echo aarch64; fi ;;',
+                "  context)",
+                f'    if [ "$2" = "show" ]; then echo "{context_name}";',
+                f'    elif [ "$2" = "inspect" ]; then echo "{context_endpoint}"; fi',
+                "    exit 0",
+                "    ;;",
                 "  buildx|image|container|volume|inspect|run) exit 0 ;;",
                 "  exec)",
                 '    for arg in "$@"; do :; done',
@@ -536,6 +559,10 @@ def _write_cert_docker_stub(
                 f'      *"uname -m"*) echo "{container_arch}" ;;',
                 '      *"mktemp -d /tmp/cpp-cert.XXXXXX"*) echo "/tmp/cpp-cert.stub12" ;;',
                 '      *"mktemp -d /build/.cpp-cert-shipkit.XXXXXX"*) echo "/build/.cpp-cert-shipkit.stub99" ;;',
+                '      *"tar -C /build/.cpp-cert-shipkit.stub99/src -xf -"*)',
+                f"        {tar_capture}",
+                f"        exit {tar_extract_exit}",
+                "        ;;",
                 "    esac",
                 "    cat >/dev/null",
                 "    exit 0",
@@ -559,22 +586,6 @@ def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> N
     ssh_stub = fake_bin / "ssh"
     ssh_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     ssh_stub.chmod(0o755)
-    git_bin = fake_bin / "git"
-    git_bin.write_text(
-        "\n".join(
-            [
-                "#!/bin/sh",
-                f'if [ "$1" = "-C" ] && [ "$2" = "{shipkit_stub}" ]; then',
-                "  printf 'tar-stream'",
-                "  exit 0",
-                "fi",
-                f'exec "{shutil.which("git")}" "$@"',
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    git_bin.chmod(0o755)
 
     base_env = {
         "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
@@ -615,8 +626,11 @@ def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> N
         check=False,
     )
     assert proc_keep.returncode == 0, proc_keep.stderr
-    assert "(reuse with --target local --image " in proc_keep.stdout
-    assert "image rm " not in log.read_text(encoding="utf-8")
+    keep_lines = log.read_text(encoding="utf-8").splitlines()
+    keep_buildx = next(line for line in keep_lines if line.startswith("buildx build "))
+    kept_tag = keep_buildx.split(" -t ", 1)[1].split(" ", 1)[0]
+    assert f"(reuse with --target local --image {kept_tag})" in proc_keep.stdout
+    assert "image rm " not in "\n".join(keep_lines)
 
     # 2. --container + --shipkit must isolate in /build/.cpp-cert-shipkit.* and never wipe /build/shipkit-src.
     log.unlink()
@@ -838,22 +852,6 @@ def test_cpp_cert_shipkit_derives_arch_from_container_uname(tmp_path: Path) -> N
     ssh_stub = fake_bin / "ssh"
     ssh_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     ssh_stub.chmod(0o755)
-    git_bin = fake_bin / "git"
-    git_bin.write_text(
-        "\n".join(
-            [
-                "#!/bin/sh",
-                f'if [ "$1" = "-C" ] && [ "$2" = "{shipkit_stub}" ]; then',
-                "  printf 'tar-stream'",
-                "  exit 0",
-                "fi",
-                f'exec "{shutil.which("git")}" "$@"',
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    git_bin.chmod(0o755)
 
     env = {
         "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
@@ -893,8 +891,9 @@ def test_cpp_cert_shipkit_derives_arch_from_container_uname(tmp_path: Path) -> N
     assert "SK_PRESET=" not in log.read_text(encoding="utf-8")
 
 
-def test_cpp_cert_passes_only_flag_unconditionally(tmp_path: Path) -> None:
-    fake_bin, log = _write_cert_docker_stub(tmp_path)
+def test_cpp_cert_passes_only_and_json_out_unconditionally(tmp_path: Path) -> None:
+    argv_jsonl = tmp_path / "docker.argv.jsonl"
+    fake_bin, _log = _write_cert_docker_stub(tmp_path, argv_jsonl=argv_jsonl)
     proc = subprocess.run(
         ["/bin/bash", str(CPP_CERT)],
         cwd=REPO_ROOT,
@@ -903,15 +902,67 @@ def test_cpp_cert_passes_only_flag_unconditionally(tmp_path: Path) -> None:
             "HOME": str(tmp_path),
             "usage_target": "local",
             "usage_container": "existing-ct",
+            "ONLY": "NONEXISTENT",
+            "JSON_OUT": "/tmp/ambient-env.json",
         },
         capture_output=True,
         text=True,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    log_txt = log.read_text(encoding="utf-8")
-    assert "-e ONLY=" not in log_txt
-    assert "--probes /tmp/cpp-cert.stub12/probes --only " in log_txt
+    invocations = [
+        json.loads(line) for line in argv_jsonl.read_text(encoding="utf-8").splitlines()
+    ]
+    probe_argv = next(
+        argv for argv in invocations if "/tmp/cpp-cert.stub12/ubuntu-probes.sh" in argv
+    )
+    assert not any(tok.startswith(("ONLY=", "JSON_OUT=")) for tok in probe_argv), (
+        probe_argv
+    )
+    assert probe_argv[-6:] == [
+        "--probes",
+        "/tmp/cpp-cert.stub12/probes",
+        "--only",
+        "",
+        "--json-out",
+        "",
+    ]
+
+    argv_jsonl.unlink()
+    proc_json = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(tmp_path),
+            "usage_target": "local",
+            "usage_container": "existing-ct",
+            "usage_json_out": str(tmp_path / "cert-out.json"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_json.returncode == 0, proc_json.stderr
+    invocations_json = [
+        json.loads(line) for line in argv_jsonl.read_text(encoding="utf-8").splitlines()
+    ]
+    probe_argv_json = next(
+        argv
+        for argv in invocations_json
+        if "/tmp/cpp-cert.stub12/ubuntu-probes.sh" in argv
+    )
+    assert not any(tok.startswith("JSON_OUT=") for tok in probe_argv_json), (
+        probe_argv_json
+    )
+    assert probe_argv_json[-6:] == [
+        "--probes",
+        "/tmp/cpp-cert.stub12/probes",
+        "--only",
+        "",
+        "--json-out",
+        "/tmp/cpp-cert.stub12/result.json",
+    ]
 
     probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
     probes_dir = tmp_path / "probes"
@@ -930,6 +981,7 @@ def test_cpp_cert_passes_only_flag_unconditionally(tmp_path: Path) -> None:
         p = pbin / name
         p.write_text(body, encoding="utf-8")
         p.chmod(0o755)
+    ambient_json = tmp_path / "ambient.json"
     proc_only = subprocess.run(
         [
             "/bin/bash",
@@ -938,6 +990,8 @@ def test_cpp_cert_passes_only_flag_unconditionally(tmp_path: Path) -> None:
             str(probes_dir),
             "--only",
             "A3",
+            "--json-out",
+            "",
         ],
         cwd=tmp_path,
         env={
@@ -948,6 +1002,8 @@ def test_cpp_cert_passes_only_flag_unconditionally(tmp_path: Path) -> None:
             "HOST_BINFMT_X86": "no",
             "ONLY": "NONEXISTENT",
             "usage_only": "NONEXISTENT",
+            "JSON_OUT": str(ambient_json),
+            "usage_json_out": str(ambient_json),
         },
         capture_output=True,
         text=True,
@@ -956,6 +1012,7 @@ def test_cpp_cert_passes_only_flag_unconditionally(tmp_path: Path) -> None:
     )
     assert proc_only.returncode == 0, proc_only.stdout + proc_only.stderr
     assert "A3    PASS" in proc_only.stdout, proc_only.stdout
+    assert not ambient_json.exists()
 
 
 def test_ubuntu_probes_relative_json_out_b2_t6_u5_and_msan(
@@ -1163,7 +1220,7 @@ def test_dap_probe_reports_launch_rejection_immediately(tmp_path: Path) -> None:
     adapter.chmod(0o755)
     proc = subprocess.run(
         [
-            "python3",
+            sys.executable,
             "-I",
             "-B",
             str(dap_probe),
@@ -1315,42 +1372,66 @@ def test_ubuntu_probes_a7_rejects_extra_pgp_primary_key_and_json_lf_only(
 def test_cpp_cert_shipkit_aborts_when_archive_extract_fails(tmp_path: Path) -> None:
     shipkit_stub = tmp_path / "shipkit-src"
     shipkit_stub.mkdir()
-    fake_bin, log = _write_cert_docker_stub(tmp_path, container_arch="aarch64")
+    (shipkit_stub / "uncommitted.cpp").write_text(
+        "int ok() { return 0; }\n", encoding="utf-8"
+    )
+    nested_keep = shipkit_stub / "sub" / "build" / "keep.txt"
+    nested_keep.parent.mkdir(parents=True)
+    nested_keep.write_text("keep\n", encoding="utf-8")
+    for rel in (".git/HEAD", "build/stale.o", "build-x64/tmp.o", "out/app.bin"):
+        p = shipkit_stub / rel
+        p.parent.mkdir(parents=True)
+        p.write_text("skip\n", encoding="utf-8")
+
+    # 1. Working-tree streaming must include uncommitted & nested sub/build files while skipping top-level build/.git/out.
+    staged_tar = tmp_path / "staged.tar"
+    fake_bin, log = _write_cert_docker_stub(
+        tmp_path,
+        container_arch="aarch64",
+        capture_shipkit_tar=staged_tar,
+    )
     ssh_stub = fake_bin / "ssh"
     ssh_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     ssh_stub.chmod(0o755)
-    git_bin = fake_bin / "git"
-    git_bin.write_text(
-        "\n".join(
-            [
-                "#!/bin/sh",
-                f'if [ "$1" = "-C" ] && [ "$2" = "{shipkit_stub}" ] && [ "$3" = "archive" ]; then',
-                "  exit 1",
-                "fi",
-                f'exec "{shutil.which("git")}" "$@"',
-                "",
-            ]
-        ),
-        encoding="utf-8",
+    base_env = {
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+        "HOME": str(tmp_path),
+        "usage_target": "local",
+        "usage_container": "existing-ct",
+        "usage_shipkit": str(shipkit_stub),
+    }
+    proc_stage = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    git_bin.chmod(0o755)
+    assert proc_stage.returncode == 0, proc_stage.stderr
+    with tarfile.open(staged_tar, "r:") as tf:
+        members = set(tf.getnames())
+    assert "uncommitted.cpp" in members
+    assert "sub/build/keep.txt" in members
+    assert not any(
+        m.split("/", 1)[0] in {".git", "build", "build-x64", "out"} for m in members
+    ), members
 
+    # 2. If container-side tar extraction fails, run_shipkit_in_container must abort before configure/build.
+    log.unlink()
+    _write_cert_docker_stub(tmp_path, container_arch="aarch64", tar_extract_exit=1)
     proc = subprocess.run(
         ["/bin/bash", str(CPP_CERT)],
         cwd=REPO_ROOT,
-        env={
-            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
-            "HOME": str(tmp_path),
-            "usage_target": "local",
-            "usage_container": "existing-ct",
-            "usage_shipkit": str(shipkit_stub),
-        },
+        env=base_env,
         capture_output=True,
         text=True,
         check=False,
     )
     assert proc.returncode == 1
-    assert "SK_PRESET=" not in log.read_text(encoding="utf-8")
+    log_txt = log.read_text(encoding="utf-8")
+    assert "tar -C /build/.cpp-cert-shipkit.stub99/src -xf -" in log_txt
+    assert "SK_PRESET=" not in log_txt
 
 
 def test_dap_probe_requires_zero_exit_status(tmp_path: Path) -> None:
@@ -1474,3 +1555,154 @@ def test_cpp_cert_platform_aware_target_default_and_fail_fast(
         assert proc_bad.returncode == 2
         assert f"--target {bad_target} must run on macOS" in proc_bad.stderr
         assert not log.exists()
+
+
+def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    (probes_dir / "cmake").mkdir(parents=True)
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+        ("stat", "#!/bin/sh\necho ext4\n"),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+
+    cmake_stub = fake_bin / "cmake"
+    cmake_stub.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                'if [ "$1" = "--build" ]; then exit 0; fi',
+                'bdir=""',
+                'prev=""',
+                'for a in "$@"; do',
+                '  if [ "$prev" = "-B" ]; then bdir="$a"; fi',
+                '  prev="$a"',
+                "done",
+                'mkdir -p "$bdir"',
+                'cat > "$bdir/m" <<EOF',
+                "#!/bin/sh",
+                "echo 'import std ok'",
+                'exit "${TEST_M_EXIT:-1}"',
+                "EOF",
+                'chmod 755 "$bdir/m"',
+                "exit 0",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cmake_stub.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CLANGD": "/usr/bin/true",
+        "GXX": "/usr/bin/true",
+        "BUILD_DIR": str(build_dir),
+        "HOST_ARCH": "x86_64",
+        "HOST_BINFMT_X86": "no",
+    }
+
+    proc_fail = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "V4"],
+        cwd=tmp_path,
+        env={**base_env, "TEST_M_EXIT": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_fail.returncode == 1
+    assert "V4    FAIL" in proc_fail.stdout, proc_fail.stdout
+    assert "rc=1" in proc_fail.stdout, proc_fail.stdout
+    assert list(build_dir.iterdir()) == []
+
+    proc_pass = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "V4"],
+        cwd=tmp_path,
+        env={**base_env, "TEST_M_EXIT": "0"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_pass.returncode == 0, proc_pass.stdout + proc_pass.stderr
+    assert "V4    PASS" in proc_pass.stdout, proc_pass.stdout
+
+
+def test_cpp_cert_local_linux_binfmt_unknown_outside_default_unix_daemon(
+    tmp_path: Path,
+) -> None:
+    argv_jsonl = tmp_path / "docker.argv.jsonl"
+
+    def _run_case(
+        *,
+        context_name: str = "default",
+        context_endpoint: str = "unix:///var/run/docker.sock",
+        extra_env: dict[str, str] | None = None,
+    ) -> str:
+        argv_jsonl.unlink(missing_ok=True)
+        fake_bin, _log = _write_cert_docker_stub(
+            tmp_path,
+            context_name=context_name,
+            context_endpoint=context_endpoint,
+            argv_jsonl=argv_jsonl,
+        )
+        uname_stub = fake_bin / "uname"
+        uname_stub.write_text(
+            '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi\n',
+            encoding="utf-8",
+        )
+        uname_stub.chmod(0o755)
+        env = {
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(tmp_path),
+            "usage_target": "local",
+            "usage_container": "existing-ct",
+        }
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.run(
+            ["/bin/bash", str(CPP_CERT)],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        invocations = [
+            json.loads(line)
+            for line in argv_jsonl.read_text(encoding="utf-8").splitlines()
+        ]
+        probe_argv = next(
+            argv
+            for argv in invocations
+            if "/tmp/cpp-cert.stub12/ubuntu-probes.sh" in argv
+        )
+        val = next(
+            tok.split("=", 1)[1]
+            for tok in probe_argv
+            if tok.startswith("HOST_BINFMT_X86=")
+        )
+        return val
+
+    assert _run_case(extra_env={"DOCKER_HOST": "ssh://remote"}) == "unknown"
+    assert _run_case(extra_env={"DOCKER_CONTEXT": "desktop-linux"}) == "unknown"
+    assert _run_case(context_name="remote-ctx") == "unknown"
+    assert _run_case(context_endpoint="ssh://remote") == "unknown"
+    assert _run_case() in {"yes", "no"}

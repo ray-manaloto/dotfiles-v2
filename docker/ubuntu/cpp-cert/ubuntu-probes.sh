@@ -208,11 +208,11 @@ if want A3; then
 	a="$(dpkg --print-architecture) ${ARCH}"
 	if [[ ${ARCH} == "aarch64" ]]; then
 		[[ ${a} == "arm64 aarch64" && (${HOST_ARCH} == "aarch64" || ${HOST_ARCH} == "arm64") ]] &&
-			res A3 PASS "${a}; Docker host ${HOST_ARCH}: native (non-privileged)" ||
+			res A3 PASS "${a}; Docker host ${HOST_ARCH}: native" ||
 			res A3 FAIL "${a}; Docker host ${HOST_ARCH}"
 	else
 		[[ ${a} == "amd64 x86_64" && (${HOST_ARCH} == "x86_64" || ${HOST_ARCH} == "amd64") && ${HOST_BINFMT_X86} == "no" ]] &&
-			res A3 PASS "${a}; Docker host ${HOST_ARCH}; no qemu-x86_64 in host binfmt_misc: native (non-privileged)" ||
+			res A3 PASS "${a}; Docker host ${HOST_ARCH}; no qemu-x86_64 in host binfmt_misc: native" ||
 			res A3 FAIL "${a}; Docker host ${HOST_ARCH}; qemu-x86_64=${HOST_BINFMT_X86}"
 	fi
 fi
@@ -974,16 +974,19 @@ if want V4; then
 	if [[ -d ${BUILD_DIR} && -w ${BUILD_DIR} && ${fs} != overlay* ]]; then
 		V4_TMP="$(mktemp -d "${BUILD_DIR}/.v4_cm.XXXXXX" 2>/dev/null || true)"
 		out=""
+		m_rc=1
 		if [[ -n ${V4_TMP} && -d ${V4_TMP} ]]; then
-			cmake -S "${PROBE}/cmake" -B "${V4_TMP}/build" -G Ninja -DCMAKE_CXX_COMPILER="${G}" >"${V4_TMP}/build.log" 2>&1 &&
-				cmake --build "${V4_TMP}/build" >>"${V4_TMP}/build.log" 2>&1 &&
-				out="$("${V4_TMP}/build/m" 2>&1 || true)"
+			if cmake -S "${PROBE}/cmake" -B "${V4_TMP}/build" -G Ninja -DCMAKE_CXX_COMPILER="${G}" >"${V4_TMP}/build.log" 2>&1 &&
+				cmake --build "${V4_TMP}/build" >>"${V4_TMP}/build.log" 2>&1; then
+				m_rc=0
+				out="$("${V4_TMP}/build/m" 2>&1)" || m_rc=$?
+			fi
 			rm -rf "${V4_TMP}"
 			V4_TMP=""
 		fi
-		[[ ${out} == *"import std ok"* ]] &&
+		[[ ${m_rc} -eq 0 && ${out} == *"import std ok"* ]] &&
 			res V4 PASS "BUILD_DIR ${BUILD_DIR} on ${fs} (non-overlayfs), writable, CMake build ok" ||
-			res V4 FAIL "BUILD_DIR ${BUILD_DIR} (${fs}) CMake probe failed"
+			res V4 FAIL "BUILD_DIR ${BUILD_DIR} (${fs}) CMake probe failed (rc=${m_rc})"
 	else
 		res V4 FAIL "BUILD_DIR '${BUILD_DIR}' fs='${fs:-missing}' writable=$([[ -w ${BUILD_DIR} ]] && echo yes || echo no)"
 	fi
