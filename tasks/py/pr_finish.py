@@ -522,7 +522,7 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
             "kind": "missing",
             "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]} (not started yet, or it never triggered)",
         }
-    latest = max(runs, key=lambda r: r.get("created_at", ""))
+    latest = max(runs, key=lambda r: r.get("run_started_at") or r.get("created_at", ""))
     if latest.get("status") != "completed":
         return {
             "kind": "running",
@@ -560,6 +560,16 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
             return {
                 "kind": "untriaged",
                 "detail": "the advisory comment is truncated; findings.json holds more",
+            }
+        if "**Not reviewed:" in body or "Skipped files (" in body:
+            return {
+                "kind": "untriaged",
+                "detail": "the review skipped some changed files (partial review)",
+            }
+        if "ready" in marks and not found:
+            return {
+                "kind": "untriaged",
+                "detail": "the artifact reports findings the advisory comment does not show",
             }
         blocking = [
             f"[{sev}] {rest}" for sev, rest in found if sev in BLOCKING_SEVERITIES
@@ -824,26 +834,24 @@ def finish(args) -> int:
 
     recorded = review_already_recorded(plan_key, plan_sha)
     ids = []
+    for item in proposals:
+        out = step(
+            propose_argv(item, plan_key),
+            cwd=root,
+            label="learn:propose " + item["dedup_key"],
+        )
+        if args.dry_run:
+            ids.append(item.get("proposal_id", "<proposal-id>"))
+            continue
+        pid = find_proposal_id(out)
+        if not pid:
+            raise Fail(f"learn:propose for {item['dedup_key']} printed no proposal_id")
+        ids.append(pid)
     if recorded:
         say(
             "a review for this plan and sha256 is already recorded; not recording twice"
         )
     else:
-        for item in proposals:
-            out = step(
-                propose_argv(item, plan_key),
-                cwd=root,
-                label="learn:propose " + item["dedup_key"],
-            )
-            if args.dry_run:
-                ids.append(item.get("proposal_id", "<proposal-id>"))
-                continue
-            pid = find_proposal_id(out)
-            if not pid:
-                raise Fail(
-                    f"learn:propose for {item['dedup_key']} printed no proposal_id"
-                )
-            ids.append(pid)
         outcome = "proposed" if proposals else "no_new_proposals"
         tail = ": " + args.reason.strip() if args.reason else ""
         step_text = f"pr:finish #{args.pr} ({args.sha[:7]}){tail}"

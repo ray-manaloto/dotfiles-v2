@@ -846,3 +846,44 @@ def test_script_no_longer_names_the_system_python():
             code = line.split("#")[0] if path == WRAPPER else line
             assert not code.strip().startswith("exec /usr/bin/python3")
     assert "DEFAULT_REPO" not in SCRIPT.read_text()
+
+
+def test_openai_partial_review_is_untriaged(tmp_path):
+    f = make_fx(tmp_path)
+    f.put(
+        "issues.json",
+        [advisory(f.sha, [], "\n**Not reviewed: 2 changed file(s) were skipped**")],
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "partial review" in r.stderr and not merged(f)
+
+
+def test_openai_ready_artifact_without_shown_findings_is_untriaged(tmp_path):
+    f = make_fx(tmp_path)
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    f.put("issues.json", [advisory(f.sha, [])])
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "does not show" in r.stderr and not merged(f)
+
+
+def test_recorded_review_still_creates_supplied_proposals(tmp_path):
+    f = make_fx(tmp_path)
+    plan = f.wt / ".planning/PID/task_plan.md"
+    seed_ledger(
+        f,
+        "reviews.jsonl",
+        [
+            {
+                "plan_key": str(plan.resolve()),
+                "plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+            }
+        ],
+    )
+    props = tmp_path / "p.json"
+    props.write_text(json.dumps([PROPOSAL]))
+    r = finish(f, "--proposals", str(props))
+    assert r.returncode == 0, r.stderr
+    assert "learn:propose" in f.log() and "learn:record-review" not in f.log()

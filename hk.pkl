@@ -338,7 +338,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   // Tasks run mise's python3, never a literal local /usr/bin/python3; remote `ssh ... /usr/bin/python3` is exempt.
   // Allow a reviewed line with `local-python-ok: <reason>`.
   ["local-python-lint"] = new Step {
-    glob = List("tasks/**", "unix/home/.config/mise/tasks/**")
+    glob =
+      List(
+        "tasks/**",
+        "unix/home/.config/mise/tasks/**",
+        "unix/home/.config/mise/assets/hooks/*.py",
+      )
     check = "python3 -I -B tasks/py/local_python_lint.py {{ files }}"
   }
   // Never skip review or grant trust on forgeable commit/PR metadata (author names, trailers, bot-looking names) (#99).

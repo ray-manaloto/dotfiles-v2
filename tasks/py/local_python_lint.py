@@ -20,7 +20,7 @@ from pathlib import Path
 
 NEEDLE = "/usr/bin/python3"  # local-python-ok: the pattern this lint searches for
 MARKER = "local-python-ok:"
-SSH_WORD = re.compile(r"(?<![\w-])ssh(?![\w-])")
+SSH_WORD = re.compile(r"""(?:^\s*|[;&|(\[,]\s*|\bexec\s+)["']?ssh["']?(?=[\s,\]])""")
 
 
 def exempt(lines: list, index: int) -> bool:
@@ -74,7 +74,9 @@ def lint_python(lines: list, source: str, path: str) -> list:
 def lint_text(lines: list, path: str) -> list:
     out = []
     for i, line in enumerate(lines):
-        if NEEDLE not in line or line.lstrip().startswith("#"):
+        if NEEDLE not in line:
+            continue
+        if line.lstrip().startswith("#") and not line.startswith("#!"):
             continue
         if not exempt(lines, i):
             out.append((path, i + 1))

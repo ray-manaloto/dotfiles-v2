@@ -96,3 +96,16 @@ def test_repo_task_dirs_are_clean() -> None:
         check=False,
     )
     assert (p.returncode, p.stderr) == (0, "")
+
+
+def test_flags_shebang_and_ssh_path_lookalike(tmp_path: Path) -> None:
+    sb = run(write(tmp_path, "t1", "#!/usr/bin/env -S /usr/bin/python3 -I -B\n"))
+    assert sb.returncode == 1
+    sp = run(
+        write(
+            tmp_path,
+            "t2",
+            '#!/usr/bin/env bash\n/usr/bin/python3 -I -B - "${HOME}/.ssh/x" <<PY\nPY\n',
+        )
+    )
+    assert sp.returncode == 1
