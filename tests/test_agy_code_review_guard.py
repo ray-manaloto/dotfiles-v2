@@ -16,6 +16,8 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from stage1_research import ROUTES as ROUTES_
+from stage1_research import research as stage1_research
 
 NS_TS_RE = re.compile(r"^[0-9]{8}T[0-9]{6}\.[0-9]{9}(?:Z|[+-][0-9]{4})$")
 
@@ -884,36 +886,8 @@ def _finding(
     return out
 
 
-ROUTES = (
-    "local",
-    "history",
-    "openwiki",
-    "ctx7",
-    "exa",
-    "firecrawl",
-    "last30days",
-    "github",
-)
-
-
-def _research(**overrides: dict[str, Any]) -> list[dict[str, Any]]:
-    """A valid research array: local used, every other route not-applicable; `overrides` patch one route."""
-    out = []
-    for route in ROUTES:
-        entry: dict[str, Any] = (
-            {"route": route, "query": "read the touched files", "result": "used"}
-            if route == "local"
-            else {
-                "route": route,
-                "result": "not-applicable",
-                "note": "internal hook change",
-            }
-        )
-        entry.update(overrides.get(route, {}))
-        out.append(
-            {k: v for k, v in entry.items() if v is not None}
-        )  # None drops the key
-    return out
+_research = stage1_research
+ROUTES = ROUTES_
 
 
 def _block(head: str, *rounds: list[dict[str, Any]], **over: Any) -> dict[str, Any]:

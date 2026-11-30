@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from stage1_research import research
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,6 +87,7 @@ class Repo:
             "schema": "dotfiles-v2/stage1-findings/1",
             "head": head,
             "reviewer": "test",
+            "research": research(),
             "rounds": [{"round": 1, "findings": findings}],
         }
         rel = f".planning/{PLAN}/reviews/stage1.md"
