@@ -396,7 +396,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"py=/usr/bin/python3; [ "$("$py" -I -B -c 'import sys; print(sys.version_info[:2] == (3, 9))' 2>/dev/null)" = True ] || py=python3; "$py" -I -B tasks/py/py39_compat.py {{ files }}"#
   }
-  // Lane plans (### Phase headings) fail only at pr:ship pre-push otherwise; the check is a no-op when PLAN_ID is unset (main) (#99).
+  // Lane plans (### Phase headings) are checked at commit and push; the check is a no-op when PLAN_ID is unset (main) (#99).
   ["pwf-worktree-plan"] = new Step {
     check = "MISE_YES=1 mise run -q doctor:explain pwf-worktree-plan </dev/null"
   }
@@ -455,7 +455,9 @@ local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
 // pre-push step or be named below with the reason pre-push does not need it. A missing key, or a stale
 // exclusion (the step is gone or is now wired), makes the config fail to evaluate: `hk validate` and every
 // hook error, naming the step. Group steps (hygiene, mise, shell, tombi) count as one unit. CI runs the whole
-// suite (`hk check --all`, .github/workflows/ci.yml), so an excluded step is still gated before merge.
+// suite (`hk check --all`, .github/workflows/ci.yml), so an excluded step is still gated before merge (CI skips only private-paths, which pre-push replaces
+// with private-paths-outgoing). The guard sees top-level keys only: a new sub-step inside an excluded
+// group (hygiene, mise, shell, tombi) inherits that group's exclusion, so review the group's reason when adding one.
 local const prePushExcluded: Mapping<String, String> = new {
   ["betterleaks"] =
     "pre-push scans the pushed commits instead, via betterleaks-commits (push_leak_scan.py reads every pushed ref)"
@@ -471,10 +473,9 @@ local const prePushExcluded: Mapping<String, String> = new {
     "TOML lint and format: pre-commit fixes it and CI check --all gates it; mise-lock-integrity and config-hygiene cover the load-bearing mise configs at push"
   ["mise"] =
     "mise config format and task lint: pre-commit fixes it and CI check --all gates it; mise-lock-integrity and config-hygiene cover the mise configs at push"
-  ["shell"] =
-    "shfmt and shellcheck: pre-commit gates them and CI check --all re-runs them; swallowed-lookup-lint covers the shell-specific push risk"
+  ["shell"] = "shfmt and shellcheck: pre-commit gates them and CI check --all re-runs them"
   ["typos"] =
-    "spelling: advisory prose lint, CI check --all gates it, and commit-msg runs typos on messages"
+    "spelling lint: pre-commit gates it, CI check --all re-runs it, and commit-msg runs typos on messages"
   ["rumdl"] = "markdown style lint: pre-commit gates it and CI check --all re-runs it"
   ["lychee"] = "offline markdown link check: pre-commit gates it and CI check --all re-runs it"
   ["editorconfig-checker"] = "style lint: pre-commit gates it and CI check --all re-runs it"
@@ -576,7 +577,11 @@ local const prePushRequired: Set<String> = fastSteps.keys + checkSteps.keys
 local const prePushMissing: Set<String> =
   prePushRequired.filter((k) -> !prePushSteps.containsKey(k) && !prePushExcluded.containsKey(k))
 local const prePushStale: Set<String> =
-  prePushExcluded.keys.filter((k) -> !prePushRequired.contains(k) || prePushSteps.containsKey(k))
+  prePushExcluded.keys.filter((k) ->
+    !prePushRequired.contains(k)
+      || prePushSteps.containsKey(k)
+      || prePushExcluded[k].trim().isEmpty
+  )
 local const prePushParityError: String =
   if (prePushMissing.isEmpty && prePushStale.isEmpty)
     ""
@@ -593,7 +598,7 @@ local const prePushParityError: String =
           if (prePushStale.isEmpty)
             ""
           else
-            "prePushExcluded entries that are unknown or already wired in pre-push: \(prePushStale.join(", ")). "
+            "prePushExcluded entries that are unknown, already wired in pre-push, or have an empty reason: \(prePushStale.join(", ")). "
         )
         + "Wire the step into prePushSteps or add it to prePushExcluded with a reason."
     )
