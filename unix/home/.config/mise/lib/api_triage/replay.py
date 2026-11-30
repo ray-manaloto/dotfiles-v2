@@ -189,10 +189,8 @@ def replay(pipeline: Path, recording: Path, out: Path, args: dict[str, str]) -> 
         Path(settle).write_text(
             json.dumps({"usd": round(cost * SETTLE_MARGIN + 1e-6, 6)}), encoding="utf-8"
         )
-    say(
-        f"api:triage: {len(result.get('findings', []))} finding(s) passed triage, "
-        f"{len(result.get('shadow', []))} held; metered ${cost} over {calls['model']} OpenAI request(s)"
-    )
+    # The passed/held counts come once, from `summarize` on the delivered file (tasks/api/triage).
+    say(f"api:triage: metered ${cost} over {calls['model']} OpenAI request(s)")
     return 0
 
 
@@ -205,7 +203,11 @@ def summarize(findings_path: Path) -> int:
         data = json.loads(findings_path.read_text(encoding="utf-8"))
         findings, shadow = data.get("findings"), data.get("shadow", [])
         skipped = data.get("skipped", [])
+        # Absent in artifacts written before the key existed.
+        omitted = data.get("omitted", 0)
         if not all(isinstance(x, list) for x in (findings, shadow, skipped)):
+            raise ValueError
+        if type(omitted) is not int or omitted < 0:
             raise ValueError
     except OSError, ValueError, AttributeError:
         say("api:triage: findings file is unreadable", err=True)
@@ -214,6 +216,8 @@ def summarize(findings_path: Path) -> int:
         f"api:triage: {len(findings)} finding(s) passed triage, {len(shadow)} held, "
         f"{len(skipped)} file(s) not reviewed"
     )
+    if omitted:
+        say(f"api:triage:   {omitted} finding(s) omitted by the review cap")
     for entry in skipped[:MAX_NAMED_SKIPPED]:
         if isinstance(entry, dict):
             # Paths come from GitHub; keep one printable line each.

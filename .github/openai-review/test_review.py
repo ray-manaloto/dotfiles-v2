@@ -818,6 +818,8 @@ class ReviewTests(unittest.TestCase):
             ),
             payload["findings"],
         )
+        # The cap is recorded in the artifact for local callers (api:triage summarize).
+        self.assertEqual(payload["omitted"], 2)
         # 18 posted: 9 critical kept first, then 7 of the 9 low.
         self.assertEqual(
             [(row["id"], row["severity"]) for row in payload["findings"]],

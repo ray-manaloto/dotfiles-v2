@@ -406,8 +406,20 @@ def test_summarize_refuses_a_malformed_file(tmp_path) -> None:
 
 @pytest.mark.parametrize(
     "tamper",
-    [{"pr": "8"}, {"skipped": None}, {"shadow": "x"}],
-    ids=["other-pr", "skipped-not-list", "shadow-not-list"],
+    [
+        {"pr": "8"},
+        {"skipped": None},
+        {"shadow": "x"},
+        {"omitted": -1},
+        {"omitted": "3"},
+    ],
+    ids=[
+        "other-pr",
+        "skipped-not-list",
+        "shadow-not-list",
+        "omitted-negative",
+        "omitted-not-int",
+    ],
 )
 def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
     tmp_path, tamper
@@ -494,3 +506,41 @@ def test_summarize_bounds_each_skipped_path(tmp_path, capsys) -> None:
     assert replay.summarize(path) == 0
     line = next(x for x in capsys.readouterr().out.splitlines() if "not reviewed:" in x)
     assert line.endswith(f"not reviewed: {long[:200]} ({'r' * 40})")
+
+
+def test_local_triage_prints_the_passed_and_held_counts_once(
+    tmp_path, monkeypatch, review, capsys
+) -> None:
+    rec = _recorded(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        review, "request_json", lambda url, key, body=None: openai_ok(FULL)
+    )
+    monkeypatch.setenv("OPENAI_REVIEW_API_KEY", "placeholder")
+    assert replay.replay(PIPELINE, rec, tmp_path / "replay", ARGS) == 0
+    # tasks/api/triage `deliver` summarizes the delivered file after replay.
+    assert replay.summarize(tmp_path / "replay/review/findings.json") == 0
+    out = capsys.readouterr().out
+    assert out.count("passed triage") == 1
+    assert "metered $" in out
+
+
+@pytest.mark.parametrize(("omitted", "shown"), [(3, True), (0, False), (None, False)])
+def test_summarize_reports_findings_omitted_by_the_cap(
+    tmp_path, capsys, omitted, shown
+) -> None:
+    path = tmp_path / "findings.json"
+    data = {"findings": [{"id": "F1"}], "shadow": [], "skipped": []}
+    if omitted is not None:
+        data["omitted"] = omitted
+    path.write_text(json.dumps(data))
+    assert replay.summarize(path) == 0
+    out = capsys.readouterr().out
+    assert ("3 finding(s) omitted by the review cap" in out) is shown
+    assert "omitted" in out if shown else "omitted" not in out
+
+
+def test_summarize_refuses_a_malformed_omitted_count(tmp_path) -> None:
+    path = tmp_path / "findings.json"
+    for bad in ("3", -1, True, 1.5):
+        path.write_text(json.dumps({"findings": [], "omitted": bad}))
+        assert replay.summarize(path) == 2

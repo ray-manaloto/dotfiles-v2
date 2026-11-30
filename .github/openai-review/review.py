@@ -862,6 +862,8 @@ def run(env, send=None):
                         "findings": findings,
                         "shadow": shadow,
                         "skipped": skipped,
+                        # Findings dropped by the multi-chunk cap (maxItems), most severe kept.
+                        "omitted": omitted,
                         "usage": usage,
                         "cost_usd": usage_cost(usage),
                     }

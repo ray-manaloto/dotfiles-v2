@@ -139,21 +139,23 @@ ci_review() {
 	fi
 	# The artifact is untrusted data: it must be a completed triage of exactly this PR revision, with
 	# findings exactly when its name says ready.
-	count="$(python3 -I -B -c 'import json, sys
+	python3 -I -B -c 'import json, sys
 d = json.load(open(sys.argv[1]))
 pr, base, head, ready = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "ready"
 f = d.get("findings")
 if (str(d.get("pr")) != pr or d.get("base") != base or d.get("head") != head or d.get("triage") != "completed"
         or not isinstance(f, list) or bool(f) != ready
-        or not isinstance(d.get("shadow", []), list) or not isinstance(d.get("skipped", []), list)):
-    sys.exit("api:triage: the CI review artifact does not match this PR revision")
-print(len(f))' "${run_dir}/ci.json" "${pr}" "${base}" "${head}" "${reused##*-}")" || exit 2
+        or not isinstance(d.get("shadow", []), list) or not isinstance(d.get("skipped", []), list)
+        or type(d.get("omitted", 0)) is not int or d.get("omitted", 0) < 0):
+    sys.exit("api:triage: the CI review artifact does not match this PR revision")' \
+		"${run_dir}/ci.json" "${pr}" "${base}" "${head}" "${reused##*-}" || exit 2
 	mv "${run_dir}/ci.json" "${findings}" || exit 2
 }
 if [[ ${usage_local:-false} != "true" ]]; then
 	reused=""
 	if ci_review; then
-		echo "api:triage: PR #${pr} head ${head:0:12}: reused CI review ${reused} (${count} finding(s), \$0)"
+		# Counts print once, from summarize in deliver.
+		echo "api:triage: PR #${pr} head ${head:0:12}: reused CI review ${reused} (\$0)"
 		deliver
 		exit 0
 	fi
