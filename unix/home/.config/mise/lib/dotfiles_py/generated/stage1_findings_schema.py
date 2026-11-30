@@ -3,7 +3,14 @@
 from enum import Enum, StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
+)
 
 
 class Severity(StrEnum):
@@ -18,6 +25,23 @@ class Severity(StrEnum):
     NIT = "nit"
 
 
+class Disposition(Enum):
+    REJECTED = "rejected"
+    DEFERRED = "deferred"
+
+
+type Line = Annotated[StrictInt, Field(ge=1, le=10000000)]
+
+
+type FixShas1 = Annotated[
+    list[Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{7,40}$", strict=True)]],
+    Field(max_length=10, min_length=1),
+]
+"""
+One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.
+"""
+
+
 class FixedFinding(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -28,15 +52,30 @@ class FixedFinding(BaseModel):
     severity: Severity
     title: Annotated[StrictStr, Field(max_length=500, min_length=1)]
     disposition: Literal["fixed"]
-    sha: Annotated[StrictStr, Field(pattern="^[0-9a-f]{7,40}$")]
+    sha: (
+        FixShas1
+        | Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{7,40}$", strict=True)]
+    )
     """
-    Fixing commit; must be an ancestor of the reviewed head.
+    One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.
     """
-
-
-class Disposition(Enum):
-    REJECTED = "rejected"
-    DEFERRED = "deferred"
+    file: (
+        Annotated[str, StringConstraints(min_length=1, max_length=500, strict=True)]
+        | None
+    )
+    """
+    Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file (then `file_reason` is required on a fixed finding).
+    """
+    lines: Annotated[list[Line] | None, Field(max_length=2, min_length=2)] = None
+    """
+    Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.
+    """
+    file_reason: Annotated[StrictStr | None, Field(max_length=1000, min_length=1)] = (
+        None
+    )
+    """
+    Required when `file` is null: why no single file applies (a cross-cutting design point).
+    """
 
 
 class ReasonedFinding(BaseModel):
@@ -50,6 +89,17 @@ class ReasonedFinding(BaseModel):
     title: Annotated[StrictStr, Field(max_length=500, min_length=1)]
     disposition: Disposition
     reason: Annotated[StrictStr, Field(max_length=1000, min_length=1)]
+    file: (
+        Annotated[str, StringConstraints(min_length=1, max_length=500, strict=True)]
+        | None
+    ) = None
+    """
+    Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file (then `file_reason` is required on a fixed finding).
+    """
+    lines: Annotated[list[Line] | None, Field(max_length=2, min_length=2)] = None
+    """
+    Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.
+    """
 
 
 class OpenFinding(BaseModel):
@@ -62,6 +112,17 @@ class OpenFinding(BaseModel):
     severity: Severity
     title: Annotated[StrictStr, Field(max_length=500, min_length=1)]
     disposition: Literal["open"]
+    file: (
+        Annotated[str, StringConstraints(min_length=1, max_length=500, strict=True)]
+        | None
+    ) = None
+    """
+    Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file (then `file_reason` is required on a fixed finding).
+    """
+    lines: Annotated[list[Line] | None, Field(max_length=2, min_length=2)] = None
+    """
+    Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.
+    """
 
 
 class Round(BaseModel):
