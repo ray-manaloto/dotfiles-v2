@@ -48,7 +48,7 @@ ambiguous and has produced live settings without owner approval.
       overwriting) a valid skeleton for the head. The block holds `{"schema": "dotfiles-v2/stage1-findings/1", "head":
 "<40-hex>", "reviewer": "...", "rounds": [{"round": 1, "findings": [{"id": "F1", "severity":
 "critical|high|medium|low|nit", "title": "...", "disposition": "fixed|rejected|deferred|open", "file": "<path>",
-"lines": [start, end], "file_reason": "<iff file is null>", "sha": "<iff fixed: commit or [commits]>",
+"lines": [start, end], "files": ["<paths>"], "file_reason": "<iff file is null>", "sha": "<iff fixed: commit or [commits]>",
 "reason": "<iff rejected or deferred>"}]}]}`. `--record` refuses the report, naming the JSON path, when: the block is
       missing, duplicated, unterminated, not valid JSON (duplicate keys count) or violates the schema; `head` is not the
       recorded commit; round numbers do not strictly increase; an id repeats within a round or changes severity between
@@ -61,12 +61,15 @@ ambiguous and has produced live settings without owner approval.
       command that writes a valid skeleton. Receipts already recorded are not re-checked.
       **Fixed-sha binding.** A `fixed` finding must say where it was and which commit(s) fixed it, so a citation cannot be
       an unrelated ancestor:
-      - `file` is required on every `fixed` finding (any severity; the guard treats all alike) and optional elsewhere. It
-        is the repo-relative path at the reviewed head (no leading `/`, `..` or empty parts). Each cited commit must be
-        a non-merge ancestor of the head that changes it.
-      - A finding with no single file (cross-cutting design point) sets `"file": null` plus a non-empty `file_reason`;
-        each cited commit then only has to change at least one file, so the reason is what a human reviews. Prefer
-        naming the primary file (for a missing test, the test file).
+      - Every `fixed` finding names `file` (single file) or `files` (a list, for a cross-cutting fix); exactly one of the
+        two. A path is repo-relative at the reviewed head (no leading `/`, `..` or empty parts). With `file`, each cited
+        commit must be a non-merge ancestor of the head that changes it. With `files` (1-20 distinct paths, no `lines`),
+        every listed path must be changed by at least one cited commit and every cited commit must change at least one
+        listed path.
+      - `"file": null` is allowed only on a fixed **low/nit** finding (plus a non-empty `file_reason`; each cited commit
+        then only has to change some file), and on rejected/deferred/open findings of any severity. A fixed
+        critical/high/medium finding may not use it (a null file plus any on-branch commit closed a blocking
+        finding with a sentence, so the location is the evidence). Name the `file`, or list every touched path in `files`.
       - `sha` is one commit or a list (a fix spread over commits); every listed commit must touch `file`.
       - Renames: a commit counts when `git diff-tree -M` shows `file` as either the old or the new path, or when the
         commit is in `git log --follow <head> -- <file>` (so a fix made before a later rename still counts when `file`
@@ -79,10 +82,28 @@ ambiguous and has produced live settings without owner approval.
         branch (not an ancestor of the merge-base), so a months-old commit that happens to touch the file cannot be cited. The check is skipped when no `origin/main`/`origin/master` ref exists or the head is already on it. Intervening commits
         shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not. A fix made before a later rename can satisfy `lines` only by citing the pre-rename path.
         Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
-        points at `--print-template`.
+        points at `--print-template`; so is a fixed critical/high/medium finding with `"file": null`.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
---summary ...`) and Stage 2 (`--verify --run ... --proof ...`; the `--run` command must exit 0, and a failed
-      `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).
+--summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
+      failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).
+   - **Stage 2 must be able to fail.** A receipt from a command that cannot exit non-zero proves nothing, so `--verify`
+     classifies each `--run` before running it, in three tiers:
+     1. *Refused* (obvious always-0 shapes, heuristic): a tail of `|| true` / `; exit 0` / `; true` / `&& true`; a
+        pipeline ending in `tail|head|tee|cat|wc|sort|true` without `pipefail`; a bare `true`/`:`/`exit 0`/`echo`; `set
+        +e` with no later `exit`; or `bash <script>` / `./<script>` whose source has no active `set -e`, no
+        `exit <non-zero>` / `|| exit` / `return <non-zero>` and ends in `exit 0`/`true`/`:`/`echo`/`printf`.
+     2. *Accepted as is*: a recognised verifier as the last `&&`/`;` segment (`pytest`, `python -m pytest`, `unittest`,
+        `ruff`, `ty`, `shellcheck`, `hk check`, `mise doctor`, `cargo test`, `go test`, `jouet test`, `test`, `grep`,
+        `diff`, ...; `uv run`/`env`/`python -m` prefixes are peeled), or a script with a failure channel.
+     3. *Everything else* (`python3 tool.py`, `mise run x`, a script with no failure channel but a propagating last
+        command) needs `--red-run "<cmd>"`: the same check against a known-bad input. It runs first, must exit
+        **non-zero**, differ from every `--run`, run the same program as an opaque `--run`, and is stored in the receipt
+        (`verification.red_run`). It is a reviewable red/green record, not a proof: flags such as `--exit-zero` or
+        `--collect-only` on a recognised verifier are not inspected. This is the
+        red/green requirement; tiers 1-2 are the cheap guard against the common mistakes.
+     The classification is a heuristic on the command text (quotes and comments are masked) and one script file, not a
+     proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
+     the proof.
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
    find or open the PR → wait → bot sweep → verdict.

@@ -720,8 +720,9 @@ STAGE1_LINE_SLACK = 20
 STAGE1_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", re.MULTILINE)
 STAGE1_MIGRATION = (
     "Reports in the earlier stage1-findings format name no location for a fixed finding. Every `fixed` finding now "
-    'needs `"file": "<repo-relative path at the reviewed head>"` (or `"file": null` plus `"file_reason"` for a '
-    'finding with no single file), optional `"lines": [start, end]`, and `sha` may be a list of commits. '
+    'needs `"file": "<repo-relative path at the reviewed head>"` (or `"files": [...]` for a cross-cutting fix; '
+    '`"file": null` plus `"file_reason"` is allowed only on a low/nit finding), optional `"lines": [start, end]`, '
+    "and `sha` may be a list of commits. "
     f"Regenerate a skeleton with `{STAGE1_GUARD_CMD} --print-template --head <sha> --review-report <new file>` "
     "and copy your findings over (docs/pr-shipping-protocol.md, Stage 1)"
 )
@@ -867,7 +868,7 @@ def _fix_binding_problem(
 # Byte-for-byte copy of schemas/stage1_findings.schema.json (the canonical Draft 2020-12 schema); a test keeps
 # the two equal and checks `_schema_errors` against the real `jsonschema` library. The hook is stdlib-only.
 STAGE1_SCHEMA: dict[str, Any] = json.loads(
-    r"""{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://dotfiles-v2.local/schemas/stage1_findings.schema.json","title":"Stage1Findings","description":"The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.","type":"object","additionalProperties":false,"required":["schema","head","reviewer","rounds"],"properties":{"schema":{"const":"dotfiles-v2/stage1-findings/1"},"head":{"type":"string","description":"Full 40-hex sha of the reviewed head; must equal the commit being recorded.","pattern":"^[0-9a-f]{40}$"},"reviewer":{"type":"string","minLength":1,"maxLength":200},"rounds":{"type":"array","description":"One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Round"}}},"$defs":{"Severity":{"type":"string","description":"critical, high and medium block a receipt until closed; low and nit never do.","enum":["critical","high","medium","low","nit"]},"Round":{"type":"object","additionalProperties":false,"required":["round","findings"],"properties":{"round":{"type":"integer","minimum":1,"maximum":100000},"findings":{"type":"array","maxItems":1000,"items":{"$ref":"#/$defs/Finding"}}}},"Finding":{"description":"fixed needs file (or null plus file_reason) and sha; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither. file and lines are optional on rejected, deferred and open findings.","oneOf":[{"$ref":"#/$defs/FixedFinding"},{"$ref":"#/$defs/ReasonedFinding"},{"$ref":"#/$defs/OpenFinding"}]},"FixedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","file","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null: why no single file applies (a cross-cutting design point).","minLength":1,"maxLength":1000}}},"ReasonedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","reason"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"enum":["rejected","deferred"]},"reason":{"type":"string","minLength":1,"maxLength":1000},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"OpenFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"open"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"File":{"description":"Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file (then `file_reason` is required on a fixed finding).","oneOf":[{"type":"string","minLength":1,"maxLength":500},{"const":null}]},"Lines":{"type":"array","description":"Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":10000000}},"Sha":{"type":"string","pattern":"^[0-9a-f]{7,40}$"},"FixShas":{"description":"One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.","oneOf":[{"$ref":"#/$defs/Sha"},{"type":"array","minItems":1,"maxItems":10,"items":{"$ref":"#/$defs/Sha"}}]}}}"""
+    r"""{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://dotfiles-v2.local/schemas/stage1_findings.schema.json","title":"Stage1Findings","description":"The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.","type":"object","additionalProperties":false,"required":["schema","head","reviewer","rounds"],"properties":{"schema":{"const":"dotfiles-v2/stage1-findings/1"},"head":{"type":"string","description":"Full 40-hex sha of the reviewed head; must equal the commit being recorded.","pattern":"^[0-9a-f]{40}$"},"reviewer":{"type":"string","minLength":1,"maxLength":200},"rounds":{"type":"array","description":"One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Round"}}},"$defs":{"Severity":{"type":"string","description":"critical, high and medium block a receipt until closed; low and nit never do.","enum":["critical","high","medium","low","nit"]},"Round":{"type":"object","additionalProperties":false,"required":["round","findings"],"properties":{"round":{"type":"integer","minimum":1,"maximum":100000},"findings":{"type":"array","maxItems":1000,"items":{"$ref":"#/$defs/Finding"}}}},"Finding":{"description":"fixed needs file (or files) and sha; a null file (plus file_reason) is allowed only on low/nit; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither. file and lines are optional on rejected, deferred and open findings.","oneOf":[{"$ref":"#/$defs/FixedBlockingFinding"},{"$ref":"#/$defs/FixedMinorFinding"},{"$ref":"#/$defs/ReasonedFinding"},{"$ref":"#/$defs/OpenFinding"}]},"ReasonedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","reason"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"enum":["rejected","deferred"]},"reason":{"type":"string","minLength":1,"maxLength":1000},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"OpenFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"open"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"File":{"description":"Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file. A fixed critical/high/medium finding may not be null (use `files`); a fixed low/nit null needs `file_reason`.","oneOf":[{"type":"string","minLength":1,"maxLength":500},{"const":null}]},"Lines":{"type":"array","description":"Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":10000000}},"Sha":{"type":"string","pattern":"^[0-9a-f]{7,40}$"},"FixShas":{"description":"One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.","oneOf":[{"$ref":"#/$defs/Sha"},{"type":"array","minItems":1,"maxItems":10,"items":{"$ref":"#/$defs/Sha"}}]},"Files":{"type":"array","description":"Cross-cutting fix: every listed repo-relative path (same rules as `file`) must be changed by the cited sha(s), and every cited sha must change at least one of them. Use instead of `file`; not combinable with `file` or `lines`.","minItems":1,"maxItems":20,"items":{"type":"string","minLength":1,"maxLength":500}},"BlockingSeverity":{"type":"string","description":"critical, high and medium: a fixed finding of this severity must name its location.","enum":["critical","high","medium"]},"MinorSeverity":{"type":"string","description":"low and nit: a fixed finding of this severity may use a null file plus file_reason.","enum":["low","nit"]},"FilePath":{"type":"string","description":"A repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head.","minLength":1,"maxLength":500},"FixedBlockingFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/BlockingSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/FilePath"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed critical/high/medium finding: `file` must be a path (never null); use `files` for a cross-cutting fix."},"FixedMinorFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/MinorSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed low/nit finding: `file` may be null when `file_reason` says why no single file applies."}}}"""
 )
 
 
@@ -1053,6 +1054,28 @@ def _extract_findings_block(
     raise RuntimeError(msg)
 
 
+def _files_binding_problem(
+    repo_root: Path, shas: list[str], files: list[str], head: str
+) -> str:
+    """ "" when every path in `files` is changed by at least one cited commit and every commit changes one of them."""
+    touched: dict[str, set[str]] = {}
+    for sha in dict.fromkeys(shas):
+        why = _fix_binding_problem(repo_root, [sha], None, None, head)
+        if why:
+            return why
+        touched[sha] = {
+            f
+            for f in files
+            if not _fix_binding_problem(repo_root, [sha], f, None, head)
+        }
+        if not touched[sha]:
+            return f"{sha} does not touch any of the listed files"
+    missing = [f for f in files if not any(f in t for t in touched.values())]
+    if missing:
+        return f"no cited commit touches {', '.join(missing)}"
+    return ""
+
+
 def _fixed_finding_problems(
     where: str, finding: dict[str, Any], commit_sha: str, repo_root: Path | None
 ) -> list[str]:
@@ -1063,12 +1086,34 @@ def _fixed_finding_problems(
         return [
             f"{where}.file: {file!r} must be a repo-relative path (no leading /, `..` or empty parts)"
         ]
+    files = finding.get("files")
+    if isinstance(files, list):
+        for idx, item in enumerate(files):
+            if not _safe_repo_path(item):
+                return [
+                    f"{where}.files[{idx}]: {item!r} must be a repo-relative path (no leading /, `..` or empty parts)"
+                ]
     if finding["disposition"] != "fixed":
         return out
     lines = finding.get("lines")
     shas = finding["sha"] if isinstance(finding["sha"], list) else [finding["sha"]]
     label = f"{finding['id']} [{finding['severity']}]"
-    if file is None and not finding.get("file_reason"):
+    if files is not None and "file" in finding:
+        return [f"{where}: give `file` or `files`, not both ({label})"]
+    if files is not None:
+        if finding.get("lines") is not None:
+            return [
+                f"{where}.lines: not allowed with `files`; use `file` for a line range"
+            ]
+        if len(set(files)) != len(files):
+            return [f"{where}.files: lists a path twice ({label})"]
+    elif file is None and finding["severity"] in STAGE1_IMPORTANT:
+        return [
+            f'{where}.file: {label} is a fixed critical/high/medium finding, so `"file": null` is not allowed; '
+            'name the `file` it was in, or list every touched path in `"files": [...]` for a cross-cutting fix. '
+            f"{STAGE1_MIGRATION}"
+        ]
+    elif file is None and not finding.get("file_reason"):
         out.append(
             f'{where}.file_reason: required when "file" is null ({label} has no single file; say why)'
         )
@@ -1085,10 +1130,13 @@ def _fixed_finding_problems(
             f"{where}.sha: {sha} is not a commit that is an ancestor of the reviewed head {commit_sha}"
         )
     if not bad:
-        why = _fix_binding_problem(repo_root, shas, file, lines, commit_sha)
+        if files is not None:
+            why = _files_binding_problem(repo_root, shas, files, commit_sha)
+        else:
+            why = _fix_binding_problem(repo_root, shas, file, lines, commit_sha)
         if why:
             out.append(
-                f"{where}: finding {label} cites fix commit(s) {', '.join(shas)} for file {file}, but {why}"
+                f"{where}: finding {label} cites fix commit(s) {', '.join(shas)} for {('files ' + ', '.join(files)) if files is not None else 'file ' + str(file)}, but {why}"
             )
     return out
 
@@ -1116,8 +1164,18 @@ def _check_findings_block(
         shown = "; ".join(problems[:8]) + (
             f"; ... {len(problems) - 8} more" if len(problems) > 8 else ""
         )
-        if any(p.endswith(".file: required") for p in problems):
-            shown = f"{STAGE1_MIGRATION}. Details: {shown}"
+        if any(
+            p.endswith(".file: required") or p.endswith(".file: must be string")
+            for p in problems
+        ):
+            null_hit = any(p.endswith(".file: must be string") for p in problems)
+            lead = (
+                'a fixed critical/high/medium finding may not use `"file": null`; name its `file` or list '
+                'every touched path in `"files": [...]`. '
+                if null_hit
+                else ""
+            )
+            shown = f"{lead}{STAGE1_MIGRATION}. Details: {shown}"
         msg = f"--review-report {rel}: the stage1-findings block violates schemas/stage1_findings.schema.json: {shown}"
         raise RuntimeError(msg)
     if data["head"] != commit_sha:
@@ -1208,10 +1266,10 @@ def _findings_template(head: str) -> str:
         f"# Stage 1 review\n\nProse for humans; the guard never parses it for findings. Only the block below counts.\n"
         f'Add each finding to `findings` as {{"id": "F1", "severity": "critical|high|medium|low|nit", '
         f'"title": "...", "disposition": "fixed|rejected|deferred|open", '
-        f'"file": "<repo-relative path at the reviewed head; null if no single file>", '
-        f'"lines": [10, 20], "file_reason": "<only when file is null>", '
+        f'"file": "<repo-relative path at the reviewed head; or "files": [paths] for a cross-cutting fix>", '
+        f'"lines": [10, 20], "file_reason": "<only when file is null: low/nit only>", '
         f'"sha": "<fixed only: commit or [commits] that touch file>", '
-        f'"reason": "<rejected/deferred only>"}}; `file` is required on a fixed finding, `lines` is optional, '
+        f'"reason": "<rejected/deferred only>"}}; a fixed finding needs `file` or `files` (null only for low/nit), `lines` is optional, '
         f"and a fix commit must touch `file`. Keep the same id in later rounds.\n\n"
         f"```{STAGE1_BLOCK_INFO}\n{json.dumps(block, indent=2)}\n```\n"
     )
@@ -1305,6 +1363,220 @@ def _record_receipt(
     }
 
 
+# --- Stage 2: a --run command must be able to fail -------------------------------------------------------
+# `--verify` only records a receipt when every --run exits 0, so a command that cannot exit non-zero proves
+# nothing. Three tiers, strongest first (docs/pr-shipping-protocol.md, Stage 2):
+#   1. refuse commands/scripts with an obvious always-0 shape (heuristic, cheap);
+#   2. accept a known verifier (pytest, hk check, ...) or a script with a visible failure channel;
+#   3. require every other command to come with `--red-run "<cmd>"`, a known-bad variant that must exit non-zero
+#      (the real red/green check: the command was seen to fail at least once).
+STAGE2_VERIFIERS = frozenset(
+    {
+        "pytest", "unittest", "ruff", "ty", "shellcheck", "shfmt", "agnix", "typos", "zizmor", "tombi",
+        "actionlint", "jactionlint", "betterleaks", "test", "[", "[[", "diff", "cmp", "grep", "rg",
+    }
+)  # fmt: skip
+STAGE2_VERIFIER_PAIRS = frozenset(
+    {
+        ("hk", "check"), ("hk", "validate"), ("mise", "doctor"), ("cargo", "test"), ("cargo", "clippy"),
+        ("go", "test"), ("go", "vet"), ("jouet", "test"), ("npm", "test"), ("uv", "pytest"),
+    }
+)  # fmt: skip
+STAGE2_SCRIPT_LAST_SWALLOW_RE = re.compile(
+    r"^(?:exit\s+0|return\s+0|true|:|echo\b.*|printf\b.*)$"
+)
+STAGE2_ERREXIT_OFF_RE = re.compile(
+    r"^\s*set\s+\+[a-zA-Z]*e[a-zA-Z]*\b|^\s*set\s+\+o\s+errexit\b", re.MULTILINE
+)
+
+
+def _stage2_words(command: str) -> list[str]:
+    try:
+        words = shlex.split(command, comments=True)
+    except ValueError:
+        return []
+    while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+        words = words[1:]
+    return words
+
+
+def _stage2_program(words: list[str]) -> tuple[str, str]:
+    """(program, subcommand) with `uv run`, `python -m`, `env`, `mise exec --` and path prefixes peeled off."""
+    for _ in range(4):
+        if not words:
+            break
+        head = Path(words[0]).name
+        if head == "env":
+            words = [w for w in words[1:] if "=" not in w or w.startswith("-")]
+        elif head in {"uv", "uvx"} and words[1:2] == ["run"]:
+            words = [w for w in words[2:] if w != "--offline" and w != "--locked"]
+        elif head.startswith("python") and words[1:2] == ["-m"]:
+            words = words[2:]
+        elif head == "mise" and words[1:2] == ["exec"] and "--" in words:
+            words = words[words.index("--") + 1 :]
+        else:
+            break
+    if not words:
+        return "", ""
+    prog = Path(words[0]).name
+    if prog == "python" or (
+        prog.startswith("python") and prog[6:].replace(".", "").isdigit()
+    ):
+        return prog, ""
+    return prog, words[1] if len(words) > 1 else ""
+
+
+def _stage2_script_problem(repo_root: Path, words: list[str]) -> str | None:
+    """None when `words` does not invoke a repo script; "" when its source has a failure channel or its last
+    command propagates; else the reason the script cannot fail."""
+    if not words:
+        return None
+    interp = Path(words[0]).name
+    target = ""
+    if interp in SHELL_WRAPPERS and len(words) > 1 and not words[1].startswith("-"):
+        target = words[1]
+    elif words[0].startswith(("./", "/")) or words[0].endswith(".sh"):
+        target = words[0]
+    if not target:
+        return None
+    candidate = Path(target)
+    path = candidate if candidate.is_absolute() else repo_root / candidate
+    try:
+        if not path.is_file() or path.stat().st_size > STAGE1_MAX_REPORT_BYTES:
+            return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    code = [
+        ln.strip()
+        for ln in text.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if not code:
+        return f"{target} has no commands"
+    body = "\n".join(code)
+    on = [
+        m.start()
+        for m in re.finditer(
+            r"^\s*set\s+(?:-[a-zA-Z]*e[a-zA-Z]*|-o\s+errexit)\b", body, re.MULTILINE
+        )
+    ]
+    off = [m.start() for m in STAGE2_ERREXIT_OFF_RE.finditer(body)]
+    errexit = bool(on) and (not off or max(on) > max(off))
+    nonzero_exit = re.search(
+        r"\bexit\s+(?:[1-9]\d*|\$)|\|\|\s*exit\s*(?:$|;|\})|\breturn\s+[1-9]",
+        body,
+        re.MULTILINE,
+    )
+    if errexit or nonzero_exit:
+        return ""
+    if STAGE2_SCRIPT_LAST_SWALLOW_RE.match(code[-1]):
+        return (
+            f"{target} cannot exit non-zero: it has no active `set -e`, no `exit <non-zero>`/`|| exit`, and ends in "
+            f"`{code[-1][:40]}`; propagate the check's status (`set -e`, or `exit $rc`)"
+        )
+    return None
+
+
+def _stage2_mask(command: str) -> str:
+    """Blank quoted text and `#` comments so operator checks only see real shell syntax (newlines kept)."""
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+                out.append(ch)
+            elif ch == "\\" and quote == '"' and i + 1 < len(command):
+                out.append("__")
+                i += 1
+            else:
+                out.append("_" if ch != "\n" else ch)
+        elif ch == "\\" and i + 1 < len(command):
+            out.append("__")
+            i += 1
+        elif ch in "'\"":
+            quote = ch
+            out.append(ch)
+        elif ch == "#" and (i == 0 or command[i - 1] in " \t\n;"):
+            while i < len(command) and command[i] != "\n":
+                i += 1
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
+    """("reject", why) | ("verifier", "") | ("script", "") | ("opaque", "") for one --run command."""
+    stripped = command.strip()
+    flat = re.sub(r"\s*\n\s*", "; ", _stage2_mask(stripped))
+    stmts = [p.strip() for p in re.split(r";", flat) if p.strip()]
+    last_stmt = stmts[-1] if stmts else ""
+    if re.fullmatch(
+        r"(?:true|:|exit\s+0|return\s+0|echo\b.*|printf\b.*)", last_stmt
+    ) and not re.search(r"&&|\|", last_stmt):
+        return "reject", (
+            "its last statement (`true`, `:`, `exit 0`, `echo`) always succeeds, so the check's status is lost; "
+            "end with the check itself or `exit $rc`"
+        )
+    for m in re.finditer(r"\|\|", last_stmt):
+        rhs = last_stmt[m.end() :]
+        if not re.search(
+            r"\bexit\s+(?:[1-9]\d*|\$|\"_)|\bexit\s*(?:$|;|\})|\breturn\s+[1-9]|\bfalse\b",
+            rhs,
+        ):
+            return "reject", (
+                "a `||` fallback that does not fail (`|| true`, `|| echo ...`) hides the check's status; "
+                "use `|| exit 1` or drop it"
+            )
+    if re.search(r"(?<![&])&\s*(?:;|$|wait\b)", last_stmt):
+        return "reject", "a backgrounded command's status is not the check's"
+    pipe_parts = re.split(r"(?<!\|)\|(?!\|)", last_stmt)
+    if len(pipe_parts) > 1 and not re.search(
+        r"\bset\s+-[a-zA-Z]*o\s+pipefail\b|\bset\s+-o\s+pipefail\b", flat
+    ):
+        tail_prog, tail_sub = _stage2_program(_stage2_words(pipe_parts[-1].strip()))
+        if not (
+            tail_prog in STAGE2_VERIFIERS
+            or (tail_prog, tail_sub) in STAGE2_VERIFIER_PAIRS
+        ):
+            return "reject", (
+                "a pipeline reports its last stage's status, not the check's; add `set -o pipefail;` "
+                "or end the pipeline in a checking command (grep, test, diff)"
+            )
+    if re.search(r"\bset\s+\+e\b(?![\s\S]*\bexit\s+(?:\$|[1-9]))", flat):
+        return (
+            "reject",
+            "`set +e` turns off failure detection and nothing propagates the status afterwards",
+        )
+    words = _stage2_words(stripped)
+    script = _stage2_script_problem(repo_root, words)
+    if script:
+        return "reject", script
+    if script == "":
+        return "script", ""
+    # the last `&&`/`;` segment decides the exit status (`cd x && pytest`, `set -o pipefail; pytest | tee`)
+    # `check && echo ok`: with `&&` the check's failure short-circuits, so the echo does not hide it
+    segs = [x.strip() for x in re.split(r"&&|;", flat) if x.strip()]
+    while (
+        len(segs) > 1
+        and re.match(r"(?:echo|printf)\b", segs[-1])
+        and "&&" in flat.rsplit(segs[-1], 1)[0][-6:]
+    ):
+        segs.pop()
+    last = segs[-1] if segs else ""
+    prog, sub = _stage2_program(
+        _stage2_words(last.split("|")[0] if "|" in last and "||" not in last else last)
+    )
+    if prog in STAGE2_VERIFIERS or (prog, sub) in STAGE2_VERIFIER_PAIRS:
+        return "verifier", ""
+    return "opaque", ""
+
+
 def _run_syntax_error_hint(returncode: int, output: str) -> str:
     """Return a one-line hint when a --run value failed as a shell syntax error."""
     if returncode == 2 and "syntax error" in output.lower():
@@ -1320,6 +1592,7 @@ def _verify_receipt(
     evidence: str,
     proof: str,
     timeout: int = 300,
+    red_run: str = "",
 ) -> dict[str, Any]:
     resolved = _resolve_repo_dirs(repo)
     if resolved is None:
@@ -1360,10 +1633,69 @@ def _verify_receipt(
         )
         raise RuntimeError(msg)
 
+    clean_red = red_run.strip()
+    opaque: list[str] = []
+    for cmd in clean_runs:
+        kind, why = _stage2_command_class(repo_root, cmd)
+        if kind == "reject":
+            msg = (
+                f"--run command cannot detect failure: {cmd!r}: {why}. A Stage 2 run must be able to exit "
+                "non-zero when the change is wrong; nothing was recorded."
+            )
+            raise RuntimeError(msg)
+        if kind == "opaque":
+            opaque.append(cmd)
+    if opaque and not clean_red:
+        msg = (
+            f"--run command(s) not recognised as failure-capable: {'; '.join(repr(c) for c in opaque)}. Use a "
+            "verifier (pytest, hk check, mise doctor, ruff, ...), a script with `set -e` / `exit <non-zero>`, or add "
+            '`--red-run "<cmd>"`: the same check against a known-bad input, which must exit non-zero.'
+        )
+        raise RuntimeError(msg)
+    if opaque and clean_red:
+        red_prog = _stage2_program(_stage2_words(clean_red))[0]
+        if red_prog not in {_stage2_program(_stage2_words(c))[0] for c in opaque}:
+            msg = (
+                f"--red-run must run the same program as the --run it backs ({red_prog!r} is not one of "
+                f"{sorted({_stage2_program(_stage2_words(c))[0] for c in opaque})}); give the same check a known-bad input."
+            )
+            raise RuntimeError(msg)
+    if clean_red and clean_red in clean_runs:
+        msg = "--red-run must differ from every --run command (it is the known-bad variant that has to fail)."
+        raise RuntimeError(msg)
+
     initial_receipts = _load_receipts(common_dir)
     initial_recorded_at = str(
         (initial_receipts.get(commit_sha) or {}).get("recorded_at", "")
     )
+
+    red_result: dict[str, Any] | None = None
+    if clean_red:
+        try:
+            red = subprocess.run(
+                ["bash", "-c", clean_red],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                timeout=max(1, timeout),
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            msg = f"--red-run timed out after {timeout}s: {clean_red}"
+            raise RuntimeError(msg) from exc
+        if red.returncode == 0:
+            msg = (
+                f"--red-run exited 0, so the check cannot tell a bad change from a good one: {clean_red}. "
+                "It must be the same check against a known-bad input and exit non-zero."
+            )
+            raise RuntimeError(msg)
+        red_ts, red_ns = _now_ns_pair()
+        red_result = {
+            "cmd": clean_red,
+            "exit_code": red.returncode,
+            "ran_at": red_ts,
+            "ran_at_unix_ns": red_ns,
+        }
 
     cmd_results: list[dict[str, Any]] = []
     for cmd in clean_runs:
@@ -1435,6 +1767,7 @@ def _verify_receipt(
             "proof": clean_proof,
             "commands": cmd_results,
             "evidence": clean_evidence,
+            **({"red_run": red_result} if red_result else {}),
         }
         receipts[commit_sha] = entry
         path = _write_receipts(common_dir, commit_sha, receipts)
@@ -2781,6 +3114,11 @@ def main() -> int:
         help="Shell command that --verify EXECUTES via bash -c (repeatable); never prose, put descriptions in --proof",
     )
     parser.add_argument(
+        "--red-run",
+        default="",
+        help="Known-bad variant of a --run check that must exit NON-zero; required when a --run command is not a recognised verifier or a script with a failure channel",
+    )
+    parser.add_argument(
         "--evidence",
         default="",
         help="Supplemental verified live/external output evidence for --verify when no single command captures it",
@@ -2902,6 +3240,7 @@ def main() -> int:
                 evidence=args.evidence,
                 proof=args.proof,
                 timeout=args.timeout,
+                red_run=args.red_run,
             )
         except RuntimeError as exc:
             sys.stderr.write(json.dumps({"ok": False, "error": str(exc)}) + "\n")
