@@ -174,18 +174,19 @@ slots_before=$(slot_stamps)
 # Restarts run even when a later stage fails: the files are already on disk, and a rerun would no
 # longer see them as changed, so skipping the restart would leave the old config running.
 apply_rc=0
-mise bootstrap --only files --yes </dev/null || apply_rc=$?
-if ((apply_rc == 0)); then
+files_ok=1
+mise bootstrap --only files --yes </dev/null || {
+	apply_rc=$?
+	files_ok=0
+}
+if ((files_ok)); then
 	sudo -n systemctl daemon-reload </dev/null || apply_rc=$?
 	mise bootstrap --only services,firewall --yes </dev/null || apply_rc=$?
-fi
-for u in ${was_active[@]+"${was_active[@]}"}; do
-	echo "restart: $u (active before, its file changed)"
-	sudo -n systemctl reload-or-restart "$u" </dev/null || apply_rc=$?
-done
-if ((apply_rc != 0)); then
-	echo "pc:apply-system: a bootstrap stage failed (rc $apply_rc); restarts of changed units were still attempted" >&2
-	exit 9
+	# After a failed files stage a unit may be half written, so nothing is restarted onto it.
+	for u in ${was_active[@]+"${was_active[@]}"}; do
+		echo "restart: $u (active before, its file changed)"
+		sudo -n systemctl reload-or-restart "$u" </dev/null || apply_rc=$?
+	done
 fi
 
 slots_after=$(slot_stamps)
@@ -193,6 +194,10 @@ if [[ $slots_before != "$slots_after" ]]; then
 	echo "pc:apply-system: a gha-slot unit changed ActiveEnterTimestamp during the apply" >&2
 	diff <(printf '%s\n' "$slots_before") <(printf '%s\n' "$slots_after") >&2 || true
 	exit 7
+fi
+if ((apply_rc != 0)); then
+	echo "pc:apply-system: a bootstrap stage failed (rc $apply_rc); changed active units were still restarted when the files stage succeeded" >&2
+	exit 9
 fi
 echo "gha-slot units untouched: $(grep -c . <<<"$slots_after") slot(s) kept their ActiveEnterTimestamp"
 rc=0

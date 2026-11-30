@@ -44,8 +44,6 @@ SAFE_SERVICES = frozenset(
         "hw-heartbeat.timer",
         "btrfs-scrub@-.timer",
         "agent-secrets",
-        "h1-pump-full.service",
-        "h1-radfan-curve.service",
     }
 )
 # config.pc.toml: "Keep cooling restarts explicit"; the task never restarts these.
@@ -79,7 +77,12 @@ def is_cooling(name: str) -> bool:
 
 
 def unit_file(name: str) -> str:
-    return SYSTEM_UNIT_DIR + (name if "." in name.split("@")[-1] else name + ".service")
+    """Unit file that provides `name`; an instance maps to its template (`gha-slot@.service`)."""
+    base = name if "." in name.split("@")[-1] else name + ".service"
+    if "@" in base:
+        head, tail = base.split("@", 1)
+        base = head + "@." + tail.rsplit(".", 1)[-1]
+    return SYSTEM_UNIT_DIR + base
 
 
 def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
@@ -112,9 +115,6 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
         if is_protected(kind, name):
             runner = True
             lines.append(f"RUNNER {kind}:{name} ({action})")
-            if action == "unknown":
-                refused = True
-                lines.append(f"REFUSE protected {kind}:{name} is unknown")
         if is_cooling(name):
             lines.append(
                 f"MANUAL {kind}:{name} changed; cooling units are not restarted by the apply"

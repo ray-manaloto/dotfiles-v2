@@ -285,7 +285,7 @@ def run_apply(
 "bootstrap plan -J") n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); f="{tmp_path}/plan$n.json"
   [ -f "$f" ] || f="{tmp_path}/plan$((n-1)).json"; echo $((n+1)) > "{tmp_path}/n"; cat "$f";;
 *--dry-run*) echo "would write file /etc/smartd.conf";;
-*"--only services"*) {"echo failing >&2; exit 1" if fail_services else ":"}; {'echo 200 > "' + str(tmp_path) + '/stamp"' if move_slots else ":"}; echo "mise $*" >> "{calls}";;
+*"--only services"*) {'echo 200 > "' + str(tmp_path) + '/stamp"' if move_slots else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
 *) echo "mise $*" >> "{calls}";;
 esac""",
     )
@@ -568,3 +568,23 @@ def test_restarts_still_run_when_the_services_stage_fails(
     result, calls = run_apply(tmp_path, fail_services=True)
     assert result.returncode == 9, result.stderr
     assert "systemctl reload-or-restart smartd.service" in calls
+
+
+def test_first_install_of_a_protected_unit_needs_only_the_flag(
+    helper: ModuleType,
+) -> None:
+    plan = {
+        "resources": [
+            res("file", "/etc/systemd/system/gha-fence.service", "create"),
+            res("service", "gha-fence.service", "unknown"),
+            res("file", "/etc/systemd/system/gha-slot@.service", "create"),
+            res("service", "gha-slot@glaze", "unknown"),
+        ]
+    }
+    assert helper.decide(plan, False)[0] == 11
+    assert helper.decide(plan, True)[0] == 10
+
+
+def test_a_failed_stage_still_reports_a_moved_slot(tmp_path: Path, host: Path) -> None:
+    result, _ = run_apply(tmp_path, fail_services=True, move_slots=True)
+    assert result.returncode == 7, result.stderr

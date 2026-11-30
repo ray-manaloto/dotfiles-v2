@@ -85,7 +85,7 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
    the `--only files,services,firewall --dry-run` output. Without `--apply` it stops here.
 3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch
-   and hw-heartbeat units, the btrfs scrub timer, the cooling units). Every other file, directory,
+   and hw-heartbeat units, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
    service or firewall resource (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
    `acu-trial`, docker, CDI, anything new) is runner-affecting: it is refused unless
    `--allow-runner-change` is passed, and then the task checks every `pc-x86-*` runner container for a
