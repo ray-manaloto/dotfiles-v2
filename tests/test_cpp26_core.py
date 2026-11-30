@@ -297,6 +297,9 @@ def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
     ).read_text(encoding="utf-8")
     assert "suite=llvm-toolchain-resolute-23" in renovate_txt
     assert 'groupName: "llvm-23"' in renovate_txt
+    assert 'matchRegistryUrls: ["https://apt.llvm.org/**"]' in renovate_txt
+    assert "groupSingleUpdates: true" in renovate_txt
+    assert "separateMajorMinor: false" in renovate_txt
 
     assert r'(?:^|\\n)[ \\t]*"apt:(?<depName>[^"]+)"' in renovate_txt
 

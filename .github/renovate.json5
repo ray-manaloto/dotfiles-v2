@@ -142,8 +142,15 @@
       registryUrls: [
         "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=amd64",
       ],
-      groupName: "llvm-23",
       enabled: true,
+    },
+    {
+      description: "Group all apt.llvm.org deb pins (LLVM 23) into one Renovate PR so nightly builds open one PR a day, not 15.",
+      matchDatasources: ["deb"],
+      matchRegistryUrls: ["https://apt.llvm.org/**"],
+      groupName: "llvm-23",
+      groupSingleUpdates: true,
+      separateMajorMinor: false,
     },
     {
       description: "Keep the NN.MM tag: Renovate otherwise swaps it for the same image's `stonking-<date>` tag (identical digest, pure churn).",
