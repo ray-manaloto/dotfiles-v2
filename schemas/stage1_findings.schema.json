@@ -22,7 +22,7 @@
     },
     "research": {
       "type": "array",
-      "description": "The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one entry must be `used`. used/no-hit need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.",
+      "description": "The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one of the eight canonical routes must be `used`. used, no-hit and failed need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.",
       "minItems": 1,
       "maxItems": 40,
       "items": {

@@ -1379,10 +1379,21 @@ def test_stage1_research_gate_rules(repo: Path) -> None:
     _research_fails(
         repo,
         _research(local={"result": "not-applicable", "note": "docs only"}),
-        r"no entry has result `used`",
+        r"no canonical route has result `used`",
     )
     _research_fails(
-        repo, _research(local={"result": "no-hit"}), r"no entry has result `used`"
+        repo,
+        _research(local={"result": "no-hit"}),
+        r"no canonical route has result `used`",
+    )
+    # an invented extra route cannot supply the `used`
+    _research_fails(
+        repo,
+        [
+            *_research(local={"result": "not-applicable", "note": "docs only"}),
+            {"route": "foo", "query": "x", "result": "used"},
+        ],
+        r"no canonical route has result `used`",
     )
     # failed and not-applicable need a note; used/no-hit/failed need a query
     _research_fails(
