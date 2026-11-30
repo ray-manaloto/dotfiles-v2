@@ -167,6 +167,18 @@
       minimumReleaseAgeBehaviour: "timestamp-optional",
     },
     {
+      description: "Override binaryArch to arm64 for apt-arm64 LLVM pins so per-arch splits look up against the arm64 index (keep suite synced with the apt.llvm.org rule above).",
+      matchDatasources: ["deb"],
+      matchDepTypes: ["apt-arm64"],
+      matchPackageNames: [
+        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)/",
+      ],
+      registryUrls: [
+        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute&components=main&binaryArch=arm64",
+      ],
+      enabled: true,
+    },
+    {
       description: "Group every mise pin that mise-version-parity checks (Dockerfile, CI, vm:up, pc:up, min_version, env:doctor, AGENTS.md) into one PR",
       matchPackageNames: ["jdx/mise", "ghcr.io/jdx/mise"],
       groupName: "mise",

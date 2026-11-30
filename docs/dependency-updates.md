@@ -53,7 +53,7 @@ day with no human step.
 
 ## apt pins
 
-Pins must stay in the form `"apt:<pkg>" = "<version>"` under
+Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables below) — under
 `[bootstrap.packages]` in a `config.container*.toml` file.
 
 - LLVM packages (`clang*`, `lld*`, `llvm*`, `lldb*`, ...) resolve against
