@@ -118,8 +118,73 @@ services:
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
       - searxng_cache:/var/cache/searxng
 
+  # Telemetry B2 (dotfiles-v2 #285). Opt-in: the `telemetry` profile keeps B1 (zero OTel) the default;
+  # B2 runs only with COMPOSE_PROFILES=telemetry. Allowlist enforced by lib/pc_hub/config.py.
+  otelcol:
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    container_name: pc-hub-otelcol
+    profiles: [telemetry]
+    restart: unless-stopped
+    command: [--config=/etc/otelcol/config.yaml]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    networks:
+      - telemetry-ingress
+      - telemetry
+    ports:
+      - 127.0.0.1:14318:4318
+    depends_on:
+      lgtm:
+        condition: service_started
+    environment:
+      PC_HUB_OTEL_INGEST_TOKEN: ${PC_HUB_OTEL_INGEST_TOKEN:-}
+    volumes:
+      - ./otelcol/config.yaml:/etc/otelcol/config.yaml:ro
+
+  lgtm:
+    image: grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e
+    container_name: pc-hub-lgtm
+    profiles: [telemetry]
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    mem_limit: 3g
+    networks:
+      - telemetry
+      - telemetry-ui
+    ports:
+      - 127.0.0.1:13000:3000
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_AUTH_DISABLE_LOGIN_FORM: 'false'
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin
+      GF_SERVER_ROOT_URL: https://${PC_HUB_TS_HOST:-pc-hub.invalid}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: 'true'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_NEWS_NEWS_FEED_ENABLED: 'false'
+      GF_PLUGINS_PREINSTALL_DISABLED: 'true'
+      PROMETHEUS_EXTRA_ARGS: --storage.tsdb.retention.time=30d --storage.tsdb.retention.size=8GB
+    volumes:
+      - ${PC_HUB_STATE_DIR:-./state}/lgtm_data:/data
+      - ${PC_HUB_STATE_DIR:-./state}/grafana-admin.secret:/run/secrets/grafana-admin:ro
+      - ./lgtm/loki-config.yaml:/otel-lgtm/loki-config.yaml:ro
+      - ./lgtm/tempo-config.yaml:/otel-lgtm/tempo-config.yaml:ro
+      - ./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro
+      - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro
+
 networks:
   searxng-net:
+    driver: bridge
+  telemetry-ingress:
+    driver: bridge
+  telemetry:
+    driver: bridge
+    internal: true
+  telemetry-ui:
     driver: bridge
 
 volumes:

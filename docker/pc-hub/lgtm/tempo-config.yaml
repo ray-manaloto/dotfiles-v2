@@ -1,0 +1,57 @@
+# pc Hub telemetry: grafana/otel-lgtm v0.41.2 docker/tempo-config.yaml plus 30-day block retention (dotfiles-v2 #285).
+# Upstream: https://github.com/grafana/docker-otel-lgtm/blob/v0.41.2/docker/tempo-config.yaml (Apache-2.0).
+server:
+  http_listen_port: 3200
+  grpc_listen_port: 9096
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 127.0.0.1:4417
+        http:
+          endpoint: 127.0.0.1:4418
+
+memberlist:
+  bind_addr: [127.0.0.1]
+  bind_port: 7947
+
+query_frontend:
+  # Tempo 3 defaults to 30s, which hides new traces from search for half a minute.
+  # This image is meant for development and demos, so show them sooner.
+  query_end_cutoff: 5s
+
+querier:
+  frontend_worker:
+    frontend_address: 127.0.0.1:9096
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /data/tempo/wal
+    local:
+      path: /data/tempo/blocks
+
+metrics_generator:
+  processor:
+    span_metrics:
+      dimensions:
+        - service_name
+        - operation
+        - status_code
+  storage:
+    path: /data/tempo/generator/wal
+    remote_write:
+      - url: http://127.0.0.1:9090/api/v1/write
+        send_exemplars: true
+
+overrides:
+  defaults:
+    metrics_generator:
+      processors: [service-graphs, span-metrics]
+
+compactor:
+  compaction:
+    block_retention: 720h

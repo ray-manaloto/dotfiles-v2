@@ -132,7 +132,9 @@
         "vercel_board",
         "agentsview_hub",
         "qmd",
-        "ollama"
+        "ollama",
+        "otel_collector",
+        "grafana"
       ],
       "properties": {
         "caddy": { "type": "integer", "minimum": 1024, "maximum": 65535 },
@@ -143,7 +145,19 @@
         "vercel_board": { "type": "integer", "minimum": 1024, "maximum": 65535 },
         "agentsview_hub": { "type": "integer", "minimum": 1024, "maximum": 65535 },
         "qmd": { "type": "integer", "minimum": 1024, "maximum": 65535 },
-        "ollama": { "type": "integer", "minimum": 1024, "maximum": 65535 }
+        "ollama": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+        "otel_collector": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535,
+          "description": "Telemetry B2 (#285) OTLP/HTTP collector loopback port (telemetry profile)."
+        },
+        "grafana": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535,
+          "description": "Telemetry B2 (#285) otel-lgtm Grafana loopback port (telemetry profile)."
+        }
       }
     },
     "PcHubValidationOutcome": {

@@ -79,6 +79,39 @@ http://:{$PC_HUB_CADDY_PORT:8880} {
 		}
 	}
 
+	# Telemetry B2 OTLP/HTTP ingest (#285): exactly three signal paths, POST only, 5 MB limit.
+	# The collector (127.0.0.1:14318, `telemetry` profile) validates the Bearer ingest token;
+	# Caddy only narrows the surface so nothing else reaches it.
+	handle /otel/* {
+		@otel_signal {
+			method POST
+			path /otel/v1/logs /otel/v1/metrics /otel/v1/traces
+		}
+		handle @otel_signal {
+			request_body {
+				max_size 5MB
+			}
+			uri strip_prefix /otel
+			reverse_proxy 127.0.0.1:14318 {
+				header_up -Tailscale-User-Login
+				header_up -Tailscale-User-Name
+				header_up -Tailscale-User-Profile-Pic
+			}
+		}
+		handle {
+			respond "not found" 404
+		}
+	}
+
+	# Grafana (otel-lgtm, `telemetry` profile) behind Tailscale identity plus Grafana's own login.
+	handle /grafana* {
+		@gf_need_ts_auth {
+			not header Tailscale-User-Login *@*
+		}
+		respond @gf_need_ts_auth "Tailscale-User-Login header required" 401
+		reverse_proxy 127.0.0.1:13000
+	}
+
 	# @vercel/board Web Inspector (/) and API (/api/board).
 	# Note: codebase-memory-mcp has ZERO Caddy / HTTP exposure (SSH CLI only).
 	handle {
