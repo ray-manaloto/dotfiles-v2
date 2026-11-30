@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -2409,9 +2410,26 @@ def test_reviewer_plugins_live_reports_unconnected_mcp(monkeypatch, tmp_path) ->
         "claude_mcp_status",
         lambda _c, n: statuses.get(n, "\u2714 Connected"),
     )
+    # MCP sign-in is advisory: the deterministic check passes, the auth check warns.
     errs, _ = doc_mod.check_reviewer_plugins(root)
-    assert any("plugin:graphify:graphify not Connected" in e for e in errs), errs
-    assert not any("Not Connected" in e or "coderabbit" in e for e in errs)
+    assert not any("Connected" in e or "Authenticate" in e for e in errs), errs
+    warns, _ = doc_mod.check_reviewer_plugins_auth(root)
+    assert any("plugin:graphify:graphify not Connected" in w for w in warns), warns
+    assert any("Authenticate" in w for w in warns)
+    assert not any("Not Connected" in w or "coderabbit" in w for w in warns)
+    assert doc_mod.main(["reviewer-plugins-auth"]) == 0  # warn-only exit code
+
+    # Manifest drift still fails: a plugin missing from the live install is a hard error.
+    monkeypatch.setattr(
+        lib,
+        "claude_state",
+        lambda _c: (
+            set(manifest["claude"]["plugins"][1:]),
+            set(manifest["claude"]["marketplaces"]),
+        ),
+    )
+    errs, _ = doc_mod.check_reviewer_plugins(root)
+    assert any("claude plugin missing/disabled" in e for e in errs), errs
 
 
 def test_claude_mcp_status_settled_rides_out_transient_auth(
@@ -3918,3 +3936,90 @@ def test_env_doctor_harness_probe_normalizes_versions(tmp_path) -> None:
         "codex=missing",
         "agy=1.5.19",
     ]
+
+
+def _git_env() -> dict[str, str]:
+    return {
+        **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "HK": "0",
+    }
+
+
+def test_main_checkout_plan_pin_flags_missing_stale_and_landed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    env = _git_env()
+
+    def git(*args: str, cwd: Path) -> None:
+        subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", *args],
+            cwd=cwd,
+            check=True,
+            env=env,
+            capture_output=True,
+        )
+
+    main = tmp_path / "main"
+    main.mkdir()
+    git("init", "-q", "-b", "main", cwd=main)
+    git("commit", "-q", "--allow-empty", "-m", "init", cwd=main)
+    wt = tmp_path / "wt"
+    git("worktree", "add", "-q", "-b", "wt/slug", str(wt), cwd=main)
+    pin = main / "mise.local.toml"
+
+    # Nothing pinned: passes (from the main checkout and from a linked worktree).
+    for start in (main, wt):
+        assert doc_mod.check_main_checkout_plan_pin(start) == (
+            [],
+            "the main checkout pins no PLAN_ID",
+        )
+
+    # Pinned, plan dir missing: warns, from either checkout.
+    pin.write_text('[env]\nPLAN_ID = "ghost"\n', encoding="utf-8")
+    for start in (main, wt):
+        warns, _ = doc_mod.check_main_checkout_plan_pin(start)
+        assert len(warns) == 1 and "does not exist" in warns[0], warns
+        assert "worktree:new" in warns[0] and "mise.local.toml" in warns[0]
+
+    # Pinned with a fresh plan: passes; the same plan 3 days later is stale.
+    plan = main / ".planning" / "ghost"
+    plan.mkdir(parents=True)
+    (plan / "task_plan.md").write_text("x", encoding="utf-8")
+    warns, msg = doc_mod.check_main_checkout_plan_pin(main)
+    assert warns == [] and "active plan ghost" in msg
+    future = time.time() + 3 * 86400
+    warns, _ = doc_mod.check_main_checkout_plan_pin(main, now=future)
+    assert len(warns) == 1 and "3 days old" in warns[0], warns
+
+    # A brand-new commit-less wt/* branch is an ancestor of main but not landed; no false alarm.
+    git("branch", "wt/fresh", cwd=main)
+    pin.write_text('[env]\nPLAN_ID = "fresh"\n', encoding="utf-8")
+    (main / ".planning" / "fresh").mkdir()
+    (main / ".planning" / "fresh" / "task_plan.md").write_text("x")
+    assert doc_mod.check_main_checkout_plan_pin(main)[0] == []
+    # A malformed pin never reaches a copy-pasteable shell command in the hint.
+    pin.write_text('[env]\nPLAN_ID = "x; touch pwned"\n', encoding="utf-8")
+    warns, _ = doc_mod.check_main_checkout_plan_pin(main)
+    assert len(warns) == 1 and "mv " not in warns[0], warns
+
+    # Slug names a wt/* branch that is merged: warns even with a fresh plan; unmerged does not.
+    pin.write_text('[env]\nPLAN_ID = "2026-11-29-slug"\n', encoding="utf-8")
+    (main / ".planning" / "2026-11-29-slug").mkdir()
+    (main / ".planning" / "2026-11-29-slug" / "task_plan.md").write_text("x")
+    git("-C", str(wt), "commit", "-q", "--allow-empty", "-m", "work", cwd=main)
+    assert doc_mod.check_main_checkout_plan_pin(main)[0] == []  # not landed yet
+    git("merge", "-q", "--no-ff", "-m", "land", "wt/slug", cwd=main)
+    warns, _ = doc_mod.check_main_checkout_plan_pin(main)
+    assert len(warns) == 1 and "wt/slug already landed" in warns[0], warns
+
+    monkeypatch.setenv("CI", "1")
+    assert doc_mod.check_main_checkout_plan_pin(main)[0] == []
+    monkeypatch.delenv("CI")
+    assert doc_mod.main(["main-checkout-plan-pin"]) == 0  # warn-only exit code

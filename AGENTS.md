@@ -67,6 +67,9 @@ and C++26 workstation setup.
   stores git-ignored plan files under `.planning/<PLAN_ID>/` inheriting root
   `.mode` (`autonomous`). `agy-pwf-guard.py` (`PreToolUse`) enforces an active
   `PLAN_ID` before editing repo files in `.mode`-adopted repositories.
+  The main checkout never pins one; warn-only doctor `main-checkout-plan-pin` (shown by `doctor:matrix`) flags a main-checkout
+  `PLAN_ID` whose plan is missing, over 2 days old or already landed. Doctor `reviewer-plugins` fails only on manifest drift or an
+  unguarded Repowise; owner-only Claude `/mcp` sign-in is the warn-only `reviewer-plugins-auth`.
   `ROADMAP.md` stays the sole-writer tracked milestone index on `main`.
 - **Agent communication:** For `agy <-> agy`, deliver full durable payloads via
   native `send_message` (include sender `conversationId` and request explicit
