@@ -151,7 +151,7 @@ description: >-
   fragment to tighten it on every apply:
 
   ```toml
-  "~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp-openwiki.json", merge = true, permissions = "0600" }
+  "~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp_config-openwiki.json", merge = true, permissions = "0600" }
   "~/.gemini/config/mcp_config.json" = { permissions = "0600" }
   ```
 

@@ -202,4 +202,4 @@ emulate sh -c '. /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-sec
 [dotfiles]
 "~/.bashrc/dotfiles-v2" = { line = ". /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-secrets.sh", position = "prepend" }
 "~/.profile/dotfiles-v2" = { line = ". /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-secrets.sh", position = "append" }
-"~/.codex/config.toml/container-mcp" = { source = "assets/codex/container-mcp.toml", merge = true, permissions = "0600" }
+"~/.codex/config.toml/container" = { source = "assets/codex/config-container.toml", merge = true, permissions = "0600" }
