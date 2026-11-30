@@ -3625,8 +3625,21 @@ def _baseline_drift(repo_root: Path) -> tuple[str, str]:
     """(pin_error, drift_hint): pin_error is non-empty when the pinned hk differs from the baseline."""
     pinned = _pinned_hk_version(repo_root)
     installed = _installed_hk_version()
+    # hk.pkl's Builtins.pkl import picks the Config.pkl whose defaults get evaluated, so it must agree too.
+    try:
+        pkl_text = (repo_root / "hk.pkl").read_text(encoding="utf-8")
+    except OSError:  # fmt: skip
+        pkl_text = ""
+    imported = re.search(r"hk/releases/download/v([^/\s\"]+)/hk@", pkl_text)
+    imported_version = imported.group(1) if imported else None
     pin_error = ""
-    if pinned != GATE_INERT_BASELINE_HK:
+    if imported_version != GATE_INERT_BASELINE_HK:
+        pin_error = (
+            f"ship-protocol: hk.pkl imports hk@{imported_version} but GATE_INERT_BASELINE was captured "
+            f"from hk {GATE_INERT_BASELINE_HK}; regenerate it with `{GATE_BASELINE_REGEN_CMD}` and keep the "
+            "hk.pkl package import, [tools].hk and GATE_INERT_BASELINE_HK on one version"
+        )
+    elif pinned != GATE_INERT_BASELINE_HK:
         pin_error = (
             f"ship-protocol: hk is pinned to {pinned} but GATE_INERT_BASELINE was captured from "
             f"hk {GATE_INERT_BASELINE_HK}; regenerate it with `{GATE_BASELINE_REGEN_CMD}`, paste the output "
@@ -3655,6 +3668,12 @@ def regenerate_inert_baseline(
     pkl = shutil.which("pkl")
     if pkl is None:
         raise RuntimeError("pkl is not on PATH")
+    if step not in GATE_BASELINE_STEP_PKL:
+        raise RuntimeError(
+            f"unknown gated step {step!r}; known: {sorted(GATE_BASELINE_STEP_PKL)}"
+        )
+    if not re.fullmatch(r"\d+\.\d+\.\d+", hk_version):
+        raise RuntimeError(f"not a plain hk version: {hk_version!r}")
     src = (
         f'amends "package://github.com/jdx/hk/releases/download/v{hk_version}/hk@{hk_version}#/Config.pkl"\n'
         f'hooks {{ ["pre-push"] {{ steps {{ ["probe"] = new Step {{{GATE_BASELINE_STEP_PKL[step]}}} }} }} }}\n'
@@ -3662,16 +3681,22 @@ def regenerate_inert_baseline(
     with tempfile.TemporaryDirectory() as tmp:
         probe = Path(tmp) / "probe.pkl"
         probe.write_text(src, encoding="utf-8")
-        out = subprocess.run(
-            [pkl, "eval", "-f", "json", str(probe)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
+        try:
+            out = subprocess.run(
+                [pkl, "eval", "-f", "json", str(probe)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+            raise RuntimeError(f"{type(exc).__name__}: {exc}") from exc
     if out.returncode != 0:
         raise RuntimeError((out.stderr.strip().splitlines() or ["pkl eval failed"])[-1])
-    evaluated = json.loads(out.stdout)["hooks"]["pre-push"]["steps"]["probe"]
+    try:
+        evaluated = json.loads(out.stdout)["hooks"]["pre-push"]["steps"]["probe"]
+    except (ValueError, KeyError) as exc:  # fmt: skip
+        raise RuntimeError(f"unexpected pkl output: {exc}") from exc
     skip = set(GATE_DISABLER_FIELDS) | {"allow_failure", "cache"}
     return {
         k: v
