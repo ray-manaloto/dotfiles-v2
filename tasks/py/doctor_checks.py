@@ -3442,6 +3442,15 @@ SHIP_PACK_RULES = (
 )
 
 
+HK_SHADOW_CONFIGS = (
+    "hk.local.pkl",
+    ".config/hk.local.pkl",
+    ".config/hk.pkl",
+    "hk.toml",
+    "hk.yaml",
+    "hk.yml",
+    "hk.json",
+)
 HK_TOP_LEVEL_ENV = {"GIT_OPTIONAL_LOCKS": "0"}
 HK_TOP_LEVEL_KEYS = frozenset(
     {"min_hk_version", "env", "recheck_after_fix", "hooks", "steps"}
@@ -3453,6 +3462,24 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
     pkl = shutil.which("pkl")
     if pkl is None:
         return None, "pkl is not on PATH (fail closed)"
+    # hk layers these over hk.pkl (a local override can add skip_steps; git config hk.skipSteps skips too),
+    # and the doctor evaluates hk.pkl alone, so their presence is refused.
+    shadows = [name for name in HK_SHADOW_CONFIGS if (repo_root / name).exists()]
+    if shadows:
+        return None, f"{', '.join(shadows)} overrides hk.pkl (it can skip a gated step)"
+    try:
+        skips = subprocess.run(
+            ["git", "-C", str(repo_root), "config", "--get-regexp", r"^hk\.skip"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+        ).stdout.split()
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        skips = []
+    if skips:
+        return None, f"git config {skips[0]} skips hk steps or hooks"
     try:
         out = subprocess.run(
             [pkl, "eval", "-f", "json", str(repo_root / "hk.pkl")],

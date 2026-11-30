@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -349,3 +350,35 @@ def test_top_level_env_injection_is_rejected(tmp_path: Path, extra: str) -> None
     assert anchor in text
     errors = _run(tmp_path, text.replace(anchor, anchor[:-2] + f"\n  {extra}\n}}", 1))
     assert any("top-level env" in e for e in errors), errors
+
+
+def _linked_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for entry in ROOT.iterdir():
+        if entry.name != ".git":
+            (repo / entry.name).symlink_to(entry)
+    return repo
+
+
+@pytest.mark.parametrize("name", ["hk.local.pkl", "hk.toml"])
+def test_shadowing_hk_config_is_rejected(tmp_path: Path, name: str) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    repo = _linked_repo(tmp_path)
+    (repo / name).write_text("")
+    errors, _ = load_module("doctor_checks").check_ship_protocol(repo)
+    assert any(f"{name} overrides hk.pkl" in e for e in errors), errors
+
+
+def test_git_config_hk_skip_is_rejected(tmp_path: Path) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    repo = _linked_repo(tmp_path)
+    for cmd in (
+        ["git", "init", "-q", str(repo)],
+        ["git", "-C", str(repo), "config", "hk.skipSteps", "review-receipts"],
+    ):
+        subprocess.run(cmd, check=True)
+    _, err = load_module("doctor_checks")._evaluated_pre_push_steps(repo)
+    assert "hk.skipsteps" in err.lower(), err
