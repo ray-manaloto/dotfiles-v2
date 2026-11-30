@@ -497,3 +497,18 @@ def test_flock_exec_forwards_sigterm_to_command_and_keeps_the_lock_until_it_ends
     finally:
         if helper.poll() is None:
             helper.kill()
+
+
+def test_vm_sync_keeps_unchecked_out_local_branch_commits(
+    tmp_path: Path, checkout: Path
+) -> None:
+    base = git(checkout, "rev-parse", "HEAD").strip()
+    kept = commit(checkout, "local-only-on-main")
+    git(
+        checkout, "checkout", "-q", "-b", "feature", base
+    )  # HEAD is an ancestor of origin/main
+    refused = vm_run(tmp_path, checkout)
+    assert refused.returncode == 3 and "local main" in refused.stderr, refused.stderr
+    assert git(checkout, "rev-parse", "main").strip() == kept
+    allowed = vm_run(tmp_path, checkout, rewind="true")
+    assert allowed.returncode != 3, allowed.stderr

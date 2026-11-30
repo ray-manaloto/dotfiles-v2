@@ -332,3 +332,25 @@ def test_check_still_reports_a_plugin_from_an_unblocked_marketplace(
         plugins_only=True,
     )
     assert errs == ["codex plugin missing/disabled: p@local-mp"], errs
+
+
+@pytest.mark.parametrize("payload", [{}, {"marketplaces": None}, {"marketplaces": {}}])
+def test_codex_marketplace_list_with_the_wrong_shape_is_a_state_error(
+    monkeypatch, payload
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_json", lambda argv: payload)
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")
+
+
+def test_auth_failure_is_classified_from_the_full_output_not_the_excerpt(
+    monkeypatch,
+) -> None:
+    lib = _lib()
+    out = "Error: chatgpt authentication required\n" + "x" * 400
+    monkeypatch.setattr(lib, "_run", lambda argv: (1, out))
+    with pytest.raises(lib.StateError) as err:
+        lib._json(["codex", "plugin", "list"])
+    assert "authentication required" not in str(err.value)
+    assert err.value.auth_required is True

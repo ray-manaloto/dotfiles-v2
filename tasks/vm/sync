@@ -61,6 +61,14 @@ if ! git -C "${co}" merge-base --is-ancestor HEAD "origin/${REF}" </dev/null \
   echo "vm:sync: refusing to move ${co} from $(git -C "${co}" rev-parse --short HEAD) to origin/${REF}: HEAD is not contained in it (pass --allow-rewind)" >&2
   exit 3
 fi
+# `checkout -B` also resets REF when it is not checked out: its local tip must be contained in the
+# target too, or its local-only commits would vanish without --allow-rewind.
+if git -C "${co}" show-ref --verify --quiet "refs/heads/${REF}" </dev/null \
+  && ! git -C "${co}" merge-base --is-ancestor "refs/heads/${REF}" "origin/${REF}" </dev/null \
+  && [[ "${ALLOW_REWIND}" != "true" ]]; then
+  echo "vm:sync: refusing to reset local ${REF}: its tip is not contained in origin/${REF} (pass --allow-rewind)" >&2
+  exit 3
+fi
 # --no-overwrite-ignore: an ignored guest-local file at a newly tracked path aborts instead of vanishing.
 git -C "${co}" checkout -q --no-overwrite-ignore -B "${REF}" "origin/${REF}"
 if [[ -e "${HOME}/.config/mise" && ! -L "${HOME}/.config/mise" ]]; then

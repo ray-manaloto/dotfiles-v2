@@ -142,12 +142,24 @@ def sync_failed(log: list[str]) -> bool:
 class StateError(Exception):
     """A harness CLI state read failed. Never read it as "nothing installed"."""
 
+    def __init__(self, message: str, auth_required: bool | None = None) -> None:
+        super().__init__(message)
+        # Classified from the full CLI output by the raiser, not the truncated excerpt in `message`.
+        self.auth_required = (
+            "authentication required" in message
+            if auth_required is None
+            else auth_required
+        )
+
 
 def _json(argv: list[str]) -> object:
     rc, out = _run(argv)
     label = " ".join(Path(argv[0]).name.split() + argv[1:3])
     if rc != 0:
-        raise StateError(f"{label} failed: rc={rc} {out.strip()[-160:]}".rstrip())
+        raise StateError(
+            f"{label} failed: rc={rc} {out.strip()[-160:]}".rstrip(),
+            auth_required="authentication required" in out,
+        )
     try:
         return json.loads(out)
     except json.JSONDecodeError as exc:
@@ -264,7 +276,9 @@ def is_connected(status: str | None) -> bool:
 def codex_state(codex: str) -> tuple[set[str], set[str], set[str]]:
     """(installed plugin ids, marketplace names, remote marketplaces blocked on a ChatGPT sign-in)."""
     data = _json([codex, "plugin", "marketplace", "list", "--json"])
-    mps = data.get("marketplaces", []) if isinstance(data, dict) else []
+    mps = data.get("marketplaces") if isinstance(data, dict) else None
+    if not isinstance(mps, list):
+        raise StateError("codex marketplace list did not return an object with a list")
     names = {str(m.get("name")) for m in mps if isinstance(m, dict)}
     installed: set[str] = set()
     blocked: set[str] = set()
@@ -282,9 +296,7 @@ def codex_state(codex: str) -> tuple[set[str], set[str], set[str]]:
         if isinstance(data, StateError):
             # The remote catalog needs a ChatGPT sign-in; an unauthenticated host (CI image build,
             # fresh container) legitimately has nothing installed from it. Any other failure stays fatal.
-            if mp in CODEX_REMOTE_MARKETPLACES and "authentication required" in str(
-                data
-            ):
+            if mp in CODEX_REMOTE_MARKETPLACES and data.auth_required:
                 blocked.add(mp)
                 continue
             raise data
