@@ -11,7 +11,10 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.request import urlopen
 
+# Deployed from assets/pc/disk-health.conf; hw-watch and scrutiny.service read the same file.
+DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
 KERNEL = {
     "kernel.kptr_restrict": "0",
@@ -50,6 +53,13 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/usr/local/sbin/h1-pump-full",
     "file:/usr/local/sbin/h1-radfan-curve",
     "file:/usr/local/sbin/hw-watch",
+    "file:/etc/disk-health.conf",
+    "file:/etc/smartd.conf",
+    "file:/usr/local/sbin/smartd-notify",
+    "file:/etc/systemd/system/scrutiny.service",
+    "service:smartd.service",
+    "service:scrutiny.service",
+    "service:btrfs-scrub@-.timer",
     "file:~/.local/bin/agent-secrets",
     "file:/etc/cdi/nvidia.yaml",
     "service:gha-fence.service",
@@ -70,6 +80,8 @@ PC_BOOTSTRAP_REQUIRED = {
 PC_BOOTSTRAP_PACKAGES = {
     "package:pacman:lm_sensors",
     "package:pacman:nvme-cli",
+    "package:pacman:smartmontools",
+    "package:pacman:btrfs-progs",
     "package:pacman:zsh",
     "package:pacman:nvidia-container-toolkit",
 }
@@ -325,6 +337,67 @@ def cooling() -> str:
     return f"both units active, pump {pump} RPM, radiator fan {fan} RPM"
 
 
+def disk_health_conf() -> dict[str, int]:
+    """Integer settings from the deployed disk-health.conf (KEY=VALUE lines)."""
+    try:
+        lines = DISK_HEALTH_CONF.read_text().splitlines()
+        pairs = (
+            line.split("=", 1) for line in lines if line.strip() and line[0] != "#"
+        )
+        conf = {key.strip(): int(value) for key, value in pairs}
+        return {k: conf[k] for k in ("NVME_MEDIA_ERRORS_BASELINE", "SCRUTINY_PORT")}
+    except (OSError, ValueError, KeyError) as error:
+        raise ValueError(f"cannot read {DISK_HEALTH_CONF}: {error!r}") from error
+
+
+def smartd() -> str:
+    try:
+        run("systemctl", "is-active", "--quiet", "smartd.service")
+    except ValueError as error:
+        raise ValueError(f"smartd.service is not active ({error})") from error
+    return "smartd is active"
+
+
+def scrub_timer() -> str:
+    unit = "btrfs-scrub@-.timer"  # upstream monthly scrub of /
+    try:
+        run("systemctl", "is-enabled", "--quiet", unit)
+        run("systemctl", "is-active", "--quiet", unit)
+    except ValueError as error:
+        raise ValueError(f"{unit} (monthly btrfs scrub) is off ({error})") from error
+    return "monthly btrfs scrub timer is enabled and active"
+
+
+def scrutiny() -> str:
+    port = disk_health_conf()["SCRUTINY_PORT"]
+    address = run("tailscale", "ip", "-4").stdout.split()[0]
+    url = f"http://{address}:{port}/api/health"
+    try:
+        with urlopen(url, timeout=10) as response:
+            healthy = response.status == 200 and json.loads(response.read()).get(
+                "success"
+            )
+    except (OSError, IndexError) as error:
+        raise ValueError(f"scrutiny is not answering on {address}:{port}") from error
+    except ValueError:
+        healthy = False
+    if healthy is not True:
+        raise ValueError(f"scrutiny on {address}:{port} is not healthy")
+    return f"scrutiny answers on {address}:{port}"
+
+
+def nvme_media_errors() -> str:
+    baseline = disk_health_conf()["NVME_MEDIA_ERRORS_BASELINE"]
+    out = run("sudo", "-n", "nvme", "smart-log", "/dev/nvme0", "-o", "json").stdout
+    errors = json.loads(out)["media_errors"]
+    if errors > baseline:
+        raise ValueError(
+            f"NVMe media_errors {errors} exceed the baseline {baseline}: "
+            "see docs/pc-machine-bootstrap.md (Disk health)"
+        )
+    return f"media_errors {errors} within baseline {baseline}"
+
+
 def pending_updates() -> str:
     summaries = []
     with tempfile.TemporaryDirectory(prefix="pc-doctor-") as directory:
@@ -431,6 +504,10 @@ def main() -> int:
         ("docker-privileged-flag", privileged),
         ("gpu-cdi", gpu_cdi),
         ("cooling", cooling),
+        ("smartd", smartd),
+        ("btrfs-scrub-timer", scrub_timer),
+        ("scrutiny", scrutiny),
+        ("nvme-media-errors", nvme_media_errors),
         ("pending-updates", pending_updates),
         ("fence-drops", fence_drops),
         ("apt-cache-route", apt_cache_route),

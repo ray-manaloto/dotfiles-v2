@@ -1,0 +1,21 @@
+[Unit]
+Description=Scrutiny SMART history dashboard (omnibus), reachable on the tailnet only
+Documentation=https://github.com/AnalogJ/scrutiny
+After=docker.service tailscale-online.target
+Requires=docker.service tailscale-online.target
+
+[Service]
+Type=simple
+# /var/lib/scrutiny holds the config and the InfluxDB history.
+StateDirectory=scrutiny
+EnvironmentFile=/etc/disk-health.conf
+ExecStartPre=-/usr/bin/docker rm -f scrutiny
+# The image is pinned by tag and digest so Renovate can bump both (.github/renovate.json5).
+# Publish on the tailnet address only. NVMe needs SYS_RAWIO and SYS_ADMIN (Scrutiny README); the container is not privileged.
+ExecStart=/bin/sh -c 'ip=$$(/usr/bin/tailscale ip -4 | head -n1); [ -n "$$ip" ] || exit 1; exec /usr/bin/docker run --rm --name scrutiny -p "$$ip:$${SCRUTINY_PORT}:8080" -v /var/lib/scrutiny/config:/opt/scrutiny/config -v /var/lib/scrutiny/influxdb:/opt/scrutiny/influxdb -v /run/udev:/run/udev:ro --cap-add SYS_RAWIO --cap-add SYS_ADMIN --device /dev/nvme0 ghcr.io/analogj/scrutiny:v0.10.0-omnibus@sha256:90062edac57a2bd891d641344184f5f730f19394b1124f6fc53904a3d8cb21c2'
+ExecStop=/usr/bin/docker stop scrutiny
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

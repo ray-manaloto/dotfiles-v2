@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -374,3 +375,192 @@ def test_pc_dead_shims_reports_count_and_first_names(
     )
     (live_bin / "gone6").touch()
     assert pc_stack_doctor.dead_shims() == "no dead mise shims among 8"
+
+
+ASSETS = MISE / "assets/pc"
+
+
+def _conf(tmp_path: Path, baseline: str = "2455", port: str = "8087") -> Path:
+    path = tmp_path / "disk-health.conf"
+    path.write_text(
+        f"# comment\nNVME_MEDIA_ERRORS_BASELINE={baseline}\nSCRUTINY_PORT={port}\n"
+    )
+    return path
+
+
+def test_disk_health_baseline_is_config_not_code(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    shipped = ASSETS / "disk-health.conf"
+    monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", shipped)
+    assert pc_stack_doctor.disk_health_conf() == {
+        "NVME_MEDIA_ERRORS_BASELINE": 2455,
+        "SCRUTINY_PORT": 8087,
+    }
+    for name in (
+        "tasks/py/pc_stack_doctor.py",
+        "unix/home/.config/mise/assets/pc/hw-watch",
+    ):
+        assert "2455" not in (ROOT / name).read_text(), name
+    monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", tmp_path / "missing")
+    with pytest.raises(ValueError, match="cannot read"):
+        pc_stack_doctor.disk_health_conf()
+
+
+@pytest.mark.parametrize(
+    ("errors", "ok"), [("2455", True), ("100", True), ("2456", False)]
+)
+def test_doctor_media_errors_against_baseline(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    errors: str,
+    ok: bool,
+) -> None:
+    monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", _conf(tmp_path))
+
+    def fake_run(*args: str, **_kw: object) -> subprocess.CompletedProcess[str]:
+        assert args[:3] == ("sudo", "-n", "nvme")
+        return subprocess.CompletedProcess(
+            args, 0, stdout=json.dumps({"media_errors": int(errors)})
+        )
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    if ok:
+        assert "baseline 2455" in pc_stack_doctor.nvme_media_errors()
+    else:
+        with pytest.raises(ValueError, match="2456 exceed the baseline 2455"):
+            pc_stack_doctor.nvme_media_errors()
+
+
+def test_doctor_smartd_and_scrub_timer_must_be_active(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    down: set[str] = set()
+
+    def fake_run(*args: str, **_kw: object) -> subprocess.CompletedProcess[str]:
+        if args[-1] in down:
+            raise ValueError(f"{' '.join(args[:3])} exited 3")
+        return subprocess.CompletedProcess(args, 0, stdout="")
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    assert "smartd" in pc_stack_doctor.smartd()
+    assert "scrub" in pc_stack_doctor.scrub_timer()
+    down.update({"smartd.service", "btrfs-scrub@-.timer"})
+    with pytest.raises(ValueError, match="smartd"):
+        pc_stack_doctor.smartd()
+    with pytest.raises(ValueError, match="scrub"):
+        pc_stack_doctor.scrub_timer()
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        (b'{"success": true}', None),
+        (b'{"success": false}', "not healthy"),
+        (b"<html>", "not healthy"),
+    ],
+)
+def test_doctor_scrutiny_must_answer_on_the_tailnet_address(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    body: bytes,
+    error: str | None,
+) -> None:
+    monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", _conf(tmp_path))
+    urls: list[str] = []
+
+    class Response:
+        status = 200
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return body
+
+    def fake_open(url: str, timeout: float) -> Response:
+        urls.append(url)
+        return Response()
+
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="100.64.1.2\n"),
+    )
+    monkeypatch.setattr(pc_stack_doctor, "urlopen", fake_open)
+    if error is None:
+        assert "100.64.1.2:8087" in pc_stack_doctor.scrutiny()
+    else:
+        with pytest.raises(ValueError, match=error):
+            pc_stack_doctor.scrutiny()
+    assert urls == ["http://100.64.1.2:8087/api/health"]
+
+    def refuse(url: str, timeout: float) -> Response:
+        raise OSError("refused")
+
+    monkeypatch.setattr(pc_stack_doctor, "urlopen", refuse)
+    with pytest.raises(ValueError, match="not answering"):
+        pc_stack_doctor.scrutiny()
+
+
+def test_disk_health_declarations() -> None:
+    config = tomllib.loads((MISE / "config.pc.toml").read_text())["bootstrap"]
+    services = config["services"]
+    for name in ("smartd.service", "scrutiny.service", "btrfs-scrub@-.timer"):
+        assert services[name] == {"state": "running", "enabled": True}
+    unit = (ASSETS / "scrutiny.service").read_text()
+    assert "--privileged" not in unit
+    assert "0.0.0.0" not in unit
+    assert "tailscale ip -4" in unit and "--device /dev/nvme0 " in unit
+    assert "--cap-add SYS_RAWIO --cap-add SYS_ADMIN" in unit
+    assert re.search(r"scrutiny:v\d+\.\d+\.\d+-omnibus@sha256:[0-9a-f]{64}", unit)
+    smartd = [
+        line
+        for line in (ASSETS / "smartd.conf").read_text().splitlines()
+        if line and not line.startswith("#")
+    ]
+    assert len(smartd) == 1
+    for directive in (
+        "/dev/nvme0",
+        "-d nvme",
+        "-H",
+        "-f",
+        "-l error",
+        "-W ",
+        "-M exec",
+    ):
+        assert directive in smartd[0]
+    assert (ASSETS / "smartd-notify").stat().st_mode & stat.S_IXUSR
+
+
+def test_smartd_notify_logs_to_the_journal_and_calls_hw_notify(tmp_path: Path) -> None:
+    for name in ("logger", "hw-notify"):
+        stub = tmp_path / name
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_LOG"\n')
+        stub.chmod(0o755)
+    script = (
+        (ASSETS / "smartd-notify")
+        .read_text()
+        .replace("/usr/local/sbin/hw-notify", str(tmp_path / "hw-notify"))
+    )
+    log = tmp_path / "log"
+    result = subprocess.run(
+        ["/bin/sh", "-c", script],
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "STUB_LOG": str(log),
+            "SMARTD_FAILTYPE": "Health",
+            "SMARTD_DEVICE": "/dev/nvme0",
+            "SMARTD_MESSAGE": "media errors up",
+        },
+        check=False,
+    )
+    assert result.returncode == 0
+    lines = log.read_text().splitlines()
+    assert any("smartd-notify" in x and "media errors up" in x for x in lines)
+    assert any(x.startswith("urgent smartd Health on /dev/nvme0") for x in lines)
