@@ -92,6 +92,8 @@ EDIT_TOOLS = frozenset(
 RECEIPT_FILENAME = "agy-code-review-receipt.json"
 VERIFY_STATE_FILENAME = ".agy-verify-gate-state.json"
 MAX_STORED_RECEIPTS = 32
+RECEIPT_LOCK_TIMEOUT_S = 30.0
+RECEIPT_LOCK_POLL_S = 0.05
 MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
@@ -541,7 +543,19 @@ def _receipt_lock(
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     with lock_path.open("a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), mode)
+        deadline = time.monotonic() + RECEIPT_LOCK_TIMEOUT_S
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    msg = (
+                        f"could not take the receipt lock {lock_path} within {RECEIPT_LOCK_TIMEOUT_S}s: "
+                        "another worktree is recording receipts (or a hung guard holds it); retry"
+                    )
+                    raise RuntimeError(msg) from None
+                time.sleep(RECEIPT_LOCK_POLL_S)
         try:
             yield
         finally:
