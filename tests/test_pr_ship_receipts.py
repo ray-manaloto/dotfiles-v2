@@ -481,3 +481,11 @@ def test_fresh_review_instructions_re_review_the_committed_fixes() -> None:
     mod = load_module("pr_ship_receipts")
     text = "\n".join(mod.fresh_review_lines("b" * 40, "a" * 40, ["c" * 40]))
     assert "commit the fixes, then review that exact commit again" in text
+
+
+def test_unreadable_delta_is_reported_as_unknown_not_as_one_commit() -> None:
+    """CodeRabbit #273: the fail-closed sentinel must not print as a truncated commit."""
+    mod = load_module("pr_ship_receipts")
+    text = "\n".join(mod.fresh_review_lines("b" * 40, "a" * 40, ["<unknown>"]))
+    assert "could not list" in text and "<unknown" not in text
+    assert "fresh review round is required" in text

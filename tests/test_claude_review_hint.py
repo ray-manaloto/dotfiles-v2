@@ -93,6 +93,8 @@ CASES = [
         f"claude -p {RO} <<EOF\nStage 1 review\nEOF",
         "no-disallow",
     ),
+    ("tab-heredoc", f"claude -p {RO} <<-EOF\n\tReview this\nEOF", "no-disallow"),
+    ("glued-tab-heredoc", f"claude<<-EOF -p {RO}\n\tReview this\nEOF", "no-disallow"),
     ("glued-stdin", f"claude</dev/null -p {RO} 'Review this'", "no-disallow"),
     ("glued-redirect-not-review", f"claude</dev/null -p {RO} 'say hi'", None),
 ]

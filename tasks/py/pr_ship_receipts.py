@@ -173,12 +173,16 @@ def unreviewed_commits(root: Path, reviewed: str, head: str) -> list[str]:
 
 
 def fresh_review_lines(head: str, reviewed: str, commits: list[str]) -> list[str]:
-    shown = ", ".join(c[:7] for c in commits[:5]) + (
-        ", ..." if len(commits) > 5 else ""
-    )
+    if commits == ["<unknown>"]:
+        what = "commits after it that git could not list, so none can be shown to be reviewed"
+    else:
+        shown = ", ".join(c[:7] for c in commits[:5]) + (
+            ", ..." if len(commits) > 5 else ""
+        )
+        what = f"{len(commits)} commit(s) after it that no review covered ({shown})"
     return [
-        f"The Stage 1 receipt was recorded for {reviewed[:7]}, but HEAD {head[:7]} has {len(commits)} "
-        f"commit(s) after it that no review covered ({shown}). A fresh review round is required: "
+        f"The Stage 1 receipt was recorded for {reviewed[:7]}, but HEAD {head[:7]} has {what}. "
+        "A fresh review round is required: "
         "changing the old report's `head` would attach its verdict to code it never reviewed, so no "
         "head-bump command is offered. Run, in order:",
         "   1. review exactly HEAD (`mise run review:stage1 --head <sha> [--round N]`); fix every critical, high or medium finding;",
