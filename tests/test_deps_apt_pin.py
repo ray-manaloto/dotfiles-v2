@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import io
 import os
 import re
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -262,7 +264,24 @@ def test_resolver_dockerfile_pgp_policy_and_proxy_fallback(tmp_path: Path) -> No
     with pytest.raises(resolver.AptPinKeyError):
         resolver.fetch_and_verify_apt_key("http://apt.llvm.org/key", [fp])
 
-    # deb822 rendering keeps HTTPS URLs intact (acu-trial handles HTTP only while HTTPS goes DIRECT).
+    # Bundle containing an extra undeclared primary key must fail closed.
+    pkt2, _armored2, _fp2 = _make_synthetic_pgp_v4_key(b"extra-unapproved-key")
+    with pytest.raises(resolver.AptPinKeyError):
+        resolver.fetch_and_verify_apt_key(
+            "https://apt.llvm.org/llvm-snapshot.gpg.key",
+            [fp],
+            fetcher=lambda _u: pkt + pkt2,
+        )
+
+    # Out-of-order END before BEGIN must raise AptPinKeyError cleanly.
+    bad_order_armor = (
+        "-----END PGP PUBLIC KEY BLOCK-----\n"
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nabc\n"
+    )
+    with pytest.raises(resolver.AptPinKeyError):
+        resolver.extract_openpgp_primary_fingerprints(bad_order_armor.encode("utf-8"))
+
+    # deb822 rendering keeps HTTPS URLs intact and rejects control chars/newlines.
     src_cfg = {
         "uris": "https://apt.llvm.org/resolute/",
         "suites": "llvm-toolchain-resolute-23",
@@ -272,6 +291,12 @@ def test_resolver_dockerfile_pgp_policy_and_proxy_fallback(tmp_path: Path) -> No
     assert "URIs: https://apt.llvm.org/resolute/" in rendered
     assert "http://HTTPS///" not in rendered
     assert "Signed-By:\n -----BEGIN PGP PUBLIC KEY BLOCK-----" in rendered
+    with pytest.raises(rewriter.AptPinConfigError):
+        resolver.render_deb822_source(
+            "llvm",
+            {**src_cfg, "suites": "stonking\nSigned-By: evil"},
+            armored,
+        )
 
     # apt-cache policy parsing fails closed on missing or (none).
     policy_out = (
@@ -292,29 +317,41 @@ def test_resolver_dockerfile_pgp_policy_and_proxy_fallback(tmp_path: Path) -> No
             "curl:\n  Candidate: (none)\n", ["curl"], "amd64"
         )
 
-    # Proxy fallback to direct when proxied run fails, container security flags, and CA staging.
+    # Proxy fallback to direct when proxied run fails, container security flags, tar-stdin staging, and --error-on=any.
     ca_file = tmp_path / "host-ca.pem"
     ca_file.write_text("dummy-ca", encoding="utf-8")
     seen_cmds: list[list[str]] = []
 
-    def fake_run(cmd, **_kw):
+    def fake_run(cmd, **kw):
         seen_cmds.append(list(cmd))
         assert "-e" in cmd and "container=docker" in cmd
-        assert "--rm" in cmd
+        assert "--rm" in cmd and "-i" in cmd
         assert "--privileged" not in cmd
-        assert sum(1 for tok in cmd if tok == "-v") == 1
+        assert "-v" not in cmd
+        assert "--error-on=any" in cmd[-1]
         assert (
             "Acquire::https::CaInfo=/tmp/extra-sources/ca-certificates.crt" in cmd[-1]
         )
+        tar_payload = kw["input"]
+        assert isinstance(tar_payload, bytes)
+        with tarfile.open(fileobj=io.BytesIO(tar_payload), mode="r:gz") as tf:
+            names = set(tf.getnames())
+            assert {
+                "packages.txt",
+                "sources/mise-llvm.sources",
+                "ca-certificates.crt",
+            } <= names
         if len(seen_cmds) == 1:
             assert "Acquire::http::Proxy=http://10.0.0.2:3142" in cmd[-1]
             assert "Acquire::https::Proxy=DIRECT" in cmd[-1]
-            return subprocess.CompletedProcess(cmd, 100, stdout="", stderr="proxy down")
+            return subprocess.CompletedProcess(
+                cmd, 100, stdout=b"", stderr=b"proxy down"
+            )
         return subprocess.CompletedProcess(
             cmd,
             0,
-            stdout="curl:\n  Installed: (none)\n  Candidate: 8.20.0-2ubuntu11.1\n",
-            stderr="",
+            stdout=b"curl:\n  Installed: (none)\n  Candidate: 8.20.0-2ubuntu11.1\n",
+            stderr=b"",
         )
 
     resolved, used_cache = resolver.resolve_packages_in_container(
@@ -378,19 +415,34 @@ def _extract_deb_match_strings(renovate_text: str) -> list[str]:
             break
         ms_idx = renovate_text.index("matchStrings:", marker)
         i = renovate_text.index("[", ms_idx) + 1
+        closed = False
         while i < n:
             ch = renovate_text[i]
+            if renovate_text.startswith("//", i):
+                nl = renovate_text.find("\n", i)
+                i = n if nl < 0 else nl + 1
+                continue
+            if renovate_text.startswith("/*", i):
+                end_c = renovate_text.find("*/", i + 2)
+                if end_c < 0:
+                    raise AssertionError("unterminated block comment in matchStrings")
+                i = end_c + 2
+                continue
             if ch == "]":
                 pos = i + 1
+                closed = True
                 break
             if ch in {"'", '"'}:
                 quote = ch
                 i += 1
                 buf: list[str] = []
+                closed_str = False
                 while i < n:
                     cur = renovate_text[i]
                     if cur == "\\":
                         i += 1
+                        if i >= n:
+                            raise AssertionError("unterminated escape in matchStrings")
                         esc = renovate_text[i]
                         if esc == "n":
                             buf.append("\n")
@@ -404,12 +456,17 @@ def _extract_deb_match_strings(renovate_text: str) -> list[str]:
                         continue
                     if cur == quote:
                         i += 1
+                        closed_str = True
                         break
                     buf.append(cur)
                     i += 1
+                if not closed_str:
+                    raise AssertionError("unterminated string literal in matchStrings")
                 patterns.append("".join(buf))
                 continue
             i += 1
+        if not closed:
+            raise AssertionError("unterminated matchStrings array")
     return patterns
 
 
@@ -429,7 +486,7 @@ def test_renovate_deb_regexes_match_plain_and_arch_split_lines() -> None:
     assert 'minimumReleaseAgeBehaviour: "timestamp-optional"' in renovate_text
     assert 'matchDepTypes: ["apt-arm64"]' in renovate_text
     assert "binaryArch=arm64" in renovate_text
-    assert "ports.ubuntu.com/ubuntu-ports" in renovate_text
+    assert "https://ports.ubuntu.com/ubuntu-ports" in renovate_text
 
     sample = (
         "[bootstrap.packages]\n"
@@ -602,3 +659,152 @@ def test_task_wrapper_fails_closed_on_malformed_filter_quoting(tmp_path: Path) -
         assert proc.returncode == 2
         assert "invalid filter quoting" in proc.stderr
         assert cfg_path.read_text(encoding="utf-8") == orig_body
+
+
+def test_rewriter_and_cli_hardening_regression_cases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    doc = _load_doctor_checks()
+    huge_epoch = ("9" * 5000) + ":1.0-1"
+    assert not rewriter.is_exact_deb_version(huge_epoch)
+    assert not doc._is_exact_apt_version(huge_epoch)
+
+    # [[array]] resets table scope; single-quoted literal pins rewrite; CRLF bytes stay CRLF;
+    # arm64-first comments stay attached to their arch and merge distinct notes on collapse.
+    crlf_cfg = (
+        "[bootstrap.packages]\r\n"
+        "'apt:zsh' = 'latest'\r\n"
+        '"apt:gcc-16:arm64" = { version = "16.2.0-3ubuntu1+b1", os = "linux/arm64" }  # arm note\r\n'
+        '"apt:gcc-16:amd64" = { version = "16.2.0-3ubuntu1+b2", os = "linux/x64" }  # amd note\r\n'
+        "\r\n[[other]]\r\n"
+        '"apt:curl" = "ignored-in-other-table"\r\n'
+    )
+    cfg_path = _write_min_repo(tmp_path, "")
+    cfg_path.write_bytes(crlf_cfg.encode("utf-8"))
+    rel = cfg_path.relative_to(tmp_path).as_posix()
+
+    cands = {
+        "amd64": {"zsh": "5.9-8ubuntu3", "gcc-16": "16.2.0-3ubuntu2+b1"},
+        "arm64": {"zsh": "5.9-8ubuntu3", "gcc-16": "16.2.0-3ubuntu2+b2"},
+    }
+    _, mod = rewriter.plan_and_rewrite_file(cfg_path, rel, cands, check_only=False)
+    assert mod is True
+    raw_bytes = cfg_path.read_bytes()
+    assert b"\r\n" in raw_bytes
+    assert (
+        b"\r\n" in raw_bytes and b'"apt:curl" = "ignored-in-other-table"' in raw_bytes
+    )
+    text_after = rewriter.read_text_preserve_newlines(cfg_path)
+    assert '"apt:zsh" = "5.9-8ubuntu3"\r\n' in text_after
+    assert (
+        '"apt:gcc-16:amd64" = { version = "16.2.0-3ubuntu2+b1", os = "linux/x64" }  # amd note\r\n'
+        in text_after
+    )
+    assert (
+        '"apt:gcc-16:arm64" = { version = "16.2.0-3ubuntu2+b2", os = "linux/arm64" }  # arm note\r\n'
+        in text_after
+    )
+
+    # Collapse preserves both distinct comments.
+    _, mod2 = rewriter.plan_and_rewrite_file(
+        cfg_path,
+        rel,
+        {
+            "amd64": {"zsh": "5.9-8ubuntu3", "gcc-16": "16.2.0-3ubuntu3"},
+            "arm64": {"zsh": "5.9-8ubuntu3", "gcc-16": "16.2.0-3ubuntu3"},
+        },
+        check_only=False,
+    )
+    assert mod2 is True
+    assert (
+        '"apt:gcc-16" = "16.2.0-3ubuntu3"  # amd note; arm note\r\n'
+        in rewriter.read_text_preserve_newlines(cfg_path)
+    )
+
+    # Concurrent edit between snapshot and write aborts cleanly without overwriting.
+    snap = rewriter.read_text_preserve_newlines(cfg_path)
+    edited_externally = snap.replace("5.9-8ubuntu3", "5.9-8ubuntu4")
+    cfg_path.write_bytes(edited_externally.encode("utf-8"))
+    with pytest.raises(rewriter.AptPinConfigError, match="modified concurrently"):
+        rewriter.plan_and_rewrite_file(
+            cfg_path,
+            rel,
+            {
+                "amd64": {"zsh": "5.9-8ubuntu5", "gcc-16": "16.2.0-3ubuntu3"},
+                "arm64": {"zsh": "5.9-8ubuntu5", "gcc-16": "16.2.0-3ubuntu3"},
+            },
+            expected_raw_text=snap,
+            check_only=False,
+        )
+    assert rewriter.read_text_preserve_newlines(cfg_path) == edited_externally
+
+    # Unqualified entry with os filter fails closed.
+    bad_os_cfg = _write_min_repo(
+        tmp_path,
+        '[bootstrap.packages]\n"apt:curl" = { version = "1.0", os = "linux/x64" }\n',
+        cfg_name="config.container-bad.toml",
+    )
+    with pytest.raises(rewriter.AptPinConfigError, match="cannot carry an `os` filter"):
+        rewriter.parse_config_apt_pins(
+            rewriter.read_text_preserve_newlines(bad_os_cfg),
+            bad_os_cfg.name,
+        )
+    bad_os_cfg.unlink()
+
+    # Partial unmatched --file must fail ERR_INVALID_INPUT.
+    monkeypatch.setattr("deps_apt_pin.cli.probe_apt_cache_url", lambda: None)
+    monkeypatch.setattr("deps_apt_pin.cli.find_ca_bundle", lambda: None)
+    unmatched = run_apt_pin(
+        tmp_path, files=["config.container.toml", "config.container-typo.toml"]
+    )
+    assert unmatched.rc == 2
+    assert unmatched.errors[0].code == AptPinErrorCode.ERR_INVALID_INPUT
+
+    # --state-dir pointing to a regular file fails closed with valid AptPinResponse JSON.
+    bad_state_file = tmp_path / "not-a-dir"
+    bad_state_file.write_text("x", encoding="utf-8")
+    rc_log_err = cli_main(
+        [
+            "--repo",
+            str(tmp_path),
+            "--check",
+            "--json",
+            "--state-dir",
+            str(bad_state_file),
+            "--write-log",
+        ]
+    )
+    assert rc_log_err == 2
+    log_err_resp = AptPinResponse.model_validate_json(capsys.readouterr().out)
+    assert log_err_resp.errors[0].code == AptPinErrorCode.ERR_IO_FAILURE
+
+    # Unreadable/non-UTF-8 Dockerfile returns ERR_IO_FAILURE.
+    (tmp_path / "docker" / "ubuntu" / "Dockerfile").write_bytes(b"\xff\xfe\xfd")
+    df_err = run_apt_pin(tmp_path)
+    assert df_err.rc == 2
+    assert df_err.errors[0].code == AptPinErrorCode.ERR_IO_FAILURE
+
+    # Wrapper resolves caller-relative --file against MISE_ORIGINAL_CWD.
+    (tmp_path / "docker" / "ubuntu" / "Dockerfile").write_text(
+        f"FROM {SAMPLE_IMAGE}\n", encoding="utf-8"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("usage_")}
+    env["MISE_ORIGINAL_CWD"] = str(tmp_path / "unix" / "home" / ".config")
+    env["usage_repo"] = str(tmp_path)
+    env["usage_file"] = "mise/config.container.toml"
+    env["usage_docker_context"] = "nonexistent-context"
+    env["usage_no_cache"] = "true"
+    env["usage_json"] = "true"
+    proc = subprocess.run(
+        ["bash", str(REPO_ROOT / "tasks" / "deps" / "apt-pin")],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # Reaches Docker resolution (ERR_DOCKER_FAILED) instead of rejecting --file!
+    wrap_resp = AptPinResponse.model_validate_json(proc.stdout)
+    assert wrap_resp.errors[0].code == AptPinErrorCode.ERR_DOCKER_FAILED

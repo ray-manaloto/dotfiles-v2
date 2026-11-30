@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import http.client
+import io
 import os
 import re
 import shlex
@@ -12,7 +13,7 @@ import shutil
 import ssl
 import subprocess
 import sys
-import tempfile
+import tarfile
 import tomllib
 import urllib.error
 import urllib.request
@@ -173,11 +174,12 @@ def _decode_openpgp_bytes(raw_key: bytes) -> tuple[bytes, str]:
     marker = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
     end_marker = "-----END PGP PUBLIC KEY BLOCK-----"
     if text and marker in text:
-        if end_marker not in text:
-            msg = "malformed ASCII-armored PGP public key (missing END marker)"
-            raise AptPinKeyError(msg)
         start_idx = text.index(marker)
-        end_idx = text.index(end_marker, start_idx) + len(end_marker)
+        end_pos = text.find(end_marker, start_idx)
+        if end_pos < 0:
+            msg = "malformed ASCII-armored PGP public key (missing END marker after BEGIN)"
+            raise AptPinKeyError(msg)
+        end_idx = end_pos + len(end_marker)
         block = text[start_idx:end_idx].strip() + "\n"
         # Strip armor headers up to the first blank line (LF or CRLF).
         normalized = block.replace("\r\n", "\n")
@@ -338,14 +340,22 @@ def fetch_and_verify_apt_key(
     raw = (fetcher or _fetch_https_bytes)(url)
     actual = extract_openpgp_primary_fingerprints(raw)
     missing = expected - actual
-    if missing:
+    unexpected = actual - expected
+    if missing or unexpected:
         msg = (
             f"apt key {url} primary fingerprint mismatch: expected {sorted(expected)}, "
-            f"got {sorted(actual)}"
+            f"got {sorted(actual)} (missing={sorted(missing)}, unexpected={sorted(unexpected)})"
         )
         raise AptPinKeyError(msg)
     _, armored = _decode_openpgp_bytes(raw)
     return armored
+
+
+def _validate_deb822_value(name: str, field: str, value: str) -> str:
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        msg = f"[bootstrap.apt.sources.{name}] {field} contains invalid control characters or newlines"
+        raise AptPinConfigError(msg)
+    return value
 
 
 def render_deb822_source(
@@ -357,18 +367,26 @@ def render_deb822_source(
     if _SOURCE_NAME_RE.fullmatch(name) is None:
         msg = f"invalid apt source name {name!r}"
         raise AptPinConfigError(msg)
-    raw_uris = str(src_cfg.get("uris") or "").strip()
+    raw_uris = _validate_deb822_value(
+        name, "uris", str(src_cfg.get("uris") or "").strip()
+    )
     if not raw_uris:
         msg = f"[bootstrap.apt.sources.{name}] missing `uris`"
         raise AptPinConfigError(msg)
     uri_tokens = raw_uris.split()
-    suites = str(src_cfg.get("suites") or "stonking").strip()
+    suites = _validate_deb822_value(
+        name, "suites", str(src_cfg.get("suites") or "stonking").strip()
+    )
     raw_components = src_cfg.get("components")
     if raw_components is None:
         components = "" if suites.endswith("/") else "main"
     else:
-        components = str(raw_components).strip()
-    architectures = str(src_cfg.get("architectures") or "").strip()
+        components = _validate_deb822_value(
+            name, "components", str(raw_components).strip()
+        )
+    architectures = _validate_deb822_value(
+        name, "architectures", str(src_cfg.get("architectures") or "").strip()
+    )
 
     lines = [
         "Types: deb",
@@ -483,6 +501,53 @@ def build_docker_base_cmd(
     return ["docker"], env
 
 
+def _add_tar_bytes(
+    tf: tarfile.TarFile,
+    name: str,
+    payload: bytes,
+    *,
+    mode: int = 0o644,
+) -> None:
+    info = tarfile.TarInfo(name=name)
+    info.size = len(payload)
+    info.mode = mode
+    info.uid = 0
+    info.gid = 0
+    info.uname = "root"
+    info.gname = "root"
+    tf.addfile(info, io.BytesIO(payload))
+
+
+def _build_container_input_tar(
+    *,
+    packages: Sequence[str],
+    rendered_sources: Mapping[str, str],
+    ca_bytes: bytes | None,
+) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        pkg_payload = ("\n".join(sorted(set(packages))) + "\n").encode("utf-8")
+        _add_tar_bytes(tf, "packages.txt", pkg_payload)
+        if rendered_sources:
+            dir_info = tarfile.TarInfo(name="sources")
+            dir_info.type = tarfile.DIRTYPE
+            dir_info.mode = 0o755
+            dir_info.uid = 0
+            dir_info.gid = 0
+            dir_info.uname = "root"
+            dir_info.gname = "root"
+            tf.addfile(dir_info)
+            for sname, content in sorted(rendered_sources.items()):
+                _add_tar_bytes(
+                    tf,
+                    f"sources/mise-{sname}.sources",
+                    content.encode("utf-8"),
+                )
+        if ca_bytes is not None:
+            _add_tar_bytes(tf, "ca-certificates.crt", ca_bytes)
+    return buf.getvalue()
+
+
 def _run_container_policy(
     *,
     image: str,
@@ -492,101 +557,102 @@ def _run_container_policy(
     apt_cache_url: str | None,
     docker_context: str | None,
     ca_bundle: Path | None,
-    runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
 ) -> dict[str, str]:
     docker_prefix, env = build_docker_base_cmd(docker_context)
     run_fn = runner or subprocess.run
 
-    with tempfile.TemporaryDirectory(prefix="deps-apt-pin-") as tmp_dir:
-        tmp_path = Path(tmp_dir)
-        os.chmod(tmp_path, 0o755)
-        pkg_file = tmp_path / "packages.txt"
-        pkg_file.write_text("\n".join(sorted(set(packages))) + "\n", encoding="utf-8")
-        os.chmod(pkg_file, 0o644)
+    ca_bytes = ca_bundle.read_bytes() if ca_bundle is not None else None
+    tar_bytes = _build_container_input_tar(
+        packages=packages,
+        rendered_sources=rendered_sources,
+        ca_bytes=ca_bytes,
+    )
 
-        if rendered_sources:
-            src_dir = tmp_path / "sources"
-            src_dir.mkdir(mode=0o755)
-            for sname, content in rendered_sources.items():
-                spath = src_dir / f"mise-{sname}.sources"
-                spath.write_text(content, encoding="utf-8")
-                os.chmod(spath, 0o644)
-
-        apt_opts = [
-            "-o",
-            "Acquire::Retries=5",
-            "-o",
-            "Acquire::http::Timeout=30",
-            "-o",
-            "Acquire::https::Timeout=30",
-        ]
-        if ca_bundle is not None:
-            ca_dest = tmp_path / "ca-certificates.crt"
-            shutil.copyfile(ca_bundle, ca_dest)
-            os.chmod(ca_dest, 0o644)
-            apt_opts.extend(
-                ["-o", "Acquire::https::CaInfo=/tmp/extra-sources/ca-certificates.crt"]
-            )
-        if apt_cache_url:
-            apt_opts.extend(
-                [
-                    "-o",
-                    f"Acquire::http::Proxy={apt_cache_url}",
-                    "-o",
-                    "Acquire::https::Proxy=DIRECT",
-                ]
-            )
-
-        apt_opt_str = " ".join(shlex.quote(opt) for opt in apt_opts)
-        container_script = (
-            "if [ -d /tmp/extra-sources/sources ]; then "
-            "cp -f /tmp/extra-sources/sources/*.sources /etc/apt/sources.list.d/; "
-            "fi\n"
-            f"apt-get update -qq {apt_opt_str}\n"
-            "xargs -r apt-cache policy -- < /tmp/extra-sources/packages.txt\n"
+    apt_opts = [
+        "-o",
+        "Acquire::Retries=5",
+        "-o",
+        "Acquire::http::Timeout=30",
+        "-o",
+        "Acquire::https::Timeout=30",
+    ]
+    if ca_bytes is not None:
+        apt_opts.extend(
+            ["-o", "Acquire::https::CaInfo=/tmp/extra-sources/ca-certificates.crt"]
+        )
+    if apt_cache_url:
+        apt_opts.extend(
+            [
+                "-o",
+                f"Acquire::http::Proxy={apt_cache_url}",
+                "-o",
+                "Acquire::https::Proxy=DIRECT",
+            ]
         )
 
-        cmd: list[str] = [
-            *docker_prefix,
-            "run",
-            "--rm",
-            "--platform",
-            f"linux/{arch}",
-            "-e",
-            "container=docker",
-            "-e",
-            "DEBIAN_FRONTEND=noninteractive",
-            "-e",
-            "LC_ALL=C",
-            "-v",
-            f"{tmp_path}:/tmp/extra-sources:ro",
-            image,
-            "bash",
-            "-euo",
-            "pipefail",
-            "-c",
-            container_script,
-        ]
+    apt_opt_str = " ".join(shlex.quote(opt) for opt in apt_opts)
+    container_script = (
+        "mkdir -p /tmp/extra-sources\n"
+        "tar -xzf - -C /tmp/extra-sources\n"
+        "if [ -d /tmp/extra-sources/sources ]; then "
+        "cp -f /tmp/extra-sources/sources/*.sources /etc/apt/sources.list.d/; "
+        "fi\n"
+        f"apt-get update -qq --error-on=any {apt_opt_str}\n"
+        "xargs -r apt-cache policy -- < /tmp/extra-sources/packages.txt\n"
+    )
 
-        try:
-            proc = run_fn(
-                cmd,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=_DOCKER_TIMEOUT_S,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            msg = f"docker run ({arch}) failed: {exc}"
-            raise AptPinDockerError(msg) from exc
+    cmd: list[str] = [
+        *docker_prefix,
+        "run",
+        "--rm",
+        "-i",
+        "--platform",
+        f"linux/{arch}",
+        "-e",
+        "container=docker",
+        "-e",
+        "DEBIAN_FRONTEND=noninteractive",
+        "-e",
+        "LC_ALL=C",
+        image,
+        "bash",
+        "-euo",
+        "pipefail",
+        "-c",
+        container_script,
+    ]
 
-        if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "").strip()
-            msg = f"docker container ({arch}) exited {proc.returncode}: {detail[:500]}"
-            raise AptPinDockerError(msg)
+    try:
+        proc = run_fn(
+            cmd,
+            env=env,
+            input=tar_bytes,
+            capture_output=True,
+            text=False,
+            timeout=_DOCKER_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        msg = f"docker run ({arch}) failed: {exc}"
+        raise AptPinDockerError(msg) from exc
 
-        return parse_apt_cache_policy(proc.stdout, packages, arch)
+    stdout_text = (
+        proc.stdout.decode("utf-8", errors="replace")
+        if isinstance(proc.stdout, bytes)
+        else (proc.stdout or "")
+    )
+    stderr_text = (
+        proc.stderr.decode("utf-8", errors="replace")
+        if isinstance(proc.stderr, bytes)
+        else (proc.stderr or "")
+    )
+
+    if proc.returncode != 0:
+        detail = (stderr_text or stdout_text).strip()
+        msg = f"docker container ({arch}) exited {proc.returncode}: {detail[:500]}"
+        raise AptPinDockerError(msg)
+
+    return parse_apt_cache_policy(stdout_text, packages, arch)
 
 
 def resolve_packages_in_container(
@@ -598,7 +664,7 @@ def resolve_packages_in_container(
     apt_cache_url: str | None = None,
     docker_context: str | None = None,
     ca_bundle: Path | None = None,
-    runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
 ) -> tuple[dict[str, str], bool]:
     """Resolve *packages* for *arch* inside throwaway *image*, falling back off `acu-trial` once on error."""
     if not packages:
@@ -649,7 +715,7 @@ def resolve_for_spans(
     apt_cache_url: str | None = None,
     docker_context: str | None = None,
     ca_bundle: Path | None = None,
-    runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
 ) -> tuple[dict[str, dict[str, str]], bool]:
     """Concurrently resolve candidate versions for every `(arch, pkg)` referenced by *spans*."""
     by_arch: dict[str, list[str]] = {"amd64": [], "arm64": []}

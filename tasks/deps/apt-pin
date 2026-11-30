@@ -63,12 +63,17 @@ fi
 
 exec "${venv_py}" -I -B -c '
 import shlex, sys
+from pathlib import Path
 
-lib_dir, raw_files, raw_pkgs, *argv = sys.argv[1:]
+lib_dir, caller_cwd, target_repo, raw_files, raw_pkgs, *argv = sys.argv[1:]
 sys.path.insert(0, lib_dir)
 try:
     for v in shlex.split(raw_files):
-        argv.extend(["--file", v])
+        cand = Path(caller_cwd) / v
+        if "/" in v and not Path(v).is_absolute() and cand.is_file() and not (Path(target_repo) / v).is_file():
+            argv.extend(["--file", str(cand.resolve())])
+        else:
+            argv.extend(["--file", v])
     for v in shlex.split(raw_pkgs):
         argv.extend(["--package", v])
 except ValueError as exc:
@@ -77,4 +82,4 @@ except ValueError as exc:
 from deps_apt_pin.cli import main
 
 raise SystemExit(main(argv))
-' "${lib_dir}" "${usage_file:-}" "${usage_package:-}" "${args[@]}"
+' "${lib_dir}" "${caller_cwd}" "${target_repo}" "${usage_file:-}" "${usage_package:-}" "${args[@]}"

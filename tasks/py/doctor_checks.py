@@ -2511,6 +2511,9 @@ _APT_REVISION_VER_RE = re.compile(r"^[A-Za-z0-9.+~]+$")
 _APT_ARCH_OS = {"amd64": "linux/x64", "arm64": "linux/arm64"}
 
 
+_APT_MAX_EPOCH = 2147483647
+
+
 def _is_exact_apt_version(ver: str) -> bool:
     if not isinstance(ver, str) or not ver or ver.lower() == "latest":
         return False
@@ -2519,6 +2522,9 @@ def _is_exact_apt_version(ver: str) -> bool:
     epoch, sep, rest = ver.partition(":")
     if sep:
         if not epoch or not (epoch.isascii() and epoch.isdigit()):
+            return False
+        norm_epoch = epoch.lstrip("0") or "0"
+        if len(norm_epoch) > 10 or int(norm_epoch) > _APT_MAX_EPOCH:
             return False
     else:
         rest = ver

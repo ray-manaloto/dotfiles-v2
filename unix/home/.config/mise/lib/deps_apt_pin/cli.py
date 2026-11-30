@@ -25,9 +25,10 @@ from deps_apt_pin.resolver import (
 from deps_apt_pin.rewriter import (
     AptPinConfigError,
     AptPinDowngradeError,
-    list_container_config_files,
     parse_config_apt_pins,
     plan_and_rewrite_file,
+    read_text_preserve_newlines,
+    resolve_container_config_files,
 )
 from dotfiles_py.generated.deps_apt_pin_schema import (
     AptPinAction,
@@ -190,6 +191,20 @@ def run_apt_pin(
         base_image = parse_dockerfile_ubuntu_image(
             resolved_root / "docker" / "ubuntu" / "Dockerfile"
         )
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(
+            AptPinErrorEntry(code=AptPinErrorCode.ERR_IO_FAILURE, message=str(exc))
+        )
+        return _build_response(
+            repo_root=resolved_root,
+            base_image=None,
+            check_only=check_only,
+            apt_cache_used=False,
+            files_checked=0,
+            files_modified=0,
+            items=items,
+            errors=errors,
+        )
     except AptPinResolveError as exc:
         errors.append(
             AptPinErrorEntry(code=AptPinErrorCode.ERR_RESOLVE_FAILED, message=str(exc))
@@ -205,11 +220,13 @@ def run_apt_pin(
             errors=errors,
         )
 
-    target_files = list_container_config_files(resolved_root, file_filters)
-    if not target_files:
+    target_files, unmatched_files = resolve_container_config_files(
+        resolved_root, file_filters
+    )
+    if unmatched_files or not target_files:
         detail_msg = (
-            f"no config.container*.toml matched --file {file_filters!r}"
-            if file_filters
+            f"unmatched --file selector(s) for config.container*.toml: {unmatched_files}"
+            if unmatched_files
             else "no unix/home/.config/mise/config.container*.toml files found"
         )
         errors.append(
@@ -238,7 +255,7 @@ def run_apt_pin(
         rel = cfg_path.relative_to(resolved_root).as_posix()
         files_checked += 1
         try:
-            raw_text = cfg_path.read_text(encoding="utf-8")
+            raw_text = read_text_preserve_newlines(cfg_path)
             spans = parse_config_apt_pins(raw_text, rel)
             filtered_spans = (
                 [s for s in spans if s.package in pkg_filter]
@@ -266,6 +283,7 @@ def run_apt_pin(
                 package_filter=pkg_filter,
                 check_only=check_only,
                 allow_downgrade=allow_downgrade,
+                expected_raw_text=raw_text,
             )
             items.extend(file_items)
             if modified:
@@ -398,9 +416,33 @@ def _build_app() -> cyclopts.App:
         ] = False,
     ) -> int:
         """Resolve and check or update apt:* pins across config.container*.toml."""
-        _configure_logging(state_dir, json_mode=json_out, write_log=write_log)
+        resolved_repo = (repo or Path.cwd()).resolve()
+        try:
+            _configure_logging(state_dir, json_mode=json_out, write_log=write_log)
+        except OSError as exc:
+            err_resp = _build_response(
+                repo_root=resolved_repo,
+                base_image=None,
+                check_only=check,
+                apt_cache_used=False,
+                files_checked=0,
+                files_modified=0,
+                items=[],
+                errors=[
+                    AptPinErrorEntry(
+                        code=AptPinErrorCode.ERR_IO_FAILURE,
+                        message=f"failed to initialize log output: {exc}",
+                    )
+                ],
+            )
+            if json_out:
+                _emit_json(err_resp)
+            else:
+                _emit_human(err_resp)
+            return err_resp.rc
+
         resp = run_apt_pin(
-            repo or Path.cwd().resolve(),
+            resolved_repo,
             check_only=check,
             files=file,
             packages=package,

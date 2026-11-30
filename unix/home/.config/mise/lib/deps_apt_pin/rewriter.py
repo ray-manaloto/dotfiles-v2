@@ -23,17 +23,19 @@ APT_ARCH_TO_MISE_OS: dict[str, str] = {
     "arm64": "linux/arm64",
 }
 
+_APT_MAX_EPOCH = 2147483647
 _APT_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]+$")
 _APT_KEY_RE = re.compile(r"^apt:([a-z0-9][a-z0-9+.-]+)(?::(amd64|arm64))?$")
 _UPSTREAM_RE = re.compile(r"^[0-9][A-Za-z0-9.+~:-]*$")
 _REVISION_RE = re.compile(r"^[A-Za-z0-9.+~]+$")
 
 _SECTION_RE = re.compile(r"^\s*\[([^\[\]\r\n#]+)\]\s*(?:#.*)?$")
+_ARRAY_TABLE_RE = re.compile(r"^\s*\[\[([^\[\]\r\n#]+)\]\]\s*(?:#.*)?$")
 _PLAIN_LINE_RE = re.compile(
-    r'^(?P<indent>[ \t]*)"(?P<raw_key>apt:[^"\r\n]+)"[ \t]*=[ \t]*"(?P<ver>[^"\r\n]*)"[ \t]*(?P<comment>#[^\r\n]*)?$'
+    r"""^(?P<indent>[ \t]*)(?P<kq>["'])(?P<raw_key>apt:[^"'\r\n]+)(?P=kq)[ \t]*=[ \t]*(?P<vq>["'])(?P<ver>[^"'\r\n]*)(?P=vq)[ \t]*(?P<comment>#[^\r\n]*)?$"""
 )
 _TABLE_LINE_RE = re.compile(
-    r'^(?P<indent>[ \t]*)"(?P<raw_key>apt:[^"\r\n]+)"[ \t]*=[ \t]*\{(?P<body>[^\r\n}]*)\}[ \t]*(?P<comment>#[^\r\n]*)?$'
+    r"""^(?P<indent>[ \t]*)(?P<kq>["'])(?P<raw_key>apt:[^"'\r\n]+)(?P=kq)[ \t]*=[ \t]*\{(?P<body>[^\r\n}]*)\}[ \t]*(?P<comment>#[^\r\n]*)?$"""
 )
 
 
@@ -70,6 +72,9 @@ def is_exact_deb_version(ver: str) -> bool:
     epoch_part, sep, rest = ver.partition(":")
     if sep:
         if not epoch_part or not (epoch_part.isascii() and epoch_part.isdigit()):
+            return False
+        norm_epoch = epoch_part.lstrip("0") or "0"
+        if len(norm_epoch) > 10 or int(norm_epoch) > _APT_MAX_EPOCH:
             return False
     else:
         rest = ver
@@ -263,6 +268,10 @@ def parse_config_apt_pins(text: str, rel_path: str) -> list[AptPinSpan]:
             active_quote = _update_multiline_quote(line, active_quote)
             continue
 
+        if _ARRAY_TABLE_RE.match(line) is not None:
+            section = ""
+            continue
+
         sec_match = _SECTION_RE.match(line)
         if sec_match is not None:
             section = sec_match.group(1).strip()
@@ -274,6 +283,9 @@ def parse_config_apt_pins(text: str, rel_path: str) -> list[AptPinSpan]:
             match = plain_m or table_m
             if match is not None:
                 raw_key = match.group("raw_key")
+                if raw_key in seen_keys:
+                    msg = f"{rel_path}:{idx + 1}: duplicate apt pin declaration for {raw_key!r}"
+                    raise AptPinConfigError(msg)
                 if raw_key in apt_truth:
                     pkg, arch = parse_apt_pin_key(raw_key)
                     truth_val = apt_truth[raw_key]
@@ -330,6 +342,12 @@ def parse_config_apt_pins(text: str, rel_path: str) -> list[AptPinSpan]:
                                     f"must set os = {expected_os!r} (got {os_str!r})"
                                 )
                                 raise AptPinConfigError(msg)
+                        elif os_str is not None:
+                            msg = (
+                                f"{rel_path}:{idx + 1}: unqualified {raw_key!r} cannot carry an `os` "
+                                f"filter ({os_str!r}); use arch-qualified `{raw_key}:amd64` / `{raw_key}:arm64`"
+                            )
+                            raise AptPinConfigError(msg)
                         spans.append(
                             AptPinSpan(
                                 package=pkg,
@@ -390,22 +408,40 @@ def _atomic_write(path: Path, content: str) -> None:
         raise
 
 
+def read_text_preserve_newlines(path: Path) -> str:
+    """Read UTF-8 text without normalizing CRLF line endings."""
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
 def _line_comment(line: str) -> str:
-    """Extract trailing `# ...` comment outside quotes, preserving leading spaces before `#`."""
-    in_quotes = False
+    """Extract trailing `# ...` comment outside TOML quotes."""
+    quote: str | None = None
     escaped = False
     for idx, ch in enumerate(line):
         if escaped:
             escaped = False
             continue
-        if ch == "\\" and in_quotes:
+        if quote == '"' and ch == "\\":
             escaped = True
             continue
-        if ch == '"':
-            in_quotes = not in_quotes
-        elif ch == "#" and not in_quotes:
+        if ch in {'"', "'"}:
+            if quote is None:
+                quote = ch
+            elif quote == ch:
+                quote = None
+        elif ch == "#" and quote is None:
             return line[idx:]
     return ""
+
+
+def _combine_comments(primary: str, secondary: str) -> str:
+    if not primary:
+        return secondary
+    if not secondary or primary.strip() == secondary.strip():
+        return primary
+    body2 = secondary.lstrip("#").strip()
+    return f"{primary}; {body2}" if body2 else primary
 
 
 def _with_comment(rendered: str, comment: str) -> str:
@@ -438,9 +474,14 @@ def plan_and_rewrite_file(
     package_filter: set[str] | None = None,
     check_only: bool = False,
     allow_downgrade: bool = False,
+    expected_raw_text: str | None = None,
 ) -> tuple[list[AptPinItem], bool]:
     """Evaluate all matching apt pins in *path*, optionally rewrite atomically, and return `(items, modified)`."""
-    raw_text = path.read_text(encoding="utf-8")
+    raw_text = (
+        expected_raw_text
+        if expected_raw_text is not None
+        else read_text_preserve_newlines(path)
+    )
     spans = parse_config_apt_pins(raw_text, rel_path)
     if not spans:
         return [], False
@@ -507,11 +548,15 @@ def plan_and_rewrite_file(
                 pkg, "arm64", cur_arm64, cand_arm64, allow_downgrade=allow_downgrade
             )
 
-        indent = pkg_spans[0].indent
-        first_comment = _line_comment(lines[pkg_spans[0].line_index])
-        second_comment = (
-            _line_comment(lines[pkg_spans[1].line_index]) if len(pkg_spans) > 1 else ""
+        amd64_comment = _line_comment(
+            lines[(amd64_span or plain_span or pkg_spans[0]).line_index]
         )
+        arm64_comment = (
+            _line_comment(lines[arm64_span.line_index])
+            if arm64_span is not None
+            else ""
+        )
+        indent = pkg_spans[0].indent
 
         # Compute canonical target TOML lines for this package.
         if cur_amd64 is not None and cur_arm64 is not None:
@@ -521,17 +566,18 @@ def plan_and_rewrite_file(
                 target_lines = [
                     _with_comment(
                         _format_arch_line(indent, pkg, "amd64", cand_amd64),
-                        first_comment,
+                        amd64_comment,
                     ),
                     _with_comment(
                         _format_arch_line(indent, pkg, "arm64", cand_arm64),
-                        second_comment,
+                        arm64_comment,
                     ),
                 ]
             else:
+                collapsed_comment = _combine_comments(amd64_comment, arm64_comment)
                 target_lines = [
                     _with_comment(
-                        _format_plain_line(indent, pkg, cand_amd64), first_comment
+                        _format_plain_line(indent, pkg, cand_amd64), collapsed_comment
                     )
                 ]
         elif cur_amd64 is not None:
@@ -540,7 +586,7 @@ def plan_and_rewrite_file(
             target_lines = [
                 _with_comment(
                     _format_arch_line(indent, pkg, "amd64", cand_amd64),
-                    first_comment,
+                    amd64_comment,
                 )
             ]
         else:
@@ -549,7 +595,7 @@ def plan_and_rewrite_file(
             target_lines = [
                 _with_comment(
                     _format_arch_line(indent, pkg, "arm64", cand_arm64),
-                    first_comment,
+                    arm64_comment,
                 )
             ]
 
@@ -632,10 +678,53 @@ def plan_and_rewrite_file(
                 msg = f"{rel_path}: rewritten TOML failed validation: {exc}"
                 raise AptPinConfigError(msg) from exc
             if not check_only:
+                if read_text_preserve_newlines(path) != raw_text:
+                    msg = (
+                        f"{rel_path}: file modified concurrently during resolution; "
+                        "aborting write"
+                    )
+                    raise AptPinConfigError(msg)
                 _atomic_write(path, new_text)
                 modified = True
 
     return items, modified
+
+
+def resolve_container_config_files(
+    repo_root: Path,
+    file_filters: Sequence[str] | None = None,
+) -> tuple[list[Path], list[str]]:
+    """Return `(matched_paths, unmatched_filters)` for `config.container*.toml`."""
+    mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    all_files = sorted(mise_dir.glob("config.container*.toml"))
+    normalized_filters = [f.strip() for f in (file_filters or ()) if f.strip()]
+    if not normalized_filters:
+        return all_files, []
+
+    matched: list[Path] = []
+    seen_paths: set[Path] = set()
+    unmatched: list[str] = []
+    for raw_filter in normalized_filters:
+        f_path = Path(raw_filter)
+        hits = [
+            path
+            for path in all_files
+            if raw_filter == path.relative_to(repo_root).as_posix()
+            or raw_filter == path.name
+            or (
+                f_path.is_absolute()
+                and f_path.resolve(strict=False) == path.resolve(strict=False)
+            )
+            or f_path.as_posix() == path.relative_to(repo_root).as_posix()
+        ]
+        if not hits:
+            unmatched.append(raw_filter)
+        else:
+            for path in hits:
+                if path not in seen_paths:
+                    seen_paths.add(path)
+                    matched.append(path)
+    return matched, unmatched
 
 
 def list_container_config_files(
@@ -643,29 +732,5 @@ def list_container_config_files(
     file_filters: Sequence[str] | None = None,
 ) -> list[Path]:
     """Return sorted `unix/home/.config/mise/config.container*.toml` paths matching *file_filters*."""
-    mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
-    all_files = sorted(mise_dir.glob("config.container*.toml"))
-    if not file_filters:
-        return all_files
-
-    normalized_filters = [f.strip() for f in file_filters if f.strip()]
-    if not normalized_filters:
-        return all_files
-
-    matched: list[Path] = []
-    for path in all_files:
-        rel = path.relative_to(repo_root).as_posix()
-        for raw_filter in normalized_filters:
-            f_path = Path(raw_filter)
-            if (
-                raw_filter == rel
-                or raw_filter == path.name
-                or (
-                    f_path.is_absolute()
-                    and f_path.resolve(strict=False) == path.resolve(strict=False)
-                )
-                or Path(raw_filter).as_posix() == rel
-            ):
-                matched.append(path)
-                break
+    matched, _ = resolve_container_config_files(repo_root, file_filters)
     return matched
