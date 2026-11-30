@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Verify live state, checkout drift from origin/main, isolation, symlinks, tools, Claude Code, OpenCode, ZCode, Tailscale SSH, and project doctor across pc, mac, and vm"
-#USAGE flag "--target <target>" default="all" help="Environment to check: pc, mac, vm, or all"
+#USAGE flag "--target <target>" default="all" help="Environment to check: mac-host, pc-host, mac-ctr, pc-ctr, vm, or all (pc and mac alias the containers)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
 #USAGE flag "--smoke" help="Run live Claude Code, OpenCode, and ZCode prompt tests across requested targets plus the host quota-gated 6-harness smoke (`mise run env:smoke`)"
 set -euo pipefail
@@ -612,6 +612,73 @@ GUEST
 	esac
 }
 
+# The two host targets check the machines themselves (not their containers or guests): the main
+# checkout's drift from origin/main, harness trust, and declared reviewer plugins.
+main_checkout() {
+	dirname "$(git rev-parse --path-format=absolute --git-common-dir)"
+}
+
+# `check_mac_host skip-ok` (the `all` fan-out) prints a visible SKIPPED row on a non-Darwin runner and
+# does not fail it; an explicit `--target mac-host` still fails there, so a skip is never read as a pass.
+check_mac_host() {
+	if [[ "$(uname -s)" != Darwin ]]; then
+		if [[ ${1:-} == skip-ok ]]; then
+			printf 'SKIPPED %-6s  %s\n' "mac-host" "not probed: this runner is $(uname -s), run env:doctor on the Mac host"
+		else
+			fail_row "mac-host" "not probed: this runner is $(uname -s), run env:doctor on the Mac host"
+		fi
+		return
+	fi
+	local co have
+	co="$(main_checkout)"
+	# Each git call is checked: a failed `git status` must not read as "0 changes".
+	have="$(b="$(git -C "${co}" rev-parse --abbrev-ref HEAD 2>/dev/null)" &&
+		h="$(git -C "${co}" rev-parse HEAD 2>/dev/null)" &&
+		st="$(git -C "${co}" status --porcelain --untracked-files=no 2>/dev/null)" &&
+		printf '%s %s %s' "${b}" "${h}" "$(printf '%s' "${st}" | grep -c .)" || true)"
+	check_drift "mac-host" "git -C ${co} fetch origin && git -C ${co} merge --ff-only origin/main" "${have}"
+	local trust_out
+	if trust_out="$(mise run -q host:trust --check </dev/null 2>&1)"; then
+		if [[ ${trust_out} == *skipped* ]]; then
+			printf 'WARN  %-6s  %s\n' "mac-host" "harness trust not checked (CI or repo-scope doctor)"
+		else
+			pass_row "mac-host" "harness trust: agy and Codex trust the owner's repos"
+		fi
+	else
+		# shellcheck disable=SC2016 # literal backticks in the remediation text.
+		fail_row "mac-host" 'harness trust missing; run `mise run host:trust`'
+	fi
+	if python3 -I -B "${co}/unix/home/.config/mise/lib/reviewer_plugins.py" check --plugins-only </dev/null >/dev/null 2>&1; then
+		pass_row "mac-host" "reviewer plugins: every declared plugin is installed"
+	else
+		# shellcheck disable=SC2016 # literal backticks in the remediation text.
+		fail_row "mac-host" 'reviewer plugins drift; run `mise run bootstrap:reviewer-plugins`'
+	fi
+}
+
+check_pc_host() {
+	local have out ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
+	if ! ssh "${ssh_opts[@]}" -- "${host}" true </dev/null >/dev/null 2>&1; then
+		fail_row "pc-host" "offline: ssh ${host} did not connect within 10s"
+		return
+	fi
+	# shellcheck disable=SC2016 # expands on the remote host.
+	have="$(ssh "${ssh_opts[@]}" -- "${host}" 'd=$HOME/dev/dotfiles-v2; b=$(git -C "$d" rev-parse --abbrev-ref HEAD) && h=$(git -C "$d" rev-parse HEAD) && st=$(git -C "$d" status --porcelain --untracked-files=no) && printf "%s %s %s" "$b" "$h" "$(printf "%s" "$st" | grep -c .)"' </dev/null 2>/dev/null)" || have=""
+	check_drift "pc-host" "mise run pc:sync --host ${host}" "${have}"
+	if out="$(mise run pc:doctor --host "${host}" </dev/null 2>&1)"; then
+		pass_row "pc-host" "pc:doctor passed (bootstrap drift, runtime guards, Option A config)"
+	else
+		fail_row "pc-host" "pc:doctor failed; last lines follow"
+		printf '%s\n' "${out}" | tail -n 12 | sed 's/^/        /'
+	fi
+	# shellcheck disable=SC2016 # expands on the remote host.
+	if ssh "${ssh_opts[@]}" -- "${host}" '/bin/bash -lc '"'"'python3 -I -B "$HOME/.config/mise/lib/reviewer_plugins.py" check --plugins-only'"'"'' </dev/null >/dev/null 2>&1; then
+		pass_row "pc-host" "reviewer plugins: every declared plugin is installed"
+	else
+		fail_row "pc-host" "reviewer plugins drift; run \`mise run bootstrap:reviewer-plugins\` on ${host}"
+	fi
+}
+
 run_doctor_target() {
 	local log_file="$1"
 	shift
@@ -651,10 +718,16 @@ want_main_sha="$(GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' tim
 host_harness_versions="$(bash -c "${harness_probe}" 2>/dev/null </dev/null)" || host_harness_versions=""
 
 case "${target}" in
-pc)
+mac-host)
+	check_mac_host
+	;;
+pc-host)
+	check_pc_host
+	;;
+pc | pc-ctr)
 	check_container "pc" "x86_64" env "DOCKER_HOST=ssh://${host}" docker
 	;;
-mac)
+mac | mac-ctr)
 	check_container "mac" "aarch64" env -u DOCKER_HOST docker --context desktop-linux
 	;;
 vm)
@@ -663,9 +736,17 @@ vm)
 all)
 	tmp_dir="$(mktemp -d)"
 	trap 'rm -rf "${tmp_dir:-}"' EXIT
+	log_mac_host="${tmp_dir}/mac-host.log"
+	log_pc_host="${tmp_dir}/pc-host.log"
 	log_pc="${tmp_dir}/pc.log"
 	log_mac="${tmp_dir}/mac.log"
 	log_vm="${tmp_dir}/vm.log"
+
+	run_doctor_target "${log_mac_host}" check_mac_host skip-ok &
+	pid_mac_host=$!
+
+	run_doctor_target "${log_pc_host}" check_pc_host &
+	pid_pc_host=$!
 
 	run_doctor_target "${log_pc}" check_container "pc" "x86_64" env "DOCKER_HOST=ssh://${host}" docker &
 	pid_pc=$!
@@ -676,6 +757,10 @@ all)
 	run_doctor_target "${log_vm}" check_vm &
 	pid_vm=$!
 
+	rc_mac_host=0
+	wait "${pid_mac_host}" || rc_mac_host=$?
+	rc_pc_host=0
+	wait "${pid_pc_host}" || rc_pc_host=$?
 	rc_pc=0
 	wait "${pid_pc}" || rc_pc=$?
 	rc_mac=0
@@ -683,7 +768,7 @@ all)
 	rc_vm=0
 	wait "${pid_vm}" || rc_vm=$?
 
-	for item in "pc:${rc_pc}:${log_pc}" "mac:${rc_mac}:${log_mac}" "vm:${rc_vm}:${log_vm}"; do
+	for item in "mac-host:${rc_mac_host}:${log_mac_host}" "pc-host:${rc_pc_host}:${log_pc_host}" "mac-ctr:${rc_mac}:${log_mac}" "pc-ctr:${rc_pc}:${log_pc}" "vm:${rc_vm}:${log_vm}"; do
 		IFS=':' read -r lbl rc_val log_path <<<"${item}"
 		printf '=== env:doctor [%s] (rc=%d) ===\n' "${lbl}" "${rc_val}"
 		cat "${log_path}"
@@ -693,7 +778,7 @@ all)
 	done
 	;;
 *)
-	echo "unknown target '${target}' (expected pc, mac, vm, or all)" >&2
+	echo "unknown target '${target}' (expected mac-host, pc-host, mac-ctr, pc-ctr, vm, or all; pc and mac alias the containers)" >&2
 	exit 1
 	;;
 esac

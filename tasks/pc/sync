@@ -1,23 +1,58 @@
 #!/usr/bin/env -S usage exec bash
 # shellcheck shell=bash
-#MISE description="Fast-forward the remote checkout, bootstrap linux,pc, and refresh Python dependencies"
+#MISE description="Fast-forward the remote checkout (clean, never backwards), bootstrap dotfiles/tools/task for linux,pc, and refresh Python dependencies"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 #USAGE flag "--dry-run" help="Describe synchronization without connecting"
+# Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 75 another
+# pc:sync holds the target's lock; anything else is the remote command's own failure.
+# Bootstrap runs `--only dotfiles,tools,task`: the `files`, `services` and `firewall` parts (gha-slot
+# script and units, ufw rules, hw-watch units, which can restart the live runner) belong to `pc:up`.
 set -euo pipefail
 
 host="${usage_host:-pc}"
+ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 if [[ ${usage_dry_run:-false} == true ]]; then
-	echo "pc:sync dry-run ($host): fast-forward checkout, migrate legacy config, mise bootstrap --force-dotfiles (linux,pc), mise deps uv in checkout"
+	echo "pc:sync dry-run ($host): lock, require a clean checkout, fast-forward origin/main only (never backwards), migrate legacy config, mise bootstrap --only dotfiles,tools,task --force-dotfiles (linux,pc), mise deps uv in checkout"
 	exit 0
 fi
-ssh -o BatchMode=yes -- "$host" /bin/bash -euo pipefail <<'REMOTE'
+# Classify an unreachable target apart from a failing remote command (ssh also exits 255 for those).
+if ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
+	echo "pc:sync: ${host} is offline (ssh connect failed); not synced" >&2
+	exit 4
+fi
+ssh "${ssh_opts[@]}" -- "$host" /bin/bash -euo pipefail <<'REMOTE'
+# One sync per target: the lock fd stays open for the whole script and dies with it.
+lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2"
+mkdir -p "$lock_dir"
+exec 9>"$lock_dir/pc-sync.lock"
+if ! flock -n 9; then
+	echo "pc:sync: another sync holds $lock_dir/pc-sync.lock" >&2
+	exit 75
+fi
 export PATH="/usr/local/bin:$PATH"
 export MISE_SYSTEM_CONFIG_DIR=/nonexistent
 repo=https://github.com/ray-manaloto/dotfiles-v2.git
 checkout="$HOME/dev/dotfiles-v2"
 config="$HOME/.config/mise"
 if [[ -d "$checkout/.git" ]]; then
-	git -c core.hooksPath=/dev/null -C "$checkout" pull --ff-only </dev/null
+	git -c core.hooksPath=/dev/null -C "$checkout" fetch -q origin main </dev/null
+	dirty=$(git -C "$checkout" status --porcelain --untracked-files=normal </dev/null)
+	if [[ -n $dirty ]]; then
+		echo "pc:sync: refusing, $checkout has uncommitted changes" >&2
+		exit 3
+	fi
+	# The merge advances whichever branch is checked out, so it must be main (not a feature branch or a detached HEAD).
+	branch=$(git -C "$checkout" symbolic-ref --short -q HEAD </dev/null || true)
+	if [[ $branch != main ]]; then
+		echo "pc:sync: refusing, $checkout is on '${branch:-detached HEAD}', not main (git switch main first)" >&2
+		exit 3
+	fi
+	# Never move the checkout backwards or sideways: HEAD must already be contained in origin/main.
+	if ! git -C "$checkout" merge-base --is-ancestor HEAD origin/main </dev/null; then
+		echo "pc:sync: refusing, $checkout HEAD $(git -C "$checkout" rev-parse --short HEAD) is not an ancestor of origin/main" >&2
+		exit 3
+	fi
+	git -c core.hooksPath=/dev/null -C "$checkout" merge --ff-only --no-overwrite-ignore origin/main </dev/null
 else
 	mkdir -p "$HOME/dev"
 	git clone "$repo" "$checkout" </dev/null
@@ -50,7 +85,7 @@ if [[ ${login_shell##*/} != zsh ]]; then
 	sudo -n usermod -s "$(command -v zsh)" "$(id -un)" </dev/null
 fi
 /usr/local/bin/mise bootstrap --from "$repo" --from-dir "$checkout" \
-	--config-dir unix/home/.config/mise --force-dotfiles --yes </dev/null
+	--config-dir unix/home/.config/mise --only dotfiles,tools,task --force-dotfiles --yes </dev/null
 [[ -L $config && $config -ef $target ]]
 /usr/local/bin/mise -C "$checkout" deps uv </dev/null
 REMOTE
