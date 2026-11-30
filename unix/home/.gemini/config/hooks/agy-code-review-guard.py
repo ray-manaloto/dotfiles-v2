@@ -3375,7 +3375,7 @@ def main() -> int:
     try:
         result = _process_stdin_text(raw, event=args.event)
     except RuntimeError as exc:
-        # e.g. the bounded receipt-lock wait expired: fail closed with a clear reason, never a traceback
+        # e.g. the bounded receipt-lock wait expired: say why, never a traceback (PreToolUse denies; Stop allows on purpose so a session cannot be trapped)
         sys.stderr.write(f"{exc}\n")
         result = {} if args.event == "stop" else _deny(str(exc))
     sys.stdout.write(json.dumps(result) + "\n")
