@@ -4829,7 +4829,10 @@ _PLAN_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def _on_first_parent_chain(repo: Path, branch: str, ref: str) -> bool:
-    """True when the branch tip is on ``ref``'s first-parent chain (never diverged)."""
+    """True when the branch tip is on ``ref``'s first-parent chain (never diverged).
+
+    Fails closed: any git error or empty answer returns True, so no "landed" warning is raised.
+    """
     try:
         tip = subprocess.run(
             ["git", "-C", str(repo), "rev-parse", branch],
@@ -4837,17 +4840,24 @@ def _on_first_parent_chain(repo: Path, branch: str, ref: str) -> bool:
             text=True,
             check=False,
             timeout=15,
-        ).stdout.strip()
+        )
         chain = subprocess.run(
-            ["git", "-C", str(repo), "rev-list", "--first-parent", "-n", "5000", ref],
+            ["git", "-C", str(repo), "rev-list", "--first-parent", ref],
             capture_output=True,
             text=True,
             check=False,
             timeout=15,
-        ).stdout.split()
+        )
     except OSError, subprocess.SubprocessError:
         return True
-    return bool(tip) and tip in chain
+    if (
+        tip.returncode
+        or chain.returncode
+        or not tip.stdout.strip()
+        or not chain.stdout.strip()
+    ):
+        return True
+    return tip.stdout.strip() in chain.stdout.split()
 
 
 def _git_ok(repo: Path, *args: str) -> bool:
