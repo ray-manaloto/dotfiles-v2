@@ -1,8 +1,22 @@
 # Daily zero-touch dependency updates
 
 Renovate (the GitHub app, configured by `.github/renovate.json5`, which extends
-`ray-manaloto/renovate-config`) opens, tests and merges dependency updates every
-day with no human step.
+`ray-manaloto/renovate-config`, pinned to a release tag) opens, tests and merges
+dependency updates every day with no human step.
+
+## Single source of truth
+
+The shared preset owns the policy that every consumer repo shares: majors and
+policy-repo approval, the `1 hour` release age (and its `0` for `ray-manaloto/**` and
+`jdx/**`), `timestamp-optional` only for datasources that publish no release
+timestamp (`timestamp-required` stays the default for third parties), the single
+`mise` group, `hk` lockstep, `lockFileMaintenance` age `null`, and the `4`/hour,
+`10` concurrent PR limits. This repo extends it at an exact tag
+(`#v1.2.1`; Renovate bumps it, with approval) and keeps only dotfiles-specific
+rules in `.github/renovate.json5`: the regex managers for mise pin sites the preset
+cannot see, the `deb` apt manager and its registry rules, the `hk` and `tailscale`
+holds, the `hk-config` commit-pin gate, and the Ubuntu `NN.MM` tag rules. Do not
+re-add a rule the preset covers; change the preset instead.
 
 ## Flow
 
@@ -32,7 +46,8 @@ day with no human step.
 | GitHub Actions and runner images | built-in `github-actions` |
 | `pyproject.toml` / `uv.lock` | built-in `pep621` |
 | hk package and `hk-config` preset URLs in `hk.pkl` | preset regex manager (`v` tags) and the `git-refs` manager here (commit pins) |
-| `mise` version pins (`MISE_VER`, `min_version`, `mise-action`, `AGENTS.md`) | regex managers here, grouped as one `mise` PR |
+| `mise` version pins (`min_version` in mise configs) | preset `jsonata` manager |
+| `mise` version pins (`MISE_VER`, `mise-action`, `env:doctor`, `AGENTS.md`, skill prose) | regex managers here; they use the `jdx/mise` and `ghcr.io/jdx/mise` packages, so the preset's one `mise` group covers them |
 | apt pins `"apt:<pkg>" = "<version>"` in `config.container*.toml` | regex manager with the `deb` datasource |
 
 ## Known behaviours
@@ -42,7 +57,7 @@ day with no human step.
 - The `hk-config` commit pins in `hk.pkl` follow `main` of
   `ray-manaloto/hk-config`, not its releases; only the SHA is bumped, so the
   version in that file's header comment can go stale.
-- Every major (for example `valkey/valkey` 8 to 9, or the runner image `ubuntu` 24.04 to
+- Every major (preset rule; for example `valkey/valkey` 8 to 9, or the runner image `ubuntu` 24.04 to
   26.04, which Renovate titles "update dependency ubuntu to v26") needs a tick on the
   Dependency Dashboard (`dependencyDashboardApproval`). The `ubuntu:26.10` Docker tag
   is not rewritten: its rule only allows `NN.MM` tags.
@@ -50,16 +65,22 @@ day with no human step.
   doctor check and `GATE_INERT_BASELINE_HK`. Its PR already moves `[tools].hk` and the
   `hk.pkl` `Builtins.pkl` package tag together (the preset's `hk` manager); approve it
   only when knowledge-base-v2 can follow in lockstep.
-- Policy presets (`ray-manaloto/renovate-config`, and the `hk-config` commit pins in
-  `hk.pkl`, which track a mutable `main` tip) also wait for dashboard approval and never
-  automerge. `lockFileMaintenance` sets `minimumReleaseAge: null` so the 1 hour age cannot
-  strand it (a maintenance run has no single release timestamp).
+- Policy presets (`ray-manaloto/renovate-config` by the preset's own rule, and the
+  `hk-config` commit pins in `hk.pkl`, which track a mutable `main` tip, by a local rule
+  because their git-refs package name is a URL) also wait for dashboard approval and
+  never automerge. `lockFileMaintenance` age is `null` in the preset.
 - `tailscale` is held on the dashboard while its release asset 404s on
   `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
-- `minimumReleaseAge` is `1 hour` (mise's global `minimum_release_age = "1h"`), and
-  `0 days` for `ray-manaloto/*` and `jdx/*` packages (mise's per-tool `"0s"` overrides).
-  `minimumReleaseAgeBehaviour: "timestamp-optional"` keeps datasources without release
-  timestamps (`deb`, `git-refs`, `github-release-attachments`) from being held forever.
+- `minimumReleaseAge` is `1 hour` (the preset, matching mise's global
+  `minimum_release_age = "1h"`), and none for `ray-manaloto/**` and `jdx/**` packages
+  (mise's per-tool `"0s"` overrides). `minimumReleaseAgeBehaviour` is
+  `timestamp-optional` only for the datasources that publish no release timestamp
+  (`deb`, `docker`, `git-refs`, `git-tags`, `github-release-attachments`, `java-version`)
+  and for digest bumps; everything else, including `github-releases`, `github-tags`,
+  `npm` and `pypi`, stays `timestamp-required`. By inspection of the preset and a lookup
+  dry run (which exercised `github-releases`, `github-tags`, `git-refs`, `docker` and
+  `github-release-attachments`, but not `deb`, whose Ubuntu lookups are disabled), every
+  datasource this repo uses that lacks timestamps is in that list, so none freezes.
 - The mise version is pinned in many files; `tasks/pc/doctor` derives its expectation
   from `MISE_VER` in `tasks/pc/up`, and `mise-version-parity` rejects a hardcoded
   version there. `PACKSLIP_MISE_PIN` is a publisher identity that Renovate cannot bump;
@@ -98,10 +119,16 @@ Pins must stay in the form `"apt:<pkg>" = "<version>"` under
 ## Verify locally
 
 ```sh
-renovate-config-validator --strict .github/renovate.json5
+renovate-config-validator --strict --no-global .github/renovate.json5
 LOG_LEVEL=debug renovate --platform=local --dry-run=lookup </dev/null
 ```
 
 The debug log's `packageFiles with updates` message lists every detected
 dependency and its pending updates (without a GitHub token, GitHub-hosted
 lookups report `github-token-required`).
+
+`--no-global` matters: without it the validator reads global config and can pass a
+file it should reject. To compare policy before and after a change, run the lookup
+with `RENOVATE_LOG_FILE` set and feed the `Resolved shallow` config and the
+`packageFiles with updates` updates through Renovate's own `applyPackageRules`, as the
+preset's `test/assert-lookup.mjs` does.
