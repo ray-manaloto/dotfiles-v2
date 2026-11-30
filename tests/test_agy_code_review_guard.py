@@ -1589,3 +1589,20 @@ def test_review_report_round11_false_negatives_stay_open(earlier: str) -> None:
     text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
     with pytest.raises(RuntimeError, match=r"without a trailing"):
         guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "- [high] regression introduced in commit a1b2c3d4 in parser -- deferred: needs redesign",
+        "- [high] x was resolved in abc1234 earlier but regressed; deferred: later",
+        "- [high] x, see abc1234 (merge commit 1234abcd) -- deferred: later",
+    ],
+)
+def test_review_report_sha_attribution_does_not_close_a_deferral(
+    earlier: str,
+) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)

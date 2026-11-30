@@ -1158,9 +1158,21 @@ def _check_review_findings(
                 break
         closed_here = REVIEW_CLOSED_ANYWHERE_RE.search(plain)
         if closed_here and deferral:
-            # A fix cited after the deferral word (`deferred: blocked on commit abc1234`) is not a fix.
-            closed_here = closed_here.start() < deferral.start() or re.search(
-                r"\bfix(?:es|ed)\b", plain, re.IGNORECASE
+            # A deferral line is closed only by a fix verb plus a sha/`rejected:`, never by a bare
+            # `commit <sha>` attribution, a fix cited after the deferral word, or a regression note.
+            closed_here = bool(
+                re.search(
+                    r"\b(?:fix(?:es|ed)?|addressed|resolved)\b", plain, re.IGNORECASE
+                )
+                and not re.search(
+                    r"\b(?:regress\w*|revert\w*|reopen\w*|still|remaining)\b",
+                    plain,
+                    re.IGNORECASE,
+                )
+                and (
+                    closed_here.start() < deferral.start()
+                    or re.search(r"\bfix(?:es|ed)\b", plain, re.IGNORECASE)
+                )
             )
         if not (deferral or in_deferred_scope) or (
             REVIEW_DISPOSITION_RE.search(plain) or closed_here
