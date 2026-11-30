@@ -884,11 +884,44 @@ def _finding(
     return out
 
 
+ROUTES = (
+    "local",
+    "history",
+    "openwiki",
+    "ctx7",
+    "exa",
+    "firecrawl",
+    "last30days",
+    "github",
+)
+
+
+def _research(**overrides: dict[str, Any]) -> list[dict[str, Any]]:
+    """A valid research array: local used, every other route not-applicable; `overrides` patch one route."""
+    out = []
+    for route in ROUTES:
+        entry: dict[str, Any] = (
+            {"route": route, "query": "read the touched files", "result": "used"}
+            if route == "local"
+            else {
+                "route": route,
+                "result": "not-applicable",
+                "note": "internal hook change",
+            }
+        )
+        entry.update(overrides.get(route, {}))
+        out.append(
+            {k: v for k, v in entry.items() if v is not None}
+        )  # None drops the key
+    return out
+
+
 def _block(head: str, *rounds: list[dict[str, Any]], **over: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "schema": "dotfiles-v2/stage1-findings/1",
         "head": head,
         "reviewer": "independent",
+        "research": _research(),
         "rounds": [
             {"round": idx, "findings": findings}
             for idx, findings in enumerate(rounds, 1)
@@ -927,6 +960,20 @@ def _schema_cases() -> list[Any]:
         [_finding("F3", "nit", "deferred")],
     )
     cases: list[Any] = [good, [], "x", None, {}]
+    for patch in (
+        {"research": []},
+        {"research": [{"route": "local", "result": "used"}]},
+        {"research": [{"route": "local", "result": "used", "query": 5}]},
+        {"research": [{"route": "Local", "result": "used"}]},
+        {"research": [{"route": "local", "result": "maybe"}]},
+        {"research": [{"route": "local"}]},
+        {"research": [{"result": "used"}]},
+        {"research": [{"route": "local", "result": "used", "x": 1}]},
+        {"research": [{"route": "x" * 41, "result": "used"}]},
+        {"research": ["local"]},
+        {"research": {}},
+    ):
+        cases.append({**good, **patch})
     cases += [
         {**good, "schema": "other"},
         {**good, "head": "A" * 40},
@@ -1264,6 +1311,17 @@ def test_stage1_the_migration_command_writes_a_report_that_records(repo: Path) -
         repo, "--print-template", "--head", head, "--review-report", printed.group(2)
     )
     assert again.returncode == 1 and "already exists" in again.stderr
+    todo = _cli(repo, "--record", "--review-report", printed.group(2), "--summary", "s")
+    assert todo.returncode == 1 and "TODO placeholder" in todo.stderr
+    report = repo / printed.group(2)
+    text = report.read_text(encoding="utf-8")
+    start = text.index(FENCE + "json stage1-findings\n") + len(
+        FENCE + "json stage1-findings\n"
+    )
+    end = text.index("\n" + FENCE, start)
+    data = json.loads(text[start:end])
+    data["research"] = _research()
+    report.write_text(text[:start] + json.dumps(data) + text[end:], encoding="utf-8")
     recorded = _cli(
         repo, "--record", "--review-report", printed.group(2), "--summary", "s"
     )
@@ -1277,8 +1335,93 @@ def test_stage1_print_template_to_stdout_is_a_valid_block(repo: Path) -> None:
     assert out.returncode == 0, out.stderr
     guard = _load_guard()
     block = guard._extract_findings_block("t.md", out.stdout, head, "x")
-    assert guard._check_findings_block("t.md", block, head)["open"] == 0
+    # the skeleton lists every route with a TODO placeholder, which the guard refuses until it is filled in
+    with pytest.raises(
+        RuntimeError,
+        match=r"research\[0\] \(route local\): query, result still the TODO",
+    ):
+        guard._check_findings_block("t.md", block, head)
+    data = json.loads(block)
+    assert [e["route"] for e in data["research"]] == list(guard.STAGE1_RESEARCH_ROUTES)
+    assert all(e["result"] == "TODO" for e in data["research"])
+    data["research"] = _research()
+    assert guard._check_findings_block("t.md", json.dumps(data), head)["open"] == 0
     assert _cli(repo, "--print-template", "--head", "abc").returncode == 1
+
+
+def test_stage1_research_is_required_with_a_migration_message(repo: Path) -> None:
+    guard = _load_guard()
+    data = _block(_head(repo), [])
+    del data["research"]
+    with pytest.raises(RuntimeError, match=r"\$\.research: required.*--print-template"):
+        _record(guard, repo, _report(data))
+
+
+def _research_fails(repo: Path, research: Any, match: str) -> None:
+    data = _block(_head(repo), [])
+    data["research"] = research
+    with pytest.raises(RuntimeError, match=match):
+        _record(_load_guard(), repo, _report(data))
+
+
+def test_stage1_research_gate_rules(repo: Path) -> None:
+    guard = _load_guard()
+    head = _head(repo)
+    assert _record(guard, repo, _report(_block(head, [])))["open"] == 0
+    # every route must be listed; extra routes are fine; duplicates are not
+    _research_fails(repo, _research()[:-1], r"missing route\(s\) github")
+    extra = [*_research(), {"route": "web-search", "query": "q", "result": "no-hit"}]
+    data = _block(head, [])
+    data["research"] = extra
+    assert _record(guard, repo, _report(data))["open"] == 0
+    _research_fails(repo, [*_research(), _research()[0]], r"local is listed twice")
+    # at least one used
+    _research_fails(
+        repo,
+        _research(local={"result": "not-applicable", "note": "docs only"}),
+        r"no entry has result `used`",
+    )
+    _research_fails(
+        repo, _research(local={"result": "no-hit"}), r"no entry has result `used`"
+    )
+    # failed and not-applicable need a note; used/no-hit/failed need a query
+    _research_fails(
+        repo,
+        _research(exa={"result": "failed", "query": "q", "note": None}),
+        r"note: required when result is failed",
+    )
+    _research_fails(
+        repo,
+        _research(exa={"note": "  "}),
+        r"note: required when result is not-applicable",
+    )
+    _research_fails(
+        repo, _research(local={"query": ""}), r"query: required when result is used"
+    )
+    _research_fails(
+        repo,
+        _research(exa={"result": "no-hit"}),
+        r"query: required when result is no-hit",
+    )
+    ok = _research(
+        exa={"result": "failed", "query": "q", "note": "401; fell back to ctx7"},
+        github={"result": "no-hit", "query": "issues about x"},
+    )
+    data["research"] = ok
+    assert _record(guard, repo, _report(data))["open"] == 0
+    # TODO placeholders anywhere are refused, and unknown fields / results are schema errors
+    _research_fails(
+        repo, _research(exa={"note": "TODO"}), r"route exa\): note still the TODO"
+    )
+    _research_fails(
+        repo, _research(exa={"result": "TODO"}), r"route exa\): result still the TODO"
+    )
+    _research_fails(
+        repo, _research(exa={"result": "skipped"}), r"result: must be one of"
+    )
+    _research_fails(repo, _research(exa={"bogus": 1}), r"bogus: unknown property")
+    _research_fails(repo, [], r"research: must have at least 1")
+    _research_fails(repo, "none", r"research: must be array")
 
 
 def test_stage1_validator_edge_cases_match_draft_2020_12(repo: Path) -> None:

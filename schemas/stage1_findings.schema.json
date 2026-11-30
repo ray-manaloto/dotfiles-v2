@@ -5,7 +5,7 @@
   "description": "The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "head", "reviewer", "rounds"],
+  "required": ["schema", "head", "reviewer", "research", "rounds"],
   "properties": {
     "schema": {
       "const": "dotfiles-v2/stage1-findings/1"
@@ -20,6 +20,15 @@
       "minLength": 1,
       "maxLength": 200
     },
+    "research": {
+      "type": "array",
+      "description": "The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one entry must be `used`. used/no-hit need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.",
+      "minItems": 1,
+      "maxItems": 40,
+      "items": {
+        "$ref": "#/$defs/ResearchEntry"
+      }
+    },
     "rounds": {
       "type": "array",
       "description": "One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.",
@@ -31,6 +40,33 @@
     }
   },
   "$defs": {
+    "ResearchEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "result"],
+      "properties": {
+        "route": {
+          "type": "string",
+          "description": "local (repo files/docs), history (session and git history), openwiki, ctx7 (Context7 via the ctx7 CLI), exa, firecrawl, last30days, github (issues/PRs/discussions/code), or an extra route you ran.",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"
+        },
+        "query": {
+          "type": "string",
+          "description": "What was searched or read. Required (non-empty) when result is used, no-hit or failed.",
+          "maxLength": 500
+        },
+        "result": {
+          "type": "string",
+          "description": "used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).",
+          "enum": ["used", "no-hit", "failed", "not-applicable"]
+        },
+        "note": {
+          "type": "string",
+          "description": "Required (non-empty) when result is failed or not-applicable.",
+          "maxLength": 1000
+        }
+      }
+    },
     "Severity": {
       "type": "string",
       "description": "critical, high and medium block a receipt until closed; low and nit never do.",

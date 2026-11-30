@@ -13,6 +13,41 @@ from pydantic import (
 )
 
 
+class Result(StrEnum):
+    """
+    used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).
+    """
+
+    USED = "used"
+    NO_HIT = "no-hit"
+    FAILED = "failed"
+    NOT_APPLICABLE = "not-applicable"
+
+
+class ResearchEntry(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    route: Annotated[StrictStr, Field(pattern="^[a-z0-9][a-z0-9_-]{0,39}$")]
+    """
+    local (repo files/docs), history (session and git history), openwiki, ctx7 (Context7 via the ctx7 CLI), exa, firecrawl, last30days, github (issues/PRs/discussions/code), or an extra route you ran.
+    """
+    query: Annotated[StrictStr | None, Field(max_length=500)] = None
+    """
+    What was searched or read. Required (non-empty) when result is used, no-hit or failed.
+    """
+    result: Result
+    """
+    used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).
+    """
+    note: Annotated[StrictStr | None, Field(max_length=1000)] = None
+    """
+    Required (non-empty) when result is failed or not-applicable.
+    """
+
+
 class Severity(StrEnum):
     """
     critical, high and medium block a receipt until closed; low and nit never do.
@@ -234,6 +269,10 @@ class Stage1Findings(BaseModel):
     Full 40-hex sha of the reviewed head; must equal the commit being recorded.
     """
     reviewer: Annotated[StrictStr, Field(max_length=200, min_length=1)]
+    research: Annotated[list[ResearchEntry], Field(max_length=40, min_length=1)]
+    """
+    The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one entry must be `used`. used/no-hit need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.
+    """
     rounds: Annotated[list[Round], Field(max_length=200, min_length=1)]
     """
     One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.

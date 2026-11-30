@@ -716,6 +716,23 @@ STAGE1_MAX_REPORT_BYTES = 1_000_000
 STAGE1_GUARD_CMD = "python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py"
 
 
+STAGE1_RESEARCH_ROUTES = (
+    "local",
+    "history",
+    "openwiki",
+    "ctx7",
+    "exa",
+    "firecrawl",
+    "last30days",
+    "github",
+)
+STAGE1_RESEARCH_MIGRATION = (
+    "Reports in the earlier stage1-findings format have no `research` array. The research gate "
+    "(AGENTS.md: run the routes and report `Research checked:`) is now machine-checked: add a top-level "
+    '`"research": [{"route", "query", "result": "used|no-hit|failed|not-applicable", "note"}]` with one entry for each '
+    f"of {', '.join(STAGE1_RESEARCH_ROUTES)}. Regenerate a skeleton with `{STAGE1_GUARD_CMD} --print-template "
+    "--head <sha> --review-report <new file>` and copy your findings over (docs/pr-shipping-protocol.md, Stage 1)"
+)
 STAGE1_LINE_SLACK = 20
 STAGE1_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", re.MULTILINE)
 STAGE1_MIGRATION = (
@@ -726,6 +743,68 @@ STAGE1_MIGRATION = (
     f"Regenerate a skeleton with `{STAGE1_GUARD_CMD} --print-template --head <sha> --review-report <new file>` "
     "and copy your findings over (docs/pr-shipping-protocol.md, Stage 1)"
 )
+
+
+def _research_todo_problems(research: Any) -> list[str]:
+    """`TODO` placeholders left by --print-template in `research` (checked before the schema for a clear message)."""
+    problems: list[str] = []
+    if not isinstance(research, list):
+        return problems
+    for idx, entry in enumerate(research):
+        if not isinstance(entry, dict):
+            continue
+        left = [
+            key
+            for key, val in entry.items()
+            if isinstance(val, str) and val.strip().upper().rstrip(".:!") == "TODO"
+        ]
+        if left:
+            problems.append(
+                f"$.research[{idx}] (route {entry.get('route')}): {', '.join(left)} still the TODO placeholder "
+                "from --print-template; fill it in"
+            )
+    return problems
+
+
+def _research_problems(research: list[dict[str, Any]]) -> list[str]:
+    """Semantic research-gate rules the schema cannot express (the entries already passed the schema)."""
+    problems: list[str] = []
+    seen: set[str] = set()
+    for idx, entry in enumerate(research):
+        where = f"$.research[{idx}]"
+        route, result = entry["route"], entry["result"]
+        if route in seen:
+            problems.append(f"{where}.route: {route} is listed twice")
+        seen.add(route)
+        if (
+            result in {"used", "no-hit", "failed"}
+            and not entry.get("query", "").strip()
+        ):
+            problems.append(
+                f"{where}.query: required when result is {result} (route {route})"
+            )
+        if result in {"failed", "not-applicable"} and not entry.get("note", "").strip():
+            why = (
+                "the error and what you did instead"
+                if result == "failed"
+                else "why the route cannot bear on this change"
+            )
+            problems.append(
+                f"{where}.note: required when result is {result}: say {why} (route {route})"
+            )
+    missing = [r for r in STAGE1_RESEARCH_ROUTES if r not in seen]
+    if missing:
+        problems.append(
+            f"$.research: missing route(s) {', '.join(missing)}; list every route (use result not-applicable "
+            "plus a note when one cannot bear on this change)"
+        )
+    if not any(e["result"] == "used" for e in research):
+        problems.append(
+            "$.research: no entry has result `used`; at least one route must have informed the work (reading the "
+            'files you changed counts: route "local", result "used"). A change that needs no research at all is not '
+            "expected to reach a review"
+        )
+    return problems
 
 
 def _safe_repo_path(path: str) -> bool:
@@ -868,7 +947,7 @@ def _fix_binding_problem(
 # Byte-for-byte copy of schemas/stage1_findings.schema.json (the canonical Draft 2020-12 schema); a test keeps
 # the two equal and checks `_schema_errors` against the real `jsonschema` library. The hook is stdlib-only.
 STAGE1_SCHEMA: dict[str, Any] = json.loads(
-    r"""{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://dotfiles-v2.local/schemas/stage1_findings.schema.json","title":"Stage1Findings","description":"The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.","type":"object","additionalProperties":false,"required":["schema","head","reviewer","rounds"],"properties":{"schema":{"const":"dotfiles-v2/stage1-findings/1"},"head":{"type":"string","description":"Full 40-hex sha of the reviewed head; must equal the commit being recorded.","pattern":"^[0-9a-f]{40}$"},"reviewer":{"type":"string","minLength":1,"maxLength":200},"rounds":{"type":"array","description":"One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Round"}}},"$defs":{"Severity":{"type":"string","description":"critical, high and medium block a receipt until closed; low and nit never do.","enum":["critical","high","medium","low","nit"]},"Round":{"type":"object","additionalProperties":false,"required":["round","findings"],"properties":{"round":{"type":"integer","minimum":1,"maximum":100000},"findings":{"type":"array","maxItems":1000,"items":{"$ref":"#/$defs/Finding"}}}},"Finding":{"description":"fixed needs file (or files) and sha; a null file (plus file_reason) is allowed only on low/nit; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither. file and lines are optional on rejected, deferred and open findings.","oneOf":[{"$ref":"#/$defs/FixedBlockingFinding"},{"$ref":"#/$defs/FixedMinorFinding"},{"$ref":"#/$defs/ReasonedFinding"},{"$ref":"#/$defs/OpenFinding"}]},"ReasonedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","reason"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"enum":["rejected","deferred"]},"reason":{"type":"string","minLength":1,"maxLength":1000},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"OpenFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"open"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"File":{"description":"Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file. A fixed critical/high/medium finding may not be null (use `files`); a fixed low/nit null needs `file_reason`.","oneOf":[{"type":"string","minLength":1,"maxLength":500},{"const":null}]},"Lines":{"type":"array","description":"Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":10000000}},"Sha":{"type":"string","pattern":"^[0-9a-f]{7,40}$"},"FixShas":{"description":"One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.","oneOf":[{"$ref":"#/$defs/Sha"},{"type":"array","minItems":1,"maxItems":10,"items":{"$ref":"#/$defs/Sha"}}]},"Files":{"type":"array","description":"Cross-cutting fix: every listed repo-relative path (same rules as `file`) must be changed by the cited sha(s), and every cited sha must change at least one of them. Use instead of `file`; not combinable with `file` or `lines`.","minItems":1,"maxItems":20,"items":{"type":"string","minLength":1,"maxLength":500}},"BlockingSeverity":{"type":"string","description":"critical, high and medium: a fixed finding of this severity must name its location.","enum":["critical","high","medium"]},"MinorSeverity":{"type":"string","description":"low and nit: a fixed finding of this severity may use a null file plus file_reason.","enum":["low","nit"]},"FilePath":{"type":"string","description":"A repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head.","minLength":1,"maxLength":500},"FixedBlockingFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/BlockingSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/FilePath"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed critical/high/medium finding: `file` must be a path (never null); use `files` for a cross-cutting fix."},"FixedMinorFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/MinorSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed low/nit finding: `file` may be null when `file_reason` says why no single file applies."}}}"""
+    r"""{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://dotfiles-v2.local/schemas/stage1_findings.schema.json","title":"Stage1Findings","description":"The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.","type":"object","additionalProperties":false,"required":["schema","head","reviewer","research","rounds"],"properties":{"schema":{"const":"dotfiles-v2/stage1-findings/1"},"head":{"type":"string","description":"Full 40-hex sha of the reviewed head; must equal the commit being recorded.","pattern":"^[0-9a-f]{40}$"},"reviewer":{"type":"string","minLength":1,"maxLength":200},"research":{"type":"array","description":"The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one entry must be `used`. used/no-hit need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.","minItems":1,"maxItems":40,"items":{"$ref":"#/$defs/ResearchEntry"}},"rounds":{"type":"array","description":"One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Round"}}},"$defs":{"ResearchEntry":{"type":"object","additionalProperties":false,"required":["route","result"],"properties":{"route":{"type":"string","description":"local (repo files/docs), history (session and git history), openwiki, ctx7 (Context7 via the ctx7 CLI), exa, firecrawl, last30days, github (issues/PRs/discussions/code), or an extra route you ran.","pattern":"^[a-z0-9][a-z0-9_-]{0,39}$"},"query":{"type":"string","description":"What was searched or read. Required (non-empty) when result is used, no-hit or failed.","maxLength":500},"result":{"type":"string","description":"used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).","enum":["used","no-hit","failed","not-applicable"]},"note":{"type":"string","description":"Required (non-empty) when result is failed or not-applicable.","maxLength":1000}}},"Severity":{"type":"string","description":"critical, high and medium block a receipt until closed; low and nit never do.","enum":["critical","high","medium","low","nit"]},"Round":{"type":"object","additionalProperties":false,"required":["round","findings"],"properties":{"round":{"type":"integer","minimum":1,"maximum":100000},"findings":{"type":"array","maxItems":1000,"items":{"$ref":"#/$defs/Finding"}}}},"Finding":{"description":"fixed needs file (or files) and sha; a null file (plus file_reason) is allowed only on low/nit; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither. file and lines are optional on rejected, deferred and open findings.","oneOf":[{"$ref":"#/$defs/FixedBlockingFinding"},{"$ref":"#/$defs/FixedMinorFinding"},{"$ref":"#/$defs/ReasonedFinding"},{"$ref":"#/$defs/OpenFinding"}]},"ReasonedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","reason"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"enum":["rejected","deferred"]},"reason":{"type":"string","minLength":1,"maxLength":1000},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"OpenFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"open"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"File":{"description":"Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file. A fixed critical/high/medium finding may not be null (use `files`); a fixed low/nit null needs `file_reason`.","oneOf":[{"type":"string","minLength":1,"maxLength":500},{"const":null}]},"Lines":{"type":"array","description":"Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":10000000}},"Sha":{"type":"string","pattern":"^[0-9a-f]{7,40}$"},"FixShas":{"description":"One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.","oneOf":[{"$ref":"#/$defs/Sha"},{"type":"array","minItems":1,"maxItems":10,"items":{"$ref":"#/$defs/Sha"}}]},"Files":{"type":"array","description":"Cross-cutting fix: every listed repo-relative path (same rules as `file`) must be changed by the cited sha(s), and every cited sha must change at least one of them. Use instead of `file`; not combinable with `file` or `lines`.","minItems":1,"maxItems":20,"items":{"type":"string","minLength":1,"maxLength":500}},"BlockingSeverity":{"type":"string","description":"critical, high and medium: a fixed finding of this severity must name its location.","enum":["critical","high","medium"]},"MinorSeverity":{"type":"string","description":"low and nit: a fixed finding of this severity may use a null file plus file_reason.","enum":["low","nit"]},"FilePath":{"type":"string","description":"A repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head.","minLength":1,"maxLength":500},"FixedBlockingFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/BlockingSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/FilePath"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed critical/high/medium finding: `file` must be a path (never null); use `files` for a cross-cutting fix."},"FixedMinorFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/MinorSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed low/nit finding: `file` may be null when `file_reason` says why no single file applies."}}}"""
 )
 
 
@@ -1159,6 +1238,17 @@ def _check_findings_block(
     except (ValueError, RecursionError) as exc:
         msg = f"--review-report {rel}: $: the stage1-findings block is not valid JSON ({exc})"
         raise RuntimeError(msg) from None
+    if isinstance(data, dict) and "research" not in data:
+        msg = (
+            f"--review-report {rel}: $.research: required. {STAGE1_RESEARCH_MIGRATION}"
+        )
+        raise RuntimeError(msg)
+    todo = _research_todo_problems(
+        data.get("research") if isinstance(data, dict) else None
+    )
+    if todo:
+        msg = f"--review-report {rel}: {'; '.join(todo[:8])}"
+        raise RuntimeError(msg)
     problems = _schema_errors(data, STAGE1_SCHEMA, "$", STAGE1_SCHEMA)
     if problems:
         shown = "; ".join(problems[:8]) + (
@@ -1183,6 +1273,10 @@ def _check_findings_block(
             f"--review-report {rel}: $.head is {data['head']} but the commit being recorded is {commit_sha}; "
             "review and record the same head"
         )
+        raise RuntimeError(msg)
+    problems = _research_problems(data["research"])
+    if problems:
+        msg = f"--review-report {rel}: the research gate is not met: {'; '.join(problems[:8])}"
         raise RuntimeError(msg)
     problems = []
     latest: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -1260,6 +1354,10 @@ def _findings_template(head: str) -> str:
         "schema": STAGE1_FORMAT_ID,
         "head": head,
         "reviewer": "independent read-only reviewer (edit me)",
+        "research": [
+            {"route": route, "query": "TODO", "result": "TODO", "note": ""}
+            for route in STAGE1_RESEARCH_ROUTES
+        ],
         "rounds": [{"round": 1, "findings": []}],
     }
     return (
@@ -1271,6 +1369,12 @@ def _findings_template(head: str) -> str:
         f'"sha": "<fixed only: commit or [commits] that touch file>", '
         f'"reason": "<rejected/deferred only>"}}; a fixed finding needs `file` or `files` (null only for low/nit), `lines` is optional, '
         f"and a fix commit must touch `file`. Keep the same id in later rounds.\n\n"
+        f"Research gate: replace every `TODO` in `research` (the guard refuses a TODO). Per route, `result` is "
+        f'"used" (informed the work; needs `query`), "no-hit" (ran, nothing relevant; needs `query`), "failed" (errored; '
+        f'needs `note` with the error) or "not-applicable" (needs `note` saying why). At least one route must be '
+        f'"used"; reading the files you changed counts as route `local`. Routes: local = repo files/docs, '
+        f"history = session/git history, openwiki, ctx7 = Context7 via the ctx7 CLI, exa, firecrawl, last30days, "
+        f"github = issues/PRs/discussions/code.\n\n"
         f"```{STAGE1_BLOCK_INFO}\n{json.dumps(block, indent=2)}\n```\n"
     )
 

@@ -83,6 +83,20 @@ ambiguous and has produced live settings without owner approval.
         shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not. A fix made before a later rename can satisfy `lines` only by citing the pre-rename path.
         Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
         points at `--print-template`; so is a fixed critical/high/medium finding with `"file": null`.
+      **Research gate (`research`, required).** The block carries a top-level `research` array, the
+      machine-checked form of the `Research checked:` line. Each entry is `{"route", "query", "result", "note"}`:
+      - `route`: all eight must appear exactly once: `local` (repo files/docs), `history` (session/git history),
+        `openwiki`, `ctx7` (Context7 via the `ctx7` CLI), `exa`, `firecrawl`, `last30days`, `github`
+        (issues/PRs/discussions/code). Extra routes you ran may be added (`^[a-z0-9][a-z0-9_-]*$`).
+      - `result`: `used` (informed the work), `no-hit` (ran, nothing relevant), `failed` (errored), or
+        `not-applicable` (cannot bear on this change).
+      - Rules: at least one entry is `used` (reading the files you changed counts: `local`); `used`/`no-hit`/`failed`
+        need a `query`; `failed` and `not-applicable` need a `note` (the error and what you did instead, or why the
+        route cannot bear on this change). So a docs-only or tiny change is `local` used plus seven one-line
+        `not-applicable` entries; an all-`not-applicable` list is refused. `--print-template` emits every route with
+        `"query": "TODO", "result": "TODO"`, and the guard refuses a `TODO` until it is replaced. A report with no
+        `research` is refused with a migration message pointing at `--print-template`. The guard checks the
+        report is complete, not that the research was thorough; the reviewer and PR body are still where quality is judged.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).
