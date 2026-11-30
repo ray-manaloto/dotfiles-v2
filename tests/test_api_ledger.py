@@ -1007,3 +1007,132 @@ def test_run_task_forwards_an_explicitly_empty_group(tmp_path, group, rc) -> Non
     assert proc.returncode == rc, proc.stderr
     if rc:
         assert "--group is empty" in proc.stderr
+
+
+def test_settle_above_reservation_is_recorded_and_flagged(
+    tmp_path, caps_file, capsys
+) -> None:
+    """A provider cost above the reserved budget is recorded truthfully and warned about (never clamped)."""
+    rc = cli.main(
+        [
+            "run",
+            "--pool",
+            "openai",
+            "--budget-usd",
+            "0.5",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            *child(tmp_path, "0.61"),
+        ]
+    )
+    err = capsys.readouterr().err
+    assert rc == 0
+    assert "over its $0.5000 reservation by $0.1100" in err
+    spend = Ledger(tmp_path / "s").spend(CAPS)
+    openai = next(p for p in spend if p.pool == ApiPool.OPENAI)
+    assert (openai.settled_usd, openai.reserved_usd) == (0.61, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("budget", "cost"), [("0.5", "0.5"), ("0.3", "0.30000000000000004")]
+)
+def test_settle_within_reservation_has_no_overrun_warning(
+    tmp_path, caps_file, capsys, budget, cost
+) -> None:
+    rc = cli.main(
+        [
+            "run",
+            "--pool",
+            "openai",
+            "--budget-usd",
+            budget,
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            *child(tmp_path, cost),
+        ]
+    )
+    assert rc == 0
+    assert "reservation by" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("ending", "rc_want"),
+    [("sys.exit(1)", 1), ("os.kill(os.getpid(), signal.SIGTERM)", 128 + 15)],
+)
+def test_failed_child_report_above_budget_raises_the_charge(
+    tmp_path, caps_file, capsys, ending, rc_want
+) -> None:
+    """A failed or killed run's report may raise the charge above its budget (never lower it)."""
+    rc = cli.main(
+        [
+            "run",
+            "--pool",
+            "openai",
+            "--budget-usd",
+            "2",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import os, signal, sys; "
+            "open(os.environ['API_LEDGER_SETTLE_FILE'],'w').write('{\"usd\": 2.3}'); "
+            + ending,
+        ]
+    )
+    err = capsys.readouterr().err
+    assert rc == rc_want
+    assert "settled $2.3000 (provider)" in err
+    assert "over its $2.0000 reservation by $0.3000" in err
+
+
+@pytest.mark.parametrize("also_failed", [False, True])
+def test_api_review_reports_cost_when_claude_stops_at_its_budget(
+    tmp_path, monkeypatch, also_failed
+) -> None:
+    """claude bills the turn that crosses --max-budget-usd, so that cost must still reach the ledger."""
+    from api_runner import cli as review_cli
+    from dotfiles_py.generated.api_runner_schema import (
+        ApiRunnerErrorCode,
+        ApiRunnerErrorEntry,
+        ApiRunnerModel,
+        ApiRunnerResponse,
+        ApiRunnerUsage,
+    )
+
+    target = tmp_path / "settle.json"
+    monkeypatch.setenv("API_LEDGER_SETTLE_FILE", str(target))
+    resp = ApiRunnerResponse(
+        mode="review",
+        model=ApiRunnerModel.SONNET,
+        cwd="/",
+        dry_run=False,
+        argv=[],
+        usage=ApiRunnerUsage(total_cost_usd=2.3, num_turns=3, duration_ms=1),
+        timestamp="20261129T000000.000000000+0000",
+        timestamp_unix_ns=1,
+        errors=[
+            ApiRunnerErrorEntry(
+                code=ApiRunnerErrorCode.ERR_BUDGET_EXCEEDED,
+                message="error_max_budget_usd",
+            ),
+            *(
+                [ApiRunnerErrorEntry(code=ApiRunnerErrorCode.ERR_MODEL_ERROR)]
+                if also_failed
+                else []
+            ),
+        ],
+        returns=[],
+    )
+    review_cli._report_cost(resp, None)
+    assert ledger.read_settle_report(target) == 2.3

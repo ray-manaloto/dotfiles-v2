@@ -223,7 +223,7 @@ def _task(*args: str) -> subprocess.CompletedProcess[str]:
 def test_task_validates_inputs_before_any_network_call(tmp_path) -> None:
     assert _task("usage_pr=abc").returncode == 2
     low = _task("usage_pr=7", "usage_budget_usd=0.4")
-    assert low.returncode == 2 and "at least 0.50" in low.stderr
+    assert low.returncode == 2 and "at least 0.62" in low.stderr
     (tmp_path / "ro").mkdir(mode=0o555)
     bad = _task("usage_pr=7", f"usage_out={tmp_path / 'ro/f.json'}")
     assert bad.returncode == 2 and "--out must be" in bad.stderr
@@ -272,7 +272,9 @@ def test_budget_floor_covers_the_reviewer_worst_case(review) -> None:
     ) * price_in + review.MAX_OUTPUT_TOKENS * price_out
     decisions = review.triage.MAX_REQUEST_BYTES * review.PRICES[review.triage.MODEL][0]
     worst = review.MAX_REVIEW_CHUNKS * (per_chunk + decisions) / 1_000_000
-    assert worst <= floor
+    # The ledger settles at the metered cost times replay.SETTLE_MARGIN, so the floor must cover
+    # the margined worst case or a worst-case run settles above its own reservation.
+    assert round(worst * replay.SETTLE_MARGIN + 1e-6, 6) <= floor
 
 
 GOOD_RUN = {
@@ -300,6 +302,28 @@ esac
 """
 
 
+def _example_task(tmp_path: Path) -> tuple[Path, Path]:
+    """Install FAKE_GH in a bin dir and a copy of the task aimed at example/repo.
+
+    The copy resolves repo_root from its own location, so point it back at the checkout.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    text = TASK.read_text().replace(
+        'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
+    )
+    script = tmp_path / "triage"
+    script.write_text(
+        text.replace(
+            'repo_root="$(cd "${script_dir}/../.." && pwd -P)"', f'repo_root="{ROOT}"'
+        )
+    )
+    return bin_dir, script
+
+
 @pytest.mark.parametrize(
     ("fail_on", "step"),
     [
@@ -321,11 +345,7 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
 ) -> None:
     # "^never$" keeps every call working but gives the artifact a run from another workflow.
     run_json = {"path": ".github/workflows/other.yml"} if fail_on == "^never$" else None
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    gh = bin_dir / "gh"
-    gh.write_text(FAKE_GH)
-    gh.chmod(0o755)
+    bin_dir, script = _example_task(tmp_path)
     base, head = "b" * 40, "a" * 40
     name = f"openai-review-auto-7-{base}-{head}-ready"
     artifact = json.dumps(
@@ -362,22 +382,13 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
         "ZIP": str(tmp_path / "missing.zip"),
         "CLOSED_PR": str(tmp_path / "closed.json"),
     }
-    text = TASK.read_text().replace(
-        'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
-    )
-    script = tmp_path / "triage"
-    # The copy resolves repo_root from its own location; point it back at the checkout.
-    script.write_text(
-        text.replace(
-            'repo_root="$(cd "${script_dir}/../.." && pwd -P)"', f'repo_root="{ROOT}"'
-        )
-    )
     proc = subprocess.run(
         ["bash", str(script)], env=env, capture_output=True, text=True, check=False
     )
     assert f"{step}; reviewing locally (dry run, no OpenAI request)" in proc.stdout, (
         proc.stderr
     )
+    assert proc.stdout.count("reviewing locally") == 1
     # Reached the local path: the collect pass declined the (now closed) PR without spending.
     assert proc.returncode == 3 and "nothing spent" in proc.stdout
 
@@ -424,12 +435,7 @@ def test_summarize_refuses_a_malformed_file(tmp_path) -> None:
 def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
     tmp_path, tamper
 ) -> None:
-
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    gh = bin_dir / "gh"
-    gh.write_text(FAKE_GH)
-    gh.chmod(0o755)
+    bin_dir, script = _example_task(tmp_path)
     base, head = "b" * 40, "a" * 40
     name = f"openai-review-auto-7-{base}-{head}-ready"
     created = "2026-11-29T10:00:00Z"
@@ -461,14 +467,6 @@ def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
                 | tamper
             ),
         )
-    text = TASK.read_text().replace(
-        'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
-    )
-    text = text.replace(
-        'repo_root="$(cd "${script_dir}/../.." && pwd -P)"', f'repo_root="{ROOT}"'
-    )
-    script = tmp_path / "triage"
-    script.write_text(text)
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "HOME": str(tmp_path),
@@ -544,3 +542,34 @@ def test_summarize_refuses_a_malformed_omitted_count(tmp_path) -> None:
     for bad in ("3", -1, True, 1.5):
         path.write_text(json.dumps({"findings": [], "omitted": bad}))
         assert replay.summarize(path) == 2
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "cost"),
+    [("true", "dry run, no OpenAI request"), ("false", "paid, up to $1.0")],
+)
+def test_local_flag_prints_the_cost_line_once(tmp_path, dry_run, cost) -> None:
+    # --local skips the CI lookup, so any artifact or run call fails loudly; the collect pass
+    # then declines the (now closed) PR at $0, so the paid variant spends nothing.
+    bin_dir, script = _example_task(tmp_path)
+    (tmp_path / "closed.json").write_text(json.dumps(pr("closed")))
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "usage_pr": "7",
+        "usage_local": "true",
+        "usage_dry_run": dry_run,
+        "FAIL_ON": "actions/",
+        "BASE": "b" * 40,
+        "HEAD": "a" * 40,
+        "CLOSED_PR": str(tmp_path / "closed.json"),
+    }
+    proc = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, check=False
+    )
+    line = f"--local; reviewing locally ({cost})"
+    assert proc.stdout.count(line) == 1, (proc.stdout, proc.stderr)
+    assert proc.stdout.count("reviewing locally") == 1
+    assert "CI review lookup" not in proc.stdout + proc.stderr
+    assert proc.returncode == 3 and "nothing spent" in proc.stdout
