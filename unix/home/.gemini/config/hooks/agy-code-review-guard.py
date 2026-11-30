@@ -1494,6 +1494,9 @@ def _stage2_mask(command: str) -> str:
                 i += 1
             else:
                 out.append("_" if ch != "\n" else ch)
+        elif ch == "\\" and i + 1 < len(command):
+            out.append("__")
+            i += 1
         elif ch in "'\"":
             quote = ch
             out.append(ch)
@@ -1523,7 +1526,7 @@ def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
     for m in re.finditer(r"\|\|", last_stmt):
         rhs = last_stmt[m.end() :]
         if not re.search(
-            r"\bexit\s+(?:[1-9]\d*|\$)|\bexit\s*(?:$|;|\})|\breturn\s+[1-9]|\bfalse\b",
+            r"\bexit\s+(?:[1-9]\d*|\$|\"_)|\bexit\s*(?:$|;|\})|\breturn\s+[1-9]|\bfalse\b",
             rhs,
         ):
             return "reject", (

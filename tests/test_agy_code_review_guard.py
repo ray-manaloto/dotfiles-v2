@@ -1641,6 +1641,8 @@ def test_stage2_classifies_real_checks_after_an_echo_as_verifiers(
         ('pytest || echo "exit 1"', "reject"),
         ("pytest || echo ok # false", "reject"),
         ('pytest; echo "a;b"', "reject"),
+        ('pytest \\"; true', "reject"),
+        ('pytest || exit "$?"', "verifier"),
     ],
 )
 def test_stage2_ignores_quoted_operators_and_comments(
