@@ -818,7 +818,9 @@ def _redirect_targets(command: str) -> list[tuple[str, bool] | None]:
                 end = text.find("'", k + 1)
                 end = n if end == -1 else end
                 word.append(text[k + 1 : end])
-                special = special or any(c in SPECIAL_TARGET_CHARS for c in word[-1])
+                special = special or any(
+                    c in SPECIAL_TARGET_CHARS or c in "$`" for c in word[-1]
+                )  # a literal `$`/backquote: the shell keeps it, dcg refuses it
                 quoted += 1
                 k = end + 1
             elif ch == '"':
@@ -875,10 +877,11 @@ def find_home_truncate(command: str, home: str | None = None) -> tuple[str, str]
             raw = os.path.expanduser(target)  # `~user/...`; dcg blocks it too
         else:
             raw = target
+        # dcg drops a trailing `/.` and trailing slashes, then applies the rule.
+        while len(raw) > 2 and raw.endswith("/."):
+            raw = raw[:-2]
         if len(raw) > 1 and raw.endswith("/"):
-            raw = (
-                raw.rstrip("/") or "/"
-            )  # dcg strips a trailing slash, then applies the rule
+            raw = raw.rstrip("/") or "/"
         if not raw.startswith("/"):
             continue  # relative (or unknown `~user`): dcg allows a relative target
         norm = os.path.normpath(raw)
