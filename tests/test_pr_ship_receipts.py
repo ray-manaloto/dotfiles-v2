@@ -223,3 +223,5 @@ def test_table_parser_and_ancestor_free_repo_pass() -> None:
         == 0
     )
     assert mod.errors_table_rows("# nothing\n") is None
+    sub = "## Errors Encountered\n| a | b |\n|---|---|\n### Sub\n| x | y |\n"
+    assert mod.errors_table_rows(sub) == 1  # a ### sub-heading does not end the section

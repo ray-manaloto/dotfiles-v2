@@ -238,7 +238,7 @@ def errors_table_rows(text: str) -> int | None:
     header_seen = False
     for ln in lines[start + 1 :]:
         s = ln.strip()
-        if s.startswith("#"):
+        if re.match(r"^#{1,2}\s", s):
             break
         if not s.startswith("|"):
             continue
