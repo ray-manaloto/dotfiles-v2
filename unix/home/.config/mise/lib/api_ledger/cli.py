@@ -182,12 +182,11 @@ def run_cmd(
         for s, h in old.items():
             signal.signal(s, h)
 
-    # Trust a cost report only from a child that ran and exited cleanly; otherwise charge the budget.
-    reported = (
-        read_settle_report(settle_file)
-        if child is not None and exit_code == 0
-        else None
-    )
+    # Trust a cost report as-is only from a child that ran and exited cleanly. A failed child is
+    # charged the budget, unless its report is higher: that can only raise the charge, never lower it.
+    reported = read_settle_report(settle_file) if child is not None else None
+    if reported is not None and exit_code != 0 and not reported > budget_usd:
+        reported = None
     with contextlib.suppress(OSError):
         settle_file.unlink(missing_ok=True)
     if child is None:

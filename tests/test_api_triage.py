@@ -274,7 +274,7 @@ def test_budget_floor_covers_the_reviewer_worst_case(review) -> None:
     worst = review.MAX_REVIEW_CHUNKS * (per_chunk + decisions) / 1_000_000
     # The ledger settles at the metered cost times replay.SETTLE_MARGIN, so the floor must cover
     # the margined worst case or a worst-case run settles above its own reservation.
-    assert worst * replay.SETTLE_MARGIN <= floor
+    assert round(worst * replay.SETTLE_MARGIN + 1e-6, 6) <= floor
 
 
 GOOD_RUN = {

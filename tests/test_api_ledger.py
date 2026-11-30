@@ -1036,22 +1036,77 @@ def test_settle_above_reservation_is_recorded_and_flagged(
     assert (openai.settled_usd, openai.reserved_usd) == (0.61, 0.0)
 
 
+@pytest.mark.parametrize(
+    ("budget", "cost"), [("0.5", "0.5"), ("0.3", "0.30000000000000004")]
+)
 def test_settle_within_reservation_has_no_overrun_warning(
-    tmp_path, caps_file, capsys
+    tmp_path, caps_file, capsys, budget, cost
 ) -> None:
-    cli.main(
+    rc = cli.main(
         [
             "run",
             "--pool",
             "openai",
             "--budget-usd",
-            "0.5",
+            budget,
             "--caps",
             str(caps_file),
             "--state-dir",
             str(tmp_path / "s"),
             "--",
-            *child(tmp_path, "0.5"),
+            *child(tmp_path, cost),
         ]
     )
+    assert rc == 0
     assert "reservation by" not in capsys.readouterr().err
+
+
+def test_failed_child_report_above_budget_raises_the_charge(
+    tmp_path, caps_file, capsys
+) -> None:
+    """A failed run's report may raise the charge above its budget (never lower it), and is flagged."""
+    cmd = [
+        sys.executable,
+        "-I",
+        "-B",
+        "-c",
+        "import os, sys; open(os.environ['API_LEDGER_SETTLE_FILE'],'w').write('{\"usd\": 2.3}'); sys.exit(1)",
+    ]
+    rc, out = _run(tmp_path, caps_file, capsys, "openai", 2, cmd)
+    assert rc == 1 and out["actual_usd"] == 2.3 and out["cost_source"] == "provider"
+
+
+def test_api_review_reports_cost_when_claude_stops_at_its_budget(
+    tmp_path, monkeypatch
+) -> None:
+    """claude bills the turn that crosses --max-budget-usd, so that cost must still reach the ledger."""
+    from api_runner import cli as review_cli
+    from dotfiles_py.generated.api_runner_schema import (
+        ApiRunnerErrorCode,
+        ApiRunnerErrorEntry,
+        ApiRunnerModel,
+        ApiRunnerResponse,
+        ApiRunnerUsage,
+    )
+
+    target = tmp_path / "settle.json"
+    monkeypatch.setenv("API_LEDGER_SETTLE_FILE", str(target))
+    resp = ApiRunnerResponse(
+        mode="review",
+        model=ApiRunnerModel.SONNET,
+        cwd="/",
+        dry_run=False,
+        argv=[],
+        usage=ApiRunnerUsage(total_cost_usd=2.3, num_turns=3, duration_ms=1),
+        timestamp="20261129T000000.000000000+0000",
+        timestamp_unix_ns=1,
+        errors=[
+            ApiRunnerErrorEntry(
+                code=ApiRunnerErrorCode.ERR_BUDGET_EXCEEDED,
+                message="error_max_budget_usd",
+            )
+        ],
+        returns=[],
+    )
+    review_cli._report_cost(resp, None)
+    assert ledger.read_settle_report(target) == 2.3
