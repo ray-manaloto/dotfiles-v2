@@ -140,7 +140,7 @@
   ],
   packageRules: [
     {
-      description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Until #48216 ships in the Renovate release in use, `mise run deps:apt-pin` (on demand and via the scheduled update pipeline from the update-egm plan) is the bump path; remove this rule once #48216 ships.",
+      description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Remove this rule once #48216 ships in the Renovate release in use.",
       matchDatasources: ["deb"],
       enabled: false,
     },

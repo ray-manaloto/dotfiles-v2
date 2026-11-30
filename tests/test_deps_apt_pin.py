@@ -816,17 +816,19 @@ def test_cli_mixed_valid_and_unknown_package_fails_before_resolving_or_writing(
     orig_body = '[bootstrap.packages]\n"apt:zsh" = "latest"\n"apt:curl" = "8.20.0-2ubuntu11.1"\n'
     cfg_path = _write_min_repo(tmp_path, orig_body)
 
-    def fail_if_called(**kwargs):
+    def fail_if_called(*args, **kwargs):
         raise AssertionError(
-            "resolve_for_spans must not run when --package has an unknown selector"
+            "Pass 2 helpers must not run when Pass 1 pre-validation fails"
         )
 
-    monkeypatch.setattr("deps_apt_pin.cli.probe_apt_cache_url", lambda: None)
-    monkeypatch.setattr("deps_apt_pin.cli.find_ca_bundle", lambda: None)
+    monkeypatch.setattr("deps_apt_pin.cli.probe_apt_cache_url", fail_if_called)
+    monkeypatch.setattr("deps_apt_pin.cli.find_ca_bundle", fail_if_called)
     monkeypatch.setattr("deps_apt_pin.cli.resolve_for_spans", fail_if_called)
 
     resp = run_apt_pin(tmp_path, packages=["zsh", "nonexistent"], check_only=False)
     assert resp.rc == 2
+    assert resp.items == []
+    assert resp.apt_cache_used is False
     assert resp.summary.files_modified == 0
     assert resp.errors[0].code == AptPinErrorCode.ERR_INVALID_INPUT
     assert "nonexistent" in (resp.errors[0].message or "")
@@ -846,10 +848,18 @@ def test_invalid_utf8_and_doctor_inline_table_parity(
     )
     cfg_path.write_bytes(b"\xff\xfe[bootstrap.packages]\n")
 
-    monkeypatch.setattr("deps_apt_pin.cli.probe_apt_cache_url", lambda: None)
-    monkeypatch.setattr("deps_apt_pin.cli.find_ca_bundle", lambda: None)
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError(
+            "Pass 2 helpers must not run when Pass 1 config read/parse fails"
+        )
+
+    monkeypatch.setattr("deps_apt_pin.cli.probe_apt_cache_url", fail_if_called)
+    monkeypatch.setattr("deps_apt_pin.cli.find_ca_bundle", fail_if_called)
+    monkeypatch.setattr("deps_apt_pin.cli.resolve_for_spans", fail_if_called)
     resp = run_apt_pin(tmp_path, check_only=False)
     assert resp.rc == 2
+    assert resp.items == []
+    assert resp.apt_cache_used is False
     assert resp.errors[0].code == AptPinErrorCode.ERR_IO_FAILURE
 
     doctor_mod = _load_doctor_checks()
