@@ -275,7 +275,7 @@ def main():
                 requests,
                 estimate,
                 retry_reserved=args.retry_reserved,
-                pipeline=pin.current(ROOT),
+                pipeline=None if (cache / "batch.json").exists() else pin.current(ROOT),
             )
             return
         try:

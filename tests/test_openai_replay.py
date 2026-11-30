@@ -596,3 +596,16 @@ def test_pin_heals_partial_materialisation_and_rejects_malformed_pins(
     )
     with pytest.raises(RuntimeError, match="malformed"):
         pin.resolve(root, cache)
+
+
+def test_pin_heals_content_corrupted_materialisation(
+    tmp_path, monkeypatch, replay_modules
+):
+    root, first, pin = pipeline_repo(tmp_path, monkeypatch)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "batch.json").write_text(json.dumps({"pipeline": first}), encoding="utf-8")
+    directory = pin.resolve(root, cache)
+    (directory / "review.py").write_text("tampered\n", encoding="utf-8")
+
+    assert pin.digest(pin.resolve(root, cache)) == first["digest"]

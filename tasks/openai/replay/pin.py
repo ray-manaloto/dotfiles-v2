@@ -33,9 +33,10 @@ SHA = re.compile(r"[0-9a-f]{40}")
 LEGACY_HINT = (
     "The replay cache predates pipeline pinning (batch.json has no 'pipeline'). "
     "Rerun the cache-only phase with --pipeline-revision <sha> naming the commit "
-    "that built the Batch requests; a bisect found df86a0d as the last matching "
-    "commit for the historical cache. The replay code in tasks/openai/replay is not pinned. The request digest then verifies the choice "
-    "and the pin is recorded in batch.json."
+    "that built the Batch requests (a bisect found df86a0d as the last matching "
+    "commit for the historical cache). The request digest verifies the choice and "
+    "the pin is then recorded in batch.json. Only the review pipeline files are "
+    "pinned, not the replay code in tasks/openai/replay."
 )
 
 
@@ -105,7 +106,7 @@ def materialise(root, cache, sha, expected=None):
             f"`git fetch origin {sha}`, then retry."
         ) from None
     target = Path(cache) / "pipeline" / sha
-    if not valid(target):
+    if expected is None or not valid(target, expected):
         parent = target.parent
         parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=f".{sha[:12]}.", dir=parent))
@@ -136,12 +137,11 @@ def materialise(root, cache, sha, expected=None):
     return target
 
 
-def valid(directory):
+def valid(directory, expected):
     try:
-        digest(directory)
+        return digest(directory) == expected
     except RuntimeError:
         return False
-    return True
 
 
 def checked_pin(value):
@@ -166,7 +166,10 @@ def resolve(root, cache, revision=None):
         raise RuntimeError(
             "No batch.json in the replay cache; run the submit phase first."
         )
-    pinned = json.loads(receipt.read_text(encoding="utf-8")).get("pipeline")
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise RuntimeError("batch.json is malformed.")
+    pinned = data.get("pipeline")
     if pinned is None:
         if revision is None:
             raise RuntimeError(LEGACY_HINT)
