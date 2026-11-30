@@ -46,6 +46,7 @@ printf -v live_cmd 'env PC_HUB_TELEMETRY_ALLOWED=%q /bin/bash -euo pipefail' "${
 live_check="$(
 	ssh -o BatchMode=yes -o ConnectTimeout=5 "${host}" "${live_cmd}" <<'REMOTE_DOC' || printf '{"ok": false, "errors": ["live probe over ssh failed"]}'
 python3 - <<'PY'
+import base64
 import json
 import os
 import subprocess
@@ -102,6 +103,12 @@ if running & set(allowed):
     got = status_of("http://127.0.0.1:8880/grafana/")
     if got != 401:
         errs.append(f"Caddy /grafana/ without Tailscale-User-Login expected 401, got {got}")
+    if "pc-hub-lgtm" in running:
+        # An unset PC_HUB_GRAFANA_ADMIN_PASSWORD leaves the image default; it must never work.
+        default_auth = {"Authorization": "Basic " + base64.b64encode(b"admin:admin").decode()}
+        got = status_of("http://127.0.0.1:13000/grafana/api/search", headers=default_auth)
+        if got != 401:
+            errs.append(f"Grafana default admin/admin credential expected 401, got {got}")
 
 # Confirm /beszel/ rejects requests missing Tailscale-User-Login (401), while /beszel/api/beszel/agent-connect is NOT blocked by 401.
 try:

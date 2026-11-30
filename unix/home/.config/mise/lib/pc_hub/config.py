@@ -103,7 +103,7 @@ TELEMETRY_ALLOWLIST: dict[str, dict[str, Any]] = {
 # Grafana settings that must hold for the lgtm service (anonymous Admin is the image default).
 LGTM_REQUIRED_ENV = (
     "GF_AUTH_ANONYMOUS_ENABLED: 'false'",
-    "GF_SECURITY_ADMIN_PASSWORD: ${PC_HUB_GRAFANA_ADMIN_PASSWORD:?",
+    "GF_SECURITY_ADMIN_PASSWORD: ${PC_HUB_GRAFANA_ADMIN_PASSWORD:-}",
     "GF_PLUGINS_PREINSTALL_DISABLED: 'true'",
     "GF_ANALYTICS_REPORTING_ENABLED: 'false'",
     "--storage.tsdb.retention.time=30d",
@@ -134,8 +134,8 @@ PC_HUB_SERVICES = frozenset(
 # `_normalized_block` (comments and blank lines dropped, trailing space stripped). Any change to
 # keys, values, duplicates or hardening fails until reviewed and the constant is updated.
 TELEMETRY_SERVICE_SHA256 = {
-    "otelcol": "035508994bb76ba8bf42192a1e2609e705c42e87d73771eedd02f8aefb091779",
-    "lgtm": "6cb47b02b7737220e346d10808c22f7a886df4da8ab79982198278f9243d75e5",
+    "otelcol": "845f3134012a1a57808a089a806e31f815ba89b0c2d169989a415d2a601aaaff",
+    "lgtm": "647379b4a3f0554e56cdfa0e81c798ab0f09a80e6b9ee764e605fe0405e6f994",
 }
 CADDY_TELEMETRY_BLOCK_SHA256 = {
     "handle /otel/* {": "8ccb997cc450479249ed470f11b5ee4a17b7ce28b22830d9a28af25532c571d8",

@@ -1473,11 +1473,11 @@ B2_DRIFT_CASES = {
         (PC_COMPOSE_REL, "    read_only: true\n", ""),
         "otelcol` block fingerprint",
     ),
-    "ingest_token_optional": (
+    "ingest_token_hardcoded": (
         (
             PC_COMPOSE_REL,
-            "${PC_HUB_OTEL_INGEST_TOKEN:?set by hub:up from pc hub-secrets.env}",
             "${PC_HUB_OTEL_INGEST_TOKEN:-}",
+            "${PC_HUB_OTEL_INGEST_TOKEN:-fixed" + "-default}",
         ),
         "otelcol` block fingerprint",
     ),
@@ -1799,6 +1799,7 @@ def test_combined_doctor_verdict_fails_when_offline_fails_but_live_passes(
         "ingest with {label} expected 401",
         "must refuse GET",
         "/grafana/ without Tailscale-User-Login expected 401",
+        "default admin/admin credential expected 401",
     ):
         assert probe in remote_src
 
@@ -1895,11 +1896,9 @@ def test_pinned_images_validate_packaged_inputs(tmp_path: Path) -> None:
         assert res.returncode == 0, res.stderr
         services = set(res.stdout.split())
         assert (services & {"otelcol", "lgtm"}) == ({"otelcol", "lgtm"} - expected)
-    # Without the Grafana admin password Compose refuses to start anything (never admin/admin).
-    no_pw = _docker(
-        "compose", "-f", str(stack / "compose.yaml"), "config", "--services"
-    )
-    assert no_pw.returncode != 0 and "is missing a value" in no_pw.stderr
+    # CI parity: repo-wide `docker compose config --quiet` runs with no pc secrets set.
+    no_env = _docker("compose", "-f", str(stack / "compose.yaml"), "config", "--quiet")
+    assert no_env.returncode == 0, no_env.stderr
     caddy_img = next(
         line.split("image:", 1)[1].strip()
         for line in (stack / "compose.yaml").read_text(encoding="utf-8").splitlines()

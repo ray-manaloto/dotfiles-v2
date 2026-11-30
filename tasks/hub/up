@@ -152,8 +152,8 @@ beszel_pub="$(ssh -o BatchMode=yes "${host}" "awk '{print \$1\" \"\$2}' '${state
 	--beszel-user-email "${beszel_email}" \
 	--caddy-port "${caddy_port}" |
 	ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/.env'"
-# Telemetry secrets go from hub-secrets.env to .env on pc only (never through this Mac). Compose
-# refuses to start without PC_HUB_GRAFANA_ADMIN_PASSWORD (`:?`), so Grafana never runs as admin/admin.
+# Telemetry secrets go from hub-secrets.env to .env on pc only (never through this Mac). hub:doctor
+# fails live if Grafana still accepts admin/admin.
 ssh -o BatchMode=yes "${host}" "grep -E '^(PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD)=' '${state_dir}/hub-secrets.env' >>'${state_dir}/.env'"
 
 # Install/verify CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
