@@ -327,3 +327,13 @@ def test_a_symlinked_plan_directory_is_refused(repo, fake_bin, tmp_path):
     proc, seen = run_task(repo, fake_bin, "good")
     assert proc.returncode == 2 and "is a symlink" in proc.stderr
     assert seen is None and not any(outside.iterdir())
+
+
+def test_the_diff_is_committed_content_not_a_textconv_rendering(repo, fake_bin):
+    """A textconv filter is a local command; the reviewer must see the committed blobs."""
+    _git(repo, "config", "diff.upper.textconv", "sh -c 'tr a-z A-Z < \"$1\"' -")
+    (repo / ".git" / "info" / "attributes").write_text("a.txt diff=upper\n")
+    assert "+TWO" in _git(repo, "diff", "HEAD~1", "HEAD")  # the filter is live
+    proc, seen = run_task(repo, fake_bin, "good")
+    assert proc.returncode == 0, proc.stderr
+    assert "+two" in seen["prompt"] and "+TWO" not in seen["prompt"]

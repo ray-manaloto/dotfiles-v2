@@ -440,7 +440,9 @@ def run(args: argparse.Namespace) -> int:
     checkout_is_head = git(repo, "rev-parse", "HEAD") == head and not git(
         repo, "status", "--porcelain", "--untracked-files=no"
     )
-    diff = git(repo, "diff", "--no-ext-diff", "--no-color", f"{base}...{head}")
+    diff = git(
+        repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", f"{base}...{head}"
+    )
     if len(diff) > MAX_DIFF_CHARS and not checkout_is_head:
         # Without the full diff the reviewer reads files, which must then be the reviewed head.
         raise Fail(
@@ -449,7 +451,9 @@ def run(args: argparse.Namespace) -> int:
             "a clean checkout of --head; check the head out cleanly, or review a smaller range",
         )
     if len(diff) > MAX_DIFF_CHARS:
-        stat = git(repo, "diff", "--no-ext-diff", "--stat", f"{base}...{head}")
+        stat = git(
+            repo, "diff", "--no-ext-diff", "--no-textconv", "--stat", f"{base}...{head}"
+        )
         diff = (
             f"(diff is {len(diff)} chars, over the {MAX_DIFF_CHARS} limit; the stat is below. "
             "Read the changed files, or pass --prompt-file with a slice to review.)\n"
