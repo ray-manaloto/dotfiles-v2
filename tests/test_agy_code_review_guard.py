@@ -1694,3 +1694,18 @@ def test_review_report_path_first_and_mixed_summary_findings_are_refused(
     text = f"{_REPORT_HEAD}## Round 1\n{line}\n{_OPEN0}"
     with pytest.raises(RuntimeError, match=r"without a trailing"):
         guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "- 0 high findings, 0 medium findings",
+        "- 0 critical findings, 0 high findings, 0 medium findings",
+        "- 0 critical issues; 0 high issues; 0 medium issues",
+        "- 0 critical & 0 high & 0 medium",
+        "- Summary: 0 critical & 0 high & 0 medium",
+    ],
+)
+def test_review_report_leading_zero_clean_bill_is_not_a_finding(body: str) -> None:
+    guard = _load_guard()
+    guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{body}\n{_OPEN0}")

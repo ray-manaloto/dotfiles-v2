@@ -918,7 +918,12 @@ def _is_zero_summary(text: str) -> bool:
     found = REVIEW_ZERO_SUMMARY_RE.fullmatch(text.strip())
     if not found:
         return False
-    tail = re.sub(r"\b0\s+\w+(?:\s*[/,&]\s*\w+)*", "", found.group("tail"))
+    tail = re.sub(
+        r"\b0\s+" + _ZERO_SEV + r"(?:\s*[/,&]\s*" + _ZERO_SEV + r")*",
+        "",
+        found.group("tail"),
+        flags=re.IGNORECASE,
+    )
     return not REVIEW_ANY_IMPORTANT_RE.search(tail)
 
 
@@ -967,6 +972,14 @@ def _line_severities(
         if count and count.isdigit() and int(count) > 0 and word:
             return {word.group(1).lower()}
         return set()
+    if not any_word and _is_zero_summary(
+        re.sub(
+            r"^(?:>\s*)?(?:#{1,6}\s+|[-*+|]\s*|\d+[.)]\s*)(?:\[[ xX]\]\s*)?",
+            "",
+            re.sub(r"[*_`]", "", line),
+        )
+    ):
+        return set()  # `0 high findings, 0 medium findings`: a clean-bill tally
     low_lead = bool(REVIEW_LOW_LEAD_RE.match(line))
     bare = re.sub(r"[*_`]", "", line)
     sevs = {found.group(1).lower() for found in REVIEW_STRICT_BRACKET_RE.finditer(bare)}
