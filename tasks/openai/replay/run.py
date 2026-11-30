@@ -192,7 +192,7 @@ def confirm_pipeline(cache, revision):
             raise RuntimeError(pin.LEGACY_HINT)
         pin.adopt(cache, loaded, pin.expand(ROOT, revision))
         LOGGER.info("pipeline_pin_recorded", sha=revision)
-    elif pin.digest(loaded) != receipt["digest"]:
+    elif pin.digest(loaded) != pin.checked_pin(receipt)["digest"]:
         raise RuntimeError(
             "Cache-only replay did not load the pinned review pipeline. "
             "Run it through `mise run openai:replay:run --cached-only`."
@@ -278,7 +278,15 @@ def main():
                 pipeline=pin.current(ROOT),
             )
             return
-        identifier = batch.existing_batch(cache, requests)
+        try:
+            identifier = batch.existing_batch(cache, requests)
+        except RuntimeError:
+            if args.pipeline_revision:
+                raise RuntimeError(
+                    f"Pipeline revision {args.pipeline_revision} does not reproduce "
+                    "the submitted Batch requests. Try another revision."
+                ) from None
+            raise
         if args.cached_only:
             confirm_pipeline(cache, args.pipeline_revision)
         if args.phase == "poll":

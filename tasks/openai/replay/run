@@ -11,6 +11,10 @@ set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
 cd "${root}"
+if [[ -n ${usage_pipeline_revision:-} && ${usage_cached_only:-false} != true ]]; then
+	echo "--pipeline-revision requires --cached-only." >&2
+	exit 2
+fi
 pipeline="${root}/.github/openai-review"
 if [[ ${usage_cached_only:-false} == true ]]; then
 	# Cache-only phases rebuild requests from the pipeline revision pinned in batch.json,

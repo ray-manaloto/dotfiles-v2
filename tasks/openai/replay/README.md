@@ -41,4 +41,6 @@ pinned commit is missing (a shallow clone), the phase stops and names
 `git fetch --unshallow`. A cache submitted before pinning has no `pipeline`
 field: rerun with `--pipeline-revision <sha>` (`df86a0d` for the historical
 cache); the request digest verifies the choice and the pin is then recorded.
+Only the review pipeline files are pinned; a change to the replay code itself
+still shows up as a request digest mismatch.
 The committed report predates the per-repo floor.

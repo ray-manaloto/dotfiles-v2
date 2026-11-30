@@ -536,12 +536,13 @@ def test_pin_refuses_unavailable_unknown_and_inconsistent_revisions(
     with pytest.raises(RuntimeError, match="--pipeline-revision"):
         pin.resolve(root, cache)
     receipt.write_text(
-        json.dumps({"pipeline": {"sha": "1" * 40, "digest": "x"}}), encoding="utf-8"
+        json.dumps({"pipeline": {"sha": "1" * 40, "digest": "0" * 64}}),
+        encoding="utf-8",
     )
     with pytest.raises(RuntimeError, match="git fetch --unshallow"):
         pin.resolve(root, cache)
     receipt.write_text(
-        json.dumps({"pipeline": {"sha": first["sha"], "digest": "bad"}}),
+        json.dumps({"pipeline": {"sha": first["sha"], "digest": "1" * 64}}),
         encoding="utf-8",
     )
     with pytest.raises(RuntimeError, match="inconsistent"):
@@ -577,3 +578,21 @@ def test_submit_records_the_pipeline_pin(tmp_path, monkeypatch, replay_modules):
     batch.submit(tmp_path, "k", [{"custom_id": "x"}], {"batch": 1}, pipeline=pipeline)
 
     assert json.loads((tmp_path / "batch.json").read_text())["pipeline"] == pipeline
+
+
+def test_pin_heals_partial_materialisation_and_rejects_malformed_pins(
+    tmp_path, monkeypatch, replay_modules
+):
+    root, first, pin = pipeline_repo(tmp_path, monkeypatch)
+    cache = tmp_path / "cache"
+    partial = cache / "pipeline" / first["sha"]
+    partial.mkdir(parents=True)
+    (partial / "review.py").write_text("partial\n", encoding="utf-8")
+    (cache / "batch.json").write_text(json.dumps({"pipeline": first}), encoding="utf-8")
+
+    assert pin.digest(pin.resolve(root, cache)) == first["digest"]
+    (cache / "batch.json").write_text(
+        json.dumps({"pipeline": {"sha": first["sha"]}}), encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match="malformed"):
+        pin.resolve(root, cache)

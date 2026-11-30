@@ -8,6 +8,7 @@ cache-only `run` wrapper calls `resolve` to materialise that revision with
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PIPELINE_DIR = ".github/openai-review"
@@ -32,7 +34,7 @@ LEGACY_HINT = (
     "The replay cache predates pipeline pinning (batch.json has no 'pipeline'). "
     "Rerun the cache-only phase with --pipeline-revision <sha> naming the commit "
     "that built the Batch requests; a bisect found df86a0d as the last matching "
-    "commit for the historical cache. The request digest then verifies the choice "
+    "commit for the historical cache. The replay code in tasks/openai/replay is not pinned. The request digest then verifies the choice "
     "and the pin is recorded in batch.json."
 )
 
@@ -103,22 +105,28 @@ def materialise(root, cache, sha, expected=None):
             f"`git fetch origin {sha}`, then retry."
         ) from None
     target = Path(cache) / "pipeline" / sha
-    if not (target / PIPELINE_FILES[-1]).is_file():
-        staging = Path(cache) / "pipeline" / f".{sha}.{os.getpid()}"
-        staging.mkdir(parents=True, exist_ok=True)
-        for name in PIPELINE_FILES:
-            try:
-                body = git(root, "show", f"{sha}:{PIPELINE_DIR}/{name}")
-            except RuntimeError:
-                raise RuntimeError(
-                    f"Revision {sha[:12]} has no {PIPELINE_DIR}/{name}; it is not a "
-                    "review pipeline revision."
-                ) from None
-            (staging / name).write_bytes(body)
-        if target.exists():
-            shutil.rmtree(staging)
-        else:
-            os.replace(staging, target)
+    if not valid(target):
+        parent = target.parent
+        parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{sha[:12]}.", dir=parent))
+        try:
+            for name in PIPELINE_FILES:
+                try:
+                    body = git(root, "show", f"{sha}:{PIPELINE_DIR}/{name}")
+                except RuntimeError:
+                    raise RuntimeError(
+                        f"Revision {sha[:12]} has no {PIPELINE_DIR}/{name}; it is not "
+                        "a review pipeline revision."
+                    ) from None
+                (staging / name).write_bytes(body)
+            if target.exists():
+                # A partial or corrupt earlier materialisation: replace it.
+                shutil.rmtree(target, ignore_errors=True)
+            # If a concurrent run won the race, its result is verified below.
+            with contextlib.suppress(OSError):
+                os.replace(staging, target)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
     actual = digest(target)
     if expected is not None and actual != expected:
         raise RuntimeError(
@@ -126,6 +134,29 @@ def materialise(root, cache, sha, expected=None):
             "batch.json; the cache and the pin are inconsistent."
         )
     return target
+
+
+def valid(directory):
+    try:
+        digest(directory)
+    except RuntimeError:
+        return False
+    return True
+
+
+def checked_pin(value):
+    """A well-formed pipeline pin from batch.json, or a clear refusal."""
+    if (
+        not isinstance(value, dict)
+        or not SHA.fullmatch(str(value.get("sha")))
+        or not re.fullmatch(r"[0-9a-f]{64}", str(value.get("digest")))
+    ):
+        raise RuntimeError(
+            "batch.json has a malformed 'pipeline' pin (need a 40-hex sha and a "
+            "64-hex digest). Remove the field and use --pipeline-revision <sha> "
+            "to re-pin a legacy cache."
+        )
+    return value
 
 
 def resolve(root, cache, revision=None):
@@ -140,11 +171,12 @@ def resolve(root, cache, revision=None):
         if revision is None:
             raise RuntimeError(LEGACY_HINT)
         return materialise(root, cache, expand(root, revision))
-    if revision is not None and expand(root, revision) != pinned.get("sha"):
+    pinned = checked_pin(pinned)
+    if revision is not None and expand(root, revision) != pinned["sha"]:
         raise RuntimeError(
             "--pipeline-revision conflicts with the pin recorded in batch.json."
         )
-    return materialise(root, cache, pinned.get("sha"), pinned.get("digest"))
+    return materialise(root, cache, pinned["sha"], pinned["digest"])
 
 
 def adopt(cache, directory, sha):
@@ -167,7 +199,7 @@ def main():
     args = parser.parse_args()
     try:
         sys.stdout.write(f"{resolve(args.root, args.cache, args.revision)}\n")
-    except RuntimeError as exc:
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         sys.stderr.write(f"replay_failed: {exc}\n")
         sys.exit(1)
 
