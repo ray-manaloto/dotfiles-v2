@@ -299,8 +299,11 @@ def finish(args) -> int:
     if args.no_new_proposals and len(args.reason.strip()) < 40:
         raise Fail("--no-new-proposals needs --reason of at least 40 characters")
     proposals = load_proposals(args.proposals) if args.proposals else []
-    if args.reason.startswith("-"):
-        raise Fail("--reason must not start with '-'")
+    for label, val in [("--reason", args.reason.strip())] + [
+        ("--plan-error-ref", r.strip()) for r in args.plan_error_ref
+    ]:
+        if val.startswith("-") or (label == "--plan-error-ref" and not val):
+            raise Fail(f"{label} must be non-empty and not start with '-'")
 
     plan_id = os.environ.get("PLAN_ID", "")
     if not plan_id:
@@ -346,9 +349,17 @@ def finish(args) -> int:
             "-R",
             args.repo,
             "--json",
-            "state,headRefOid,mergeable,mergeStateStatus,mergeCommit,url",
+            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url",
         ]
     )
+    if view.get("headRefName") != branch or view.get("baseRefName") != "main":
+        msg = (
+            f"PR #{args.pr} is {view.get('headRefName')} -> {view.get('baseRefName')}, "
+            f"not {branch} -> main; wrong --pr for this worktree"
+        )
+        if not args.dry_run:
+            raise Fail(msg)
+        say("WARNING (a real run would refuse): " + msg)
     merged = check_pr(args, view)
     bot_comment_count(args)
 
@@ -410,6 +421,7 @@ def finish(args) -> int:
             f"would print the merge sha and `git -C {main_root}` branch/head after land"
         )
         return 0
+    os.chdir(main_root)  # the worktree is gone after land
     final = gh_json(
         ["pr", "view", str(args.pr), "-R", args.repo, "--json", "state,mergeCommit"]
     )

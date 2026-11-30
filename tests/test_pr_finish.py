@@ -66,7 +66,13 @@ def test_load_proposals_rejects_bad_shapes(tmp_path):
 
 
 def _stubs(
-    tmp_path: Path, *, state="OPEN", head=SHA, bucket="pass", mergeable="MERGEABLE"
+    tmp_path: Path,
+    *,
+    state="OPEN",
+    head=SHA,
+    bucket="pass",
+    mergeable="MERGEABLE",
+    head_ref="wt/fixture",
 ) -> dict:
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -78,6 +84,8 @@ def _stubs(
             "mergeable": mergeable,
             "mergeStateStatus": "CLEAN",
             "mergeCommit": {"oid": "m" * 40},
+            "headRefName": head_ref,
+            "baseRefName": "main",
             "url": "u",
         }
     )
@@ -292,3 +300,17 @@ def test_find_proposal_id_parses_nested_json_and_falls_back():
     )
     assert pf.find_proposal_id('noise "proposal_id": "prop-2" noise') == "prop-2"
     assert pf.find_proposal_id("nothing") == ""
+
+
+def test_wrong_pr_for_worktree_refuses_real_run_and_warns_in_dry_run(tmp_path):
+    s = _stubs(tmp_path, head_ref="wt/other")
+    r = _finish(tmp_path, s, "--no-new-proposals", "--reason", REASON)
+    assert r.returncode == 1 and "wrong --pr" in r.stderr
+    r = _finish(tmp_path, s, "--no-new-proposals", "--reason", REASON, "--dry-run")
+    assert r.returncode == 0 and "would refuse" in r.stdout
+
+
+def test_dash_reason_or_blank_error_ref_rejected(tmp_path):
+    s = _stubs(tmp_path)
+    r = _finish(tmp_path, s, "--no-new-proposals", "--reason", " -" + "x" * 45)
+    assert r.returncode == 1 and "must be non-empty" in r.stderr
