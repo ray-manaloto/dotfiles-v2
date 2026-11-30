@@ -3489,14 +3489,29 @@ GATE_DISABLER_FIELDS = (
     "dir",
     "workspace_indicator",
     "exclude",
+    "prefix",
+    "shell",
+    "depends",
+    "cache_inputs",
+    "env",
 )
+
+
+SHIP_GATE_ARGV = [
+    "python3",
+    "-I",
+    "-B",
+    "unix/home/.gemini/config/hooks/agy-code-review-guard.py",
+    "--check-push",
+]
 
 
 def _gate_disablers(step: dict[str, Any]) -> list[str]:
     """Names of the hk Step fields that can disable or neutralise this evaluated step."""
-    found = [f for f in GATE_DISABLER_FIELDS if step.get(f) not in (None, [], "")]
-    if step.get("allow_failure") not in (None, False):
-        found.append("allow_failure")
+    found = [f for f in GATE_DISABLER_FIELDS if step.get(f) not in (None, [], {}, "")]
+    for flag in ("allow_failure", "cache"):
+        if step.get(flag) not in (None, False):
+            found.append(flag)
     if step.get("_type") not in (None, "step"):
         found.append(f"_type={step['_type']}")
     return found
@@ -3522,6 +3537,10 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     elif "--check-push" not in argv:
         errors.append(
             "ship-protocol: evaluated hk.pkl pre-push hook lacks the review-receipts step (agy-code-review-guard.py --check-push)"
+        )
+    elif argv != SHIP_GATE_ARGV:
+        errors.append(
+            f"ship-protocol: pre-push review-receipts argv must be exactly {SHIP_GATE_ARGV}"
         )
     elif isinstance(receipts, dict) and (disablers := _gate_disablers(receipts)):
         errors.append(

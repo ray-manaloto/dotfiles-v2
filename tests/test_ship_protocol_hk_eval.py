@@ -58,6 +58,11 @@ def test_gate_without_check_push_flag_is_rejected(tmp_path: Path) -> None:
         'glob = List("nothing-matches.xyz")',
         "allow_failure = true",
         'exclude = List("**")',
+        "cache = true",
+        'prefix = "true"',
+        'env { ["DOTFILES_OWNER_PUSH"] = "1" }',
+        'depends = "no-core-worktree"',
+        'shell = "true"',
     ],
 )
 def test_gate_disabled_by_hk_field_is_rejected(tmp_path: Path, disabler: str) -> None:

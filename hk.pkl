@@ -461,7 +461,7 @@ local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
 // .github/workflows/ci.yml), so an excluded step is still gated before merge (CI skips only private-paths,
 // which pre-push replaces with private-paths-outgoing). A wired step must also run unconditionally: hk skips
 // a step carrying `profiles`, `profile_condition`, `condition` or `step_condition` (and `allow_failure`
-// makes its failure non-blocking), so a pre-push step with any of them is refused as a silent skip.
+// makes its failure non-blocking, `cache` skips an unchanged check, `required` skips on an unset env var), so a pre-push step with any of them is refused as a silent skip.
 local const prePushExcluded: Mapping<String, String> = new {
   ["betterleaks"] =
     "pre-push scans the pushed commits instead, via betterleaks-commits (push_leak_scan.py reads every pushed ref)"
@@ -618,6 +618,8 @@ local const function skippable(name: String, s: Step): Set<String> =
       || s.condition != null
       || s.step_condition != null
       || s.allow_failure != false
+      || s.cache
+      || !s.required.isEmpty
   )
     Set(name)
   else

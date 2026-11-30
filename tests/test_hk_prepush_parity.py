@@ -161,6 +161,8 @@ def test_wired_group_with_fewer_members_than_fast_steps_fails(
         'condition = "false"',
         'step_condition = "false"',
         "allow_failure = true",
+        "cache = true",
+        'required = List("FOO")',
     ],
 )
 def test_wired_step_hk_can_skip_is_refused(
@@ -176,3 +178,18 @@ def test_wired_step_hk_can_skip_is_refused(
     assert result.returncode != 0
     assert "can skip" in result.stderr
     assert "dummy-step" in result.stderr
+
+
+def test_skippable_sub_step_in_wired_group_is_refused(
+    tmp_path: Path, baseline: str
+) -> None:
+    gated = baseline.replace(
+        HK_WIRE,
+        '  ["hk"] = (fastSteps["hk"] as Group) {\n'
+        '    steps { ["pkl"] { condition = "false" } }\n  }\n',
+        1,
+    )
+    assert gated != baseline
+    result = _validate(tmp_path, gated)
+    assert result.returncode != 0
+    assert "hk/pkl" in result.stderr
