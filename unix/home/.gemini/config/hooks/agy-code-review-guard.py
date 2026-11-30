@@ -1382,12 +1382,6 @@ STAGE2_VERIFIER_PAIRS = frozenset(
         ("go", "test"), ("go", "vet"), ("jouet", "test"), ("npm", "test"), ("uv", "pytest"),
     }
 )  # fmt: skip
-STAGE2_SWALLOW_TAIL_RE = re.compile(
-    r"(?:\|\|\s*(?:true|:|exit\s+0|return\s+0)|;\s*(?:true|:|exit\s+0)|&&\s*(?:true|:|exit\s+0))\s*;?\s*$"
-)
-STAGE2_PIPE_SWALLOW_RE = re.compile(
-    r"\|\s*(?:tail|head|tee|cat|wc|sort|true)\b[^|&;]*$"
-)
 STAGE2_SCRIPT_LAST_SWALLOW_RE = re.compile(
     r"^(?:exit\s+0|return\s+0|true|:|echo\b.*|printf\b.*)$"
 )
@@ -1470,7 +1464,9 @@ def _stage2_script_problem(repo_root: Path, words: list[str]) -> str | None:
     off = [m.start() for m in STAGE2_ERREXIT_OFF_RE.finditer(body)]
     errexit = bool(on) and (not off or max(on) > max(off))
     nonzero_exit = re.search(
-        r"\bexit\s+(?:[1-9]\d*|\$|\")|\|\|\s*(?:exit|return)\b|\breturn\s+[1-9]", body
+        r"\bexit\s+(?:[1-9]\d*|\$)|\|\|\s*exit\s*(?:$|;|\})|\breturn\s+[1-9]",
+        body,
+        re.MULTILINE,
     )
     if errexit or nonzero_exit:
         return ""
@@ -1485,21 +1481,39 @@ def _stage2_script_problem(repo_root: Path, words: list[str]) -> str | None:
 def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
     """("reject", why) | ("verifier", "") | ("script", "") | ("opaque", "") for one --run command."""
     stripped = command.strip()
-    if STAGE2_SWALLOW_TAIL_RE.search(stripped):
+    flat = re.sub(r"\s*\n\s*", "; ", stripped)
+    stmts = [p.strip() for p in re.split(r";", flat) if p.strip()]
+    last_stmt = stmts[-1] if stmts else ""
+    if re.fullmatch(
+        r"(?:true|:|exit\s+0|return\s+0|echo\b.*|printf\b.*)", last_stmt
+    ) and not re.search(r"&&|\|", last_stmt):
         return "reject", (
-            "it ends in an always-0 tail (`|| true`, `; exit 0`, `; true`); drop it so the check's own status decides"
+            "its last statement (`true`, `:`, `exit 0`, `echo`) always succeeds, so the check's status is lost; "
+            "end with the check itself or `exit $rc`"
         )
-    if STAGE2_PIPE_SWALLOW_RE.search(stripped) and "pipefail" not in stripped:
-        return "reject", (
-            "a pipeline ending in tail/head/tee/cat/wc/sort/true reports that stage's status, not the check's; "
-            "add `set -o pipefail;` or drop the stage"
-        )
-    if re.fullmatch(r"(?:true|:|exit\s+0|echo\b.*|printf\b.*)", stripped):
-        return "reject", "it cannot fail (bare true/:/exit 0/echo)"
-    if (
-        re.search(r"(?:^|[;&|\s])set\s+\+e\b(?!.*\bexit\s+\$)", stripped)
-        and "exit" not in stripped
+    for m in re.finditer(r"\|\|", last_stmt):
+        rhs = last_stmt[m.end() :]
+        if not re.search(r"\bexit\s+(?:[1-9]\d*|\$)|\breturn\s+[1-9]|\bfalse\b", rhs):
+            return "reject", (
+                "a `||` fallback that does not fail (`|| true`, `|| echo ...`) hides the check's status; "
+                "use `|| exit 1` or drop it"
+            )
+    if re.search(r"(?<![&])&\s*(?:;|$|wait\b)", last_stmt):
+        return "reject", "a backgrounded command's status is not the check's"
+    pipe_parts = re.split(r"(?<!\|)\|(?!\|)", last_stmt)
+    if len(pipe_parts) > 1 and not re.search(
+        r"\bset\s+-[a-zA-Z]*o\s+pipefail\b|\bset\s+-o\s+pipefail\b", flat
     ):
+        tail_prog, tail_sub = _stage2_program(_stage2_words(pipe_parts[-1].strip()))
+        if not (
+            tail_prog in STAGE2_VERIFIERS
+            or (tail_prog, tail_sub) in STAGE2_VERIFIER_PAIRS
+        ):
+            return "reject", (
+                "a pipeline reports its last stage's status, not the check's; add `set -o pipefail;` "
+                "or end the pipeline in a checking command (grep, test, diff)"
+            )
+    if re.search(r"\bset\s+\+e\b(?![\s\S]*\bexit\s+(?:\$|[1-9]))", flat):
         return (
             "reject",
             "`set +e` turns off failure detection and nothing propagates the status afterwards",
@@ -1511,8 +1525,18 @@ def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
     if script == "":
         return "script", ""
     # the last `&&`/`;` segment decides the exit status (`cd x && pytest`, `set -o pipefail; pytest | tee`)
-    last = re.split(r"&&|;", stripped)[-1].strip()
-    prog, sub = _stage2_program(_stage2_words(last))
+    # `check && echo ok`: with `&&` the check's failure short-circuits, so the echo does not hide it
+    segs = [x.strip() for x in re.split(r"&&|;", flat) if x.strip()]
+    while (
+        len(segs) > 1
+        and re.match(r"(?:echo|printf)\b", segs[-1])
+        and "&&" in flat.rsplit(segs[-1], 1)[0][-6:]
+    ):
+        segs.pop()
+    last = segs[-1] if segs else ""
+    prog, sub = _stage2_program(
+        _stage2_words(last.split("|")[0] if "|" in last and "||" not in last else last)
+    )
     if prog in STAGE2_VERIFIERS or (prog, sub) in STAGE2_VERIFIER_PAIRS:
         return "verifier", ""
     return "opaque", ""
@@ -1593,6 +1617,14 @@ def _verify_receipt(
             '`--red-run "<cmd>"`: the same check against a known-bad input, which must exit non-zero.'
         )
         raise RuntimeError(msg)
+    if opaque and clean_red:
+        red_prog = _stage2_program(_stage2_words(clean_red))[0]
+        if red_prog not in {_stage2_program(_stage2_words(c))[0] for c in opaque}:
+            msg = (
+                f"--red-run must run the same program as the --run it backs ({red_prog!r} is not one of "
+                f"{sorted({_stage2_program(_stage2_words(c))[0] for c in opaque})}); give the same check a known-bad input."
+            )
+            raise RuntimeError(msg)
     if clean_red and clean_red in clean_runs:
         msg = "--red-run must differ from every --run command (it is the known-bad variant that has to fail)."
         raise RuntimeError(msg)

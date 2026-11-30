@@ -97,8 +97,10 @@ ambiguous and has produced live settings without owner approval.
         `diff`, ...; `uv run`/`env`/`python -m` prefixes are peeled), or a script with a failure channel.
      3. *Everything else* (`python3 tool.py`, `mise run x`, a script with no failure channel but a propagating last
         command) needs `--red-run "<cmd>"`: the same check against a known-bad input. It runs first, must exit
-        **non-zero** and differ from every `--run`, and is stored in the receipt (`verification.red_run`). This is the
-        real red/green requirement; tiers 1-2 are the cheap guard against the common mistakes.
+        **non-zero**, differ from every `--run`, run the same program as an opaque `--run`, and is stored in the receipt
+        (`verification.red_run`). It is a reviewable red/green record, not a proof: flags such as `--exit-zero` or
+        `--collect-only` on a recognised verifier are not inspected. This is the
+        red/green requirement; tiers 1-2 are the cheap guard against the common mistakes.
      The classification is a heuristic on the command text and one script file, not a proof; the reviewer still reads
      the proof.
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:

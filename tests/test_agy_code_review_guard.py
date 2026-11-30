@@ -216,7 +216,7 @@ def test_full_code_review_and_post_review_verification_gate() -> None:
             runs=[py_run],
             evidence="",
             proof="Observed app.py output 42 exit 0",
-            red_run="exit 3",
+            red_run=f"{shlex.quote(sys.executable)} -I -B -c 'raise SystemExit(3)'",
         )
         assert ver_res.get("verified") is True
         assert NS_TS_RE.fullmatch(str(ver_res.get("verified_at", "")))
@@ -1569,6 +1569,12 @@ def _stage2(repo: Path, *runs: str, red: str = "") -> tuple[bool, str]:
         "pytest -q; exit 0",
         "pytest -q | tail -3",
         "set +e; pytest -q",
+        "pytest || echo fail",
+        "pytest || /bin/true",
+        "pytest | awk 1",
+        "pytest -q\ntrue",
+        "pytest -q; echo done",
+        "pytest &",
     ],
 )
 def test_stage2_refuses_commands_that_cannot_fail(repo: Path, command: str) -> None:
@@ -1596,7 +1602,9 @@ def test_stage2_opaque_command_needs_a_red_run_that_fails(repo: Path) -> None:
     opaque = "python3 -c 'import sys; sys.exit(0)'"
     ok, why = _stage2(repo, opaque)
     assert not ok and "--red-run" in why
-    ok, why = _stage2(repo, opaque, red="true")
+    ok, why = _stage2(repo, opaque, red="false")
+    assert not ok and "same program" in why
+    ok, why = _stage2(repo, opaque, red="python3 -c 'pass'")
     assert not ok and "--red-run exited 0" in why
     ok, why = _stage2(repo, opaque, red=opaque)
     assert not ok and "must differ" in why
@@ -1605,3 +1613,19 @@ def test_stage2_opaque_command_needs_a_red_run_that_fails(repo: Path) -> None:
     guard = _load_guard()
     receipts = guard._load_receipts(guard._resolve_repo_dirs(repo)[1])
     assert receipts[_head(repo)]["verification"]["red_run"]["exit_code"] == 3
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo start; pytest -q",
+        "echo start && hk check --all",
+        "pytest -q && echo ok",
+        "pytest -q || exit 1",
+    ],
+)
+def test_stage2_classifies_real_checks_after_an_echo_as_verifiers(
+    repo: Path, command: str
+) -> None:
+    kind, why = _load_guard()._stage2_command_class(repo, command)
+    assert kind == "verifier", why
