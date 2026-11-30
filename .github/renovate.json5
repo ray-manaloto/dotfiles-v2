@@ -1,6 +1,18 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: ["github>ray-manaloto/renovate-config#v1.1.0"],
+  // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
+  // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
+  // the branch is green (`ignoreTests` stays unset).
+  platformAutomerge: false,
+  automerge: true,
+  automergeType: "pr",
+  schedule: ["before 6am"],
+  lockFileMaintenance: {
+    enabled: true,
+    automerge: true,
+    schedule: ["before 6am"],
+  },
   customManagers: [
     {
       customType: "regex",
@@ -90,8 +102,60 @@
         "ghcr\\.io/jdx/mise:(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
       ],
     },
+    {
+      customType: "regex",
+      description: "Updates the commit-pinned ray-manaloto/hk-config preset imports in hk.pkl (the preset's own manager only matches v-tag URLs)",
+      managerFilePatterns: ["/(^|/)hk\\.pkl$/"],
+      datasourceTemplate: "git-refs",
+      depNameTemplate: "hk-config",
+      packageNameTemplate: "https://github.com/ray-manaloto/hk-config",
+      currentValueTemplate: "main",
+      matchStrings: [
+        "https://raw\\.githubusercontent\\.com/ray-manaloto/hk-config/(?<currentDigest>[a-f0-9]{40})/",
+      ],
+    },
+    {
+      customType: "regex",
+      description: 'Updates apt pins ("apt:<pkg>" = "<version>" under [bootstrap.packages]) in the container mise configs via the deb datasource',
+      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/config\\.container[^/]*\\.toml$/"],
+      datasourceTemplate: "deb",
+      versioningTemplate: "deb",
+      // Default registry is the Ubuntu archive (suite and arch are lookup context only); LLVM packages override it below.
+      registryUrlTemplate: "https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64",
+      matchStrings: ['"apt:(?<depName>[^"]+)"\\s*=\\s*"(?<currentValue>[^"]+)"'],
+    },
   ],
   packageRules: [
+    {
+      description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Remove this rule once #48216 ships in the Renovate release in use.",
+      matchDatasources: ["deb"],
+      enabled: false,
+    },
+    {
+      description: "apt.llvm.org InRelease is SHA256, so LLVM apt pins resolve today. Switch the suite to stonking once apt.llvm.org publishes it.",
+      matchDatasources: ["deb"],
+      matchPackageNames: [
+        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly)(-|$)/",
+      ],
+      registryUrls: [
+        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute&components=main&binaryArch=amd64",
+      ],
+      enabled: true,
+    },
+    {
+      description: "Keep the NN.MM tag: Renovate otherwise swaps it for the same image's `stonking-<date>` tag (identical digest, pure churn).",
+      matchDatasources: ["docker"],
+      matchPackageNames: ["ubuntu"],
+      versioning: "ubuntu",
+      allowedVersions: "/^[0-9]+\\.[0-9]+$/",
+    },
+    {
+      description: "A new Ubuntu release needs re-pinned apt packages and no CI job builds the image, so it is not automerged; digest and same-release updates still are.",
+      matchDatasources: ["docker"],
+      matchPackageNames: ["ubuntu"],
+      matchUpdateTypes: ["major", "minor"],
+      automerge: false,
+    },
     {
       description: "Group every mise pin that mise-version-parity checks (Dockerfile, CI, vm:up, pc:up, min_version, env:doctor, AGENTS.md) into one PR",
       matchPackageNames: ["jdx/mise", "ghcr.io/jdx/mise"],
