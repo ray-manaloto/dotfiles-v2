@@ -223,7 +223,7 @@ def _task(*args: str) -> subprocess.CompletedProcess[str]:
 def test_task_validates_inputs_before_any_network_call(tmp_path) -> None:
     assert _task("usage_pr=abc").returncode == 2
     low = _task("usage_pr=7", "usage_budget_usd=0.4")
-    assert low.returncode == 2 and "at least 0.50" in low.stderr
+    assert low.returncode == 2 and "at least 0.62" in low.stderr
     (tmp_path / "ro").mkdir(mode=0o555)
     bad = _task("usage_pr=7", f"usage_out={tmp_path / 'ro/f.json'}")
     assert bad.returncode == 2 and "--out must be" in bad.stderr
@@ -272,7 +272,9 @@ def test_budget_floor_covers_the_reviewer_worst_case(review) -> None:
     ) * price_in + review.MAX_OUTPUT_TOKENS * price_out
     decisions = review.triage.MAX_REQUEST_BYTES * review.PRICES[review.triage.MODEL][0]
     worst = review.MAX_REVIEW_CHUNKS * (per_chunk + decisions) / 1_000_000
-    assert worst <= floor
+    # The ledger settles at the metered cost times replay.SETTLE_MARGIN, so the floor must cover
+    # the margined worst case or a worst-case run settles above its own reservation.
+    assert round(worst * replay.SETTLE_MARGIN + 1e-6, 6) <= floor
 
 
 GOOD_RUN = {
