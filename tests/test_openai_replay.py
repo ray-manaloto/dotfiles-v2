@@ -846,16 +846,27 @@ def test_analyze_reports_partial_triage_unavailability(
 
 
 @pytest.mark.parametrize(
-    "select",
-    [
-        lambda findings, patches, key, send, **kw: [],
-        lambda findings, patches, key, send, *, min_severity=None: [],
-    ],
+    ("named", "expected_kwargs"),
+    [(False, {}), (True, {"min_severity": 0.0})],
 )
 def test_production_scores_passes_the_floor_by_keyword_only_when_named(
-    replay_modules, monkeypatch, tmp_path, select
+    replay_modules, monkeypatch, tmp_path, named, expected_kwargs
 ):
     _, grade, *_ = replay_modules
+    seen = []
+    if named:
+
+        def select(findings, patches, key, send, *, min_severity=None):
+            seen.append({"min_severity": min_severity})
+            return []
+
+    else:
+
+        def select(findings, patches, key, send, **kw):
+            seen.append(dict(kw))
+            return []
+
     monkeypatch.setattr(grade.triage, "select", select)
     _, accepted = grade.production_scores(tmp_path, None, "r", [], [], min_severity=0.0)
+    assert seen == [expected_kwargs]
     assert accepted == set()
