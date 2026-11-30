@@ -379,6 +379,23 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"git -C "$(git rev-parse --show-toplevel)" ls-files -z --full-name tasks unix/home/.config/mise/tasks | (cd "$(git rev-parse --show-toplevel)" && xargs -0 python3 -I -B tasks/py/usage_flag_parity.py)"#
   }
+  // `python3 -I script.py` drops the script dir from sys.path: a script importing a sibling needs a sys.path bootstrap,
+  // and `-I -m unittest <name>` needs `discover -s <dir>` (prop-1d1e06e26a7a). Always scans every tracked invocation site and
+  // its target script (the changed file may be the callee). Allow an invocation with `isolated-ok: <reason>`.
+  ["isolated-import-lint"] = new Step {
+    glob =
+      List(
+        "mise.toml",
+        "hk.pkl",
+        "tasks/**",
+        "docs/**/*.md",
+        ".github/**",
+        "unix/home/.config/mise/**",
+        "unix/home/.gemini/config/**",
+        "unix/home/.agents/**",
+      )
+    check = "python3 -I -B tasks/py/isolated_import_lint.py"
+  }
   // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py315 elsewhere (#112). Keep the glob in
   // step with pyproject.toml per-file-target-version.
   ["py39-compat"] = new Step {
@@ -579,6 +596,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
   ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
+  ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["codegen-check"] = fastSteps["codegen-check"]
