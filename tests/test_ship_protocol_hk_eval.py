@@ -59,6 +59,10 @@ def test_gate_without_check_push_flag_is_rejected(tmp_path: Path) -> None:
         "allow_failure = true",
         'exclude = List("**")',
         "cache = true",
+        'check_diff = "true"',
+        'check_list_files = "true"',
+        "check_failed_files = true",
+        'fix = "true"',
         'prefix = "true"',
         'env { ["DOTFILES_OWNER_PUSH"] = "1" }',
         'depends = "no-core-worktree"',
@@ -95,3 +99,14 @@ def test_gate_without_hook_stdin_is_rejected(tmp_path: Path) -> None:
     idx = text.index(stdin, start)
     errors = _run(tmp_path, text[:idx] + text[idx + len(stdin) :])
     assert any("pushed refs" in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["fix = true", "timeout = 5.s", 'env { ["HK_SKIP_STEPS"] = "review-receipts" }'],
+)
+def test_pre_push_hook_level_field_is_rejected(tmp_path: Path, line: str) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    anchor = '  ["pre-push"] {\n'
+    errors = _run(tmp_path, text.replace(anchor, anchor + f"    {line}\n", 1))
+    assert any("pre-push" in e for e in errors), errors

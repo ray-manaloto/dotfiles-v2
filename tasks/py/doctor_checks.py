@@ -3459,6 +3459,16 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
         hook = json.loads(out.stdout)["hooks"]["pre-push"]
         if hook.get("enabled", True) is not True:
             return None, 'hooks["pre-push"] is disabled (enabled = false)'
+        odd = sorted(
+            k
+            for k, v in hook.items()
+            if k not in ("steps", "enabled", "fail_on_fix") and v not in (None, {}, [])
+        )
+        if odd:
+            return (
+                None,
+                f'hooks["pre-push"] sets {", ".join(odd)} (it must run the plain check path)',
+            )
         steps = hook["steps"]
     except (
         OSError,
@@ -3509,6 +3519,29 @@ SHIP_GATE_ARGV = [
 ]
 
 
+GATE_INERT_BASELINE: dict[str, Any] = {
+    "_type": "step",
+    "allow_binary": False,
+    "allow_symlinks": False,
+    "apply_check_diff": True,
+    "check_after_diff": False,
+    "check_failed_files": False,
+    "check_first": False,
+    "batch": False,
+    "stomp": False,
+    "interactive": False,
+    "exclusive": True,
+    "stdin": "{{hook_stdin}}",
+    "requires_ref_range": False,
+    "hide": False,
+    "output_summary": "stderr",
+    "check": {
+        "command": {"argv": SHIP_GATE_ARGV},
+        "effect": "read",
+    },
+}
+
+
 def _gate_disablers(step: dict[str, Any]) -> list[str]:
     """Names of the hk Step fields that can disable or neutralise this evaluated step."""
     found = [f for f in GATE_DISABLER_FIELDS if step.get(f) not in (None, [], {}, "")]
@@ -3517,6 +3550,17 @@ def _gate_disablers(step: dict[str, Any]) -> list[str]:
             found.append(flag)
     if step.get("_type") not in (None, "step"):
         found.append(f"_type={step['_type']}")
+    # Allowlist: any evaluated field outside the known-inert hk 2.14 baseline
+    # (for example check_diff / check_list_files / check_failed_files / fix /
+    # stage / batch_min_files) can rewire or skip the check, so refuse it.
+    for key, value in step.items():
+        if key in GATE_DISABLER_FIELDS or key in found:
+            continue
+        if key in GATE_INERT_BASELINE:
+            if value != GATE_INERT_BASELINE[key]:
+                found.append(key)
+        elif value not in (None, [], {}, "", False):
+            found.append(key)
     return found
 
 
