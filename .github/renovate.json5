@@ -104,6 +104,19 @@
     },
     {
       customType: "regex",
+      description: "Updates the tag and digest of the Scrutiny omnibus image in pc's scrutiny.service",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/scrutiny\\.service$/",
+      ],
+      datasourceTemplate: "docker",
+      depNameTemplate: "ghcr.io/analogj/scrutiny",
+      versioningTemplate: "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-omnibus$",
+      matchStrings: [
+        "ghcr\\.io/analogj/scrutiny:(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+-omnibus)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+    },
+    {
+      customType: "regex",
       description: "Updates the commit-pinned ray-manaloto/hk-config preset imports in hk.pkl (the preset's own manager only matches v-tag URLs)",
       managerFilePatterns: ["/(^|/)hk\\.pkl$/"],
       datasourceTemplate: "git-refs",

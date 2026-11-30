@@ -69,3 +69,45 @@ from the private machine configuration before enabling the monitoring timers
 on a rebuild. These files carry host-specific notification details. Without
 them, hardware watch still logs sensor readings to the journal, but phone
 and desktop alerts and the weekly heartbeat are unavailable.
+
+## Disk health
+
+pc's only drive is a Sabrent Rocket 4.0 1TB NVMe (`/dev/nvme0`, btrfs on `/dev/mapper/root`). Its
+lifetime `media_errors` read 2455 on 2026-11-30. btrfs device stats were all 0, the kernel log had no
+I/O errors in 30 days, a full scrub found nothing, and SMART passed, so the count is treated as
+historical. The accepted value is `NVME_MEDIA_ERRORS_BASELINE` in
+[`disk-health.conf`](../unix/home/.config/mise/assets/pc/disk-health.conf), deployed to
+`/etc/disk-health.conf`. `hw-watch` and `mise run pc:doctor` both read it.
+
+The `linux,pc` bootstrap declares:
+
+- **smartd:** `/etc/smartd.conf` watches `/dev/nvme0` and alerts on a critical warning, any increase
+  in media errors or in the error-log count, and a temperature of 80 C or more. An alert runs
+  `/usr/local/sbin/smartd-notify`, which writes to the journal (`journalctl -t smartd-notify`) and
+  calls `hw-notify` when that private helper exists. Error-log entries that are only "Invalid Field in
+  Command" from monitoring queries are logged as info, not alerts.
+  smartd keeps no state across restarts, so an increase that happens while it is down is not alerted;
+  `hw-watch` and `pc:doctor` still cover `media_errors`.
+- **Scrutiny:** `scrutiny.service` runs the pinned omnibus image on the tailnet address of pc at
+  `SCRUTINY_PORT` (8087), never on the LAN. It has `--device /dev/nvme0` plus `SYS_RAWIO` and
+  `SYS_ADMIN` (both required for NVMe by the Scrutiny README), and no `--privileged`. Its config and
+  history live in `/var/lib/scrutiny`. Renovate bumps the image tag and digest.
+- **Monthly scrub:** the upstream `btrfs-scrub@-.timer` scrubs `/` once a month.
+
+Open `http://<pc tailnet address>:8087` and read the NVMe card. The drive is healthy while the status
+stays "Passed", the critical warning is 0, `Available Spare` is above its threshold, `Percentage Used`
+is well below 100, and the media-error and error-log counts stay flat on the history graph. Only a
+rising line matters: the lifetime totals are historical.
+
+If `media_errors` grows (the `nvme-media-errors` line of `pc:doctor` fails, `hw-watch` logs
+`ERR NVMe media_errors rose`, or smartd alerts):
+
+1. Run `sudo btrfs device stats /` and `journalctl -k --since -30d | grep -i -E 'nvme|btrfs.*error'`.
+2. Run `sudo btrfs scrub start -B /` and read `btrfs scrub status /`.
+3. Check `sudo smartctl -x /dev/nvme0` for a critical warning, spare below threshold or heat.
+4. If any of these show errors, back up and plan a drive replacement. If all are clean, the growth
+   needs a second look before accepting it: only then raise `NVME_MEDIA_ERRORS_BASELINE`
+   in `disk-health.conf` in a reviewed change.
+
+After changing `smartd.conf` or `scrutiny.service`, run `sudo systemctl reload smartd` or
+`sudo systemctl restart scrutiny` on pc, as file changes do not restart services.
