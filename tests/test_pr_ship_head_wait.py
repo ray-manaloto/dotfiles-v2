@@ -25,6 +25,7 @@ case "$SHIPKIT_MODE" in
 stale) echo "pr:ship: #7 head is $OLD_SHA, expected $HEAD_SHA"; exit 1 ;;
 other) echo "pr:ship: #7 head is $OLD_SHA, expected ${OLD_SHA}"; exit 1 ;;
 boom) echo "local gates failed (exit 2)"; exit 2 ;;
+noisy) printf 'bad \\xff\\xfe\\n'; head -c 400000 /dev/zero | tr "\\0" "x"; echo; exit 2 ;;
 esac
 """
 
@@ -175,3 +176,9 @@ def test_dirty_tracked_tree_during_the_wait_fails_closed(tmp_path):
 def test_polls_the_pr_named_in_the_refusal(tmp_path):
     _, calls = _drive(tmp_path, "stale", stale_calls=0)
     assert calls("gh")[0].startswith("pr view 7 ")
+
+
+def test_invalid_utf8_and_large_output_do_not_hang(tmp_path):
+    proc, calls = _drive(tmp_path, "noisy", stale_calls=0)
+    assert proc.returncode == 2
+    assert len(calls("shipkit")) == 1

@@ -109,20 +109,31 @@ def run_shipkit(args: list, cwd: str):
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     captured = {"out": [], "err": []}
 
     def pump(pipe, sink, key):
+        # Keep draining even when the sink fails (closed pipe), or shipkit would block on a full pipe.
+        forward = True
         for line in pipe:
-            sink.write(line)
-            sink.flush()
             captured[key].append(line)
+            if forward:
+                try:
+                    sink.write(line)
+                    sink.flush()
+                except (OSError, ValueError):
+                    forward = False
 
     assert proc.stdout is not None and proc.stderr is not None
     threads = [
-        threading.Thread(target=pump, args=(proc.stdout, sys.stdout, "out")),
-        threading.Thread(target=pump, args=(proc.stderr, sys.stderr, "err")),
+        threading.Thread(
+            target=pump, args=(proc.stdout, sys.stdout, "out"), daemon=True
+        ),
+        threading.Thread(
+            target=pump, args=(proc.stderr, sys.stderr, "err"), daemon=True
+        ),
     ]
     for t in threads:
         t.start()
