@@ -498,6 +498,34 @@ def repowise_telemetry_enabled(home: Path) -> bool:
     return not (isinstance(state, dict) and state.get("telemetry_enabled") is False)
 
 
+def mcp_connection_errors(manifest: dict, home: Path) -> list[str]:
+    """Declared Claude plugin MCPs that are not Connected.
+
+    Interactive host auth (`/mcp` -> Authenticate), so the doctor reports it as an advisory, never
+    as a failure; `check()` still includes it by default for the manual CLI.
+    """
+    claude = _bin("claude", home)
+    if not claude or "claude" not in manifest:
+        return []
+    spec = manifest["claude"]
+    host = _platform(home)
+    errors: list[str] = []
+    retry_deadline = time.monotonic() + MCP_RETRY_BUDGET_S
+    for name in spec.get("connected_mcps", []):
+        plugin = name.partition(":")[2].partition(":")[0]
+        if not any(
+            p.partition("@")[0] == plugin and _applies(spec, p, host)
+            for p in spec.get("plugins", [])
+        ):
+            continue
+        status = claude_mcp_status_settled(claude, name, deadline=retry_deadline)
+        if not is_connected(status):
+            errors.append(
+                f"claude MCP {name} not Connected (status: {status or 'missing'})"
+            )
+    return errors
+
+
 def check(
     manifest: dict,
     home: Path,
@@ -528,21 +556,7 @@ def check(
             if p not in plugins and _applies(spec, p, host)
         ]
         if require_connected and not plugins_only:
-            retry_deadline = time.monotonic() + MCP_RETRY_BUDGET_S
-            for name in spec.get("connected_mcps", []):
-                plugin = name.partition(":")[2].partition(":")[0]
-                if not any(
-                    p.partition("@")[0] == plugin and _applies(spec, p, host)
-                    for p in spec.get("plugins", [])
-                ):
-                    continue
-                status = claude_mcp_status_settled(
-                    claude, name, deadline=retry_deadline
-                )
-                if not is_connected(status):
-                    errors.append(
-                        f"claude MCP {name} not Connected (status: {status or 'missing'})"
-                    )
+            errors += mcp_connection_errors(manifest, home)
     codex = _bin("codex", home)
     if codex and "codex" in manifest:
         spec = manifest["codex"]
