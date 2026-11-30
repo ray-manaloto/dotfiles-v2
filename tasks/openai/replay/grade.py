@@ -136,20 +136,21 @@ def production_scores(
     floor = triage.MIN_SEVERITY if min_severity is None else min_severity
     # `triage.select` grew `min_severity` in #241; a #251-pinned older revision takes four arguments. Bind
     # the signature first so an arity mismatch fails loudly instead of looking like a malformed response.
-    parameters = inspect.signature(triage.select).parameters
-    takes_floor = "min_severity" in parameters or any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters.values()
+    signature = inspect.signature(triage.select)
+    named = signature.parameters.get("min_severity")
+    takes_floor = (
+        named is not None and named.kind is not inspect.Parameter.POSITIONAL_ONLY
     )
-    arguments = (findings, patches, key, send, *((floor,) if takes_floor else ()))
+    arguments = (findings, patches, key, send)
+    keywords = {"min_severity": floor} if takes_floor else {}
     try:
-        inspect.signature(triage.select).bind(*arguments)
+        signature.bind(*arguments, **keywords)
     except TypeError as exc:
         raise PipelineApiMismatch(
-            f"The pinned review pipeline's triage.select{inspect.signature(triage.select)} does not accept "
-            f"the arguments replay passes ({len(arguments)}): {exc}"
+            f"The pinned review pipeline's triage.select{signature} does not accept "
+            f"the arguments replay passes: {exc}"
         ) from None
-    accepted = triage.select(*arguments)
+    accepted = triage.select(*arguments, **keywords)
     scores = {}
     for finding in findings:
         identifier = finding["id"]

@@ -843,3 +843,19 @@ def test_analyze_reports_partial_triage_unavailability(
     monkeypatch.setattr(run, "grade", lambda *a, **k: ("defect", False))
     counts, *_ = run.analyze(tmp_path, None, rows, [], {}, {"status": "incomplete"})
     assert counts["production_triage_unavailable"] == 1
+
+
+@pytest.mark.parametrize(
+    "select",
+    [
+        lambda findings, patches, key, send, **kw: [],
+        lambda findings, patches, key, send, *, min_severity=None: [],
+    ],
+)
+def test_production_scores_passes_the_floor_by_keyword_only_when_named(
+    replay_modules, monkeypatch, tmp_path, select
+):
+    _, grade, *_ = replay_modules
+    monkeypatch.setattr(grade.triage, "select", select)
+    _, accepted = grade.production_scores(tmp_path, None, "r", [], [], min_severity=0.0)
+    assert accepted == set()
