@@ -396,7 +396,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"py=/usr/bin/python3; [ "$("$py" -I -B -c 'import sys; print(sys.version_info[:2] == (3, 9))' 2>/dev/null)" = True ] || py=python3; "$py" -I -B tasks/py/py39_compat.py {{ files }}"#
   }
-  // Lane plans (### Phase headings) fail only at pr:ship pre-push otherwise; the check is a no-op when PLAN_ID is unset (main) (#99).
+  // Lane plans (### Phase headings) are checked at commit and push; the check is a no-op when PLAN_ID is unset (main) (#99).
   ["pwf-worktree-plan"] = new Step {
     check = "MISE_YES=1 mise run -q doctor:explain pwf-worktree-plan </dev/null"
   }
@@ -449,6 +449,160 @@ local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
   ["pytest"] = pytestStep
 }
 
+// Pre-push parity (ledger prop-bdba92335bfb). pre-push does not inherit fastSteps, so a step added to
+// fastSteps (pre-commit/fix/check) silently skipped `git push` until someone wired it by hand (#233
+// swallowed-lookup-lint, #240 usage-flag-parity). Every top-level fastSteps/checkSteps key must be a
+// pre-push step or be named below with the reason pre-push does not need it. A missing key, or a stale
+// exclusion (the step is gone or is now wired), makes the config fail to evaluate: `hk validate` and every
+// hook error, naming the step. Group steps (hygiene, mise, shell, tombi) count as one unit. CI runs the whole
+// suite (`hk check --all`, .github/workflows/ci.yml), so an excluded step is still gated before merge (CI skips only private-paths, which pre-push replaces
+// with private-paths-outgoing). The guard sees top-level keys only: a new sub-step inside an excluded
+// group (hygiene, mise, shell, tombi) inherits that group's exclusion, so review the group's reason when adding one.
+local const prePushExcluded: Mapping<String, String> = new {
+  ["betterleaks"] =
+    "pre-push scans the pushed commits instead, via betterleaks-commits (push_leak_scan.py reads every pushed ref)"
+  ["private-paths"] = "pre-push scans the outgoing commits instead, via private-paths-outgoing"
+  ["hygiene"] =
+    "whitespace, newline and symlink hygiene: pre-commit fixes it on commit and CI check --all gates it"
+  ["oxfmt"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
+  ["ruff-format"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
+  ["ryl-format"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
+  ["openai-review-schema-format"] =
+    "formatter only (jq): pre-commit rewrites the schemas and CI check --all gates them"
+  ["tombi"] =
+    "TOML lint and format: pre-commit fixes it and CI check --all gates it; mise-lock-integrity and config-hygiene cover the load-bearing mise configs at push"
+  ["mise"] =
+    "mise config format and task lint: pre-commit fixes it and CI check --all gates it; mise-lock-integrity and config-hygiene cover the mise configs at push"
+  ["shell"] = "shfmt and shellcheck: pre-commit gates them and CI check --all re-runs them"
+  ["typos"] =
+    "spelling lint: pre-commit gates it, CI check --all re-runs it, and commit-msg runs typos on messages"
+  ["rumdl"] = "markdown style lint: pre-commit gates it and CI check --all re-runs it"
+  ["lychee"] = "offline markdown link check: pre-commit gates it and CI check --all re-runs it"
+  ["editorconfig-checker"] = "style lint: pre-commit gates it and CI check --all re-runs it"
+  ["ryl"] = "YAML lint: pre-commit gates it and CI check --all re-runs it"
+  ["jactionlint"] = "workflow lint: pre-commit gates it and CI check --all re-runs it"
+  ["zizmor"] =
+    "workflow security lint: pre-commit gates it and CI check --all re-runs it before merge"
+  ["hadolint"] = "Dockerfile lint: pre-commit gates it and CI check --all re-runs it"
+}
+
+local const prePushSteps: Mapping<String, Step | Group> = new {
+  ["private-paths-outgoing"] = new Step {
+    exclusive = true
+    check = "mise run privacy:scan --outgoing"
+  }
+  ["betterleaks-commits"] = (Builtins.betterleaks) {
+    scan = "commits"
+    // hk passes a step one from_ref/to_ref per push, so `git push origin a b` (or a delete plus
+    // an update) scanned only one ref. push_leak_scan.py reads every line git gives the hook
+    // and scans all pushed commits the target remote lacks. Pipe the ref list to avoid
+    // the exec argument size limit. `effect = "read"` keeps the step under `hk --safe`.
+    stdin = "{{hook_stdin}}"
+    check = new CommandSpec {
+      command = new Command {
+        argv =
+          List(
+            "python3",
+            "-I",
+            "-B",
+            "tasks/py/push_leak_scan.py",
+            "{{hook_args}}",
+          )
+      }
+      effect = "read"
+    }
+    env {
+      ["BETTERLEAKS_CONFIG"] = ".betterleaks.toml"
+    }
+  }
+  // docs/pr-shipping-protocol.md: a wt/* head is pushed only by `mise run pr:ship`, with a
+  // Stage 1 receipt naming an independent review report (.planning/<PLAN_ID>/reviews/) and a
+  // passing Stage 2 receipt for that exact sha. Docs-only branches and DOTFILES_OWNER_PUSH=1
+  // pass; dcg custom.ship_protocol stops agents from setting either variable or skipping hooks.
+  ["review-receipts"] = new Step {
+    exclusive = true
+    stdin = "{{hook_stdin}}"
+    check = new CommandSpec {
+      command = new Command {
+        argv =
+          List(
+            "python3",
+            "-I",
+            "-B",
+            "unix/home/.gemini/config/hooks/agy-code-review-guard.py",
+            "--check-push",
+          )
+      }
+      effect = "read"
+    }
+  }
+  ["no-core-worktree"] = (fastSteps["no-core-worktree"] as Step) {
+    exclusive = true
+  }
+  ["uv-lock-check"] = fastSteps["uv-lock-check"]
+  ["py-deps"] = fastSteps["py-deps"]
+  ["ruff"] = fastSteps["ruff"]
+  ["ty"] = fastSteps["ty"]
+  ["agnix"] = fastSteps["agnix"]
+  ["mise-lock-integrity"] = fastSteps["mise-lock-integrity"]
+  ["config-hygiene"] = fastSteps["config-hygiene"]
+  ["dcg-packs"] = fastSteps["dcg-packs"]
+  ["no-installs-clobber"] = fastSteps["no-installs-clobber"]
+  // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
+  ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
+  ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
+  ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
+  ["mcp-policy"] = fastSteps["mcp-policy"]
+  ["codegen-check"] = fastSteps["codegen-check"]
+  ["schema-first-ast"] = fastSteps["schema-first-ast"]
+  ["schema-contract-check"] = fastSteps["schema-contract-check"]
+  ["pytest"] = pytestStep
+  // Wired for parity (each was in pre-commit/check only): policy gates that sit outside pytest.
+  ["hk"] = fastSteps["hk"]
+  ["no-project-tools"] = fastSteps["no-project-tools"]
+  ["usage-lint"] = fastSteps["usage-lint"]
+  ["jouet-rules"] = fastSteps["jouet-rules"]
+  ["pitchfork-config"] = fastSteps["pitchfork-config"]
+  ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
+  ["mise-version-parity"] = fastSteps["mise-version-parity"]
+  ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]
+  ["metadata-gate-lint"] = fastSteps["metadata-gate-lint"]
+  ["doppler-token-lint"] = fastSteps["doppler-token-lint"]
+  ["py39-compat"] = fastSteps["py39-compat"]
+  ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
+  ["openai-review-tests"] = fastSteps["openai-review-tests"]
+}
+
+local const prePushRequired: Set<String> = fastSteps.keys + checkSteps.keys
+local const prePushMissing: Set<String> =
+  prePushRequired.filter((k) -> !prePushSteps.containsKey(k) && !prePushExcluded.containsKey(k))
+local const prePushStale: Set<String> =
+  prePushExcluded.keys.filter((k) ->
+    !prePushRequired.contains(k)
+      || prePushSteps.containsKey(k)
+      || prePushExcluded[k].trim().isEmpty
+  )
+local const prePushParityError: String =
+  if (prePushMissing.isEmpty && prePushStale.isEmpty)
+    ""
+  else
+    (
+      "pre-push parity: "
+        + (
+          if (prePushMissing.isEmpty)
+            ""
+          else
+            "step(s) in fastSteps/checkSteps but not in hooks[\"pre-push\"] and not in prePushExcluded: \(prePushMissing.join(", ")). "
+        )
+        + (
+          if (prePushStale.isEmpty)
+            ""
+          else
+            "prePushExcluded entries that are unknown, already wired in pre-push, or have an empty reason: \(prePushStale.join(", ")). "
+        )
+        + "Wire the step into prePushSteps or add it to prePushExcluded with a reason."
+    )
+
 steps = fastSteps
 
 hooks {
@@ -472,78 +626,7 @@ hooks {
     }
   }
   ["pre-push"] {
-    steps {
-      ["private-paths-outgoing"] {
-        exclusive = true
-        check = "mise run privacy:scan --outgoing"
-      }
-      ["betterleaks-commits"] = (Builtins.betterleaks) {
-        scan = "commits"
-        // hk passes a step one from_ref/to_ref per push, so `git push origin a b` (or a delete plus
-        // an update) scanned only one ref. push_leak_scan.py reads every line git gives the hook
-        // and scans all pushed commits the target remote lacks. Pipe the ref list to avoid
-        // the exec argument size limit. `effect = "read"` keeps the step under `hk --safe`.
-        stdin = "{{hook_stdin}}"
-        check = new CommandSpec {
-          command = new Command {
-            argv =
-              List(
-                "python3",
-                "-I",
-                "-B",
-                "tasks/py/push_leak_scan.py",
-                "{{hook_args}}",
-              )
-          }
-          effect = "read"
-        }
-        env {
-          ["BETTERLEAKS_CONFIG"] = ".betterleaks.toml"
-        }
-      }
-      // docs/pr-shipping-protocol.md: a wt/* head is pushed only by `mise run pr:ship`, with a
-      // Stage 1 receipt naming an independent review report (.planning/<PLAN_ID>/reviews/) and a
-      // passing Stage 2 receipt for that exact sha. Docs-only branches and DOTFILES_OWNER_PUSH=1
-      // pass; dcg custom.ship_protocol stops agents from setting either variable or skipping hooks.
-      ["review-receipts"] {
-        exclusive = true
-        stdin = "{{hook_stdin}}"
-        check = new CommandSpec {
-          command = new Command {
-            argv =
-              List(
-                "python3",
-                "-I",
-                "-B",
-                "unix/home/.gemini/config/hooks/agy-code-review-guard.py",
-                "--check-push",
-              )
-          }
-          effect = "read"
-        }
-      }
-      ["no-core-worktree"] = (fastSteps["no-core-worktree"] as Step) {
-        exclusive = true
-      }
-      ["uv-lock-check"] = fastSteps["uv-lock-check"]
-      ["py-deps"] = fastSteps["py-deps"]
-      ["ruff"] = fastSteps["ruff"]
-      ["ty"] = fastSteps["ty"]
-      ["agnix"] = fastSteps["agnix"]
-      ["mise-lock-integrity"] = fastSteps["mise-lock-integrity"]
-      ["config-hygiene"] = fastSteps["config-hygiene"]
-      ["dcg-packs"] = fastSteps["dcg-packs"]
-      ["no-installs-clobber"] = fastSteps["no-installs-clobber"]
-      // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
-      ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
-      ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
-      ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
-      ["mcp-policy"] = fastSteps["mcp-policy"]
-      ["codegen-check"] = fastSteps["codegen-check"]
-      ["schema-first-ast"] = fastSteps["schema-first-ast"]
-      ["schema-contract-check"] = fastSteps["schema-contract-check"]
-      ["pytest"] = pytestStep
-    }
+    steps = if (prePushParityError == "") prePushSteps else throw(prePushParityError)
   }
   ["post-merge"] {
     steps {
