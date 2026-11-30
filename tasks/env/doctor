@@ -626,9 +626,14 @@ check_mac_host() {
 		h="$(git -C "${co}" rev-parse HEAD 2>/dev/null)" &&
 		st="$(git -C "${co}" status --porcelain --untracked-files=no 2>/dev/null)" &&
 		printf '%s %s %s' "${b}" "${h}" "$(printf '%s' "${st}" | grep -c .)" || true)"
-	check_drift "mac-host" "git -C ${co} merge --ff-only origin/main" "${have}"
-	if mise run -q host:trust --check </dev/null >/dev/null 2>&1; then
-		pass_row "mac-host" "harness trust: agy and Codex trust the owner's repos"
+	check_drift "mac-host" "git -C ${co} fetch origin && git -C ${co} merge --ff-only origin/main" "${have}"
+	local trust_out
+	if trust_out="$(mise run -q host:trust --check </dev/null 2>&1)"; then
+		if [[ ${trust_out} == *skipped* ]]; then
+			printf 'WARN  %-6s  %s\n' "mac-host" "harness trust not checked (CI or repo-scope doctor)"
+		else
+			pass_row "mac-host" "harness trust: agy and Codex trust the owner's repos"
+		fi
 	else
 		# shellcheck disable=SC2016 # literal backticks in the remediation text.
 		fail_row "mac-host" 'harness trust missing; run `mise run host:trust`'

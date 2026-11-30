@@ -23,13 +23,23 @@ GIT_ENV = {
 }
 
 
+_REPO_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+)
+CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in _REPO_VARS}
+
+
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
         check=True,
         text=True,
         capture_output=True,
-        env={**os.environ, **GIT_ENV},
+        env={**CLEAN_ENV, **GIT_ENV},
     ).stdout.strip()
 
 
@@ -51,7 +61,7 @@ def checkout(tmp_path: Path) -> Path:
     subprocess.run(
         ["git", "clone", "-q", "--bare", str(seed), str(bare)],
         check=True,
-        env={**os.environ, **GIT_ENV},
+        env={**CLEAN_ENV, **GIT_ENV},
     )
     git(seed, "remote", "add", "origin", str(bare))
     dest = tmp_path / "dev/dotfiles-v2"
@@ -59,7 +69,7 @@ def checkout(tmp_path: Path) -> Path:
     subprocess.run(
         ["git", "clone", "-q", str(bare), str(dest)],
         check=True,
-        env={**os.environ, **GIT_ENV},
+        env={**CLEAN_ENV, **GIT_ENV},
     )
     commit(seed, "two")
     git(seed, "push", "-q", "origin", "main")
@@ -85,7 +95,7 @@ def run_payload(
         text=True,
         capture_output=True,
         env={
-            **os.environ,
+            **CLEAN_ENV,
             **GIT_ENV,
             "HOME": str(tmp_path),
             "XDG_STATE_HOME": str(tmp_path / "state"),
@@ -111,7 +121,7 @@ def flock_run(tmp_path: Path, *args: str, **kw) -> subprocess.CompletedProcess:
         [sys.executable, "-I", "-B", str(FLOCK_EXEC), *args],
         text=True,
         capture_output=True,
-        env={**os.environ, "XDG_STATE_HOME": str(tmp_path / "state")},
+        env={**CLEAN_ENV, "XDG_STATE_HOME": str(tmp_path / "state")},
         **kw,
     )
 
@@ -136,7 +146,7 @@ def test_flock_exec_busy_returns_75_while_holder_runs(tmp_path: Path) -> None:
             "-c",
             f"touch {ready}; exec sleep 30",
         ],
-        env={**os.environ, "XDG_STATE_HOME": str(tmp_path / "state")},
+        env={**CLEAN_ENV, "XDG_STATE_HOME": str(tmp_path / "state")},
     )
     try:
         for _ in range(200):
@@ -174,7 +184,7 @@ def test_pc_sync_offline_target_is_rc4(tmp_path: Path) -> None:
         ["bash", str(PC_SYNC)],
         text=True,
         capture_output=True,
-        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"},
+        env={**CLEAN_ENV, "PATH": f"{bindir}:{os.environ['PATH']}"},
     )
     assert result.returncode == 4 and "offline" in result.stderr
 
@@ -191,7 +201,7 @@ def test_pc_sync_remote_command_failure_is_not_misread_as_offline(
         ["bash", str(PC_SYNC)],
         text=True,
         capture_output=True,
-        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"},
+        env={**CLEAN_ENV, "PATH": f"{bindir}:{os.environ['PATH']}"},
     )
     assert result.returncode == 255
 
