@@ -109,7 +109,7 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
   either marker by hand. The pre-push hooks are `hook.*` entries in `~/.gitconfig`. dcg screens the agent's own command line, so `mise run pr:ship` still pushes, and the
   owner's terminal is not screened. `gh pr create` stays allowed (other repos need it); in this repo a PR needs a pushed
   `wt/*` branch, which the pre-push step gates.
-- **Pre-push parity:** every step of `fastSteps`/`checkSteps` in `hk.pkl` must be in `hooks["pre-push"]` or in the `prePushExcluded` map (step name to reason); anything else makes the config fail to evaluate, so `hk validate` and every hook name the step. Add an exclusion only with a real reason (a fixer or lint that CI `hk check --all` already gates, or a step pre-push replaces).
+- **Pre-push parity:** every step of `fastSteps`/`checkSteps` in `hk.pkl` must be in `hooks["pre-push"]` or in the `prePushExcluded` map (step name to reason); anything else makes the config fail to evaluate, so `hk validate` and every hook name the step. Add an exclusion only with a real reason (a fixer or lint that CI `hk check --all` already gates, or a step pre-push replaces, as `private-paths-outgoing` replaces `private-paths` which CI skips). A sub-step added inside an excluded group inherits the group exclusion.
 - **Case tables for every custom dcg pack:** each `unix/home/.config/dcg/packs/<pack>.yaml` has
   `tests/fixtures/dcg-cases/<pack>.tsv` (`deny|allow<TAB>command[<TAB>rule]`). The hk `dcg-packs` step replays
   them through the real `dcg` binary (`tasks/py/dcg_pack_cases.py`, hermetic HOME) and fails when a verdict differs,
