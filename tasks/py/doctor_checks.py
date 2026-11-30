@@ -3442,11 +3442,44 @@ SHIP_PACK_RULES = (
 )
 
 
+HK_SHADOW_CONFIGS = (
+    "hk.local.pkl",
+    ".config/hk.local.pkl",
+    ".config/hk.pkl",
+    "hk.toml",
+    "hk.yaml",
+    "hk.yml",
+    "hk.json",
+)
+HK_TOP_LEVEL_ENV = {"GIT_OPTIONAL_LOCKS": "0"}
+HK_TOP_LEVEL_KEYS = frozenset(
+    {"min_hk_version", "env", "recheck_after_fix", "hooks", "steps"}
+)
+
+
 def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, str]:
     """Return hooks["pre-push"].steps as evaluated by pkl, or (None, reason) when it cannot be read."""
     pkl = shutil.which("pkl")
     if pkl is None:
         return None, "pkl is not on PATH (fail closed)"
+    # hk layers these over hk.pkl (a local override can add skip_steps; git config hk.skipSteps skips too),
+    # and the doctor evaluates hk.pkl alone, so their presence is refused.
+    shadows = [name for name in HK_SHADOW_CONFIGS if (repo_root / name).exists()]
+    if shadows:
+        return None, f"{', '.join(shadows)} overrides hk.pkl (it can skip a gated step)"
+    try:
+        skips = subprocess.run(
+            ["git", "-C", str(repo_root), "config", "--get-regexp", r"^hk\.skip"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+        ).stdout.split()
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        skips = []
+    if skips:
+        return None, f"git config {skips[0]} skips hk steps or hooks"
     try:
         out = subprocess.run(
             [pkl, "eval", "-f", "json", str(repo_root / "hk.pkl")],
@@ -3457,13 +3490,30 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
         )
         if out.returncode != 0:
             return None, (out.stderr.strip().splitlines() or ["pkl eval failed"])[-1]
-        hook = json.loads(out.stdout)["hooks"]["pre-push"]
+        config = json.loads(out.stdout)
+        # Top-level skip_steps / skip_hooks / exclude / profiles ... make hk skip a gate without touching the
+        # step, so the config may carry only these keys (and no HK_* env).
+        extra = sorted(set(config) - HK_TOP_LEVEL_KEYS)
+        # Top-level env is merged into every step's environment (an owner-push marker would pass
+        # review-receipts), so it must be exactly the one benign variable hk.pkl sets.
+        if config.get("env") != HK_TOP_LEVEL_ENV:
+            extra.append("env")
+        if extra:
+            return (
+                None,
+                f"hk.pkl sets top-level {', '.join(extra)} (it can skip a gated step or hook)",
+            )
+        hook = config["hooks"]["pre-push"]
         if hook.get("enabled", True) is not True:
             return None, 'hooks["pre-push"] is disabled (enabled = false)'
         odd = sorted(
             k
             for k, v in hook.items()
-            if k not in ("steps", "enabled", "fail_on_fix") and v not in (None, {}, [])
+            if (
+                k not in ("steps", "enabled", "fail_on_fix")
+                and not (k == "env" and v == {})
+            )
+            or (k == "fail_on_fix" and v is not False)
         )
         if odd:
             return (
@@ -3486,29 +3536,20 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
     )
 
 
-# Step fields (hk 2.14.0 Config.pkl) that let hk skip a step or make its failure non-blocking. The
-# evaluated JSON omits unset (null) fields, so any of these present and non-default disables the gate:
-# profiles / profile_condition / condition / step_condition skip it, `required` skips it when an env var
-# is unset, glob / types / match_any / dir / workspace_indicator narrow it to files or workspaces (none
-# selected means skipped), a non-empty exclude can empty its file set, allow_failure makes a failure pass.
-GATE_DISABLER_FIELDS = (
-    "profiles",
-    "profile_condition",
-    "condition",
-    "step_condition",
-    "required",
-    "glob",
-    "types",
-    "match_any",
-    "dir",
-    "workspace_indicator",
-    "exclude",
-    "prefix",
-    "shell",
-    "depends",
-    "cache_inputs",
-    "env",
-)
+# Pre-push steps the ship-protocol doctor holds to an allowlist: every evaluated field must equal the
+# step's GATE_INERT_BASELINE entry (its required values plus the hk defaults), so any other field that can
+# skip, rewire or soften the gate (condition, glob, check_diff, prefix, shell, env, depends, fix ...) is
+# refused by name. `tests` only runs under `hk test`, never on a push, so it is not compared.
+GATE_STEPS = ("review-receipts", "betterleaks-commits", "private-paths-outgoing")
+GATE_IGNORED_FIELDS = ("tests",)
+# Fields hk always emits as an empty default. Any other field absent from the baseline is refused when
+# present at all: an empty value can still skip a step (`glob = ""`, `types = List()`, `exclude = ""`).
+GATE_EMPTY_DEFAULTS: dict[str, Any] = {
+    "required": [],
+    "depends": [],
+    "exclude": [],
+    "env": {},
+}
 
 
 SHIP_GATE_ARGV = [
@@ -3519,14 +3560,28 @@ SHIP_GATE_ARGV = [
     "--check-push",
 ]
 
+LEAK_GATE_ARGV = [
+    "python3",
+    "-I",
+    "-B",
+    "tasks/py/push_leak_scan.py",
+    "{{hook_args}}",
+]
+
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
 GATE_INERT_BASELINE_HK = "2.14.0"
 
-# Pkl body of each gated step's explicit (non-default) fields, per step name. The regeneration command
-# evaluates it against the pinned hk Config.pkl and keeps the inert-default remainder, so another gated step
-# (for example betterleaks-commits) only needs its own `<NAME>_INERT_BASELINE` plus an entry here.
+# Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
+# (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
+# Config.pkl/Builtins.pkl and keeps every non-empty field, which is exactly what GATE_INERT_BASELINE holds.
+# These bodies mirror the steps in hk.pkl `prePushSteps`; the doctor compares the evaluated hk.pkl to the result.
+GATE_BASELINE_STEP_BASE: dict[str, str] = {
+    "review-receipts": "new Step",
+    "betterleaks-commits": "(Builtins.betterleaks)",
+    "private-paths-outgoing": "new Step",
+}
 GATE_BASELINE_STEP_PKL: dict[str, str] = {
     "review-receipts": f"""
         exclusive = true
@@ -3536,12 +3591,27 @@ GATE_BASELINE_STEP_PKL: dict[str, str] = {
           effect = "read"
         }}
 """,
+    "betterleaks-commits": f"""
+        scan = "commits"
+        stdin = "{{{{hook_stdin}}}}"
+        check = new CommandSpec {{
+          command = new Command {{ argv = List({", ".join(json.dumps(a) for a in LEAK_GATE_ARGV)}) }}
+          effect = "read"
+        }}
+        env {{ ["BETTERLEAKS_CONFIG"] = ".betterleaks.toml" }}
+""",
+    "private-paths-outgoing": """
+        exclusive = true
+        check = "mise run privacy:scan --outgoing"
+""",
 }
 
-GATE_INERT_BASELINE: dict[str, Any] = {
+_GATE_COMMON: dict[str, Any] = {
     "_type": "step",
     "allow_binary": False,
     "allow_symlinks": False,
+    "cache": False,
+    "allow_failure": False,
     "apply_check_diff": True,
     "check_after_diff": False,
     "check_failed_files": False,
@@ -3549,37 +3619,56 @@ GATE_INERT_BASELINE: dict[str, Any] = {
     "batch": False,
     "stomp": False,
     "interactive": False,
-    "exclusive": True,
-    "stdin": "{{hook_stdin}}",
-    "requires_ref_range": False,
     "hide": False,
     "output_summary": "stderr",
-    "check": {
-        "command": {"argv": SHIP_GATE_ARGV},
-        "effect": "read",
+}
+GATE_INERT_BASELINE: dict[str, dict[str, Any]] = {
+    "review-receipts": {
+        **_GATE_COMMON,
+        "exclusive": True,
+        "stdin": "{{hook_stdin}}",
+        "requires_ref_range": False,
+        "check": {"command": {"argv": SHIP_GATE_ARGV}, "effect": "read"},
+    },
+    "betterleaks-commits": {
+        **_GATE_COMMON,
+        "exclusive": False,
+        "stdin": "{{hook_stdin}}",
+        "requires_ref_range": True,
+        "check": {"command": {"argv": LEAK_GATE_ARGV}, "effect": "read"},
+        "env": {"BETTERLEAKS_CONFIG": ".betterleaks.toml"},
+    },
+    "private-paths-outgoing": {
+        **_GATE_COMMON,
+        "exclusive": True,
+        "requires_ref_range": False,
+        "check": "mise run privacy:scan --outgoing",
     },
 }
 
 
-def _gate_disablers(step: dict[str, Any]) -> list[str]:
-    """Names of the hk Step fields that can disable or neutralise this evaluated step."""
-    found = [f for f in GATE_DISABLER_FIELDS if step.get(f) not in (None, [], {}, "")]
-    for flag in ("allow_failure", "cache"):
-        if step.get(flag) not in (None, False):
-            found.append(flag)
-    if step.get("_type") not in (None, "step"):
-        found.append(f"_type={step['_type']}")
-    # Allowlist: any evaluated field outside the known-inert hk 2.14 baseline
-    # (for example check_diff / check_list_files / check_failed_files / fix /
-    # stage / batch_min_files) can rewire or skip the check, so refuse it.
-    for key, value in step.items():
-        if key in GATE_DISABLER_FIELDS or key in found:
-            continue
-        if key in GATE_INERT_BASELINE:
-            if value != GATE_INERT_BASELINE[key]:
-                found.append(key)
-        elif value not in (None, [], {}, "", False):
-            found.append(key)
+def _gate_disablers(name: str, step: dict[str, Any]) -> list[str]:
+    """Fields of the evaluated pre-push step `name` that differ from its GATE_INERT_BASELINE entry."""
+    baseline = GATE_INERT_BASELINE[name]
+    found = [
+        key
+        for key, want in baseline.items()
+        if key not in GATE_IGNORED_FIELDS and step.get(key) != want
+    ]
+    # Allowlist: any other evaluated field, even with an empty value (for example condition, glob,
+    # check_diff, check_list_files, fix, stage, prefix, shell, depends, batch_min_files) can rewire,
+    # skip or soften the check, so refuse it.
+    found += [
+        key
+        for key, value in step.items()
+        if key not in baseline
+        and key not in GATE_IGNORED_FIELDS
+        and not (
+            key in GATE_EMPTY_DEFAULTS
+            and type(value) is type(GATE_EMPTY_DEFAULTS[key])
+            and value == GATE_EMPTY_DEFAULTS[key]
+        )
+    ]
     return found
 
 
@@ -3671,10 +3760,10 @@ def _baseline_drift(repo_root: Path) -> tuple[str, str]:
 def regenerate_inert_baseline(
     hk_version: str, step: str = "review-receipts"
 ) -> dict[str, Any]:
-    """Evaluate the step against hk `hk_version`'s Config.pkl and return its inert baseline dict.
+    """Evaluate the step against hk `hk_version`'s Config.pkl/Builtins.pkl and return its baseline dict.
 
-    Drops every field `_gate_disablers` judges separately (disabler fields, allow_failure, cache)
-    and every empty default, which is exactly what GATE_INERT_BASELINE holds.
+    Keeps every non-empty evaluated field (including False defaults) except GATE_IGNORED_FIELDS,
+    which is exactly what GATE_INERT_BASELINE[step] holds.
     """
     pkl = shutil.which("pkl")
     if pkl is None:
@@ -3685,9 +3774,11 @@ def regenerate_inert_baseline(
         )
     if not re.fullmatch(r"\d+\.\d+\.\d+", hk_version):
         raise RuntimeError(f"not a plain hk version: {hk_version!r}")
+    pkg = f"package://github.com/jdx/hk/releases/download/v{hk_version}/hk@{hk_version}"
     src = (
-        f'amends "package://github.com/jdx/hk/releases/download/v{hk_version}/hk@{hk_version}#/Config.pkl"\n'
-        f'hooks {{ ["pre-push"] {{ steps {{ ["probe"] = new Step {{{GATE_BASELINE_STEP_PKL[step]}}} }} }} }}\n'
+        f'amends "{pkg}#/Config.pkl"\n'
+        f'import "{pkg}#/Builtins.pkl"\n'
+        f'hooks {{ ["pre-push"] {{ steps {{ ["probe"] = {GATE_BASELINE_STEP_BASE[step]} {{{GATE_BASELINE_STEP_PKL[step]}}} }} }} }}\n'
     )
     with tempfile.TemporaryDirectory() as tmp:
         probe = Path(tmp) / "probe.pkl"
@@ -3708,11 +3799,10 @@ def regenerate_inert_baseline(
         evaluated = json.loads(out.stdout)["hooks"]["pre-push"]["steps"]["probe"]
     except (ValueError, KeyError) as exc:  # fmt: skip
         raise RuntimeError(f"unexpected pkl output: {exc}") from exc
-    skip = set(GATE_DISABLER_FIELDS) | {"allow_failure", "cache"}
     return {
         k: v
         for k, v in evaluated.items()
-        if k not in skip and v not in (None, [], {}, "")
+        if k not in GATE_IGNORED_FIELDS and v not in (None, [], {}, "")
     }
 
 
@@ -3748,11 +3838,25 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
         errors.append(
             f"ship-protocol: pre-push review-receipts argv must be exactly {SHIP_GATE_ARGV}"
         )
-    elif isinstance(receipts, dict) and (disablers := _gate_disablers(receipts)):
-        errors.append(
-            "ship-protocol: pre-push review-receipts step is disabled or neutralised by hk fields "
-            f"({', '.join(disablers)}); it must run unconditionally on every push{drift_hint}"
-        )
+    # The three specific review-receipts messages above name argv/stdin; the allowlist covers the rest.
+    receipts_reported = len(errors) > (1 if pin_error else 0)
+    if not pkl_err:
+        for name in GATE_STEPS:
+            step = (pre_push or {}).get(name)
+            if name == "review-receipts" and receipts_reported:
+                continue
+            if not isinstance(step, dict):
+                if (
+                    name != "review-receipts"
+                ):  # a missing review-receipts is reported above
+                    errors.append(
+                        f"ship-protocol: evaluated hk.pkl pre-push hook lacks the {name} step"
+                    )
+            elif disablers := _gate_disablers(name, step):
+                errors.append(
+                    f"ship-protocol: pre-push {name} step is disabled or neutralised by hk fields "
+                    f"({', '.join(disablers)}); it must run unconditionally on every push{drift_hint}"
+                )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
     if not re.search(r"^DOTFILES_PR_SHIP=1 exec shipkit pr ship\b", ship, re.MULTILINE):
         errors.append(
@@ -4992,16 +5096,18 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"gate-baseline: {exc}\n")
             return 1
         if args.check:
-            if fresh != GATE_INERT_BASELINE:
+            if fresh != GATE_INERT_BASELINE.get(args.step):
                 sys.stderr.write(
-                    f"gate-baseline: GATE_INERT_BASELINE differs from hk {version} evaluated defaults;"
+                    f"gate-baseline: GATE_INERT_BASELINE[{args.step!r}] differs from hk {version} evaluated defaults;"
                     f" regenerate it with `{GATE_BASELINE_REGEN_CMD}`\n"
                 )
                 return 1
-            sys.stdout.write(f"gate-baseline: matches hk {version}\n")
+            sys.stdout.write(f"gate-baseline: {args.step} matches hk {version}\n")
             return 0
         sys.stdout.write(f'GATE_INERT_BASELINE_HK = "{version}"\n')
-        sys.stdout.write(f"GATE_INERT_BASELINE = {pformat(fresh, sort_dicts=False)}\n")
+        sys.stdout.write(
+            f"GATE_INERT_BASELINE[{args.step!r}] = {pformat(fresh, sort_dicts=False)}\n"
+        )
         return 0
     if args.cmd == "ship-protocol":
         errs, msg = check_ship_protocol(repo_root)
