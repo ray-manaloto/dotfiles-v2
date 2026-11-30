@@ -3442,6 +3442,11 @@ SHIP_PACK_RULES = (
 )
 
 
+HK_TOP_LEVEL_KEYS = frozenset(
+    {"min_hk_version", "env", "recheck_after_fix", "hooks", "steps"}
+)
+
+
 def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, str]:
     """Return hooks["pre-push"].steps as evaluated by pkl, or (None, reason) when it cannot be read."""
     pkl = shutil.which("pkl")
@@ -3457,13 +3462,26 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
         )
         if out.returncode != 0:
             return None, (out.stderr.strip().splitlines() or ["pkl eval failed"])[-1]
-        hook = json.loads(out.stdout)["hooks"]["pre-push"]
+        config = json.loads(out.stdout)
+        # Top-level skip_steps / skip_hooks / exclude / profiles ... make hk skip a gate without touching the
+        # step, so the config may carry only these keys (and no HK_* env).
+        extra = sorted(set(config) - HK_TOP_LEVEL_KEYS)
+        env = config.get("env") or {}
+        if not isinstance(env, dict) or any(str(k).startswith("HK_") for k in env):
+            extra.append("env")
+        if extra:
+            return (
+                None,
+                f"hk.pkl sets top-level {', '.join(extra)} (it can skip a gated step or hook)",
+            )
+        hook = config["hooks"]["pre-push"]
         if hook.get("enabled", True) is not True:
             return None, 'hooks["pre-push"] is disabled (enabled = false)'
         odd = sorted(
             k
             for k, v in hook.items()
-            if k not in ("steps", "enabled", "fail_on_fix") and v not in (None, {}, [])
+            if k not in ("steps", "enabled", "fail_on_fix")
+            and not (k == "env" and v == {})
         )
         if odd:
             return (
@@ -3492,6 +3510,14 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
 # refused by name. `tests` only runs under `hk test`, never on a push, so it is not compared.
 GATE_STEPS = ("review-receipts", "betterleaks-commits", "private-paths-outgoing")
 GATE_IGNORED_FIELDS = ("tests",)
+# Fields hk always emits as an empty default. Any other field absent from the baseline is refused when
+# present at all: an empty value can still skip a step (`glob = ""`, `types = List()`, `exclude = ""`).
+GATE_EMPTY_DEFAULTS: dict[str, Any] = {
+    "required": [],
+    "depends": [],
+    "exclude": [],
+    "env": {},
+}
 
 
 SHIP_GATE_ARGV = [
@@ -3597,7 +3623,7 @@ def _gate_disablers(name: str, step: dict[str, Any]) -> list[str]:
         for key, want in baseline.items()
         if key not in GATE_IGNORED_FIELDS and step.get(key) != want
     ]
-    # Allowlist: any other evaluated field with a non-default value (for example condition, glob,
+    # Allowlist: any other evaluated field, even with an empty value (for example condition, glob,
     # check_diff, check_list_files, fix, stage, prefix, shell, depends, batch_min_files) can rewire,
     # skip or soften the check, so refuse it.
     found += [
@@ -3605,7 +3631,11 @@ def _gate_disablers(name: str, step: dict[str, Any]) -> list[str]:
         for key, value in step.items()
         if key not in baseline
         and key not in GATE_IGNORED_FIELDS
-        and value not in (None, [], {}, "", False)
+        and not (
+            key in GATE_EMPTY_DEFAULTS
+            and type(value) is type(GATE_EMPTY_DEFAULTS[key])
+            and value == GATE_EMPTY_DEFAULTS[key]
+        )
     ]
     return found
 

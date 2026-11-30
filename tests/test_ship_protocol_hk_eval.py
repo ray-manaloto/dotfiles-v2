@@ -229,6 +229,14 @@ def _mutate(step: str, kind: str) -> str:
         "condition": 'condition = "false"',
         "glob": 'glob = List("nothing-matches.xyz")',
         "allow_failure": "allow_failure = true",
+        # Empty values still skip a step in hk 2.14 (probed with a failing check).
+        "glob_empty_str": 'glob = ""',
+        "glob_empty_list": "glob = List()",
+        "types_empty": "types = List()",
+        "exclude_empty_str": 'exclude = ""',
+        "profile_condition_empty": 'profile_condition = ""',
+        "workspace_indicator_empty": 'workspace_indicator = ""',
+        "required_env": 'required = List("NEVER_SET_ENV_VAR")',
     }
     if kind in inserts:
         body = body.replace(header, header + f"\n    {inserts[kind]}", 1)
@@ -270,6 +278,13 @@ CASES = [
         "condition",
         "glob",
         "allow_failure",
+        "glob_empty_str",
+        "glob_empty_list",
+        "types_empty",
+        "exclude_empty_str",
+        "profile_condition_empty",
+        "workspace_indicator_empty",
+        "required_env",
         "env",
         "argv",
         "stdin",
@@ -278,7 +293,10 @@ CASES = [
 ] + [("review-receipts", "exclusive"), ("private-paths-outgoing", "exclusive")]
 FIELD_FOR = {
     "argv": "check",
-    "prefix": "prefix",
+    "glob_empty_str": "glob",
+    "glob_empty_list": "glob",
+    "exclude_empty_str": "exclude",
+    "required_env": "required",
 }
 
 
@@ -286,10 +304,37 @@ FIELD_FOR = {
 def test_every_gated_step_is_allowlisted(tmp_path: Path, step: str, kind: str) -> None:
     errors = _run(tmp_path, _mutate(step, kind))
     field = FIELD_FOR.get(kind, kind)
-    assert any(step in e and field in e for e in errors), errors
+    if kind.endswith("_empty"):
+        field = kind.removesuffix("_empty")
+    # review-receipts keeps its dedicated argv/stdin messages; every other field comes from the allowlist.
+    specific = {
+        ("review-receipts", "argv"): "argv must be exactly",
+        ("review-receipts", "stdin"): "must read the pushed refs",
+    }.get((step, kind))
+    if specific:
+        assert any(f"pre-push {step}" in e and specific in e for e in errors), errors
+    else:
+        pattern = rf"pre-push {step} step is disabled or neutralised by hk fields \([^)]*\b{field}\b"
+        assert any(re.search(pattern, e) for e in errors), errors
 
 
 def test_gated_steps_have_baselines() -> None:
     mod = load_module("doctor_checks")
     assert set(mod.GATE_INERT_BASELINE) == set(GATED_STEPS) == set(mod.GATE_STEPS)
     assert set(mod.GATE_BASELINE_STEP_PKL) == set(GATED_STEPS)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'skip_steps = List("review-receipts", "betterleaks-commits", "private-paths-outgoing")',
+        'skip_hooks = List("pre-push")',
+        'exclude = List("**")',
+        'profiles = List("slow")',
+    ],
+)
+def test_top_level_skip_setting_is_rejected(tmp_path: Path, line: str) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    errors = _run(tmp_path, text + f"\n{line}\n")
+    assert any("top-level" in e or "pre-push" in e for e in errors), errors
+    assert errors, "a top-level skip setting must fail the doctor"
