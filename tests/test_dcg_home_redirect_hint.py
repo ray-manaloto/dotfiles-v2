@@ -156,6 +156,20 @@ def test_hook_quiet_for_allowed_redirect(home: Path) -> None:
     assert proc.returncode == 0 and json.loads(proc.stdout) == {}
 
 
+def test_self_check_survives_tmpdir_with_space(tmp_path: Path) -> None:
+    spaced = tmp_path / "tmp dir"
+    spaced.mkdir()
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(HOOK), "--self-check"],
+        capture_output=True,
+        text=True,
+        env={"TMPDIR": str(spaced), "PATH": "/usr/bin:/bin"},
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "home_truncate_redirects_hinted" in json.loads(proc.stdout)["checks"]
+
+
 def test_self_check_covers_home_redirects() -> None:
     proc = subprocess.run(
         [sys.executable, "-I", "-B", str(HOOK), "--self-check"],

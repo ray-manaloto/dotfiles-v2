@@ -1092,7 +1092,11 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     )
     checks.append("harness_outputs_non_blocking")
 
-    home = tempfile.mkdtemp(prefix="heredoc-hint-home-")
+    # The fixtures splice this path into commands unquoted, so it must be a plain literal.
+    base = tempfile.gettempdir()
+    if any(c.isspace() or c in SPECIAL_TARGET_CHARS or c in "$`\x27\x22" for c in base):
+        base = "/tmp"
+    home = tempfile.mkdtemp(prefix="heredoc-hint-home-", dir=base)
     try:
         os.mkdir(os.path.join(home, "d"))
         with open(os.path.join(home, "d", "f"), "w", encoding="utf-8") as stream:
