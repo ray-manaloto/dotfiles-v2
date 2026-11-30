@@ -4526,7 +4526,12 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
             errors.append(f"claude-model-routing: {path.name}: invalid JSON: {exc}")
             continue
         if isinstance(data, dict):
-            env = {**merged.get("env", {}), **(data.get("env") or {})}
+            if not isinstance(data.get("env", {}), dict):
+                errors.append(
+                    f"claude-model-routing: {path.name}: env is not an object"
+                )
+                continue
+            env = {**merged.get("env", {}), **data.get("env", {})}
             merged |= data
             merged["env"] = env
     errors += _claude_model_routing_errors("managed settings fragments", merged)

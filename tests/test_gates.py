@@ -4057,3 +4057,6 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     (assets / "b.json").write_text('{"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}')
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert errors == []
+    (assets / "c.json").write_text('{"env": "oops"}')
+    errors, _ = doc_mod.check_claude_model_routing(tmp_path)
+    assert errors == ["claude-model-routing: c.json: env is not an object"]
