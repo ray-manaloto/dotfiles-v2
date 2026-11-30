@@ -147,8 +147,11 @@ def unreviewed_commits(root: Path, reviewed: str, head: str) -> list[str]:
     if found is None:
         return ["<unknown>"]  # fail closed: cannot prove the delta is merge-only
     rc, merges = _git(root, "rev-list", "--merges", *refs)
-    for merge in merges.split() if rc == 0 else []:
-        if _git(root, "show", "--cc", "--format=", merge)[1]:
+    if rc != 0:
+        return ["<unknown>"]
+    for merge in merges.split():
+        src, diff = _git(root, "show", "--cc", "--format=", merge)
+        if src != 0 or diff:  # an unreadable merge is unproven, so it counts
             found.append(merge)
     return found
 
