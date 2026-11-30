@@ -196,7 +196,42 @@ def replay(pipeline: Path, recording: Path, out: Path, args: dict[str, str]) -> 
     return 0
 
 
+MAX_NAMED_SKIPPED = 5
+
+
+def summarize(findings_path: Path) -> int:
+    """Print what the review covered: passed and held findings, and files it skipped (bounded, untrusted data)."""
+    try:
+        data = json.loads(findings_path.read_text(encoding="utf-8"))
+        findings, shadow = data.get("findings"), data.get("shadow", [])
+        skipped = data.get("skipped", [])
+        if not all(isinstance(x, list) for x in (findings, shadow, skipped)):
+            raise ValueError
+    except OSError, ValueError, AttributeError:
+        say("api:triage: findings file is unreadable", err=True)
+        return 2
+    say(
+        f"api:triage: {len(findings)} finding(s) passed triage, {len(shadow)} held, "
+        f"{len(skipped)} file(s) not reviewed"
+    )
+    for entry in skipped[:MAX_NAMED_SKIPPED]:
+        if isinstance(entry, dict):
+            # Paths come from GitHub; keep one printable line each.
+            path = "".join(c for c in str(entry.get("path", "?")) if c.isprintable())[
+                :200
+            ]
+            reason = "".join(
+                c for c in str(entry.get("reason", "?")) if c.isprintable()
+            )[:40]
+            say(f"api:triage:   not reviewed: {path} ({reason})")
+    if len(skipped) > MAX_NAMED_SKIPPED:
+        say(f"api:triage:   ... and {len(skipped) - MAX_NAMED_SKIPPED} more")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[0] == "summarize":
+        return summarize(Path(argv[1]))
     if len(argv) != 8 or argv[0] not in {"collect", "replay"}:
         say(
             "usage: replay.py collect|replay PIPELINE RECORDING OUT_DIR REPO PR PRIVATE ALLOW_PRIVATE",

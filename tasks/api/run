@@ -16,6 +16,8 @@ cmd=()
 eval "cmd=(${usage_cmd:?})"
 args=(run --pool "${usage_pool:?}" --budget-usd "${usage_budget_usd:?}" --caps "${caps_file}")
 [[ -n ${usage_label:-} ]] && args+=(--label "${usage_label}")
-[[ -n ${usage_group:-} ]] && args+=(--group "${usage_group}")
+# mise exports usage_group only when --group is given (empty for --group ""), so forward it whenever it is set
+# and let the CLI refuse an empty value instead of silently running ungrouped.
+[[ -n ${usage_group+x} ]] && args+=(--group "${usage_group}")
 [[ ${usage_json:-false} == "true" ]] && args+=(--json)
 exec "${ledger_cli[@]}" "${args[@]}" -- "${cmd[@]}"

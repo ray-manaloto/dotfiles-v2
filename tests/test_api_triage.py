@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -271,3 +273,224 @@ def test_budget_floor_covers_the_reviewer_worst_case(review) -> None:
     decisions = review.triage.MAX_REQUEST_BYTES * review.PRICES[review.triage.MODEL][0]
     worst = review.MAX_REVIEW_CHUNKS * (per_chunk + decisions) / 1_000_000
     assert worst <= floor
+
+
+GOOD_RUN = {
+    "path": ".github/workflows/openai-pr-review.yml",
+    "event": "pull_request_target",
+    "conclusion": "success",
+    "run_started_at": "2026-11-29T09:00:00Z",
+}
+
+
+FAKE_GH = """#!/usr/bin/env bash
+# Fake gh for api:triage: an open PR, a failing CI lookup step (FAIL_ON regex), a public repo,
+# and a closed PR for the collect pass (so the local path declines at $0).
+args="$*"
+if [[ $args =~ ${FAIL_ON} ]]; then echo "fake gh: failure" >&2; exit 1; fi
+case "$args" in
+  *"repos/example/repo/pulls/7 --jq"*) printf 'open\\t%s\\t%s\\n' "$BASE" "$HEAD" ;;
+  *"repos/example/repo --jq"*) echo false ;;
+  *"actions/artifacts --method GET"*) if [[ $args == *-ready* ]]; then cat "$ARTIFACT"; fi ;;
+  *"actions/runs/"*) cat "$RUN" ;;
+  *"/zip"*) cat "$ZIP" ;;
+  *"repos/example/repo/pulls/7"*) cat "$CLOSED_PR" ;;
+  *) echo "fake gh: unexpected $args" >&2; exit 9 ;;
+esac
+"""
+
+
+@pytest.mark.parametrize(
+    ("fail_on", "step"),
+    [
+        ("actions/artifacts --method", "CI review lookup failed (artifact list)"),
+        ("actions/runs/", "CI review lookup failed (workflow run 42)"),
+        ("/zip", "CI review lookup failed (artifact download)"),
+        (
+            "^never$",
+            "did not come from a successful openai-pr-review.yml run for this head",
+        ),
+        # The three below keep every gh call working but break the data it returns.
+        ("^meta$", "CI review lookup failed (artifact metadata)"),
+        ("^parse$", "CI review lookup failed (workflow run 42 parse)"),
+        ("^listparse$", "CI review lookup failed (artifact list parse)"),
+    ],
+)
+def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
+    tmp_path, fail_on, step
+) -> None:
+    # "^never$" keeps every call working but gives the artifact a run from another workflow.
+    run_json = {"path": ".github/workflows/other.yml"} if fail_on == "^never$" else None
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    base, head = "b" * 40, "a" * 40
+    name = f"openai-review-auto-7-{base}-{head}-ready"
+    artifact = json.dumps(
+        {
+            "id": 1,
+            "name": name,
+            "workflow_run": {"id": 42},
+            "created_at": "2026-11-29T10:00:00Z",
+        }
+        | ({"workflow_run": None} if fail_on == "^meta$" else {})
+    )
+    (tmp_path / "artifact.json").write_text(
+        "{not json" if fail_on == "^listparse$" else artifact
+    )
+    (tmp_path / "run.json").write_text(
+        "<html>not json</html>"
+        if fail_on == "^parse$"
+        else json.dumps(
+            run_json if run_json is not None else GOOD_RUN | {"head_sha": head}
+        )
+    )
+    (tmp_path / "closed.json").write_text(json.dumps(pr("closed")))
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "usage_pr": "7",
+        "usage_dry_run": "true",
+        "FAIL_ON": fail_on,
+        "BASE": base,
+        "HEAD": head,
+        "ARTIFACT": str(tmp_path / "artifact.json"),
+        "RUN": str(tmp_path / "run.json"),
+        "ZIP": str(tmp_path / "missing.zip"),
+        "CLOSED_PR": str(tmp_path / "closed.json"),
+    }
+    text = TASK.read_text().replace(
+        'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
+    )
+    script = tmp_path / "triage"
+    # The copy resolves repo_root from its own location; point it back at the checkout.
+    script.write_text(
+        text.replace(
+            'repo_root="$(cd "${script_dir}/../.." && pwd -P)"', f'repo_root="{ROOT}"'
+        )
+    )
+    proc = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, check=False
+    )
+    assert f"{step}; reviewing locally (dry run, no OpenAI request)" in proc.stdout, (
+        proc.stderr
+    )
+    # Reached the local path: the collect pass declined the (now closed) PR without spending.
+    assert proc.returncode == 3 and "nothing spent" in proc.stdout
+
+
+def test_summarize_names_held_and_skipped_files(tmp_path, capsys) -> None:
+    path = tmp_path / "findings.json"
+    skipped = [
+        {"path": f"gen/{i}.py\x1b[2J", "reason": "generated-or-lockfile"}
+        for i in range(7)
+    ]
+    path.write_text(
+        json.dumps({"findings": [], "shadow": [{"path": "x"}], "skipped": skipped})
+    )
+    assert replay.summarize(path) == 0
+    out = capsys.readouterr().out
+    assert "0 finding(s) passed triage, 1 held, 7 file(s) not reviewed" in out
+    assert "not reviewed: gen/0.py[2J (generated-or-lockfile)" in out
+    assert "gen/5.py" not in out and "... and 2 more" in out
+
+
+def test_summarize_refuses_a_malformed_file(tmp_path) -> None:
+    path = tmp_path / "findings.json"
+    path.write_text(json.dumps({"findings": "nope"}))
+    assert replay.summarize(path) == 2
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [{"pr": "8"}, {"skipped": None}, {"shadow": "x"}],
+    ids=["other-pr", "skipped-not-list", "shadow-not-list"],
+)
+def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
+    tmp_path, tamper
+) -> None:
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    base, head = "b" * 40, "a" * 40
+    name = f"openai-review-auto-7-{base}-{head}-ready"
+    created = "2026-11-29T10:00:00Z"
+    (tmp_path / "artifact.json").write_text(
+        json.dumps(
+            {"id": 1, "name": name, "workflow_run": {"id": 42}, "created_at": created}
+        )
+    )
+    run = {
+        "path": ".github/workflows/openai-pr-review.yml",
+        "event": "pull_request_target",
+        "conclusion": "success",
+        "run_started_at": "2026-11-29T09:00:00Z",
+        "head_sha": head,
+    }
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    # Provenance checks pass, but the findings name another PR: tampering, never a fallback.
+    with zipfile.ZipFile(tmp_path / "ci.zip", "w") as z:
+        z.writestr(
+            "findings.json",
+            json.dumps(
+                {
+                    "pr": "7",
+                    "base": base,
+                    "head": head,
+                    "triage": "completed",
+                    "findings": [{"id": "F1"}],
+                }
+                | tamper
+            ),
+        )
+    text = TASK.read_text().replace(
+        'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
+    )
+    text = text.replace(
+        'repo_root="$(cd "${script_dir}/../.." && pwd -P)"', f'repo_root="{ROOT}"'
+    )
+    script = tmp_path / "triage"
+    script.write_text(text)
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "usage_pr": "7",
+        "usage_dry_run": "true",
+        "FAIL_ON": "^never$",
+        "BASE": base,
+        "HEAD": head,
+        "ARTIFACT": str(tmp_path / "artifact.json"),
+        "RUN": str(tmp_path / "run.json"),
+        "ZIP": str(tmp_path / "ci.zip"),
+        "CLOSED_PR": str(tmp_path / "closed.json"),
+    }
+    proc = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 2
+    assert "does not match this PR revision" in proc.stderr
+    assert "reviewing locally" not in proc.stdout
+
+
+def test_summarize_bounds_each_skipped_path(tmp_path, capsys) -> None:
+    path = tmp_path / "findings.json"
+    long = "d/" + "x" * 500
+    path.write_text(
+        json.dumps(
+            {
+                "findings": [],
+                "shadow": [],
+                "skipped": [{"path": long, "reason": "r" * 99}],
+            }
+        )
+    )
+    assert replay.summarize(path) == 0
+    line = next(x for x in capsys.readouterr().out.splitlines() if "not reviewed:" in x)
+    assert line.endswith(f"not reviewed: {long[:200]} ({'r' * 40})")

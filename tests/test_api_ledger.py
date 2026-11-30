@@ -968,3 +968,42 @@ def test_infinite_group_cap_is_refused(tmp_path) -> None:
     path.write_text('[groups.pilot]\npool = "openai"\ncap_usd = inf\n')
     with pytest.raises(LedgerError):
         load_groups(path)
+
+
+@pytest.mark.parametrize("group", ["", "   "])
+def test_cli_run_refuses_an_empty_group_instead_of_running_ungrouped(
+    tmp_path, caps_file, capsys, group
+) -> None:
+    state = tmp_path / "s"
+    args = ["run", "--pool", "openai", "--budget-usd", "0.1", "--caps", str(caps_file)]
+    rc, out = run_cli(
+        [*args, "--state-dir", str(state), "--group", group, "--", "true"], capsys
+    )
+    assert rc == 2
+    assert out["errors"][0]["code"] == "ERR_INVALID_INPUT"
+    assert not (state / "openai.jsonl").exists()
+
+
+@pytest.mark.parametrize(("group", "rc"), [(None, 0), ("", 2)])
+def test_run_task_forwards_an_explicitly_empty_group(tmp_path, group, rc) -> None:
+    # Through the real mise file task: an omitted --group runs ungrouped, an empty one is refused.
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "usage_pool": "openai",
+        "usage_budget_usd": "0.1",
+        "usage_cmd": "true",
+    }
+    if group is not None:
+        env["usage_group"] = group
+    proc = subprocess.run(
+        ["bash", str(ROOT / "tasks/api/run")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == rc, proc.stderr
+    if rc:
+        assert "--group is empty" in proc.stderr
