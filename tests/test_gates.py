@@ -479,6 +479,19 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             "must compare `mise --version` to EXPECTED_MISE_VER" in e
             for e in doc_mod.check_mise_version_parity(root)
         )
+        # A comment, or a missing derivation, must not satisfy the gate.
+        for body in (
+            "# [[ $(mise --version) == $EXPECTED_MISE_VER ]]\n"
+            "# printf 'export EXPECTED_MISE_VER=%q\\n' x\n"
+            "# expected=$(sed MISE_VER= up)\n",
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$x\"\n"
+            '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
+        ):
+            (root / "tasks" / "pc" / "doctor").write_text(body, encoding="utf-8")
+            assert any(
+                "must compare `mise --version` to EXPECTED_MISE_VER" in e
+                for e in doc_mod.check_mise_version_parity(root)
+            )
         (root / "tasks" / "pc" / "doctor").write_text(
             "expected=$(sed -n 's/^MISE_VER=//p' up)\n"
             "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"

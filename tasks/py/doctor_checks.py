@@ -2186,7 +2186,9 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
 
     pc_doctor = repo_root / "tasks" / "pc" / "doctor"
     if pc_doctor.is_file():
-        pc_doctor_text = pc_doctor.read_text(encoding="utf-8")
+        pc_doctor_text = re.sub(
+            r"(?m)^\s*#.*$", "", pc_doctor.read_text(encoding="utf-8")
+        )
         if re.search(r"[0-9]{4}\.[0-9]+\.[0-9]+", pc_doctor_text):
             errors.append(
                 "mise-version-parity: tasks/pc/doctor hardcodes a mise version; derive it from MISE_VER in tasks/pc/up"
@@ -2196,7 +2198,7 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 r"\$\(mise --version\)\s*==[^\n]*EXPECTED_MISE_VER", pc_doctor_text
             )
             and re.search(r"EXPECTED_MISE_VER=%q", pc_doctor_text)
-            and re.search(r"MISE_VER=", pc_doctor_text)
+            and re.search(r"(?<![A-Z_])MISE_VER=", pc_doctor_text)
         ):
             errors.append(
                 "mise-version-parity: tasks/pc/doctor must compare `mise --version` to EXPECTED_MISE_VER, exported from MISE_VER in tasks/pc/up"
