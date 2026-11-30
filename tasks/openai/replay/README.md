@@ -52,4 +52,4 @@ four arguments is called with four and the floor is applied replay-side to the
 cached scores. An arity mismatch fails `finish` (`PipelineApiMismatch`) instead
 of reading as an unavailable triage, and `finish` also fails when triage was
 unavailable for every row that had changed-line candidates.
-The committed report predates the per-repo floor.
+The committed report was regenerated cache-only (`--pipeline-revision df86a0d`) with the per-repo floor.
