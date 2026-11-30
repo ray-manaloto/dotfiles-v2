@@ -40,9 +40,14 @@ day with no human step.
 - The `hk-config` commit pins in `hk.pkl` follow `main` of
   `ray-manaloto/hk-config`, not its releases; only the SHA is bumped, so the
   version in that file's header comment can go stale.
-- Docker, compose and runner-image major bumps merge on green CI, but no CI job
-  builds the image; the `mise` group PR note about `PACKSLIP_MISE_PIN` is
-  advisory and is not enforced before the automerge.
+- Docker, compose and runner-image major bumps merge on green CI. The `Image Build`
+  check builds `docker/ubuntu/Dockerfile` (linux/amd64 and linux/arm64, GHA
+  BuildKit cache) and runs `docker compose config` on every compose file.
+  It skips the pc-only apt cache, so it does not exercise `DOTFILES_APT_CACHE`.
+- `PACKSLIP_MISE_PIN` is enforced by the `packslip-mise-pin` doctor check, which
+  verifies the pin against the pinned mise release's packslip bundle using the
+  pinned packslip binary. It warns and skips when the network is unavailable;
+  CI has the network, so the `mise` group PR cannot merge with a stale pin.
 - A new `ray-manaloto/renovate-config` release is itself an automerged update, so
   it can change this policy without a human step.
 

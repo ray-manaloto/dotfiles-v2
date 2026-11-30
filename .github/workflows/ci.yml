@@ -124,3 +124,80 @@ jobs:
             --only dotfiles,tools,task \
             --force-dotfiles --yes
           mise dot status --missing
+
+  image-build:
+    name: Image Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            scope: image-amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            scope: image-arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
+      - name: Build docker/ubuntu/Dockerfile
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: docker/ubuntu/Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: false
+          tags: dotfiles-v2:ci
+          cache-from: type=gha,scope=${{ matrix.scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
+
+  compose-config:
+    name: Compose Config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate every compose file
+        run: |
+          shopt -s nullglob
+          files=(docker/*/compose.yaml)
+          [[ ${#files[@]} -gt 0 ]] || { echo "no compose files found" >&2; exit 1; }
+          for f in "${files[@]}"; do
+            echo "docker compose config: ${f}"
+            docker compose -f "${f}" config --quiet
+          done
+
+  # One stable required-check name over the matrix legs and the compose validation.
+  image-build-gate:
+    name: Image Build
+    if: ${{ always() }}
+    needs: [image-build, compose-config]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every image build and compose check to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: ${RESULTS}"
+          for r in ${RESULTS}; do
+            [[ "${r}" == "success" ]] || exit 1
+          done
