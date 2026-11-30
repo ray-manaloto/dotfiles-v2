@@ -1515,6 +1515,14 @@ B2_DRIFT_CASES = {
         (CADDYFILE_REL, "\t\t\t\theader_up -Tailscale-User-Name\n", ""),
         "Caddy block `handle /otel/* {` fingerprint",
     ),
+    "extra_collector_route": (
+        (
+            CADDYFILE_REL,
+            "\t# Telemetry B2",
+            "\thandle /otel2/* {\n\t\treverse_proxy 127.0.0.1:14318\n\t}\n\n\t# Telemetry B2",
+        ),
+        "upstream `127.0.0.1:14318` must appear exactly once",
+    ),
     "ingest_path_appended": (
         (CADDYFILE_REL, CADDY_OTEL_PATHS + "\n", CADDY_OTEL_PATHS + " /otel/*\n"),
         "Caddy block `handle /otel/* {` fingerprint",

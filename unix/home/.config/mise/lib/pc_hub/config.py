@@ -726,6 +726,12 @@ def _check_caddyfile(caddyfile_path: Path, repo_root: Path) -> list[str]:
             violations.append(
                 f"{rel}: missing required Caddy directive `{required_token}`"
             )
+    for upstream in ("127.0.0.1:14318", "127.0.0.1:13000"):
+        # Only the pinned blocks may route to the collector or Grafana.
+        if active_text.count(upstream) != 1:
+            violations.append(
+                f"{rel}: telemetry upstream `{upstream}` must appear exactly once (in its pinned block)"
+            )
     for header, want in CADDY_TELEMETRY_BLOCK_SHA256.items():
         block = _caddy_block(text, header)
         if block is None:
