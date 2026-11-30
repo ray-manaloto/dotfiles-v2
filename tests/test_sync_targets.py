@@ -512,3 +512,13 @@ def test_vm_sync_keeps_unchecked_out_local_branch_commits(
     assert git(checkout, "rev-parse", "main").strip() == kept
     allowed = vm_run(tmp_path, checkout, rewind="true")
     assert allowed.returncode != 3, allowed.stderr
+
+
+@pytest.mark.parametrize("mode", ["feature", "detached"])
+def test_pc_sync_only_advances_main(tmp_path: Path, checkout: Path, mode: str) -> None:
+    if mode == "feature":
+        git(checkout, "checkout", "-q", "-b", "feature")
+    else:
+        git(checkout, "checkout", "-q", "--detach")
+    result = run_payload(pc_payload(), tmp_path, stubs(tmp_path, flock="exit 0"))
+    assert result.returncode == 3 and "not main" in result.stderr, result.stderr

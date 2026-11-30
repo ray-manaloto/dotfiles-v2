@@ -41,6 +41,12 @@ if [[ -d "$checkout/.git" ]]; then
 		echo "pc:sync: refusing, $checkout has uncommitted changes" >&2
 		exit 3
 	fi
+	# The merge advances whichever branch is checked out, so it must be main (not a feature branch or a detached HEAD).
+	branch=$(git -C "$checkout" symbolic-ref --short -q HEAD </dev/null || true)
+	if [[ $branch != main ]]; then
+		echo "pc:sync: refusing, $checkout is on '${branch:-detached HEAD}', not main (git switch main first)" >&2
+		exit 3
+	fi
 	# Never move the checkout backwards or sideways: HEAD must already be contained in origin/main.
 	if ! git -C "$checkout" merge-base --is-ancestor HEAD origin/main </dev/null; then
 		echo "pc:sync: refusing, $checkout HEAD $(git -C "$checkout" rev-parse --short HEAD) is not an ancestor of origin/main" >&2
