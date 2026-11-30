@@ -156,15 +156,17 @@ def test_hook_quiet_for_allowed_redirect(home: Path) -> None:
     assert proc.returncode == 0 and json.loads(proc.stdout) == {}
 
 
-@pytest.mark.parametrize("name", ["tmp dir", "tmp;dir", "tmp(dir)", "tmp&dir"])
-def test_self_check_survives_unsafe_tmpdir(tmp_path: Path, name: str) -> None:
-    spaced = tmp_path / name
-    spaced.mkdir()
+@pytest.mark.parametrize(
+    "name", ["tmp dir", "tmp;dir", "tmp(dir)", "tmp&dir", "tmp|d", "tmp*d", "t\x27q"]
+)
+def test_self_check_survives_unusual_tmpdir(tmp_path: Path, name: str) -> None:
+    unusual = tmp_path / name
+    unusual.mkdir()
     proc = subprocess.run(
         [sys.executable, "-I", "-B", str(HOOK), "--self-check"],
         capture_output=True,
         text=True,
-        env={"TMPDIR": str(spaced), "PATH": "/usr/bin:/bin"},
+        env={"TMPDIR": str(unusual), "PATH": "/usr/bin:/bin"},
         check=False,
     )
     assert proc.returncode == 0, proc.stderr

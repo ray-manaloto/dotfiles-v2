@@ -1092,30 +1092,28 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     )
     checks.append("harness_outputs_non_blocking")
 
-    # The fixtures splice this path into commands unquoted, so it must be a plain literal.
-    base = tempfile.gettempdir()
-    unsafe = SPECIAL_TARGET_CHARS | set(TARGET_END) | set("$`~\x27\x22")
-    if any(c.isspace() or c in unsafe for c in base):
-        base = "/tmp"
-    home = tempfile.mkdtemp(prefix="heredoc-hint-home-", dir=base)
+    # Fixture targets are `~/`-relative against this fake home, so the configured TMPDIR is
+    # used as is and its spelling (spaces, `;`, quotes) never reaches the scanner.
+    home = tempfile.mkdtemp(prefix="heredoc-hint-home-")
     try:
         os.mkdir(os.path.join(home, "d"))
         with open(os.path.join(home, "d", "f"), "w", encoding="utf-8") as stream:
             stream.write("x\n")
         hinted_home = {
-            f"echo a > {home}/d/f": "exists",
-            f"echo a 2> '{home}/d/f'": "exists",
             "echo a > ~/d/f": "exists",
-            f"mkdir -p {home}/n && cat > {home}/n/t.md <<'EOF'\nx\nEOF": "no-parent",
+            "echo a 2> ~/d/f": "exists",
+            "echo a >| ~/d/": "exists",
+            "mkdir -p ~/n && cat > ~/n/t.md <<'EOF'\nx\nEOF": "no-parent",
+            "echo a > ~/d/zz*": "special",
         }
         for cmd, reason in hinted_home.items():
             found = find_home_truncate(cmd, home=home)
             assert found is not None and found[1] == reason, cmd
         for cmd in (
-            f"echo a > {home}/d/new",
-            f"echo a >> {home}/d/f",
-            f"cmd 2>&1 | tee {home}/d/f",
-            f"echo '> {home}/d/f'",
+            "echo a > ~/d/new",
+            "echo a >> ~/d/f",
+            "cmd 2>&1 | tee ~/d/f",
+            "echo '> ~/d/f'",
             "echo a > /tmp/x",
             "echo a > rel.txt",
         ):
