@@ -978,7 +978,23 @@ def _line_severities(
             r"^(?:>\s*)?(?:#{1,6}\s+|[-*+|]\s*|\d+[.)]\s*)(?:\[[ xX]\]\s*)?", "", plain
         )
         loose = REVIEW_LOOSE_LABEL_RE.match(plain)
-        if loose and re.search(
+        labeled_tally = re.match(r"^[^:\n]{1,30}:\s*(.*)$", plain)
+        tally = _tally_counts(labeled_tally.group(1)) if labeled_tally else None
+        if (
+            tally is None
+            and labeled_tally
+            and re.fullmatch(
+                r"(?:0|none)\s+(?:critical|high|medium|important|low|nit)(?:\s*[/,]\s*(?:critical|high|medium|important|low|nit))*\W*",
+                labeled_tally.group(1).strip(),
+                re.IGNORECASE,
+            )
+        ):
+            tally = {}  # `Result: 0 critical/high/medium`
+        if (
+            tally is not None
+        ):  # `Summary: 0 high, 1 medium`: only nonzero counts are findings
+            sevs |= {sev for sev, count in tally.items() if count}
+        elif loose and re.search(
             r"\d|\b(?:severity|sev|id)\b", plain[: loose.start(1)], re.IGNORECASE
         ):
             sevs.add(loose.group(1).lower())
@@ -1178,7 +1194,19 @@ def _check_review_findings(
             REVIEW_DISPOSITION_RE.search(plain) or closed_here
         ):
             continue
-        sevs = _line_severities(earlier, early_heading) & REVIEW_IMPORTANT
+        sevs = _line_severities(earlier, early_heading)
+        if deferral and not sevs:
+            # `Deferred: HIGH race in cache`: the severity word follows the marker.
+            lead = re.match(
+                r"(?:[^:\n]{0,30}:)?[\s:=\-\u2013\u2014(\[*_`]*(?:F?\d+[.:)]?\s+)?("
+                + _REVIEW_SEV
+                + r")\b(?![-\w])(?!\W*0\b)",
+                plain[marker_end:],
+                re.IGNORECASE,
+            )
+            if lead:
+                sevs = {lead.group(1).lower()}
+        sevs &= REVIEW_IMPORTANT
         key = _finding_key(earlier, deferral.start() if deferral else None, marker_end)
         marker_led = deferral is not None and not _finding_key(
             earlier, deferral.start()

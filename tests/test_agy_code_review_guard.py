@@ -1606,3 +1606,49 @@ def test_review_report_sha_attribution_does_not_close_a_deferral(
     text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
     with pytest.raises(RuntimeError, match=r"without a trailing"):
         guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "- Deferred: HIGH race in cache",
+        "- Deferred: HIGH: race",
+        "- Deferred: **High** race",
+        "- Deferred: critical race in cache",
+        "- Deferred -- HIGH: race",
+        "- Deferred to next PR: HIGH race in cache",
+    ],
+)
+def test_review_report_severity_after_deferral_marker_stays_open(
+    earlier: str,
+) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "- Summary: 0 high, 0 medium",
+        "- Totals: 0 high",
+        "- Result: 0 critical/high/medium",
+        "- Findings: 0 high, 0 medium, 1 low",
+        "- Remaining: 0 high",
+        "- Open: 0 high 0 medium",
+        "- Deferred: 0 high, 0 medium",
+        "- Deferred: high 0",
+    ],
+)
+def test_review_report_labeled_zero_tally_is_not_a_finding(body: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{body}\n## Round 2\n{body}\n{_OPEN0}"
+    guard._check_review_findings("r.md", text)
+
+
+def test_review_report_labeled_nonzero_tally_is_a_finding() -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n- Summary: 0 high, 2 medium\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
