@@ -577,3 +577,28 @@ def test_cli_help_filters_json_envelope_and_log(
     clean_payload = AptPinResponse.model_validate_json(capsys.readouterr().out)
     assert clean_payload.summary.files_checked == 2
     assert clean_payload.summary.returns[0].code == AptPinReturnCode.RET_OK
+
+
+def test_task_wrapper_fails_closed_on_malformed_filter_quoting(tmp_path: Path) -> None:
+    orig_body = '[bootstrap.packages]\n"apt:zsh" = "latest"\n'
+    cfg_path = _write_min_repo(tmp_path, orig_body)
+    task_script = REPO_ROOT / "tasks" / "deps" / "apt-pin"
+
+    for bad_env in (
+        {"usage_package": "'unclosed"},
+        {"usage_file": '"unclosed'},
+    ):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("usage_")}
+        env["usage_repo"] = str(tmp_path)
+        env.update(bad_env)
+        proc = subprocess.run(
+            ["bash", str(task_script)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 2
+        assert "invalid filter quoting" in proc.stderr
+        assert cfg_path.read_text(encoding="utf-8") == orig_body

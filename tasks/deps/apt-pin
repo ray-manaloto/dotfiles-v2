@@ -61,14 +61,20 @@ if [[ -n ${usage_state_dir:-} ]]; then
 fi
 [[ ${usage_write_log:-false} == "true" ]] && args+=(--write-log)
 
-split_flag() {
-	local flag="$1" values="$2" item
-	[[ -n ${values} ]] || return 0
-	while IFS= read -r -d '' item; do
-		args+=("${flag}" "${item}")
-	done < <("${venv_py}" -I -B -c 'import shlex, sys; sys.stdout.write("".join(v + "\0" for v in shlex.split(sys.argv[1])))' "${values}")
-}
-split_flag --file "${usage_file:-}"
-split_flag --package "${usage_package:-}"
+exec "${venv_py}" -I -B -c '
+import shlex, sys
 
-exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_apt_pin.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
+lib_dir, raw_files, raw_pkgs, *argv = sys.argv[1:]
+sys.path.insert(0, lib_dir)
+try:
+    for v in shlex.split(raw_files):
+        argv.extend(["--file", v])
+    for v in shlex.split(raw_pkgs):
+        argv.extend(["--package", v])
+except ValueError as exc:
+    sys.stderr.write(f"deps:apt-pin: invalid filter quoting: {exc}\n")
+    raise SystemExit(2)
+from deps_apt_pin.cli import main
+
+raise SystemExit(main(argv))
+' "${lib_dir}" "${usage_file:-}" "${usage_package:-}" "${args[@]}"
