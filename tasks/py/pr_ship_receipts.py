@@ -23,6 +23,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -73,18 +74,19 @@ def _ns(entry: dict[str, Any]) -> int:
     return val if isinstance(val, int) and not isinstance(val, bool) else 0
 
 
-PLAN_ID_LINE_RE = re.compile(r'^\s*PLAN_ID\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
-
-
 def worktree_plan_id(root: Path) -> str:
-    """This worktree's PLAN_ID: its git-ignored mise.local.toml wins over a possibly stale environment."""
+    """This worktree's PLAN_ID: `[env].PLAN_ID` of its git-ignored mise.local.toml wins over a stale environment."""
     try:
-        match = PLAN_ID_LINE_RE.search(
+        data = tomllib.loads(
             (root / "mise.local.toml").read_text(encoding="utf-8", errors="replace")
         )
-    except OSError:
-        match = None
-    return match.group(1) if match else os.environ.get("PLAN_ID", "")
+    except OSError, tomllib.TOMLDecodeError:
+        data = {}
+    env = data.get("env") if isinstance(data, dict) else None
+    plan_id = env.get("PLAN_ID") if isinstance(env, dict) else None
+    if isinstance(plan_id, str) and plan_id.strip():
+        return plan_id
+    return os.environ.get("PLAN_ID", "")
 
 
 def own_commits(root: Path, head: str) -> set[str] | None:
@@ -126,6 +128,68 @@ def newest_ancestor(
         if best is None or _ns(entry) >= _ns(best):
             best = dict(entry, commit_sha=sha)
     return best
+
+
+def _clean_main_merge(root: Path, merge: str, base: str | None) -> bool:
+    """True when `merge` is a plain two-parent merge of `base` whose tree is exactly what git
+    recomputes from its parents: it brings in only commits already on `base` and adds no change.
+
+    `git show --cc` is not enough: it omits files resolved to one parent's version, so a conflict
+    taken wholesale from either side, or a merge of a non-main branch, would look empty.
+    """
+    rc, out = _git(root, "rev-list", "--parents", "-n", "1", merge)
+    parts = out.split()
+    if rc != 0 or len(parts) != 3 or base is None:
+        return False
+    _, first, second = parts
+    if _git(root, "merge-base", "--is-ancestor", second, base)[0] != 0:
+        return False
+    rc, merged = _git(root, "merge-tree", "--write-tree", first, second)
+    rc_tree, tree = _git(root, "rev-parse", f"{merge}^{{tree}}")
+    return rc == 0 and rc_tree == 0 and merged.splitlines()[:1] == [tree]
+
+
+def unreviewed_commits(root: Path, reviewed: str, head: str) -> list[str]:
+    """Commits on HEAD's first-parent chain after `reviewed` that are not a clean merge of origin/main.
+
+    Walking the first-parent chain (not "everything not on origin/main") means a commit of this
+    branch still counts after it lands on origin/main, and HEAD fast-forwarded to origin/main is not
+    mistaken for an empty delta. A chain that never passes through `reviewed` fails closed.
+    Without an origin ref every commit counts.
+    """
+    base = None
+    for cand in ("origin/main", "origin/master"):
+        if _git(root, "rev-parse", "--verify", "-q", cand)[0] == 0:
+            base = cand
+            break
+    rc, whole = _git(root, "rev-list", "--first-parent", head)
+    if rc != 0 or reviewed not in whole.split():
+        return ["<unknown>"]  # fail closed: cannot prove the delta is merge-only
+    rc, out = _git(root, "rev-list", "--first-parent", f"{reviewed}..{head}")
+    if rc != 0:
+        return ["<unknown>"]
+    return [c for c in out.split() if not _clean_main_merge(root, c, base)]
+
+
+def fresh_review_lines(head: str, reviewed: str, commits: list[str]) -> list[str]:
+    if commits == ["<unknown>"]:
+        what = "commits after it that git could not list, so none can be shown to be reviewed"
+    else:
+        shown = ", ".join(c[:7] for c in commits[:5]) + (
+            ", ..." if len(commits) > 5 else ""
+        )
+        what = f"{len(commits)} commit(s) after it that no review covered ({shown})"
+    return [
+        f"The Stage 1 receipt was recorded for {reviewed[:7]}, but HEAD {head[:7]} has {what}. "
+        "A fresh review round is required: "
+        "changing the old report's `head` would attach its verdict to code it never reviewed, so no "
+        "head-bump command is offered. Run, in order:",
+        "   1. review exactly HEAD (`mise run review:stage1 --head <sha> [--round N]`); fix every critical, high or medium finding;",
+        "   2. commit the fixes, then review that exact commit again; repeat until a round has none open;",
+        f"   3. {GUARD_CMD} --print-template --head <the reviewed commit> --review-report .planning/<PLAN_ID>/reviews/stage1.md "
+        "and add a round for the new commits (keep the earlier rounds);",
+        "   4. --record --review-report <that report> --summary ..., then --verify --run ... --proof ... for that same commit.",
+    ]
 
 
 def reuse_commands(
@@ -207,6 +271,9 @@ def check_stale(root: Path, common_dir: Path, head: str, branch: str) -> list[st
         s1 = newest_ancestor(root, receipts, head, want_verified=False)
         if s1 is None:
             return []  # nothing recorded on this lineage: the pre-push step reports it
+        delta = unreviewed_commits(root, s1["commit_sha"], head)
+        if delta:
+            return fresh_review_lines(head, s1["commit_sha"], delta)
         s2 = newest_ancestor(root, receipts, head, want_verified=True) or s1
         cmds = reuse_commands(head, s1, s2)
         what = f"The Stage 1 receipt was recorded for {s1['commit_sha'][:7]}, an ancestor of HEAD {head[:7]} (not HEAD itself)"

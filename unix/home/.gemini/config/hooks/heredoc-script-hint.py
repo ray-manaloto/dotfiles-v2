@@ -940,7 +940,9 @@ def procsub_hint_text(harness: str) -> str:
     )
 
 
-CLAUDE_PRINT_RE = re.compile(r"(?:^|[\s;&|(`'\"])(?:[^\s;&|]*/)?claude(?=[\s'\"])")
+CLAUDE_PRINT_RE = re.compile(r"(?:^|[\s;&|(`'\"])(?:[^\s;&|]*/)?claude(?=[\s'\"<>])")
+# A redirect glued to the program word (`claude<<EOF`, `claude</dev/null`) splits off its own token.
+GLUED_REDIRECT_RE = re.compile(r"^((?:.*/)?claude)(\d*(?:<<?<?|>>?|&>>?).*)$")
 REVIEW_WORD_RE = re.compile(r"review|stage[\s_-]?1", re.IGNORECASE)
 VARIADIC_TOOL_FLAGS = {
     "--allowedTools",
@@ -956,9 +958,13 @@ TOOL_RULE_RE = re.compile(
 REDIRECT_TOKEN_RE = re.compile(r"\d*(?:<<?<?|>>?|&>>?|>&|<&)")
 
 
-def _claude_segments(command: str) -> list[list[str]]:
-    """Argument lists, one per `claude ... -p` call (up to the next ; & | or end of line)."""
-    out: list[list[str]] = []
+def _claude_segments(command: str) -> list[tuple[list[str], str]]:
+    """(arguments, review text) per `claude ... -p` call (up to the next ; & | or end of line).
+
+    The review text is the call's own words, redirect targets included. A heredoc/herestring on the
+    call carries its prompt in a body outside the line, so then the whole command is the text.
+    """
+    out: list[tuple[list[str], str]] = []
     # A backslash-newline continues the same command.
     stripped = re.sub(r"\\\r?\n", " ", _strip_heredoc_bodies(command))
     # Newlines end a command, but a quoted multi-line prompt spans them: tokenize line by line,
@@ -973,24 +979,33 @@ def _claude_segments(command: str) -> list[list[str]]:
         try:
             lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
             lex.whitespace_split = True
-            tokens = list(lex)
+            tokens = []
+            for tok in lex:
+                glued = GLUED_REDIRECT_RE.match(tok)
+                tokens.extend(glued.groups() if glued else [tok])
         except ValueError:
             continue
         i = 0
         while i < len(tokens):
             if tokens[i].rsplit("/", 1)[-1] == "claude":
                 j = i + 1
-                seg = []
+                seg: list[str] = []
+                words: list[str] = []
+                heredoc = False
                 while j < len(tokens) and tokens[j] not in SEGMENT_END:
                     m = REDIRECT_TOKEN_RE.match(tokens[j])
                     if m:
                         # Drop the redirect and its target: they are not claude arguments.
-                        j += 2 if m.end() == len(tokens[j]) else 1
+                        heredoc = heredoc or m.group().lstrip("0123456789") == "<<"
+                        step = 2 if m.end() == len(tokens[j]) else 1
+                        words += tokens[j : j + step]
+                        j += step
                         continue
                     seg.append(tokens[j])
+                    words.append(tokens[j])
                     j += 1
                 if "-p" in seg or "--print" in seg:
-                    out.append(seg)
+                    out.append((seg, command if heredoc else " ".join(words)))
                 i = j
             i += 1
     return out
@@ -1045,9 +1060,9 @@ def find_raw_claude_review(command: str) -> str | None:
     """
     if "review:stage1" in command or not CLAUDE_PRINT_RE.search(command):
         return None
-    if not REVIEW_WORD_RE.search(command):
-        return None
-    for seg in _claude_segments(command):
+    for seg, text in _claude_segments(command):
+        if not REVIEW_WORD_RE.search(text):
+            continue
         tools, disallowed, swallowed, fmt = _review_flags(seg)
         allowlisted = tools is not None and "SendUserMessage" not in tools
         if not allowlisted and "SendUserMessage" not in disallowed:
@@ -1114,17 +1129,15 @@ def render(
       developer context after the command ran, so the next probe uses a script file.
       Limit: when dcg blocks the command, PostToolUse never fires, so on that first block
       Codex's model sees only dcg's own denial text, not this hint.
-    * agy PreToolUse: decision=allow plus `reason` and an `injectSteps` systemMessage (the
-      channel the SessionStart hooks use). Unverified on an allowed tool call.
+    * agy PreToolUse: decision=allow plus `reason`, the model-visible explanation field. The
+      PreToolUse schema has only decision/reason/overwrite/permissionOverrides; `injectSteps`
+      belongs to SessionStart/PreInvocation/PostInvocation and agy 1.5.20 rejects it here with
+      `proto: unknown field "injectSteps"`, turning the hint into a hard tool error.
     """
     if harness == "agy":
         if hint is None:
             return {"decision": "allow"}
-        return {
-            "decision": "allow",
-            "reason": hint,
-            "injectSteps": [{"systemMessage": {"systemMessage": hint}}],
-        }
+        return {"decision": "allow", "reason": hint}
     if hint is None:
         return {}
     if harness == "codex" and event != "post-tool-use":
