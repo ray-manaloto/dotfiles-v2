@@ -704,3 +704,142 @@ def test_production_floor_is_decided_by_the_live_policy_file(
             grade.production_floor(inputs.REPOS[0])
     else:
         assert grade.production_floor(inputs.REPOS[0]) == expected
+
+
+def _decisions_send(answers):
+    def send(_url, _key, *, body):
+        return {"answers": answers(body)}
+
+    return send
+
+
+def _scripted_answers(probability, severity):
+    def answers(body):
+        out = []
+        for question in body["questions"]:
+            name = question["name"]
+            if question["type"] == "predicate":
+                out.append(
+                    {"name": name, "type": "predicate", "probability": probability}
+                )
+            else:
+                out.append({"name": name, "type": "score", "score": severity})
+        return out
+
+    return answers
+
+
+def _four_arg_select(monkeypatch, grade):
+    """A #251-pinned pre-#241 triage.select: four arguments, hardcoded MIN_SEVERITY (1.0)."""
+    real = grade.triage.partition
+
+    def select(findings, patches, key, send):
+        return [f for f in real(findings, patches, key, send)[0]]
+
+    monkeypatch.setattr(grade.triage, "select", select)
+
+
+def test_production_scores_applies_the_floor_replay_side_for_a_four_argument_select(
+    replay_modules, monkeypatch, tmp_path
+):
+    _, grade, *_ = replay_modules
+    _four_arg_select(monkeypatch, grade)
+    monkeypatch.setattr(
+        grade,
+        "decisions",
+        lambda cache, key, rid, body, **kw: {
+            "answers": _scripted_answers(0.9, 0.5)(body)
+        },
+    )
+    findings = [{"id": "F1", "file": "a.py", "line": 1, "claim": "c"}]
+    # Severity 0.5: below the pinned 1.0 floor, above today's 0.0 floor.
+    _, at_zero = grade.production_scores(
+        tmp_path, None, "r", findings, [], min_severity=0.0
+    )
+    _, at_one = grade.production_scores(
+        tmp_path, None, "r", findings, [], min_severity=1.0
+    )
+    assert at_zero == {"F1"}
+    assert at_one == set()
+
+
+def test_production_scores_passes_the_floor_to_a_current_select(
+    replay_modules, monkeypatch, tmp_path
+):
+    _, grade, *_ = replay_modules
+    monkeypatch.setattr(
+        grade,
+        "decisions",
+        lambda cache, key, rid, body, **kw: {
+            "answers": _scripted_answers(0.9, 0.5)(body)
+        },
+    )
+    findings = [{"id": "F1", "file": "a.py", "line": 1, "claim": "c"}]
+    _, accepted = grade.production_scores(
+        tmp_path, None, "r", findings, [], min_severity=0.0
+    )
+    assert accepted == {"F1"}
+
+
+def test_an_incompatible_select_signature_fails_loudly(
+    replay_modules, monkeypatch, tmp_path
+):
+    _, grade, *_ = replay_modules
+    monkeypatch.setattr(grade.triage, "select", lambda findings, patches: [])
+    with pytest.raises(grade.PipelineApiMismatch, match="does not accept"):
+        grade.production_scores(tmp_path, None, "r", [], [], min_severity=0.0)
+
+
+def test_analyze_fails_when_triage_is_unavailable_for_every_attempted_row(
+    replay_modules, monkeypatch, tmp_path
+):
+    inputs, *_ = replay_modules
+    run = importlib.import_module("run")
+    patch = "@@ -0,0 +1 @@\n+x = 1\n"
+    rows = [
+        {
+            "id": "0-1",
+            "repo": inputs.REPOS[0],
+            "data": json.dumps([{"path": "a.py", "patch": patch}]),
+        }
+    ]
+    candidate = {"id": "F1", "file": "a.py", "line": 1, "claim": "c"}
+    monkeypatch.setattr(
+        run, "batch_reviews", lambda requests, result: ({"0-1": {}}, {"0-1"})
+    )
+    monkeypatch.setattr(run, "candidates_for", lambda output, schema: [dict(candidate)])
+
+    def unavailable(*args, **kwargs):
+        raise KeyError("missing")
+
+    monkeypatch.setattr(run, "production_scores", unavailable)
+    monkeypatch.setattr(run, "grade", lambda *a, **k: ("defect", False))
+    with pytest.raises(RuntimeError, match="unavailable for all 1 rows"):
+        run.analyze(tmp_path, None, rows, [], {}, {"status": "incomplete"})
+
+
+def test_analyze_reports_partial_triage_unavailability(
+    replay_modules, monkeypatch, tmp_path
+):
+    inputs, *_ = replay_modules
+    run = importlib.import_module("run")
+    patch = "@@ -0,0 +1 @@\n+x = 1\n"
+    data = json.dumps([{"path": "a.py", "patch": patch}])
+    rows = [{"id": f"0-{n}", "repo": inputs.REPOS[0], "data": data} for n in (1, 2)]
+    candidate = {"id": "F1", "file": "a.py", "line": 1, "claim": "c"}
+    monkeypatch.setattr(
+        run,
+        "batch_reviews",
+        lambda requests, result: ({"0-1": {}, "0-2": {}}, {"0-1", "0-2"}),
+    )
+    monkeypatch.setattr(run, "candidates_for", lambda output, schema: [dict(candidate)])
+
+    def scores(cache, key, row_id, *args, **kwargs):
+        if row_id == "0-1":
+            raise KeyError("missing")
+        return {"F1": (0.9, 0.0)}, {"F1"}
+
+    monkeypatch.setattr(run, "production_scores", scores)
+    monkeypatch.setattr(run, "grade", lambda *a, **k: ("defect", False))
+    counts, *_ = run.analyze(tmp_path, None, rows, [], {}, {"status": "incomplete"})
+    assert counts["production_triage_unavailable"] == 1

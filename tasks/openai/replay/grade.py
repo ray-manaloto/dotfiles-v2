@@ -3,6 +3,7 @@
 import functools
 import hashlib
 import importlib.util
+import inspect
 import json
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -49,6 +50,10 @@ def _load_policy(path):
 
 class PayloadMismatch(RuntimeError):
     """A cached result cannot be attributed to the current request."""
+
+
+class PipelineApiMismatch(PayloadMismatch):
+    """The pinned pipeline's `triage.select` cannot be called the way replay calls it (a programming error)."""
 
 
 def decisions(
@@ -128,7 +133,23 @@ def production_scores(
         )
         return result
 
-    accepted = triage.select(findings, patches, key, send, min_severity)
+    floor = triage.MIN_SEVERITY if min_severity is None else min_severity
+    # `triage.select` grew `min_severity` in #241; a #251-pinned older revision takes four arguments. Bind
+    # the signature first so an arity mismatch fails loudly instead of looking like a malformed response.
+    parameters = inspect.signature(triage.select).parameters
+    takes_floor = "min_severity" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    arguments = (findings, patches, key, send, *((floor,) if takes_floor else ()))
+    try:
+        inspect.signature(triage.select).bind(*arguments)
+    except TypeError as exc:
+        raise PipelineApiMismatch(
+            f"The pinned review pipeline's triage.select{inspect.signature(triage.select)} does not accept "
+            f"the arguments replay passes ({len(arguments)}): {exc}"
+        ) from None
+    accepted = triage.select(*arguments)
     scores = {}
     for finding in findings:
         identifier = finding["id"]
@@ -136,6 +157,16 @@ def production_scores(
         severity = captured[f"{identifier}_severity"]
         if predicate["type"] != "refusal" and severity["type"] != "refusal":
             scores[identifier] = (predicate["probability"], severity["score"])
+    if not takes_floor:
+        # The pinned select applies its own hardcoded floor, so apply today's per-repo floor replay-side
+        # (select above already validated the answer set). Same predicate as triage.partition's posted list.
+        accepted = [
+            finding
+            for finding in findings
+            if finding["id"] in scores
+            and scores[finding["id"]][0] >= triage.MIN_PROBABILITY
+            and scores[finding["id"]][1] >= floor
+        ]
     return scores, {finding["id"] for finding in accepted}
 
 
