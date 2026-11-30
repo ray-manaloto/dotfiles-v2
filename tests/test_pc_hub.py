@@ -604,7 +604,7 @@ def test_hub_up_script_invariants() -> None:
     # All three macOS -> pc tar streams must disable AppleDouble metadata and clean stale ._*.
     assert up_text.count("COPYFILE_DISABLE=1 tar ") == 3
     # pc's login shell is zsh, where an unmatched ._* glob is an error; find never is.
-    assert "find '${stack_dir}' -maxdepth 2 -name '._*' -type f -delete" in up_text
+    assert "find '${stack_dir}' -maxdepth 3 -name '._*' -type f -delete" in up_text
     assert (
         "find '${remote_home}/.config/systemd/user' -maxdepth 1 -name '._dev.mise.*.service' -type f -delete"
         in up_text
@@ -1443,7 +1443,82 @@ def _remove_service(root: Path, name: str) -> None:
     path.write_text("".join(out), encoding="utf-8")
 
 
+CADDY_OTEL_PATHS = "path /otel/v1/logs /otel/v1/metrics /otel/v1/traces"
 B2_DRIFT_CASES = {
+    "duplicate_anonymous_env": (
+        (
+            PC_COMPOSE_REL,
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n",
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n      GF_AUTH_ANONYMOUS_ENABLED: 'true'\n",
+        ),
+        "lgtm` block fingerprint",
+    ),
+    "grafana_auth_proxy": (
+        (
+            PC_COMPOSE_REL,
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n",
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n      GF_AUTH_PROXY_ENABLED: 'true'\n",
+        ),
+        "lgtm` block fingerprint",
+    ),
+    "cap_add": (
+        (
+            PC_COMPOSE_REL,
+            "    mem_limit: 3g\n",
+            "    mem_limit: 3g\n    cap_add: [SYS_ADMIN]\n",
+        ),
+        "lgtm` block fingerprint",
+    ),
+    "read_only_removed": (
+        (PC_COMPOSE_REL, "    read_only: true\n", ""),
+        "otelcol` block fingerprint",
+    ),
+    "ingest_token_optional": (
+        (
+            PC_COMPOSE_REL,
+            "${PC_HUB_OTEL_INGEST_TOKEN:?set by hub:up from pc hub-secrets.env}",
+            "${PC_HUB_OTEL_INGEST_TOKEN:-}",
+        ),
+        "otelcol` block fingerprint",
+    ),
+    "unreviewed_service": (
+        (
+            PC_COMPOSE_REL,
+            "\nnetworks:\n",
+            "\n  metrics:\n    image: prom/prometheus:v3.0.0@sha256:"
+            + "b" * 64
+            + "\n\nnetworks:\n",
+        ),
+        "service `metrics` is not in the reviewed pc-hub service set",
+    ),
+    "flow_list_wildcard_port": (
+        (
+            PC_COMPOSE_REL,
+            "    ports:\n      - 127.0.0.1:8888:8080\n",
+            "    ports: ['0.0.0.0:8888:8080']\n",
+        ),
+        "ports must be block items bound to 127.0.0.1",
+    ),
+    "grafana_gate_removed": (
+        (
+            CADDYFILE_REL,
+            '\t\trespond @gf_need_ts_auth "Tailscale-User-Login header required" 401\n',
+            "",
+        ),
+        "Caddy block `handle /grafana* {` fingerprint",
+    ),
+    "ingest_allows_get": (
+        (CADDYFILE_REL, "method POST\n", "method POST GET\n"),
+        "Caddy block `handle /otel/* {` fingerprint",
+    ),
+    "identity_strip_removed": (
+        (CADDYFILE_REL, "\t\t\t\theader_up -Tailscale-User-Name\n", ""),
+        "Caddy block `handle /otel/* {` fingerprint",
+    ),
+    "ingest_path_appended": (
+        (CADDYFILE_REL, CADDY_OTEL_PATHS + "\n", CADDY_OTEL_PATHS + " /otel/*\n"),
+        "Caddy block `handle /otel/* {` fingerprint",
+    ),
     "platform_unpinned": (
         (PC_COMPOSE_REL, "    platform: linux/amd64\n", ""),
         "must pin `platform: linux/amd64`",
@@ -1628,14 +1703,15 @@ def test_b2_allowlist_drift_fixtures_fail(tmp_path: Path, case: str) -> None:
     assert expected in joined, joined
 
 
-def test_b1_default_profile_has_zero_otel_and_scrutiny_is_not_judged(
+def test_b1_default_profile_has_zero_otel_and_scrutiny_stays_outside_compose(
     tmp_path: Path,
 ) -> None:
     compose_text = (REPO_ROOT / PC_COMPOSE_REL).read_text(encoding="utf-8")
     # Both telemetry services are profile-gated, so a plain `docker compose up` stays B1.
     assert compose_text.count("    profiles: [telemetry]\n") == 2
-    # #282 runs Scrutiny outside this Compose file (config.pc.toml); an unrelated service with a
-    # tailnet-bound port is not a telemetry violation.
+    # #282 runs Scrutiny as a systemd-managed `docker run` (assets/pc/scrutiny.service), outside this
+    # Compose file, so the validator never sees it. Inside Compose it would be an unreviewed service.
+    assert "scrutiny" not in compose_text
     root = tmp_path / "scrutiny"
     _seed_minimal_hub_repo(root)
     _mutate(
@@ -1647,9 +1723,10 @@ def test_b1_default_profile_has_zero_otel_and_scrutiny_is_not_judged(
         + "\n\nnetworks:\n",
     )
     out = validate_pc_hub_repo(root)
-    assert not [v for v in out.violations if "telemetry" in v or "OTel" in v], (
-        out.violations
-    )
+    assert [
+        v for v in out.violations if "service `scrutiny` is not in the reviewed" in v
+    ]
+    assert not [v for v in out.violations if "OTel" in v], out.violations
 
 
 def test_otelcol_config_is_rendered_from_reviewed_subset() -> None:
@@ -1706,6 +1783,16 @@ def test_combined_doctor_verdict_fails_when_offline_fails_but_live_passes(
         "pc-hub-otelcol": "otel/opentelemetry-collector-contrib:0.166.0",
         "pc-hub-lgtm": "grafana/otel-lgtm:0.41.2",
     }
+    # The live probe runs on pc; compile it here and pin the B2 runtime checks it must make.
+    remote_src = doctor_text.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    compile(remote_src, "hub-doctor-live", "exec")
+    for probe in (
+        "publishes beyond loopback",
+        "ingest with {label} expected 401",
+        "must refuse GET",
+        "/grafana/ without Tailscale-User-Login expected 401",
+    ):
+        assert probe in remote_src
 
 
 def test_hub_up_packaging_resolves_every_staged_file(tmp_path: Path) -> None:
@@ -1794,6 +1881,7 @@ def test_pinned_images_validate_packaged_inputs(tmp_path: Path) -> None:
             env={
                 "COMPOSE_PROFILES": profile,
                 "PC_HUB_GRAFANA_ADMIN_PASSWORD": "fixture" + "-pw",
+                "PC_HUB_OTEL_INGEST_TOKEN": "fixture" + "-token",
             },
         )
         assert res.returncode == 0, res.stderr
@@ -1803,7 +1891,7 @@ def test_pinned_images_validate_packaged_inputs(tmp_path: Path) -> None:
     no_pw = _docker(
         "compose", "-f", str(stack / "compose.yaml"), "config", "--services"
     )
-    assert no_pw.returncode != 0 and "PC_HUB_GRAFANA_ADMIN_PASSWORD" in no_pw.stderr
+    assert no_pw.returncode != 0 and "is missing a value" in no_pw.stderr
     caddy_img = next(
         line.split("image:", 1)[1].strip()
         for line in (stack / "compose.yaml").read_text(encoding="utf-8").splitlines()

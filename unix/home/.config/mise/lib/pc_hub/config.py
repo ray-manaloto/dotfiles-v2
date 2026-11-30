@@ -125,6 +125,22 @@ OTELCOL_REQUIRED_TOKENS = (
     "max_request_body_size: 5242880",
 )
 OTELCOL_FORBIDDEN_TOKENS = ("grpc:", "debug", "fileexporter", "file/", "hmac_key")
+# Reviewed pc-hub Compose service set: B1 services plus the two profile-gated B2 services. Any other
+# service (OTel or not) fails, so the zero-OTel invariant is an allowlist, not a marker denylist.
+PC_HUB_SERVICES = frozenset(
+    {"caddy", "beszel", "docker-socket-proxy", "beszel-agent", "valkey", "searxng"}
+) | frozenset({"otelcol", "lgtm"})
+# sha256 of each reviewed telemetry service block and Caddy route block, normalised by
+# `_normalized_block` (comments and blank lines dropped, trailing space stripped). Any change to
+# keys, values, duplicates or hardening fails until reviewed and the constant is updated.
+TELEMETRY_SERVICE_SHA256 = {
+    "otelcol": "035508994bb76ba8bf42192a1e2609e705c42e87d73771eedd02f8aefb091779",
+    "lgtm": "6cb47b02b7737220e346d10808c22f7a886df4da8ab79982198278f9243d75e5",
+}
+CADDY_TELEMETRY_BLOCK_SHA256 = {
+    "handle /otel/* {": "8ccb997cc450479249ed470f11b5ee4a17b7ce28b22830d9a28af25532c571d8",
+    "handle /grafana* {": "9b2dfee5769b5ab94ff2b5254ef2cb0e8a5c5539bbcde4750f61cfa345cf8d75",
+}
 TELEMETRY_MARKERS = (
     "otelcol",
     "opentelemetry",
@@ -203,10 +219,52 @@ def _block_scalar(block: str, key: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _normalized_block(block: str) -> str:
+    return "\n".join(
+        ln.rstrip()
+        for ln in block.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    )
+
+
+def _block_sha256(block: str) -> str:
+    return hashlib.sha256(_normalized_block(block).encode("utf-8")).hexdigest()
+
+
+def _caddy_block(text: str, header: str) -> str | None:
+    """Return the brace-balanced body of the first Caddy block whose line is `header`."""
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        if line.strip() != header:
+            continue
+        depth = 0
+        body: list[str] = []
+        for inner in lines[idx:]:
+            depth += inner.count("{") - inner.count("}")
+            body.append(inner)
+            if depth == 0:
+                return "\n".join(body)
+        return None
+    return None
+
+
 def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str]:
     """Enforce the Telemetry B2 allowlist (#285); every other service must stay OTel-free."""
     violations: list[str] = []
     services = _service_names(lines)
+    for name in services:
+        if name not in PC_HUB_SERVICES:
+            violations.append(
+                f"{rel}: service `{name}` is not in the reviewed pc-hub service set {sorted(PC_HUB_SERVICES)}"
+            )
+    for lineno, line in enumerate(lines, 1):
+        stripped = line.split("#", 1)[0]
+        if re.search(r"^\s*ports:\s*\[", stripped) or re.search(
+            r"(0\.0\.0\.0:|\[::\]:?|::)\d", stripped
+        ):
+            violations.append(
+                f"{rel}:{lineno}: ports must be block items bound to 127.0.0.1 ({line.strip()})"
+            )
     for name in services:
         block = _extract_yaml_service_block(lines, name)
         lowered_block = "\n".join(
@@ -220,6 +278,12 @@ def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str
                         f"{rel}: service `{name}` (image {_block_scalar(block, 'image')}) carries OTel/telemetry component `{marker}` outside the #285 allowlist"
                     )
             continue
+        digest = _block_sha256(block)
+        if digest != TELEMETRY_SERVICE_SHA256[name]:
+            violations.append(
+                f"{rel}: telemetry service `{name}` block fingerprint {digest} is not the reviewed "
+                "TELEMETRY_SERVICE_SHA256; review every key, then update the constant"
+            )
         image = _block_scalar(block, "image")
         if image != spec["image"]:
             violations.append(
@@ -661,6 +725,17 @@ def _check_caddyfile(caddyfile_path: Path, repo_root: Path) -> list[str]:
         if required_token not in text:
             violations.append(
                 f"{rel}: missing required Caddy directive `{required_token}`"
+            )
+    for header, want in CADDY_TELEMETRY_BLOCK_SHA256.items():
+        block = _caddy_block(text, header)
+        if block is None:
+            violations.append(f"{rel}: missing Caddy block `{header}`")
+            continue
+        digest = _block_sha256(block)
+        if digest != want:
+            violations.append(
+                f"{rel}: Caddy block `{header}` fingerprint {digest} is not the reviewed "
+                "CADDY_TELEMETRY_BLOCK_SHA256; review the route, then update the constant"
             )
     return violations
 

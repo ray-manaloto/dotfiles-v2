@@ -140,7 +140,7 @@ services:
       lgtm:
         condition: service_started
     environment:
-      PC_HUB_OTEL_INGEST_TOKEN: ${PC_HUB_OTEL_INGEST_TOKEN:-}
+      PC_HUB_OTEL_INGEST_TOKEN: ${PC_HUB_OTEL_INGEST_TOKEN:?set by hub:up from pc hub-secrets.env}
     volumes:
       - ./otelcol/config.yaml:/etc/otelcol/config.yaml:ro
 
@@ -161,6 +161,8 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: 'false'
       GF_AUTH_DISABLE_LOGIN_FORM: 'false'
       GF_SECURITY_ADMIN_USER: admin
+      # Seed-only: applied when Grafana creates its DB. Rotating it later needs
+      # `grafana cli admin reset-admin-password` inside the container.
       GF_SECURITY_ADMIN_PASSWORD: ${PC_HUB_GRAFANA_ADMIN_PASSWORD:?set by hub:up from pc hub-secrets.env}
       GF_SERVER_ROOT_URL: https://${PC_HUB_TS_HOST:-pc-hub.invalid}/grafana/
       GF_SERVER_SERVE_FROM_SUB_PATH: 'true'

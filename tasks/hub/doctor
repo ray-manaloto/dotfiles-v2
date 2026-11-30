@@ -66,6 +66,43 @@ for line in ps_out.splitlines():
         if bad in low:
             errs.append(f"forbidden running container: {line}")
 
+
+def status_of(url, method="GET", headers=None, data=None):
+    req = urllib.request.Request(url, method=method, headers=headers or {}, data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except Exception as exc:
+        return f"probe failed: {exc}"
+
+
+running = {line.partition("\t")[0] for line in ps_out.splitlines()}
+if running & set(allowed):
+    # B2 live surface: loopback-only publishing, authenticated ingest, identity-gated Grafana.
+    for name in sorted(running & set(allowed)):
+        ports = subprocess.run(["docker", "port", name], capture_output=True, text=True, check=False).stdout
+        for mapping in ports.splitlines():
+            if "-> 127.0.0.1:" not in mapping:
+                errs.append(f"telemetry container {name} publishes beyond loopback: {mapping}")
+    ingest = "http://127.0.0.1:8880/otel/v1/logs"
+    body = b'{"resourceLogs":[]}'
+    json_hdr = {"Content-Type": "application/json"}
+    for label, headers in (
+        ("no token", json_hdr),
+        ("wrong token", {**json_hdr, "Authorization": "Bearer hub-doctor-wrong-token"}),
+    ):
+        got = status_of(ingest, "POST", headers, body)
+        if got != 401:
+            errs.append(f"Caddy /otel ingest with {label} expected 401, got {got}")
+    got = status_of(ingest)
+    if not isinstance(got, int) or 200 <= got < 300:
+        errs.append(f"Caddy /otel ingest must refuse GET, got {got}")
+    got = status_of("http://127.0.0.1:8880/grafana/")
+    if got != 401:
+        errs.append(f"Caddy /grafana/ without Tailscale-User-Login expected 401, got {got}")
+
 # Confirm /beszel/ rejects requests missing Tailscale-User-Login (401), while /beszel/api/beszel/agent-connect is NOT blocked by 401.
 try:
     urllib.request.urlopen("http://127.0.0.1:8880/beszel/", timeout=3)
