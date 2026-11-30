@@ -24,6 +24,10 @@ Rules:
 - `isolated-pytest-cwd`: `-I ... -m pytest --pyargs ...` imports by module name through the
   current directory; pass file paths instead.
 
+A bootstrap counts when it is a plain `sys.path.insert/append/extend(...)` statement (or `sys.path = ...`)
+textually before the import in the same or an enclosing scope; aliases (`from sys import path`) and
+a bootstrap placed after a function that imports are not credited: use `isolated-ok:` for those.
+
 Allow a reviewed invocation with `isolated-ok: <reason>` on its line. Exits 1 on any violation.
 With no arguments it scans the whole tracked tree from the repository root; `--root DIR FILE...`
 scans explicit files (tests).
@@ -68,7 +72,7 @@ TEXT_SUFFIXES = {
 # `.py` files are scanned only for their shebang, never for strings mentioning an invocation.
 SEP = re.compile(r'\\\n|"\s*,\s*"|\\"')
 PY = re.compile(r"""(?:^|(?<=[\s"'`(;|&=]))(?:\S*/)?python(?:3(?:\.\d+)?)?(?=[\s"'])""")
-TOKEN = re.compile(r"""\s+("[^"\n]*"|'[^'\n]*'|[^\s"';|&)<>]+)""")
+TOKEN = re.compile(r"""[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s"';|&)<>`,]+)""")
 
 
 def normalize(text: str) -> tuple[str, list[int], list[int]]:
@@ -114,6 +118,13 @@ def parse_invocation(
             return ("script", [""]) if shebang and isolated else None
         tok = unquote(m.group(1))
         pos = m.end()
+        cluster = tok[1:] if tok.startswith("-") and not tok.startswith("--") else ""
+        if cluster.endswith("m"):
+            isolated = isolated or "I" in cluster
+            tok = "-m"
+        elif cluster.endswith("c") and tok not in ("-c",):
+            isolated = isolated or "I" in cluster
+            tok = "-c"
         if tok == "-m":
             args: list[str] = []
             while True:
@@ -175,7 +186,7 @@ def sibling_names(root: Path, script: str) -> set[str]:
             continue
         if p.is_file() and p.suffix == ".py":
             names.add(p.stem)
-        elif p.is_dir() and (p / "__init__.py").exists():
+        elif p.is_dir() and not p.name.startswith((".", "__")) and any(p.glob("*.py")):
             names.add(p.name)
     return names
 
@@ -241,14 +252,19 @@ def flatten(body: list[ast.stmt]) -> list[ast.stmt]:
                 or (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING")
             )
             out += flatten(stmt.orelse if dead else stmt.body + stmt.orelse)
-        elif isinstance(stmt, ast.Try):
+        elif isinstance(stmt, (ast.Try, ast.TryStar)):
             parts = stmt.body + stmt.orelse + stmt.finalbody
             for h in stmt.handlers:
                 parts += h.body
             out += flatten(parts)
-        elif isinstance(stmt, (ast.With, ast.For, ast.While)):
-            more = [] if isinstance(stmt, ast.With) else stmt.orelse
+        elif isinstance(
+            stmt, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
+        ):
+            more = [] if isinstance(stmt, (ast.With, ast.AsyncWith)) else stmt.orelse
             out += flatten(stmt.body + more)
+        elif isinstance(stmt, ast.Match):
+            for case in stmt.cases:
+                out += flatten(case.body)
         else:
             out.append(stmt)
     return out

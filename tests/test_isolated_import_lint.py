@@ -156,6 +156,30 @@ def test_extensionless_shebang_task_and_unreadable_file(tmp_path: Path) -> None:
     assert missing.returncode == 1 and "isolated-unreadable" in missing.stderr
 
 
+def test_round_2_shapes(tmp_path: Path) -> None:
+    pair(tmp_path, "import b\n")
+    (tmp_path / "tasks/ns").mkdir()
+    (tmp_path / "tasks/ns/m.py").write_text("", encoding="utf-8")
+    (tmp_path / "tasks/n.py").write_text("import ns\n", encoding="utf-8")
+    (tmp_path / "tasks/c.py").write_text(
+        "async def f(a):\n    async with a:\n        import b\n", encoding="utf-8"
+    )
+    (tmp_path / "doc.md").write_text(
+        "`python3 -I tasks/a.py`\n"
+        "python3 -I tasks/n.py,\n"
+        "python3 -I tasks/c.py\n"
+        "python3 -Im unittest test_x\n"
+        "python3 -I -m pytest tests/\necho foo --pyargs bar\n"
+        "python3 -I -m unittest\necho hi\n",
+        encoding="utf-8",
+    )
+    err = lint(tmp_path, "doc.md").stderr
+    for n in (1, 2, 3):
+        assert f"doc.md:{n}: isolated-sibling-import" in err
+    assert "doc.md:4: isolated-unittest-cwd" in err
+    assert "doc.md:5:" not in err and "doc.md:7:" not in err
+
+
 def test_allow_comment(tmp_path: Path) -> None:
     pair(tmp_path, "import b\n")
     (tmp_path / "mise.toml").write_text(
