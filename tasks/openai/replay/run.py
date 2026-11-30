@@ -9,6 +9,7 @@ from pathlib import Path
 
 import batch
 import independent
+import pin
 import review
 import triage
 from filelock import FileLock
@@ -182,6 +183,22 @@ def analyze(
     return counts, graded, records
 
 
+def confirm_pipeline(cache, revision):
+    """Check that cache-only phases imported the pinned pipeline, not the working tree."""
+    loaded = Path(review.__file__).resolve().parent
+    receipt = read_json(cache / "batch.json").get("pipeline")
+    if receipt is None:
+        if loaded == (ROOT / pin.PIPELINE_DIR).resolve() or not revision:
+            raise RuntimeError(pin.LEGACY_HINT)
+        pin.adopt(cache, loaded, pin.expand(ROOT, revision))
+        LOGGER.info("pipeline_pin_recorded", sha=revision)
+    elif pin.digest(loaded) != pin.checked_pin(receipt)["digest"]:
+        raise RuntimeError(
+            "Cache-only replay did not load the pinned review pipeline. "
+            "Run it through `mise run openai:replay:run --cached-only`."
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -197,7 +214,10 @@ def main():
     parser.add_argument("--allow-private", action="store_true")
     parser.add_argument("--cached-only", action="store_true")
     parser.add_argument("--retry-reserved", action="store_true")
+    parser.add_argument("--pipeline-revision", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.pipeline_revision and not args.cached_only:
+        parser.error("--pipeline-revision requires --cached-only.")
     if args.cached_only and args.phase not in {"finish", "regrade"}:
         parser.error("--cached-only requires finish or regrade.")
     if args.retry_reserved and (
@@ -250,10 +270,25 @@ def main():
         key = None if args.cached_only else batch.api_key()
         if args.phase == "submit":
             batch.submit(
-                cache, key, requests, estimate, retry_reserved=args.retry_reserved
+                cache,
+                key,
+                requests,
+                estimate,
+                retry_reserved=args.retry_reserved,
+                pipeline=None if (cache / "batch.json").exists() else pin.current(ROOT),
             )
             return
-        identifier = batch.existing_batch(cache, requests)
+        try:
+            identifier = batch.existing_batch(cache, requests)
+        except RuntimeError:
+            if args.pipeline_revision:
+                raise RuntimeError(
+                    f"Pipeline revision {args.pipeline_revision} does not reproduce "
+                    "the submitted Batch requests. Try another revision."
+                ) from None
+            raise
+        if args.cached_only:
+            confirm_pipeline(cache, args.pipeline_revision)
         if args.phase == "poll":
             batch.fetch(cache, key, identifier)
             return
