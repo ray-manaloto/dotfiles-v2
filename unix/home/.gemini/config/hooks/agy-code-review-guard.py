@@ -112,16 +112,25 @@ REVIEW_BRACKET_RE = re.compile(
     + r"\b(?:[\s:,/=-]+\w{1,20})?\s*[\])}>]",
     re.IGNORECASE,
 )
+REVIEW_LABELED_BRACKET_RE = re.compile(
+    r"[\[({<]\s*(?:\w{1,20}\s*[:,/=]\s*|(?:bug|sec|security|severity|sev)\s+)"
+    + _REVIEW_SEV
+    + r"\b(?:[\s:,/=-]+\w{1,20})?\s*[\])}>]",
+    re.IGNORECASE,
+)
 REVIEW_STRICT_BRACKET_RE = re.compile(
     r"[\[({<]\s*" + _REVIEW_SEV + r"\s*[\])}>]", re.IGNORECASE
 )
 # A line that leads with a low/nit label (`- [low] ...`): loose bracket/label prose later on it is not a finding.
 REVIEW_LOW_LEAD_RE = re.compile(
-    r"^[\s>*_`#|\-+\d.)]*[\[(]?\s*(?:low|nit)\b", re.IGNORECASE
+    r"^[\s>*_`#|\-+\d.)]*[\[(]?\s*(?:low|nit)\b(?![-\w]|\s+(?:level|risk|priority|severity|confidence|impact))",
+    re.IGNORECASE,
 )
 # `Severity: High` / `priority=high` / `impact: high` anywhere on a line.
 REVIEW_TRAIL_LABEL_RE = re.compile(
-    r"\b(?:severity|sev|priority|impact|risk)\s*[:=]\s*[*_]*" + _REVIEW_SEV + r"\b",
+    r"\b(?:severity|sev|priority|impact|risk)\s*[:=]\s*[*_]*"
+    + _REVIEW_SEV
+    + r"\b(?![-\w])",
     re.IGNORECASE,
 )
 REVIEW_LABEL_RES = (
@@ -200,7 +209,7 @@ REVIEW_DISPOSITION_RE = re.compile(
     re.IGNORECASE,
 )
 REVIEW_DEFERRED_RE = re.compile(
-    r"\b(?:defer(?:red)?|follow-?up|wont-?fix|won't fix)\b", re.IGNORECASE
+    r"\b(?:defer(?:red)?|follow-?up|won['']?t[- ]?fix|will not fix)\b", re.IGNORECASE
 )
 
 
@@ -214,6 +223,9 @@ def _finding_key(line: str, cut: int | None = None) -> str:
     return " ".join(text.split())
 
 
+REVIEW_CLOSED_ANYWHERE_RE = re.compile(
+    r"\bfixed\s+(?:in\s+)?`?[0-9a-f]{7,40}\b|\brejected:", re.IGNORECASE
+)
 REVIEW_OPEN_RE = re.compile(
     r"^\s*(?:>\s*)?(?:[-*+]\s+)?[*_]*Open CRITICAL/HIGH/MEDIUM[*_\s]*:[*_\s]*(\d{1,6})\b",
     re.MULTILINE,
@@ -904,18 +916,18 @@ def _line_severities(
             return {word.group(1).lower()}
         return set()
     low_lead = bool(REVIEW_LOW_LEAD_RE.match(line))
-    bracket_re = REVIEW_STRICT_BRACKET_RE if low_lead else REVIEW_BRACKET_RE
-    sevs = {
-        found.group(1).lower()
-        for found in bracket_re.finditer(re.sub(r"[*_`]", "", line))
-    }
+    bare = re.sub(r"[*_`]", "", line)
+    sevs = {found.group(1).lower() for found in REVIEW_STRICT_BRACKET_RE.finditer(bare)}
+    for found in (
+        REVIEW_LABELED_BRACKET_RE if low_lead else REVIEW_BRACKET_RE
+    ).finditer(bare):
+        sevs.add(found.group(1).lower())
     if line.startswith("|"):
         for cell in line.strip("|").split("|"):
             word = re.sub(r"[*_`\s]", "", cell).lower()
             if re.fullmatch(_REVIEW_SEV_WORD, word):
                 sevs.add(word)
-    if not low_lead:
-        sevs |= {m.group(1).lower() for m in REVIEW_TRAIL_LABEL_RE.finditer(line)}
+    sevs |= {m.group(1).lower() for m in REVIEW_TRAIL_LABEL_RE.finditer(line)}
     if any_word:
         sevs |= {m.group(1).lower() for m in REVIEW_ANY_IMPORTANT_RE.finditer(line)}
     line = line[
@@ -1084,7 +1096,12 @@ def _check_review_findings(
                 early_heading = None
         plain = re.sub(r"[*_`]", "", earlier)
         deferral = REVIEW_DEFERRED_RE.search(plain)
-        if not deferral or REVIEW_DISPOSITION_RE.search(plain):
+        if (
+            not deferral
+            or REVIEW_DISPOSITION_RE.search(plain)
+            or REVIEW_CLOSED_ANYWHERE_RE.search(plain)
+            or not re.search(r"\w", plain[: deferral.start()])
+        ):
             continue
         sevs = _line_severities(earlier, early_heading) & REVIEW_IMPORTANT
         key = _finding_key(earlier, deferral.start())

@@ -1408,3 +1408,46 @@ def test_review_report_deferral_not_closed_by_a_different_finding() -> None:
 def test_review_report_round5_prose_stays_accepted(block: str) -> None:
     guard = _load_guard()
     guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- Low-level overflow in parse() [security: critical]",
+        "- Low-level overflow in parse(), severity: high",
+        "- Low-risk change, impact: high on prod",
+        "- Nit: naming; also a [bug: high] in x.c",
+        "- Low priority [P1: high]",
+    ],
+)
+def test_review_report_low_word_lead_does_not_hide_a_labelled_high(line: str) -> None:
+    guard = _load_guard()
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings(
+            "r.md", f"{_REPORT_HEAD}## Round 1\n{line}\n{_OPEN0}"
+        )
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "- [medium] foo bar -- fixed deadbee (follow-up test added in deadbee)",
+        "- [high] foo bar -- fixed deadbee; follow-up #12 tracks docs",
+        "| 1 | high | foo | fixed deadbee | follow-up: docs |",
+        "### Medium\n- foo -- fixed deadbee\n- Follow-up: add test for foo",
+    ],
+)
+def test_review_report_fixed_earlier_finding_with_followup_note_is_closed(
+    earlier: str,
+) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize("word", ["won't fix", "wont fix", "will not fix"])
+def test_review_report_wontfix_spellings_stay_open(word: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n- [high] foo bar -- {word}: x\n## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
