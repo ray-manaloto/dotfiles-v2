@@ -18,7 +18,8 @@ repo="ray-manaloto/dotfiles-v2"
 # uncached input only) and counting every byte as a token: up to 4 review chunks of
 # 24,000 patch bytes plus ~4,000 bytes of instructions and schema at $2/1M ($0.056 each) and 6,000 output
 # tokens at $10/1M ($0.06 each) is $0.464; up to 4 Decisions requests of 64,000 bytes at $0.10/1M add $0.026.
-min_budget_usd=0.50
+# The ledger settles at that metered cost x1.25 (replay.py SETTLE_MARGIN), so the floor covers $0.612.
+min_budget_usd=0.62
 
 pr="${usage_pr:?}"
 if [[ ! ${pr} =~ ^[1-9][0-9]{0,6}$ ]]; then
@@ -151,7 +152,11 @@ if (str(d.get("pr")) != pr or d.get("base") != base or d.get("head") != head or 
 		"${run_dir}/ci.json" "${pr}" "${base}" "${head}" "${reused##*-}" || exit 2
 	mv "${run_dir}/ci.json" "${findings}" || exit 2
 }
-if [[ ${usage_local:-false} != "true" ]]; then
+cost="paid, up to \$${budget}"
+[[ ${usage_dry_run:-false} == "true" ]] && cost="dry run, no OpenAI request"
+if [[ ${usage_local:-false} == "true" ]]; then
+	why="--local"
+else
 	reused=""
 	if ci_review; then
 		# Counts print once, from summarize in deliver.
@@ -159,10 +164,10 @@ if [[ ${usage_local:-false} != "true" ]]; then
 		deliver
 		exit 0
 	fi
-	cost="paid, up to \$${budget}"
-	[[ ${usage_dry_run:-false} == "true" ]] && cost="dry run, no OpenAI request"
-	echo "api:triage: PR #${pr} head ${head:0:12}: ${lookup_note:-no usable CI review for base ${base:0:12} and this head}; reviewing locally (${cost})"
+	why="${lookup_note:-no usable CI review for base ${base:0:12} and this head}"
 fi
+# The local-review paths (--local and the CI-lookup fallback) print the cost line exactly once, before any spend.
+echo "api:triage: PR #${pr} head ${head:0:12}: ${why}; reviewing locally (${cost})"
 
 # Path 2: local review. Collect the GitHub inputs first, outside the proxy and with no credentials.
 private="$(gh api "repos/${repo}" --jq '.private')"

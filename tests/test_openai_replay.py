@@ -609,3 +609,98 @@ def test_pin_heals_content_corrupted_materialisation(
     (directory / "review.py").write_text("tampered\n", encoding="utf-8")
 
     assert pin.digest(pin.resolve(root, cache)) == first["digest"]
+
+
+def regrade_summary():
+    """A re-grade where the 0.0 floor recovers one more defect than the 1.0 baseline."""
+    usage = {"input_tokens": 1, "output_tokens": 1}
+    row = {"luna": "defect", "verdict": "defect", "completed": True, "usage": usage}
+    return {
+        "rows": [
+            {**row, "selected": True, "baseline": True},
+            {**row, "selected": True, "baseline": False},
+            {**row, "selected": False, "baseline": False, "verdict": "incorrect"},
+        ],
+        "total_rejected": 1,
+        "seed": "fixture",
+        "estimate": 0,
+        "thresholds": {"proposed": [0.85, 0.0], "baseline": [0.85, 1.0]},
+    }
+
+
+@pytest.mark.parametrize(
+    ("floors", "adopted", "pending"),
+    [
+        (
+            {"dotfiles-v2": 0.0, "knowledge-base-v2": 1.0},
+            ["dotfiles-v2"],
+            ["knowledge-base-v2"],
+        ),
+        (
+            {"dotfiles-v2": 0.0, "knowledge-base-v2": 0.0},
+            ["dotfiles-v2", "knowledge-base-v2"],
+            [],
+        ),
+        (
+            {"dotfiles-v2": 1.0, "knowledge-base-v2": 1.0},
+            [],
+            ["dotfiles-v2", "knowledge-base-v2"],
+        ),
+    ],
+)
+def test_recommendation_reflects_each_repository_floor(
+    replay_modules, monkeypatch, floors, adopted, pending
+):
+    """The re-grade's severity proposal is reported against each repo's live floor, not as stale advice."""
+    reporting = importlib.import_module("reporting")
+    monkeypatch.setattr(
+        reporting, "production_floor", lambda repo: floors[repo.rsplit("/", 1)[1]]
+    )
+    graded = [("defect", 0.9, 0.0, True, 0.0)]
+    text = "\n".join(reporting.independent_section(regrade_summary(), graded))
+    section = text.split("### Severity floor recommendation", 1)[1]
+    assert "Revised recommendation" not in text
+    for name in adopted:
+        assert f"{name} already posts at severity floor 0.0" in section
+    for name in pending:
+        assert f"{name} still posts at severity floor 1.0" in section
+    if pending:
+        assert "lower `triage_min_severity` to `0.0`" in section
+    else:
+        assert "No floor change is pending" in section
+
+
+def test_production_floor_reads_the_live_policy_not_the_pinned_pipeline(
+    replay_modules, monkeypatch
+):
+    """Under a #251 pin the pipeline's repo.json can predate #241; the floor is today's policy."""
+    inputs, grade, *_ = replay_modules
+    # A pre-#241 pinned pipeline: its repo_config has no triage_min_severity.
+    monkeypatch.setattr(grade.review, "REPO_CONFIG", {"decline_channel": "artifact"})
+    live = json.loads(grade.LIVE_POLICY.read_text())["triage_min_severity"]
+    assert grade.production_floor(inputs.REPOS[0]) == live == 0.0
+    assert grade.production_floor(inputs.REPOS[1]) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ({"triage_min_severity": 2.0}, 2.0),
+        ({}, 1.0),
+        ({"triage_min_severity": True}, ValueError),
+    ],
+)
+def test_production_floor_is_decided_by_the_live_policy_file(
+    replay_modules, monkeypatch, tmp_path, override, expected
+):
+    inputs, grade, *_ = replay_modules
+    policy = json.loads(grade.LIVE_POLICY.read_text())
+    policy.pop("triage_min_severity", None)
+    path = tmp_path / "repo.json"
+    path.write_text(json.dumps({**policy, **override}))
+    monkeypatch.setattr(grade, "LIVE_POLICY", path)
+    if expected is ValueError:
+        with pytest.raises(ValueError, match="triage_min_severity"):
+            grade.production_floor(inputs.REPOS[0])
+    else:
+        assert grade.production_floor(inputs.REPOS[0]) == expected

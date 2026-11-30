@@ -99,13 +99,18 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
 - **Admission.** Under one file lock, `api:run` reserves the whole `--budget-usd` in that pool's
   ledger for the current UTC month. It refuses the run if the reservation would pass the cap, if
   `api:stop` is in effect, or if the ledger is locked, unreadable or corrupt.
-- **Settlement.** A child that exits 0 can write its real cost as `{"usd": N}` to
-  `$API_LEDGER_SETTLE_FILE`. `api:review` does this when `claude -p` reports a positive cost. The
-  whole budget is charged instead when there is no report, the report is not a finite non-negative
-  number, the file is a symlink, or the child failed or was killed. A run that dies before settling
-  keeps its whole reservation, so the ledger can over-count but never under-count. Spend counts in the
-  UTC month of the reservation, even when the run finishes in the next month. When the child exits,
-  anything it left running in its process group is killed.
+- **Settlement.** A child can write its real cost as `{"usd": N}` to `$API_LEDGER_SETTLE_FILE`; it
+  is taken as-is only when the child exits 0. `api:review` does this when `claude -p` reports a
+  positive cost, including a run that claude stopped at `--max-budget-usd`, which still bills the
+  turn that crossed it. The whole budget is charged instead when there is no report, the report is
+  not a finite non-negative number, or the file is a symlink. A child that failed or was killed is
+  charged the budget unless its report is higher, so a report can raise that charge but never lower
+  it. A run that dies before settling keeps its whole reservation, so the ledger can over-count but
+  never under-count. Spend counts in the UTC month of the reservation, even when the run finishes in
+  the next month. When the child exits, anything it left running in its process group is killed. A
+  reported cost above the reservation is recorded as reported, never clamped, and `api:run` prints
+  a `WARNING` with the overrun (logged as `api_run_overrun`), because the pool can pass its cap by
+  that amount. `api:triage` and `api:autofix` set their minimum budget to cover their worst case.
 - **Stopping.** `mise run api:stop` refuses new runs and sends SIGTERM, then SIGKILL after
   `--grace-sec`, to every live run's process group. It matches on pid and process start time, so a
   reused pid is never signalled. It still works when the ledger has damaged lines or the lock is
@@ -150,13 +155,13 @@ shape `api:autofix --findings` takes. It picks the path per PR:
 
 The local run settles at the cost metered from OpenAI's reported token usage times 1.25. If any
 OpenAI response lacks usage, or the run fails, the whole `--budget-usd` (default `1.0`) is charged. Four
-review chunks and four Decisions requests bound the worst case at $0.49, so a budget under `0.50` is
-refused. `--dry-run` stops after the free collection pass. Nothing is posted to the PR. The result
-line counts the findings that passed triage, those held below the thresholds, and the files the
-reviewer skipped, naming up to five skipped files with their reason. When a multi-chunk review
-exceeds the 16-finding cap, it also prints how many lower-severity findings the cap omitted. The
-local replay line reports only the metered cost, and the CI-reuse line names only the reused
-artifact, so each count prints once.
+review chunks and four Decisions requests bound the metered worst case at $0.49, which settles at
+$0.612 after the 1.25 margin, so a budget under `0.62` is refused. `--dry-run` stops after the free
+collection pass. Nothing is posted to the PR. The result line counts the findings that passed
+triage, those held below the thresholds, and the files the reviewer skipped, naming up to five
+skipped files with their reason. When a multi-chunk review exceeds the 16-finding cap, it also
+prints how many lower-severity findings the cap omitted. The local replay line reports only the
+metered cost, and the CI-reuse line names only the reused artifact, so each count prints once.
 
 The ledger lives under `$XDG_STATE_HOME/dotfiles-v2/api-ledger/` on each machine. It does not see
 CI workflows (`openai-pr-review.yml`, `openai-pr-autofix.yml`, `claude-pr-review.yml`) or runs on other
