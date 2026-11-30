@@ -122,17 +122,28 @@ def test_flock_exec_runs_command_and_passes_status(tmp_path: Path) -> None:
 
 
 def test_flock_exec_busy_returns_75_while_holder_runs(tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    # The holder signals readiness only after exec, i.e. once it runs under the held lock.
     holder = subprocess.Popen(
-        [sys.executable, "-I", "-B", str(FLOCK_EXEC), "t", "--", "sleep", "30"],
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(FLOCK_EXEC),
+            "t",
+            "--",
+            "sh",
+            "-c",
+            f"touch {ready}; exec sleep 30",
+        ],
         env={**os.environ, "XDG_STATE_HOME": str(tmp_path / "state")},
     )
     try:
-        lock = tmp_path / "state/dotfiles-v2/t.lock"
-        for _ in range(100):
-            if lock.exists():
+        for _ in range(200):
+            if ready.exists():
                 break
             subprocess.run(["sleep", "0.05"], check=True)
-        # The lock is held by the exec'd sleep, not just by the helper's lifetime.
+        assert ready.exists()
         busy = flock_run(tmp_path, "t", "--", "true")
         assert busy.returncode == 75 and "busy" in busy.stderr
     finally:
@@ -140,6 +151,13 @@ def test_flock_exec_busy_returns_75_while_holder_runs(tmp_path: Path) -> None:
         holder.wait()
     # A killed holder frees the lock (SIGKILL included).
     assert flock_run(tmp_path, "t", "--", "true").returncode == 0
+
+
+@pytest.mark.parametrize("wait", ["nan", "inf", "-1"])
+def test_flock_exec_rejects_non_finite_or_negative_wait(
+    tmp_path: Path, wait: str
+) -> None:
+    assert flock_run(tmp_path, "--wait", wait, "t", "--", "true").returncode == 2
 
 
 def test_flock_exec_rejects_bad_invocation(tmp_path: Path) -> None:
@@ -297,3 +315,38 @@ def test_reviewer_plugins_task_propagates_failure() -> None:
 
 def test_skills_task_does_not_poll_plugin_lists() -> None:
     assert "plugin list" not in (MISE / "tasks/bootstrap/skills").read_text()
+
+
+FAILING_STATUS_GIT = """
+for a in "$@"; do
+  [ "$a" = status ] && { echo "boom" >&2; exit 128; }
+done
+exec "$REAL_GIT" "$@"
+"""
+
+
+@pytest.mark.parametrize("which", ["pc", "vm"])
+def test_failed_git_status_is_not_read_as_a_clean_tree(
+    tmp_path: Path, checkout: Path, which: str
+) -> None:
+    import shutil
+
+    real = shutil.which("git")
+    assert real
+    bindir = stubs(tmp_path, git=FAILING_STATUS_GIT, flock="exit 0")
+    if which == "pc":
+        result = run_payload(pc_payload(), tmp_path, bindir, REAL_GIT=real)
+    else:
+        result = run_payload(
+            vm_payload().replace('export PATH="', f'export PATH="{bindir}:', 1),
+            tmp_path,
+            bindir,
+            REAL_GIT=real,
+            REF="main",
+            REPO_URL="u",
+            ALLOW_REWIND="false",
+        )
+    assert result.returncode not in (0, 3, 75)
+    assert git(checkout, "rev-parse", "HEAD") != git(
+        checkout, "rev-parse", "origin/main"
+    )

@@ -621,7 +621,11 @@ main_checkout() {
 check_mac_host() {
 	local co have
 	co="$(main_checkout)"
-	have="$(printf '%s %s %s' "$(git -C "${co}" rev-parse --abbrev-ref HEAD 2>/dev/null)" "$(git -C "${co}" rev-parse HEAD 2>/dev/null)" "$(git -C "${co}" status --porcelain --untracked-files=no 2>/dev/null | wc -l | tr -d ' ')")" || have=""
+	# Each git call is checked: a failed `git status` must not read as "0 changes".
+	have="$(b="$(git -C "${co}" rev-parse --abbrev-ref HEAD 2>/dev/null)" &&
+		h="$(git -C "${co}" rev-parse HEAD 2>/dev/null)" &&
+		st="$(git -C "${co}" status --porcelain --untracked-files=no 2>/dev/null)" &&
+		printf '%s %s %s' "${b}" "${h}" "$(printf '%s' "${st}" | grep -c .)" || true)"
 	check_drift "mac-host" "git -C ${co} merge --ff-only origin/main" "${have}"
 	if mise run -q host:trust --check </dev/null >/dev/null 2>&1; then
 		pass_row "mac-host" "harness trust: agy and Codex trust the owner's repos"
@@ -644,7 +648,7 @@ check_pc_host() {
 		return
 	fi
 	# shellcheck disable=SC2016 # expands on the remote host.
-	have="$(ssh "${ssh_opts[@]}" -- "${host}" 'd=$HOME/dev/dotfiles-v2; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain --untracked-files=no | wc -l)"' </dev/null 2>/dev/null)" || have=""
+	have="$(ssh "${ssh_opts[@]}" -- "${host}" 'd=$HOME/dev/dotfiles-v2; b=$(git -C "$d" rev-parse --abbrev-ref HEAD) && h=$(git -C "$d" rev-parse HEAD) && st=$(git -C "$d" status --porcelain --untracked-files=no) && printf "%s %s %s" "$b" "$h" "$(printf "%s" "$st" | grep -c .)"' </dev/null 2>/dev/null)" || have=""
 	check_drift "pc-host" "mise run pc:sync --host ${host}" "${have}"
 	if out="$(mise run pc:doctor --host "${host}" </dev/null 2>&1)"; then
 		pass_row "pc-host" "pc:doctor passed (bootstrap drift, runtime guards, Option A config)"

@@ -204,18 +204,16 @@ def claude_state(claude: str) -> tuple[set[str], set[str]]:
     for part in (rows, mps):
         if isinstance(part, StateError):
             raise part
+    if not isinstance(rows, list) or not isinstance(mps, list):
+        raise StateError("claude plugin/marketplace list did not return a JSON array")
     plugins = {
         str(r.get("id"))
-        for r in (rows if isinstance(rows, list) else [])
+        for r in rows
         if isinstance(r, dict)
         and r.get("enabled") is not False
         and r.get("scope") in (None, "user")
     }
-    names = {
-        str(m.get("name"))
-        for m in (mps if isinstance(mps, list) else [])
-        if isinstance(m, dict)
-    }
+    names = {str(m.get("name")) for m in mps if isinstance(m, dict)}
     return plugins, names
 
 

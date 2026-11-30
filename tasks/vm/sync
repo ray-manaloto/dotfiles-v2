@@ -51,7 +51,8 @@ co="${HOME}/dev/dotfiles-v2"
 git -C "${co}" fetch -q origin main "${REF}"
 # Guards: a dirty checkout is never overwritten, and HEAD only moves forward: the target ref must
 # contain HEAD, otherwise --allow-rewind is required (this also stops a move to an older ref).
-if [[ -n "$(git -C "${co}" status --porcelain --untracked-files=no </dev/null)" ]]; then
+dirty="$(git -C "${co}" status --porcelain --untracked-files=no </dev/null)"
+if [[ -n "${dirty}" ]]; then
   echo "vm:sync: refusing, ${co} has uncommitted changes" >&2
   exit 3
 fi

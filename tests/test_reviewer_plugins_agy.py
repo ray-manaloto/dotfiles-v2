@@ -173,3 +173,13 @@ def test_unreadable_state_fails_the_harness_instead_of_reinstalling(
     assert not [r for r in runs if "install" in r], runs
     errs = lib.check({"agy": {"plugins": {"skills": target}}}, tmp_path)
     assert any("cannot read agy plugin state" in e for e in errs), errs
+
+
+@pytest.mark.parametrize("payload", [None, {"error": "x"}, "oops"])
+def test_wrong_shape_claude_state_is_an_error_not_empty_state(
+    monkeypatch, payload
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_json", lambda argv: payload)
+    with pytest.raises(lib.StateError):
+        lib.claude_state("claude")

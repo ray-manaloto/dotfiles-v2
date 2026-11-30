@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import math
 import os
 import re
 import sys
@@ -55,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("name", help="lock name, [A-Za-z0-9._-]+")
     ap.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args(argv)
+    if not math.isfinite(args.wait) or args.wait < 0:
+        ap.error("--wait must be a finite, non-negative number of seconds")
     cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not re.fullmatch(r"[A-Za-z0-9._-]+", args.name) or not cmd:
         ap.print_usage(sys.stderr)
