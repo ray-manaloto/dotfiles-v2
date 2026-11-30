@@ -107,6 +107,10 @@ ambiguous and has produced live settings without owner approval.
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
    find or open the PR → wait → bot sweep → verdict.
+   **Receipt gates** (run by `tasks/pr/ship` through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`; `--skip-local-gates` does not skip them; they only judge a `wt/*` branch that already has a receipt, otherwise the pre-push `review-receipts` step refuses as before):
+   - *Stale receipt after a merge*: when HEAD has no Stage 1 (or no Stage 2) receipt but an ancestor does, which is normal right after `git merge origin/main`, `pr:ship` refuses up front and prints the exact commands: bump the report's `head` (`perl -pi -e 's/<old>/<new>/g' <report>`), `--record --review-report <path> --summary '<recorded summary>'`, and `--verify --run '<recorded run>' [--red-run ...] --proof ...`, reusing what the receipt stored. A docs-only branch the pre-push step passes is not refused.
+   - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
+   - Known gap: a transient `#N head is X, expected Y` line right after a push comes from `shipkit` reading a stale PR head; it clears on re-run of `pr:ship` (the task re-reads state every run).
 4. **Wait** (inside `pr:ship`): read the required checks for the head commit, then
    `gh event listen --resource <PR> --event ...check_suite.status.changed.v1,...head.changed.v1,...state.changed.v1 --timeout 10m`,
    then read state again. Events are not replayed, so state is always re-read after a wait or timeout. The task stops on a

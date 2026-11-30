@@ -21,6 +21,11 @@ fi
 [[ -n ${usage_wait_timeout:-} ]] && args+=(--wait-timeout "${usage_wait_timeout}")
 [[ -n ${usage_max_waits:-} ]] && args+=(--max-waits "${usage_max_waits}")
 
+# Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
+# and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . </dev/null || exit 1
+
 # The hk pre-push `review-receipts` step refuses a wt/* push that does not come from here
 # or lacks this head's review-report and Stage 2 receipts.
 DOTFILES_PR_SHIP=1 exec shipkit pr ship ${args[@]+"${args[@]}"}

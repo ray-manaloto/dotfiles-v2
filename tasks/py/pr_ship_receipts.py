@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""pr:ship pre-flight receipt gates (docs/pr-shipping-protocol.md, "pr:ship receipt gates").
+
+Run by tasks/pr/ship before `shipkit pr ship`, so `--skip-local-gates` cannot skip it. Two gates:
+
+* stale receipts (4c): the Stage 1/2 receipt was recorded for an ancestor of HEAD (typically right after
+  `git merge origin/main`). Refuse and print the exact re-record commands, reusing the recorded
+  summary/--run/--red-run/--proof.
+* empty Errors table (4a): `.planning/<PLAN_ID>/task_plan.md` has an empty `## Errors Encountered` table
+  while the recorded stage1 JSON block lists a critical/high/medium finding in any round, or the branch has
+  more than MAX_FIX_COMMITS commits after its first. Prose in the report is never parsed.
+
+Stdlib only. Exit 0 = pass, 1 = refused (reasons on stderr). With no receipt for HEAD and none for an
+ancestor there is nothing to judge here: the hk pre-push `review-receipts` step owns that refusal.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+MAX_FIX_COMMITS = 3
+RECEIPT_FILENAME = "agy-code-review-receipt.json"
+BLOCKING = ("critical", "high", "medium")
+GUARD_REL = "unix/home/.gemini/config/hooks/agy-code-review-guard.py"
+GUARD_CMD = "python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py"
+BLOCK_INFO = "json stage1-findings"
+FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*(.*)$")
+
+
+def _git(root: Path, *args: str) -> tuple[int, str]:
+    proc = subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    return proc.returncode, proc.stdout.strip()
+
+
+def load_receipts(common_dir: Path) -> dict[str, dict[str, Any]]:
+    path = common_dir / RECEIPT_FILENAME
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # fmt: skip
+        return {}
+    receipts = raw.get("receipts") if isinstance(raw, dict) else None
+    if not isinstance(receipts, dict):
+        return {}
+    return {
+        k: v for k, v in receipts.items() if isinstance(k, str) and isinstance(v, dict)
+    }
+
+
+def _verified(entry: dict[str, Any]) -> bool:
+    ver = entry.get("verification")
+    cmds = ver.get("commands") if isinstance(ver, dict) else None
+    return isinstance(cmds, list) and any(
+        isinstance(c, dict) and c.get("exit_code") == 0 for c in cmds
+    )
+
+
+def _ns(entry: dict[str, Any]) -> int:
+    val = entry.get("recorded_at_unix_ns")
+    return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+
+def newest_ancestor(
+    root: Path, receipts: dict[str, dict[str, Any]], head: str, want_verified: bool
+) -> dict[str, Any] | None:
+    best: dict[str, Any] | None = None
+    for sha, entry in receipts.items():
+        if sha == head or (want_verified and not _verified(entry)):
+            continue
+        if _git(root, "merge-base", "--is-ancestor", sha, head)[0] != 0:
+            continue
+        if best is None or _ns(entry) >= _ns(best):
+            best = dict(entry, commit_sha=sha)
+    return best
+
+
+def reuse_commands(
+    head: str, stage1: dict[str, Any] | None, stage2: dict[str, Any] | None
+) -> list[str]:
+    """The exact commands that re-record the receipts at `head`."""
+    lines: list[str] = []
+    if stage1 is not None:
+        report = stage1.get("review_report")
+        path = report.get("path") if isinstance(report, dict) else None
+        old = stage1["commit_sha"]
+        summary = str(stage1.get("summary") or "re-recorded after merging origin/main")
+        if path:
+            lines.append(
+                f"1. bump the stage1 head:  perl -pi -e 's/{old}/{head}/g' {shlex.quote(str(path))}"
+                "   (re-review first if the merge touched files the report cites)"
+            )
+            lines.append(
+                f"2. {GUARD_CMD} --record --review-report {shlex.quote(str(path))} "
+                f"--summary {shlex.quote(summary)}"
+            )
+        else:
+            lines.append(
+                f"1. write a Stage 1 report for {head}: {GUARD_CMD} --print-template --head {head} "
+                "--review-report .planning/<PLAN_ID>/reviews/<new file>.md, fill it, then --record --review-report <it> --summary ..."
+            )
+    ver = stage2.get("verification") if stage2 else None
+    runs: list[str] = []
+    if isinstance(ver, dict):
+        for item in ver.get("commands") or []:
+            if isinstance(item, dict) and isinstance(item.get("cmd"), str):
+                runs.append(item["cmd"])
+    if runs and isinstance(ver, dict):
+        verify = f"{GUARD_CMD} --verify " + " ".join(
+            f"--run {shlex.quote(r)}" for r in runs
+        )
+        red = ver.get("red_run")
+        if isinstance(red, dict) and isinstance(red.get("cmd"), str):
+            verify += f" --red-run {shlex.quote(red['cmd'])}"
+        proof = str(
+            ver.get("proof")
+            or "re-run after merging origin/main; same command, new head"
+        )
+        lines.append(f"3. {verify} --proof {shlex.quote(proof)}")
+    else:
+        lines.append(
+            f'3. {GUARD_CMD} --verify --run "<command that drives the change>" --proof "<observed result>"'
+        )
+    return lines
+
+
+def push_would_pass(root: Path, branch: str, head: str) -> bool:
+    """The hk pre-push receipts step is the authority (docs-only branches pass it with no receipts)."""
+    guard = root / GUARD_REL
+    if not guard.is_file():
+        return False
+    line = f"refs/heads/{branch} {head} refs/heads/{branch} {'0' * 40}\n"
+    env = dict(os.environ, DOTFILES_PR_SHIP="1")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(guard), "--check-push", "--repo", str(root)],
+        input=line,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def check_stale(root: Path, common_dir: Path, head: str, branch: str) -> list[str]:
+    receipts = load_receipts(common_dir)
+    cur = receipts.get(head)
+    cur_ok = bool(cur) and isinstance(cur.get("review_report"), dict)  # type: ignore[union-attr]
+    if cur_ok and _verified(cur):  # type: ignore[arg-type]
+        return []
+    if push_would_pass(root, branch, head):
+        return []
+    if not cur_ok:
+        s1 = newest_ancestor(root, receipts, head, want_verified=False)
+        if s1 is None:
+            return []  # nothing recorded on this lineage: the pre-push step reports it
+        s2 = newest_ancestor(root, receipts, head, want_verified=True) or s1
+        cmds = reuse_commands(head, s1, s2)
+        what = f"The Stage 1 receipt was recorded for {s1['commit_sha'][:7]}, an ancestor of HEAD {head[:7]} (not HEAD itself)"
+    else:
+        s2 = newest_ancestor(root, receipts, head, want_verified=True)
+        if s2 is None:
+            return []
+        cmds = [c for c in reuse_commands(head, None, s2) if c.startswith("3.")]
+        what = f"HEAD {head[:7]} has a Stage 1 receipt but its Stage 2 receipt was recorded for ancestor {s2['commit_sha'][:7]}"
+    return [
+        f"{what}. This is normal right after `git merge origin/main`: receipts bind one exact sha, "
+        "so re-record them for HEAD (the merge stays; never rebase). Run, in order:",
+        *["   " + c for c in cmds],
+    ]
+
+
+def extract_block(text: str) -> Any | None:
+    lines = text.replace("\r\n", "\n").split("\n")
+    idx = 0
+    while idx < len(lines):
+        m = FENCE_RE.match(lines[idx])
+        idx += 1
+        if not m or m.group(2).strip() != BLOCK_INFO:
+            continue
+        body: list[str] = []
+        while idx < len(lines):
+            line = lines[idx]
+            idx += 1
+            close = FENCE_RE.match(line)
+            if (
+                close
+                and close.group(1)[0] == m.group(1)[0]
+                and not close.group(2).strip()
+            ):
+                try:
+                    return json.loads("\n".join(body))
+                except ValueError:
+                    return None
+            body.append(line)
+        return None
+    return None
+
+
+def blocking_findings(block: Any) -> list[str]:
+    out: list[str] = []
+    rounds = block.get("rounds") if isinstance(block, dict) else None
+    for rnd in rounds if isinstance(rounds, list) else []:
+        for f in rnd.get("findings", []) if isinstance(rnd, dict) else []:
+            if isinstance(f, dict) and f.get("severity") in BLOCKING:
+                out.append(
+                    f"round {rnd.get('round')} {f.get('id')} [{f.get('severity')}] {f.get('disposition')}"
+                )
+    return out
+
+
+def errors_table_rows(text: str) -> int | None:
+    """Data rows in the `## Errors Encountered` table; None when the section is absent."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    start = next(
+        (
+            i
+            for i, ln in enumerate(lines)
+            if re.match(r"^##\s+Errors Encountered\b", ln)
+        ),
+        None,
+    )
+    if start is None:
+        return None
+    rows = 0
+    header_seen = False
+    for ln in lines[start + 1 :]:
+        s = ln.strip()
+        if s.startswith("#"):
+            break
+        if not s.startswith("|"):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c) and any(cells):
+            continue  # separator
+        if not header_seen:
+            header_seen = True
+            continue
+        if any(cells):
+            rows += 1
+    return rows
+
+
+def fix_commit_count(root: Path) -> int | None:
+    """Non-merge commits after the branch's first, against origin/main (None without that ref)."""
+    for base in ("origin/main", "origin/master"):
+        if _git(root, "rev-parse", "--verify", "-q", base)[0] == 0:
+            rc, out = _git(root, "rev-list", "--count", "--no-merges", f"{base}..HEAD")
+            return max(int(out) - 1, 0) if rc == 0 and out.isdigit() else None
+    return None
+
+
+def check_errors_table(root: Path, common_dir: Path, head: str) -> list[str]:
+    entry = load_receipts(common_dir).get(head)
+    report = entry.get("review_report") if entry else None
+    if not isinstance(report, dict) or not report.get("path"):
+        return []
+    rpath = root / str(report["path"])
+    try:
+        block = extract_block(rpath.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return []
+    found = blocking_findings(block)
+    fixes = fix_commit_count(root)
+    reasons: list[str] = []
+    if found:
+        reasons.append(
+            f"the recorded stage1 report lists critical/high/medium finding(s): {'; '.join(found[:5])}"
+        )
+    if fixes is not None and fixes > MAX_FIX_COMMITS:
+        reasons.append(
+            f"the branch has {fixes} commits after its first (more than {MAX_FIX_COMMITS})"
+        )
+    if not reasons:
+        return []
+    plan_id = str(report.get("plan_id") or Path(str(report["path"])).parts[1])
+    plan = Path(".planning") / plan_id / "task_plan.md"
+    try:
+        rows = errors_table_rows(
+            (root / plan).read_text(encoding="utf-8", errors="replace")
+        )
+    except OSError:
+        rows = None
+    if rows:
+        return []
+    why = (
+        "has no `## Errors Encountered` section"
+        if rows is None
+        else "has an empty `## Errors Encountered` table (header row, no data rows)"
+    )
+    return [
+        f"{plan} {why}, but {' and '.join(reasons)}.",
+        f"   Add one row per mistake, failed attempt or review finding to {plan}, e.g.",
+        "   | <what went wrong, e.g. the medium finding F1> | <how it was resolved, e.g. fixed in <sha>> |",
+        "   A clean first-round review (no critical/high/medium finding, at most "
+        f"{MAX_FIX_COMMITS} fix commits) may leave the table empty.",
+    ]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default=".")
+    args = parser.parse_args()
+    rc, top = _git(Path(args.repo), "rev-parse", "--show-toplevel")
+    if rc != 0:
+        return 0
+    root = Path(top)
+    _, head = _git(root, "rev-parse", "HEAD")
+    _, branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
+    _, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not head or not branch.startswith("wt/") or not common:
+        return 0
+    problems = check_stale(root, Path(common), head, branch)
+    if not problems:
+        problems = check_errors_table(root, Path(common), head)
+    if problems:
+        sys.stderr.write("pr:ship: REFUSED before push (receipt gates)\n")
+        for p in problems:
+            sys.stderr.write(p + "\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
