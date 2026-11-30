@@ -668,6 +668,8 @@ PROCSUB_PROGRAM_RE = re.compile(
 )
 HEREDOC_START_RE = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 TARGET_END = " \t\n;|&<>()"
+# Characters dcg will not resolve in a redirect target, quoted or not (checked with `dcg test`).
+SPECIAL_TARGET_CHARS = frozenset("\\*?[]{}#!^")
 
 
 def _strip_heredoc_bodies(command: str) -> str:
@@ -803,9 +805,9 @@ def _redirect_targets(command: str) -> list[tuple[str, bool] | None]:
             j += 1
         word: list[str] = []
         dynamic = False
-        # dcg cannot resolve (and so refuses under home) a target with a backslash, a glob,
-        # brace or `#`, whitespace, a quoted `~`, or quotes mixed with other text; one whole
-        # quoted literal (`> "/abs/f"`, `> '/abs/f'`) it reads like the bare path.
+        # dcg cannot resolve (and so refuses under home) a target with a SPECIAL_TARGET_CHARS
+        # character (quoted or not), whitespace, a quoted `~`, or quotes mixed with other text;
+        # one whole quoted plain literal (`> "/abs/f"`) it reads like the bare path.
         special = False
         quoted = 0
         bare = False
@@ -816,6 +818,7 @@ def _redirect_targets(command: str) -> list[tuple[str, bool] | None]:
                 end = text.find("'", k + 1)
                 end = n if end == -1 else end
                 word.append(text[k + 1 : end])
+                special = special or any(c in SPECIAL_TARGET_CHARS for c in word[-1])
                 quoted += 1
                 k = end + 1
             elif ch == '"':
@@ -824,7 +827,7 @@ def _redirect_targets(command: str) -> list[tuple[str, bool] | None]:
                     end += 2 if text[end] == "\\" else 1
                 inner = text[k + 1 : end]
                 dynamic = dynamic or "$" in inner or "`" in inner
-                special = special or "\\" in inner
+                special = special or any(c in SPECIAL_TARGET_CHARS for c in inner)
                 quoted += 1
                 word.append(inner)
                 k = end + 1
@@ -834,7 +837,7 @@ def _redirect_targets(command: str) -> list[tuple[str, bool] | None]:
                 k += 2
             else:
                 dynamic = dynamic or ch in "$`"
-                special = special or ch in "*?[{#"
+                special = special or ch in SPECIAL_TARGET_CHARS
                 bare = True
                 word.append(ch)
                 k += 1
@@ -866,14 +869,16 @@ def find_home_truncate(command: str, home: str | None = None) -> tuple[str, str]
         if not item:
             continue
         target, special = item
-        if target.endswith("/"):
-            continue  # a directory target: dcg allows it (the shell then fails to open it)
         if target == "~" or target.startswith("~/"):
             raw = home + target[1:]
         elif target.startswith("~"):
             raw = os.path.expanduser(target)  # `~user/...`; dcg blocks it too
         else:
             raw = target
+        if len(raw) > 1 and raw.endswith("/"):
+            raw = (
+                raw.rstrip("/") or "/"
+            )  # dcg strips a trailing slash, then applies the rule
         if not raw.startswith("/"):
             continue  # relative (or unknown `~user`): dcg allows a relative target
         norm = os.path.normpath(raw)
@@ -893,8 +898,8 @@ def home_redirect_hint_text(target: str, reason: str, harness: str) -> str:
     why = (
         "already exists"
         if reason == "exists"
-        else "is spelled with a backslash, glob, brace, `#`, whitespace, a quoted `~` or "
-        "partial quoting, which dcg cannot resolve to a literal path"
+        else "is spelled with a backslash, glob, brace, `#`, `!`, `^`, whitespace, a quoted "
+        "`~` or partial quoting, which dcg cannot resolve to a literal path"
         if reason == "special"
         else "has no existing parent directory (a `mkdir -p` earlier in the same command "
         "runs too late: dcg checks before anything runs)"
