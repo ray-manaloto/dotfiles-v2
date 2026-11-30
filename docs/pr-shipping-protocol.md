@@ -74,7 +74,9 @@ ambiguous and has produced live settings without owner approval.
       - `lines` (`[start, end]`, optional, 1-based, in `file` as the reviewer saw it) is best effort: the file touch is
         the hard rule. When given, at least one cited commit must have a pre-image hunk (`git diff-tree -p --unified=0`,
         old-side line numbers, because the reviewer read the code before the fix) within 20 lines of the range. Commits
-        that add the file or touch it only through a `--follow` rename chain are not line-checked. Intervening commits
+        that add the file or touch it only through a `--follow` rename chain have no pre-image and never satisfy `lines`.
+      - When `origin/main` (or `origin/master`) exists and the head is ahead of it, every cited commit must be on the
+        branch (not an ancestor of the merge-base), so a months-old commit that happens to touch the file cannot be cited. Intervening commits
         shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not.
       Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
       points at `--print-template`.

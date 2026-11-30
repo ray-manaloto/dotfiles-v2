@@ -1442,3 +1442,29 @@ def test_stage1_template_documents_the_location_fields(repo: Path) -> None:
     out = _cli(repo, "--print-template").stdout
     for needle in ('"file"', '"lines"', '"file_reason"', "commit or [commits]"):
         assert needle in out
+
+
+def test_stage1_lines_are_not_satisfied_by_the_file_creating_commit(repo: Path) -> None:
+    guard = _load_guard()
+    added = _commit_file(repo, "a.py", _lines(40), "add a")
+    with pytest.raises(RuntimeError, match=r"within 20 lines of 500-510"):
+        _record(
+            guard, repo, _fixed_report(repo, file="a.py", lines=[500, 510], sha=added)
+        )
+    assert (
+        _record(guard, repo, _fixed_report(repo, file="a.py", sha=added))["open"] == 0
+    )
+
+
+def test_stage1_fix_must_be_on_the_branch_when_origin_main_is_known(repo: Path) -> None:
+    guard = _load_guard()
+    old = _git(repo, "rev-parse", "HEAD~1")  # adds f.txt
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _commit_file(repo, "f.txt", "changed", "branch work")
+    branch_fix = _head(repo)
+    assert (
+        _record(guard, repo, _fixed_report(repo, file="f.txt", sha=branch_fix))["open"]
+        == 0
+    )
+    with pytest.raises(RuntimeError, match=r"is not on this branch"):
+        _record(guard, repo, _fixed_report(repo, file="f.txt", sha=old))

@@ -785,6 +785,15 @@ def _lines_overlap(
     return False
 
 
+def _branch_base(repo_root: Path, head: str) -> str:
+    """merge-base of `head` and origin/main (or origin/master), or "" when there is none or head is on it."""
+    for ref in ("origin/main", "origin/master"):
+        code, base = _git_output(repo_root, "merge-base", ref, head)
+        if code == 0 and base:
+            return "" if base == head else base
+    return ""
+
+
 def _fix_binding_problem(
     repo_root: Path,
     shas: list[str],
@@ -798,15 +807,23 @@ def _fix_binding_problem(
     (a rename counts under either name; a commit before a later rename counts via `git log --follow` from
     `head`). `lines` is judged against each commit's pre-image hunks, because the reviewer read the code
     before the fix; at least one commit must come within STAGE1_LINE_SLACK lines of the range. A commit
-    that adds the file, or that touches it only through a `--follow` rename chain, is not line-checked.
+    that adds the file, or that touches it only through a `--follow` rename chain, has no usable pre-image
+    and so never satisfies `lines` by itself.
     A null `file` only demands that each commit changes at least one file.
     """
     followed: set[str] | None = None
     line_ok = lines is None or file is None
-    for sha in shas:
+    base = _branch_base(repo_root, head)
+    for sha in dict.fromkeys(shas):
         _, full = _git_output(
             repo_root, "rev-parse", "--verify", "-q", f"{sha}^{{commit}}"
         )
+        if (
+            base
+            and _git_output(repo_root, "merge-base", "--is-ancestor", full, base)[0]
+            == 0
+        ):
+            return f"{sha} is not on this branch: it is already in origin's main line ({base[:9]}); cite a commit made on the branch"
         _, parents = _git_output(repo_root, "rev-list", "--parents", "-n", "1", full)
         if len(parents.split()) > 2:
             return f"{sha} is a merge commit; cite the non-merge commit(s) that made the change"
@@ -831,12 +848,9 @@ def _fix_binding_problem(
                 followed = set(log.split())
             if full not in followed:
                 return f"{sha} does not touch {file}"
-            line_ok = True
             continue
-        status, old, new = direct[0]
-        if lines is not None and (
-            status == "A" or _lines_overlap(repo_root, full, old, new, lines)
-        ):
+        _, old, new = direct[0]
+        if lines is not None and _lines_overlap(repo_root, full, old, new, lines):
             line_ok = True
     if not line_ok and lines is not None:
         return (
