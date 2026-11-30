@@ -118,8 +118,13 @@ PY
 			VCPKG_ROOT="$(mise -E container,linux where github:microsoft/vcpkg-tool)"
 			export VCPKG_ROOT
 		fi
-		export VCPKG_DEFAULT_BINARY_CACHE=/build/vcpkg-cache
-		mkdir -p /build/vcpkg-cache "${SK_ROOT}/triplets"
+		if mkdir -p /build/vcpkg-cache 2>/dev/null && [[ -w /build/vcpkg-cache ]]; then
+			export VCPKG_DEFAULT_BINARY_CACHE=/build/vcpkg-cache
+		else
+			export VCPKG_DEFAULT_BINARY_CACHE="${SK_ROOT}/vcpkg-cache"
+			mkdir -p "${VCPKG_DEFAULT_BINARY_CACHE}"
+		fi
+		mkdir -p "${SK_ROOT}/triplets"
 		cd "${SK_ROOT}/src"
 		cmake --workflow --preset "${SK_PRESET}"
 		varch="${SK_CLANG_TRIPLET%%-*}"

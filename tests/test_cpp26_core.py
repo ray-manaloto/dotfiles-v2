@@ -1706,3 +1706,111 @@ def test_cpp_cert_local_linux_binfmt_unknown_outside_default_unix_daemon(
     assert _run_case(context_name="remote-ctx") == "unknown"
     assert _run_case(context_endpoint="ssh://remote") == "unknown"
     assert _run_case() in {"yes", "no"}
+
+
+def test_cpp_cert_shipkit_vcpkg_cache_falls_back_to_sk_root(tmp_path: Path) -> None:
+    cert_txt = CPP_CERT.read_text(encoding="utf-8")
+    snippet_block = (
+        "\t\tif mkdir -p /build/vcpkg-cache 2>/dev/null && [[ -w /build/vcpkg-cache ]]; then\n"
+        "\t\t\texport VCPKG_DEFAULT_BINARY_CACHE=/build/vcpkg-cache\n"
+        "\t\telse\n"
+        '\t\t\texport VCPKG_DEFAULT_BINARY_CACHE="${SK_ROOT}/vcpkg-cache"\n'
+        '\t\t\tmkdir -p "${VCPKG_DEFAULT_BINARY_CACHE}"\n'
+        "\t\tfi"
+    )
+    assert snippet_block in cert_txt
+
+    blocking_build = tmp_path / "not-a-dir"
+    blocking_build.write_text("file\n", encoding="utf-8")
+    sk_root = tmp_path / "sk-root"
+    sk_root.mkdir()
+    script = "\n".join(
+        [
+            snippet_block.replace(
+                "/build/vcpkg-cache", f"{blocking_build}/vcpkg-cache"
+            ),
+            'mkdir -p "${SK_ROOT}/triplets"',
+            'printf "%s\\n" "${VCPKG_DEFAULT_BINARY_CACHE}"',
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env={"PATH": os.environ.get("PATH", os.defpath), "SK_ROOT": str(sk_root)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == str(sk_root / "vcpkg-cache")
+    assert (sk_root / "vcpkg-cache").is_dir()
+    assert (sk_root / "triplets").is_dir()
+
+
+def test_ubuntu_probes_e2_requires_zero_exit_status(tmp_path: Path) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+        ("timeout", '#!/bin/sh\nshift\nexec "$@"\n'),
+        ("clang++-23", '#!/bin/sh\necho "Ubuntu clang version 23.1.6"\n'),
+        (
+            "clangd",
+            "\n".join(
+                [
+                    "#!/bin/sh",
+                    'if [ "$1" = "--version" ]; then echo "Ubuntu clangd version 23.1.6"; exit 0; fi',
+                    'echo "include/c++/16"',
+                    'echo "All checks completed, 0 errors"',
+                    'exit "${TEST_CLANGD_EXIT:-1}"',
+                    "",
+                ]
+            ),
+        ),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CLANGD": str(fake_bin / "clangd"),
+        "CLANGXX": "clang++-23",
+        "HOST_ARCH": "x86_64",
+        "HOST_BINFMT_X86": "no",
+    }
+
+    proc_fail = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "E2"],
+        cwd=tmp_path,
+        env={**base_env, "TEST_CLANGD_EXIT": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_fail.returncode == 1
+    assert "E2    FAIL" in proc_fail.stdout, proc_fail.stdout
+    assert "rc=1" in proc_fail.stdout, proc_fail.stdout
+
+    proc_pass = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "E2"],
+        cwd=tmp_path,
+        env={**base_env, "TEST_CLANGD_EXIT": "0"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_pass.returncode == 0, proc_pass.stdout + proc_pass.stderr
+    assert "E2    PASS" in proc_pass.stdout, proc_pass.stdout

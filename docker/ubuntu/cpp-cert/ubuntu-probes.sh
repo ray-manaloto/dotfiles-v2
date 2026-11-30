@@ -714,11 +714,16 @@ if want E2; then
 import json, sys
 print(json.dumps([{"directory": sys.argv[1], "file": "e.cpp", "arguments": ["clang++-23", "-std=c++26", "-c", "e.cpp"]}]))
 PY
-	o="$(cd "${PROBE}/e2" && timeout 120 "${CLANGD}" --check=e.cpp 2>&1 || true)"
-	if [[ -n ${cv} && ${cv%%.*} == "${lv%%.*}" && ${o} == *"All checks completed, 0 errors"* && ${o} == *"include/c++/16"* ]]; then
+	o=""
+	e2_rc=1
+	if [[ -n ${CLANGD} ]]; then
+		e2_rc=0
+		o="$(cd "${PROBE}/e2" && timeout 120 "${CLANGD}" --check=e.cpp 2>&1)" || e2_rc=$?
+	fi
+	if [[ ${e2_rc} -eq 0 && -n ${cv} && ${cv%%.*} == "${lv%%.*}" && ${o} == *"All checks completed, 0 errors"* && ${o} == *"include/c++/16"* ]]; then
 		res E2 PASS "clangd ${cv} (${CLANGD}) matches LLVM ${lv%%.*} with 0 errors on libstdc++ 16"
 	else
-		res E2 FAIL "clangd '${cv:-missing}' (${CLANGD:-none}) vs clang '${lv}'; check: $(tail -1 <<<"${o}")"
+		res E2 FAIL "clangd '${cv:-missing}' (${CLANGD:-none}) vs clang '${lv}' (rc=${e2_rc}); check: $(tail -1 <<<"${o}")"
 	fi
 fi
 
