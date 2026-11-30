@@ -69,7 +69,7 @@ if [[ ${dry_run} == "true" ]]; then
 	printf '  2. Ensure runtime secrets, @tobilu/qmd@2.9.0, agentsview, and CLI-only codebase-memory-mcp 0.12.1 on %s\n' "${host}"
 	printf '  3. Run docker compose up -d --remove-orphans (beszel 0.21.2, caddy 2.11.9-alpine, docker-socket-proxy POST=0, searxng, valkey)\n'
 	if [[ ${telemetry} == "true" ]]; then
-		printf '     + COMPOSE_PROFILES=telemetry: otelcol-contrib 0.166.0 (127.0.0.1:14318) and otel-lgtm 0.41.2 (127.0.0.1:13000), ingest token and Grafana admin password minted on %s\n' "${host}"
+		printf '     + COMPOSE_PROFILES=telemetry: otelcol-contrib 0.166.0 (127.0.0.1:14318) and otel-lgtm 0.41.2 (127.0.0.1:13000), ingest token and Grafana admin password minted on %s; refused if either is empty, default or < 32 chars\n' "${host}"
 	else
 		printf '     B1: telemetry profile off (no OTel containers; running otelcol/lgtm are stopped)\n'
 	fi
@@ -242,6 +242,31 @@ python3 -I -B -c "${hub_remote_src}" hub-config \
 	"${MAC_SSH:-}" "${MAC_INTERVAL:-15m}"
 REMOTE_BINS
 
+# Telemetry B2 fails closed before Compose starts anything: the pc .env must carry a minted ingest
+# token and Grafana admin password (>= 32 chars, not empty, not a known default). The values are read
+# on pc only and never printed.
+if [[ -n ${compose_profiles} ]]; then
+	printf -v gate_cmd 'env ENV_FILE=%q /bin/bash -euo pipefail' "${state_dir}/.env"
+	ssh -o BatchMode=yes "${host}" "${gate_cmd}" <<'REMOTE_TELEMETRY_GATE'
+fail=0
+for key in PC_HUB_OTEL_INGEST_TOKEN PC_HUB_GRAFANA_ADMIN_PASSWORD; do
+	val="$(grep -E "^${key}=" "${ENV_FILE}" | tail -n 1 | cut -d= -f2- || true)"
+	lowered="$(printf '%s' "${val}" | tr '[:upper:]' '[:lower:]')"
+	case "${lowered}" in
+	"" | admin | password | changeme | default | secret | token)
+		echo "hub:up: refusing telemetry profile: ${key} is empty or a default value" >&2
+		fail=1
+		continue
+		;;
+	esac
+	if ((${#val} < 32)); then
+		echo "hub:up: refusing telemetry profile: ${key} is shorter than 32 characters" >&2
+		fail=1
+	fi
+done
+exit "${fail}"
+REMOTE_TELEMETRY_GATE
+fi
 # Profile-disabled services are not orphans, so a B2 -> B1 run stops them explicitly (graceful stop;
 # containers and lgtm_data stay, and `restart: unless-stopped` keeps them stopped).
 if [[ -z ${compose_profiles} ]]; then

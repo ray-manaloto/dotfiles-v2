@@ -1838,6 +1838,58 @@ def test_hub_up_packaging_resolves_every_staged_file(tmp_path: Path) -> None:
         assert "otelcol/config.yaml" in res.stdout
 
 
+def test_hub_up_telemetry_gate_refuses_empty_or_default_secrets(tmp_path: Path) -> None:
+    up_text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
+    gate = up_text.split("<<'REMOTE_TELEMETRY_GATE'\n", 1)[1].split(
+        "\nREMOTE_TELEMETRY_GATE\n", 1
+    )[0]
+    # The gate runs before any `docker compose ... up`, and only for the telemetry profile.
+    compose_up = "--env-file '${state_dir}/.env' up -d --remove-orphans"
+    assert up_text.count(compose_up) == 1
+    assert up_text.index("REMOTE_TELEMETRY_GATE") < up_text.index(compose_up)
+    assert "if [[ -n ${compose_profiles} ]]; then" in up_text
+    good_token = "a1" * 32
+    good_pw = "b2" * 24
+    cases = {
+        "good": (
+            f"PC_HUB_OTEL_INGEST_TOKEN={good_token}\nPC_HUB_GRAFANA_ADMIN_PASSWORD={good_pw}\n",
+            0,
+        ),
+        "empty_token": (
+            f"PC_HUB_OTEL_INGEST_TOKEN=\nPC_HUB_GRAFANA_ADMIN_PASSWORD={good_pw}\n",
+            1,
+        ),
+        "missing_token": (f"PC_HUB_GRAFANA_ADMIN_PASSWORD={good_pw}\n", 1),
+        "admin_password": (
+            f"PC_HUB_OTEL_INGEST_TOKEN={good_token}\nPC_HUB_GRAFANA_ADMIN_PASSWORD=Admin\n",
+            1,
+        ),
+        "short_password": (
+            f"PC_HUB_OTEL_INGEST_TOKEN={good_token}\nPC_HUB_GRAFANA_ADMIN_PASSWORD=short-pw-123\n",
+            1,
+        ),
+        "later_empty_wins": (
+            f"PC_HUB_OTEL_INGEST_TOKEN={good_token}\nPC_HUB_GRAFANA_ADMIN_PASSWORD={good_pw}\nPC_HUB_OTEL_INGEST_TOKEN=\n",
+            1,
+        ),
+    }
+    for name, (content, want) in cases.items():
+        env_file = tmp_path / f"{name}.env"
+        env_file.write_text(content, encoding="utf-8")
+        res = subprocess.run(
+            ["/bin/bash", "-euo", "pipefail", "-c", gate],
+            env={"ENV_FILE": str(env_file), "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == want, (name, res.stderr)
+        # Refusals name the key, never the value.
+        assert good_token not in res.stderr and good_pw not in res.stderr
+        if want:
+            assert "refusing telemetry profile" in res.stderr
+
+
 def _docker_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     """conftest isolates HOME; point the Docker CLI back at the real config (contexts, plugins)."""
     import pwd
