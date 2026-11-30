@@ -118,7 +118,7 @@ def test_status_payloads_with_failed_or_null_error_are_not_errors(
 
 def test_a_success_between_errors_resets_the_run(tmp_path: Path) -> None:
     bad = _payload(REPOWISE_UNKNOWN)
-    ok = _payload({"result": {"directive": {"status": "ok"}}}, tool="mcp__x__y")
+    ok = _payload({"result": {"directive": {"status": "ok"}}})
     _call(tmp_path, bad)
     _call(tmp_path, bad)
     assert _call(tmp_path, ok) == {}
@@ -132,3 +132,33 @@ def test_error_key_and_leading_error_text_count(tmp_path: Path) -> None:
     assert [bool(_call(tmp_path, keyed)) for _ in range(3)] == [False, False, True]
     text = _payload("Error: connection refused", tool="mcp__x__z")
     assert [bool(_call(tmp_path, text)) for _ in range(3)] == [False, False, True]
+
+
+def test_error_inside_json_text_and_content_blocks_counts(tmp_path: Path) -> None:
+    as_str = _payload('{"error": "boom"}', tool="mcp__x__s")
+    blocks = _payload([{"type": "text", "text": '{"error": "boom"}'}], tool="mcp__x__b")
+    for p in (as_str, blocks):
+        assert [bool(_call(tmp_path, p)) for _ in range(3)] == [False, False, True]
+
+
+def test_interleaved_success_of_another_tool_does_not_reset(tmp_path: Path) -> None:
+    bad = _payload(REPOWISE_UNKNOWN)
+    ok = _payload({"hits": []}, tool="mcp__x__search")
+    results = []
+    for _ in range(3):
+        results.append(bool(_call(tmp_path, bad)))
+        _call(tmp_path, ok)
+    assert results == [False, False, True]
+
+
+def test_corrupt_state_entries_do_not_disable_the_guard(tmp_path: Path) -> None:
+    p = _payload(REPOWISE_UNKNOWN)
+    _call(tmp_path, p)
+    for f in tmp_path.glob("*.json"):
+        f.write_text('{"a": [1, "x"], "b": 5}', encoding="utf-8")
+    assert [bool(_call(tmp_path, p)) for _ in range(3)] == [False, False, True]
+
+
+def test_prose_starting_with_error_word_is_not_an_error(tmp_path: Path) -> None:
+    p = _payload("Error handling guide: how to wrap calls", tool="mcp__x__docs")
+    assert all(_call(tmp_path, p) == {} for _ in range(4))

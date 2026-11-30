@@ -31,13 +31,29 @@ MARKER_RE = re.compile(
     r"\bno indexed repository\b|\bnothing_to_score\b|\bRepository not found\b",
     re.IGNORECASE,
 )
-LEADING_ERROR_RE = re.compile(r"\s*(?:Error|Traceback)\b", re.IGNORECASE)
+LEADING_ERROR_RE = re.compile(r"\s*(?:Error:|Traceback \(most recent call last\))")
+MARKER_MAX_CHARS = (
+    2_000  # a marker inside a long result is quoted code or docs, not a non-answer
+)
 
 
 def _has_error_key(value: Any, depth: int = 0) -> bool:
-    if not isinstance(value, dict) or depth > 2:
+    """True for a non-empty error key or isError flag, also inside JSON text and content blocks."""
+    if depth > 3:
         return False
-    if value.get("error"):
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        if stripped[:1] in ("{", "["):
+            try:
+                return _has_error_key(json.loads(stripped), depth + 1)
+            except ValueError:
+                return False
+        return False
+    if isinstance(value, list):
+        return any(_has_error_key(v, depth + 1) for v in value)
+    if not isinstance(value, dict):
+        return False
+    if value.get("error") or value.get("is_error") or value.get("isError"):
         return True
     return any(_has_error_key(v, depth + 1) for v in value.values())
 
@@ -52,14 +68,12 @@ def _text(value: Any) -> str:
 
 
 def _is_error(response: Any, text: str) -> bool:
-    if isinstance(response, dict) and (
-        response.get("is_error") or response.get("isError")
-    ):
-        return True
     if _has_error_key(response):
         return True
     head = text[:MAX_TEXT]
-    return bool(MARKER_RE.search(head) or LEADING_ERROR_RE.match(head))
+    if LEADING_ERROR_RE.match(head):
+        return True
+    return len(text) <= MARKER_MAX_CHARS and bool(MARKER_RE.search(head))
 
 
 def _signature(tool: str, tool_input: Any, text: str) -> str:
@@ -75,8 +89,8 @@ def _state_dir() -> Path:
     return Path(cache) / "dotfiles-v2" / "repeat-mcp-error-guard"
 
 
-def _bump(session: str, agent: str, sig: str | None) -> int:
-    """Count one identical error (sig) or, with sig None, clear the run after a success."""
+def _bump(session: str, agent: str, tool: str, sig: str | None) -> int:
+    """Count one identical error (sig) or, with sig None, clear this tool's runs after a success."""
     root = _state_dir()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     now = time.time()
@@ -97,20 +111,21 @@ def _bump(session: str, agent: str, sig: str | None) -> int:
             counts = {}
         if not isinstance(counts, dict):
             counts = {}
-        # Only recent repeats count, and any successful MCP result ends the run.
-        counts = {
-            k: v
-            for k, v in counts.items()
-            if isinstance(v, list)
-            and len(v) == 2
-            and now - float(v[1]) <= WINDOW_SECONDS
-        }
+        # Only recent repeats count, and a success of the same tool ends that tool's runs.
+        kept: dict[str, tuple[int, float, str]] = {}
+        for k, v in counts.items():
+            try:
+                if now - float(v[1]) <= WINDOW_SECONDS:
+                    kept[k] = (int(v[0]), float(v[1]), str(v[2]))
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+        counts = kept
         n = 0
         if sig is None:
-            counts = {}
+            counts = {k: v for k, v in counts.items() if v[2] != tool}
         else:
-            n = int(counts.get(sig, [0, 0])[0]) + 1
-            counts[sig] = [n, now]
+            n = counts[sig][0] + 1 if sig in counts else 1
+            counts[sig] = (n, now, tool)
         fh.seek(0)
         fh.truncate()
         fh.write(json.dumps(counts))
@@ -128,10 +143,10 @@ def decide(payload: dict[str, Any]) -> dict[str, Any]:
         str(payload.get("agent_id", "")),
     )
     if not _is_error(response, text):
-        _bump(session, agent, None)
+        _bump(session, agent, tool, None)
         return {}
     sig = _signature(tool, payload.get("tool_input"), text)
-    count = _bump(session, agent, sig)
+    count = _bump(session, agent, tool, sig)
     if count < THRESHOLD:
         return {}
     reason = (
