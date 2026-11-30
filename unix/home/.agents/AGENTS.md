@@ -19,7 +19,7 @@ hosts, Linux containers, and macOS VMs.
   pull request, or claiming completion on a non-documentation change, load the
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in
   dotfiles-v2 `docs/pr-shipping-protocol.md` (Stage 1; generate the report with
-  `agy-code-review-guard.py --print-template`). Apply
+  `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template`). Apply
   `~/.agents/review-standards.md`, and use `/code-review:pr-code-review` on open
   GitHub pull requests.
 - **Privacy and git hygiene:** Stage changed files explicitly by name (never
@@ -67,7 +67,9 @@ hosts, Linux containers, and macOS VMs.
   Last30Days, and GitHub issues/PRs/discussions/code) before proposing custom
   builds, and report every route run plus any failed route (`Research checked:`).
   Root-cause and fix (or report exact remediation for) every tool, MCP, proxy,
-  or permission failure first rather than ignoring or bypassing it.
+  or permission failure first rather than ignoring or bypassing it. Ask the owner
+  decisions interactively (the harness question tool): recommended option first,
+  concise pros/cons.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
   (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
   backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.
