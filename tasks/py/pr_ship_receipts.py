@@ -150,26 +150,25 @@ def _clean_main_merge(root: Path, merge: str, base: str | None) -> bool:
 
 
 def unreviewed_commits(root: Path, reviewed: str, head: str) -> list[str]:
-    """Commits after `reviewed` that carry code nobody reviewed: this branch's non-merge commits
-    and every merge that is not a clean merge of origin/main (see `_clean_main_merge`).
+    """Commits on HEAD's first-parent chain after `reviewed` that are not a clean merge of origin/main.
 
-    Without an origin ref every non-merge commit and every merge counts.
+    Walking the first-parent chain (not "everything not on origin/main") means a commit of this
+    branch still counts after it lands on origin/main, and HEAD fast-forwarded to origin/main is not
+    mistaken for an empty delta. A chain that never passes through `reviewed` fails closed.
+    Without an origin ref every commit counts.
     """
-    refs = [f"{reviewed}..{head}"]
     base = None
     for cand in ("origin/main", "origin/master"):
         if _git(root, "rev-parse", "--verify", "-q", cand)[0] == 0:
             base = cand
-            refs.append(f"^{cand}")
             break
-    rc, out = _git(root, "rev-list", "--no-merges", *refs)
-    if rc != 0:
+    rc, whole = _git(root, "rev-list", "--first-parent", head)
+    if rc != 0 or reviewed not in whole.split():
         return ["<unknown>"]  # fail closed: cannot prove the delta is merge-only
-    found = out.split()
-    rc, merges = _git(root, "rev-list", "--merges", *refs)
+    rc, out = _git(root, "rev-list", "--first-parent", f"{reviewed}..{head}")
     if rc != 0:
         return ["<unknown>"]
-    return found + [m for m in merges.split() if not _clean_main_merge(root, m, base)]
+    return [c for c in out.split() if not _clean_main_merge(root, c, base)]
 
 
 def fresh_review_lines(head: str, reviewed: str, commits: list[str]) -> list[str]:

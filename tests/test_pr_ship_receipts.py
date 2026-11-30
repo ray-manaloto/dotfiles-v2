@@ -489,3 +489,18 @@ def test_unreadable_delta_is_reported_as_unknown_not_as_one_commit() -> None:
     text = "\n".join(mod.fresh_review_lines("b" * 40, "a" * 40, ["<unknown>"]))
     assert "could not list" in text and "<unknown" not in text
     assert "fresh review round is required" in text
+
+
+def test_unreviewed_commit_that_later_lands_on_origin_main_still_counts(
+    repo: Repo,
+) -> None:
+    """OpenAI #273 round 3 F1: reachable-from-origin/main must not hide a branch commit."""
+    head = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE + "| medium F1 | fixed in head |\n")
+    repo.record(head, head)
+    unreviewed = repo.commit("g.txt", "unreviewed\n")
+    repo.git("push", "-q", "origin", "HEAD:main")  # lands on main, HEAD == origin/main
+    repo.git("fetch", "-q", "origin")
+    mod = load_module("pr_ship_receipts")
+    assert mod.unreviewed_commits(repo.work, head, unreviewed) == [unreviewed]
+    assert mod.unreviewed_commits(repo.work, unreviewed, head) == ["<unknown>"]
