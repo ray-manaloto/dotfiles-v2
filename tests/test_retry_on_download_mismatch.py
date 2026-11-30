@@ -96,7 +96,12 @@ def test_leading_zero_delay_is_decimal_not_octal(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     stub.chmod(0o755)
-    env = {"PATH": os.environ["PATH"], "DOWNLOAD_RETRY_DELAY": "08"}
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    fake_sleep = fakebin / "sleep"
+    fake_sleep.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_sleep.chmod(0o755)
+    env = {"PATH": f"{fakebin}:{os.environ['PATH']}", "DOWNLOAD_RETRY_DELAY": "08"}
     res = subprocess.run(
         ["bash", str(SCRIPT), str(stub)],
         env=env,
@@ -106,3 +111,4 @@ def test_leading_zero_delay_is_decimal_not_octal(tmp_path: Path) -> None:
     )
     assert res.returncode == 0
     assert "value too great" not in res.stderr
+    assert "retrying in 8s" in res.stderr
