@@ -28,4 +28,7 @@ python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . </dev/null || exit 1
 
 # The hk pre-push `review-receipts` step refuses a wt/* push that does not come from here
 # or lacks this head's review-report and Stage 2 receipts.
-DOTFILES_PR_SHIP=1 exec shipkit pr ship ${args[@]+"${args[@]}"}
+# shipkit compares the PR head with the pushed sha right after the push, and GitHub lags by seconds:
+# pr_ship_head_wait.py runs shipkit (inheriting the marker), polls the PR head on that one refusal,
+# then resumes; it fails closed on timeout.
+DOTFILES_PR_SHIP=1 exec /usr/bin/python3 -I -B "${here}/../py/pr_ship_head_wait.py" --repo . -- ${args[@]+"${args[@]}"}
