@@ -1,5 +1,5 @@
-#!/usr/bin/env -S /usr/bin/python3 -I -B
-"""Portable /usr/bin/python3 (3.9+) SessionStart + Stop /learn hook for Claude Code and Codex CLI."""
+#!/usr/bin/env -S python3 -I -B
+"""Portable SessionStart + Stop /learn hook for Claude Code and Codex CLI (3.9-compatible; mise python3 first)."""
 
 from __future__ import annotations
 

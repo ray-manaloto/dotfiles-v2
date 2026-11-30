@@ -335,6 +335,17 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("tasks/hub/**", "tasks/pc/**")
     check = "python3 -I -B tasks/py/remote_ssh_lint.py {{ files }}"
   }
+  // Tasks run mise's python3, never a literal local /usr/bin/python3; remote `ssh ... /usr/bin/python3` is exempt.
+  // Allow a reviewed line with `local-python-ok: <reason>`.
+  ["local-python-lint"] = new Step {
+    glob =
+      List(
+        "tasks/**",
+        "unix/home/.config/mise/tasks/**",
+        "unix/home/.config/mise/assets/hooks/*.py",
+      )
+    check = "python3 -I -B tasks/py/local_python_lint.py {{ files }}"
+  }
   // Never skip review or grant trust on forgeable commit/PR metadata (author names, trailers, bot-looking names) (#99).
   ["metadata-gate-lint"] = new Step {
     glob = List(".github/openai-review/*.py", ".github/workflows/*.yml")
@@ -410,8 +421,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/doppler_token_lint.py",
         "tasks/py/swallowed_lookup_lint.py",
         "tasks/py/usage_flag_parity.py",
-        "tasks/py/pr_finish.py",
         "tasks/py/py39_compat.py",
+        "tasks/py/local_python_lint.py",
       )
     check =
       #"py=/usr/bin/python3; [ "$("$py" -I -B -c 'import sys; print(sys.version_info[:2] == (3, 9))' 2>/dev/null)" = True ] || py=python3; "$py" -I -B tasks/py/py39_compat.py {{ files }}"#
@@ -615,6 +626,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]
+  ["local-python-lint"] = fastSteps["local-python-lint"]
   ["metadata-gate-lint"] = fastSteps["metadata-gate-lint"]
   ["doppler-token-lint"] = fastSteps["doppler-token-lint"]
   ["py39-compat"] = fastSteps["py39-compat"]
