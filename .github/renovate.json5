@@ -1,6 +1,6 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["github>ray-manaloto/renovate-config#v1.1.0"],
+  extends: ["github>ray-manaloto/renovate-config#v1.2.1"],
   // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
   // the branch is green (`ignoreTests` stays unset).
@@ -61,19 +61,6 @@
     },
     {
       customType: "regex",
-      description: "Updates mise min_version pins checked by mise-version-parity",
-      managerFilePatterns: [
-        "/^mise\\.toml$/",
-        "/^unix\\/home\\/\\.config\\/mise\\/config\\.toml$/",
-      ],
-      datasourceTemplate: "github-releases",
-      depNameTemplate: "mise",
-      packageNameTemplate: "jdx/mise",
-      extractVersionTemplate: "^v(?<version>.+)$",
-      matchStrings: ['min_version = "(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)"'],
-    },
-    {
-      customType: "regex",
       description: "Updates the mise version floor in env:doctor (every quoted YYYY.N.N there is the mise floor)",
       managerFilePatterns: ["/^tasks\\/env\\/doctor$/"],
       datasourceTemplate: "github-releases",
@@ -84,8 +71,11 @@
     },
     {
       customType: "regex",
-      description: "Updates prose `mise YYYY.N.N` mentions in AGENTS.md (the image reference has its own manager below)",
-      managerFilePatterns: ["/^AGENTS\\.md$/"],
+      description: "Updates prose `mise YYYY.N.N` mentions in AGENTS.md and the mise-bootstrap-ops skill (the image reference has its own manager below)",
+      managerFilePatterns: [
+        "/^AGENTS\\.md$/",
+        "/^unix\\/home\\/\\.agents\\/skills\\/mise-bootstrap-ops\\/SKILL\\.md$/",
+      ],
       datasourceTemplate: "github-releases",
       depNameTemplate: "mise",
       packageNameTemplate: "jdx/mise",
@@ -100,6 +90,19 @@
       depNameTemplate: "ghcr.io/jdx/mise",
       matchStrings: [
         "ghcr\\.io/jdx/mise:(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+    },
+    {
+      customType: "regex",
+      description: "Updates the tag and digest of the Scrutiny omnibus image in pc's scrutiny.service",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/scrutiny\\.service$/",
+      ],
+      datasourceTemplate: "docker",
+      depNameTemplate: "ghcr.io/analogj/scrutiny",
+      versioningTemplate: "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-omnibus$",
+      matchStrings: [
+        "ghcr\\.io/analogj/scrutiny:(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+-omnibus)@(?<currentDigest>sha256:[a-f0-9]{64})",
       ],
     },
     {
@@ -140,6 +143,27 @@
   ],
   packageRules: [
     {
+      description: "The preset gates its policy repos by package name (ray-manaloto/hk-config); hk.pkl here pins hk-config by commit through the git-refs datasource, whose package name is the repo URL, so gate that pin locally: it needs dashboard approval, never automerges and (owner-controlled, like the preset's ray-manaloto/** rule) has no release-age wait.",
+      matchDatasources: ["git-refs"],
+      matchDepNames: ["hk-config"],
+      dependencyDashboardApproval: true,
+      automerge: false,
+      minimumReleaseAge: null,
+    },
+    {
+      description: "HOLD hk: a new hk breaks knowledge-base-v2's hk-pin-match doctor check (it reads this host's [tools].hk) and GATE_INERT_BASELINE_HK. The preset's hk.pkl package manager already bumps hk.pkl's Builtins.pkl tag in the same `hk` PR as [tools].hk; approve only once knowledge-base-v2 can follow in lockstep.",
+      matchDepNames: ["hk"],
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
+    {
+      description: "HOLD tailscale: pkgs.tailscale.com/stable has not published 1.106.1 (404), so `mise lock` and the image build fail. Approve once the asset exists. allowedVersions keeps the owner's >= 1.104.4 floor (Tailworm TS-2026-014).",
+      matchDepNames: ["tailscale"],
+      allowedVersions: ">=1.104.4",
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
+    {
       description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Remove this rule once #48216 ships in the Renovate release in use.",
       matchDatasources: ["deb"],
       enabled: false,
@@ -170,12 +194,6 @@
       automerge: false,
     },
     {
-      description: "Mirror mise's global minimum_release_age = 1h on deb pins; deb indices carry no per-version release timestamps, so timestamp-optional lets apt.llvm.org (and Ubuntu once #48216 ships) update instead of holding forever.",
-      matchDatasources: ["deb"],
-      minimumReleaseAge: "1 hour",
-      minimumReleaseAgeBehaviour: "timestamp-optional",
-    },
-    {
       description: "Override binaryArch to arm64 for apt-arm64 LLVM pins so per-arch splits look up against the arm64 index (keep matchPackageNames and suite synced with the apt.llvm.org rule above).",
       matchDatasources: ["deb"],
       matchDepTypes: ["apt-arm64"],
@@ -186,11 +204,6 @@
         "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute&components=main&binaryArch=arm64",
       ],
       enabled: true,
-    },
-    {
-      description: "Group every mise pin that mise-version-parity checks (Dockerfile, CI, vm:up, pc:up, min_version, env:doctor, AGENTS.md) into one PR",
-      matchPackageNames: ["jdx/mise", "ghcr.io/jdx/mise"],
-      groupName: "mise",
     },
   ],
 }

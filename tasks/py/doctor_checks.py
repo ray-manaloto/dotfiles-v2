@@ -2164,6 +2164,46 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
         ):
             observed[f"AGENTS.md ({ver})"] = ver
 
+    skill_md = (
+        repo_root
+        / "unix"
+        / "home"
+        / ".agents"
+        / "skills"
+        / "mise-bootstrap-ops"
+        / "SKILL.md"
+    )
+    if skill_md.is_file():
+        for ver in sorted(
+            set(
+                re.findall(
+                    r"mise[ :]([0-9]{4}\.[0-9]+\.[0-9]+)",
+                    skill_md.read_text(encoding="utf-8"),
+                )
+            )
+        ):
+            observed[f"mise-bootstrap-ops/SKILL.md ({ver})"] = ver
+
+    pc_doctor = repo_root / "tasks" / "pc" / "doctor"
+    if pc_doctor.is_file():
+        pc_doctor_text = re.sub(
+            r"(?m)^\s*#.*$", "", pc_doctor.read_text(encoding="utf-8")
+        )
+        if re.search(r"[0-9]{4}\.[0-9]+\.[0-9]+", pc_doctor_text):
+            errors.append(
+                "mise-version-parity: tasks/pc/doctor hardcodes a mise version; derive it from MISE_VER in tasks/pc/up"
+            )
+        elif not (
+            re.search(
+                r"\$\(mise --version\)\s*==[^\n]*EXPECTED_MISE_VER", pc_doctor_text
+            )
+            and re.search(r"EXPECTED_MISE_VER=%q", pc_doctor_text)
+            and re.search(r"(?<![A-Z_])MISE_VER=", pc_doctor_text)
+        ):
+            errors.append(
+                "mise-version-parity: tasks/pc/doctor must compare `mise --version` to EXPECTED_MISE_VER, exported from MISE_VER in tasks/pc/up"
+            )
+
     env_doctor = repo_root / "tasks" / "env" / "doctor"
     if env_doctor.is_file():
         ed_text = env_doctor.read_text(encoding="utf-8")

@@ -13,6 +13,8 @@ ollama = "0.40.18"
 "pacman:zsh" = "latest"
 "pacman:lm_sensors" = "latest"
 "pacman:nvme-cli" = "latest"
+"pacman:smartmontools" = "latest"
+"pacman:btrfs-progs" = "latest"
 "pacman:nvidia-container-toolkit" = "latest"
 
 # Runner and host services ported from cpp-standard (6eec09e).
@@ -207,6 +209,51 @@ state = "running"
 enabled = true
 
 [bootstrap.services."hw-heartbeat.timer"]
+state = "running"
+enabled = true
+
+# Disk health for the only drive, the NVMe /dev/nvme0 (docs/pc-machine-bootstrap.md, "Disk health").
+# smartd alerts on media-error and error-log increases, critical warnings and temperature. Scrutiny keeps the
+# SMART history and listens on the tailnet address only. The upstream btrfs-scrub@.timer runs a monthly scrub of /
+# (instance "-" is the escaped path "/"). Files do not notify services: after changing smartd.conf or scrutiny.service,
+# run `systemctl reload smartd` or `systemctl restart scrutiny` on pc.
+[bootstrap.files."/etc/disk-health.conf"]
+os = "linux"
+source = "assets/pc/disk-health.conf"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/etc/smartd.conf"]
+os = "linux"
+source = "assets/pc/smartd.conf"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/usr/local/sbin/smartd-notify"]
+os = "linux"
+source = "assets/pc/smartd-notify"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.files."/etc/systemd/system/scrutiny.service"]
+os = "linux"
+source = "assets/pc/scrutiny.service"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.services."smartd.service"]
+state = "running"
+enabled = true
+
+[bootstrap.services."scrutiny.service"]
+state = "running"
+enabled = true
+
+[bootstrap.services."btrfs-scrub@-.timer"]
 state = "running"
 enabled = true
 
