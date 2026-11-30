@@ -130,30 +130,46 @@ def newest_ancestor(
     return best
 
 
+def _clean_main_merge(root: Path, merge: str, base: str | None) -> bool:
+    """True when `merge` is a plain two-parent merge of `base` whose tree is exactly what git
+    recomputes from its parents: it brings in only commits already on `base` and adds no change.
+
+    `git show --cc` is not enough: it omits files resolved to one parent's version, so a conflict
+    taken wholesale from either side, or a merge of a non-main branch, would look empty.
+    """
+    rc, out = _git(root, "rev-list", "--parents", "-n", "1", merge)
+    parts = out.split()
+    if rc != 0 or len(parts) != 3 or base is None:
+        return False
+    _, first, second = parts
+    if _git(root, "merge-base", "--is-ancestor", second, base)[0] != 0:
+        return False
+    rc, merged = _git(root, "merge-tree", "--write-tree", first, second)
+    rc_tree, tree = _git(root, "rev-parse", f"{merge}^{{tree}}")
+    return rc == 0 and rc_tree == 0 and merged.splitlines()[:1] == [tree]
+
+
 def unreviewed_commits(root: Path, reviewed: str, head: str) -> list[str]:
     """Commits after `reviewed` that carry code nobody reviewed: this branch's non-merge commits
-    and merges that hide changes of their own (conflict resolutions, `git show --cc`).
+    and every merge that is not a clean merge of origin/main (see `_clean_main_merge`).
 
-    A clean `git merge origin/main` brings in commits that are already on origin/main and adds no
-    change of its own, so it is not listed. Without an origin ref every non-merge commit counts.
+    Without an origin ref every non-merge commit and every merge counts.
     """
     refs = [f"{reviewed}..{head}"]
-    for base in ("origin/main", "origin/master"):
-        if _git(root, "rev-parse", "--verify", "-q", base)[0] == 0:
-            refs.append(f"^{base}")
+    base = None
+    for cand in ("origin/main", "origin/master"):
+        if _git(root, "rev-parse", "--verify", "-q", cand)[0] == 0:
+            base = cand
+            refs.append(f"^{cand}")
             break
     rc, out = _git(root, "rev-list", "--no-merges", *refs)
-    found = out.split() if rc == 0 else None
-    if found is None:
+    if rc != 0:
         return ["<unknown>"]  # fail closed: cannot prove the delta is merge-only
+    found = out.split()
     rc, merges = _git(root, "rev-list", "--merges", *refs)
     if rc != 0:
         return ["<unknown>"]
-    for merge in merges.split():
-        src, diff = _git(root, "show", "--cc", "--format=", merge)
-        if src != 0 or diff:  # an unreadable merge is unproven, so it counts
-            found.append(merge)
-    return found
+    return found + [m for m in merges.split() if not _clean_main_merge(root, m, base)]
 
 
 def fresh_review_lines(head: str, reviewed: str, commits: list[str]) -> list[str]:
@@ -165,10 +181,11 @@ def fresh_review_lines(head: str, reviewed: str, commits: list[str]) -> list[str
         f"commit(s) after it that no review covered ({shown}). A fresh review round is required: "
         "changing the old report's `head` would attach its verdict to code it never reviewed, so no "
         "head-bump command is offered. Run, in order:",
-        "   1. review exactly HEAD (`mise run review:stage1 --head <sha> [--round N]`) and fix every critical, high or medium finding;",
-        f"   2. commit, then {GUARD_CMD} --print-template --head <committed sha> --review-report .planning/<PLAN_ID>/reviews/stage1.md "
+        "   1. review exactly HEAD (`mise run review:stage1 --head <sha> [--round N]`); fix every critical, high or medium finding;",
+        "   2. commit the fixes, then review that exact commit again; repeat until a round has none open;",
+        f"   3. {GUARD_CMD} --print-template --head <the reviewed commit> --review-report .planning/<PLAN_ID>/reviews/stage1.md "
         "and add a round for the new commits (keep the earlier rounds);",
-        "   3. --record --review-report <that report> --summary ..., then --verify --run ... --proof ... for the new head.",
+        "   4. --record --review-report <that report> --summary ..., then --verify --run ... --proof ... for that same commit.",
     ]
 
 

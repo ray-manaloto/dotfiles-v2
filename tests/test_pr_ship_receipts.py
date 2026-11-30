@@ -423,3 +423,61 @@ def test_fixture_env_strips_git_hook_variables(
     assert repo.commit(
         "f.txt", "1\n"
     )  # a leaked GIT_DIR would fail or hit the wrong repo
+
+
+def test_conflict_resolved_by_taking_one_parent_needs_a_fresh_review(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """OpenAI #273 F1: `git show --cc` is empty when a conflict is resolved to one parent's file."""
+    head = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE + "| medium F1 | fixed in head |\n")
+    repo.record(head, head)
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", "-q", str(repo.origin), str(other)], check=True, env=repo.env
+    )
+    (other / "README.md").write_text("main side\n")
+    for args in (
+        ["add", "README.md"],
+        ["commit", "-q", "-m", "m"],
+        ["push", "-q", "origin", "main"],
+    ):
+        subprocess.run(["git", "-C", str(other), *args], check=True, env=repo.env)
+    (repo.work / "README.md").write_text("branch side\n")
+    repo.git("add", "README.md")
+    repo.git("commit", "-q", "-m", "branch edit")
+    repo.git("fetch", "-q", "origin")
+    repo.record(repo.git("rev-parse", "HEAD"), None)
+    merge = subprocess.run(
+        ["git", "-C", str(repo.work), "merge", "-q", "--no-ff", "-m", "merge", "origin/main"],
+        env=repo.env, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert merge.returncode != 0
+    (repo.work / "README.md").write_text("branch side\n")  # take our side wholesale
+    repo.git("add", "README.md")
+    repo.git("commit", "-q", "--no-edit")
+    assert repo.git("show", "--cc", "--format=", "HEAD") == ""  # the blind spot
+    red = repo.gate()
+    assert red.returncode == 1 and "perl" not in red.stderr
+    assert "fresh review round is required" in red.stderr
+
+
+def test_merge_of_a_non_main_branch_needs_a_fresh_review(repo: Repo) -> None:
+    """OpenAI #273 F2: a merge whose second parent is not on origin/main is never merge-only."""
+    side = repo.commit("s.txt", "s\n")
+    head = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE + "| medium F1 | fixed in head |\n")
+    repo.record(head, head)
+    tree = repo.git("rev-parse", f"{head}^{{tree}}")
+    merge = repo.git("commit-tree", tree, "-p", head, "-p", side, "-m", "side merge")
+    repo.git("reset", "-q", "--hard", merge)
+    red = repo.gate()
+    assert red.returncode == 1 and "perl" not in red.stderr
+    assert "fresh review round is required" in red.stderr
+
+
+def test_fresh_review_instructions_re_review_the_committed_fixes() -> None:
+    """OpenAI #273 F3: fixes made after the review must themselves be reviewed before recording."""
+    mod = load_module("pr_ship_receipts")
+    text = "\n".join(mod.fresh_review_lines("b" * 40, "a" * 40, ["c" * 40]))
+    assert "commit the fixes, then review that exact commit again" in text
