@@ -105,7 +105,7 @@ def _drive(
     env.update(extra or {})
     proc = subprocess.run(
         ["bash", str(SHIP), *ship_args],
-        cwd=work, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        cwd=work, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
     )  # fmt: skip
 
     def calls(name: str) -> list[str]:

@@ -123,7 +123,7 @@ def run_shipkit(args: list, cwd: str):
                 try:
                     sink.write(line)
                     sink.flush()
-                except (OSError, ValueError):
+                except Exception:  # a dead sink must never stop the drain
                     forward = False
 
     assert proc.stdout is not None and proc.stderr is not None
