@@ -1,25 +1,21 @@
 # dotfiles-v2
 
 Clean-room `mise`-managed dotfiles, multi-environment container/VM harnesses,
-and C++26 workstation setup.
+and C++26 workstation setup. Global rules in `unix/home/.agents/AGENTS.md` apply
+here; this file holds only what is specific to this repo and not already
+enforced by an `hk` step or a `mise` doctor check.
 
 - **Layout:** Dockerfiles under `docker/`, managed home files and `mise`
   configuration (`unix/home/.config/mise/{config*.toml,assets/,tasks/,mise.lock}`)
   under `unix/home/`, orchestration tasks under `tasks/`, and live
   cross-environment diagnostics under `mise/doctor/`. Never put code or
   Dockerfiles under `docs/`.
-- **Tool scope:** Root `mise.toml` stays tool-free (`no-project-tools` doctor
-  check). User/global tools and skills live in
-  `unix/home/.config/mise/config.toml` and `unix/home/.config/mise/mise.lock`.
-  When a tool has a `mise registry` entry, `[tools]` MUST use its canonical
-  short name (`hk`, not `packslip:github.com/jdx/hk`) so upstream can switch
-  backends; tools absent from the registry use an explicit backend
-  (`pipx:<pkg>`, `github:<owner>/<repo>`, `npm:<pkg>`) and never block adoption
-  (enforced by `hk` `config-hygiene` and `mise doctor project`).
+- **Tool scope:** User/global tools and skills live in
+  `unix/home/.config/mise/config.toml`; root `mise.toml` stays tool-free. A tool
+  absent from `mise registry` uses an explicit backend and never blocks adoption.
 - **Day-1 3 environments:** `pc` (`ssh://pc`, `ubuntu:26.10` `amd64`), `mac`
   (`docker --context desktop-linux`, `ubuntu:26.10` `arm64`), and `vm` (Tart
-  `dotfiles-v2-macos` `arm64`). Always run containers with `-e container=docker`
-  and never `--privileged`. Never touch `cs-guest`. Multi-target builds and
+  `dotfiles-v2-macos` `arm64`). Never touch `cs-guest`. Multi-target builds and
   diagnostics (`mise run container:up --target all`,
   `mise run env:doctor --target all`, `mise run env:inventory --target all`)
   must run `mac` and `pc` (and `vm` where applicable) concurrently whenever
@@ -60,63 +56,35 @@ and C++26 workstation setup.
   classify stale ones with read-only `worktree:audit`, whose `--prune-merged`
   removes only clean `wt/*` worktrees merged into `origin/main` whose `PLAN_ID`
   has a `post-task-learn` review (every other merged branch is report-only:
-  deletion needs owner approval; `--base` is rejected with it); doctor `worktree-stale` never fails and its
-  warnings on unpushed branches older than 3 days show in `pr:land`,
-  `doctor:matrix` and `doctor:explain worktree-stale`).
+  deletion needs owner approval; `--base` is rejected with it)).
   Each worktree pins its own `PLAN_ID` inside git-ignored `mise.local.toml` and
   stores git-ignored plan files under `.planning/<PLAN_ID>/` inheriting root
   `.mode` (`autonomous`). `agy-pwf-guard.py` (`PreToolUse`) enforces an active
   `PLAN_ID` before editing repo files in `.mode`-adopted repositories.
   `ROADMAP.md` stays the sole-writer tracked milestone index on `main`.
-- **Agent communication:** For `agy <-> agy`, deliver full durable payloads via
-  native `send_message` (include sender `conversationId` and request explicit
-  receipt confirmation), discover the live peer tab dynamically with
-  `hc ls --json` / `hc get <id> --json` matching `--conversation <uuid>`
-  (never hardcode stale tab IDs across `agy` restarts), and send a 1-line
-  `hc send <tab-id> "Wake doorbell: ..."` (`<= 220` chars) only when
-  `status.state` is `"idle"` or `"done"` (omit `--if idle` when `"done"`). Never
-  send payloads via `hc send`, and never touch `ANTIGRAVITY_CSRF_TOKEN`. Queue
-  all OpenWiki / `knowledge-base-v2` addition requests to
-  `knowledge-base-lead-agy` via this hybrid protocol; never mutate
-  `knowledge-base-v2` directly from `dotfiles-v2`. For multi-harness async
-  collaboration across `pc`, `mac`, `vm`, and Mac host (`claude`, `codex`,
-  `agy`, `opencode`, `zcode`), use the `pc`-hosted `@vercel/board` (the only board host:
-  `hub:up` runs it, `hub:sync-clients` points every client at it), keep claude.ai connectors off unless needed and
-  prefer CLI/SDK for research tools across harnesses, keep `openwiki mcp`
-  user-wide in Claude, Codex, and Antigravity, and keep canonical repo
-  skills under `unix/home/.agents/skills/` (discovered natively by `agy`, `codex`,
-  `opencode`, `zcode`, and Hermes `external_dirs`; no `~/.gemini/config/skills` or
-  `~/.zcode/skills` mirrors) and the shared rules in `unix/home/.agents/AGENTS.md`
-  (rendered per harness into `~/.gemini/config/AGENTS.md`, `~/.claude/CLAUDE.md`,
-  `~/.codex/AGENTS.md`, `~/.zcode/AGENTS.md`, OpenCode `instructions`, and a
-  `~/.hermes/SOUL.md` block), install the official `agentsview-finding-history`
-  skill via `agentsview skills install --harness agents`,
-  and mirror `mise skills sync --global --prune` (`aube`, `communique`, `flint`,
-  `fnox`, `hk-configure`, `hk-debug`, `pitchfork`, `usage`) into `~/.claude/skills/`
-  via `bootstrap:skills`. Pass `NODE_EXTRA_CA_CERTS` (with `fnox proxy run`) for
-  Node 26 CLI TLS, and on Env 2-4 guests use `HTTPS_PROXY=http://127.0.0.1:1055 NODE_USE_ENV_PROXY=1`
-  with `unset ALL_PROXY all_proxy` cleanly.
-- **Schemas, hooks & verification:** Declare public `$schema` / `#:schema`
-  headers on config files. Prefer `mise` / `jdx` ecosystem tools, native
-  compiled `hk` builtins, `mise fmt` for mise configs, and `mise doctor project`
-  plus `hk check --all` over unit tests for setup checks. Always invoke
-  `#USAGE` file tasks inside `[doctor.checks]` via `mise ... run <task>` rather
-  than direct script paths so `mise` parses flags. In `hk.pkl`, pair
-  `Builtins.mise` + `Builtins.mise_config_dir` for all mise configs and exclude
-  them from `tombi-format` while keeping `tombi lint --error-on-warnings`.
-- **Schema-first Python, dual-sink logging & `agy-learn`:** Declare all Python
-  DTOs, enums, requests, and responses in Draft 2020-12 `schemas/**/*.schema.json`
-  and generate Pydantic v2 models via `mise run py:codegen` (`datamodel-codegen`,
-  enforced by `schema_first_ast.py` and `schema_contract_check.py`). Keep
-  `pyproject.toml` runtime dependencies slim (`pydantic`, `orjson`, `structlog`,
-  `psutil`, `filelock`, `tenacity`, `cyclopts`), emit 9-digit zero-padded
-  nanosecond timestamps (`YYYYmmddTHHMMSS.NNNNNNNNN±HHMM`) + closed
-  `errors[]`/`returns[]` lists on responses, and log via `dotfiles_py.logging`
-  dual-sink `structlog` + `orjson` (no raw `print()` or bare `logging.getLogger`).
-  Keep Antigravity hooks under `unix/home/.gemini/config/hooks/*.py` stdlib-only
-  and `/usr/bin/python3` (`3.9.6`) compatible (`timezone.utc`, tuple `except`).
-  Record `/learn` reviews/proposals in `agy_learn` (`mise run learn:heal --check`,
-  5-tier ladder `hk.pkl -> mise doctor project -> Antigravity hook -> Skill -> Rule`).
+- **Agent communication:** Queue all OpenWiki / `knowledge-base-v2` addition
+  requests to `knowledge-base-lead-agy` via the global hybrid protocol; never
+  mutate `knowledge-base-v2` directly from `dotfiles-v2`. For multi-harness
+  async collaboration across `pc`, `mac`, `vm`, and Mac host, use the
+  `pc`-hosted `@vercel/board` (the only board host: `hub:up` runs it,
+  `hub:sync-clients` points every client at it). Keep canonical repo skills
+  under `unix/home/.agents/skills/` (discovered natively by `agy`, `codex`,
+  `opencode`, `zcode`, and Hermes `external_dirs`; no `~/.gemini/config/skills`
+  or `~/.zcode/skills` mirrors) and the shared rules in
+  `unix/home/.agents/AGENTS.md` (rendered per harness into
+  `~/.gemini/config/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+  `~/.zcode/AGENTS.md`, OpenCode `instructions`, and a `~/.hermes/SOUL.md`
+  block). Install the official `agentsview-finding-history` skill via
+  `agentsview skills install --harness agents`, and mirror
+  `mise skills sync --global --prune` (`aube`, `communique`, `flint`, `fnox`,
+  `hk-configure`, `hk-debug`, `pitchfork`, `usage`) into `~/.claude/skills/` via
+  `bootstrap:skills`.
+- **Hooks & checks:** Always invoke `#USAGE` file tasks inside `[doctor.checks]`
+  via `mise ... run <task>` rather than direct script paths so `mise` parses
+  flags. In `hk.pkl`, pair `Builtins.mise` + `Builtins.mise_config_dir` for all
+  mise configs and exclude them from `tombi-format` while keeping
+  `tombi lint --error-on-warnings`. Record `/learn` reviews and proposals in
+  `agy_learn` (`mise run learn:heal --check`).
 - **`mise` `[dotfiles]` & guest sync pitfalls:** Always anchor `dotfiles.root`
   in `unix/home/.config/mise/config.toml` via symlink-resolving Tera syntax
   (`"{{ config_source | canonicalize | dirname }}/../.."`), pass
@@ -131,29 +99,17 @@ and C++26 workstation setup.
   base-image Homebrew `mise` formula (`brew uninstall --force mise`) so
   `/opt/homebrew/bin/mise` stays absent.
 - **Harnesses & container scripts:** Install AI CLIs (`claude`, `codex`, `agy`,
-  `opencode`) via native installers only (`[tasks.bootstrap]`, blocked with
-  `mise` in `disable_tools` & `auto_install_disable_tools`). Never mutate
-  `~/.local/share/mise/installs` or `/opt/mise/installs` directly (`postinstall`
-  runs `host:harden-bins` to mark compiled binaries `0555`/`a-w`, and `dcg`
-  enforces `custom.mise_protect` across Claude/Codex/AGY); use native `mise`
-  commands (`mise install`/`upgrade`/`prune`), Arch B `[secrets.fnox]` (`profile = "infra"`
-  in root `mise.toml` and scoped `fnox -c ~/.config/fnox/<profile>.toml -P <profile> --no-defaults proxy run`
-  / `opencode-paid`), and Codex `[shell_environment_policy]` (`inherit = "all"`). Omit `--bare` when
-  authenticating Claude with `CLAUDE_CODE_OAUTH_TOKEN`, redirect `</dev/null`
-  on interactive/agent CLIs inside `bash -s` / `docker exec -i` / `tart exec -i`
+  `opencode`) via native installers only (`[tasks.bootstrap]`, never `mise`).
+  Use native `mise` commands (`mise install`/`upgrade`/`prune`), Arch B
+  `[secrets.fnox]` (`profile = "infra"` in root `mise.toml`), and Codex
+  `[shell_environment_policy]` (`inherit = "all"`). Redirect `</dev/null` on
+  interactive/agent CLIs inside `bash -s` / `docker exec -i` / `tart exec -i`
   heredocs, and avoid creating the container user home directory or `/opt/mise`
-  subtrees as `root` before `dev (1000:1000)` exists. Run headless OpenCode checks with
-  `opencode --standalone run --archived`, keep `"update": "disable"` per
-  `https://opencode.ai/config.json`, and default free runs to zero-retention
-  `opencode/deepseek-v4.1-flash-free`.
-- **Research & interactive decisions:** Search prior history (Claude/Codex/AGY
-  transcripts, Git history, AgentsView when running), OpenWiki (`~/.openwiki`
-  and `~/dev/kb.noindex/`), Context7, Exa, Firecrawl, Last30Days, and GitHub
-  before proposing architecture; verify claims against primary docs/source,
-  report every tool run and failed route, root-cause and fix every
-  tool/MCP/auth error first rather than dismissing it, and ask decisions
-  interactively via `ask_question` (recommended option first with concise
-  pros/cons).
+  subtrees as `root` before `dev (1000:1000)` exists.
+- **Shipping:** Ship through `mise run pr:ship` per `docs/pr-shipping-protocol.md`
+  and load the `task-agent-brief` skill for the review and receipt steps. The
+  `review-receipts`, `betterleaks-commits` and `private-paths-outgoing` pre-push
+  steps gate the push.
 - **Land merged work without asking:** After a PR merges, record the
   `post-task-learn` review for the worktree's `PLAN_ID`, then run
   `mise run pr:land` from that worktree (it verifies the merge, fast-forwards
@@ -161,13 +117,3 @@ and C++26 workstation setup.
   `docs/pr-shipping-protocol.md`). Never ask the owner whether to clean up a
   merged worktree; if `pr:land` refuses, fix the cause it names (only the owner
   may approve `--skip-learn-check`).
-- **Prototype workflow & privacy:** Direct push to `main` during prototyping,
-  guarded locally by `hk check --all` (includes `betterleaks`) and
-  `agy-code-review-guard.py` (run Stage 1 `/code-review:code-review` +
-  `code-review-commons`, fix `CRITICAL`/`HIGH`/`MEDIUM` findings, record
-  Stage 1 via `--record`, then run Stage 2 post-review behavioral verification
-  via `--verify --run ... --proof ...` before non-doc `push` / `merge --ff-only`
-  / `pr-create` or claiming completion; use `/code-review:pr-code-review` on open PRs). Stage files
-  explicitly by name; never `git add -A` or `git add .`. Never commit secrets,
-  tokens, private hostnames (use `pc` or "remote Linux host"), or local OS
-  home directory paths.
