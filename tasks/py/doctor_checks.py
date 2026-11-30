@@ -4729,6 +4729,11 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
                 errors.append(
                     f"reviewer-plugins: {harness} plugin {pid} has no declared marketplace {mkt}"
                 )
+    errors.extend(
+        f"reviewer-plugins: {e}"
+        for name, target in manifest.get("agy", {}).get("plugins", {}).items()
+        for e in lib.agy_target_errors(name, target)
+    )
     claude = manifest.get("claude", {})
     for mcp in claude.get("connected_mcps", []):
         plugin = str(mcp).split(":")[1] if str(mcp).startswith("plugin:") else ""

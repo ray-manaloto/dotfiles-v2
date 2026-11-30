@@ -1,0 +1,97 @@
+"""agy plugins must install on a signed-out host, where `name@marketplace` is `unknown marketplace`."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+MISE = ROOT / "unix/home/.config/mise"
+
+
+def _lib():
+    spec = importlib.util.spec_from_file_location(
+        "reviewer_plugins_agy_under_test", MISE / "lib/reviewer_plugins.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _zip(path: Path, members: dict[str, str]) -> str:
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, body in members.items():
+            zf.writestr(name, body)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _fake_agy(tmp_path: Path) -> Path:
+    """Signed-out agy: marketplace ids fail, a directory install records its manifest."""
+    agy = tmp_path / "agy"
+    agy.write_text(
+        "#!/bin/sh\n"
+        'case "$3" in\n'
+        '  *@*) echo "Error: unknown marketplace: x" >&2; exit 1;;\n'
+        f'  *) cp "$3/plugin.json" "{tmp_path}/installed.json";;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    agy.chmod(0o755)
+    return agy
+
+
+def test_manifest_agy_targets_are_signed_out_installable() -> None:
+    lib = _lib()
+    manifest = lib.load_manifest(MISE / "assets/reviewer-plugins.json")
+    for name, target in manifest["agy"]["plugins"].items():
+        assert lib.agy_target_errors(name, target) == [], name
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "chrome-devtools-plugin@antigravity-plugins-official",
+        {"archive": "http://example.test/p.zip", "sha256": "0" * 64},
+        {"archive": "https://example.test/p.zip", "sha256": "abc"},
+    ],
+)
+def test_marketplace_ids_and_unpinned_archives_are_rejected(target) -> None:
+    assert _lib().agy_target_errors("p", target)
+
+
+def test_archive_install_verifies_sha_and_installs_from_directory(tmp_path) -> None:
+    lib = _lib()
+    src = tmp_path / "p.zip"
+    digest = _zip(src, {"plugin.json": json.dumps({"name": "p"})})
+    work = tmp_path / "work"
+    work.mkdir()
+    rc, out = lib.agy_install_archive(
+        str(_fake_agy(tmp_path)), src.as_uri(), digest, work
+    )
+    assert (rc, out) == (0, ""), out
+    assert json.loads((tmp_path / "installed.json").read_text())["name"] == "p"
+
+
+def test_archive_install_refuses_sha_mismatch_and_traversal(tmp_path) -> None:
+    lib = _lib()
+    agy = str(_fake_agy(tmp_path))
+    good = tmp_path / "good.zip"
+    _zip(good, {"plugin.json": "{}"})
+    work = tmp_path / "w1"
+    work.mkdir()
+    rc, out = lib.agy_install_archive(agy, good.as_uri(), "0" * 64, work)
+    assert rc != 0 and "sha256 mismatch" in out
+    evil = tmp_path / "evil.zip"
+    digest = _zip(evil, {"../escape.txt": "x"})
+    work = tmp_path / "w2"
+    work.mkdir()
+    rc, out = lib.agy_install_archive(agy, evil.as_uri(), digest, work)
+    assert rc != 0 and "unsafe archive member" in out
+    assert not (tmp_path / "escape.txt").exists()
