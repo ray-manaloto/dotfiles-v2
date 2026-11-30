@@ -39,7 +39,9 @@ ambiguous and has produced live settings without owner approval.
 1. **Worktree**: `mise run worktree:new <slug>`; commit on `wt/<slug>`.
 2. **Gates on the exact head**, in order:
    1. `hk check --all`, `DOTFILES_DOCTOR_SCOPE=repo mise doctor project`, `mise run py:test`.
-   2. An independent read-only subagent review of `git diff origin/main...HEAD`; fix every CRITICAL, HIGH and MEDIUM finding,
+   2. An independent read-only subagent review of `git diff origin/main...HEAD` (no Agent tool, as in a fork, codex or
+      agy: `mise run review:stage1 --head <sha> [--round N]` runs the headless `claude -p` reviewer and fails unless its
+      report holds the block below); fix every CRITICAL, HIGH and MEDIUM finding,
       then re-run 2.1. Every follow-up commit gets a new review round: bots do not re-review. Save the final report as
       `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored). Its machine-checked part is exactly one fenced block
       tagged ` ```json stage1-findings ` (schema: `schemas/stage1_findings.schema.json`); prose around it is for humans
