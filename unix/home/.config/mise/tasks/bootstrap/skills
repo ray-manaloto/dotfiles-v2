@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Sync mise/jdx tool skills, install agentsview skills, mirror ~/.agents/skills into ~/.claude/skills, retire ~/.zcode/skills mirrors, wire ray-manaloto/skills marketplaces, and configure Hermes external_dirs"
+#MISE description="Sync mise/jdx tool skills, install agentsview skills, mirror ~/.agents/skills into ~/.claude/skills, retire ~/.zcode/skills mirrors, and configure Hermes external_dirs"
 set -euo pipefail
 
 # Never bake temporary Docker Phase 1b paths into image layers.
@@ -214,113 +214,8 @@ mirror_skills_dir(agents_dir, claude_dir)
 retire_zcode_mirrors(agents_dir, zcode_dir)
 PY
 
-# Wire ray-manaloto/skills plugin marketplace for Claude, Codex, and Antigravity when online.
-if [[ ${MISE_OFFLINE:-0} != "1" && ${MISE_OFFLINE:-false} != "true" && ${CI:-false} != "true" ]]; then
-	if command -v claude >/dev/null 2>&1; then
-		km_file="${HOME}/.claude/plugins/known_marketplaces.json"
-		has_claude_mp=0
-		if [[ -s ${km_file} ]] && grep -q '"ray-manaloto-skills"' "${km_file}" 2>/dev/null; then
-			has_claude_mp=1
-		fi
-		if [[ ${has_claude_mp} -eq 0 ]]; then
-			claude plugin marketplace add ray-manaloto/skills </dev/null >/dev/null 2>&1 || echo "WARN: claude plugin marketplace add ray-manaloto/skills skipped/failed" >&2
-		fi
-		claude_plugins_json="$(claude plugin list --json </dev/null 2>/dev/null || echo '[]')"
-		for cp in "skills@ray-manaloto-skills" "fleet-agents@ray-manaloto-skills"; do
-			if ! python3 - "${claude_plugins_json}" "${cp}" <<'PY'
-import json
-import sys
-
-raw, want = sys.argv[1], sys.argv[2]
-try:
-    rows = json.loads(raw)
-except json.JSONDecodeError:
-    rows = []
-found = any(
-    isinstance(row, dict)
-    and (row.get("id") == want or row.get("name") == want)
-    and row.get("scope") in {None, "user"}
-    and row.get("enabled") is not False
-    for row in (rows if isinstance(rows, list) else [])
-)
-sys.exit(0 if found else 1)
-PY
-			then
-				claude plugin install "${cp}" </dev/null >/dev/null 2>&1 || echo "WARN: claude plugin install ${cp} skipped/failed" >&2
-			fi
-		done
-	fi
-
-	if command -v codex >/dev/null 2>&1; then
-		codex_mp_json="$(codex plugin marketplace list --json </dev/null 2>/dev/null || echo '{}')"
-		if ! python3 - "${codex_mp_json}" <<'PY'
-import json
-import sys
-
-try:
-    data = json.loads(sys.argv[1])
-except json.JSONDecodeError:
-    data = {}
-mps = data.get("marketplaces", []) if isinstance(data, dict) else []
-found = any(
-    isinstance(m, dict) and (m.get("name") == "ray-manaloto-skills" or "ray-manaloto/skills" in str(m.get("marketplaceSource", "")))
-    for m in mps
-)
-sys.exit(0 if found else 1)
-PY
-		then
-			codex plugin marketplace add ray-manaloto/skills </dev/null >/dev/null 2>&1 || echo "WARN: codex plugin marketplace add ray-manaloto/skills skipped/failed" >&2
-		fi
-		codex_plugins_json="$(codex plugin list -m ray-manaloto-skills --json </dev/null 2>/dev/null || echo '{}')"
-		if ! python3 - "${codex_plugins_json}" <<'PY'
-import json
-import sys
-
-try:
-    data = json.loads(sys.argv[1])
-except json.JSONDecodeError:
-    data = {}
-installed = data.get("installed") if isinstance(data, dict) else []
-found = any(
-    isinstance(p, dict)
-    and (
-        p.get("pluginId") == "skills@ray-manaloto-skills"
-        or (
-            p.get("marketplaceName") == "ray-manaloto-skills"
-            and p.get("name") == "skills"
-            and p.get("installed") is True
-        )
-    )
-    for p in (installed if isinstance(installed, list) else [])
-)
-sys.exit(0 if found else 1)
-PY
-		then
-			codex plugin add skills@ray-manaloto-skills </dev/null >/dev/null 2>&1 || echo "WARN: codex plugin add skills@ray-manaloto-skills skipped/failed" >&2
-		fi
-	fi
-
-	if command -v agy >/dev/null 2>&1; then
-		agy_plugins_json="$(agy plugin list --json </dev/null 2>/dev/null || echo '[]')"
-		if ! python3 - "${agy_plugins_json}" <<'PY'
-import json
-import sys
-
-try:
-    rows = json.loads(sys.argv[1])
-except json.JSONDecodeError:
-    rows = []
-found = any(
-    isinstance(row, dict) and (row.get("name") == "skills" or "ray-manaloto/skills" in str(row.get("source", "")))
-    for row in (rows if isinstance(rows, list) else [])
-)
-sys.exit(0 if found else 1)
-PY
-		then
-			agy plugin install https://github.com/ray-manaloto/skills </dev/null >/dev/null 2>&1 || echo "WARN: agy plugin install ray-manaloto/skills skipped/failed" >&2
-		fi
-	fi
-fi
+# ray-manaloto/skills (and every other) harness plugin is declared in assets/reviewer-plugins.json and
+# installed by bootstrap:reviewer-plugins; no duplicate marketplace polling here.
 
 hermes_sync="$(cd "$(dirname "$0")/.." && pwd)/hermes/skills-sync"
 if [[ -x ${hermes_sync} ]]; then
