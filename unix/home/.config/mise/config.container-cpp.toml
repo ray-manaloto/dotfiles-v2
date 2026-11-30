@@ -2,7 +2,7 @@
 # Ubuntu 26.10 C++26 core container bootstrap layer (`MISE_ENV=container-cpp`).
 # Installs only system packages and apt config/source files during Dockerfile Phase 1a (root).
 # Owner D3 decisions (2026-11-30):
-# - apt.llvm.org packages use plain `"apt:<pkg>" = "<ver>"` exact pins (updated daily by Renovate deb customManager).
+# - apt.llvm.org packages use plain `apt:<pkg> = <ver>` exact pins (updated daily by Renovate deb customManager).
 # - Ubuntu archive packages stay `"latest"` until upstream renovatebot/renovate#48216 (SHA512) lands; no APT::Snapshot.
 # - clangd comes from Dockerfile `clangd-extract` (LLVM 23.1.6 tarball) until apt.llvm.org/stonking/ opens.
 
@@ -21,6 +21,7 @@ content = """
 Acquire::Retries "5";
 Acquire::http::Timeout "30";
 Acquire::https::Timeout "30";
+Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";
 """
 group = "root"
 mode = "0644"

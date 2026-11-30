@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -284,3 +286,40 @@ def test_cpp_cert_cleans_up_container_and_volume_on_set_e_failure(
         line.startswith("volume rm -f dotfiles-v2-cpp-cert-build-local-")
         for line in lines
     ), lines
+
+
+def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
+    renovate_txt = (REPO_ROOT / ".github" / "renovate.json5").read_text(
+        encoding="utf-8"
+    )
+    cpp_toml = (
+        REPO_ROOT / "unix" / "home" / ".config" / "mise" / "config.container-cpp.toml"
+    ).read_text(encoding="utf-8")
+    assert "suite=llvm-toolchain-resolute-23" in renovate_txt
+    assert 'groupName: "llvm-23"' in renovate_txt
+
+    assert r'(?:^|\\n)[ \\t]*"apt:(?<depName>[^"]+)"' in renovate_txt
+
+    # Verify the custom deb manager regex extracts every apt package in config.container-cpp.toml.
+    pkgs = tomllib.loads(cpp_toml)["bootstrap"]["packages"]
+    deb_re = re.compile(
+        r'(?:^|\n)[ \t]*"apt:(?P<depName>[^"]+)"[ \t]*=[ \t]*"(?P<currentValue>[^"]+)"'
+    )
+    extracted = {
+        m.group("depName"): m.group("currentValue") for m in deb_re.finditer(cpp_toml)
+    }
+    assert extracted == {k.removeprefix("apt:"): v for k, v in pkgs.items()}
+
+    llvm_pkg_re = re.compile(
+        r"^(clang|clangd|clang-format|clang-tidy|libclang|libc\+\+|libc\+\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)"
+    )
+    for pat_part in (
+        "libfuzzer",
+        "python3-lldb",
+        r"llvm-toolchain-resolute-23",
+    ):
+        assert pat_part in renovate_txt
+
+    pinned_llvm = [name for name, ver in extracted.items() if ver != "latest"]
+    assert pinned_llvm
+    assert all(llvm_pkg_re.match(name) for name in pinned_llvm), pinned_llvm
