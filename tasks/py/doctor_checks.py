@@ -1998,7 +1998,7 @@ def check_packslip_mise_pin(
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         binary = root / f"packslip-{packslip_ver}-{os_arch}-{packslip_sha[:12]}"
         if not binary.is_file() or _sha256_file(binary) != packslip_sha:
-            tmp = binary.with_suffix(".part")
+            tmp = binary.with_suffix(f".{os.getpid()}.part")
             try:
                 fetch(
                     "https://github.com/jdx/packslip/releases/download/"
@@ -2021,7 +2021,7 @@ def check_packslip_mise_pin(
                 return errors, warnings
             tmp.chmod(0o755)
             tmp.replace(binary)
-        bundle = root / f"mise-{mise_ver}.packslip.sigstore.json"
+        bundle = root / f"mise-{mise_ver}.{os.getpid()}.sigstore.json"
         try:
             fetch(
                 f"https://github.com/jdx/mise/releases/download/v{mise_ver}/packslip.sigstore.json",
@@ -2048,13 +2048,16 @@ def check_packslip_mise_pin(
         return errors, warnings
 
     try:
-        proc = run(
-            [str(binary), "verify", str(bundle), "--pin", pin],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        try:
+            proc = run(
+                [str(binary), "verify", str(bundle), "--pin", pin],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        finally:
+            bundle.unlink(missing_ok=True)
     except subprocess.TimeoutExpired:
         warnings.append(
             "WARNING packslip-mise-pin: skipped signer verification (packslip verify timed out)"

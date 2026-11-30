@@ -180,8 +180,12 @@ def test_cached_binary_is_reused_and_poisoned_one_replaced(
 
     doc_mod.check_packslip_mise_pin(repo, fetch=fetch, run=_run(0), cache_dir=cache)
     calls.clear()
-    doc_mod.check_packslip_mise_pin(repo, fetch=fetch, run=_run(0), cache_dir=cache)
-    assert all("sigstore" in u for u in calls)
+    errs, _ = doc_mod.check_packslip_mise_pin(
+        repo, fetch=fetch, run=_run(0), cache_dir=cache
+    )
+    assert errs == []
+    assert calls and all("sigstore" in u for u in calls)
+    assert not list(cache.glob("*.json"))  # per-run bundle is removed after verify
     for f in cache.glob("packslip-v*"):
         f.write_bytes(b"poisoned")
     calls.clear()
