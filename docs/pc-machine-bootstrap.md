@@ -86,6 +86,8 @@ The `linux,pc` bootstrap declares:
   `/usr/local/sbin/smartd-notify`, which writes to the journal (`journalctl -t smartd-notify`) and
   calls `hw-notify` when that private helper exists. Error-log entries that are only "Invalid Field in
   Command" from monitoring queries are logged as info, not alerts.
+  smartd keeps no state across restarts, so an increase that happens while it is down is not alerted;
+  `hw-watch` and `pc:doctor` still cover `media_errors`.
 - **Scrutiny:** `scrutiny.service` runs the pinned omnibus image on the tailnet address of pc at
   `SCRUTINY_PORT` (8087), never on the LAN. It has `--device /dev/nvme0` plus `SYS_RAWIO` and
   `SYS_ADMIN` (both required for NVMe by the Scrutiny README), and no `--privileged`. Its config and
