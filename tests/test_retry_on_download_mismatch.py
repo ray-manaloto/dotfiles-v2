@@ -69,3 +69,19 @@ def test_unrelated_failure_is_not_retried(tmp_path: Path) -> None:
     res, calls = _run(tmp_path, fail_times=99, message="mise ERROR: tool not found")
     assert res.returncode == 7
     assert calls == 1
+
+
+def test_invalid_retry_settings_fail_closed(tmp_path: Path) -> None:
+    for key, value in (
+        ("DOWNLOAD_RETRY_DELAY", "abc"),
+        ("DOWNLOAD_RETRY_ATTEMPTS", "0"),
+    ):
+        env = {"PATH": os.environ["PATH"], key: value}
+        res = subprocess.run(
+            ["bash", str(SCRIPT), "true"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 2

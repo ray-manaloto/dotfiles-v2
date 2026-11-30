@@ -20,6 +20,11 @@ attempts="${DOWNLOAD_RETRY_ATTEMPTS:-4}"
 delay="${DOWNLOAD_RETRY_DELAY:-10}"
 signature='Checksum mismatch for file|sha256 is [0-9a-f]{64}, the packslip says'
 
+if [[ ! ${attempts} =~ ^[1-9][0-9]*$ || ! ${delay} =~ ^[0-9]+$ ]]; then
+	echo "${0##*/}: DOWNLOAD_RETRY_ATTEMPTS must be >= 1 and DOWNLOAD_RETRY_DELAY a non-negative integer" >&2
+	exit 2
+fi
+
 if [[ $# -eq 0 ]]; then
 	echo "usage: ${0##*/} <command> [args...]" >&2
 	exit 2
