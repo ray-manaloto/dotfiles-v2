@@ -186,7 +186,7 @@ run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
 hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version:, mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
 
 [doctor.checks.packslip-mise-pin]
-description = "PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up is the signer of the pinned mise release (verified with the pinned packslip; warns and skips when offline)"
+description = "PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up is the signer of the pinned mise release (verified with the pinned packslip; warns and skips when offline locally, fails when skipped in CI)"
 run = "python3 -I -B tasks/py/doctor_checks.py packslip-mise-pin"
 timeout = "120s"
 hint = "Re-derive the pin with `packslip pin <packslip.sigstore.json of the mise release>` and set PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up. Details: `mise run doctor:explain packslip-mise-pin`."
