@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -382,3 +385,261 @@ def test_git_config_hk_skip_is_rejected(tmp_path: Path) -> None:
         subprocess.run(cmd, check=True)
     _, err = load_module("doctor_checks")._evaluated_pre_push_steps(repo)
     assert "hk.skipsteps" in err.lower(), err
+
+
+@pytest.fixture
+def hermetic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Scratch HOME and git config so the developer's real ones never leak into a probe."""
+    home = tmp_path / "home"
+    home.mkdir()
+    real_pkl = Path.home() / ".pkl"
+    if (
+        real_pkl.exists()
+    ):  # share the (read-only) package cache so hk.pkl evaluates offline
+        (home / ".pkl").symlink_to(real_pkl)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for var in list(os.environ):
+        if var.startswith("HK") or var == "HK":
+            monkeypatch.delenv(var)
+    return home
+
+
+def _user_config(home: Path, body: str) -> Path:
+    cfg = home / ".config" / "hk" / "config.pkl"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(
+        'amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"\n'
+        + body
+        + "\n"
+    )
+    return cfg
+
+
+def _doctor_err(repo: Path) -> str:
+    return load_module("doctor_checks")._evaluated_pre_push_steps(repo)[1]
+
+
+def test_clean_hermetic_environment_passes(tmp_path: Path, hermetic: Path) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    errors, _ = load_module("doctor_checks").check_ship_protocol(_linked_repo(tmp_path))
+    assert not [e for e in errors if "pre-push" in e or "hk" in e.lower()], errors
+
+
+@pytest.mark.parametrize(
+    ("body", "needle"),
+    [
+        ('skip_steps = List("betterleaks-commits")', "betterleaks-commits"),
+        ('skip_hooks = List("pre-push")', "skip_hooks"),
+        ('exclude = List("**")', "exclude"),
+        ('hooks { ["pre-push"] { enabled = false } }', "disables"),
+    ],
+)
+def test_user_hk_config_skip_is_rejected(
+    tmp_path: Path, hermetic: Path, body: str, needle: str
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    cfg = _user_config(hermetic, body)
+    err = _doctor_err(_linked_repo(tmp_path))
+    assert str(cfg) in err and needle in err, err
+
+
+def test_user_hk_config_in_hk_config_dir_is_read(
+    tmp_path: Path, hermetic: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    cfg = _user_config(hermetic, 'skip_steps = List("private-paths-outgoing")')
+    moved = tmp_path / "elsewhere"
+    moved.mkdir()
+    shutil.move(str(cfg), str(moved / "config.pkl"))
+    repo = _linked_repo(tmp_path)
+    assert _doctor_err(repo) == ""
+    monkeypatch.setenv("HK_CONFIG_DIR", str(moved))
+    assert "private-paths-outgoing" in _doctor_err(repo)
+
+
+def test_unevaluable_user_hk_config_fails_closed(
+    tmp_path: Path, hermetic: Path
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    _user_config(hermetic, "skip_steps = nonsense(")
+    assert "fail closed" in _doctor_err(_linked_repo(tmp_path))
+
+
+def test_benign_user_hk_config_is_allowed(tmp_path: Path, hermetic: Path) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    _user_config(hermetic, 'jobs = 4\nskip_steps = List("some-optional-lint")')
+    assert _doctor_err(_linked_repo(tmp_path)) == ""
+
+
+@pytest.mark.parametrize(
+    ("var", "value", "needle"),
+    [
+        ("HK_SKIP_STEPS", "private-paths-outgoing", "private-paths-outgoing"),
+        ("HK_SKIP_STEP", "x, review-receipts", "review-receipts"),
+        ("HK_SKIP_HOOK", "pre-commit,pre-push", "pre-push"),
+        ("HK_SKIP_HOOKS", "pre-push", "pre-push"),
+        ("HK", "0", "HK is set"),
+        ("HK_FILE", "/nonexistent/hk.pkl", "HK_FILE"),
+        ("HK_EXCLUDE", "**", "HK_EXCLUDE"),
+    ],
+)
+def test_hk_skip_environment_is_rejected(
+    tmp_path: Path,
+    hermetic: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    var: str,
+    value: str,
+    needle: str,
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    monkeypatch.setenv(var, value)
+    err = _doctor_err(_linked_repo(tmp_path))
+    assert var in err and needle in err, err
+
+
+@pytest.mark.parametrize(
+    ("var", "value"),
+    [
+        ("HK_SKIP_STEPS", "some-optional-lint"),
+        ("HK_SKIP_HOOK", "pre-commit"),
+        ("HK", "1"),
+    ],
+)
+def test_unrelated_hk_environment_is_allowed(
+    tmp_path: Path,
+    hermetic: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    var: str,
+    value: str,
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    monkeypatch.setenv(var, value)
+    assert _doctor_err(_linked_repo(tmp_path)) == ""
+
+
+def _stub_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    git = bindir / "git"
+    git.write_text(f"#!/bin/sh\n{body}\n")
+    git.chmod(git.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.parametrize("code", [2, 128])
+def test_git_error_fails_closed(
+    tmp_path: Path, hermetic: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    repo = _linked_repo(tmp_path)
+    _stub_git(tmp_path, monkeypatch, f"echo fatal: boom >&2; exit {code}")
+    err = _doctor_err(repo)
+    assert f"exited {code}" in err and "fail closed" in err, err
+
+
+def test_missing_git_fails_closed(
+    tmp_path: Path, hermetic: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("doctor_checks")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    err = mod._git_hk_skip_error(tmp_path)
+    assert "cannot run git" in err and "fail closed" in err, err
+
+
+def test_git_timeout_fails_closed(
+    tmp_path: Path, hermetic: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("doctor_checks")
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise subprocess.TimeoutExpired("git", 15)
+
+    monkeypatch.setattr(mod.subprocess, "run", boom)
+    assert "timed out" in mod._git_hk_skip_error(tmp_path)
+
+
+def test_git_no_match_exit_one_is_clean(
+    tmp_path: Path, hermetic: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_git(tmp_path, monkeypatch, "exit 1")
+    assert load_module("doctor_checks")._git_hk_skip_error(tmp_path) == ""
+
+
+def _gate_baseline(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(ROOT / "tasks/py/doctor_checks.py"),
+            "gate-baseline",
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=cwd,
+        timeout=300,
+    )
+
+
+def test_gate_baseline_check_without_step_covers_every_step(
+    tmp_path: Path, hermetic: Path
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    mod = load_module("doctor_checks")
+    clean = _gate_baseline("--check", cwd=ROOT)
+    if clean.returncode != 0 and "cannot" in clean.stderr:
+        pytest.skip(f"cannot evaluate hk Config.pkl: {clean.stderr}")
+    assert clean.returncode == 0, clean.stderr
+    assert all(step in clean.stdout for step in mod.GATE_STEPS)
+    # Mutate only private-paths-outgoing in a scratch copy: the no-step check must fail on it.
+    scratch = tmp_path / "scratch"
+    shutil.copytree(ROOT / "tasks" / "py", scratch / "tasks" / "py")
+    shutil.copytree(
+        ROOT / "unix" / "home" / ".config" / "mise",
+        scratch / "unix" / "home" / ".config" / "mise",
+        symlinks=True,
+    )
+    src = scratch / "tasks" / "py" / "doctor_checks.py"
+    text = src.read_text()
+    needle = '"check": "mise run privacy:scan --outgoing",'
+    assert needle in text
+    src.write_text(text.replace(needle, '"check": "true",', 1))
+    mutated = subprocess.run(
+        [sys.executable, "-I", "-B", str(src), "gate-baseline", "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=scratch,
+        timeout=300,
+    )
+    assert mutated.returncode != 0
+    assert "private-paths-outgoing" in mutated.stderr
+    assert "review-receipts" not in mutated.stderr
+
+
+def test_gate_baseline_print_without_step_is_one_pasteable_dict() -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    mod = load_module("doctor_checks")
+    out = _gate_baseline(cwd=ROOT)
+    if out.returncode != 0:
+        pytest.skip(f"cannot evaluate hk Config.pkl: {out.stderr}")
+    head, _, literal = out.stdout.partition("GATE_INERT_BASELINE = ")
+    assert f'GATE_INERT_BASELINE_HK = "{mod.GATE_INERT_BASELINE_HK}"' in head
+    import ast
+
+    assert ast.literal_eval(literal) == mod.GATE_INERT_BASELINE
