@@ -370,17 +370,19 @@ def scrub_timer() -> str:
 
 def scrutiny() -> str:
     port = disk_health_conf()["SCRUTINY_PORT"]
-    address = run("tailscale", "ip", "-4").stdout.split()[0]
+    addresses = run("tailscale", "ip", "-4").stdout.split()
+    if not addresses:
+        raise ValueError("scrutiny cannot be checked: no Tailscale IPv4 address")
+    address = addresses[0]
     url = f"http://{address}:{port}/api/health"
     try:
         with urlopen(url, timeout=10) as response:
-            healthy = response.status == 200 and json.loads(response.read()).get(
-                "success"
-            )
-    except (OSError, IndexError) as error:
+            payload = json.loads(response.read()) if response.status == 200 else None
+    except OSError as error:
         raise ValueError(f"scrutiny is not answering on {address}:{port}") from error
     except ValueError:
-        healthy = False
+        payload = None
+    healthy = isinstance(payload, dict) and payload.get("success")
     if healthy is not True:
         raise ValueError(f"scrutiny on {address}:{port} is not healthy")
     return f"scrutiny answers on {address}:{port}"

@@ -459,6 +459,8 @@ def test_doctor_smartd_and_scrub_timer_must_be_active(
         (b'{"success": true}', None),
         (b'{"success": false}', "not healthy"),
         (b"<html>", "not healthy"),
+        (b"[1, 2]", "not healthy"),
+        (b"null", "not healthy"),
     ],
 )
 def test_doctor_scrutiny_must_answer_on_the_tailnet_address(
@@ -505,6 +507,14 @@ def test_doctor_scrutiny_must_answer_on_the_tailnet_address(
 
     monkeypatch.setattr(pc_stack_doctor, "urlopen", refuse)
     with pytest.raises(ValueError, match="not answering"):
+        pc_stack_doctor.scrutiny()
+
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="\n"),
+    )
+    with pytest.raises(ValueError, match="no Tailscale IPv4 address"):
         pc_stack_doctor.scrutiny()
 
 
