@@ -214,14 +214,11 @@ exclude = ["*"]
   "~/.zshenv",
 ] }
 "~/.claude/CLAUDE.md" = { main_checkout = true }
-"~/.claude/settings.json/automode" = { source = "assets/claude/automode.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/dcg-hooks" = { source = "assets/claude/dcg-hooks.json", merge = true, permissions = "0600" }
-"~/.claude/settings.json/env-common" = { source = "assets/claude/env-common.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/learn-hooks" = { source = "assets/claude/learn-hooks.json", merge = true, permissions = "0600" }
-"~/.claude/settings.json/model-routing" = { source = "assets/claude/model-routing.json", merge = true, permissions = "0600" }
-"~/.claude/settings.json/permissions" = { source = "assets/claude/permissions.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/repeat-error-hooks" = { source = "assets/claude/repeat-error-hooks.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/prompt-hooks" = { source = "assets/claude/prompt-hooks.json", merge = true, permissions = "0600" }
+"~/.claude/settings.json/common" = { source = "assets/claude/settings-common.json", merge = true, permissions = "0600" }
 "~/.claude/statusline.sh" = { main_checkout = true }
 "~/.codex/AGENTS.md" = { source = "assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
   "~/.agents/AGENTS.md",
@@ -235,8 +232,7 @@ exclude = ["*"]
 "~/.codex/agents/egm-style.toml" = { source = "assets/codex/agents/egm-style.toml", mode = "copy", permissions = "0600" }
 "~/.codex/agents/egm-zoom-out.toml" = { source = "assets/codex/agents/egm-zoom-out.toml", mode = "copy", permissions = "0600" }
 "~/.codex/astra.config.toml" = { source = "assets/codex/profiles/astra.config.toml", mode = "copy", permissions = "0600" }
-"~/.codex/config.toml/shell-env-policy" = { source = "assets/codex/mcp-fnox-policy.toml", merge = true, permissions = "0600" }
-"~/.codex/config.toml/team-defaults" = { source = "assets/codex/team-defaults.toml", merge = true, permissions = "0600" }
+"~/.codex/config.toml/common" = { source = "assets/codex/config-common.toml", merge = true, permissions = "0600" }
 "~/.codex/hooks.json/dcg-hooks" = { source = "assets/codex/dcg-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/hooks.json/learn-hooks" = { source = "assets/codex/learn-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/luna.config.toml" = { source = "assets/codex/profiles/luna.config.toml", mode = "copy", permissions = "0600" }
@@ -245,8 +241,7 @@ exclude = ["*"]
 "~/.codex/rules/guards.rules" = { mode = "copy", permissions = "0600" }
 "~/.codex/rules/workflow.rules" = { mode = "copy", permissions = "0600" }
 "~/.codex/sol.config.toml" = { source = "assets/codex/profiles/sol.config.toml", mode = "copy", permissions = "0600" }
-"~/.gemini/antigravity-cli/settings.json/orchestrator-neon" = { source = "assets/gemini/settings-orchestrator.json", merge = true, permissions = "0600" }
-"~/.gemini/antigravity-cli/settings.json/statusline" = { source = "assets/gemini/settings-statusline.json", merge = true, permissions = "0600" }
+"~/.gemini/antigravity-cli/settings.json/common" = { source = "assets/gemini/antigravity-settings.json", merge = true, permissions = "0600" }
 "~/.gemini/config/AGENTS.md" = { source = "~/.agents/AGENTS.md", main_checkout = true, depends = [
   "~/.agents/AGENTS.md",
 ] }
@@ -255,7 +250,7 @@ exclude = ["*"]
 # the live merged file is what the mcp-policy check scans). Merges into the file agy itself
 # writes (0-byte, 0644 on first sign-in), keeping any other servers; a fragment's permissions
 # apply only when it creates the file, so the whole-file entry below tightens an existing one.
-"~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp-openwiki.json", merge = true, permissions = "0600" }
+"~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp_config-openwiki.json", merge = true, permissions = "0600" }
 "~/.gemini/config/mcp_config.json" = { permissions = "0600" }
 # TokenEconomizer's loop guard: `conservative` is its preset for long, productive turns; ship
 # turns here run 40+ tool calls, and `aggressive` redirected them at 1.8x a 15-call envelope.
@@ -518,7 +513,7 @@ timeout = "15s"
 description = "In containers, mise's fallback data dir is empty and read-only"
 os = "linux"
 run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
-hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/container-mcp.toml)."
+hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/config-container.toml)."
 
 [settings]
 # ~/.local/bin wrappers (see [wrappers]) own these names; a mise shim would be shadowed and trip `mise doctor`.

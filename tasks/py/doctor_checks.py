@@ -2816,11 +2816,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
                 errors.append(f"{label}: {failure or f'exit {result.returncode}'}")
 
         try:
-            # The two merge fragments currently own disjoint top-level sections.
-            base = "\n".join(
-                (assets / name).read_text(encoding="utf-8")
-                for name in ("team-defaults.toml", "mcp-fnox-policy.toml")
-            )
+            base = (assets / "config-common.toml").read_text(encoding="utf-8")
             startup = ["app-server", "--strict-config", "--print-startup-config"]
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
@@ -2983,13 +2979,13 @@ def _codex_marketplace_policy_errors(
     desktop = defaults.get("desktop") or {}
     if desktop.get("external-agent-import-sync-enabled") is not False:
         errors.append(
-            "codex-marketplaces: team-defaults.toml must pin [desktop] external-agent-import-sync-enabled = false"
+            "codex-marketplaces: config-common.toml must pin [desktop] external-agent-import-sync-enabled = false"
         )
     pinned = desktop.get("external-agent-import-sync-item-types") or {}
     for item in types:
         if pinned.get(item) is not False:
             errors.append(
-                f"codex-marketplaces: team-defaults.toml must pin import item type {item} = false"
+                f"codex-marketplaces: config-common.toml must pin import item type {item} = false"
             )
     codex = reviewer.get("codex") or {}
     for name in codex.get("marketplaces") or {}:
@@ -3075,7 +3071,7 @@ def check_codex_marketplaces(repo_root: Path) -> tuple[list[str], str]:
             (mise_dir / "assets/codex/marketplaces.json").read_text(encoding="utf-8")
         )
         defaults = tomllib.loads(
-            (mise_dir / "assets/codex/team-defaults.toml").read_text(encoding="utf-8")
+            (mise_dir / "assets/codex/config-common.toml").read_text(encoding="utf-8")
         )
         reviewer = json.loads(
             (mise_dir / "assets/reviewer-plugins.json").read_text(encoding="utf-8")
@@ -4494,6 +4490,66 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+_CLAUDE_MODEL_ROUTING = (
+    ("advisorModel", "fable"),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "sonnet"),
+)
+
+
+def _claude_model_routing_errors(label: str, data: object) -> list[str]:
+    """Owner rule: `/advisor` is Fable and every subagent defaults to Sonnet (native `advisorModel`; no settings key exists for the subagent default, so its env var)."""
+    if not isinstance(data, dict):
+        return [f"claude-model-routing: {label} is not a JSON object"]
+    env = data.get("env")
+    got = {
+        "advisorModel": data.get("advisorModel"),
+        "env.CLAUDE_CODE_SUBAGENT_MODEL": env.get("CLAUDE_CODE_SUBAGENT_MODEL")
+        if isinstance(env, dict)
+        else None,
+    }
+    return [
+        f"claude-model-routing: {label} {key}={got[key]!r}, expected {want!r}"
+        for key, want in _CLAUDE_MODEL_ROUTING
+        if got[key] != want
+    ]
+
+
+def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
+    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=sonnet."""
+    errors: list[str] = []
+    fragment = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    merged: dict = {}
+    try:
+        data = json.loads(fragment.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        errors.append(f"claude-model-routing: {fragment.name}: cannot read: {exc}")
+    else:
+        merged = data if isinstance(data, dict) else {}
+    errors += _claude_model_routing_errors("settings-common.json", merged)
+    if errors or _live_host_skipped():
+        return errors, (
+            _skip_reason(
+                "managed fragments set advisor=fable, subagent=sonnet; live not probed"
+            )
+            if not errors
+            else ""
+        )
+    settings = Path.home() / ".claude/settings.json"
+    try:
+        errors += _claude_model_routing_errors(
+            "~/.claude/settings.json",
+            json.loads(settings.read_text(encoding="utf-8")),
+        )
+    except (OSError, ValueError) as exc:
+        errors.append(
+            f"claude-model-routing: cannot read ~/.claude/settings.json: {exc}; run `mise dot apply`"
+        )
+    return (
+        errors,
+        "managed and live Claude settings set advisorModel=fable and CLAUDE_CODE_SUBAGENT_MODEL=sonnet",
+    )
+
+
 _MCP_POLICY_PATH = "unix/home/.config/mise/assets/mcp-policy.json"
 _MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "opencode", "zcode"}
 
@@ -4712,7 +4768,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     managed_home = repo_root / "unix/home"
     assets = managed_home / ".config/mise/assets"
     repo_fix = f"${{EDITOR:-vi}} {_MCP_POLICY_PATH}"
-    permissions = assets / "claude/permissions.json"
+    permissions = assets / "claude/settings-common.json"
 
     def scan(
         path: Path,
@@ -4841,8 +4897,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         if path.name.endswith((".json", ".json.tera")):
             scan(path, path.relative_to(repo_root).as_posix(), "claude")
     for rel, harness in (
-        (".config/mise/assets/codex/team-defaults.toml", "codex"),
-        (".config/mise/assets/codex/mcp-fnox-policy.toml", "codex"),
+        (".config/mise/assets/codex/config-common.toml", "codex"),
         (".config/opencode/opencode.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".claude.json", "claude"),
@@ -5362,6 +5417,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("main-checkout-plan-pin")
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
+    sub.add_parser("claude-model-routing")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
     sub.add_parser("codex-daemon-guest")
@@ -5574,6 +5630,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "claude-ship-env":
         errs, msg = check_claude_ship_env(repo_root)
         return _report("claude-ship-env", errs, msg)
+    if args.cmd == "claude-model-routing":
+        errs, msg = check_claude_model_routing(repo_root)
+        return _report("claude-model-routing", errs, msg)
     if args.cmd == "board-pc-only":
         errs, msg = check_board_pc_only()
         return _report("board-pc-only", errs, msg)
