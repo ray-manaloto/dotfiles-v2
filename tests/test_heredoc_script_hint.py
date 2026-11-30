@@ -155,7 +155,24 @@ def test_agy_hint_allows_with_message(command: str, interp: str) -> None:
     out = _run_agy(command)
     assert out["decision"] == "allow"
     assert "script-file form" in str(out["reason"])
-    assert interp in json.dumps(out["injectSteps"])
+    assert interp in str(out["reason"])
+
+
+# Output keys agy 1.5.20 accepts on PreToolUse (docs hooks.md "PreToolUse" output); `injectSteps` is
+# SessionStart/PreInvocation/PostInvocation only and is a hard `proto: unknown field` error here.
+AGY_PRE_TOOL_USE_KEYS = {"decision", "reason", "overwrite", "permissionOverrides"}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [c for c, _ in HINTED]
+    + QUIET
+    + ["claude -p --model opus 'Review commit abc as Stage 1' </dev/null"],
+)
+def test_agy_pre_tool_use_output_only_has_valid_keys(command: str) -> None:
+    out = _run_agy(command)
+    assert set(out) <= AGY_PRE_TOOL_USE_KEYS, out
+    assert out["decision"] == "allow"
 
 
 @pytest.mark.parametrize(
