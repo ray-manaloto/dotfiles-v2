@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import platform
@@ -17,6 +18,8 @@ import sys
 import tempfile
 import time
 import tomllib
+import urllib.error
+import urllib.request
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
@@ -1896,6 +1899,151 @@ def _mise_action_with_version(lines: list[str], uses_idx: int) -> str | None:
             if m:
                 return m.group(1)
     return None
+
+
+PACKSLIP_NET_TIMEOUT = 20
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _packslip_fetch(url: str, dest: Path) -> None:
+    """Download ``url`` to ``dest`` (HTTPS only); urllib/OS errors go to the caller."""
+    if not url.startswith("https://"):
+        raise ValueError(f"refusing non-HTTPS URL {url}")
+    with urllib.request.urlopen(url, timeout=PACKSLIP_NET_TIMEOUT) as resp:
+        dest.write_bytes(resp.read())
+
+
+def check_packslip_mise_pin(
+    repo_root: Path,
+    *,
+    fetch: Any = None,
+    run: Any = None,
+    cache_dir: Path | None = None,
+) -> tuple[list[str], list[str]]:
+    """Check that PACKSLIP_MISE_PIN signs the pinned mise release; return (errors, warnings).
+
+    Offline part: both provisioning tasks carry a well-formed pin that agrees. Online part:
+    fetch the pinned mise release's packslip bundle and the pinned packslip binary (sha256
+    checked), then run `packslip verify --pin`. A missing network downgrades to a warning;
+    a 404 bundle, a digest mismatch or a failed verify is an error.
+    """
+    fetch = fetch or _packslip_fetch
+    run = run or subprocess.run
+    errors: list[str] = []
+    warnings: list[str] = []
+    vm_text = (repo_root / "tasks" / "vm" / "up").read_text(encoding="utf-8")
+    pc_text = (repo_root / "tasks" / "pc" / "up").read_text(encoding="utf-8")
+
+    def var(text: str, name: str, pattern: str) -> str | None:
+        m = re.search(rf'^{name}="({pattern})"', text, re.MULTILINE)
+        return m.group(1) if m else None
+
+    mise_ver = var(pc_text, "MISE_VER", r"[0-9]{4}\.[0-9]+\.[0-9]+")
+    pins = {
+        "tasks/vm/up": var(vm_text, "PACKSLIP_MISE_PIN", r"ps1_[a-z0-9]{26}"),
+        "tasks/pc/up": var(pc_text, "PACKSLIP_MISE_PIN", r"ps1_[a-z0-9]{26}"),
+    }
+    for rel, found in pins.items():
+        if found is None:
+            errors.append(
+                f"packslip-mise-pin: {rel} lacks a well-formed PACKSLIP_MISE_PIN (ps1_ + 26 chars)"
+            )
+    if mise_ver is None:
+        errors.append("packslip-mise-pin: tasks/pc/up lacks MISE_VER")
+    if len({p for p in pins.values() if p}) > 1:
+        errors.append(
+            f"packslip-mise-pin: PACKSLIP_MISE_PIN differs between tasks: {pins}"
+        )
+    if errors or mise_ver is None:
+        return errors, warnings
+    pin = pins["tasks/pc/up"] or ""
+
+    machine = platform.machine().lower()
+    if sys.platform == "linux" and machine in {"x86_64", "amd64"}:
+        os_arch, src, sha_var = "linux-x64", pc_text, "PACKSLIP_SHA256_LINUX_X64"
+    elif sys.platform == "darwin" and machine in {"arm64", "aarch64"}:
+        os_arch, src, sha_var = "darwin-arm64", vm_text, "PACKSLIP_SHA256_MACOS_ARM64"
+    else:
+        warnings.append(
+            f"WARNING packslip-mise-pin: skipped signer verification on {sys.platform}/{machine} "
+            "(no pinned packslip binary for this platform)"
+        )
+        return errors, warnings
+    packslip_ver = var(src, "PACKSLIP_VER", r"v[0-9]+\.[0-9]+\.[0-9]+")
+    packslip_sha = var(src, sha_var, r"[a-f0-9]{64}")
+    if not packslip_ver or not packslip_sha:
+        errors.append(
+            f"packslip-mise-pin: missing PACKSLIP_VER or {sha_var} in provisioning task"
+        )
+        return errors, warnings
+
+    root = cache_dir or (
+        Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        / "dotfiles-v2-doctor"
+    )
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        binary = root / f"packslip-{packslip_ver}-{os_arch}-{packslip_sha[:12]}"
+        if not binary.is_file() or _sha256_file(binary) != packslip_sha:
+            tmp = binary.with_suffix(".part")
+            fetch(
+                "https://github.com/jdx/packslip/releases/download/"
+                f"{packslip_ver}/packslip-{packslip_ver}-{os_arch}",
+                tmp,
+            )
+            if _sha256_file(tmp) != packslip_sha:
+                tmp.unlink(missing_ok=True)
+                errors.append(
+                    f"packslip-mise-pin: downloaded packslip {packslip_ver} does not match {sha_var}"
+                )
+                return errors, warnings
+            tmp.chmod(0o755)
+            tmp.replace(binary)
+        bundle = root / f"mise-{mise_ver}.packslip.sigstore.json"
+        try:
+            fetch(
+                f"https://github.com/jdx/mise/releases/download/v{mise_ver}/packslip.sigstore.json",
+                bundle,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                errors.append(
+                    f"packslip-mise-pin: mise v{mise_ver} publishes no packslip.sigstore.json, "
+                    "so `packslip install github.com/jdx/mise` cannot succeed"
+                )
+                return errors, warnings
+            raise
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        warnings.append(
+            "WARNING packslip-mise-pin: skipped signer verification "
+            f"(network or cache unavailable: {type(exc).__name__})"
+        )
+        return errors, warnings
+
+    proc = run(
+        [str(binary), "verify", str(bundle), "--pin", pin],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    head = (proc.stdout or "").splitlines()[:1]
+    want = f"ok: github.com/jdx/mise {mise_ver} "
+    if proc.returncode != 0:
+        detail = (
+            (proc.stderr or proc.stdout or "").strip().splitlines() or ["no output"]
+        )[0]
+        errors.append(
+            f"packslip-mise-pin: PACKSLIP_MISE_PIN {pin} does not verify mise v{mise_ver}: {detail}"
+        )
+    elif not head or not head[0].startswith(want):
+        errors.append(
+            f"packslip-mise-pin: bundle does not describe github.com/jdx/mise {mise_ver}: {head}"
+        )
+    return errors, warnings
 
 
 def check_mise_version_parity(repo_root: Path) -> list[str]:
@@ -5165,6 +5313,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fast deterministic dotfiles-v2 gates")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("no-project-tools")
+    sub.add_parser("packslip-mise-pin")
     sub.add_parser("mise-lock-integrity")
     p_host = sub.add_parser("host-option-a")
     p_host.add_argument("--strict-host", action="store_true")
@@ -5278,6 +5427,17 @@ def main(argv: list[str] | None = None) -> int:
             "dockerignore-secret-guard",
             check_dockerignore_secret_guard(repo_root),
             ".dockerignore excludes local secrets and build residue",
+        )
+    if args.cmd == "packslip-mise-pin":
+        pin_errors, pin_warnings = check_packslip_mise_pin(repo_root)
+        for warning in pin_warnings:
+            sys.stdout.write(warning + "\n")
+        return _report(
+            "packslip-mise-pin",
+            pin_errors,
+            "offline pin checks passed"
+            if pin_warnings
+            else "PACKSLIP_MISE_PIN signs the pinned mise release",
         )
     if args.cmd == "mise-version-parity":
         return _report(
