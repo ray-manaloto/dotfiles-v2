@@ -26,7 +26,9 @@ import time
 import urllib.request
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 MISE_DIR = Path(__file__).resolve().parent.parent
 MANIFEST = MISE_DIR / "assets" / "reviewer-plugins.json"
@@ -137,14 +139,44 @@ def sync_failed(log: list[str]) -> bool:
     return any(ln.startswith((FAIL, "MANUAL")) for ln in log)
 
 
+class StateError(Exception):
+    """A harness CLI state read failed. Never read it as "nothing installed"."""
+
+    def __init__(self, message: str, auth_required: bool | None = None) -> None:
+        super().__init__(message)
+        # Classified from the full CLI output by the raiser, not the truncated excerpt in `message`.
+        self.auth_required = (
+            "authentication required" in message
+            if auth_required is None
+            else auth_required
+        )
+
+
 def _json(argv: list[str]) -> object:
     rc, out = _run(argv)
+    label = " ".join(Path(argv[0]).name.split() + argv[1:3])
     if rc != 0:
-        return None
+        raise StateError(
+            f"{label} failed: rc={rc} {out.strip()[-160:]}".rstrip(),
+            auth_required="authentication required" in out,
+        )
     try:
         return json.loads(out)
-    except json.JSONDecodeError:
-        return None
+    except json.JSONDecodeError as exc:
+        raise StateError(f"{label} returned invalid JSON: {exc}") from exc
+
+
+def _parallel(jobs: list[Callable[[], object]]) -> list[object]:
+    """Run independent jobs concurrently; results keep job order, exceptions are returned."""
+
+    def guarded(job: Callable[[], object]) -> object:
+        try:
+            return job()
+        except StateError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+        return list(pool.map(guarded, jobs))
 
 
 def _bin(name: str, home: Path) -> str | None:
@@ -175,20 +207,28 @@ def _dead_mise_shim(path: str, name: str) -> bool:
 
 def claude_state(claude: str) -> tuple[set[str], set[str]]:
     """(installed+enabled user plugin ids, marketplace names)."""
-    rows = _json([claude, "plugin", "list", "--json"])
+    rows, mps = _parallel(
+        [
+            lambda: _json([claude, "plugin", "list", "--json"]),
+            lambda: _json([claude, "plugin", "marketplace", "list", "--json"]),
+        ]
+    )
+    for part in (rows, mps):
+        if isinstance(part, StateError):
+            raise part
+    if not isinstance(rows, list) or not isinstance(mps, list):
+        raise StateError("claude plugin/marketplace list did not return a JSON array")
+    for row, key in [(r, "id") for r in rows] + [(m, "name") for m in mps]:
+        if not isinstance(row, dict) or not (
+            isinstance(row.get(key), str) and row[key]
+        ):
+            raise StateError(f"claude plugin list has a row without a string {key}")
     plugins = {
-        str(r.get("id"))
-        for r in (rows if isinstance(rows, list) else [])
-        if isinstance(r, dict)
-        and r.get("enabled") is not False
-        and r.get("scope") in (None, "user")
+        r["id"]
+        for r in rows
+        if r.get("enabled") is not False and r.get("scope") in (None, "user")
     }
-    mps = _json([claude, "plugin", "marketplace", "list", "--json"])
-    names = {
-        str(m.get("name"))
-        for m in (mps if isinstance(mps, list) else [])
-        if isinstance(m, dict)
-    }
+    names = {m["name"] for m in mps}
     return plugins, names
 
 
@@ -236,19 +276,36 @@ def is_connected(status: str | None) -> bool:
     return bool(status) and re.fullmatch(r"(?:✔\s*)?Connected", str(status)) is not None
 
 
-def codex_state(codex: str) -> tuple[set[str], set[str]]:
+def codex_state(codex: str) -> tuple[set[str], set[str], set[str]]:
+    """(installed plugin ids, marketplace names, remote marketplaces blocked on a ChatGPT sign-in)."""
     data = _json([codex, "plugin", "marketplace", "list", "--json"])
-    mps = data.get("marketplaces", []) if isinstance(data, dict) else []
+    mps = data.get("marketplaces") if isinstance(data, dict) else None
+    if not isinstance(mps, list):
+        raise StateError("codex marketplace list did not return an object with a list")
     names = {str(m.get("name")) for m in mps if isinstance(m, dict)}
     installed: set[str] = set()
+    blocked: set[str] = set()
     # Remote marketplaces are absent from `marketplace list`, and the unfiltered `plugin list` omits
     # the desktop app's openai-curated, so query each marketplace by name, remote ones included.
-    for argv in [
-        ["plugin", "list", "-m", mp, "--json"]
-        for mp in sorted(names | set(CODEX_REMOTE_MARKETPLACES))
-    ]:
-        data = _json([codex, *argv])
-        for p in (data.get("installed") or []) if isinstance(data, dict) else []:
+    # The per-marketplace reads are independent, so they run concurrently.
+    market_names = sorted(names | set(CODEX_REMOTE_MARKETPLACES))
+    reads = _parallel(
+        [
+            (lambda mp=mp: _json([codex, "plugin", "list", "-m", mp, "--json"]))
+            for mp in market_names
+        ]
+    )
+    for mp, data in zip(market_names, reads, strict=True):
+        if isinstance(data, StateError):
+            # The remote catalog needs a ChatGPT sign-in; an unauthenticated host (CI image build,
+            # fresh container) legitimately has nothing installed from it. Any other failure stays fatal.
+            if mp in CODEX_REMOTE_MARKETPLACES and data.auth_required:
+                blocked.add(mp)
+                continue
+            raise data
+        if not isinstance(data, dict) or not isinstance(data.get("installed"), list):
+            raise StateError("codex plugin list did not return an object with a list")
+        for p in data.get("installed") or []:
             if (
                 isinstance(p, dict)
                 and p.get("installed") is not False
@@ -260,7 +317,7 @@ def codex_state(codex: str) -> tuple[set[str], set[str]]:
                         or f"{p.get('name')}@{p.get('marketplaceName')}"
                     )
                 )
-    return installed, names
+    return installed, names, blocked
 
 
 def agy_archive_spec(target: object) -> tuple[str, str] | None:
@@ -487,6 +544,84 @@ def default_roots(home: Path) -> list[Path]:
 # --- sync / check -------------------------------------------------------------------------
 
 
+def _harness_bins(manifest: dict, home: Path) -> dict[str, str]:
+    return {
+        name: path
+        for name in ("claude", "codex", "agy")
+        if name in manifest and (path := _bin(name, home))
+    }
+
+
+def _read_states(bins: dict[str, str]) -> dict[str, Any]:
+    """Every harness's live state (or its StateError), read concurrently."""
+    readers = {"claude": claude_state, "codex": codex_state, "agy": agy_state}
+    names = list(bins)
+    results = _parallel([(lambda n=n: readers[n](bins[n])) for n in names])
+    return dict(zip(names, results, strict=True))
+
+
+def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
+    plugins, mps = state
+    log: list[str] = []
+    for name, src in _marketplaces(spec, host).items():
+        if name not in mps:
+            rc, out = _run([claude, "plugin", "marketplace", "add", src])
+            log.append(_result(f"claude marketplace add {src}", rc, out))
+    for pid in spec.get("plugins", []):
+        if pid not in plugins and _applies(spec, pid, host):
+            rc, out = _run([claude, "plugin", "install", pid])
+            log.append(_result(f"claude plugin install {pid}", rc, out))
+    return log
+
+
+def _sync_codex(spec: dict, host: dict, codex: str, state: Any) -> list[str]:
+    installed, mps, _blocked = state
+    log: list[str] = []
+    for name, src in _marketplaces(spec, host).items():
+        if name not in mps:
+            rc, out = _run([codex, "plugin", "marketplace", "add", src])
+            log.append(_result(f"codex marketplace add {src}", rc, out))
+    for pid in spec.get("plugins", []):
+        if pid not in installed and _applies(spec, pid, host):
+            rc, out = _run([codex, "plugin", "add", pid])
+            if (
+                rc != 0
+                and pid.rpartition("@")[2] in CODEX_REMOTE_MARKETPLACES
+                and "authentication required" in out
+            ):
+                # Remote catalog installs need a ChatGPT sign-in an unauthenticated host (CI image
+                # build, fresh container) cannot have: report it, but it is not a sync failure.
+                log.append(
+                    f"SKIP: codex plugin add {pid}: needs a ChatGPT sign-in (codex login)"
+                )
+                continue
+            log.append(_result(f"codex plugin add {pid}", rc, out))
+    return log
+
+
+def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
+    log: list[str] = []
+    for name, target in spec.get("plugins", {}).items():
+        if name in state or not _applies(spec, name, host):
+            continue
+        # sync is reachable without doctor validation: a malformed target must FAIL with its
+        # manifest error, never reach `agy plugin install <stringified dict>` (#271 F1).
+        errs = agy_target_errors(name, target)
+        if errs:
+            log.extend(f"{FAIL}{err}" for err in errs)
+            continue
+        archive = agy_archive_spec(target)
+        if archive:
+            with tempfile.TemporaryDirectory(prefix="agy-plugin-") as tmp:
+                rc, out = agy_install_archive(agy, *archive, Path(tmp))
+            label = f"agy plugin install {name} (archive)"
+        else:
+            rc, out = _run([agy, "plugin", "install", str(target)])
+            label = f"agy plugin install {target}"
+        log.append(_result(label, rc, out))
+    return log
+
+
 def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]:
     log = [
         f"{FAIL}{harness}: {err}"
@@ -496,45 +631,19 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
     if log:
         return log
     host = _platform(home)
-    claude = _bin("claude", home)
-    if claude and "claude" in manifest:
-        spec = manifest["claude"]
-        plugins, mps = claude_state(claude)
-        for name, src in _marketplaces(spec, host).items():
-            if name not in mps:
-                rc, out = _run([claude, "plugin", "marketplace", "add", src])
-                log.append(_result(f"claude marketplace add {src}", rc, out))
-        for pid in spec.get("plugins", []):
-            if pid not in plugins and _applies(spec, pid, host):
-                rc, out = _run([claude, "plugin", "install", pid])
-                log.append(_result(f"claude plugin install {pid}", rc, out))
-    codex = _bin("codex", home)
-    if codex and "codex" in manifest:
-        spec = manifest["codex"]
-        installed, mps = codex_state(codex)
-        for name, src in _marketplaces(spec, host).items():
-            if name not in mps:
-                rc, out = _run([codex, "plugin", "marketplace", "add", src])
-                log.append(_result(f"codex marketplace add {src}", rc, out))
-        for pid in spec.get("plugins", []):
-            if pid not in installed and _applies(spec, pid, host):
-                rc, out = _run([codex, "plugin", "add", pid])
-                log.append(_result(f"codex plugin add {pid}", rc, out))
-    agy = _bin("agy", home)
-    if agy and "agy" in manifest:
-        have = agy_state(agy)
-        spec = manifest["agy"]
-        for name, target in spec.get("plugins", {}).items():
-            if name not in have and _applies(spec, name, host):
-                archive = agy_archive_spec(target)
-                if archive:
-                    with tempfile.TemporaryDirectory(prefix="agy-plugin-") as tmp:
-                        rc, out = agy_install_archive(agy, *archive, Path(tmp))
-                    label = f"agy plugin install {name} (archive)"
-                else:
-                    rc, out = _run([agy, "plugin", "install", str(target)])
-                    label = f"agy plugin install {target}"
-                log.append(_result(label, rc, out))
+    bins = _harness_bins(manifest, home)
+    states = _read_states(bins)
+    syncers = {"claude": _sync_claude, "codex": _sync_codex, "agy": _sync_agy}
+    jobs: list[Callable[[], list[str]]] = []
+    for name, state in states.items():
+        if isinstance(state, StateError):
+            log.append(f"{FAIL}cannot read {name} plugin state: {state}")
+            continue
+        jobs.append(lambda n=name, st=state: syncers[n](manifest[n], host, bins[n], st))
+    # Harnesses are independent; installs inside one harness stay sequential.
+    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+        for lines in pool.map(lambda job: job(), jobs):
+            log.extend(lines)
     if plugins_only:
         return log
     repowise = _bin("repowise", home)
@@ -610,45 +719,43 @@ def check(
     if errors:
         return errors
     host = _platform(home)
-    claude = _bin("claude", home)
-    if claude and "claude" in manifest:
-        spec = manifest["claude"]
-        plugins, mps = claude_state(claude)
+    bins = _harness_bins(manifest, home)
+    states = _read_states(bins)
+    for name in ("claude", "codex", "agy"):
+        if name not in states:
+            continue
+        state = states[name]
+        if isinstance(state, StateError):
+            errors.append(f"cannot read {name} plugin state: {state}")
+            continue
+        spec = manifest[name]
+        if name == "agy":
+            errors += [
+                f"agy plugin missing/disabled: {n}"
+                for n in spec.get("plugins", {})
+                if n not in state and _applies(spec, n, host)
+            ]
+            continue
+        have, mps, *rest = state
         errors += [
-            f"claude marketplace missing: {name}"
-            for name in _marketplaces(spec, host)
-            if name not in mps
+            f"{name} marketplace missing: {m}"
+            for m in _marketplaces(spec, host)
+            if m not in mps
         ]
-        errors += [
-            f"claude plugin missing/disabled: {p}"
+        missing = [
+            p
             for p in spec.get("plugins", [])
-            if p not in plugins and _applies(spec, p, host)
+            if p not in have and _applies(spec, p, host)
         ]
-        if require_connected and not plugins_only:
+        if name == "codex":
+            # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
+            # not call the same plugin missing while that sign-in is the only thing absent.
+            # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.
+            blocked = rest[0] if rest else set()
+            missing = [p for p in missing if p.rpartition("@")[2] not in blocked]
+        errors += [f"{name} plugin missing/disabled: {p}" for p in missing]
+        if name == "claude" and require_connected and not plugins_only:
             errors += mcp_connection_errors(manifest, home)
-    codex = _bin("codex", home)
-    if codex and "codex" in manifest:
-        spec = manifest["codex"]
-        installed, mps = codex_state(codex)
-        errors += [
-            f"codex marketplace missing: {name}"
-            for name in _marketplaces(spec, host)
-            if name not in mps
-        ]
-        errors += [
-            f"codex plugin missing/disabled: {p}"
-            for p in spec.get("plugins", [])
-            if p not in installed and _applies(spec, p, host)
-        ]
-    agy = _bin("agy", home)
-    if agy and "agy" in manifest:
-        spec = manifest["agy"]
-        have = agy_state(agy)
-        errors += [
-            f"agy plugin missing/disabled: {n}"
-            for n in spec.get("plugins", {})
-            if n not in have and _applies(spec, n, host)
-        ]
     if _bin("opencode", home) and "opencode" in manifest:
         spec = manifest["opencode"]
         config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
