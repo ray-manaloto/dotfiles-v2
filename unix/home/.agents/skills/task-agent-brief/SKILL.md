@@ -35,7 +35,9 @@ Done when each phase's status matches the work done and the Errors table lists e
 
 Review is independent and read-only. Spawn one reviewer with the Agent tool
 (`subagent_type: general-purpose`). A branch-target `code-review` Skill detaches
-the shared checkout, so the Agent tool is the only route. The brief to the reviewer carries:
+the shared checkout, so the Agent tool is the Claude route. A harness without an Agent tool (codex, agy)
+uses `mise run review:stage1` when `mise tasks info review:stage1` exists, and otherwise asks the lead for a
+reviewer. The brief to the reviewer carries:
 
 - the worktree path, the diff `git -C <worktree> diff origin/main...HEAD`, and the goal;
 - a ban on checkout, switch, edits, commits, pushes and any `cd` into the main checkout;
