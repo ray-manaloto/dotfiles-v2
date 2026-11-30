@@ -23,6 +23,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -73,18 +74,19 @@ def _ns(entry: dict[str, Any]) -> int:
     return val if isinstance(val, int) and not isinstance(val, bool) else 0
 
 
-PLAN_ID_LINE_RE = re.compile(r'^\s*PLAN_ID\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
-
-
 def worktree_plan_id(root: Path) -> str:
-    """This worktree's PLAN_ID: its git-ignored mise.local.toml wins over a possibly stale environment."""
+    """This worktree's PLAN_ID: `[env].PLAN_ID` of its git-ignored mise.local.toml wins over a stale environment."""
     try:
-        match = PLAN_ID_LINE_RE.search(
+        data = tomllib.loads(
             (root / "mise.local.toml").read_text(encoding="utf-8", errors="replace")
         )
-    except OSError:
-        match = None
-    return match.group(1) if match else os.environ.get("PLAN_ID", "")
+    except OSError, tomllib.TOMLDecodeError:
+        data = {}
+    env = data.get("env") if isinstance(data, dict) else None
+    plan_id = env.get("PLAN_ID") if isinstance(env, dict) else None
+    if isinstance(plan_id, str) and plan_id.strip():
+        return plan_id
+    return os.environ.get("PLAN_ID", "")
 
 
 def own_commits(root: Path, head: str) -> set[str] | None:
@@ -126,6 +128,45 @@ def newest_ancestor(
         if best is None or _ns(entry) >= _ns(best):
             best = dict(entry, commit_sha=sha)
     return best
+
+
+def unreviewed_commits(root: Path, reviewed: str, head: str) -> list[str]:
+    """Commits after `reviewed` that carry code nobody reviewed: this branch's non-merge commits
+    and merges that hide changes of their own (conflict resolutions, `git show --cc`).
+
+    A clean `git merge origin/main` brings in commits that are already on origin/main and adds no
+    change of its own, so it is not listed. Without an origin ref every non-merge commit counts.
+    """
+    refs = [f"{reviewed}..{head}"]
+    for base in ("origin/main", "origin/master"):
+        if _git(root, "rev-parse", "--verify", "-q", base)[0] == 0:
+            refs.append(f"^{base}")
+            break
+    rc, out = _git(root, "rev-list", "--no-merges", *refs)
+    found = out.split() if rc == 0 else None
+    if found is None:
+        return ["<unknown>"]  # fail closed: cannot prove the delta is merge-only
+    rc, merges = _git(root, "rev-list", "--merges", *refs)
+    for merge in merges.split() if rc == 0 else []:
+        if _git(root, "show", "--cc", "--format=", merge)[1]:
+            found.append(merge)
+    return found
+
+
+def fresh_review_lines(head: str, reviewed: str, commits: list[str]) -> list[str]:
+    shown = ", ".join(c[:7] for c in commits[:5]) + (
+        ", ..." if len(commits) > 5 else ""
+    )
+    return [
+        f"The Stage 1 receipt was recorded for {reviewed[:7]}, but HEAD {head[:7]} has {len(commits)} "
+        f"commit(s) after it that no review covered ({shown}). A fresh review round is required: "
+        "changing the old report's `head` would attach its verdict to code it never reviewed, so no "
+        "head-bump command is offered. Run, in order:",
+        "   1. review exactly HEAD (`mise run review:stage1 --head <sha> [--round N]`) and fix every critical, high or medium finding;",
+        f"   2. commit, then {GUARD_CMD} --print-template --head <committed sha> --review-report .planning/<PLAN_ID>/reviews/stage1.md "
+        "and add a round for the new commits (keep the earlier rounds);",
+        "   3. --record --review-report <that report> --summary ..., then --verify --run ... --proof ... for the new head.",
+    ]
 
 
 def reuse_commands(
@@ -207,6 +248,9 @@ def check_stale(root: Path, common_dir: Path, head: str, branch: str) -> list[st
         s1 = newest_ancestor(root, receipts, head, want_verified=False)
         if s1 is None:
             return []  # nothing recorded on this lineage: the pre-push step reports it
+        delta = unreviewed_commits(root, s1["commit_sha"], head)
+        if delta:
+            return fresh_review_lines(head, s1["commit_sha"], delta)
         s2 = newest_ancestor(root, receipts, head, want_verified=True) or s1
         cmds = reuse_commands(head, s1, s2)
         what = f"The Stage 1 receipt was recorded for {s1['commit_sha'][:7]}, an ancestor of HEAD {head[:7]} (not HEAD itself)"

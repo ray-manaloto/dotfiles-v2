@@ -22,9 +22,15 @@ PLAN = "demo-plan"
 EMPTY_TABLE = "## Errors Encountered\n| Error | Resolution |\n|-------|------------|\n"
 
 
+# Git exports these to hooks (hk pre-commit/pre-push); inherited, they redirect every fixture git call
+# onto the real repository.
+GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
 def _env(tmp_path: Path) -> dict[str, str]:
+    inherited = {k: v for k, v in os.environ.items() if k not in GIT_HOOK_VARS}
     return {
-        **os.environ,
+        **inherited,
         "HK": "0",
         "PLAN_ID": PLAN,
         "GIT_AUTHOR_NAME": "t",
@@ -41,7 +47,9 @@ class Repo:
         self.origin = tmp_path / "origin.git"
         self.work = tmp_path / "work"
         subprocess.run(
-            ["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True
+            ["git", "init", "-q", "--bare", "-b", "main", str(self.origin)],
+            check=True,
+            env=self.env,
         )
         subprocess.run(
             ["git", "init", "-q", "-b", "main", str(self.work)],
@@ -291,3 +299,127 @@ def test_rerecord_hint_names_this_worktrees_plan_not_the_newest_receipt(
     assert red.returncode == 1, red.stderr
     assert f".planning/{PLAN}/reviews/stage1.md" in red.stderr, red.stderr
     assert OTHER_PLAN not in red.stderr and other_head[:7] not in red.stderr, red.stderr
+
+
+def _push_main_ahead(repo: Repo, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", "-q", str(repo.origin), str(other)], check=True, env=repo.env
+    )
+    (other / "g.txt").write_text("g\n")
+    for args in (
+        ["add", "g.txt"],
+        ["commit", "-q", "-m", "main moves"],
+        ["push", "-q", "origin", "main"],
+    ):
+        subprocess.run(["git", "-C", str(other), *args], check=True, env=repo.env)
+    repo.git("fetch", "-q", "origin")
+
+
+def test_code_commits_after_review_never_get_a_head_bump_hint(repo: Repo) -> None:
+    """#264 F1: a perl head-bump after ordinary code commits forges a reviewed head onto unreviewed code."""
+    head = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE + "| medium F1 | fixed in head |\n")
+    repo.record(head, head)
+    assert repo.gate().returncode == 0
+    new_file = repo.commit("sneaky.txt", "unreviewed\n")
+    red = repo.gate()
+    assert red.returncode == 1, red.stderr
+    assert (
+        "perl" not in red.stderr
+        and "--record" not in red.stderr.split("Run, in order")[0]
+    )
+    assert "fresh review round is required" in red.stderr
+    assert new_file[:7] in red.stderr and "bump" not in red.stderr.replace(
+        "no head-bump", ""
+    )
+
+
+def test_code_commit_plus_merge_still_needs_a_fresh_review(
+    repo: Repo, tmp_path: Path
+) -> None:
+    head = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE + "| medium F1 | fixed in head |\n")
+    repo.record(head, head)
+    repo.commit("sneaky.txt", "unreviewed\n")
+    _push_main_ahead(repo, tmp_path)
+    repo.git("merge", "-q", "--no-ff", "-m", "merge origin/main", "origin/main")
+    red = repo.gate()
+    assert red.returncode == 1 and "perl" not in red.stderr
+    assert "fresh review round is required" in red.stderr
+
+
+def test_merge_with_conflict_resolution_needs_a_fresh_review(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """An evil merge carries its own unreviewed change, so it is not merge-only."""
+    head = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE + "| medium F1 | fixed in head |\n")
+    repo.record(head, head)
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", "-q", str(repo.origin), str(other)], check=True, env=repo.env
+    )
+    (other / "README.md").write_text("main side\n")
+    for args in (
+        ["add", "README.md"],
+        ["commit", "-q", "-m", "m"],
+        ["push", "-q", "origin", "main"],
+    ):
+        subprocess.run(["git", "-C", str(other), *args], check=True, env=repo.env)
+    (repo.work / "README.md").write_text("branch side\n")
+    repo.git("add", "README.md")
+    repo.git("commit", "-q", "-m", "branch edit")
+    repo.git("fetch", "-q", "origin")
+    # Re-record at the branch edit so the only delta left is the merge itself.
+    repo.record(repo.git("rev-parse", "HEAD"), None)
+    merge = subprocess.run(
+        ["git", "-C", str(repo.work), "merge", "-q", "--no-ff", "-m", "merge", "origin/main"],
+        env=repo.env, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert merge.returncode != 0  # README.md conflicts
+    (repo.work / "README.md").write_text("resolved with extra unreviewed code\n")
+    repo.git("add", "README.md")
+    repo.git("commit", "-q", "--no-edit")
+    red = repo.gate()
+    assert red.returncode == 1 and "perl" not in red.stderr
+    assert "fresh review round is required" in red.stderr
+
+
+def test_plan_id_is_read_from_the_env_table_of_mise_local_toml(tmp_path: Path) -> None:
+    """#270 F1: single quotes, trailing comments and keys outside [env] are real TOML."""
+    mod = load_module("pr_ship_receipts")
+    cases = {
+        "[env]\nPLAN_ID = 'single-quoted'\n": "single-quoted",
+        '[env]\nPLAN_ID = "with-comment"  # trailing\n': "with-comment",
+        '[tools]\nPLAN_ID = "wrong-table"\n[env]\nPLAN_ID = "right-table"\n': "right-table",
+        '[other]\nPLAN_ID = "outside-env"\n': "from-environment",
+        '# PLAN_ID = "commented-out"\n[env]\n': "from-environment",
+        "[env\nPLAN_ID = broken": "from-environment",
+    }
+    old = os.environ.get("PLAN_ID")
+    os.environ["PLAN_ID"] = "from-environment"
+    try:
+        for text, want in cases.items():
+            root = tmp_path / str(abs(hash(text)))
+            root.mkdir()
+            (root / "mise.local.toml").write_text(text)
+            assert mod.worktree_plan_id(root) == want, text
+    finally:
+        if old is None:
+            del os.environ["PLAN_ID"]
+        else:
+            os.environ["PLAN_ID"] = old
+
+
+def test_fixture_env_strips_git_hook_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#264 F2: GIT_DIR & co inherited from a git hook must not leak into the fixture repos."""
+    for var in GIT_HOOK_VARS:
+        monkeypatch.setenv(var, str(tmp_path / "poison"))
+    repo = Repo(tmp_path)
+    assert not set(GIT_HOOK_VARS) & set(repo.env)
+    assert repo.commit(
+        "f.txt", "1\n"
+    )  # a leaked GIT_DIR would fail or hit the wrong repo

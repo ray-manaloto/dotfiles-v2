@@ -74,6 +74,27 @@ CASES = [
     ("interactive", "claude --model opus 'review my code'", None),
     ("grep-mention", "grep -n 'claude -p' docs/review.md", None),
     ("echo-mention", "echo claude reviews are fun", None),
+    # #267 deferred LOWs: the review word must belong to the claude call, not any other command.
+    ("review-word-in-other-command", f"echo review; claude -p {RO} 'say hi'", None),
+    (
+        "review-word-on-other-line",
+        f"git log --grep review\nclaude -p {RO} 'fix x'",
+        None,
+    ),
+    (
+        "review-word-in-own-call",
+        f"echo hi; claude -p {RO} 'Review this'",
+        "no-disallow",
+    ),
+    # A redirect glued to the program word.
+    ("glued-heredoc", f"claude<<EOF -p {RO}\nReview this diff\nEOF", "no-disallow"),
+    (
+        "glued-heredoc-flags-after",
+        f"claude -p {RO} <<EOF\nStage 1 review\nEOF",
+        "no-disallow",
+    ),
+    ("glued-stdin", f"claude</dev/null -p {RO} 'Review this'", "no-disallow"),
+    ("glued-redirect-not-review", f"claude</dev/null -p {RO} 'say hi'", None),
 ]
 
 
