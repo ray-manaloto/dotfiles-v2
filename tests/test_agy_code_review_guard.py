@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import importlib.util
 import json
 import os
@@ -11,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -829,883 +829,441 @@ def test_shipkit_and_mise_pr_ship_guard_and_help_bypass_prevention(
         assert guard._check_command(cmd, repo) == {"decision": "allow"}, cmd
 
 
-_REPORT_HEAD = "Reviewer: indep\nHead: abc\n"
+# --- Stage 1 report: one `json stage1-findings` block, validated against schemas/stage1_findings.schema.json ---
+
+SCHEMA_PATH = HOOK_PATH.parents[5] / "schemas" / "stage1_findings.schema.json"
+FENCE = "```"
 
 
-@pytest.mark.parametrize(
-    ("body", "error"),
-    [
-        (
-            "## Round 1\n- [high] x -- fixed abc1234\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
-            None,
-        ),
-        (
-            "## Round 1\n- [important] x -- deferred: later\n- [low] y\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
-            "line 4 [important]",
-        ),
-        (
-            "## Round 1\n- [medium] x\n## Round 2\n- [medium] y -- rejected: unreachable\n"
-            "- [low] z -- deferred: later\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
-            None,
-        ),
-        (
-            "## Round 1\n- [medium] x\n## Round 2\n- [high] y\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
-            "line 6 [high]",
-        ),
-        ("Open CRITICAL/HIGH/MEDIUM: 0\n", "no `## Round N` section"),
-        (
-            "## Round 1\n- [high] x -- rejected:\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
-            "line 4 [high]",
-        ),
-    ],
-)
-def test_review_report_findings_are_checked_mechanically(
-    body: str, error: str | None
-) -> None:
-    guard = _load_guard()
-    text = _REPORT_HEAD + body
-    if error is None:
-        guard._check_review_findings("r.md", text)
-    else:
-        with pytest.raises(RuntimeError, match=re.escape(error)):
-            guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "finding",
-    [
-        "1. [high] bug",
-        "+ [high] bug",
-        "- **[high]** bug",
-        "- [ ] [medium] bug",
-        "- HIGH: bug",
-        "| high | bug | open |",
-        "- [high] not fixed deadbeef yet",
-        "- [high] x -- rejected: -",
-        "- [high] x -- fixed 1234567 but still broken",
-    ],
-)
-def test_review_report_rejects_other_finding_shapes(finding: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n## Summary\n{finding}\nOpen CRITICAL/HIGH/MEDIUM: 0\n"
-    with pytest.raises(RuntimeError, match="line 5"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "tail",
-    [
-        "Open CRITICAL/HIGH/MEDIUM: 0\nOpen CRITICAL/HIGH/MEDIUM: 5\n",
-        "Open CRITICAL/HIGH/MEDIUM: 2\n",
-        "",
-    ],
-)
-def test_review_report_needs_one_matching_open_line(tail: str) -> None:
-    guard = _load_guard()
-    with pytest.raises(RuntimeError, match="exactly one"):
-        guard._check_review_findings(
-            "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] x\n{tail}"
-        )
-
-
-@pytest.mark.parametrize(
-    ("body", "error"),
-    [
-        (
-            "## Round 1\n- [high] a -- fixed `abcdef1`.\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
-            None,
-        ),
-        (
-            "## Round 1\n- [high] a\n## Round 2\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
-            "is empty",
-        ),
-        ("## Round 1\nNo findings.\nOpen CRITICAL/HIGH/MEDIUM: 0\n", None),
-        (
-            "## Round 2\n- [low] a\n## Round 1\n- [low] b\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
-            "strictly increase",
-        ),
-    ],
-)
-def test_review_report_round_ordering_and_trailing_markup(
-    body: str, error: str | None
-) -> None:
-    guard = _load_guard()
-    text = _REPORT_HEAD + body
-    if error is None:
-        guard._check_review_findings("r.md", text)
-    else:
-        with pytest.raises(RuntimeError, match=error):
-            guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "finding",
-    [
-        "- HIGH: real bug, cf [nit] style",
-        "- [low] x also [high] y",
-    ],
-)
-def test_review_report_takes_highest_severity_on_a_line(finding: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{finding}\nOpen CRITICAL/HIGH/MEDIUM: 0\n"
-    with pytest.raises(RuntimeError, match="line 4"):
-        guard._check_review_findings("r.md", text)
-
-
-def test_review_report_accepts_fixed_in_sha_and_bulleted_open_line() -> None:
-    guard = _load_guard()
-    guard._check_review_findings(
-        "r.md",
-        f"{_REPORT_HEAD}## Round 1\n- [high] a -- fixed in abc1234\n- Open CRITICAL/HIGH/MEDIUM: 0\n",
-    )
-
-
-_OPEN0 = "Open CRITICAL/HIGH/MEDIUM: 0\n"
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "```\n## Round 2\nNo findings.\n```\n",
-        "~~~\n## Round 2\nNo findings.\n~~~\n",
-        "````\n## Round 2\n```\nnested\n```\nNo findings.\n````\n",
-    ],
-)
-def test_review_report_fenced_round_heading_is_not_a_round(body: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n- [high] bug\n{body}{_OPEN0}"
-    with pytest.raises(RuntimeError, match="line 4 \\[high\\]"):
-        guard._check_review_findings("r.md", text)
-
-
-def test_review_report_ignores_findings_and_open_line_in_fences() -> None:
-    guard = _load_guard()
-    guard._check_review_findings(
-        "r.md",
-        f"{_REPORT_HEAD}## Round 1\n- [low] ok\n```\n- [high] example\nOpen CRITICAL/HIGH/MEDIUM: 5\n```\n{_OPEN0}",
-    )
-    with pytest.raises(RuntimeError, match="exactly one"):
-        guard._check_review_findings(
-            "r.md",
-            f"{_REPORT_HEAD}## Round 1\n- [low] ok\n```\n{_OPEN0}```\n",
-        )
-    with pytest.raises(RuntimeError, match="unterminated code fence opened at line 6"):
-        guard._check_review_findings(
-            "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{_OPEN0}```\n- [high] x\n"
-        )
-
-
-@pytest.mark.parametrize(
-    "finding",
-    [
-        "- bug (high)",
-        "- HIGH - bug",
-        "- High — bug",
-        "### HIGH\n- bug under a severity heading",
-        "### MEDIUM\n1. bug",
-        "### High: bug",
-        "**High:** bug",
-        "**High** - bug",
-        "F3 HIGH cli.py:1 bug",
-        "M3 (MEDIUM) bug",
-        "N1 MEDIUM cli.py:152 bug",
-        "- High cli.py:3 bug",
-        "1. **MEDIUM — bug**",
-        "High: 0, Medium: 1",
-        "- 2 high",
-        "- Open CRITICAL/HIGH/MEDIUM: 0 [high] hidden",
-    ],
-)
-def test_review_report_recognizes_more_severity_spellings(finding: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{finding}\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"undisposed|without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "- High: 0",
-        "High: 0, Medium: 0",
-        "- **High**: 0 / **Medium**: 0",
-        "- 0 high, 0 medium",
-        "- Critical: 0, High: 0, Medium: 0 findings",
-        "### HIGH\n- None",
-        "### HIGH\nNo findings.",
-        "- High-level summary is fine",
-        "- Highly readable",
-        "- Medium: 1 -- rejected: counted twice",
-        "- bug (high) -- fixed abc1234",
-    ],
-)
-def test_review_report_accepts_zero_tallies_and_closed_lines(line: str) -> None:
-    guard = _load_guard()
-    guard._check_review_findings(
-        "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{line}\n{_OPEN0}"
-    )
-
-
-@pytest.mark.parametrize(
-    "open_line",
-    [
-        "- **Open CRITICAL/HIGH/MEDIUM:** 0",
-        "**Open CRITICAL/HIGH/MEDIUM: 0**",
-        "**Open CRITICAL/HIGH/MEDIUM**: 0",
-        "> Open CRITICAL/HIGH/MEDIUM: 0",
-    ],
-)
-def test_review_report_open_line_accepts_markdown_emphasis(open_line: str) -> None:
-    guard = _load_guard()
-    guard._check_review_findings(
-        "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{open_line}\n"
-    )
-
-
-def test_review_report_fixed_sha_must_be_a_real_commit(tmp_path: Path) -> None:
-    guard = _load_guard()
+def _git(cwd: Path, *args: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    for cmd in (
-        ["init", "-q", "."],
-        [
-            "-c",
-            "user.email=a@b.c",
-            "-c",
-            "user.name=t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "x",
-        ],
-    ):
-        subprocess.run(["git", *cmd], cwd=tmp_path, env=env, check=True)
-    sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=tmp_path,
+    return subprocess.run(
+        ["git", "-c", "user.email=a@b.c", "-c", "user.name=t", *args],
+        cwd=cwd,
         env=env,
         check=True,
         capture_output=True,
         text=True,
     ).stdout.strip()
-    ok = f"{_REPORT_HEAD}## Round 1\n- [high] a -- fixed {sha[:7]}\n{_OPEN0}"
-    guard._check_review_findings("r.md", ok, tmp_path)
-    bad = f"{_REPORT_HEAD}## Round 1\n- [high] a -- fixed deadbee\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"do not exist.*line 4: deadbee"):
-        guard._check_review_findings("r.md", bad, tmp_path)
-    guard._check_review_findings("r.md", bad)  # no repo given: format-only check
 
 
-@pytest.mark.parametrize(
-    "finding",
-    [
-        "### High (2)\n- crash in x.py",
-        "### Severity: HIGH\n- crash",
-        "### High severity\n- crash",
-        "- **F3** HIGH crash",
-        "- **F3 HIGH** crash",
-        "- F3 - HIGH - crash",
-        "- F3/HIGH crash",
-        "- (F3, high) crash",
-        "- id=3 sev=HIGH crash",
-        "- [ ] HIGH: crash",
-        "- `HIGH`: crash",
-        "- HIGH(x.py): crash",
-        "- HIGH. crash",
-        "- Severity HIGH: crash",
-    ],
-)
-def test_review_report_recognizes_id_and_heading_shapes(finding: str) -> None:
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("PLAN_ID", "p")
+    _git(tmp_path, "init", "-q", ".")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "base")
+    (tmp_path / "f.txt").write_text("x", encoding="utf-8")
+    _git(tmp_path, "add", "f.txt")
+    _git(tmp_path, "commit", "-q", "-m", "fix")
+    return tmp_path
+
+
+def _head(repo: Path) -> str:
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _finding(
+    fid: str = "F1",
+    severity: str = "high",
+    disposition: str = "rejected",
+    **extra: Any,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": fid,
+        "severity": severity,
+        "title": "race in cache",
+        "disposition": disposition,
+    }
+    if disposition in {"rejected", "deferred"}:
+        out["reason"] = "not reachable"
+    out.update(extra)
+    return out
+
+
+def _block(head: str, *rounds: list[dict[str, Any]], **over: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "schema": "dotfiles-v2/stage1-findings/1",
+        "head": head,
+        "reviewer": "independent",
+        "rounds": [
+            {"round": idx, "findings": findings}
+            for idx, findings in enumerate(rounds, 1)
+        ],
+    }
+    data.update(over)
+    return data
+
+
+def _report(data: Any, prose: str = "Open CRITICAL/HIGH/MEDIUM: 0\n") -> str:
+    body = data if isinstance(data, str) else json.dumps(data, indent=2)
+    return f"# Review\n\n{prose}\n{FENCE}json stage1-findings\n{body}\n{FENCE}\n"
+
+
+def _record(guard: ModuleType, repo: Path, text: str) -> dict[str, Any]:
+    rel = Path(".planning") / "p" / "reviews" / "stage1.md"
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return guard._validate_review_report(repo, str(rel), _head(repo))
+
+
+def test_stage1_schema_copy_in_hook_matches_the_schema_file() -> None:
     guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{finding}\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"undisposed|without a trailing"):
-        guard._check_review_findings("r.md", text)
+    assert json.loads(SCHEMA_PATH.read_text(encoding="utf-8")) == guard.STAGE1_SCHEMA
 
 
-@pytest.mark.parametrize(
-    "tail",
-    [
-        "Open CRITICAL/HIGH/MEDIUM: 0 -- 1 high deferred",
-        "Open CRITICAL/HIGH/MEDIUM: 0 plus one HIGH finding",
-        "Open CRITICAL/HIGH/MEDIUM: 0 (High: 1)",
-    ],
-)
-def test_review_report_checks_text_after_the_open_count(tail: str) -> None:
-    guard = _load_guard()
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings(
-            "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{tail}\n"
-        )
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "### HIGH\n- None identified",
-        "### HIGH\n- (none)",
-        "- Critical: None",
-        "- High: None, Medium: None",
-    ],
-)
-def test_review_report_accepts_none_markers(line: str) -> None:
-    guard = _load_guard()
-    guard._check_review_findings(
-        "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{line}\n{_OPEN0}"
+def _schema_cases() -> list[Any]:
+    head = "a" * 40
+    good = _block(
+        head,
+        [_finding("F1", "high", "fixed", sha="abcdef1"), _finding("F2", "low", "open")],
+        [_finding("F3", "nit", "deferred")],
     )
-
-
-def test_review_report_open_line_ends_a_severity_heading() -> None:
-    guard = _load_guard()
-    guard._check_review_findings(
-        "r.md",
-        f"{_REPORT_HEAD}## Round 1\n### HIGH\n- None\n{_OPEN0}- Reviewer note: tests passed\n",
-    )
-
-
-def test_review_report_fixed_sha_must_be_reachable_from_head(tmp_path: Path) -> None:
-    guard = _load_guard()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    git = ["git", "-c", "user.email=a@b.c", "-c", "user.name=t"]
-
-    def run(*args: str) -> str:
-        return subprocess.run(
-            [*git, *args],
-            cwd=tmp_path,
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-
-    run("init", "-q", ".")
-    run("commit", "-q", "--allow-empty", "-m", "a")
-    first = run("rev-parse", "HEAD")
-    run("checkout", "-q", "-b", "other")
-    run("commit", "-q", "--allow-empty", "-m", "b")
-    side = run("rev-parse", "HEAD")
-    run("checkout", "-q", "-")
-    run("commit", "-q", "--allow-empty", "-m", "c")
-    head = run("rev-parse", "HEAD")
-    body = f"{_REPORT_HEAD}## Round 1\n- [high] a -- fixed {{}}\n{_OPEN0}"
-    guard._check_review_findings("r.md", body.format(first[:9]), tmp_path, head)
-    guard._check_review_findings("r.md", body.format(head[:9]), tmp_path, head)
-    with pytest.raises(RuntimeError, match="do not exist"):
-        guard._check_review_findings("r.md", body.format(side[:9]), tmp_path, head)
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "- Critical: 0 findings; High: 2 findings",
-        "- Medium: 0 remaining, High: 1 remaining",
-        "- High: 0 open, Medium: 3 open",
-        "- High: 0 (Medium: 3)",
-        "- High: 0 — Medium crash in x",
-    ],
-)
-def test_review_report_tally_cannot_hide_a_second_count(line: str) -> None:
-    guard = _load_guard()
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings(
-            "r.md", f"{_REPORT_HEAD}## Round 1\n- [low] ok\n{line}\n{_OPEN0}"
-        )
-
-
-def test_review_report_odd_input_raises_runtime_error_or_is_fast() -> None:
-    import time
-
-    guard = _load_guard()
-    start = time.monotonic()
-    guard._check_review_findings(
-        "r.md", f"{_REPORT_HEAD}## Round 1\n- {'-' * 1990}\n{_OPEN0}"
-    )
-    assert time.monotonic() - start < 2
-    for text in (
-        f"{_REPORT_HEAD}## Round 1\n## Round {'9' * 5000}\n- x\n{_OPEN0}",
-        f"{_REPORT_HEAD}## Round 1\n- x\nOpen CRITICAL/HIGH/MEDIUM: {'9' * 5000}\n",
+    cases: list[Any] = [good, [], "x", None, {}]
+    cases += [
+        {**good, "schema": "other"},
+        {**good, "head": "A" * 40},
+        {**good, "head": "abc"},
+        {**good, "extra": 1},
+        {**good, "reviewer": ""},
+        {**good, "rounds": []},
+        {**good, "rounds": [{"round": 0, "findings": []}]},
+        {**good, "rounds": [{"round": True, "findings": []}]},
+        {**good, "rounds": [{"round": 1}]},
+        {**good, "rounds": [{"round": 1, "findings": [], "x": 1}]},
+        {**good, "rounds": [{"round": 1, "findings": [1]}]},
+    ]
+    for key in good:
+        cases.append({k: v for k, v in good.items() if k != key})
+    base = _finding("F1", "medium", "fixed", sha="abcdef1")
+    for patch in (
+        {"id": "x1"},
+        {"id": "F"},
+        {"severity": "important"},
+        {"severity": "High"},
+        {"disposition": "done"},
+        {"title": ""},
+        {"sha": "xyz"},
+        {"sha": "abc"},
+        {"reason": "why"},
+        {"disposition": "rejected"},
+        {"disposition": "rejected", "reason": "ok"},
+        {"disposition": "rejected", "reason": ""},
+        {"disposition": "deferred", "reason": "later"},
+        {"disposition": "open"},
+        {"disposition": "open", "sha": "abcdef1"},
+        {"title": 5},
+        {"unknown": 1},
     ):
-        with contextlib.suppress(RuntimeError):
-            guard._check_review_findings("r.md", text)
+        cases.append(_block(head, [{**base, **patch}]))
+    for key in base:
+        cases.append(_block(head, [{k: v for k, v in base.items() if k != key}]))
+    return cases
+
+
+def test_stage1_validator_agrees_with_the_jsonschema_library() -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    guard = _load_guard()
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator.check_schema(schema)
+    validator = jsonschema.Draft202012Validator(schema)
+    verdicts = set()
+    for case in _schema_cases():
+        mine = not guard._schema_errors(
+            case, guard.STAGE1_SCHEMA, "$", guard.STAGE1_SCHEMA
+        )
+        theirs = validator.is_valid(case)
+        assert mine == theirs, json.dumps(case)
+        verdicts.add(mine)
+    assert verdicts == {True, False}
+
+
+def test_stage1_valid_block_is_accepted_and_open_count_is_computed(repo: Path) -> None:
+    guard = _load_guard()
+    head = _head(repo)
+    fix = _git(repo, "rev-parse", "HEAD~1")
+    data = _block(
+        head,
+        [_finding("F1", "high", "open"), _finding("F2", "medium", "rejected")],
+        [
+            _finding("F1", "high", "fixed", sha=fix[:9]),
+            _finding("F3", "nit", "deferred"),
+        ],
+    )
+    info = _record(guard, repo, _report(data))
+    assert (info["rounds"], info["findings"], info["open"]) == (2, 4, 0)
+    assert info["plan_id"] == "p"
 
 
 @pytest.mark.parametrize(
-    "block",
+    "prose",
     [
-        "- [**HIGH**] foo",
-        "- [`high`] foo",
-        "- (**High**) foo",
-        "- [sec: HIGH] foo",
-        "- [High, security] foo",
-        "- [security/high] foo",
-        "- CRITICAL/HIGH: foo",
-        "- High/Medium: foo",
-        "- HIGH： foo",
-        "| 1 | a.py:3 | High | x |",
-        "| 1 | a.py | **High** | x |",
-        "-" + " " * 600 + "HIGH: foo",
-        "### High\n#### F1 foo.py:3\nbody text here",
-        "### High\nsome paragraph about foo.py",
-        "### High-severity findings\n- foo",
-        "### \U0001f534 High\n- foo",
-        "### Critical and High\n- foo",
-        "### High\n| 1 | foo.py | bug |",
+        "Open CRITICAL/HIGH/MEDIUM: 0",
+        "- [low] everything fixed -- fixed abc1234\nOpen: 0 (no high findings)",
+        "## Round 9\n- nothing open, trust me",
     ],
 )
-def test_review_report_round3_shapes_are_findings(block: str) -> None:
+def test_stage1_prose_never_decides_the_open_count(repo: Path, prose: str) -> None:
     guard = _load_guard()
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings(
-            "r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}"
-        )
+    data = _block(_head(repo), [_finding("F1", "high", "open")])
+    with pytest.raises(
+        RuntimeError, match=r"1 open critical/high/medium.*F1 \[high\] is open"
+    ):
+        _record(guard, repo, _report(data, prose))
 
 
 @pytest.mark.parametrize(
-    "block",
+    ("finding", "needle"),
     [
-        "### High\nNo findings.\n### Low\n- nit",
-        "| # | File | Severity | Issue |\n|---|---|---|---|\n| 1 | a.py | Low | x |",
-        "### High\n- None\n## Notes\n- high-level overview is fine",
-        "- [low] x -- fixed abc",
+        (
+            _finding("F1", "critical", "open"),
+            r"\$\.rounds\[0\]\.findings\[0\] F1 \[critical\] is open",
+        ),
+        (_finding("F1", "medium", "deferred"), r"F1 \[medium\] is deferred"),
+        (_finding("F1", "high", "deferred"), r"deferred does not close"),
     ],
 )
-def test_review_report_round3_shapes_stay_accepted(block: str) -> None:
+def test_stage1_important_findings_must_be_fixed_or_rejected(
+    repo: Path, finding: dict[str, Any], needle: str
+) -> None:
     guard = _load_guard()
-    guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}")
+    with pytest.raises(RuntimeError, match=needle):
+        _record(guard, repo, _report(_block(_head(repo), [finding])))
 
 
-_DEFER = "- [medium] cache never expires -- deferred: later\n"
-
-
-def test_review_report_earlier_round_deferral_stays_open() -> None:
+def test_stage1_low_and_nit_may_stay_open_or_deferred(repo: Path) -> None:
     guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{_DEFER}## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
+    data = _block(
+        _head(repo), [_finding("F1", "low", "open"), _finding("F2", "nit", "deferred")]
+    )
+    assert _record(guard, repo, _report(data))["open"] == 0
 
 
-def test_review_report_earlier_deferral_closed_by_repeat_in_last_round() -> None:
+def test_stage1_latest_round_decides_and_ids_are_stable(repo: Path) -> None:
     guard = _load_guard()
-    for closing in ("fixed abc1234", "rejected: out of scope"):
-        text = (
-            f"{_REPORT_HEAD}## Round 1\n{_DEFER}## Round 2\n"
-            f"- [high] Cache never expires. -- {closing}\n{_OPEN0}"
-        )
-        guard._check_review_findings("r.md", text)
+    head = _head(repo)
+    fix = _git(repo, "rev-parse", "HEAD~1")
+    reopened = _block(
+        head,
+        [_finding("F1", "high", "fixed", sha=fix)],
+        [_finding("F1", "high", "open")],
+    )
+    with pytest.raises(
+        RuntimeError, match=r"rounds\[1\]\.findings\[0\] F1 \[high\] is open"
+    ):
+        _record(guard, repo, _report(reopened))
+    regraded = _block(
+        head, [_finding("F1", "high", "open")], [_finding("F1", "low", "open")]
+    )
+    with pytest.raises(RuntimeError, match=r"findings\[0\]\.severity: F1 was high"):
+        _record(guard, repo, _report(regraded))
 
 
-def test_review_report_earlier_deferral_of_low_or_fenced_is_ignored() -> None:
+def test_stage1_structure_violations_name_the_json_path(repo: Path) -> None:
+    guard = _load_guard()
+    head = _head(repo)
+    twice = _block(head, [_finding("F1", "low", "open"), _finding("F1", "low", "open")])
+    with pytest.raises(RuntimeError, match=r"findings\[1\]\.id: F1 is listed twice"):
+        _record(guard, repo, _report(twice))
+    order = _block(
+        head,
+        [],
+        [],
+    )
+    order["rounds"][1]["round"] = 1
+    with pytest.raises(
+        RuntimeError, match=r"\$\.rounds\[1\]\.round: 1 must be greater"
+    ):
+        _record(guard, repo, _report(order))
+    bad = _block(head, [_finding("F1", "high", "fixed")])
+    with pytest.raises(
+        RuntimeError, match=r"\$\.rounds\[0\]\.findings\[0\]\.sha: required"
+    ):
+        _record(guard, repo, _report(bad))
+    extra = _block(head, [_finding("F1", "low", "open", sha="abcdef1")])
+    with pytest.raises(RuntimeError, match=r"findings\[0\]\.sha: unknown property"):
+        _record(guard, repo, _report(extra))
+    worse = _block(head, [_finding("F1", "urgent", "open")])
+    with pytest.raises(
+        RuntimeError, match=r"findings\[0\]\.severity: must be one of critical"
+    ):
+        _record(guard, repo, _report(worse))
+
+
+def test_stage1_head_must_be_the_recorded_head(repo: Path) -> None:
+    guard = _load_guard()
+    other = _git(repo, "rev-parse", "HEAD~1")
+    with pytest.raises(
+        RuntimeError, match=r"\$\.head is " + other + " but the commit being recorded"
+    ):
+        _record(guard, repo, _report(_block(other, [])))
+
+
+def test_stage1_fixed_sha_must_be_an_ancestor_of_the_head(repo: Path) -> None:
+    guard = _load_guard()
+    head = _head(repo)
+    fake = _block(head, [_finding("F1", "high", "fixed", sha="deadbee")])
+    with pytest.raises(
+        RuntimeError, match=r"findings\[0\]\.sha: deadbee is not a commit"
+    ):
+        _record(guard, repo, _report(fake))
+    _git(repo, "checkout", "-q", "-b", "side", "HEAD~1")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "side")
+    side = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-")
+    offside = _block(head, [_finding("F1", "high", "fixed", sha=side)])
+    with pytest.raises(RuntimeError, match=r"is not a commit that is an ancestor"):
+        _record(guard, repo, _report(offside))
+    low = _block(head, [_finding("F1", "low", "fixed", sha="deadbee")])
+    with pytest.raises(RuntimeError, match=r"deadbee"):
+        _record(guard, repo, _report(low))
+
+
+@pytest.mark.parametrize(
+    ("body", "needle"),
+    [
+        ("{not json", r"\$: the stage1-findings block is not valid JSON"),
+        ("", r"not valid JSON"),
+        ("[]", r"\$: must be object"),
+        ('{"schema": NaN}', r"NaN is not valid JSON"),
+        ("[" * 100000, r"not valid JSON"),
+    ],
+)
+def test_stage1_malformed_json_is_refused(repo: Path, body: str, needle: str) -> None:
+    guard = _load_guard()
+    with pytest.raises(RuntimeError, match=needle):
+        _record(guard, repo, _report(body))
+
+
+def test_stage1_duplicate_json_keys_are_refused(repo: Path) -> None:
+    guard = _load_guard()
+    head = _head(repo)
+    body = json.dumps(_block(head, [_finding("F1", "high", "open")])).replace(
+        '"disposition": "open"', '"disposition": "open", "disposition": "fixed"'
+    )
+    with pytest.raises(RuntimeError, match=r"duplicate key\(s\) disposition"):
+        _record(guard, repo, _report(body))
+
+
+def test_stage1_exactly_one_block_is_required(repo: Path) -> None:
+    guard = _load_guard()
+    head = _head(repo)
+    one = _report(_block(head, []))
+    with pytest.raises(RuntimeError, match=r"has 2 ```json stage1-findings blocks"):
+        _record(guard, repo, one + "\n" + one)
+    hidden = _report(_block(head, [])) + "\n~~~json stage1-findings\n{}\n~~~\n"
+    with pytest.raises(RuntimeError, match=r"has 2 ```json stage1-findings blocks"):
+        _record(guard, repo, hidden)
+    with pytest.raises(RuntimeError, match=r"must be exactly"):
+        _record(guard, repo, one.replace("json stage1-findings", "stage1-findings"))
+    with pytest.raises(RuntimeError, match=r"never closed"):
+        _record(guard, repo, one.rsplit(FENCE, 1)[0])
+
+
+def test_stage1_other_json_fences_and_mentions_are_not_blocks(repo: Path) -> None:
     guard = _load_guard()
     text = (
-        f"{_REPORT_HEAD}## Round 1\n- [low] nit -- deferred: x\n```\n{_DEFER}```\n"
-        f"## Round 2\nNo findings.\n{_OPEN0}"
+        "The stage1-findings block is below.\n"
+        f'{FENCE}json\n{{"example": true}}\n{FENCE}\n'
+        + _report(_block(_head(repo), []))
     )
-    guard._check_review_findings("r.md", text)
+    assert _record(guard, repo, text)["findings"] == 0
 
 
-@pytest.mark.parametrize(
-    "block",
-    [
-        "- \U0001f534 High: crash on empty input",
-        "- \U0001f534 **High**: crash",
-        "- ⚠️ HIGH cli.py:3 crash",
-        "- [High Severity] crash",
-        "- [HIGH-RISK] crash",
-        "- [Critical Security] crash",
-        "- {high} crash",
-        "- <high> crash",
-        "### Critical / High\n- crash",
-        "### CRITICAL & HIGH\n- crash",
-        "- high-severity: crash",
-        "- cli.py:3 crash. Severity: High.",
-        "- Priority: High -- crash",
-        "### High: 2\n",
-    ],
-)
-def test_review_report_round4_shapes_are_findings(block: str) -> None:
+def test_stage1_legacy_report_is_refused_with_the_migration_command(repo: Path) -> None:
     guard = _load_guard()
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings(
-            "r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}"
-        )
+    head = _head(repo)
+    legacy = f"Reviewer: x\nHead: {head}\n## Round 1\n- [low] ok\nOpen CRITICAL/HIGH/MEDIUM: 0\n"
+    with pytest.raises(RuntimeError) as err:
+        _record(guard, repo, legacy)
+    text = str(err.value)
+    assert "no longer parsed or accepted" in text
+    assert (
+        "python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py "
+        f"--print-template --head {head} --review-report .planning/p/reviews/stage1.json.md"
+    ) in text
+    assert "/Users/" not in text
 
 
-@pytest.mark.parametrize(
-    "block",
-    [
-        "### High: 0\n### Low\n- nit",
-        "### High (0)",
-        "### High: none",
-        "### High - none",
-        "### High findings: 0",
-        "### Severity: High\n- crash -- fixed abc1234",
-        "### High\n-",
-        "### High\n0 findings",
-        "### High\nZero findings.",
-        "### High\nNot applicable.",
-        "### High\nClean.",
-        "### High\nAll resolved.",
-        "### High\nThere are no high findings.",
-        "### High\n> none",
-        "### High\n| Item | Status |\n|---|---|",
-    ],
-)
-def test_review_report_round4_clean_shapes_stay_accepted(block: str) -> None:
-    guard = _load_guard()
-    guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}")
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "- [high] foo bar -- deferred to follow-up PR",
-        "- [high] foo bar -- Deferred",
-        "- [high] foo bar (deferred)",
-        "- [high] foo bar -- **deferred**: x",
-        "- [high] foo bar -- `deferred:` x",
-        "- [high] foo bar -- follow-up: #12",
-        "- [high] foo bar. Deferred: later",
-        "| 1 | high | foo bar | deferred: x |",
-        "### High\n- foo bar -- deferred: x",
-        "- [high] cli.py:3 -- race in lock -- deferred: later",
-    ],
-)
-def test_review_report_deferral_spellings_stay_open(earlier: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-def test_review_report_deferral_not_closed_by_a_different_finding() -> None:
-    guard = _load_guard()
-    text = (
-        f"{_REPORT_HEAD}## Round 1\n- [high] cli.py:3 -- race in lock -- deferred: later\n"
-        f"## Round 2\n- [high] cli.py:3 -- typo in message -- fixed abc1234\n{_OPEN0}"
+def _cli(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["PLAN_ID"] = "p"
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(HOOK_PATH), "--repo", str(repo), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
     )
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-    closed = text.replace("typo in message", "race in lock")
-    guard._check_review_findings("r.md", closed)
-    empty_key = (
-        f"{_REPORT_HEAD}## Round 1\n- [high] -- deferred: x\n"
-        f"## Round 2\n- [high] -- rejected: y\n{_OPEN0}"
+
+
+def test_stage1_the_migration_command_writes_a_report_that_records(repo: Path) -> None:
+    head = _head(repo)
+    legacy = repo / ".planning" / "p" / "reviews" / "stage1.md"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(
+        f"Reviewer: x\nHead: {head}\n## Round 1\nNo findings.\nOpen CRITICAL/HIGH/MEDIUM: 0\n",
+        encoding="utf-8",
     )
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", empty_key)
+    refused = _cli(
+        repo,
+        "--record",
+        "--review-report",
+        str(legacy.relative_to(repo)),
+        "--summary",
+        "s",
+    )
+    assert refused.returncode == 1
+    printed = re.search(
+        r"--print-template --head (\S+) --review-report (\S+?)`", refused.stderr
+    )
+    assert printed is not None
+    wrote = _cli(
+        repo,
+        "--print-template",
+        "--head",
+        printed.group(1),
+        "--review-report",
+        printed.group(2),
+    )
+    assert wrote.returncode == 0, wrote.stderr
+    again = _cli(
+        repo, "--print-template", "--head", head, "--review-report", printed.group(2)
+    )
+    assert again.returncode == 1 and "already exists" in again.stderr
+    recorded = _cli(
+        repo, "--record", "--review-report", printed.group(2), "--summary", "s"
+    )
+    assert recorded.returncode == 0, recorded.stderr
+    assert json.loads(recorded.stdout)["commit_sha"] == head
 
 
-@pytest.mark.parametrize(
-    "block",
-    [
-        "- [low] cli.py:3 (high-level) naming",
-        "- [nit] bar (critical path) comment",
-        "- [low] see [high-priority list] for context",
-        "- [nit] priority: high-ish wording",
-        "### Critical\n_None_",
-        "### High\n| 1 | typo | -- fixed abc1234 |",
-    ],
-)
-def test_review_report_round5_prose_stays_accepted(block: str) -> None:
+def test_stage1_print_template_to_stdout_is_a_valid_block(repo: Path) -> None:
+    head = _head(repo)
+    out = _cli(repo, "--print-template")
+    assert out.returncode == 0, out.stderr
     guard = _load_guard()
-    guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}")
+    block = guard._extract_findings_block("t.md", out.stdout, head, "x")
+    assert guard._check_findings_block("t.md", block, head)["open"] == 0
+    assert _cli(repo, "--print-template", "--head", "abc").returncode == 1
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "- Low-level overflow in parse() [security: critical]",
-        "- Low-level overflow in parse(), severity: high",
-        "- Low-risk change, impact: high on prod",
-        "- Nit: naming; also a [bug: high] in x.c",
-        "- Low priority [P1: high]",
-    ],
-)
-def test_review_report_low_word_lead_does_not_hide_a_labelled_high(line: str) -> None:
+def test_stage1_validator_edge_cases_match_draft_2020_12(repo: Path) -> None:
     guard = _load_guard()
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings(
-            "r.md", f"{_REPORT_HEAD}## Round 1\n{line}\n{_OPEN0}"
-        )
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "- [medium] foo bar -- fixed deadbee (follow-up test added in deadbee)",
-        "- [high] foo bar -- fixed deadbee; follow-up #12 tracks docs",
-        "| 1 | high | foo | fixed deadbee | follow-up: docs |",
-        "### Medium\n- foo -- fixed deadbee\n- Follow-up: add test for foo",
-    ],
-)
-def test_review_report_fixed_earlier_finding_with_followup_note_is_closed(
-    earlier: str,
-) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize("word", ["won't fix", "wont fix", "will not fix"])
-def test_review_report_wontfix_spellings_stay_open(word: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n- [high] foo bar -- {word}: x\n## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "- Deferred: [high] race in y",
-        "- DEFERRED (high): race in y",
-        "- Deferred (High): race in y",
-        "### High\n- Deferred: race in y",
-        "### High\n- Follow-up: race in y",
-        "### High\n- **Deferred** race in y",
-        "### Deferred\n- [high] race in y",
-        "- [high] race in y -- follow up later",
-        "- [high] race in y -- deferring to next PR",
-        "- [high] race in y -- defers to follow-ups",
-        "- [high] race in y -- will not be fixed",
-    ],
-)
-def test_review_report_marker_led_and_spelled_deferrals_stay_open(
-    earlier: str,
-) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "- [high] race in y -- fixed by abc1234; follow-up test added",
-        "- [high] race in y -- fixed in commit abc1234 (no follow-up needed)",
-        "- [high] race in y -- addressed in abc1234; follow-up: none",
-        "- [high] race in y; follow-up commit abc1234 fixes it",
-        "Summary: 1 high, 2 medium; none deferred",
-        "Summary: 1 high fixed, deferred nothing; no follow-up.",
-        "Deferred 0 high findings",
-        "- Follow-up: none (high risk avoided)",
-    ],
-)
-def test_review_report_fixed_or_negated_earlier_mentions_are_not_deferrals(
-    earlier: str,
-) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "- [high] SQL injection in query() -- deferred, no time this sprint",
-        "- [high] SQL injection in query() -- deferred: no time",
-        "- [high] SQL injection in query() -- deferred (no owner)",
-        "- [high] SQL injection in query() -- deferred, 0 owners",
-        "- [high] missing check, no fix deferred",
-        "- [high] timeout of 1000000 ms too long -- deferred",
-        "- [high] cert expires 20261130 -- deferred",
-        "- [high] x -- deferred to PR 1234567",
-        "- [high] x -- deferred, tracked in issue #2026113",
-        "- [high] retry -- fixed abc1234\n- [high] Follow-up: retry backoff has no jitter",
-        "- [medium] cache -- fixed abc1234\n- [high] Deferred: cache invalidation race",
-    ],
-)
-def test_review_report_round8_false_negatives_stay_open(earlier: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "label",
-    ["**Deferred:**", "Deferred:", "Deferred findings:", "**Deferred to follow-up:**"],
-)
-def test_review_report_deferral_label_line_scopes_items_below(label: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{label}\n- [high] foo bar\n## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-def test_review_report_other_label_line_ends_deferral_scope() -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n**Deferred:**\n- [low] nit\n**Fixed:**\n- [high] foo bar -- fixed deadbee\n## Round 2\nNo findings.\n{_OPEN0}"
-    guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "- **Deferred:**\n  - [high] qq",
-        "- Deferred:\n  - [high] qq",
-        "**Deferred**\n- [high] qq",
-    ],
-)
-def test_review_report_bullet_and_bold_deferral_labels_scope_items(
-    earlier: str,
-) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "No deferred items:\n- [high] real finding -- fixed deadbee\n- High-risk path reviewed",
-        "Fixed (no follow-up needed):\n- Medium: auth bug handled",
-        "No follow-ups:\n- High risk noted in summary line",
-        "Deferred:\n- [low] z\n---\n- [high] unrelated -- fixed deadbee\n- High-level summary",
-        "**Deferred:**\n- [low] z\n**Summary**\n- Medium: all fixed",
-    ],
-)
-def test_review_report_negated_labels_and_section_breaks_end_deferral_scope(
-    earlier: str,
-) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "- [high] cache race in store -- deferred: blocked on commit abc1234 landing",
-        "- [high] cache race -- deferred: waits for resolved ref abc1234",
-        "- [high] cache race -- deferred: the rejected: approach failed",
-        "- [high] cache race -- no follow-up needed; deferred: later",
-        "1. Deferred:\n   - [high] cache race",
-    ],
-)
-def test_review_report_round11_false_negatives_stay_open(earlier: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "- [high] regression introduced in commit a1b2c3d4 in parser -- deferred: needs redesign",
-        "- [high] x was resolved in abc1234 earlier but regressed; deferred: later",
-        "- [high] x, see abc1234 (merge commit 1234abcd) -- deferred: later",
-    ],
-)
-def test_review_report_sha_attribution_does_not_close_a_deferral(
-    earlier: str,
-) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "earlier",
-    [
-        "- Deferred: HIGH race in cache",
-        "- Deferred: HIGH: race",
-        "- Deferred: **High** race",
-        "- Deferred: critical race in cache",
-        "- Deferred -- HIGH: race",
-        "- Deferred to next PR: HIGH race in cache",
-    ],
-)
-def test_review_report_severity_after_deferral_marker_stays_open(
-    earlier: str,
-) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "- Summary: 0 high, 0 medium",
-        "- Totals: 0 high",
-        "- Result: 0 critical/high/medium",
-        "- Findings: 0 high, 0 medium, 1 low",
-        "- Remaining: 0 high",
-        "- Open: 0 high 0 medium",
-        "- Deferred: 0 high, 0 medium",
-        "- Deferred: high 0",
-    ],
-)
-def test_review_report_labeled_zero_tally_is_not_a_finding(body: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{body}\n## Round 2\n{body}\n{_OPEN0}"
-    guard._check_review_findings("r.md", text)
-
-
-def test_review_report_labeled_nonzero_tally_is_a_finding() -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n- Summary: 0 high, 2 medium\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "- 0 critical/high/medium findings",
-        "- Result: 0 critical/high/medium issues",
-        "- Result: 0 critical/high/medium; 2 low",
-        "- Result: 0 critical/high/medium (2 low)",
-        "- Found 0 critical/high/medium findings",
-        "- Summary: 0 high/medium findings, 3 low",
-        "- Verdict: 0 high findings; 1 low nit",
-        "- Result: 0 blocker/critical/high/medium",
-    ],
-)
-def test_review_report_zero_summary_shapes_are_not_findings(body: str) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{body}\n{_OPEN0}"
-    guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "- Result: 0 critical/high/medium; 2 high remain",
-        "- src/a.py:42 -- HIGH: race",
-        "- src/a.py:42: HIGH race",
-        "- src/a.py: High: race",
-        "- unix/home/x.py:42: Medium: leak",
-        "- `src/a.py:42` HIGH race",
-        "- **src/a.py:42** -- **High**: race",
-        "1. src/a/b.py:42 -- high -- race",
-        "- src/a.py:42 | high | race",
-    ],
-)
-def test_review_report_path_first_and_mixed_summary_findings_are_refused(
-    line: str,
-) -> None:
-    guard = _load_guard()
-    text = f"{_REPORT_HEAD}## Round 1\n{line}\n{_OPEN0}"
-    with pytest.raises(RuntimeError, match=r"without a trailing"):
-        guard._check_review_findings("r.md", text)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "- 0 high findings, 0 medium findings",
-        "- 0 critical findings, 0 high findings, 0 medium findings",
-        "- 0 critical issues; 0 high issues; 0 medium issues",
-        "- 0 critical & 0 high & 0 medium",
-        "- Summary: 0 critical & 0 high & 0 medium",
-    ],
-)
-def test_review_report_leading_zero_clean_bill_is_not_a_finding(body: str) -> None:
-    guard = _load_guard()
-    guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{body}\n{_OPEN0}")
+    head = _head(repo)
+    # `$` must not accept a trailing newline (ECMA-262 semantics)
+    nl = _block(head, [_finding("F1\n", "low", "open")])
+    with pytest.raises(RuntimeError, match=r"findings\[0\]\.id: must match"):
+        _record(guard, repo, _report(nl))
+    # U+2028 in a title is legal JSON text and must not be split into lines
+    fancy = _block(head, [_finding("F1", "low", "open", title="a b")])
+    out = _record(guard, repo, _report(json.dumps(fancy, ensure_ascii=False)))
+    assert out["open"] == 0
+    # many distinct keys must not make the duplicate check quadratic
+    many = "{" + ",".join(f'"k{i}":0' for i in range(60000)) + "}"
+    start = time.monotonic()
+    with pytest.raises(ValueError, match="duplicate"):
+        json.loads(many[:-1] + ',"k1":0}', object_pairs_hook=guard._strict_json_object)
+    json.loads(many, object_pairs_hook=guard._strict_json_object)
+    assert time.monotonic() - start < 5
