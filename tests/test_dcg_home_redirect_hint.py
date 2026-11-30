@@ -34,54 +34,59 @@ def home(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def cases(h: Path) -> list[tuple[str, str | None]]:
-    """(command, expected reason or None for no hint)."""
-    return [
-        (f"echo a > {h}/dev/existing.txt", "exists"),
-        (f"echo a 2> {h}/dev/existing.txt", "exists"),
-        (f"echo a >| {h}/dev/existing.txt", "exists"),
-        (f"echo a &> {h}/dev/existing.txt", "exists"),
-        (f"echo a > '{h}/dev/existing.txt'", "exists"),
-        ("echo a > ~/dev/existing.txt", "exists"),
-        (f"echo a > {h}/dev/nodir/new.txt", "no-parent"),
-        (
-            f"mkdir -p {h}/dev/brainstorm && cat > {h}/dev/brainstorm/topic.md <<'EOF'\nhi\nEOF",
-            "no-parent",
-        ),
-        (f"echo a > {h}/dev/new.txt", None),  # absent target, parent exists: allowed
-        (f"echo a >> {h}/dev/existing.txt", None),  # append
-        ("echo a > /tmp/x", None),
-        ("echo a > relative.txt", None),
-        ("echo a > /dev/null", None),
-        (f"cmd 2>&1 | tee -a {h}/dev/existing.txt", None),
-        (f"echo '> {h}/dev/existing.txt'", None),  # quoted, not a redirect
-        (f"cat <<'EOF'\necho a > {h}/dev/existing.txt\nEOF", None),  # heredoc body
-        (f"diff <(ls) > {h}/dev/new.txt", None),
-        ("echo a > $OUT/x", None),  # dynamic: the existing dynamic-path hint covers it
-        (
-            f"echo a > {h}/dev/nodir/../new.txt",
-            "no-parent",
-        ),  # raw path, as dcg checks it
-        (f"echo a > {h}/dev/exist\\ing.txt", "exists"),  # backslash escape
-        (f"echo a >&{h}/dev/existing.txt", "exists"),
-        (f"echo a <> {h}/dev/existing.txt", None),  # read-write open
-        (f"tee >({h}/x) </dev/null", None),  # output process substitution
-        (f"ls # > {h}/dev/existing.txt", None),  # comment
-    ]
+# (id, command template with {h} = fake home, expected reason or None for no hint).
+# Verdicts mirror `dcg test --stdin` on real home paths (Stage 2 script).
+CASES = [
+    ("gt-existing", "echo a > {h}/dev/existing.txt", "exists"),
+    ("fd2-existing", "echo a 2> {h}/dev/existing.txt", "exists"),
+    ("clobber-existing", "echo a >| {h}/dev/existing.txt", "exists"),
+    ("ampgt-existing", "echo a &> {h}/dev/existing.txt", "exists"),
+    ("gtamp-existing", "echo a >&{h}/dev/existing.txt", "exists"),
+    ("single-quoted-existing", "echo a > '{h}/dev/existing.txt'", "exists"),
+    ("tilde-existing", "echo a > ~/dev/existing.txt", "exists"),
+    ("missing-parent", "echo a > {h}/dev/nodir/new.txt", "no-parent"),
+    (
+        "mkdir-then-redirect",
+        "mkdir -p {h}/dev/brainstorm && cat > {h}/dev/brainstorm/topic.md <<'EOF'\nhi\nEOF",
+        "no-parent",
+    ),
+    ("dotdot-through-missing", "echo a > {h}/dev/nodir/../new.txt", "no-parent"),
+    ("backslash-absent", "echo a > {h}/dev/zz\\-new.txt", "special"),
+    ("double-quoted-absent", 'echo a > "{h}/dev/zz-new.txt"', None),
+    ("mixed-quotes-absent", 'echo a > "{h}/dev"/zz-new.txt', "special"),
+    ("empty-quotes-suffix", 'echo a > {h}/dev/zz-new.txt""', "special"),
+    ("quoted-space-absent", "echo a > '{h}/dev/zz new.txt'", "special"),
+    ("quoted-tilde", 'echo a > "~/dev/zz-new.txt"', "special"),
+    ("glob-absent", "echo a > {h}/dev/zz*", "special"),
+    ("brace-absent", "echo a > {h}/dev/{{zz1,zz2}}", "special"),
+    ("hash-absent", "echo a > {h}/dev/zz-new.txt#x", "special"),
+    ("absent-with-parent", "echo a > {h}/dev/new.txt", None),
+    ("single-quoted-absent", "echo a > '{h}/dev/new.txt'", None),
+    ("trailing-slash", "echo a > {h}/dev/newdir/", None),
+    ("append", "echo a >> {h}/dev/existing.txt", None),
+    ("tmp", "echo a > /tmp/x", None),
+    ("relative", "echo a > relative.txt", None),
+    ("dev-null", "echo a > /dev/null", None),
+    ("fd-dup-then-tee", "cmd 2>&1 | tee -a {h}/dev/existing.txt", None),
+    ("quoted-text", "echo '> {h}/dev/existing.txt'", None),
+    ("heredoc-body", "cat <<'EOF'\necho a > {h}/dev/existing.txt\nEOF", None),
+    ("procsub-in", "diff <(ls) > {h}/dev/new.txt", None),
+    ("dynamic", "echo a > $OUT/x", None),  # the dynamic-path hint covers it
+    ("read-write", "echo a <> {h}/dev/existing.txt", None),
+    ("procsub-out", "tee >({h}/x) </dev/null", None),
+    ("comment", "ls # > {h}/dev/existing.txt", None),
+]
 
 
-CASE_IDS = range(24)
-
-
-@pytest.mark.parametrize("idx", CASE_IDS)
-def test_find_home_truncate(home: Path, idx: int) -> None:
-    cmd, reason = cases(home)[idx]
+@pytest.mark.parametrize(
+    ("template", "reason"),
+    [(t, r) for _, t, r in CASES],
+    ids=[i for i, _, _ in CASES],
+)
+def test_find_home_truncate(home: Path, template: str, reason: str | None) -> None:
+    cmd = template.format(h=home)
     got = hint.find_home_truncate(cmd, home=str(home))
     assert (got[1] if got else None) == reason, cmd
-
-
-def test_case_ids_cover_all(home: Path) -> None:
-    assert len(cases(home)) == len(CASE_IDS)
 
 
 def test_tilde_user_target(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

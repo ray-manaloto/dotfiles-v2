@@ -748,7 +748,7 @@ def find_procsub_program(command: str) -> bool:
     return bool(PROCSUB_PROGRAM_RE.search(_unquoted(command)))
 
 
-def _redirect_targets(command: str) -> list[str | None]:
+def _redirect_targets(command: str) -> list[tuple[str, bool] | None]:
     """Unquoted targets of truncating redirects (`>`, `>|`, `N>`, `&>`, `>&file`).
 
     A target built from `$` or a backquote is `None` (the dynamic-path hint covers it). Quotes
@@ -757,7 +757,7 @@ def _redirect_targets(command: str) -> list[str | None]:
     bodies and comments, which dcg does not read as redirects either.
     """
     text = _strip_heredoc_bodies(command)
-    out: list[str | None] = []
+    out: list[tuple[str, bool] | None] = []
     i, n = 0, len(text)
     while i < n:
         c = text[i]
@@ -803,6 +803,12 @@ def _redirect_targets(command: str) -> list[str | None]:
             j += 1
         word: list[str] = []
         dynamic = False
+        # dcg cannot resolve (and so refuses under home) a target with a backslash, a glob,
+        # brace or `#`, whitespace, a quoted `~`, or quotes mixed with other text; one whole
+        # quoted literal (`> "/abs/f"`, `> '/abs/f'`) it reads like the bare path.
+        special = False
+        quoted = 0
+        bare = False
         k = j
         while k < n and text[k] not in TARGET_END:
             ch = text[k]
@@ -810,6 +816,7 @@ def _redirect_targets(command: str) -> list[str | None]:
                 end = text.find("'", k + 1)
                 end = n if end == -1 else end
                 word.append(text[k + 1 : end])
+                quoted += 1
                 k = end + 1
             elif ch == '"':
                 end = k + 1
@@ -817,17 +824,29 @@ def _redirect_targets(command: str) -> list[str | None]:
                     end += 2 if text[end] == "\\" else 1
                 inner = text[k + 1 : end]
                 dynamic = dynamic or "$" in inner or "`" in inner
+                special = special or "\\" in inner
+                quoted += 1
                 word.append(inner)
                 k = end + 1
             elif ch == "\\" and k + 1 < n:
                 word.append(text[k + 1])  # `\x` is a literal `x`, as the shell reads it
+                special = True
                 k += 2
             else:
                 dynamic = dynamic or ch in "$`"
+                special = special or ch in "*?[{#"
+                bare = True
                 word.append(ch)
                 k += 1
         if k > j:
-            out.append(None if dynamic else "".join(word))
+            literal = "".join(word)
+            special = (
+                special
+                or (quoted > 0 and (bare or quoted > 1))
+                or (quoted > 0 and literal.startswith("~"))
+                or any(c.isspace() for c in literal)
+            )
+            out.append(None if dynamic else (literal, special))
         i = max(k, i + 1)
     return out
 
@@ -837,14 +856,18 @@ def find_home_truncate(command: str, home: str | None = None) -> tuple[str, str]
 
     dcg refuses a truncating redirect to a literal path under the home directory unless the
     target is absent and its parent directory exists, checked before anything in the command
-    runs (so `mkdir -p d && cmd > d/f` is refused too). `reason` is `exists` or `no-parent`.
+    runs (so `mkdir -p d && cmd > d/f` is refused too), and any target it cannot resolve to a
+    literal path (see `_redirect_targets`). `reason` is `exists`, `no-parent` or `special`.
     """
     home = os.path.normpath(home or os.path.expanduser("~"))
     if not home or home == "/":
         return None
-    for target in _redirect_targets(command):
-        if not target:
+    for item in _redirect_targets(command):
+        if not item:
             continue
+        target, special = item
+        if target.endswith("/"):
+            continue  # a directory target: dcg allows it (the shell then fails to open it)
         if target == "~" or target.startswith("~/"):
             raw = home + target[1:]
         elif target.startswith("~"):
@@ -856,6 +879,8 @@ def find_home_truncate(command: str, home: str | None = None) -> tuple[str, str]
         norm = os.path.normpath(raw)
         if norm != home and not norm.startswith(home + "/"):
             continue
+        if special:
+            return target, "special"
         # Check the raw path: `missing/../f` fails at `missing`, as it does for dcg.
         if os.path.lexists(raw):
             return target, "exists"
@@ -868,6 +893,9 @@ def home_redirect_hint_text(target: str, reason: str, harness: str) -> str:
     why = (
         "already exists"
         if reason == "exists"
+        else "is spelled with a backslash, glob, brace, `#`, whitespace, a quoted `~` or "
+        "partial quoting, which dcg cannot resolve to a literal path"
+        if reason == "special"
         else "has no existing parent directory (a `mkdir -p` earlier in the same command "
         "runs too late: dcg checks before anything runs)"
     )
