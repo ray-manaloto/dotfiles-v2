@@ -11,6 +11,12 @@ from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = '  ["review-receipts"] = new Step {'
+GATED_STEPS = ("review-receipts", "betterleaks-commits", "private-paths-outgoing")
+HEADERS = {
+    "review-receipts": GATE,
+    "betterleaks-commits": '  ["betterleaks-commits"] = (Builtins.betterleaks) {',
+    "private-paths-outgoing": '  ["private-paths-outgoing"] = new Step {',
+}
 
 
 def _run(tmp_path: Path, hk_text: str) -> list[str]:
@@ -121,15 +127,16 @@ def test_pinned_hk_equals_gate_baseline_version() -> None:
     )
 
 
-def test_regenerated_baseline_matches_the_dict() -> None:
+@pytest.mark.parametrize("step", GATED_STEPS)
+def test_regenerated_baseline_matches_the_dict(step: str) -> None:
     if shutil.which("pkl") is None:
         pytest.skip("pkl is not installed")
     mod = load_module("doctor_checks")
     try:
-        fresh = mod.regenerate_inert_baseline(mod.GATE_INERT_BASELINE_HK)
+        fresh = mod.regenerate_inert_baseline(mod.GATE_INERT_BASELINE_HK, step)
     except RuntimeError as exc:  # hk package not fetchable offline
         pytest.skip(f"cannot evaluate hk Config.pkl: {exc}")
-    assert fresh == mod.GATE_INERT_BASELINE
+    assert fresh == mod.GATE_INERT_BASELINE[step]
 
 
 def test_pinned_version_drift_names_the_baseline(
@@ -192,3 +199,97 @@ def test_hk_pkl_import_version_drift_is_rejected(
     (repo / "hk.pkl").write_text(drifted)
     errors, _ = mod.check_ship_protocol(repo)
     assert any("hk package import is 99.0.0" in e for e in errors), errors
+
+
+def _block(text: str, step: str) -> tuple[int, int]:
+    """Span of the step's Pkl body in hk.pkl (header line to the next two-space-indented entry)."""
+    start = text.index(HEADERS[step])
+    end = text.index('\n  ["', start + len(HEADERS[step]))
+    return start, end
+
+
+def _mutate(step: str, kind: str) -> str:
+    text = (ROOT / "hk.pkl").read_text()
+    # Drop the Pkl-level throw so the doctor, not hk.pkl evaluation, is what refuses the gate.
+    unthrown = text.replace(
+        'if (prePushParityError == "") prePushSteps else throw(prePushParityError)',
+        "prePushSteps",
+        1,
+    )
+    assert unthrown != text
+    start, end = _block(unthrown, step)
+    body = unthrown[start:end]
+    header = HEADERS[step]
+    inserts = {
+        "check_diff": 'check_diff = "true"',
+        "prefix": 'prefix = "true;"',
+        "shell": 'shell = "true"',
+        "depends": 'depends = "no-core-worktree"',
+        "fix": 'fix = "true"',
+        "condition": 'condition = "false"',
+        "glob": 'glob = List("nothing-matches.xyz")',
+        "allow_failure": "allow_failure = true",
+    }
+    if kind in inserts:
+        body = body.replace(header, header + f"\n    {inserts[kind]}", 1)
+    elif kind == "env":
+        if "env {" in body:
+            body = body.replace(
+                '["BETTERLEAKS_CONFIG"] = ".betterleaks.toml"',
+                '["BETTERLEAKS_CONFIG"] = "/dev/null"',
+                1,
+            )
+        else:
+            body = body.replace(header, header + '\n    env { ["X"] = "1" }', 1)
+    elif kind == "argv":
+        if step == "private-paths-outgoing":
+            body = body.replace("--outgoing", "--noop", 1)
+        elif step == "betterleaks-commits":
+            body = body.replace('"{{hook_args}}"', '"--noop"', 1)
+        else:
+            body = body.replace('"--check-push"', '"--check-push", "--noop"', 1)
+    elif kind == "stdin":
+        body = body.replace('    stdin = "{{hook_stdin}}"\n', "", 1)
+    elif kind == "exclusive":
+        body = body.replace("exclusive = true", "exclusive = false", 1)
+    else:
+        raise AssertionError(kind)
+    assert body != unthrown[start:end], (step, kind)
+    return unthrown[:start] + body + unthrown[end:]
+
+
+CASES = [
+    (step, kind)
+    for step in GATED_STEPS
+    for kind in (
+        "check_diff",
+        "prefix",
+        "shell",
+        "depends",
+        "fix",
+        "condition",
+        "glob",
+        "allow_failure",
+        "env",
+        "argv",
+        "stdin",
+    )
+    if not (step == "private-paths-outgoing" and kind == "stdin")
+] + [("review-receipts", "exclusive"), ("private-paths-outgoing", "exclusive")]
+FIELD_FOR = {
+    "argv": "check",
+    "prefix": "prefix",
+}
+
+
+@pytest.mark.parametrize(("step", "kind"), CASES)
+def test_every_gated_step_is_allowlisted(tmp_path: Path, step: str, kind: str) -> None:
+    errors = _run(tmp_path, _mutate(step, kind))
+    field = FIELD_FOR.get(kind, kind)
+    assert any(step in e and field in e for e in errors), errors
+
+
+def test_gated_steps_have_baselines() -> None:
+    mod = load_module("doctor_checks")
+    assert set(mod.GATE_INERT_BASELINE) == set(GATED_STEPS) == set(mod.GATE_STEPS)
+    assert set(mod.GATE_BASELINE_STEP_PKL) == set(GATED_STEPS)
