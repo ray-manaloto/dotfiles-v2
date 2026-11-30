@@ -2555,7 +2555,7 @@ def check_container_apt_pins(repo_root: Path) -> list[str]:
         rel = cfg_file.relative_to(repo_root).as_posix()
         try:
             cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             errors.append(f"container-apt-pins: {rel}: invalid TOML ({exc})")
             continue
 
@@ -2598,6 +2598,11 @@ def check_container_apt_pins(repo_root: Path) -> list[str]:
                         f"container-apt-pins: {rel}: {key!r} uses non-exact version {spec!r}; run `mise run deps:apt-pin`"
                     )
             elif isinstance(spec, dict):
+                extra_keys = set(spec) - {"version", "os"}
+                if extra_keys:
+                    errors.append(
+                        f"container-apt-pins: {rel}: {key!r} has unsupported inline-table keys {sorted(extra_keys)}"
+                    )
                 raw_ver = spec.get("version")
                 if not isinstance(raw_ver, str) or not _is_exact_apt_version(raw_ver):
                     errors.append(
@@ -2611,6 +2616,10 @@ def check_container_apt_pins(repo_root: Path) -> list[str]:
                         errors.append(
                             f"container-apt-pins: {rel}: arch-qualified {key!r} must set os = {expected_os!r} (got {os_val!r})"
                         )
+                elif "os" in spec:
+                    errors.append(
+                        f"container-apt-pins: {rel}: unqualified {key!r} cannot carry an `os` filter; use arch-qualified `{key}:amd64` / `{key}:arm64`"
+                    )
             else:
                 errors.append(
                     f"container-apt-pins: {rel}: unsupported declaration type for {key!r}"

@@ -808,3 +808,69 @@ def test_rewriter_and_cli_hardening_regression_cases(
     # Reaches Docker resolution (ERR_DOCKER_FAILED) instead of rejecting --file!
     wrap_resp = AptPinResponse.model_validate_json(proc.stdout)
     assert wrap_resp.errors[0].code == AptPinErrorCode.ERR_DOCKER_FAILED
+
+
+def test_cli_mixed_valid_and_unknown_package_fails_before_resolving_or_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orig_body = '[bootstrap.packages]\n"apt:zsh" = "latest"\n"apt:curl" = "8.20.0-2ubuntu11.1"\n'
+    cfg_path = _write_min_repo(tmp_path, orig_body)
+
+    def fail_if_called(**kwargs):
+        raise AssertionError(
+            "resolve_for_spans must not run when --package has an unknown selector"
+        )
+
+    monkeypatch.setattr("deps_apt_pin.cli.probe_apt_cache_url", lambda: None)
+    monkeypatch.setattr("deps_apt_pin.cli.find_ca_bundle", lambda: None)
+    monkeypatch.setattr("deps_apt_pin.cli.resolve_for_spans", fail_if_called)
+
+    resp = run_apt_pin(tmp_path, packages=["zsh", "nonexistent"], check_only=False)
+    assert resp.rc == 2
+    assert resp.summary.files_modified == 0
+    assert resp.errors[0].code == AptPinErrorCode.ERR_INVALID_INPUT
+    assert "nonexistent" in (resp.errors[0].message or "")
+    assert cfg_path.read_text(encoding="utf-8") == orig_body
+
+
+def test_invalid_utf8_and_doctor_inline_table_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_path = _write_min_repo(
+        tmp_path, '[bootstrap.packages]\n"apt:curl" = "8.20.0-2ubuntu11.1"\n'
+    )
+    _write_min_repo(
+        tmp_path,
+        '[bootstrap.packages]\n"apt:zsh" = "latest"\n',
+        cfg_name="config.container-extra.toml",
+    )
+    cfg_path.write_bytes(b"\xff\xfe[bootstrap.packages]\n")
+
+    monkeypatch.setattr("deps_apt_pin.cli.probe_apt_cache_url", lambda: None)
+    monkeypatch.setattr("deps_apt_pin.cli.find_ca_bundle", lambda: None)
+    resp = run_apt_pin(tmp_path, check_only=False)
+    assert resp.rc == 2
+    assert resp.errors[0].code == AptPinErrorCode.ERR_IO_FAILURE
+
+    doctor_mod = _load_doctor_checks()
+    doc_errors = doctor_mod.check_container_apt_pins(tmp_path)
+    assert any("config.container.toml" in e and "invalid TOML" in e for e in doc_errors)
+    assert any(
+        "config.container-extra.toml" in e and "'apt:zsh'" in e for e in doc_errors
+    )
+
+    (
+        tmp_path / "unix" / "home" / ".config" / "mise" / "config.container-extra.toml"
+    ).unlink()
+    cfg_path.write_text(
+        "[bootstrap.packages]\n"
+        '"apt:curl" = { version = "8.20.0-2ubuntu11.1", os = "linux/x64" }\n'
+        '"apt:zsh:amd64" = { version = "5.9-8ubuntu3", os = "linux/x64", extra = true }\n',
+        encoding="utf-8",
+    )
+    parity_errors = doctor_mod.check_container_apt_pins(tmp_path)
+    assert any("unqualified 'apt:curl'" in e and "os" in e for e in parity_errors)
+    assert any(
+        "'apt:zsh:amd64'" in e and "unsupported inline-table keys" in e
+        for e in parity_errors
+    )

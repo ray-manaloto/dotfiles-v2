@@ -25,6 +25,7 @@ from deps_apt_pin.resolver import (
 from deps_apt_pin.rewriter import (
     AptPinConfigError,
     AptPinDowngradeError,
+    AptPinSpan,
     parse_config_apt_pins,
     plan_and_rewrite_file,
     read_text_preserve_newlines,
@@ -246,10 +247,9 @@ def run_apt_pin(
             errors=errors,
         )
 
-    apt_cache_url = None if no_cache else probe_apt_cache_url()
-    ca_bundle = find_ca_bundle()
     key_cache: dict[tuple[str, tuple[str, ...]], str] = {}
     matched_packages: set[str] = set()
+    parsed_targets: list[tuple[Path, str, str, list[AptPinSpan]]] = []
 
     for cfg_path in target_files:
         rel = cfg_path.relative_to(resolved_root).as_posix()
@@ -257,15 +257,54 @@ def run_apt_pin(
         try:
             raw_text = read_text_preserve_newlines(cfg_path)
             spans = parse_config_apt_pins(raw_text, rel)
-            filtered_spans = (
-                [s for s in spans if s.package in pkg_filter]
-                if pkg_filter is not None
-                else spans
+        except AptPinConfigError as exc:
+            errors.append(
+                AptPinErrorEntry(
+                    code=AptPinErrorCode.ERR_CONFIG_PARSE, message=str(exc)
+                )
             )
-            matched_packages.update(s.package for s in filtered_spans)
-            if not filtered_spans:
-                continue
+            continue
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(
+                AptPinErrorEntry(code=AptPinErrorCode.ERR_IO_FAILURE, message=str(exc))
+            )
+            continue
+        filtered_spans = (
+            [s for s in spans if s.package in pkg_filter]
+            if pkg_filter is not None
+            else spans
+        )
+        matched_packages.update(s.package for s in filtered_spans)
+        if filtered_spans:
+            parsed_targets.append((cfg_path, rel, raw_text, filtered_spans))
 
+    if pkg_filter is not None and not errors:
+        unmatched = sorted(pkg_filter - matched_packages)
+        if unmatched:
+            errors.append(
+                AptPinErrorEntry(
+                    code=AptPinErrorCode.ERR_INVALID_INPUT,
+                    message=f"package(s) not declared in selected files: {unmatched}",
+                )
+            )
+
+    if errors or not parsed_targets:
+        return _build_response(
+            repo_root=resolved_root,
+            base_image=base_image,
+            check_only=check_only,
+            apt_cache_used=False,
+            files_checked=files_checked,
+            files_modified=0,
+            items=items,
+            errors=errors,
+        )
+
+    apt_cache_url = None if no_cache else probe_apt_cache_url()
+    ca_bundle = find_ca_bundle()
+
+    for cfg_path, rel, raw_text, filtered_spans in parsed_targets:
+        try:
             extra_sources = prepare_extra_sources(raw_text, rel, key_cache=key_cache)
             candidates, used_cache = resolve_for_spans(
                 image=base_image,
@@ -318,19 +357,9 @@ def run_apt_pin(
                     code=AptPinErrorCode.ERR_RESOLVE_FAILED, message=str(exc)
                 )
             )
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             errors.append(
                 AptPinErrorEntry(code=AptPinErrorCode.ERR_IO_FAILURE, message=str(exc))
-            )
-
-    if pkg_filter is not None and not errors:
-        unmatched = sorted(pkg_filter - matched_packages)
-        if unmatched:
-            errors.append(
-                AptPinErrorEntry(
-                    code=AptPinErrorCode.ERR_INVALID_INPUT,
-                    message=f"package(s) not declared in selected files: {unmatched}",
-                )
             )
 
     return _build_response(
