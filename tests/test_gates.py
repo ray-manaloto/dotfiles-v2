@@ -4039,24 +4039,31 @@ def test_main_checkout_plan_pin_flags_missing_stale_and_landed(
 def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     tmp_path, monkeypatch
 ) -> None:
-    """The check fails when a managed fragment loses either value and passes on the real repo."""
+    """The check fails when settings-common.json loses either value, ignores unregistered assets, and passes on the real repo."""
     doc_mod = _load_task_module("doctor_checks")
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     errors, _ = doc_mod.check_claude_model_routing(Path(__file__).resolve().parents[1])
     assert errors == []
     assets = tmp_path / "unix/home/.config/mise/assets/claude"
     assets.mkdir(parents=True)
-    (assets / "a.json").write_text('{"advisorModel": "opus"}')
-    (assets / "b.json").write_text('{"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"}}')
+    common = assets / "settings-common.json"
+    common.write_text(
+        '{"advisorModel": "opus", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"}}'
+    )
+    # An unregistered asset with the right values must not mask the real fragment.
+    (assets / "other.json").write_text(
+        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
+    )
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert [e.split(" expected")[0] for e in errors] == [
-        "claude-model-routing: managed settings fragments advisorModel='opus',",
-        "claude-model-routing: managed settings fragments env.CLAUDE_CODE_SUBAGENT_MODEL='haiku',",
+        "claude-model-routing: settings-common.json advisorModel='opus',",
+        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL='haiku',",
     ], errors
-    (assets / "a.json").write_text('{"advisorModel": "fable"}')
-    (assets / "b.json").write_text('{"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}')
+    common.write_text('{"env": "oops"}')
+    errors, _ = doc_mod.check_claude_model_routing(tmp_path)
+    assert len(errors) == 2 and all("expected" in e for e in errors), errors
+    common.write_text(
+        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
+    )
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert errors == []
-    (assets / "c.json").write_text('{"env": "oops"}')
-    errors, _ = doc_mod.check_claude_model_routing(tmp_path)
-    assert errors == ["claude-model-routing: c.json: env is not an object"]

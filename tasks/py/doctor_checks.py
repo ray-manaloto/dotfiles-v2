@@ -4515,26 +4515,17 @@ def _claude_model_routing_errors(label: str, data: object) -> list[str]:
 
 
 def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
-    """Managed Claude settings fragments, merged, and the live host set advisor=fable and subagent model=sonnet."""
+    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=sonnet."""
     errors: list[str] = []
+    fragment = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
     merged: dict = {}
-    assets = repo_root / "unix/home/.config/mise/assets/claude"
-    for path in sorted(assets.glob("*.json")):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            errors.append(f"claude-model-routing: {path.name}: invalid JSON: {exc}")
-            continue
-        if isinstance(data, dict):
-            if not isinstance(data.get("env", {}), dict):
-                errors.append(
-                    f"claude-model-routing: {path.name}: env is not an object"
-                )
-                continue
-            env = {**merged.get("env", {}), **data.get("env", {})}
-            merged |= data
-            merged["env"] = env
-    errors += _claude_model_routing_errors("managed settings fragments", merged)
+    try:
+        data = json.loads(fragment.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        errors.append(f"claude-model-routing: {fragment.name}: cannot read: {exc}")
+    else:
+        merged = data if isinstance(data, dict) else {}
+    errors += _claude_model_routing_errors("settings-common.json", merged)
     if errors or _live_host_skipped():
         return errors, (
             _skip_reason(
