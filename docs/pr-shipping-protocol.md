@@ -40,24 +40,23 @@ ambiguous and has produced live settings without owner approval.
 2. **Gates on the exact head**, in order:
    1. `hk check --all`, `DOTFILES_DOCTOR_SCOPE=repo mise doctor project`, `mise run py:test`.
    2. An independent read-only subagent review of `git diff origin/main...HEAD`; fix every CRITICAL, HIGH and MEDIUM finding,
-      then re-run 2.1. Every follow-up commit gets a new review round: bots do not re-review. Save the final round as
-      `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored). It must contain the full reviewed head sha, a
-      `Reviewer:` line, and the line `Open CRITICAL/HIGH/MEDIUM: 0`. Structure it so `--record` can check it:
-      one `## Round N` section per round, and under each a finding line
-      `- [critical|high|medium|important|low|nit] <text> -- <disposition>`, where the disposition is `fixed <sha>`,
-      `rejected: <reason>` or `deferred: <reason>`. `--record` reads the last `Round N` heading to the end of the file (any line with a bracketed or labelled severity counts as a finding; the disposition must trail the same line after ` -- `, and the one `Open ...` line must come after that heading) and refuses the report (naming the
-      finding's line number) when a critical/high/medium/important finding there lacks `fixed` or `rejected` (`deferred`
-      does not close an important finding), or when the `Open ...: <n>` line disagrees with that count. Reports with no
-      `## Round N` section (the old free-form shape) are refused; add the sections and finding lines. Receipts already
-      recorded are not re-checked. Parsing rules: fenced code blocks (` ``` ` and `~~~`) are ignored for headings,
-      findings and the Open line (an unterminated fence is refused). A finding carries its severity as `[high]`,
-      `(high)`, a leading label (`- HIGH:`, `- HIGH - x`, `**High:** x`, `F3 HIGH x`, `### HIGH: x`), or as a list item
-      under a heading that is only a severity (`### HIGH`). A tally line (`- High: 0`, `High: 0, Medium: 1`) is not a
-      finding when every count is 0 (also `0 critical/high/medium findings; 2 low`); a nonzero critical/high/medium
-      count in one is a finding, as is a path-first line (`src/a.py:42 -- HIGH: race`), and needs a trailing
-      `-- fixed <sha>` or `-- rejected: <reason>`. The Open line accepts markdown emphasis (`**Open CRITICAL/HIGH/MEDIUM:** 0`),
-      and text after its count is checked as a finding. A `fixed <sha>` on a critical/high/medium finding must name a
-      commit that resolves in the repository (`git rev-parse --verify <sha>^{commit}`) and is an ancestor of the reviewed head. A critical/high/medium/important finding marked `-- deferred:` in an EARLIER round stays open (the report is refused) until the last round repeats the same finding text with a `-- fixed <sha>` or `-- rejected: <reason>` disposition. Also findings: `[sec: HIGH]`, `[**HIGH**]`, `HIGH/MEDIUM:`, a table cell that is a severity word, and any non-header line under a severity heading until a heading of equal or shallower depth.
+      then re-run 2.1. Every follow-up commit gets a new review round: bots do not re-review. Save the final report as
+      `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored). Its machine-checked part is exactly one fenced block
+      tagged ` ```json stage1-findings ` (schema: `schemas/stage1_findings.schema.json`); prose around it is for humans
+      and is never parsed for findings. Do not hand-write it: `agy-code-review-guard.py --print-template [--head <sha>]
+      [--review-report .planning/<PLAN_ID>/reviews/<name>.md]` prints (or, with `--review-report`, writes, never
+      overwriting) a valid skeleton for the head. The block holds `{"schema": "dotfiles-v2/stage1-findings/1", "head":
+      "<40-hex>", "reviewer": "...", "rounds": [{"round": 1, "findings": [{"id": "F1", "severity":
+      "critical|high|medium|low|nit", "title": "...", "disposition": "fixed|rejected|deferred|open", "sha": "<iff fixed>",
+      "reason": "<iff rejected or deferred>"}]}]}`. `--record` refuses the report, naming the JSON path, when: the block is
+      missing, duplicated, unterminated, not valid JSON (duplicate keys count) or violates the schema; `head` is not the
+      recorded commit; round numbers do not strictly increase; an id repeats within a round or changes severity between
+      rounds; a `fixed` sha is not a commit that is an ancestor of the reviewed head; or a critical/high/medium finding's
+      latest disposition (finding ids are stable across rounds; the last round naming the id wins) is not `fixed` or
+      `rejected` (`deferred` and `open` do not close one). The guard computes the open count from the block; no
+      `Open ...` line is read or needed. Free-text reports (`## Round N`, `- [high] ... -- fixed <sha>`,
+      `Open CRITICAL/HIGH/MEDIUM: 0`) are no longer parsed: they are refused with the one-line `--print-template`
+      command that writes a valid skeleton. Receipts already recorded are not re-checked.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
       --summary ...`) and Stage 2 (`--verify --run ... --proof ...`; the `--run` command must exit 0, and a failed
       `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).

@@ -95,169 +95,6 @@ MAX_STORED_RECEIPTS = 32
 MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
-REVIEW_REPORT_REQUIRED_LINES = ("Reviewer:", "Open CRITICAL/HIGH/MEDIUM: 0")
-REVIEW_ROUND_RE = re.compile(
-    r"^#{1,6}\s+(?:Review\s+)?Round\s+(\d{1,6})\b", re.IGNORECASE
-)
-_REVIEW_SEV = r"(critical|high|medium|important|major|blocker|low|nit)"
-_REVIEW_SEV_WORD = r"(?:critical|high|medium|important|major|blocker|low|nit)"
-_REVIEW_SEV_MORE = r"(?:(?:\s*[/,&]\s*|\s+and\s+)" + _REVIEW_SEV_WORD + r")*"
-_REVIEW_ID = r"\(?[A-Za-z]{0,2}\d+[.:)]?\s+"  # a reviewer's finding id such as `F3 `, `M2 `, `N1 `
-# A finding is a line with a severity as `[sev]` or `(sev)` anywhere, or as a leading label: after an optional
-# list marker, heading hashes, id and emphasis, `HIGH:`, `HIGH -`, `**High:**`, `**High** -`, `| high |`.
-# The bare form `- High cli.py:3` / `F3 HIGH cli.py:3` (only whitespace after the word) needs a list marker or id.
-REVIEW_BRACKET_RE = re.compile(
-    r"[\[({<]\s*(?:\w{1,20}\s*[:,/=]\s*|(?:bug|sec|security|severity|sev)\s+)?"
-    + _REVIEW_SEV
-    + r"\b(?:[\s:,/=-]+\w{1,20})?\s*[\])}>]",
-    re.IGNORECASE,
-)
-REVIEW_LABELED_BRACKET_RE = re.compile(
-    r"[\[({<]\s*(?:\w{1,20}\s*[:,/=]\s*|(?:bug|sec|security|severity|sev)\s+)"
-    + _REVIEW_SEV
-    + r"\b(?:[\s:,/=-]+\w{1,20})?\s*[\])}>]",
-    re.IGNORECASE,
-)
-REVIEW_STRICT_BRACKET_RE = re.compile(
-    r"[\[({<]\s*" + _REVIEW_SEV + r"\s*[\])}>]", re.IGNORECASE
-)
-# A line that leads with a low/nit label (`- [low] ...`): loose bracket/label prose later on it is not a finding.
-REVIEW_LOW_LEAD_RE = re.compile(
-    r"^[\s>*_`#|\-+\d.)]*[\[(]?\s*(?:low|nit)\b(?![-\w]|\s+(?:level|risk|priority|severity|confidence|impact))",
-    re.IGNORECASE,
-)
-# `Severity: High` / `priority=high` / `impact: high` anywhere on a line.
-REVIEW_TRAIL_LABEL_RE = re.compile(
-    r"\b(?:severity|sev|priority|impact|risk)\s*[:=]\s*[*_]*"
-    + _REVIEW_SEV
-    + r"\b(?![-\w])",
-    re.IGNORECASE,
-)
-REVIEW_LABEL_RES = (
-    re.compile(
-        r"^\s*(?:>\s*)?(?:#{1,6}\s+|[-*+|]\s*|\d+[.)]\s*)?(?:"
-        + _REVIEW_ID
-        + r")?[*_]*"
-        + _REVIEW_SEV
-        + _REVIEW_SEV_MORE
-        + r"(?:-(?:severity|risk|priority))?[*_]*(?:\s*[:|\uff1a]|\s+[-–—]+\s|\s*[–—])",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"^\s*(?:>\s*)?(?:(?:[-*+]|\d+[.)])\s*(?:"
-        + _REVIEW_ID
-        + r")?|"
-        + _REVIEW_ID
-        + r")[*_]*"
-        + _REVIEW_SEV
-        + r"(?:-(?:severity|risk|priority))?[*_]*(?=[\s.,(:;]|$)",
-        re.IGNORECASE,
-    ),
-)
-REVIEW_FINDING_RES = (REVIEW_BRACKET_RE, *REVIEW_LABEL_RES)
-# `### HIGH` (a heading that is only a severity) makes each list item under it a finding of that severity.
-REVIEW_HEADING_SEV_RE = re.compile(
-    r"^\s{0,3}#{1,6}\s+[^\w\s]*\s*[*_]*(?:severity\s*[:=-]?\s*)?"
-    + _REVIEW_SEV
-    + _REVIEW_SEV_MORE
-    + r"[*_]*(?:\s*[:(\[]|[-\s]+(?:severity|priority|risk|findings?|issues?)\b|[*_\s]*$)",
-    re.IGNORECASE,
-)
-# `- **F3** HIGH x`, `- F3 - HIGH - x`, `- (F3, high) x`, `- id=3 sev=HIGH x`: up to two short tokens (one with a
-# digit, or `severity`/`id`) before the severity word, after emphasis and a list marker or heading are stripped.
-REVIEW_LOOSE_LABEL_RE = re.compile(
-    r"^(?:[^\s/,:=\-\u2013\u2014]{1,12}[\s/,:=\-\u2013\u2014]+){1,2}\(?(?:sev(?:erity)?\s*[:=]?\s*)?"
-    + _REVIEW_SEV
-    + r"\b(?!-)",
-    re.IGNORECASE,
-)
-REVIEW_ANY_IMPORTANT_RE = re.compile(
-    r"\b(critical|high|medium|important|major|blocker)\b", re.IGNORECASE
-)
-REVIEW_ANY_SEV_RE = re.compile(r"\b" + _REVIEW_SEV + r"\b", re.IGNORECASE)
-REVIEW_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
-REVIEW_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)$")
-# A heading that only names a severity (`### High`, `### High findings: 0`, `### Severity: High`) sets scope.
-REVIEW_SCOPE_HEADING_RE = re.compile(
-    r"#{1,6}\s+(?:severity\s*[:=-]?\s*)?"
-    + _REVIEW_SEV_WORD
-    + _REVIEW_SEV_MORE
-    + r"(?:[-\s]+(?:severity|priority|risk))?(?:\s+(?:findings?|issues?))?"
-    + r"\s*[:(-]*\s*(?:\(?(?P<n>\d{1,6}|none|nil|n/?a)\)?)?\s*:?",
-    re.IGNORECASE,
-)
-REVIEW_NO_FINDING_RE = re.compile(
-    r"^[*_\s(>]*(?:none|n/?a|nil|nothing|zero|0|clean|resolved|all\s+resolved|not\s+applicable"
-    r"|there\s+(?:are|were)\s+no|no\s+(?:[\w-]+\s+){0,3}(?:findings?|issues?))\b[^\n]*$"
-    r"|^[\s>*_\-\u2013\u2014\u2705\u2714\ufe0f]*$",
-    re.IGNORECASE,
-)
-# A tally line is only `<sev>: <n>` pairs (or `<n> <sev>`), e.g. `- High: 0` or `High: 0, Medium: 1`.
-REVIEW_TALLY_ITEM_RE = re.compile(
-    r"\s*(?:(?:,|;|/|\||and)\s*)?(?:("
-    + _REVIEW_SEV_WORD
-    + r")\s*[:=]?\s*\(?(\d{1,6}|none)\)?"
-    r"|(\d{1,6})\s+(" + _REVIEW_SEV_WORD + r"))",
-    re.IGNORECASE,
-)
-REVIEW_TALLY_REST_RE = re.compile(
-    r"^(?:(?:findings?|issues?|items?|open|remaining)\b.*|(?:--|[–—(]).*)?$",
-    re.IGNORECASE,
-)
-REVIEW_DISPOSITION_RE = re.compile(
-    r"(?:--|—)\s*(?:fixed\s+(?:in\s+)?`?(?P<sha>[0-9a-f]{7,40})|rejected:\s*.*[A-Za-z].*?)[\s`*_.)\]|]*$",
-    re.IGNORECASE,
-)
-REVIEW_DEFERRED_RE = re.compile(
-    r"\b(?:defer(?:s|red|ring)?|follow[- ]?ups?|won['\u2019]?t[- ]?fix|will not (?:be )?fix(?:ed)?)\b",
-    re.IGNORECASE,
-)
-# `none deferred`, `Deferred: 0`, `Follow-up: none`, `no follow-up`: a deferral word that negates itself.
-REVIEW_DEFER_NEGATED_RE = re.compile(r"\b(?:none|nothing|zero|0|no)\s*$", re.IGNORECASE)
-# The text after the marker is a bare zero (`Deferred: 0`, `Follow-up: none (high risk avoided)`), not a reason.
-REVIEW_DEFER_NEGATED_AFTER_RE = re.compile(
-    r"^[\s:=\-]*(?:0|none|nothing|n/?a|nil|no)\b\s*(?:[.;(]|$|(?:\w+\s+)?(?:findings?|issues?|items?)\b)",
-    re.IGNORECASE,
-)
-
-
-def _finding_key(line: str, cut: int | None = None, end: int | None = None) -> str:
-    """Match key for a finding across rounds: its text before the disposition, minus severity and punctuation.
-
-    With `end` (the end of a leading deferral marker such as `Deferred:`), the text after it is the key when
-    nothing but severity words precedes the marker.
-    """
-    text = re.sub(r"[*_`]", "", line)
-    if cut is None:
-        disposition = REVIEW_DISPOSITION_RE.search(text)
-        cut = disposition.start() if disposition else len(text)
-
-    def norm(chunk: str) -> str:
-        chunk = re.sub(_REVIEW_SEV_WORD + r"|[^a-z0-9]+", " ", chunk.lower())
-        return " ".join(chunk.split())
-
-    key = norm(text[:cut])
-    if not key and end is not None:
-        disposition = REVIEW_DISPOSITION_RE.search(text)
-        key = norm(text[end : disposition.start() if disposition else len(text)])
-    return key
-
-
-REVIEW_THEMATIC_BREAK_RE = re.compile(r"^\s*([-*_])(?:\s*\1){2,}\s*$")
-REVIEW_LABEL_LINE_RE = re.compile(
-    r"^\s*(?:>\s*)?(?:(?:[-*+]|\d+[.)])\s+)?(?:[*_`]*[A-Za-z][^\n]*:[*_`\s]*|\*\*[^*\n]+\*\*\s*)$"
-)
-REVIEW_CLOSED_ANYWHERE_RE = re.compile(
-    r"\b(?:fixed|addressed|resolved)\b[^\n]{0,30}?\b[0-9a-f]{7,40}\b|\brejected:|\bcommit\s+`?(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b",
-    re.IGNORECASE,
-)
-REVIEW_OPEN_RE = re.compile(
-    r"^\s*(?:>\s*)?(?:[-*+]\s+)?[*_]*Open CRITICAL/HIGH/MEDIUM[*_\s]*:[*_\s]*(\d{1,6})\b",
-    re.MULTILINE,
-)
-REVIEW_IMPORTANT = frozenset(
-    {"critical", "high", "medium", "important", "major", "blocker"}
-)
 ZERO_SHA_RE = re.compile(r"^0+$")
 SHIP_PUSH_ENV = "DOTFILES_PR_SHIP"
 OWNER_PUSH_ENV = "DOTFILES_OWNER_PUSH"
@@ -857,205 +694,6 @@ def _worktree_plan_id(root: Path) -> str:
     return os.environ.get("PLAN_ID", "")
 
 
-def _mask_fenced_lines(rel: str, lines: list[str]) -> list[str]:
-    """Blank every line inside a fenced code block (``` or ~~~) and the fence lines, keeping line numbers.
-
-    Headings, findings and Open lines in a fence are quoted examples, never part of the report, so a
-    `## Round N` in a fence cannot hide findings. An unterminated fence is refused (it would hide the rest).
-    """
-    masked: list[str] = []
-    fence_char = ""
-    fence_len = 0
-    fence_line = 0
-    for idx, line in enumerate(lines):
-        match = FENCE_RE.match(line.rstrip("\r"))
-        if match:
-            marker_run, rest = match.group(1), match.group(2)
-            marker = marker_run[0]
-            if not fence_char:
-                if not (marker == "`" and "`" in rest):
-                    fence_char, fence_len, fence_line = marker, len(marker_run), idx + 1
-                    masked.append("")
-                    continue
-            elif (
-                marker == fence_char
-                and len(marker_run) >= fence_len
-                and rest.strip(" \t") == ""
-            ):
-                fence_char = ""
-                masked.append("")
-                continue
-        masked.append("" if fence_char else line)
-    if fence_char:
-        msg = (
-            f"--review-report {rel} has an unterminated code fence opened at line {fence_line}; "
-            "close it, because everything after it would be ignored"
-        )
-        raise RuntimeError(msg)
-    return masked
-
-
-_ZERO_SEV = r"(?:critical|high|medium|important|blocker|low|nit)"
-REVIEW_ZERO_SUMMARY_RE = re.compile(
-    r"(?:found\s+)?(?:0|none|no)\s+"
-    + _ZERO_SEV
-    + r"(?:\s*[/,&]\s*"
-    + _ZERO_SEV
-    + r")*(?:\s+(?:findings?|issues?|items?|bugs?|blockers?))?\b(?P<tail>.*)",
-    re.IGNORECASE,
-)
-# A finding that leads with a file path: `src/a.py:42 -- HIGH: race`.
-REVIEW_PATH_FIRST_RE = re.compile(
-    r"^(?=[\w./~@+-]*[./])[\w./~@+-]+(?::\d+(?::\d+)?)?:?\s*[:\-\u2013\u2014|]*\s*("
-    + _REVIEW_SEV
-    + r")(?![-\w])",
-    re.IGNORECASE,
-)
-
-
-def _is_zero_summary(text: str) -> bool:
-    """`0 critical/high/medium findings; 2 low`: a zero summary whose tail names no nonzero important count."""
-    found = REVIEW_ZERO_SUMMARY_RE.fullmatch(text.strip())
-    if not found:
-        return False
-    tail = re.sub(
-        r"\b0\s+" + _ZERO_SEV + r"(?:\s*[/,&]\s*" + _ZERO_SEV + r")*",
-        "",
-        found.group("tail"),
-        flags=re.IGNORECASE,
-    )
-    return not REVIEW_ANY_IMPORTANT_RE.search(tail)
-
-
-def _tally_counts(line: str) -> dict[str, int] | None:
-    """Return {severity: count} when the line is only a tally (`- High: 0`, `High: 0, Medium: 1`), else None."""
-    body = re.sub(r"[*_`]", "", line).strip()
-    body = re.sub(r"^(?:>\s*)?(?:[-*+|]\s*|\d+[.)]\s+)", "", body)
-    counts: dict[str, int] = {}
-    pos = 0
-    while True:
-        item = REVIEW_TALLY_ITEM_RE.match(body, pos)
-        if not item:
-            break
-        sev = (item.group(1) or item.group(4)).lower()
-        num = item.group(2) or item.group(3)
-        counts[sev] = counts.get(sev, 0) + (0 if num.lower() == "none" else int(num))
-        pos = item.end()
-    rest = body[pos:].strip(" .|")
-    if (
-        not counts
-        or not REVIEW_TALLY_REST_RE.match(rest)
-        or REVIEW_ANY_IMPORTANT_RE.search(rest)
-        or REVIEW_TALLY_ITEM_RE.search(rest)
-    ):
-        return None
-    return counts
-
-
-def _line_severities(
-    line: str, heading_sev: str | None, *, any_word: bool = False
-) -> set[str]:
-    """The severities a report line carries; a nonzero tally count carries its severity, a zero one nothing.
-
-    `any_word` (text trailing an Open line) counts any critical/high/medium word as a finding.
-    """
-    line = re.sub(r"\s+", " ", line.strip())
-    line = re.sub(
-        r"^((?:>\s*)*(?:(?:[-*+]|\d+[.)]|#{1,6})\s+)?(?:\[[ xX]\]\s*)?)[^\w\s*_\[({<|>`#-]+\s*",
-        r"\1",
-        line,
-    )
-    scope = REVIEW_SCOPE_HEADING_RE.fullmatch(re.sub(r"[*_`]", "", line))
-    if scope:
-        count = scope.group("n")
-        word = REVIEW_ANY_SEV_RE.search(line)
-        if count and count.isdigit() and int(count) > 0 and word:
-            return {word.group(1).lower()}
-        return set()
-    if not any_word and _is_zero_summary(
-        re.sub(
-            r"^(?:>\s*)?(?:#{1,6}\s+|[-*+|]\s*|\d+[.)]\s*)(?:\[[ xX]\]\s*)?",
-            "",
-            re.sub(r"[*_`]", "", line),
-        )
-    ):
-        return set()  # `0 high findings, 0 medium findings`: a clean-bill tally
-    low_lead = bool(REVIEW_LOW_LEAD_RE.match(line))
-    bare = re.sub(r"[*_`]", "", line)
-    sevs = {found.group(1).lower() for found in REVIEW_STRICT_BRACKET_RE.finditer(bare)}
-    for found in (
-        REVIEW_LABELED_BRACKET_RE if low_lead else REVIEW_BRACKET_RE
-    ).finditer(bare):
-        sevs.add(found.group(1).lower())
-    if line.startswith("|"):
-        for cell in line.strip("|").split("|"):
-            word = re.sub(r"[*_`\s]", "", cell).lower()
-            if re.fullmatch(_REVIEW_SEV_WORD, word):
-                sevs.add(word)
-    sevs |= {m.group(1).lower() for m in REVIEW_TRAIL_LABEL_RE.finditer(line)}
-    if any_word:
-        sevs |= {m.group(1).lower() for m in REVIEW_ANY_IMPORTANT_RE.finditer(line)}
-    line = line[
-        :500
-    ]  # the label regexes are quadratic on huge whitespace runs; real findings are short
-    tally = _tally_counts(line)
-    if tally is not None:
-        sevs |= {sev for sev, count in tally.items() if count > 0}
-        return sevs
-    norm = re.sub(
-        r"^(\s*(?:[-*+]|\d+[.)])\s+)\[[ xX]\]\s*", r"\1", line.replace("`", "")
-    )
-    for pattern in REVIEW_LABEL_RES:
-        found = pattern.match(norm)
-        if found:
-            sevs |= {
-                m.group(0).lower()
-                for m in re.finditer(_REVIEW_SEV_WORD, found.group(0), re.IGNORECASE)
-            }
-    if not sevs:
-        plain = re.sub(r"[*_`]", "", line).strip()
-        plain = re.sub(
-            r"^(?:>\s*)?(?:#{1,6}\s+|[-*+|]\s*|\d+[.)]\s*)(?:\[[ xX]\]\s*)?", "", plain
-        )
-        loose = REVIEW_LOOSE_LABEL_RE.match(plain)
-        labeled_tally = re.match(r"^[^:\n]{1,30}:\s*(.*)$", plain)
-        tally = _tally_counts(labeled_tally.group(1)) if labeled_tally else None
-        if tally is None and labeled_tally and _is_zero_summary(labeled_tally.group(1)):
-            tally = {}  # `Result: 0 critical/high/medium`
-        if tally is None and _is_zero_summary(plain):
-            tally = {}
-        if (
-            tally is not None
-        ):  # `Summary: 0 high, 1 medium`: only nonzero counts are findings
-            sevs |= {sev for sev, count in tally.items() if count}
-        elif loose and re.search(
-            r"\d|\b(?:severity|sev|id)\b", plain[: loose.start(1)], re.IGNORECASE
-        ):
-            sevs.add(loose.group(1).lower())
-        elif not sevs:
-            path_first = REVIEW_PATH_FIRST_RE.match(plain)
-            if path_first:
-                sevs.add(path_first.group(1).lower())
-    if not sevs and heading_sev:
-        item = REVIEW_LIST_ITEM_RE.match(line)
-        content = item.group(1) if item else line
-        header_row = line.startswith("|") and any(
-            re.fullmatch(
-                r"(?:#|id|item|file|issue|severity|finding|finding id|description|location|line|status|disposition|fix|detail|details|resolution|notes?|[-: ]*)",
-                re.sub(r"[*_`]", "", cell).strip(),
-                re.IGNORECASE,
-            )
-            for cell in line.strip("|").split("|")
-        )
-        if (
-            not REVIEW_HEADING_RE.match(line)
-            and not header_row
-            and not REVIEW_NO_FINDING_RE.match(re.sub(r"[*_`]", "", content))
-        ):
-            sevs.add(heading_sev)
-    return sevs
-
-
 def _commit_exists(repo_root: Path, sha: str, head: str = "") -> bool:
     """True when `sha` names a commit; with `head`, that commit must also be an ancestor of (or be) `head`."""
     code, full = _git_output(
@@ -1069,231 +707,285 @@ def _commit_exists(repo_root: Path, sha: str, head: str = "") -> bool:
     return code == 0
 
 
-def _check_review_findings(
-    rel: str, text: str, repo_root: Path | None = None, head: str = ""
-) -> None:
-    """Mechanically check the structured findings of the last `Round N` section.
+STAGE1_FORMAT_ID = "dotfiles-v2/stage1-findings/1"
+STAGE1_BLOCK_INFO = "json stage1-findings"
+STAGE1_BLOCK_TAG = "stage1-findings"
+STAGE1_IMPORTANT = frozenset({"critical", "high", "medium"})
+STAGE1_CLOSED = frozenset({"fixed", "rejected"})
+STAGE1_MAX_REPORT_BYTES = 1_000_000
+STAGE1_GUARD_CMD = "python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py"
+# Byte-for-byte copy of schemas/stage1_findings.schema.json (the canonical Draft 2020-12 schema); a test keeps
+# the two equal and checks `_schema_errors` against the real `jsonschema` library. The hook is stdlib-only.
+STAGE1_SCHEMA: dict[str, Any] = json.loads(
+    r"""{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://dotfiles-v2.local/schemas/stage1_findings.schema.json","title":"Stage1Findings","description":"The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.","type":"object","additionalProperties":false,"required":["schema","head","reviewer","rounds"],"properties":{"schema":{"const":"dotfiles-v2/stage1-findings/1"},"head":{"type":"string","description":"Full 40-hex sha of the reviewed head; must equal the commit being recorded.","pattern":"^[0-9a-f]{40}$"},"reviewer":{"type":"string","minLength":1,"maxLength":200},"rounds":{"type":"array","description":"One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Round"}}},"$defs":{"Severity":{"type":"string","description":"critical, high and medium block a receipt until closed; low and nit never do.","enum":["critical","high","medium","low","nit"]},"Round":{"type":"object","additionalProperties":false,"required":["round","findings"],"properties":{"round":{"type":"integer","minimum":1,"maximum":100000},"findings":{"type":"array","maxItems":1000,"items":{"$ref":"#/$defs/Finding"}}}},"Finding":{"description":"fixed needs sha; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither.","oneOf":[{"$ref":"#/$defs/FixedFinding"},{"$ref":"#/$defs/ReasonedFinding"},{"$ref":"#/$defs/OpenFinding"}]},"FixedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"type":"string","description":"Fixing commit; must be an ancestor of the reviewed head.","pattern":"^[0-9a-f]{7,40}$"}}},"ReasonedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","reason"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"enum":["rejected","deferred"]},"reason":{"type":"string","minLength":1,"maxLength":1000}}},"OpenFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"open"}}}}}"""
+)
 
-    Fenced code blocks are ignored. The last round is the last `## Round N` heading by position and
-    runs to the end of the file. A line is a finding when it carries a severity as `[high]`, `(high)`,
-    a leading label (`- HIGH:`, `- HIGH - x`, `**High:**`, `F3 HIGH x`, `### HIGH: x`), or sits as a list
-    item under a heading that is only a severity (`### HIGH`). A tally line (`- High: 0`) is not a finding,
-    but a nonzero critical/high/medium count in one is. A critical/high/medium/important finding is closed
-    only by a trailing `-- fixed <sha>` (the sha must be a commit in `repo_root`, reachable from `head`, when given) or
-    `-- rejected: <reason>`; `deferred:` does not close it. There must be exactly one
-    `Open CRITICAL/HIGH/MEDIUM: <n>` line (emphasis allowed), after the last round heading, and n must
-    equal the count of unclosed findings (so a receipt always needs 0). A critical/high/medium/important
-    finding marked `-- deferred:` in an EARLIER round stays open until the last round repeats the same finding
-    text with a `-- fixed <sha>` or `-- rejected: <reason>` disposition (matched on its text, severity ignored). Text after the count on the Open
-    line is checked as a finding too.
+
+def _json_type_ok(value: Any, typ: str) -> bool:
+    if typ == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    return isinstance(value, {"string": str, "object": dict, "array": list}[typ])
+
+
+def _schema_errors(
+    value: Any, schema: dict[str, Any], path: str, root: dict[str, Any]
+) -> list[str]:
+    """Validate `value` against the Draft 2020-12 subset the Stage 1 schema uses; return `path: problem` lines.
+
+    Supported keywords: $ref (local `#/$defs/..`), type, const, enum, pattern, minLength, maxLength, minimum,
+    maximum, minItems, maxItems, items, properties, required, additionalProperties (false), allOf, oneOf,
+    if/then/else, not. Anything else in the schema raises KeyError so the schema and this checker cannot drift silently.
     """
-    lines = _mask_fenced_lines(rel, text.splitlines())
-    last_start = -1
-    last_round = ""
-    for idx, line in enumerate(lines):
-        round_match = REVIEW_ROUND_RE.match(line)
-        if round_match:
-            if last_round and int(round_match.group(1)) <= int(last_round):
-                msg = (
-                    f"--review-report {rel} line {idx + 1}: Round {round_match.group(1)} follows Round "
-                    f"{last_round}; round numbers must strictly increase"
-                )
-                raise RuntimeError(msg)
-            last_start = idx
-            last_round = round_match.group(1)
-    if last_start < 0:
-        msg = (
-            f"--review-report {rel} has no `## Round N` section; structure the report as one `## Round N` "
-            "section per review round, each finding a line `- [critical|high|medium|important|low|nit] "
-            "<text> -- fixed <sha> | rejected: <reason> | deferred: <reason>` (see docs/pr-shipping-protocol.md)"
+    known = {
+        "$schema", "$id", "$defs", "$ref", "title", "description", "type", "const", "enum", "pattern",
+        "minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "items", "properties",
+        "required", "additionalProperties", "allOf", "oneOf", "if", "then", "else", "not",
+    }  # fmt: skip
+    unknown = set(schema) - known
+    if unknown:
+        raise KeyError(f"unsupported schema keyword(s) {sorted(unknown)}")
+    errors: list[str] = []
+    if "$ref" in schema:
+        node: Any = root
+        for part in schema["$ref"].removeprefix("#/").split("/"):
+            node = node[part]
+        errors += _schema_errors(value, node, path, root)
+    if "type" in schema and not _json_type_ok(value, schema["type"]):
+        return [*errors, f"{path}: must be {schema['type']}"]
+    if "const" in schema and (
+        type(value) is not type(schema["const"]) or value != schema["const"]
+    ):
+        errors.append(f"{path}: must be {json.dumps(schema['const'])}")
+    if "enum" in schema and (not isinstance(value, str) or value not in schema["enum"]):
+        errors.append(f"{path}: must be one of {', '.join(schema['enum'])}")
+    if isinstance(value, str):
+        if "pattern" in schema and not re.search(schema["pattern"], value):
+            errors.append(f"{path}: must match {schema['pattern']}")
+        if len(value) < schema.get("minLength", 0):
+            errors.append(
+                f"{path}: must have at least {schema['minLength']} character(s)"
+            )
+        if len(value) > schema.get("maxLength", len(value)):
+            errors.append(f"{path}: must have at most {schema['maxLength']} characters")
+    if isinstance(value, int) and not isinstance(value, bool):
+        if value < schema.get("minimum", value):
+            errors.append(f"{path}: must be >= {schema['minimum']}")
+        if value > schema.get("maximum", value):
+            errors.append(f"{path}: must be <= {schema['maximum']}")
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            errors.append(f"{path}: must have at least {schema['minItems']} item(s)")
+        if len(value) > schema.get("maxItems", len(value)):
+            errors.append(f"{path}: must have at most {schema['maxItems']} items")
+        if "items" in schema:
+            for idx, item in enumerate(value):
+                errors += _schema_errors(item, schema["items"], f"{path}[{idx}]", root)
+    if isinstance(value, dict):
+        for key in schema.get("required", []):
+            if key not in value:
+                errors.append(f"{path}.{key}: required")
+        props = schema.get("properties", {})
+        for key, sub in value.items():
+            if key in props:
+                errors += _schema_errors(sub, props[key], f"{path}.{key}", root)
+            elif schema.get("additionalProperties") is False:
+                errors.append(f"{path}.{key}: unknown property")
+    for sub in schema.get("allOf", []):
+        errors += _schema_errors(value, sub, path, root)
+    if "oneOf" in schema:
+        per_branch = [_schema_errors(value, sub, path, root) for sub in schema["oneOf"]]
+        passing = [errs for errs in per_branch if not errs]
+        if len(passing) > 1:
+            errors.append(f"{path}: matches more than one alternative")
+        elif not passing:
+            # report the alternative the value was aiming at: the one whose discriminator matched
+            errors += min(
+                per_branch,
+                key=lambda errs: (
+                    any(e.startswith(f"{path}.disposition:") for e in errs),
+                    len(errs),
+                ),
+            )
+    if "if" in schema:
+        branch = (
+            "then" if not _schema_errors(value, schema["if"], path, root) else "else"
         )
-        raise RuntimeError(msg)
-    body = [
-        x for x in lines[last_start + 1 :] if x.strip() and not REVIEW_OPEN_RE.match(x)
-    ]
-    if not body:
-        msg = (
-            f"--review-report {rel} Round {last_round} (line {last_start + 1}) is empty; list its findings, "
-            "or write `No findings.` under it"
-        )
-        raise RuntimeError(msg)
-    undisposed: list[tuple[int, str, str]] = []
-    unknown_shas: list[tuple[int, str]] = []
-    opens: list[tuple[int, int]] = []
-    heading_sev: str | None = None
-    heading_level = 0
-    closed_keys: set[str] = set()
-    for idx, line in enumerate(lines):
-        open_match = REVIEW_OPEN_RE.match(line)
-        if open_match:
-            opens.append((idx + 1, int(open_match.group(1))))
-            if idx <= last_start:
-                continue
-            line = line[open_match.end() :]
-            heading_sev = None
-            trailing = True
+        if branch in schema:
+            errors += _schema_errors(value, schema[branch], path, root)
+    if "not" in schema and not _schema_errors(value, schema["not"], path, root):
+        negated = schema["not"].get("required", [])
+        if negated and isinstance(value, dict):
+            errors += [
+                f"{path}.{key}: not allowed for this disposition"
+                for key in negated
+                if key in value
+            ]
         else:
-            trailing = False
-        if idx <= last_start:
-            continue
-        if REVIEW_HEADING_RE.match(line):
-            sev_head = REVIEW_HEADING_SEV_RE.match(line)
-            level = len(line.lstrip().split(" ", 1)[0])
-            if sev_head:
-                heading_sev, heading_level = sev_head.group(1).lower(), level
-            elif heading_sev and level <= heading_level:
-                heading_sev = None
-        sevs = _line_severities(line, heading_sev, any_word=trailing)
-        important = sorted(sevs & REVIEW_IMPORTANT)
-        if not important:
-            continue
-        sev = important[0]
-        disposition = REVIEW_DISPOSITION_RE.search(line)
-        if disposition:
-            closed_keys.add(_finding_key(line))
-        if not disposition:
-            undisposed.append((idx + 1, sev, line.strip()))
-        elif (
-            repo_root is not None
-            and disposition.group("sha")
-            and not _commit_exists(repo_root, disposition.group("sha"), head)
-        ):
-            unknown_shas.append((idx + 1, disposition.group("sha")))
-    early_heading: str | None = None
-    early_level = 0
-    deferred_scope_level = 0
-    fixed_earlier_keys: list[str] = []
-    for idx in range(last_start):
-        earlier = lines[idx]
-        if REVIEW_OPEN_RE.match(earlier):
-            early_heading = None
-            deferred_scope_level = 0
-            continue
-        in_deferred_scope = False
-        if REVIEW_HEADING_RE.match(earlier):
-            sev_head = REVIEW_HEADING_SEV_RE.match(earlier)
-            level = len(earlier.lstrip().split(" ", 1)[0])
-            if sev_head:
-                early_heading, early_level = sev_head.group(1).lower(), level
-            elif early_heading and level <= early_level:
-                early_heading = None
-            if deferred_scope_level and level <= deferred_scope_level:
-                deferred_scope_level = 0
-            if REVIEW_DEFERRED_RE.search(earlier):
-                deferred_scope_level = level
-        elif REVIEW_THEMATIC_BREAK_RE.match(earlier):
-            deferred_scope_level = 0
-        elif REVIEW_LABEL_LINE_RE.match(earlier):
-            # A plain, bullet or bold label line (`**Deferred:**`, `- Deferred:`, `Fixed:`) scopes the items under it.
-            label = re.sub(r"[*_`]", "", earlier)
-            marker = REVIEW_DEFERRED_RE.search(label)
-            deferred_scope_level = (
-                7
-                if marker
-                and not REVIEW_DEFER_NEGATED_RE.search(label[: marker.start()])
-                and not REVIEW_DEFER_NEGATED_AFTER_RE.search(label[marker.end() :])
-                else 0
-            )
-        elif deferred_scope_level:
-            in_deferred_scope = True
-        plain = re.sub(r"[*_`]", "", earlier)
-        if REVIEW_DISPOSITION_RE.search(plain) or REVIEW_CLOSED_ANYWHERE_RE.search(
-            plain
-        ):
-            fixed_earlier_keys.append(_finding_key(earlier))
-        deferral = None
-        marker_end = None
-        for found in REVIEW_DEFERRED_RE.finditer(plain):
-            if not (
-                REVIEW_DEFER_NEGATED_RE.search(plain[: found.start()])
-                or REVIEW_DEFER_NEGATED_AFTER_RE.search(plain[found.end() :])
-            ):
-                deferral, marker_end = found, found.end()
-                break
-        closed_here = REVIEW_CLOSED_ANYWHERE_RE.search(plain)
-        if closed_here and deferral:
-            # A deferral line is closed only by a fix verb plus a sha/`rejected:`, never by a bare
-            # `commit <sha>` attribution, a fix cited after the deferral word, or a regression note.
-            closed_here = bool(
-                re.search(
-                    r"\b(?:fix(?:es|ed)?|addressed|resolved)\b", plain, re.IGNORECASE
-                )
-                and not re.search(
-                    r"\b(?:regress\w*|revert\w*|reopen\w*|still|remaining)\b",
-                    plain,
-                    re.IGNORECASE,
-                )
-                and (
-                    closed_here.start() < deferral.start()
-                    or re.search(r"\bfix(?:es|ed)\b", plain, re.IGNORECASE)
-                )
-            )
-        if not (deferral or in_deferred_scope) or (
-            REVIEW_DISPOSITION_RE.search(plain) or closed_here
-        ):
-            continue
-        sevs = _line_severities(earlier, early_heading)
-        if deferral and not sevs:
-            # `Deferred: HIGH race in cache`: the severity word follows the marker.
-            lead = re.match(
-                r"(?:[^:\n]{0,30}:)?[\s:=\-\u2013\u2014(\[*_`]*(?:F?\d+[.:)]?\s+)?("
-                + _REVIEW_SEV
-                + r")\b(?![-\w])(?!\W*0\b)",
-                plain[marker_end:],
-                re.IGNORECASE,
-            )
-            if lead:
-                sevs = {lead.group(1).lower()}
-        sevs &= REVIEW_IMPORTANT
-        key = _finding_key(earlier, deferral.start() if deferral else None, marker_end)
-        marker_led = deferral is not None and not _finding_key(
-            earlier, deferral.start()
-        )
-        if marker_led and any(
-            f and (key == f or key.endswith(" " + f)) for f in fixed_earlier_keys
-        ):
-            continue  # a `Follow-up:` note about a finding already fixed/rejected above
-        if sevs and (not key or key not in closed_keys):
-            undisposed.append((idx + 1, sorted(sevs)[0], earlier.strip()))
-    if unknown_shas:
-        detail = "; ".join(f"line {n}: {sha}" for n, sha in unknown_shas)
-        msg = (
-            f"--review-report {rel} Round {last_round} cites `fixed <sha>` for commit(s) that do not exist "
-            f"in this repository ({detail}); cite the real fixing commit"
-        )
-        raise RuntimeError(msg)
-    if undisposed:
-        detail = "; ".join(
-            f"line {n} [{sev}]: {txt[:80]}" for n, sev, txt in undisposed
-        )
-        declared = ", ".join(str(n) for _, n in opens) or "none"
-        msg = (
-            f"--review-report {rel} Round {last_round} has {len(undisposed)} critical/high/medium/important "
-            f"finding(s) without a trailing `-- fixed <sha>` or `-- rejected: <reason>` disposition ({detail}); "
-            f"the report declares `Open CRITICAL/HIGH/MEDIUM: {declared}`. Fix each finding and re-review, or "
-            "mark it `-- rejected: <reason>`; `deferred:` does not close an important finding, and the "
-            "disposition must be on the same line as the finding"
-        )
-        raise RuntimeError(msg)
-    if len(opens) != 1 or opens[0][0] <= last_start + 1 or opens[0][1] != 0:
-        where = ", ".join(f"line {n} = {v}" for n, v in opens) or "none found"
-        msg = (
-            f"--review-report {rel} needs exactly one `Open CRITICAL/HIGH/MEDIUM: 0` line after the "
-            f"`Round {last_round}` heading (line {last_start + 1}) and Round {last_round} lists 0 undisposed "
-            f"findings; found: {where}. Make the line match the findings"
-        )
-        raise RuntimeError(msg)
+            errors.append(f"{path}: must not match the negated schema")
+    return errors
 
 
-def _validate_review_report(
-    repo_root: Path, report: str, commit_sha: str
-) -> dict[str, str]:
-    """Return {path, sha256, plan_id} for a valid independent-review report, else raise.
+def _strict_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [key for key, _ in pairs]
+    dup = sorted({key for key in keys if keys.count(key) > 1})
+    if dup:
+        msg = f"duplicate key(s) {', '.join(dup)}"
+        raise ValueError(msg)
+    return dict(pairs)
 
-    The report lives at .planning/<PLAN_ID>/reviews/<name>.md in the worktree (git-ignored, so
-    writing it never moves the head), names the full reviewed head sha, the reviewer, and states
-    that no CRITICAL/HIGH/MEDIUM findings remain open.
+
+def _reject_json_constant(name: str) -> Any:
+    msg = f"{name} is not valid JSON"
+    raise ValueError(msg)
+
+
+def _extract_findings_block(
+    rel: str, text: str, commit_sha: str, plan_hint: str
+) -> str:
+    """The body of the one ```json stage1-findings fence in a report; raise when there are 0, 2+ or it is unterminated.
+
+    Only fence lines are inspected; the prose around the block is never parsed.
     """
+    lines = text.splitlines()
+    blocks: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        match = FENCE_RE.match(lines[idx].rstrip("\r"))
+        idx += 1
+        if not match or STAGE1_BLOCK_TAG not in match.group(2):
+            continue
+        marker_run, info = match.group(1), match.group(2).strip()
+        if info != STAGE1_BLOCK_INFO:
+            msg = (
+                f"--review-report {rel} line {idx}: a fence naming `{STAGE1_BLOCK_TAG}` must be exactly "
+                f"```` ```{STAGE1_BLOCK_INFO} ````, got `{info}`"
+            )
+            raise RuntimeError(msg)
+        body: list[str] = []
+        opened = idx
+        while idx < len(lines):
+            line = lines[idx].rstrip("\r")
+            idx += 1
+            close = FENCE_RE.match(line)
+            if (
+                close
+                and close.group(1)[0] == marker_run[0]
+                and len(close.group(1)) >= len(marker_run)
+                and not close.group(2).strip(" \t")
+            ):
+                break
+            body.append(line)
+        else:
+            msg = f"--review-report {rel} line {opened}: the `{STAGE1_BLOCK_INFO}` fence is never closed"
+            raise RuntimeError(msg)
+        blocks.append("\n".join(body))
+    if len(blocks) == 1:
+        return blocks[0]
+    if blocks:
+        msg = (
+            f"--review-report {rel} has {len(blocks)} ```{STAGE1_BLOCK_INFO} blocks; it must contain exactly one "
+            "(remove the extra block, a later round is another entry in `rounds`)"
+        )
+        raise RuntimeError(msg)
+    msg = (
+        f"--review-report {rel} has no ```{STAGE1_BLOCK_INFO} block. Free-text Stage 1 reports (`## Round N` "
+        "sections, `Open CRITICAL/HIGH/MEDIUM: 0` lines) are no longer parsed or accepted. Write a valid skeleton "
+        f"in one step: `{STAGE1_GUARD_CMD} --print-template --head {commit_sha} --review-report {plan_hint}`, then "
+        "list each finding in its `rounds` and record with `--review-report` pointing at that file "
+        "(schema: schemas/stage1_findings.schema.json, docs/pr-shipping-protocol.md)"
+    )
+    raise RuntimeError(msg)
+
+
+def _check_findings_block(
+    rel: str, block: str, commit_sha: str, repo_root: Path | None = None
+) -> dict[str, int]:
+    """Validate the JSON block, compute the open count from it, and raise unless nothing important is open.
+
+    Returns {rounds, findings, open}. Closed means `fixed` (sha must be a commit that is an ancestor of the
+    reviewed head) or `rejected`; `deferred` and `open` leave a critical/high/medium finding open. Each finding
+    id is judged by its latest round, and its severity may not change between rounds.
+    """
+    try:
+        data = json.loads(
+            block,
+            object_pairs_hook=_strict_json_object,
+            parse_constant=_reject_json_constant,
+        )
+    except (ValueError, RecursionError) as exc:
+        msg = f"--review-report {rel}: $: the stage1-findings block is not valid JSON ({exc})"
+        raise RuntimeError(msg) from None
+    problems = _schema_errors(data, STAGE1_SCHEMA, "$", STAGE1_SCHEMA)
+    if problems:
+        shown = "; ".join(problems[:8]) + (
+            f"; ... {len(problems) - 8} more" if len(problems) > 8 else ""
+        )
+        msg = f"--review-report {rel}: the stage1-findings block violates schemas/stage1_findings.schema.json: {shown}"
+        raise RuntimeError(msg)
+    if data["head"] != commit_sha:
+        msg = (
+            f"--review-report {rel}: $.head is {data['head']} but the commit being recorded is {commit_sha}; "
+            "review and record the same head"
+        )
+        raise RuntimeError(msg)
+    problems = []
+    latest: dict[str, tuple[str, dict[str, Any]]] = {}
+    previous_round = 0
+    total = 0
+    for ridx, rnd in enumerate(data["rounds"]):
+        if rnd["round"] <= previous_round:
+            problems.append(
+                f"$.rounds[{ridx}].round: {rnd['round']} must be greater than the previous round {previous_round}"
+            )
+        previous_round = rnd["round"]
+        seen: set[str] = set()
+        for fidx, finding in enumerate(rnd["findings"]):
+            where = f"$.rounds[{ridx}].findings[{fidx}]"
+            total += 1
+            if finding["id"] in seen:
+                problems.append(
+                    f"{where}.id: {finding['id']} is listed twice in round {rnd['round']}"
+                )
+            seen.add(finding["id"])
+            before = latest.get(finding["id"])
+            if before and before[1]["severity"] != finding["severity"]:
+                problems.append(
+                    f"{where}.severity: {finding['id']} was {before[1]['severity']} at {before[0]}; "
+                    "close the old finding as rejected with a reason and open a new id instead of re-rating it"
+                )
+            if (
+                finding["disposition"] == "fixed"
+                and repo_root is not None
+                and not _commit_exists(repo_root, finding["sha"], commit_sha)
+            ):
+                problems.append(
+                    f"{where}.sha: {finding['sha']} is not a commit that is an ancestor of the reviewed head {commit_sha}"
+                )
+            latest[finding["id"]] = (where, finding)
+    open_findings = [
+        (where, f)
+        for where, f in latest.values()
+        if f["severity"] in STAGE1_IMPORTANT and f["disposition"] not in STAGE1_CLOSED
+    ]
+    if problems:
+        msg = f"--review-report {rel}: {'; '.join(problems[:8])}"
+        raise RuntimeError(msg)
+    if open_findings:
+        detail = "; ".join(
+            f"{where} {f['id']} [{f['severity']}] is {f['disposition']}: {f['title'][:60]}"
+            for where, f in open_findings
+        )
+        msg = (
+            f"--review-report {rel} has {len(open_findings)} open critical/high/medium finding(s), computed from "
+            f"the JSON block ({detail}). Fix each and re-review (disposition fixed + sha), or reject it with a "
+            "reason; deferred does not close a critical/high/medium finding"
+        )
+        raise RuntimeError(msg)
+    return {"rounds": len(data["rounds"]), "findings": total, "open": 0}
+
+
+def _resolve_report_path(repo_root: Path, report: str) -> tuple[Path, Path, str]:
+    """(absolute path, path relative to the root, plan id) for a `.planning/<PLAN_ID>/reviews/<file>` report."""
     root = repo_root.resolve()
     candidate = Path(report)
     path = (candidate if candidate.is_absolute() else root / candidate).resolve()
@@ -1310,21 +1002,69 @@ def _validate_review_report(
     if plan_id and parts[1] != plan_id:
         msg = f"--review-report is under PLAN_ID {parts[1]}, but this worktree's PLAN_ID is {plan_id}"
         raise RuntimeError(msg)
+    return path, rel, parts[1]
+
+
+def _findings_template(head: str) -> str:
+    """A valid, empty Stage 1 report skeleton for `head` (prose for humans plus the one JSON block)."""
+    block = {
+        "schema": STAGE1_FORMAT_ID,
+        "head": head,
+        "reviewer": "independent read-only reviewer (edit me)",
+        "rounds": [{"round": 1, "findings": []}],
+    }
+    return (
+        f"# Stage 1 review\n\nProse for humans; the guard never parses it for findings. Only the block below counts.\n"
+        f'Add each finding to `findings` as {{"id": "F1", "severity": "critical|high|medium|low|nit", '
+        f'"title": "...", "disposition": "fixed|rejected|deferred|open", "sha": "<fixed only>", '
+        f'"reason": "<rejected/deferred only>"}}; keep the same id in later rounds.\n\n'
+        f"```{STAGE1_BLOCK_INFO}\n{json.dumps(block, indent=2)}\n```\n"
+    )
+
+
+def _write_findings_template(repo: Path, head: str, report: str) -> str:
+    """Write the skeleton to `report` (refusing to overwrite) and return its repo-relative path."""
+    resolved = _resolve_repo_dirs(repo)
+    if resolved is None:
+        msg = f"Not inside a git repository: {repo}"
+        raise RuntimeError(msg)
+    path, rel, _ = _resolve_report_path(resolved[0], report)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(_findings_template(head))
+    except FileExistsError:
+        msg = f"--review-report {rel} already exists; choose a new file name"
+        raise RuntimeError(msg) from None
+    return str(rel)
+
+
+def _validate_review_report(
+    repo_root: Path, report: str, commit_sha: str
+) -> dict[str, Any]:
+    """Return {path, sha256, plan_id, ...counts} for a valid independent-review report, else raise.
+
+    The report lives at .planning/<PLAN_ID>/reviews/<name>.md in the worktree (git-ignored, so writing it never
+    moves the head) and carries exactly one ```json stage1-findings block naming the full reviewed head. The
+    guard computes the open count from that block; a free-text report is refused with the migration command.
+    """
+    path, rel, plan_id = _resolve_report_path(repo_root, report)
     if not path.is_file():
         msg = f"--review-report {rel} does not exist"
         raise RuntimeError(msg)
-    text = path.read_text(encoding="utf-8", errors="replace")
-    missing = [need for need in (commit_sha, "Reviewer:") if need not in text]
-    if not any(int(found.group(1)) == 0 for found in REVIEW_OPEN_RE.finditer(text)):
-        missing.append(REVIEW_REPORT_REQUIRED_LINES[1])
-    if missing:
-        msg = (
-            f"--review-report {rel} lacks {', '.join(missing)}; it must name the full reviewed head "
-            f"sha and contain the lines {' / '.join(REVIEW_REPORT_REQUIRED_LINES)}"
-        )
+    if path.stat().st_size > STAGE1_MAX_REPORT_BYTES:
+        msg = f"--review-report {rel} is larger than {STAGE1_MAX_REPORT_BYTES} bytes"
         raise RuntimeError(msg)
-    _check_review_findings(str(rel), text, root, commit_sha)
-    return {"path": str(rel), "sha256": _sha256_file(path), "plan_id": parts[1]}
+    text = path.read_text(encoding="utf-8", errors="replace")
+    sibling = rel.with_name(f"{rel.stem}.json{rel.suffix or '.md'}")
+    block = _extract_findings_block(str(rel), text, commit_sha, str(sibling))
+    counts = _check_findings_block(str(rel), block, commit_sha, repo_root.resolve())
+    return {
+        "path": str(rel),
+        "sha256": _sha256_file(path),
+        "plan_id": plan_id,
+        **counts,
+    }
 
 
 def _record_receipt(
@@ -2871,7 +2611,17 @@ def main() -> int:
     parser.add_argument(
         "--review-report",
         default="",
-        help="Stage 1: independent review report at .planning/<PLAN_ID>/reviews/<file> naming the head sha",
+        help="Stage 1: review report at .planning/<PLAN_ID>/reviews/<file> holding one ```json stage1-findings block (see --print-template)",
+    )
+    parser.add_argument(
+        "--print-template",
+        action="store_true",
+        help="Print a valid empty Stage 1 report skeleton for --head (default: --ref); with --review-report, write it there instead (never overwrites)",
+    )
+    parser.add_argument(
+        "--head",
+        default="",
+        help="Full 40-hex head sha for --print-template (default: resolve --ref)",
     )
     parser.add_argument(
         "--check-push",
@@ -2889,6 +2639,38 @@ def main() -> int:
     if args.self_check:
         checks = _run_self_check(args.check_hooks_json)
         sys.stdout.write(json.dumps({"ok": True, "checks": checks}) + "\n")
+        return 0
+
+    if args.print_template:
+        try:
+            head = args.head
+            if not head:
+                resolved = _resolve_repo_dirs(Path(args.repo))
+                target = (
+                    _resolve_target_commit(resolved[0], args.ref) if resolved else None
+                )
+                if target is None:
+                    msg = (
+                        f"Could not resolve commit for ref '{args.ref}' in {args.repo}"
+                    )
+                    raise RuntimeError(msg)
+                head = target[0]
+            if not re.fullmatch(r"[0-9a-f]{40}", head):
+                msg = f"--head must be a full 40-hex sha, got {head!r}"
+                raise RuntimeError(msg)
+            if args.review_report:
+                written = _write_findings_template(
+                    Path(args.repo), head, args.review_report
+                )
+                sys.stdout.write(
+                    json.dumps({"ok": True, "review_report": written, "head": head})
+                    + "\n"
+                )
+            else:
+                sys.stdout.write(_findings_template(head))
+        except RuntimeError as exc:
+            sys.stderr.write(json.dumps({"ok": False, "error": str(exc)}) + "\n")
+            return 1
         return 0
 
     if args.record and args.verify:
