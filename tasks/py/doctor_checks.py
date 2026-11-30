@@ -3445,7 +3445,10 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     """The shipping protocol is enforced, not just documented (docs/pr-shipping-protocol.md)."""
     errors: list[str] = []
     hk_text = (repo_root / "hk.pkl").read_text(encoding="utf-8")
-    pre_push = hk_text.split('["pre-push"]', 1)[-1].split('["post-merge"]', 1)[0]
+    # The pre-push steps live in `prePushSteps` (hk.pkl parity guard), ahead of the hook.
+    pre_push = hk_text.split("local const prePushSteps", 1)[-1].split(
+        '["post-merge"]', 1
+    )[0]
     if '["review-receipts"]' not in pre_push or '"--check-push"' not in pre_push:
         errors.append(
             "ship-protocol: hk.pkl pre-push lacks the review-receipts step (agy-code-review-guard.py --check-push)"
