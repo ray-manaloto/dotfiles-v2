@@ -295,3 +295,15 @@ def test_a_timeout_keeps_the_partial_stream(repo, fake_bin):
     assert proc.returncode == 4 and "timed out" in proc.stderr
     raw = report_file(repo, "stage1.md.round1.stream.jsonl")
     assert raw.exists() and '"subtype": "init"' in raw.read_text()
+
+
+def test_an_unreadable_prompt_file_is_bad_input(repo, fake_bin):
+    proc, seen = run_task(repo, fake_bin, "good", prompt_file=str(repo / "missing.md"))
+    assert proc.returncode == 2 and "cannot read --prompt-file" in proc.stderr
+    assert seen is None
+
+
+def test_the_prompt_lists_each_commit_with_its_files(repo, fake_bin):
+    proc, seen = run_task(repo, fake_bin, "good")
+    assert proc.returncode == 0, proc.stderr
+    assert "M\ta.txt" in seen["prompt"]

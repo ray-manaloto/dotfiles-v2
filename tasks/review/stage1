@@ -2,7 +2,7 @@
 #MISE description="Headless read-only Stage 1 review with claude -p on the subscription; writes .planning/<PLAN_ID>/reviews/<file> and fails unless it holds a json stage1-findings block"
 #USAGE flag "--head <ref>" default="HEAD" help="Committed revision to review (commit first; the report is bound to its sha)"
 #USAGE flag "--base <ref>" default="origin/main" help="Diff base; the review covers merge-base(base, head)...head"
-#USAGE flag "--round <n>" default="1" help="Review round; round 2+ appends to the existing --out report and keeps earlier rounds unchanged"
+#USAGE flag "--round <n>" default="1" help="Review round; round 2+ rewrites the --out report with the new reply, whose block must keep every earlier round unchanged (earlier prose is replaced)"
 #USAGE flag "--out <file>" default="stage1.md" help="Report file name under .planning/<PLAN_ID>/reviews/"
 #USAGE flag "--plan-id <id>" help="Plan id (default: PLAN_ID from the worktree's mise.local.toml)"
 #USAGE flag "--prompt-file <path>" help="Extra reviewer instructions (focus areas, slices)"

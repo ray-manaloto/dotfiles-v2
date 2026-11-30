@@ -96,6 +96,13 @@ def resolve_commit(repo: Path, ref: str) -> str:
     return sha
 
 
+def read_text(path: Path, what: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Fail(2, f"cannot read {what} {path}: {exc}") from exc
+
+
 def report_path(repo: Path, plan_id: str, out: str) -> Path:
     """The report must sit at <repo>/.planning/<PLAN_ID>/reviews/<file> (what --record accepts)."""
     if not PLAN_ID_RE.fullmatch(plan_id):
@@ -130,7 +137,7 @@ def parse_block(body: str) -> dict[str, Any]:
 def read_existing(path: Path) -> dict[str, Any] | None:
     if not path.exists():
         return None
-    blocks = extract_blocks(path.read_text(encoding="utf-8"))
+    blocks = extract_blocks(read_text(path, "existing report"))
     if len(blocks) != 1:
         raise Fail(
             2, f"existing report {path} must hold exactly one stage1-findings block"
@@ -407,7 +414,7 @@ def run(args: argparse.Namespace) -> int:
         # A new round reviews the current head; earlier rounds stay as they were.
         existing_data = dict(existing_data, head=head)
     extra = (
-        Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else ""
+        read_text(Path(args.prompt_file), "--prompt-file") if args.prompt_file else ""
     )
     skeleton = template(Path(args.guard), head, repo)
     existing_text = None
@@ -423,7 +430,11 @@ def run(args: argparse.Namespace) -> int:
             "Read the changed files, or pass --prompt-file with a slice to review.)\n"
             + stat
         )
-    log = git(repo, "log", "--no-color", "--format=%H %s", f"{base}..{head}")
+    # Each commit with the files it changed, so a reviewer confirming a fix can cite the commit
+    # that touched the finding's file (the guard checks that binding).
+    log = git(
+        repo, "log", "--no-color", "--name-status", "--format=%H %s", f"{base}..{head}"
+    )
     checkout_is_head = git(repo, "rev-parse", "HEAD") == head and not git(
         repo, "status", "--porcelain", "--untracked-files=no"
     )

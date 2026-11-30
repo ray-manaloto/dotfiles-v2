@@ -27,6 +27,7 @@ _spec.loader.exec_module(hint)
 RO = "--allowedTools 'Read,Grep,Glob'"
 NO_MSG = "--disallowedTools SendUserMessage,Edit,Write"
 STREAM = "--output-format stream-json --verbose"
+TOOLS = "--tools Read,Grep,Glob --strict-mcp-config"
 
 CASES = [
     # (id, command, expected reason or None)
@@ -58,15 +59,16 @@ CASES = [
     (
         "rules-with-spaces",
         f"claude -p {STREAM} --allowedTools Read 'Bash(git diff:*)' {NO_MSG} < review.md",
-        None,
+        "no-allowlist",
     ),
     ("abs-path", f"/opt/bin/claude -p {RO} -- 'code review please'", "no-disallow"),
     (
         "good-recipe",
-        f"claude -p --model opus {STREAM} {RO} {NO_MSG} < review-prompt.md",
+        f"claude -p --model opus {STREAM} {TOOLS} {NO_MSG} < review-prompt.md",
         None,
     ),
-    ("good-dashdash", f"claude -p {STREAM} {NO_MSG} -- 'review it'", None),
+    ("deny-list-only", f"claude -p {STREAM} {NO_MSG} -- 'review it'", "no-allowlist"),
+    ("tools-allowlist", f"claude -p {STREAM} {TOOLS} -- 'review it'", None),
     ("wrapper", "mise run review:stage1 --head abc --round 2", None),
     ("not-a-review", "claude -p --model haiku 'say hi' </dev/null", None),
     ("interactive", "claude --model opus 'review my code'", None),
@@ -92,7 +94,8 @@ def test_hint_is_non_blocking_and_names_the_task(harness: str) -> None:
 
 
 def test_quiet_for_the_recommended_recipe() -> None:
-    payload = {"tool_input": {"command": CASES[5][1]}}
+    good = next(c[1] for c in CASES if c[0] == "good-recipe")
+    payload = {"tool_input": {"command": good}}
     assert hint.run_hook(json.dumps(payload), "claude") == {}
 
 

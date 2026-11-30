@@ -995,8 +995,9 @@ def _claude_segments(command: str) -> list[list[str]]:
     return out
 
 
-def _review_flags(seg: list[str]) -> tuple[str, bool, str]:
-    """(disallowed tool values, prompt swallowed by a variadic flag, output format)."""
+def _review_flags(seg: list[str]) -> tuple[str | None, str, bool, str]:
+    """(--tools values or None, disallowed values, prompt swallowed by a variadic flag, format)."""
+    tools: str | None = None
     disallowed = ""
     swallowed = False
     fmt = "text"
@@ -1014,6 +1015,8 @@ def _review_flags(seg: list[str]) -> tuple[str, bool, str]:
                 k += 1
             if name.startswith("--disallowed"):
                 disallowed += " " + " ".join(vals)
+            elif name == "--tools":
+                tools = (tools or "") + " " + " ".join(vals)
             # The prompt eaten as a tool rule: a second value at the very end, or any later
             # value that reads like prose rather than a rule such as `Bash(git diff:*)`.
             if len(vals) > 1 and (
@@ -1024,7 +1027,7 @@ def _review_flags(seg: list[str]) -> tuple[str, bool, str]:
         if name == "--output-format":
             fmt = inline or (seg[k + 1] if k + 1 < len(seg) else "")
         k += 1
-    return disallowed, swallowed, fmt
+    return tools, disallowed, swallowed, fmt
 
 
 def find_raw_claude_review(command: str) -> str | None:
@@ -1036,30 +1039,39 @@ def find_raw_claude_review(command: str) -> str | None:
       claude parses it as a tool rule (prop-6dfc7641ae4d).
     * "text-output": the run keeps only the final message, which is often a pointer
       (prop-52f05b2fa8d2); stream-json keeps every assistant text block.
+    * "no-allowlist": only a deny list; tools the user allows in settings (Artifact,
+      SendMessage, MCP tools) still reach the reviewer. `--tools Read,Grep,Glob` is an allowlist.
     """
     if "review:stage1" in command or not CLAUDE_PRINT_RE.search(command):
         return None
     if not REVIEW_WORD_RE.search(command):
         return None
     for seg in _claude_segments(command):
-        disallowed, swallowed, fmt = _review_flags(seg)
-        if "SendUserMessage" not in disallowed:
+        tools, disallowed, swallowed, fmt = _review_flags(seg)
+        allowlisted = tools is not None and "SendUserMessage" not in tools
+        if not allowlisted and "SendUserMessage" not in disallowed:
             return "no-disallow"
         if swallowed:
             return "variadic-prompt"
         if fmt != "stream-json":
             return "text-output"
+        if tools is None:
+            return "no-allowlist"
     return None
 
 
 def claude_review_hint_text(reason: str) -> str:
     why = {
-        "no-disallow": "SendUserMessage is not in --disallowedTools, so the reviewer can send "
+        "no-disallow": "neither --tools nor --disallowedTools keeps SendUserMessage out, so the "
+        "reviewer can send "
         "the report as a message and print only a pointer",
         "variadic-prompt": "the prompt comes after a variadic --allowedTools/--disallowedTools "
         "value list, so claude reads it as a tool rule",
         "text-output": "the output format keeps only the final message, which is often a "
         "pointer such as 'I sent you the report'",
+        "no-allowlist": "it only denies tools, so tools your settings allow (Artifact, "
+        "SendMessage, MCP tools) still reach the reviewer; `--tools Read,Grep,Glob "
+        "--strict-mcp-config` is an allowlist",
     }[reason]
     return (
         f"{HOOK_KEY}: this looks like a hand-rolled headless `claude -p` review, and {why}. "
