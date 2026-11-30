@@ -344,8 +344,14 @@ def disk_health_conf() -> dict[str, int]:
         pairs = (
             line.split("=", 1) for line in lines if line.strip() and line[0] != "#"
         )
-        conf = {key.strip(): int(value) for key, value in pairs}
-        return {k: conf[k] for k in ("NVME_MEDIA_ERRORS_BASELINE", "SCRUTINY_PORT")}
+        conf = {key.strip(): value for key, value in pairs}
+        out: dict[str, int] = {}
+        for key in ("NVME_MEDIA_ERRORS_BASELINE", "SCRUTINY_PORT"):
+            # Same rule as hw-watch: 1 to 18 ASCII digits, so both consumers agree.
+            if not re.fullmatch(r"[0-9]{1,18}", conf[key]):
+                raise ValueError(f"{key} must be 1 to 18 ASCII digits: {conf[key]!r}")
+            out[key] = int(conf[key])
+        return out
     except (OSError, ValueError, KeyError) as error:
         raise ValueError(f"cannot read {DISK_HEALTH_CONF}: {error!r}") from error
 

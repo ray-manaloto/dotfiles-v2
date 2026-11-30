@@ -413,6 +413,24 @@ def test_disk_health_baseline_is_config_not_code(
         pc_stack_doctor.disk_health_conf()
 
 
+@pytest.mark.parametrize("baseline", ["-1", "abc", "", "1_0", " 5", "9" * 19, "٣"])
+def test_disk_health_conf_rejects_what_hw_watch_rejects(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    baseline: str,
+) -> None:
+    conf = _conf(tmp_path, baseline=baseline)
+    monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", conf)
+    with pytest.raises(ValueError, match="cannot read"):
+        pc_stack_doctor.disk_health_conf()
+    ok = _conf(tmp_path, baseline="9" * 18)
+    monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", ok)
+    assert (
+        pc_stack_doctor.disk_health_conf()["NVME_MEDIA_ERRORS_BASELINE"] == 10**18 - 1
+    )
+
+
 @pytest.mark.parametrize(
     ("errors", "ok"), [("2455", True), ("100", True), ("2456", False)]
 )
