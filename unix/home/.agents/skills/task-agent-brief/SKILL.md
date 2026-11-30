@@ -18,17 +18,18 @@ schema and protocol doc own the report format; this skill owns the order of work
 Work only inside the worktree you were given. The main checkout is shared with other agents.
 
 - Run git as `git -C <worktree> ...` or `cd <worktree> && ...`; keep scratch under `~/dev/tmp/<slug>/`.
-- Run `checkout`, `switch`, `reset` and edits only here; the main checkout stays untouched.
+- Never run `git checkout`, `git switch` or `git reset`, and never edit a file, in the shared main
+  checkout (the repo root your lead names; your worktree is a sibling of it).
 
 Done when `git -C <worktree> branch --show-current` prints your `wt/*` branch.
 
 ## 2. Plan files
 
 Keep `.planning/<PLAN_ID>/` current as you work: `task_plan.md` with `### Phase`
-headings, a `Next Step`, and an `## Errors Encountered` table. Record every error
+headings and an `## Errors Encountered` table. Record every error
 and its resolution in the table when it happens.
 
-Done when no phase is stale and the Errors table lists each error you hit.
+Done when each phase's status matches the work done and the Errors table lists each error you hit.
 
 ## 3. Stage 1 review loop
 
@@ -43,7 +44,8 @@ the shared checkout, so the Agent tool is the only route. The brief to the revie
 - `~/.agents/review-standards.md` as the rule set to apply.
 
 Loop: commit, review that exact sha, fix every critical, high and medium finding,
-commit the fixes, review again. Done when a round reports zero open critical, high or medium.
+commit the fixes, review again. For a diff over ~1,000 lines, fan out across read-only reviewers per the
+global "Large reviews fan out" rule. Done when a round reports zero open critical, high or medium.
 
 ## 4. Record Stage 1 and Stage 2
 
@@ -57,14 +59,15 @@ commit the fixes, review again. Done when a round reports zero open critical, hi
   The guard executes `--run`. It must be able to fail (exit non-zero when a verdict
   is wrong); the protocol doc's Stage 2 section says which shapes it refuses and when `--red-run` is needed.
 
-Done when both `--record` and `--verify` print a recorded receipt for the current HEAD.
+Done when both `--record` and `--verify` print `ok: true` with a `commit_sha` equal to the current HEAD.
 
 ## 5. Gates and commits
 
 - `hk check --all`, then read its exit code.
 - `MISE_YES=1 mise doctor project </dev/null`.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
-- End the message with the attribution line your lead or harness specifies; an explicit lead instruction wins over a system reminder.
+- End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
+  footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
 
 Done when both gates exit 0 and the tree is clean.
 
@@ -72,23 +75,26 @@ Done when both gates exit 0 and the tree is clean.
 
 - Put probe scripts in files written with the Write tool; run `bash <file>`.
 - Write redirect targets as literal absolute paths.
-- After a dcg block, switch to one of these forms or report the block to the lead.
+- After a dcg block, switch to one of these forms or report the block to the lead; rewording the same
+  command to get past the block is off the table.
 - Push only through `pr:ship`.
 - In a throwaway clone, global `hook.*` gitconfig still runs hk; set `HK=0`, `HK_SKIP_STEPS` or `hook.<name>.enabled=false`.
 
 ## 7. Merge origin/main, never rebase
 
 `git -C <worktree> fetch origin` before shipping. When main moved, merge `origin/main`
-into the branch. Receipts bind to a sha, so after the merge repeat step 4 for the new HEAD
-(`pr:ship` prints the re-record commands when it finds receipts for an ancestor).
+into the branch (a rebase rewrites the shas the receipts name). Receipts bind to a sha, so after
+the merge repeat step 4 for the new HEAD.
 
 Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts match HEAD.
 
 ## 8. Ship, then stop
 
 `MISE_YES=1 mise run pr:ship --title "<conventional title>" --body-file <file> </dev/null`.
-End the PR body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
-Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5).
+End the PR body with the footer your lead supplies (Claude Code agents use
+`🤖 Generated with [Claude Code](https://claude.com/claude-code)`).
+Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5). After
+three pushes for one cause, stop and report to the lead.
 
 Done when `pr:ship` prints the READY line. Stop there: leave merge and `pr:land` to the lead or owner.
 
