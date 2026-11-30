@@ -119,3 +119,57 @@ def test_archive_install_failures_never_raise(tmp_path, monkeypatch) -> None:
     assert digest != bad_digest
     rc, out = lib.agy_install_archive("agy", bad.as_uri(), bad_digest, tmp_path)
     assert rc != 0 and "extract failed" in out
+
+
+def _stub_agy_only(lib, monkeypatch, runs: list[list[str]], state) -> None:
+    monkeypatch.setattr(
+        lib, "_bin", lambda name, home: "agy" if name == "agy" else None
+    )
+    monkeypatch.setattr(lib, "_json", state)
+
+    def fake_run(argv, timeout=180):
+        runs.append(list(argv))
+        return 0, ""
+
+    monkeypatch.setattr(lib, "_run", fake_run)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"archive": "https://example.test/p.zip"},
+        {"archive": "https://example.test/p.zip", "sha256": "abc"},
+        {"sha256": "0" * 64},
+    ],
+)
+def test_sync_rejects_malformed_agy_archive_instead_of_stringifying_it(
+    tmp_path, monkeypatch, target
+) -> None:
+    """#271 F1: a bad archive object must FAIL with the manifest error, never reach `agy plugin install <dict>`."""
+    lib = _lib()
+    runs: list[list[str]] = []
+    _stub_agy_only(lib, monkeypatch, runs, lambda argv: [])
+    log = lib.sync({"agy": {"plugins": {"p": target}}}, tmp_path)
+    assert lib.sync_failed(log), log
+    assert any("archive needs an https url" in ln for ln in log), log
+    assert not [r for r in runs if "install" in r], runs
+
+
+def test_unreadable_state_fails_the_harness_instead_of_reinstalling(
+    tmp_path, monkeypatch
+) -> None:
+    """A failed `plugin list` used to read as 'nothing installed' and re-run every install."""
+    lib = _lib()
+    runs: list[list[str]] = []
+
+    def boom(argv):
+        raise lib.StateError("agy plugin list failed: rc=1")
+
+    _stub_agy_only(lib, monkeypatch, runs, boom)
+    target = "https://github.com/ray-manaloto/skills"
+    log = lib.sync({"agy": {"plugins": {"skills": target}}}, tmp_path)
+    assert lib.sync_failed(log), log
+    assert any("cannot read agy plugin state" in ln for ln in log), log
+    assert not [r for r in runs if "install" in r], runs
+    errs = lib.check({"agy": {"plugins": {"skills": target}}}, tmp_path)
+    assert any("cannot read agy plugin state" in e for e in errs), errs

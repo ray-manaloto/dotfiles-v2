@@ -10,4 +10,6 @@ if [[ ${MISE_OFFLINE:-0} == "1" || ${MISE_OFFLINE:-false} == "true" || ${CI:-fal
 	exit 0
 fi
 lib="$(cd "$(dirname "$0")/../.." && pwd)/lib/reviewer_plugins.py"
-python3 -I -B "${lib}" sync || echo "WARN: reviewer-plugins sync reported errors" >&2
+# A failed install or unreadable plugin state must fail the task (never `|| echo WARN`): the sync
+# prints each FAIL line and exits non-zero, and bootstrap surfaces that status.
+exec python3 -I -B "${lib}" sync

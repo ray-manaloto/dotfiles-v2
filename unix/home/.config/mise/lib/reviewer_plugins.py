@@ -26,7 +26,9 @@ import time
 import urllib.request
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 MISE_DIR = Path(__file__).resolve().parent.parent
 MANIFEST = MISE_DIR / "assets" / "reviewer-plugins.json"
@@ -137,14 +139,32 @@ def sync_failed(log: list[str]) -> bool:
     return any(ln.startswith((FAIL, "MANUAL")) for ln in log)
 
 
+class StateError(Exception):
+    """A harness CLI state read failed. Never read it as "nothing installed"."""
+
+
 def _json(argv: list[str]) -> object:
     rc, out = _run(argv)
+    label = " ".join(Path(argv[0]).name.split() + argv[1:3])
     if rc != 0:
-        return None
+        raise StateError(f"{label} failed: rc={rc} {out.strip()[-160:]}".rstrip())
     try:
         return json.loads(out)
-    except json.JSONDecodeError:
-        return None
+    except json.JSONDecodeError as exc:
+        raise StateError(f"{label} returned invalid JSON: {exc}") from exc
+
+
+def _parallel(jobs: list[Callable[[], object]]) -> list[object]:
+    """Run independent jobs concurrently; results keep job order, exceptions are returned."""
+
+    def guarded(job: Callable[[], object]) -> object:
+        try:
+            return job()
+        except StateError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+        return list(pool.map(guarded, jobs))
 
 
 def _bin(name: str, home: Path) -> str | None:
@@ -175,7 +195,15 @@ def _dead_mise_shim(path: str, name: str) -> bool:
 
 def claude_state(claude: str) -> tuple[set[str], set[str]]:
     """(installed+enabled user plugin ids, marketplace names)."""
-    rows = _json([claude, "plugin", "list", "--json"])
+    rows, mps = _parallel(
+        [
+            lambda: _json([claude, "plugin", "list", "--json"]),
+            lambda: _json([claude, "plugin", "marketplace", "list", "--json"]),
+        ]
+    )
+    for part in (rows, mps):
+        if isinstance(part, StateError):
+            raise part
     plugins = {
         str(r.get("id"))
         for r in (rows if isinstance(rows, list) else [])
@@ -183,7 +211,6 @@ def claude_state(claude: str) -> tuple[set[str], set[str]]:
         and r.get("enabled") is not False
         and r.get("scope") in (None, "user")
     }
-    mps = _json([claude, "plugin", "marketplace", "list", "--json"])
     names = {
         str(m.get("name"))
         for m in (mps if isinstance(mps, list) else [])
@@ -243,11 +270,17 @@ def codex_state(codex: str) -> tuple[set[str], set[str]]:
     installed: set[str] = set()
     # Remote marketplaces are absent from `marketplace list`, and the unfiltered `plugin list` omits
     # the desktop app's openai-curated, so query each marketplace by name, remote ones included.
-    for argv in [
-        ["plugin", "list", "-m", mp, "--json"]
-        for mp in sorted(names | set(CODEX_REMOTE_MARKETPLACES))
-    ]:
-        data = _json([codex, *argv])
+    # The per-marketplace reads are independent, so they run concurrently.
+    market_names = sorted(names | set(CODEX_REMOTE_MARKETPLACES))
+    reads = _parallel(
+        [
+            (lambda mp=mp: _json([codex, "plugin", "list", "-m", mp, "--json"]))
+            for mp in market_names
+        ]
+    )
+    for data in reads:
+        if isinstance(data, StateError):
+            raise data
         for p in (data.get("installed") or []) if isinstance(data, dict) else []:
             if (
                 isinstance(p, dict)
@@ -487,6 +520,73 @@ def default_roots(home: Path) -> list[Path]:
 # --- sync / check -------------------------------------------------------------------------
 
 
+def _harness_bins(manifest: dict, home: Path) -> dict[str, str]:
+    return {
+        name: path
+        for name in ("claude", "codex", "agy")
+        if name in manifest and (path := _bin(name, home))
+    }
+
+
+def _read_states(bins: dict[str, str]) -> dict[str, Any]:
+    """Every harness's live state (or its StateError), read concurrently."""
+    readers = {"claude": claude_state, "codex": codex_state, "agy": agy_state}
+    names = list(bins)
+    results = _parallel([(lambda n=n: readers[n](bins[n])) for n in names])
+    return dict(zip(names, results, strict=True))
+
+
+def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
+    plugins, mps = state
+    log: list[str] = []
+    for name, src in _marketplaces(spec, host).items():
+        if name not in mps:
+            rc, out = _run([claude, "plugin", "marketplace", "add", src])
+            log.append(_result(f"claude marketplace add {src}", rc, out))
+    for pid in spec.get("plugins", []):
+        if pid not in plugins and _applies(spec, pid, host):
+            rc, out = _run([claude, "plugin", "install", pid])
+            log.append(_result(f"claude plugin install {pid}", rc, out))
+    return log
+
+
+def _sync_codex(spec: dict, host: dict, codex: str, state: Any) -> list[str]:
+    installed, mps = state
+    log: list[str] = []
+    for name, src in _marketplaces(spec, host).items():
+        if name not in mps:
+            rc, out = _run([codex, "plugin", "marketplace", "add", src])
+            log.append(_result(f"codex marketplace add {src}", rc, out))
+    for pid in spec.get("plugins", []):
+        if pid not in installed and _applies(spec, pid, host):
+            rc, out = _run([codex, "plugin", "add", pid])
+            log.append(_result(f"codex plugin add {pid}", rc, out))
+    return log
+
+
+def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
+    log: list[str] = []
+    for name, target in spec.get("plugins", {}).items():
+        if name in state or not _applies(spec, name, host):
+            continue
+        # sync is reachable without doctor validation: a malformed target must FAIL with its
+        # manifest error, never reach `agy plugin install <stringified dict>` (#271 F1).
+        errs = agy_target_errors(name, target)
+        if errs:
+            log.extend(f"{FAIL}{err}" for err in errs)
+            continue
+        archive = agy_archive_spec(target)
+        if archive:
+            with tempfile.TemporaryDirectory(prefix="agy-plugin-") as tmp:
+                rc, out = agy_install_archive(agy, *archive, Path(tmp))
+            label = f"agy plugin install {name} (archive)"
+        else:
+            rc, out = _run([agy, "plugin", "install", str(target)])
+            label = f"agy plugin install {target}"
+        log.append(_result(label, rc, out))
+    return log
+
+
 def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]:
     log = [
         f"{FAIL}{harness}: {err}"
@@ -496,45 +596,19 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
     if log:
         return log
     host = _platform(home)
-    claude = _bin("claude", home)
-    if claude and "claude" in manifest:
-        spec = manifest["claude"]
-        plugins, mps = claude_state(claude)
-        for name, src in _marketplaces(spec, host).items():
-            if name not in mps:
-                rc, out = _run([claude, "plugin", "marketplace", "add", src])
-                log.append(_result(f"claude marketplace add {src}", rc, out))
-        for pid in spec.get("plugins", []):
-            if pid not in plugins and _applies(spec, pid, host):
-                rc, out = _run([claude, "plugin", "install", pid])
-                log.append(_result(f"claude plugin install {pid}", rc, out))
-    codex = _bin("codex", home)
-    if codex and "codex" in manifest:
-        spec = manifest["codex"]
-        installed, mps = codex_state(codex)
-        for name, src in _marketplaces(spec, host).items():
-            if name not in mps:
-                rc, out = _run([codex, "plugin", "marketplace", "add", src])
-                log.append(_result(f"codex marketplace add {src}", rc, out))
-        for pid in spec.get("plugins", []):
-            if pid not in installed and _applies(spec, pid, host):
-                rc, out = _run([codex, "plugin", "add", pid])
-                log.append(_result(f"codex plugin add {pid}", rc, out))
-    agy = _bin("agy", home)
-    if agy and "agy" in manifest:
-        have = agy_state(agy)
-        spec = manifest["agy"]
-        for name, target in spec.get("plugins", {}).items():
-            if name not in have and _applies(spec, name, host):
-                archive = agy_archive_spec(target)
-                if archive:
-                    with tempfile.TemporaryDirectory(prefix="agy-plugin-") as tmp:
-                        rc, out = agy_install_archive(agy, *archive, Path(tmp))
-                    label = f"agy plugin install {name} (archive)"
-                else:
-                    rc, out = _run([agy, "plugin", "install", str(target)])
-                    label = f"agy plugin install {target}"
-                log.append(_result(label, rc, out))
+    bins = _harness_bins(manifest, home)
+    states = _read_states(bins)
+    syncers = {"claude": _sync_claude, "codex": _sync_codex, "agy": _sync_agy}
+    jobs: list[Callable[[], list[str]]] = []
+    for name, state in states.items():
+        if isinstance(state, StateError):
+            log.append(f"{FAIL}cannot read {name} plugin state: {state}")
+            continue
+        jobs.append(lambda n=name, st=state: syncers[n](manifest[n], host, bins[n], st))
+    # Harnesses are independent; installs inside one harness stay sequential.
+    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+        for lines in pool.map(lambda job: job(), jobs):
+            log.extend(lines)
     if plugins_only:
         return log
     repowise = _bin("repowise", home)
@@ -610,45 +684,36 @@ def check(
     if errors:
         return errors
     host = _platform(home)
-    claude = _bin("claude", home)
-    if claude and "claude" in manifest:
-        spec = manifest["claude"]
-        plugins, mps = claude_state(claude)
+    bins = _harness_bins(manifest, home)
+    states = _read_states(bins)
+    for name in ("claude", "codex", "agy"):
+        if name not in states:
+            continue
+        state = states[name]
+        if isinstance(state, StateError):
+            errors.append(f"cannot read {name} plugin state: {state}")
+            continue
+        spec = manifest[name]
+        if name == "agy":
+            errors += [
+                f"agy plugin missing/disabled: {n}"
+                for n in spec.get("plugins", {})
+                if n not in state and _applies(spec, n, host)
+            ]
+            continue
+        have, mps = state
         errors += [
-            f"claude marketplace missing: {name}"
-            for name in _marketplaces(spec, host)
-            if name not in mps
+            f"{name} marketplace missing: {m}"
+            for m in _marketplaces(spec, host)
+            if m not in mps
         ]
         errors += [
-            f"claude plugin missing/disabled: {p}"
+            f"{name} plugin missing/disabled: {p}"
             for p in spec.get("plugins", [])
-            if p not in plugins and _applies(spec, p, host)
+            if p not in have and _applies(spec, p, host)
         ]
-        if require_connected and not plugins_only:
+        if name == "claude" and require_connected and not plugins_only:
             errors += mcp_connection_errors(manifest, home)
-    codex = _bin("codex", home)
-    if codex and "codex" in manifest:
-        spec = manifest["codex"]
-        installed, mps = codex_state(codex)
-        errors += [
-            f"codex marketplace missing: {name}"
-            for name in _marketplaces(spec, host)
-            if name not in mps
-        ]
-        errors += [
-            f"codex plugin missing/disabled: {p}"
-            for p in spec.get("plugins", [])
-            if p not in installed and _applies(spec, p, host)
-        ]
-    agy = _bin("agy", home)
-    if agy and "agy" in manifest:
-        spec = manifest["agy"]
-        have = agy_state(agy)
-        errors += [
-            f"agy plugin missing/disabled: {n}"
-            for n in spec.get("plugins", {})
-            if n not in have and _applies(spec, n, host)
-        ]
     if _bin("opencode", home) and "opencode" in manifest:
         spec = manifest["opencode"]
         config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")

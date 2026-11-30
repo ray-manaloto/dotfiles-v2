@@ -1,0 +1,288 @@
+"""pc:sync / vm:sync guards, the flock helper, and the scoped bootstrap contract."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+MISE = ROOT / "unix/home/.config/mise"
+FLOCK_EXEC = MISE / "lib/flock_exec.py"
+PC_SYNC = ROOT / "tasks/pc/sync"
+VM_SYNC = ROOT / "tasks/vm/sync"
+
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+}
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        check=True,
+        text=True,
+        capture_output=True,
+        env={**os.environ, **GIT_ENV},
+    ).stdout.strip()
+
+
+def commit(repo: Path, name: str) -> str:
+    (repo / name).write_text(name)
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", name)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
+    """$HOME/dev/dotfiles-v2 cloned from a bare origin whose main has two commits."""
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    git(seed, "init", "-q", "-b", "main")
+    commit(seed, "one")
+    bare = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(seed), str(bare)],
+        check=True,
+        env={**os.environ, **GIT_ENV},
+    )
+    git(seed, "remote", "add", "origin", str(bare))
+    dest = tmp_path / "dev/dotfiles-v2"
+    dest.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "clone", "-q", str(bare), str(dest)],
+        check=True,
+        env={**os.environ, **GIT_ENV},
+    )
+    commit(seed, "two")
+    git(seed, "push", "-q", "origin", "main")
+    return dest
+
+
+def stubs(tmp_path: Path, **bodies: str) -> Path:
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    for name, body in bodies.items():
+        stub = bindir / name
+        stub.write_text(f"#!/bin/sh\n{body}\n")
+        stub.chmod(0o755)
+    return bindir
+
+
+def run_payload(
+    script: str, tmp_path: Path, bindir: Path, **env: str
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "-euo", "pipefail"],
+        input=script,
+        text=True,
+        capture_output=True,
+        env={
+            **os.environ,
+            **GIT_ENV,
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+            "PATH": f"{bindir}:{os.environ['PATH']}",
+            **env,
+        },
+    )
+
+
+def pc_payload() -> str:
+    return PC_SYNC.read_text().split("<<'REMOTE'\n", 1)[1].removesuffix("REMOTE\n")
+
+
+def vm_payload() -> str:
+    return VM_SYNC.read_text().split("<<'GUEST'\n", 1)[1].split("\nGUEST\n", 1)[0]
+
+
+# --- flock_exec -------------------------------------------------------------------------------
+
+
+def flock_run(tmp_path: Path, *args: str, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(FLOCK_EXEC), *args],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "XDG_STATE_HOME": str(tmp_path / "state")},
+        **kw,
+    )
+
+
+def test_flock_exec_runs_command_and_passes_status(tmp_path: Path) -> None:
+    ok = flock_run(tmp_path, "t", "--", "sh", "-c", "echo ran; exit 7")
+    assert ok.returncode == 7 and ok.stdout.strip() == "ran"
+
+
+def test_flock_exec_busy_returns_75_while_holder_runs(tmp_path: Path) -> None:
+    holder = subprocess.Popen(
+        [sys.executable, "-I", "-B", str(FLOCK_EXEC), "t", "--", "sleep", "30"],
+        env={**os.environ, "XDG_STATE_HOME": str(tmp_path / "state")},
+    )
+    try:
+        lock = tmp_path / "state/dotfiles-v2/t.lock"
+        for _ in range(100):
+            if lock.exists():
+                break
+            subprocess.run(["sleep", "0.05"], check=True)
+        # The lock is held by the exec'd sleep, not just by the helper's lifetime.
+        busy = flock_run(tmp_path, "t", "--", "true")
+        assert busy.returncode == 75 and "busy" in busy.stderr
+    finally:
+        holder.kill()
+        holder.wait()
+    # A killed holder frees the lock (SIGKILL included).
+    assert flock_run(tmp_path, "t", "--", "true").returncode == 0
+
+
+def test_flock_exec_rejects_bad_invocation(tmp_path: Path) -> None:
+    assert flock_run(tmp_path, "bad/name", "--", "true").returncode == 2
+    assert flock_run(tmp_path, "t").returncode == 2
+
+
+# --- pc:sync ----------------------------------------------------------------------------------
+
+
+def test_pc_sync_offline_target_is_rc4(tmp_path: Path) -> None:
+    bindir = stubs(tmp_path, ssh="exit 255")
+    result = subprocess.run(
+        ["bash", str(PC_SYNC)],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"},
+    )
+    assert result.returncode == 4 and "offline" in result.stderr
+
+
+def test_pc_sync_remote_command_failure_is_not_misread_as_offline(
+    tmp_path: Path,
+) -> None:
+    # Probe (`ssh ... true`) succeeds; the real remote command exits 255 on its own.
+    bindir = stubs(
+        tmp_path,
+        ssh='[ "$(printf %s "$*" | grep -c " true")" -ge 1 ] && exit 0; exit 255',
+    )
+    result = subprocess.run(
+        ["bash", str(PC_SYNC)],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"},
+    )
+    assert result.returncode == 255
+
+
+def test_pc_sync_refuses_dirty_tree(tmp_path: Path, checkout: Path) -> None:
+    (checkout / "one").write_text("dirty")
+    bindir = stubs(tmp_path, flock="exit 0")
+    result = run_payload(pc_payload(), tmp_path, bindir)
+    assert result.returncode == 3 and "uncommitted" in result.stderr
+
+
+def test_pc_sync_refuses_to_move_backwards_or_sideways(
+    tmp_path: Path, checkout: Path
+) -> None:
+    head = commit(checkout, "local-only")
+    bindir = stubs(tmp_path, flock="exit 0")
+    result = run_payload(pc_payload(), tmp_path, bindir)
+    assert result.returncode == 3 and "not an ancestor" in result.stderr
+    assert git(checkout, "rev-parse", "HEAD") == head
+
+
+def test_pc_sync_fast_forwards_when_behind(tmp_path: Path, checkout: Path) -> None:
+    before = git(checkout, "rev-parse", "HEAD")
+    bindir = stubs(tmp_path, flock="exit 0")
+    result = run_payload(pc_payload(), tmp_path, bindir)
+    # The checkout has no mise config, so the payload stops after the guards; it must not be 3.
+    assert result.returncode not in (3, 75)
+    assert git(checkout, "rev-parse", "HEAD") != before
+    assert git(checkout, "rev-parse", "HEAD") == git(
+        checkout, "rev-parse", "origin/main"
+    )
+
+
+def test_pc_sync_busy_lock_is_rc75(tmp_path: Path, checkout: Path) -> None:
+    bindir = stubs(tmp_path, flock="exit 1")
+    result = run_payload(pc_payload(), tmp_path, bindir)
+    assert result.returncode == 75 and "another sync holds" in result.stderr
+
+
+# --- vm:sync guest guard ----------------------------------------------------------------------
+
+
+def vm_run(
+    tmp_path: Path, checkout: Path, ref: str = "main", rewind: str = "false"
+) -> subprocess.CompletedProcess:
+    bindir = stubs(tmp_path)
+    return run_payload(
+        vm_payload(),
+        tmp_path,
+        bindir,
+        REF=ref,
+        REPO_URL="unused",
+        ALLOW_REWIND=rewind,
+    )
+
+
+def test_vm_sync_refuses_dirty_tree(tmp_path: Path, checkout: Path) -> None:
+    (checkout / "one").write_text("dirty")
+    result = vm_run(tmp_path, checkout)
+    assert result.returncode == 3 and "uncommitted" in result.stderr
+
+
+def test_vm_sync_refuses_rewind_unless_allowed(tmp_path: Path, checkout: Path) -> None:
+    git(checkout, "checkout", "-q", "-b", "feature")
+    head = commit(checkout, "unlanded")
+    refused = vm_run(tmp_path, checkout)
+    assert refused.returncode == 3 and "not contained" in refused.stderr
+    assert git(checkout, "rev-parse", "HEAD") == head
+    allowed = vm_run(tmp_path, checkout, rewind="true")
+    assert (
+        allowed.returncode != 3
+    )  # guard passed; it dies later on the missing guest mise
+    assert git(checkout, "rev-parse", "HEAD") == git(
+        checkout, "rev-parse", "origin/main"
+    )
+
+
+def test_vm_sync_allows_move_once_head_is_landed(
+    tmp_path: Path, checkout: Path
+) -> None:
+    # HEAD (one) is already an ancestor of origin/main, so switching to another ref is allowed.
+    git(checkout, "branch", "other", "origin/main")
+    result = vm_run(tmp_path, checkout, ref="main")
+    assert result.returncode != 3
+    assert git(checkout, "rev-parse", "HEAD") == git(
+        checkout, "rev-parse", "origin/main"
+    )
+
+
+# --- scoped bootstrap contract ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("task", [PC_SYNC, VM_SYNC])
+def test_sync_bootstrap_is_scoped_away_from_services_and_firewall(task: Path) -> None:
+    text = task.read_text()
+    assert "--only dotfiles,tools,task" in text
+    assert "--force-dotfiles" in text
+
+
+def test_pc_sync_bounds_ssh_connect() -> None:
+    assert "ConnectTimeout=10" in PC_SYNC.read_text()
+
+
+def test_reviewer_plugins_task_propagates_failure() -> None:
+    text = (MISE / "tasks/bootstrap/reviewer-plugins").read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    assert "exec python3 -I -B" in code
+    assert "|| echo" not in code
+
+
+def test_skills_task_does_not_poll_plugin_lists() -> None:
+    assert "plugin list" not in (MISE / "tasks/bootstrap/skills").read_text()

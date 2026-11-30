@@ -737,3 +737,21 @@ def test_hook_surface_normalizes_referenced_manifest_and_flags_hook_changes(
     new_cmd = _write_fake_plugin(tmp_path / "new_cmd", version="1.0.0", stop_cmd="--x")
     _, changes, _ = diff_hook_surface(old_root, new_cmd)
     assert any(c.path == "hooks/hooks.json" for c in changes)
+
+
+def test_repo_managed_hook_source_path_is_compared_resolved(tmp_path: Path) -> None:
+    """A symlinked CODEX_HOME (or /var vs /private/var) must not demote a managed hook to advisory."""
+    from codex_trust import trust
+
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    row = {
+        "source": "user",
+        "eventName": "preToolUse",
+        "command": "/shims/dcg --agent codex",
+    }
+    assert trust._is_repo_managed_user_hook(row, real, str(link / "hooks.json"))
+    assert trust._is_repo_managed_user_hook(row, link, str(real / "hooks.json"))
+    assert not trust._is_repo_managed_user_hook(row, real, str(tmp_path / "hooks.json"))
