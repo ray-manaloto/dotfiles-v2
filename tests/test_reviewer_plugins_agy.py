@@ -7,6 +7,7 @@ import importlib.util
 import json
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -247,3 +248,38 @@ def test_codex_state_keeps_auth_failure_on_a_local_marketplace_fatal(
     monkeypatch.setattr(lib, "_json", _codex_fake(lib, {"local-mp": AUTH}))
     with pytest.raises(lib.StateError):
         lib.codex_state("codex")
+
+
+def _sync_codex_with_add_result(
+    monkeypatch, pid: str, rc: int, out: str
+) -> tuple[Any, list[str]]:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_run", lambda argv: (rc, out))
+    monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+    return lib, lib._sync_codex({"plugins": [pid]}, {}, "codex", (set(), set()))
+
+
+def test_sync_codex_skips_remote_install_needing_a_chatgpt_sign_in(
+    monkeypatch,
+) -> None:
+    lib, log = _sync_codex_with_add_result(
+        monkeypatch,
+        "coderabbit@openai-curated-remote",
+        1,
+        "Error: chatgpt authentication required for remote plugin catalog",
+    )
+    assert not lib.sync_failed(log), log
+    assert any(ln.startswith("SKIP:") for ln in log), log
+
+
+@pytest.mark.parametrize(
+    ("pid", "out"),
+    [
+        ("coderabbit@openai-curated-remote", "Error: boom"),
+        ("p@local-mp", "Error: chatgpt authentication required"),
+    ],
+)
+def test_sync_codex_still_fails_other_install_errors(monkeypatch, pid, out) -> None:
+    lib, log = _sync_codex_with_add_result(monkeypatch, pid, 1, out)
+    assert lib.sync_failed(log), log

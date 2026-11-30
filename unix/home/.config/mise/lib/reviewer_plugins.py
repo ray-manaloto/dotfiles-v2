@@ -566,6 +566,17 @@ def _sync_codex(spec: dict, host: dict, codex: str, state: Any) -> list[str]:
     for pid in spec.get("plugins", []):
         if pid not in installed and _applies(spec, pid, host):
             rc, out = _run([codex, "plugin", "add", pid])
+            if (
+                rc != 0
+                and pid.rpartition("@")[2] in CODEX_REMOTE_MARKETPLACES
+                and "authentication required" in out
+            ):
+                # Remote catalog installs need a ChatGPT sign-in an unauthenticated host (CI image
+                # build, fresh container) cannot have: report it, but it is not a sync failure.
+                log.append(
+                    f"SKIP: codex plugin add {pid}: needs a ChatGPT sign-in (codex login)"
+                )
+                continue
             log.append(_result(f"codex plugin add {pid}", rc, out))
     return log
 
