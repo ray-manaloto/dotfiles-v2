@@ -17,7 +17,7 @@ done < <(/usr/bin/python3 -c 'print(1)')
 GOOD_SH = """#!/usr/bin/env bash
 # /usr/bin/python3 in a comment is prose
 ssh -o BatchMode=yes -- "$host" /usr/bin/python3 -I -B - <x.py
-printf -v remote '/usr/bin/python3 -I -B - %q' "$p"  # ssh remote; local-python-ok: runs on pc
+printf -v remote '/usr/bin/python3 -I -B - %q' "$p"  # local-python-ok: ssh remote runs on pc
 # local-python-ok: fallback when mise python3 is absent
 py_bin="/usr/bin/python3"
 exec python3 -I -B "$script"
@@ -123,3 +123,23 @@ def test_flags_python_file_shebang(tmp_path: Path) -> None:
 def test_ssh_after_the_command_does_not_exempt(tmp_path: Path) -> None:
     p = run(write(tmp_path, "t", '/usr/bin/python3 -c 1; ssh h "x"\n'))
     assert p.returncode == 1
+
+
+def test_marker_needs_a_comment_with_a_reason(tmp_path: Path) -> None:
+    bare = run(write(tmp_path, "a", "/usr/bin/python3 x # local-python-ok:\n"))
+    assert bare.returncode == 1
+    text = run(write(tmp_path, "b", 'echo "local-python-ok: x"; /usr/bin/python3 x\n'))
+    assert text.returncode == 1
+    ok = run(
+        write(tmp_path, "c", "/usr/bin/python3 x  # local-python-ok: host fallback\n")
+    )
+    assert ok.returncode == 0
+
+
+def test_ssh_exemption_covers_only_its_own_command(tmp_path: Path) -> None:
+    after = run(write(tmp_path, "a", 'ssh h "x"; /usr/bin/python3 y\n'))
+    assert after.returncode == 1
+    piped = run(write(tmp_path, "b", "ssh h true && /usr/bin/python3 y\n"))
+    assert piped.returncode == 1
+    remote = run(write(tmp_path, "c", 'ssh pc "cd /x; /usr/bin/python3 -I -B -"\n'))
+    assert remote.returncode == 0

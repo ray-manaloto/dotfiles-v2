@@ -887,3 +887,49 @@ def test_recorded_review_still_creates_supplied_proposals(tmp_path):
     r = finish(f, "--proposals", str(props))
     assert r.returncode == 0, r.stderr
     assert "learn:propose" in f.log() and "learn:record-review" not in f.log()
+
+
+def test_openai_artifact_from_another_pr_does_not_satisfy_the_gate(tmp_path):
+    f = make_fx(tmp_path)
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-88-main-{f.sha}-empty"}]},
+    )
+    f.put("issues.json", [])
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "missing" in r.stderr and not merged(f)
+
+
+def test_openai_run_listing_another_pr_is_ignored(tmp_path):
+    f = make_fx(tmp_path)
+    f.put(
+        "runs.json",
+        {
+            "workflow_runs": [
+                {
+                    "id": 78,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "pull_requests": [{"number": 88}],
+                }
+            ]
+        },
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "no openai-pr-review.yml run" in r.stderr
+    assert not merged(f)
+
+
+def test_openai_advisory_comment_for_another_pr_is_ignored(tmp_path):
+    f = make_fx(tmp_path)
+    other = advisory(f.sha, ["F1 [high] a.py:1", "  bad"]).copy()
+    other["body"] = other["body"].replace("for #9", "for #88")
+    f.put("issues.json", [other])
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "merged" not in r.stdout and not merged(f)

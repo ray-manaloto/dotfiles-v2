@@ -4,8 +4,8 @@ macOS ships /usr/bin/python3 at 3.9 and containers may lack it, so a task that e
 different interpreter from the one mise pins (pr:finish needs tomllib). Flags a literal `/usr/bin/python3`
 command in a task script (shell, or a Python string that starts with it). Exempt:
   - comment lines and Python docstrings (prose, not a command);
-  - a line that runs it on a remote host (`ssh` on the same line);
-  - a line carrying `local-python-ok: <reason>`, or directly below a line that does.
+  - a command that runs it on a remote host (`ssh` earlier in the same `;`/`&&`/`|` command);
+  - a line with a `# local-python-ok: <reason>` comment (non-empty reason), or directly below one.
 agy hooks (`unix/home/.gemini/config/hooks`) and portable skill scripts are outside the hk glob.
 
 Stdlib only, 3.9-compatible syntax.
@@ -19,16 +19,39 @@ import sys
 from pathlib import Path
 
 NEEDLE = "/usr/bin/python3"  # local-python-ok: the pattern this lint searches for
-MARKER = "local-python-ok:"
+MARKER = "local-python-ok:"  # documented marker text
 SSH_WORD = re.compile(r"""(?:^\s*|[;&|(\[,]\s*|\bexec\s+)["']?ssh["']?(?=[\s,\]])""")
+
+
+MARKER_RE = re.compile(r"(?:^|\s)#\s*local-python-ok:\s*\S")
+
+
+def command_segment_head(line: str, pos: int) -> str:
+    """Text of the shell command containing `pos`, up to `pos`; `;`, `&&`, `||` and `|` outside quotes split commands."""
+    start = 0
+    quote = ""
+    i = 0
+    while i < pos:
+        ch = line[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in ";|" or line.startswith("&&", i):
+            start = i + (2 if line.startswith(("&&", "||"), i) else 1)
+        i += 1
+    return line[start:pos]
 
 
 def exempt(lines: list, index: int) -> bool:
     line = lines[index]
-    head = line.split(NEEDLE)[0] if NEEDLE in line else line
-    if MARKER in line or SSH_WORD.search(head):
+    if MARKER_RE.search(line):
         return True
-    return index > 0 and MARKER in lines[index - 1]
+    if index > 0 and MARKER_RE.search(lines[index - 1]):
+        return True
+    pos = line.find(NEEDLE)
+    return pos >= 0 and bool(SSH_WORD.search(command_segment_head(line, pos)))
 
 
 def docstring_nodes(tree: ast.AST) -> set:

@@ -497,6 +497,13 @@ def advisory_findings(body: str) -> list:
     return [(m.group(1).lower(), m.group(2)) for m in FINDING_LINE.finditer(body)]
 
 
+def run_targets_pr(run: dict, pr: int) -> bool:
+    """A run listing pull requests must list this one; an empty list (fork/target runs) is kept
+    and the artifact name, which carries the PR number, binds it afterwards."""
+    prs = run.get("pull_requests") or []
+    return not prs or any(p.get("number") == pr for p in prs)
+
+
 def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     """Classify the OpenAI review of the exact --sha.
 
@@ -516,7 +523,11 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
             f"?event=pull_request_target&head_sha={args.sha}&per_page=20",
         ]
     )
-    runs = [r for r in out.get("workflow_runs") or [] if r.get("head_sha") == args.sha]
+    runs = [
+        r
+        for r in out.get("workflow_runs") or []
+        if r.get("head_sha") == args.sha and run_targets_pr(r, args.pr)
+    ]
     if not runs:
         return {
             "kind": "missing",
@@ -539,13 +550,19 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         ).get("artifacts")
         or []
     )
-    suffix = re.compile(re.escape(args.sha) + r"-(ready|empty|untriaged)$")
+    suffix = re.compile(
+        r"^openai-review-(?:auto|manual)-"
+        + str(int(args.pr))
+        + r"-.+-"
+        + re.escape(args.sha)
+        + r"-(ready|empty|untriaged)$"
+    )
     marks = [m.group(1) for a in artifacts if (m := suffix.search(a.get("name", "")))]
     advisories = [
         c
         for c in issue_comments
         if (c.get("user") or {}).get("login") == ACTIONS_BOT
-        and ADVISORY_HEADING in (c.get("body") or "")
+        and f"{ADVISORY_HEADING} for #{args.pr}\n" in (c.get("body") or "")
         and f"Head: `{args.sha}`" in (c.get("body") or "")
     ]
     if "untriaged" in marks:
