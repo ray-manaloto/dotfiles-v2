@@ -45,11 +45,13 @@ ghalint = "1.6.0"
 github-cli = "2.106.0"
 hadolint = "2.15.1"
 hk = { version = "2.14.0", workflow = "release.yml", minimum_release_age = "0s" }
+hyperfine = "2.0.0"
 jactionlint = { version = "2.7.0", minimum_release_age = "0s" }
 jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 jq = "1.8.2"
 kingfisher = "2.20.0"
 lychee = "0.24.2"
+mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.13.1"
 "npm:@vercel/board" = { version = "0.57.0", minimum_release_age = "0s" }
@@ -68,6 +70,7 @@ osv-scanner = "2.7.1"
 oxfmt = "0.80.0"
 "packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"
+"pypi:gcovr" = { version = "8.8", python = "3.14" }
 "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo" = "6eec09e90f98d53190662fef4519432c840fde71"
 # linux/arm64 (the mac container) is skipped: dependency tree-sitter-gdscript ships no aarch64 Linux
 # wheel, mise's locked pypi install never builds from source, and the container has no compiler.

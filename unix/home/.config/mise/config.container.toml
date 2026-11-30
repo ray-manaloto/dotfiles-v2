@@ -36,6 +36,11 @@ owner = "dev"
 group = "dev"
 mode = "0755"
 
+[bootstrap.directories."/build"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
 [bootstrap.directories."/home/dev/.cache"]
 owner = "dev"
 group = "dev"

@@ -370,7 +370,7 @@ def _load_locked_versions(mise_dir: Path) -> dict[str, set[str]] | None:
     if not main_lock.is_file():
         return None
     locked: dict[str, set[str]] = {}
-    for lock_path in (main_lock, mise_dir / "mise.container.lock"):
+    for lock_path in sorted(mise_dir.glob("mise*.lock")):
         if not lock_path.is_file():
             continue
         try:
