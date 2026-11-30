@@ -3,6 +3,9 @@
 Shared by Antigravity (`hooks.json`), Claude Code, and Codex CLI (`dcg-hooks.json` assets).
 dcg often blocks inline scripts (heredoc bodies that mention secrets tooling, `mv`/`rm`
 under home, inline launchers); the fix every time was to write the body to a file first.
+It also names three redirect shapes dcg refuses outright: a `> $VAR` target, a program read
+from `<(...)`, and a truncating redirect to an existing or parentless path under the home
+directory (escalated from learn proposal prop-3f42488ef1f5 after five recurrences).
 This hook only ever adds a hint: it never denies, and it exits 0 on any error.
 Codex also runs it as PostToolUse (`--event post-tool-use`); see `render()` for why.
 """
@@ -13,7 +16,9 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -743,6 +748,131 @@ def find_procsub_program(command: str) -> bool:
     return bool(PROCSUB_PROGRAM_RE.search(_unquoted(command)))
 
 
+def _redirect_targets(command: str) -> list[str | None]:
+    """Unquoted targets of truncating redirects (`>`, `>|`, `N>`, `&>`, `>&file`).
+
+    A target built from `$` or a backquote is `None` (the dynamic-path hint covers it). Quotes
+    around a literal target are removed. Appends (`>>`), `<>`, fd duplication (`2>&1`, `>&-`)
+    and output process substitution (`>(...)`) are skipped, as are quoted text, heredoc
+    bodies and comments, which dcg does not read as redirects either.
+    """
+    text = _strip_heredoc_bodies(command)
+    out: list[str | None] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            j = text.find("'", i + 1)
+            i = n if j == -1 else j + 1
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            j = text.find("\n", i)
+            i = n if j == -1 else j
+            continue
+        if c != ">":
+            i += 1
+            continue
+        if i > 0 and text[i - 1] == "<":
+            i += 1
+            continue  # `<>` opens read-write
+        if i + 1 < n and text[i + 1] == ">":
+            while i < n and text[i] == ">":
+                i += 1
+            continue  # `>>` appends
+        j = i + 1
+        if j < n and text[j] == "|":
+            j += 1
+        elif j < n and text[j] == "&":
+            if j + 1 < n and (text[j + 1].isdigit() or text[j + 1] == "-"):
+                i = j + 2
+                continue  # fd duplication such as `2>&1`
+            j += 1
+        if j < n and text[j] == "(":
+            i = j + 1
+            continue  # `>(...)`
+        while j < n and text[j] in " \t":
+            j += 1
+        word: list[str] = []
+        dynamic = False
+        k = j
+        while k < n and text[k] not in TARGET_END:
+            ch = text[k]
+            if ch == "'":
+                end = text.find("'", k + 1)
+                end = n if end == -1 else end
+                word.append(text[k + 1 : end])
+                k = end + 1
+            elif ch == '"':
+                end = k + 1
+                while end < n and text[end] != '"':
+                    end += 2 if text[end] == "\\" else 1
+                inner = text[k + 1 : end]
+                dynamic = dynamic or "$" in inner or "`" in inner
+                word.append(inner)
+                k = end + 1
+            else:
+                dynamic = dynamic or ch in "$`"
+                word.append(ch)
+                k += 1
+        if k > j:
+            out.append(None if dynamic else "".join(word))
+        i = max(k, i + 1)
+    return out
+
+
+def find_home_truncate(command: str, home: str | None = None) -> tuple[str, str] | None:
+    """`(target, reason)` when dcg's redirect-truncate-root-home rule would block `command`.
+
+    dcg refuses a truncating redirect to a literal path under the home directory unless the
+    target is absent and its parent directory exists, checked before anything in the command
+    runs (so `mkdir -p d && cmd > d/f` is refused too). `reason` is `exists` or `no-parent`.
+    """
+    home = os.path.normpath(home or os.path.expanduser("~"))
+    if not home or home == "/":
+        return None
+    for target in _redirect_targets(command):
+        if not target:
+            continue
+        if target == "~" or target.startswith("~/"):
+            target = home + target[1:]
+        if not target.startswith("/"):
+            continue  # relative or `~user`: dcg allows a relative target
+        path = os.path.normpath(target)
+        if path != home and not path.startswith(home + "/"):
+            continue
+        if os.path.lexists(path):
+            return target, "exists"
+        if not os.path.isdir(os.path.dirname(path)):
+            return target, "no-parent"
+    return None
+
+
+def home_redirect_hint_text(target: str, reason: str, harness: str) -> str:
+    why = (
+        "already exists"
+        if reason == "exists"
+        else "is in a directory that does not exist yet (a `mkdir -p` earlier in the same "
+        "command runs too late: dcg checks before anything runs)"
+    )
+    return (
+        f"{HOOK_KEY}: this command truncates `{target}`, which {why}. dcg blocks a "
+        "truncating redirect to an existing or parentless path under your home directory "
+        "(core.filesystem:redirect-truncate-root-home), and rewording rarely helps. Write the "
+        f"file with {WRITE_TOOL[harness]}, append with `>>`, create the directory in an "
+        "earlier command, pipe into `dcg create-new <path>` for a new file, or redirect under "
+        "/tmp. This is a non-blocking hint; the command still goes through the normal guards."
+    )
+
+
 def redirect_hint_text(harness: str) -> str:
     return (
         f"{HOOK_KEY}: this command truncates into a path built from a variable "
@@ -838,6 +968,10 @@ def run_hook(raw: str, harness: str, event: str = "pre-tool-use") -> dict[str, A
             hint = procsub_hint_text(harness)
         elif find_dynamic_redirect(cmd):
             hint = redirect_hint_text(harness)
+        else:
+            found = find_home_truncate(cmd)
+            if found:
+                hint = home_redirect_hint_text(found[0], found[1], harness)
     return render(harness, hint, event)
 
 
@@ -913,6 +1047,33 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
         and "script-file" in post["additionalContext"]
     )
     checks.append("harness_outputs_non_blocking")
+
+    home = tempfile.mkdtemp(prefix="heredoc-hint-home-")
+    try:
+        os.mkdir(os.path.join(home, "d"))
+        with open(os.path.join(home, "d", "f"), "w", encoding="utf-8") as stream:
+            stream.write("x\n")
+        hinted_home = {
+            f"echo a > {home}/d/f": "exists",
+            f"echo a 2> '{home}/d/f'": "exists",
+            "echo a > ~/d/f": "exists",
+            f"mkdir -p {home}/n && cat > {home}/n/t.md <<'EOF'\nx\nEOF": "no-parent",
+        }
+        for cmd, reason in hinted_home.items():
+            found = find_home_truncate(cmd, home=home)
+            assert found is not None and found[1] == reason, cmd
+        for cmd in (
+            f"echo a > {home}/d/new",
+            f"echo a >> {home}/d/f",
+            f"cmd 2>&1 | tee {home}/d/f",
+            f"echo '> {home}/d/f'",
+            "echo a > /tmp/x",
+            "echo a > rel.txt",
+        ):
+            assert find_home_truncate(cmd, home=home) is None, cmd
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    checks.append("home_truncate_redirects_hinted")
 
     if hooks_json_path is not None:
         _check_hooks_json(hooks_json_path)
