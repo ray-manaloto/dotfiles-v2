@@ -393,9 +393,15 @@ def test_disk_health_baseline_is_config_not_code(
 ) -> None:
     shipped = ASSETS / "disk-health.conf"
     monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", shipped)
+    values = pc_stack_doctor.disk_health_conf()
+    assert values["NVME_MEDIA_ERRORS_BASELINE"] >= 0
+    assert values["SCRUTINY_PORT"] > 0
+    # The doctor honours whatever the conf says, not a value baked into code.
+    other = _conf(tmp_path, baseline="7", port="9090")
+    monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", other)
     assert pc_stack_doctor.disk_health_conf() == {
-        "NVME_MEDIA_ERRORS_BASELINE": 2455,
-        "SCRUTINY_PORT": 8087,
+        "NVME_MEDIA_ERRORS_BASELINE": 7,
+        "SCRUTINY_PORT": 9090,
     }
     for name in (
         "tasks/py/pc_stack_doctor.py",
@@ -531,7 +537,7 @@ def test_disk_health_declarations() -> None:
     assert "--security-opt no-new-privileges" in unit
     # A missing baseline must warn, not silently skip the media_errors alert.
     # The wording must not contain ERR or CRIT: hw-watch pages urgent on those substrings.
-    assert "lacks the media-error baseline key" in (ASSETS / "hw-watch").read_text()
+    assert "lacks a numeric media-error baseline" in (ASSETS / "hw-watch").read_text()
     assert re.search(r"scrutiny:v\d+\.\d+\.\d+-omnibus@sha256:[0-9a-f]{64}", unit)
     smartd = [
         line
@@ -578,3 +584,50 @@ def test_smartd_notify_logs_to_the_journal_and_calls_hw_notify(tmp_path: Path) -
     lines = log.read_text().splitlines()
     assert any("smartd-notify" in x and "media errors up" in x for x in lines)
     assert any(x.startswith("urgent smartd Health on /dev/nvme0") for x in lines)
+
+
+@pytest.mark.parametrize(
+    ("conf", "warns", "errs"),
+    [
+        ("NVME_MEDIA_ERRORS_BASELINE=100\n", False, False),
+        ("NVME_MEDIA_ERRORS_BASELINE=5\n", False, True),
+        ("NVME_MEDIA_ERRORS_BASELINE=abc\n", True, False),
+        ("NVME_MEDIA_ERRORS_BASELINE=-1\n", True, False),
+        ("NVME_MEDIA_ERRORS_BASELINE=\n", True, False),
+        ("SCRUTINY_PORT=8087\n", True, False),
+        (None, True, False),
+    ],
+)
+def test_hw_watch_never_fails_open_on_a_bad_baseline(
+    tmp_path: Path, conf: str | None, warns: bool, errs: bool
+) -> None:
+    for name, body in (
+        ("sensors", "echo '{}'"),
+        ("nvme", "echo '{\"media_errors\": 50}'"),
+        ("hw-notify", "true"),
+    ):
+        stub = tmp_path / name
+        stub.write_text(f"#!/bin/sh\n{body}\n")
+        stub.chmod(0o755)
+    script = (
+        (ASSETS / "hw-watch")
+        .read_text()
+        .replace("/usr/local/sbin/hw-notify", str(tmp_path / "hw-notify"))
+        .replace("/run/hw-watch", str(tmp_path / "hw-watch"))
+    )
+    conf_path = tmp_path / "disk-health.conf"
+    if conf is not None:
+        conf_path.write_text(conf)
+    result = subprocess.run(
+        ["/bin/sh", "-c", script],
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "DISK_HEALTH_CONF": str(conf_path),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert ("lacks a numeric media-error baseline" in result.stdout) is warns
+    assert ("media_errors rose" in result.stdout) is errs
