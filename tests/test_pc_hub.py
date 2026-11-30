@@ -67,6 +67,7 @@ VB_WRAPPER = (
 def _seed_minimal_hub_repo(root: Path) -> None:
     (root / "docker" / "pc-hub" / "searxng").mkdir(parents=True)
     (root / "docker" / "pc-hub" / "otelcol").mkdir(parents=True)
+    (root / "docker" / "pc-hub" / "lgtm").mkdir(parents=True)
     (root / "docker" / "mac-agent").mkdir(parents=True)
     (root / "unix" / "home" / ".config" / "mise").mkdir(parents=True)
     for rel in (
@@ -74,6 +75,9 @@ def _seed_minimal_hub_repo(root: Path) -> None:
         "docker/pc-hub/Caddyfile",
         "docker/pc-hub/searxng/settings.yml",
         "docker/pc-hub/otelcol/config.yaml",
+        "docker/pc-hub/lgtm/loki-config.yaml",
+        "docker/pc-hub/lgtm/tempo-config.yaml",
+        "docker/pc-hub/lgtm/grafana-dashboards.yaml",
         "docker/mac-agent/compose.yaml",
         "unix/home/.config/mise/config.toml",
     ):
@@ -84,7 +88,7 @@ def test_validate_pc_hub_repo_passes_on_real_repo() -> None:
     outcome = validate_pc_hub_repo(REPO_ROOT)
     assert outcome.ok is True, outcome.violations
     assert outcome.violations == []
-    assert len(outcome.checked_files) == 5
+    assert len(outcome.checked_files) == 8
     ports = default_port_map()
     assert ports.beszel == 8090
     assert ports.caddy == 8880
@@ -1440,6 +1444,42 @@ def _remove_service(root: Path, name: str) -> None:
 
 
 B2_DRIFT_CASES = {
+    "platform_unpinned": (
+        (PC_COMPOSE_REL, "    platform: linux/amd64\n", ""),
+        "must pin `platform: linux/amd64`",
+    ),
+    "anonymous_commented_out": (
+        (
+            PC_COMPOSE_REL,
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'",
+            "      # GF_AUTH_ANONYMOUS_ENABLED: 'false'",
+        ),
+        "GF_AUTH_ANONYMOUS_ENABLED: 'false'",
+    ),
+    "loki_retention_removed": (
+        (
+            "docker/pc-hub/lgtm/loki-config.yaml",
+            "  retention_period: 720h",
+            "  retention_period: 0s",
+        ),
+        "retention_period: 720h",
+    ),
+    "tempo_retention_removed": (
+        (
+            "docker/pc-hub/lgtm/tempo-config.yaml",
+            "block_retention: 720h",
+            "block_retention: 0s",
+        ),
+        "block_retention: 720h",
+    ),
+    "dashboards_editable_in_ui": (
+        (
+            "docker/pc-hub/lgtm/grafana-dashboards.yaml",
+            "allowUiUpdates: false",
+            "allowUiUpdates: true",
+        ),
+        "allowUiUpdates: false",
+    ),
     "missing_service": (None, "telemetry service `lgtm` missing"),
     "wrong_digest": (
         (
@@ -1532,10 +1572,10 @@ B2_DRIFT_CASES = {
     "masking_skipped": (
         (
             OTELCOL_CFG_REL,
-            "processors: [memory_limiter, redaction/secrets, transform/secrets, batch]",
+            "processors: [memory_limiter, redaction/secrets, transform/secrets, filter/unmaskable, batch]",
             "processors: [memory_limiter, batch]",
         ),
-        "must start with memory_limiter, redaction/secrets, transform/secrets",
+        "must start with memory_limiter, redaction/secrets, transform/secrets, filter/unmaskable",
     ),
     "otel_in_other_service": (
         (
@@ -1751,11 +1791,19 @@ def test_pinned_images_validate_packaged_inputs(tmp_path: Path) -> None:
             str(stack / "compose.yaml"),
             "config",
             "--services",
-            env={"COMPOSE_PROFILES": profile},
+            env={
+                "COMPOSE_PROFILES": profile,
+                "PC_HUB_GRAFANA_ADMIN_PASSWORD": "fixture" + "-pw",
+            },
         )
         assert res.returncode == 0, res.stderr
         services = set(res.stdout.split())
         assert (services & {"otelcol", "lgtm"}) == ({"otelcol", "lgtm"} - expected)
+    # Without the Grafana admin password Compose refuses to start anything (never admin/admin).
+    no_pw = _docker(
+        "compose", "-f", str(stack / "compose.yaml"), "config", "--services"
+    )
+    assert no_pw.returncode != 0 and "PC_HUB_GRAFANA_ADMIN_PASSWORD" in no_pw.stderr
     caddy_img = next(
         line.split("image:", 1)[1].strip()
         for line in (stack / "compose.yaml").read_text(encoding="utf-8").splitlines()
@@ -1820,11 +1868,100 @@ def test_three_signal_replay_masks_every_addressable_surface() -> None:
     )
     report = json.loads(res.stdout)
     assert all(report["checks"].values()), report["checks"]
-    # Strict gate stays red until span links and exemplars are protected or blocked (#285 wave 2).
-    assert report["ok"] is False and res.returncode == 1
-    assert (
-        sorted(report["leaked"])
-        == sorted(report["known_gaps"])
-        == ["exemplarattr", "linkattr"]
+    assert report["leaked"] == [], report["leaked"]
+    assert report["ok"] is True and res.returncode == 0
+    # JSON and protobuf ingress both mask every surface; link and exemplar carriers are dropped.
+    assert {
+        v
+        for k, v in report["surfaces"].items()
+        if k.endswith(("linkattr", "exemplarattr"))
+    } == {"dropped"}
+    assert len(report["surfaces"]) == 2 * 25
+
+
+@needs_docker
+def test_transform_error_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tests" / "fixtures" / "otel"))
+    import importlib
+
+    replay = importlib.import_module("replay")
+
+    broken = tmp_path / "broken.yaml"
+    base = (REPO_ROOT / OTELCOL_CFG_REL).read_text(encoding="utf-8")
+    anchor = "    log_statements:\n      - statements:\n"
+    assert anchor in base
+    # An OTTL map literal cannot hold a slice: this statement errors at runtime on list bodies.
+    broken.write_text(
+        base.replace(
+            anchor,
+            anchor
+            + "          - 'set(log.body, {\"items\": log.body}) where IsList(log.body)'\n",
+            1,
+        ),
+        encoding="utf-8",
     )
-    assert report["ok_except_known_gaps"] is True
+    tag = f"pchub-terr-{os.getpid()}"
+    env = _docker_env()
+    if env.get("DOCKER_CONFIG"):
+        monkeypatch.setenv("DOCKER_CONFIG", env["DOCKER_CONFIG"])
+    try:
+        replay.docker("network", "create", tag)
+        replay.start_collector(
+            tag,
+            "sink",
+            replay.FIXTURES / "sink-config.yaml",
+            "--network-alias",
+            "lgtm",
+            "--tmpfs",
+            "/out",
+        )
+        replay.start_collector(
+            tag,
+            "front",
+            broken,
+            "-p",
+            "127.0.0.1::4318",
+            "-e",
+            f"PC_HUB_OTEL_INGEST_TOKEN={replay.TOKEN}",
+        )
+        port = replay.published_port(f"{tag}-front", 4318)
+        replay.wait_ready(port, replay.TOKEN)
+        payload = replay.logs_payload(replay.surfaces("t"), time.time_ns())
+        status = replay.post(port, "/v1/logs", json.dumps(payload).encode())
+        logs = replay.docker("logs", f"{tag}-front", check=False)
+        diagnostics = logs.stdout + logs.stderr
+    finally:
+        replay.docker("rm", "-f", f"{tag}-front", f"{tag}-sink", check=False)
+        replay.docker("network", "rm", tag, check=False)
+    # error_mode: propagate refuses the whole request (distinct from 400/401/413) ...
+    assert status == 503
+    assert "failed processing logs" in diagnostics
+    # ... and the diagnostic names the statement, never the payload values.
+    assert not any(
+        replay.probe(raw) in diagnostics for raw in replay.surfaces("t").values()
+    )
+
+
+@needs_docker
+def test_lgtm_boots_with_committed_settings() -> None:
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(REPO_ROOT / "tests" / "fixtures" / "otel" / "lgtm_boot.py"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+        env=_docker_env(),
+    )
+    report = json.loads(res.stdout)
+    assert report["ok"] is True, report
+    assert (
+        report["prometheus_value"] == 5
+        and report["prometheus_value_after_restart"] == 5
+    )

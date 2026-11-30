@@ -1,17 +1,22 @@
 """Offline three-signal replay through the pinned pc Hub collector (dotfiles-v2 #285 wave 1a).
 
 Runs the committed docker/pc-hub/otelcol/config.yaml unchanged in the pinned
-otel/opentelemetry-collector-contrib image, with a second pinned-collector container answering
-as `lgtm` on a private Docker network and writing every export to a file. It then:
+otel/opentelemetry-collector-contrib image, on a private Docker network, with:
 
-- seeds a unique synthetic secret on every surface of the plan's redaction-gap list, plus
-  benign values and an identity attribute that must survive;
-- sends OTLP/HTTP JSON for traces, metrics and logs with the test ingest token;
+- a second pinned-collector container answering as `lgtm`, writing every export to a file;
+- a third pinned-collector container acting as a client that re-sends OTLP as protobuf.
+
+It then:
+
+- seeds a unique synthetic secret on every surface of the plan's redaction-gap list, once over
+  OTLP/HTTP JSON (`j`) and once over protobuf through the client (`p`);
+- checks that benign values, a look-alike and an identity attribute survive;
 - sends delta sums 2 then 3 and expects a cumulative 5 at the sink;
-- probes rejection cases (no token, wrong token, malformed body, oversized body).
+- expects spans with links and points with exemplars to be dropped, not stored;
+- probes rejection cases: no token, wrong token, malformed body, oversized body, backend down.
 
-Prints one JSON report on stdout and exits 0 only when every surface is masked and every
-check passes. Standard library only; run with `python3 -I -B`. Needs a reachable Docker daemon.
+Prints one JSON report on stdout and exits 0 only when nothing leaks and every check passes.
+Standard library only; run with `python3 -I -B [config.yaml]`. Needs a reachable Docker daemon.
 Secrets are assembled from pieces so secret scanners do not flag this file.
 """
 
@@ -30,12 +35,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG = REPO_ROOT / "docker" / "pc-hub" / "otelcol" / "config.yaml"
-SINK_CONFIG = Path(__file__).resolve().parent / "sink-config.yaml"
+FIXTURES = Path(__file__).resolve().parent
 MARKER = "[REDACTED-SECRET]"
 TOKEN = "replay" + "-ingest-" + "token-not-real"
+VARIANTS = ("j", "p")
 
 
-def _image() -> str:
+def otelcol_image() -> str:
     sys.path.insert(0, str(REPO_ROOT / "unix" / "home" / ".config" / "mise" / "lib"))
     from pc_hub.config import OTELCOL_IMAGE
 
@@ -48,6 +54,12 @@ def secret(tag: str) -> str:
     return "gh" + "p_" + body
 
 
+def aws_key(tag: str) -> str:
+    """`\\b`-anchored AWS-key shape (`AKIA` + 16 of [A-Z2-7]), exercising regex escapes in OTTL."""
+    letters = "".join(c for c in tag.upper() if "A" <= c <= "Z")
+    return "AK" + "IA" + (letters + "QRSTUVWXYZ234567" * 2)[:16]
+
+
 def pem(tag: str) -> str:
     head = "-----BEGIN " + "PRIVATE KEY-----"
     tail = "-----END " + "PRIVATE KEY-----"
@@ -55,38 +67,40 @@ def pem(tag: str) -> str:
     return f"{head}\n{body[:64]}\n{body[64:]}\n{tail}"
 
 
-SURFACES: dict[str, str] = {
-    name: secret(name)
-    for name in (
-        "resattr",
-        "scopeattr",
-        "spanattr",
-        "spannested",
-        "spanlist",
-        "spankey",
-        "spanname",
-        "statusmsg",
-        "eventname",
-        "eventattr",
-        "linkattr",
-        "logbody",
-        "logattr",
-        "lognested",
-        "logkey",
-        "dpattr",
-        "exemplarattr",
-        "metricname",
-        "metricdesc",
-    )
-}
-SURFACES["logpem"] = pem("logpem")
-# Surfaces OTTL in otelcol-contrib v0.166.0 cannot address (no span-link or exemplar context),
-# so neither redaction nor transform can mask them. `ok` stays false while they leak; the
-# B2 producer gate (#285 wave 2) must prove producers never emit them or block them first.
-KNOWN_GAPS = {
-    "linkattr": "span link attributes: no OTTL span-link context in v0.166.0",
-    "exemplarattr": "exemplar filtered attributes: datapoint.exemplars is not maskable in OTTL",
-}
+GH_SURFACES = (
+    "resattr",
+    "scopeattr",
+    "spanattr",
+    "spannested",
+    "spanlist",
+    "spankey",
+    "spanname",
+    "statusmsg",
+    "eventname",
+    "eventattr",
+    "reservedkey",
+    "logbody",
+    "logattr",
+    "lognested",
+    "logkey",
+    "logbodymap",
+    "logbodylist",
+    "dpattr",
+    "metricname",
+    "metricdesc",
+)
+# Carried only by records the collector must drop (span links and exemplars are not maskable).
+DROPPED_SURFACES = ("linkattr", "exemplarattr")
+
+
+def surfaces(variant: str) -> dict[str, str]:
+    out = {name: secret(variant + name) for name in GH_SURFACES + DROPPED_SURFACES}
+    out["awsspanname"] = aws_key(variant + "spanname")
+    out["awsnested"] = aws_key(variant + "nested")
+    out["logpem"] = pem(variant + "logpem")
+    return out
+
+
 BENIGN = {
     "benign_lookalike": "gh" + "p_short",
     "benign_value": "ordinary-value-7731",
@@ -102,164 +116,188 @@ def kv(k: str, v: dict) -> dict:
     return {"key": k, "value": v}
 
 
-def resource() -> dict:
+def resource(sx: dict[str, str]) -> dict:
     return {
         "attributes": [
             kv("service.name", s("replay-harness")),
             kv("user.email", s(BENIGN["identity"])),
-            kv("token.res", s(SURFACES["resattr"])),
+            kv("token.res", s(sx["resattr"])),
         ]
     }
 
 
-def scope() -> dict:
-    return {
-        "name": "replay",
-        "attributes": [kv("token.scope", s(SURFACES["scopeattr"]))],
-    }
+def scope(sx: dict[str, str]) -> dict:
+    return {"name": "replay", "attributes": [kv("token.scope", s(sx["scopeattr"]))]}
 
 
-def traces_payload(now_ns: int) -> dict:
+def traces_payload(sx: dict[str, str], variant: str, now_ns: int) -> dict:
     span = {
         "traceId": "5b8efff798038103d269b633813fc60c",
         "spanId": "eee19b7ec3c1b174",
-        "name": "op " + SURFACES["spanname"],
+        "name": f"op {sx['spanname']} {sx['awsspanname']} end",
         "kind": 1,
         "startTimeUnixNano": str(now_ns - 1_000_000),
         "endTimeUnixNano": str(now_ns),
         "attributes": [
-            kv("token.span", s(SURFACES["spanattr"])),
+            kv("token.span", s(sx["spanattr"])),
             kv("plain", s(BENIGN["benign_value"])),
             kv("lookalike", s(BENIGN["benign_lookalike"])),
             kv(
                 "nested",
-                {"kvlistValue": {"values": [kv("inner", s(SURFACES["spannested"]))]}},
+                {
+                    "kvlistValue": {
+                        "values": [
+                            kv("inner", s(sx["spannested"])),
+                            kv("aws", s("key " + sx["awsnested"] + " end")),
+                        ]
+                    }
+                },
             ),
-            kv("listed", {"arrayValue": {"values": [s(SURFACES["spanlist"])]}}),
-            kv("k-" + SURFACES["spankey"], s("v")),
+            kv("listed", {"arrayValue": {"values": [s(sx["spanlist"])]}}),
+            kv("k-" + sx["spankey"], s("v")),
+            kv("redaction.masked.keys", s(sx["reservedkey"])),
         ],
         "events": [
             {
                 "timeUnixNano": str(now_ns),
-                "name": "ev " + SURFACES["eventname"],
-                "attributes": [kv("token.event", s(SURFACES["eventattr"]))],
+                "name": "ev " + sx["eventname"],
+                "attributes": [kv("token.event", s(sx["eventattr"]))],
             }
         ],
+        "status": {"code": 2, "message": "failed " + sx["statusmsg"]},
+    }
+    link_carrier = {
+        "traceId": "5b8efff798038103d269b633813fc60c",
+        "spanId": "aaa19b7ec3c1b174",
+        "name": f"link-carrier-{variant}",
+        "kind": 1,
+        "startTimeUnixNano": str(now_ns - 1_000_000),
+        "endTimeUnixNano": str(now_ns),
         "links": [
             {
                 "traceId": "0af7651916cd43dd8448eb211c80319c",
                 "spanId": "b7ad6b7169203331",
-                "attributes": [kv("token.link", s(SURFACES["linkattr"]))],
+                "attributes": [kv("token.link", s(sx["linkattr"]))],
             }
         ],
-        "status": {"code": 2, "message": "failed " + SURFACES["statusmsg"]},
     }
     return {
         "resourceSpans": [
             {
-                "resource": resource(),
-                "scopeSpans": [{"scope": scope(), "spans": [span]}],
+                "resource": resource(sx),
+                "scopeSpans": [{"scope": scope(sx), "spans": [span, link_carrier]}],
             }
         ]
     }
 
 
-def logs_payload(now_ns: int) -> dict:
-    records = [
-        {
+def logs_payload(sx: dict[str, str], now_ns: int) -> dict:
+    def rec(body: dict, attrs: list | None = None) -> dict:
+        return {
             "timeUnixNano": str(now_ns),
             "severityNumber": 9,
-            "body": s(
-                "tool output " + SURFACES["logbody"] + " " + BENIGN["benign_value"]
-            ),
-            "attributes": [
-                kv("token.log", s(SURFACES["logattr"])),
+            "body": body,
+            "attributes": attrs or [],
+        }
+
+    records = [
+        rec(
+            s("tool output " + sx["logbody"] + " " + BENIGN["benign_value"]),
+            [
+                kv("token.log", s(sx["logattr"])),
                 kv(
                     "nested",
-                    {
-                        "kvlistValue": {
-                            "values": [kv("inner", s(SURFACES["lognested"]))]
-                        }
-                    },
+                    {"kvlistValue": {"values": [kv("inner", s(sx["lognested"]))]}},
                 ),
-                kv("k-" + SURFACES["logkey"], s("v")),
+                kv("k-" + sx["logkey"], s("v")),
                 kv("event.name", s("replay.log")),
             ],
-        },
-        {
-            "timeUnixNano": str(now_ns),
-            "severityNumber": 9,
-            "body": s(SURFACES["logpem"]),
-        },
+        ),
+        rec(s(sx["logpem"])),
+        rec({"kvlistValue": {"values": [kv("tool.args", s(sx["logbodymap"]))]}}),
+        rec({"arrayValue": {"values": [s("argv"), s(sx["logbodylist"])]}}),
     ]
     return {
         "resourceLogs": [
             {
-                "resource": resource(),
-                "scopeLogs": [{"scope": scope(), "logRecords": records}],
+                "resource": resource(sx),
+                "scopeLogs": [{"scope": scope(sx), "logRecords": records}],
             }
         ]
     }
 
 
 def metrics_payload(
-    now_ns: int, start_ns: int, value: int, *, with_exemplar: bool
+    sx: dict[str, str],
+    variant: str,
+    now_ns: int,
+    start_ns: int,
+    value: int,
+    *,
+    first: bool,
 ) -> dict:
-    point: dict = {
+    point = {
         "startTimeUnixNano": str(start_ns),
         "timeUnixNano": str(now_ns),
         "asInt": str(value),
-        "attributes": [
-            kv("model", s("replay-model")),
-            kv("token.dp", s(SURFACES["dpattr"])),
-        ],
+        "attributes": [kv("model", s("replay-model")), kv("token.dp", s(sx["dpattr"]))],
     }
-    if with_exemplar:
-        point["exemplars"] = [
-            {
-                "timeUnixNano": str(now_ns),
-                "asInt": str(value),
-                "filteredAttributes": [kv("token.ex", s(SURFACES["exemplarattr"]))],
-            }
-        ]
-    metrics = [
+    metrics: list[dict] = [
         {
-            "name": "replay.delta.count",
+            "name": f"replay.delta.{variant}",
             "unit": "1",
             "sum": {
                 "aggregationTemporality": 1,
                 "isMonotonic": True,
                 "dataPoints": [point],
             },
-        },
-        {
-            "name": "replay.names." + SURFACES["metricname"],
-            "description": "desc " + SURFACES["metricdesc"],
-            "gauge": {"dataPoints": [{"timeUnixNano": str(now_ns), "asInt": "1"}]},
-        },
+        }
     ]
+    if first:
+        metrics.append(
+            {
+                "name": "replay.names." + sx["metricname"],
+                "description": "desc " + sx["metricdesc"],
+                "gauge": {"dataPoints": [{"timeUnixNano": str(now_ns), "asInt": "1"}]},
+            }
+        )
+        metrics.append(
+            {
+                "name": f"replay.exemplar.carrier.{variant}",
+                "gauge": {
+                    "dataPoints": [
+                        {
+                            "timeUnixNano": str(now_ns),
+                            "asInt": "1",
+                            "exemplars": [
+                                {
+                                    "timeUnixNano": str(now_ns),
+                                    "asInt": "1",
+                                    "filteredAttributes": [
+                                        kv("token.ex", s(sx["exemplarattr"]))
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                },
+            }
+        )
     return {
         "resourceMetrics": [
             {
-                "resource": resource(),
-                "scopeMetrics": [{"scope": scope(), "metrics": metrics}],
+                "resource": resource(sx),
+                "scopeMetrics": [{"scope": scope(sx), "metrics": metrics}],
             }
         ]
     }
 
 
-def post(
-    port: int,
-    path: str,
-    body: bytes,
-    *,
-    token: str | None = TOKEN,
-    ctype: str = "application/json",
-) -> int:
+def post(port: int, path: str, body: bytes, *, token: str | None = TOKEN) -> int:
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}", data=body, method="POST"
     )
-    req.add_header("Content-Type", ctype)
+    req.add_header("Content-Type", "application/json")
     if token is not None:
         req.add_header("Authorization", f"Bearer {token}")
     try:
@@ -275,8 +313,96 @@ def docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     )
 
 
+def published_port(container: str, port: int) -> int:
+    out = docker("port", container, str(port)).stdout.strip().splitlines()[0]
+    return int(out.rsplit(":", 1)[1])
+
+
+def wait_ready(port: int, token: str | None) -> None:
+    deadline = time.time() + 90
+    while True:
+        try:
+            if post(port, "/v1/logs", b'{"resourceLogs":[]}', token=token) == 200:
+                return
+        except urllib.error.URLError, ConnectionError, OSError:
+            pass
+        if time.time() > deadline:
+            raise RuntimeError(f"collector on port {port} never became ready")
+        time.sleep(0.5)
+
+
+def send_all(port: int, variant: str, token: str | None) -> dict[str, int]:
+    sx = surfaces(variant)
+    now = time.time_ns()
+
+    def body(payload: dict) -> bytes:
+        return json.dumps(payload).encode()
+
+    return {
+        f"{variant}_traces": post(
+            port, "/v1/traces", body(traces_payload(sx, variant, now)), token=token
+        ),
+        f"{variant}_logs": post(
+            port, "/v1/logs", body(logs_payload(sx, now)), token=token
+        ),
+        f"{variant}_metrics_delta_2": post(
+            port,
+            "/v1/metrics",
+            body(metrics_payload(sx, variant, now, now - 2_000_000_000, 2, first=True)),
+            token=token,
+        ),
+        f"{variant}_metrics_delta_3": post(
+            port,
+            "/v1/metrics",
+            body(
+                metrics_payload(sx, variant, now + 1_000_000_000, now, 3, first=False)
+            ),
+            token=token,
+        ),
+    }
+
+
+def probe(raw: str) -> str:
+    return raw.splitlines()[1] if "\n" in raw else raw
+
+
+def cumulative_points(lines: list[dict], name: str) -> list[dict]:
+    points = []
+    for line in lines:
+        for rm in line.get("resourceMetrics", []):
+            for sm in rm.get("scopeMetrics", []):
+                for m in sm.get("metrics", []):
+                    if m.get("name") == name and "sum" in m:
+                        for dp in m["sum"].get("dataPoints", []):
+                            points.append(
+                                {
+                                    "temporality": m["sum"].get(
+                                        "aggregationTemporality"
+                                    ),
+                                    "value": int(dp.get("asInt", 0)),
+                                }
+                            )
+    return points
+
+
+def start_collector(tag: str, role: str, config: Path, *extra: str) -> None:
+    docker(
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        f"{tag}-{role}",
+        "--network",
+        tag,
+        *extra,
+        "-v",
+        f"{config}:/etc/otelcol/config.yaml:ro",
+        otelcol_image(),
+        "--config=/etc/otelcol/config.yaml",
+    )
+
+
 def run(config: Path = CONFIG) -> dict:
-    image = _image()
     tag = f"pchub-replay-{os.getpid()}"
     work = Path(tempfile.mkdtemp(prefix="pchub-replay-"))
     out_dir = work / "out"
@@ -285,91 +411,49 @@ def run(config: Path = CONFIG) -> dict:
     front_cfg = work / "config.yaml"
     shutil.copyfile(config, front_cfg)
     front_cfg.chmod(0o644)
-    report: dict = {
-        "image": image,
-        "config": str(config.relative_to(REPO_ROOT))
-        if config.is_relative_to(REPO_ROOT)
-        else str(config),
-    }
+    report: dict = {"image": otelcol_image(), "config": config.name}
     try:
         docker("network", "create", tag)
-        docker(
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            f"{tag}-sink",
-            "--network",
+        start_collector(
             tag,
+            "sink",
+            FIXTURES / "sink-config.yaml",
             "--network-alias",
             "lgtm",
             "-v",
-            f"{SINK_CONFIG}:/etc/otelcol/config.yaml:ro",
-            "-v",
             f"{out_dir}:/out",
-            image,
-            "--config=/etc/otelcol/config.yaml",
         )
-        docker(
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            f"{tag}-front",
-            "--network",
+        start_collector(
             tag,
+            "front",
+            front_cfg,
+            "--network-alias",
+            "front",
             "-p",
             "127.0.0.1::4318",
             "-e",
             f"PC_HUB_OTEL_INGEST_TOKEN={TOKEN}",
-            "-v",
-            f"{front_cfg}:/etc/otelcol/config.yaml:ro",
-            image,
-            "--config=/etc/otelcol/config.yaml",
         )
-        port = int(
-            docker("port", f"{tag}-front", "4318")
-            .stdout.strip()
-            .splitlines()[0]
-            .rsplit(":", 1)[1]
+        start_collector(
+            tag,
+            "client",
+            FIXTURES / "client-config.yaml",
+            "-p",
+            "127.0.0.1::4318",
+            "-e",
+            f"REPLAY_INGEST_TOKEN={TOKEN}",
         )
-        deadline = time.time() + 60
-        while True:
-            try:
-                if post(port, "/v1/logs", b'{"resourceLogs":[]}') == 200:
-                    break
-            except urllib.error.URLError, ConnectionError, OSError:
-                pass
-            if time.time() > deadline:
-                raise RuntimeError("front collector never became ready")
-            time.sleep(0.5)
+        port = published_port(f"{tag}-front", 4318)
+        client_port = published_port(f"{tag}-client", 4318)
+        wait_ready(port, TOKEN)
+        wait_ready(client_port, None)
 
-        now = time.time_ns()
-        statuses = {
-            "traces": post(
-                port, "/v1/traces", json.dumps(traces_payload(now)).encode()
-            ),
-            "logs": post(port, "/v1/logs", json.dumps(logs_payload(now)).encode()),
-            "metrics_delta_2": post(
-                port,
-                "/v1/metrics",
-                json.dumps(
-                    metrics_payload(now, now - 2_000_000_000, 2, with_exemplar=True)
-                ).encode(),
-            ),
-            "metrics_delta_3": post(
-                port,
-                "/v1/metrics",
-                json.dumps(
-                    metrics_payload(now + 1_000_000_000, now, 3, with_exemplar=False)
-                ).encode(),
-            ),
-        }
+        statuses = send_all(port, "j", TOKEN)
+        statuses.update(send_all(client_port, "p", None))
+        empty = b'{"resourceLogs":[]}'
         rejections = {
-            "no_token": post(port, "/v1/logs", b'{"resourceLogs":[]}', token=None),
-            "wrong_token": post(
-                port, "/v1/logs", b'{"resourceLogs":[]}', token="wrong" + "-token"
-            ),
+            "no_token": post(port, "/v1/logs", empty, token=None),
+            "wrong_token": post(port, "/v1/logs", empty, token="wrong" + "-token"),
             "malformed": post(port, "/v1/logs", b'{"resourceLogs": [ nope'),
             "oversized": post(
                 port,
@@ -379,79 +463,94 @@ def run(config: Path = CONFIG) -> dict:
         }
         sink = out_dir / "sink.jsonl"
         text = ""
-        deadline = time.time() + 45
+        deadline = time.time() + 60
         while time.time() < deadline:
             text = sink.read_text(encoding="utf-8") if sink.exists() else ""
             if (
-                all(
-                    m in text
-                    for m in ("resourceSpans", "resourceLogs", "replay.delta.count")
-                )
-                and text.count("replay.delta.count") >= 2
+                all(text.count(f"replay.delta.{v}") >= 2 for v in VARIANTS)
+                and text.count("resourceLogs") >= 2
             ):
                 break
             time.sleep(1)
         lines = [json.loads(line) for line in text.splitlines() if line.strip()]
 
-        surfaces = {}
-        for name, raw in SURFACES.items():
-            probe = raw.splitlines()[1] if "\n" in raw else raw
-            surfaces[name] = "leaked" if probe in text else "masked"
-        cumulative = []
-        for line in lines:
-            for rm in line.get("resourceMetrics", []):
-                for sm in rm.get("scopeMetrics", []):
-                    for m in sm.get("metrics", []):
-                        if m.get("name") == "replay.delta.count" and "sum" in m:
-                            for dp in m["sum"].get("dataPoints", []):
-                                cumulative.append(
-                                    {
-                                        "temporality": m["sum"].get(
-                                            "aggregationTemporality"
-                                        ),
-                                        "value": int(dp.get("asInt", 0)),
-                                    }
-                                )
+        surface_report: dict[str, str] = {}
+        for variant in VARIANTS:
+            for name, raw in surfaces(variant).items():
+                key = f"{variant}.{name}"
+                if probe(raw) in text:
+                    surface_report[key] = "leaked"
+                elif name in DROPPED_SURFACES:
+                    carrier = (
+                        f"link-carrier-{variant}"
+                        if name == "linkattr"
+                        else f"replay.exemplar.carrier.{variant}"
+                    )
+                    surface_report[key] = (
+                        "stored-without-secret" if carrier in text else "dropped"
+                    )
+                else:
+                    surface_report[key] = "masked"
+        cumulative = {
+            v: cumulative_points(lines, f"replay.delta.{v}") for v in VARIANTS
+        }
         checks = {
             "accepted_all_signals": all(v == 200 for v in statuses.values()),
             "marker_present": MARKER in text,
             "benign_value_survives": BENIGN["benign_value"] in text,
             "benign_lookalike_survives": BENIGN["benign_lookalike"] in text,
             "identity_survives": BENIGN["identity"] in text,
-            "delta_2_plus_3_is_cumulative_5": any(
-                c["temporality"] == 2 and c["value"] == 5 for c in cumulative
+            "protobuf_ingress_delivered": "replay.delta.p" in text,
+            "delta_2_plus_3_is_cumulative_5": all(
+                any(c["temporality"] == 2 and c["value"] == 5 for c in pts)
+                for pts in cumulative.values()
             ),
             "no_token_rejected": rejections["no_token"] == 401,
             "wrong_token_rejected": rejections["wrong_token"] == 401,
             "malformed_rejected": rejections["malformed"] == 400,
             "oversized_rejected": rejections["oversized"] in (400, 413),
+            "unmaskable_carriers_dropped": all(
+                surface_report[f"{v}.{n}"] == "dropped"
+                for v in VARIANTS
+                for n in DROPPED_SURFACES
+            ),
         }
+
+        # Backend rejection: with the sink gone the front still accepts (the sending queue retries). Retry
+        # messages are info-level, below the configured `warn`, so they are not asserted here. Nothing the
+        # front logs (including the transform/limiter errors above) may carry payload values.
+        docker("rm", "-f", f"{tag}-sink", check=False)
+        down_body = json.dumps(logs_payload(surfaces("b"), time.time_ns())).encode()
+        rejections["backend_down"] = post(port, "/v1/logs", down_body)
+        time.sleep(8)
         logs = docker("logs", f"{tag}-front", check=False)
         diagnostics = logs.stdout + logs.stderr
+        checks["backend_down_accepted_and_queued"] = rejections["backend_down"] == 200
         checks["diagnostics_free_of_secrets"] = not any(
-            (raw.splitlines()[1] if "\n" in raw else raw) in diagnostics
-            for raw in SURFACES.values()
+            probe(raw) in diagnostics
+            for v in (*VARIANTS, "b")
+            for raw in surfaces(v).values()
+        )
+        leaked = sorted(
+            k
+            for k, v in surface_report.items()
+            if v in ("leaked", "stored-without-secret")
         )
         report.update(
             {
                 "statuses": statuses,
                 "rejections": rejections,
                 "cumulative_points": cumulative,
-                "surfaces": surfaces,
+                "surfaces": surface_report,
                 "checks": checks,
-                "leaked": sorted(k for k, v in surfaces.items() if v == "leaked"),
-                "known_gaps": KNOWN_GAPS,
-                "ok": all(checks.values())
-                and all(v == "masked" for v in surfaces.values()),
-                "ok_except_known_gaps": all(checks.values())
-                and sorted(k for k, v in surfaces.items() if v == "leaked")
-                == sorted(KNOWN_GAPS),
+                "leaked": leaked,
+                "ok": all(checks.values()) and not leaked,
             }
         )
         return report
     finally:
-        for suffix in ("front", "sink"):
-            docker("rm", "-f", f"{tag}-{suffix}", check=False)
+        for role in ("client", "front", "sink"):
+            docker("rm", "-f", f"{tag}-{role}", check=False)
         docker("network", "rm", tag, check=False)
         shutil.rmtree(work, ignore_errors=True)
 

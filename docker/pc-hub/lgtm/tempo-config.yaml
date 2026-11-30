@@ -1,4 +1,4 @@
-# pc Hub telemetry: grafana/otel-lgtm v0.41.2 docker/tempo-config.yaml plus 30-day block retention (dotfiles-v2 #285).
+# pc Hub telemetry: grafana/otel-lgtm v0.41.2 docker/tempo-config.yaml plus 30-day block retention (overrides.defaults.compaction) (dotfiles-v2 #285).
 # Upstream: https://github.com/grafana/docker-otel-lgtm/blob/v0.41.2/docker/tempo-config.yaml (Apache-2.0).
 server:
   http_listen_port: 3200
@@ -51,7 +51,6 @@ overrides:
   defaults:
     metrics_generator:
       processors: [service-graphs, span-metrics]
-
-compactor:
-  compaction:
-    block_retention: 720h
+    # Tempo 3 has no top-level compactor block; 30-day retention is a per-tenant default override.
+    compaction:
+      block_retention: 720h

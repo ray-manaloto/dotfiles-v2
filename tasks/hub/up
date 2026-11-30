@@ -71,7 +71,7 @@ if [[ ${dry_run} == "true" ]]; then
 	if [[ ${telemetry} == "true" ]]; then
 		printf '     + COMPOSE_PROFILES=telemetry: otelcol-contrib 0.166.0 (127.0.0.1:14318) and otel-lgtm 0.41.2 (127.0.0.1:13000), ingest token and Grafana admin password minted on %s\n' "${host}"
 	else
-		printf '     B1: telemetry profile off (no OTel containers)\n'
+		printf '     B1: telemetry profile off (no OTel containers; running otelcol/lgtm are stopped)\n'
 	fi
 	printf '  4. Install/enable systemd --user units (vercel-board, agentsview-hub, qmd-hub, ollama-hub) and tailscale serve --bg http://127.0.0.1:%s\n' "${caddy_port}"
 	exit 0
@@ -112,11 +112,7 @@ ensure_hex_secret "BESZEL_TOKEN" 24
 ensure_hex_secret "SEARXNG_SECRET" 32
 # Telemetry B2 (#285): OTLP ingest bearer token and Grafana admin password never leave pc.
 ensure_hex_secret "PC_HUB_OTEL_INGEST_TOKEN" 32
-gf_pass="${STATE_DIR}/grafana-admin.secret"
-if [[ ! -s ${gf_pass} ]]; then
-	python3 -c 'import secrets, sys; sys.stdout.write(secrets.token_urlsafe(24))' >"${gf_pass}"
-fi
-chmod 0600 "${gf_pass}"
+ensure_hex_secret "PC_HUB_GRAFANA_ADMIN_PASSWORD" 24
 
 key_priv="${STATE_DIR}/beszel-agent.key"
 key_pub="${STATE_DIR}/beszel-agent.pub"
@@ -156,8 +152,9 @@ beszel_pub="$(ssh -o BatchMode=yes "${host}" "awk '{print \$1\" \"\$2}' '${state
 	--beszel-user-email "${beszel_email}" \
 	--caddy-port "${caddy_port}" |
 	ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/.env'"
-# The ingest token goes from hub-secrets.env to .env on pc only (never through this Mac).
-ssh -o BatchMode=yes "${host}" "grep -E '^PC_HUB_OTEL_INGEST_TOKEN=' '${state_dir}/hub-secrets.env' | head -n 1 >>'${state_dir}/.env'"
+# Telemetry secrets go from hub-secrets.env to .env on pc only (never through this Mac). Compose
+# refuses to start without PC_HUB_GRAFANA_ADMIN_PASSWORD (`:?`), so Grafana never runs as admin/admin.
+ssh -o BatchMode=yes "${host}" "grep -E '^(PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD)=' '${state_dir}/hub-secrets.env' >>'${state_dir}/.env'"
 
 # Install/verify CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
 hub_remote_b64="$(base64 <"${lib_dir}/pc_hub/remote.py" | tr -d '\n')"
@@ -245,6 +242,11 @@ python3 -I -B -c "${hub_remote_src}" hub-config \
 	"${MAC_SSH:-}" "${MAC_INTERVAL:-15m}"
 REMOTE_BINS
 
+# Profile-disabled services are not orphans, so a B2 -> B1 run stops them explicitly (graceful stop;
+# containers and lgtm_data stay, and `restart: unless-stopped` keeps them stopped).
+if [[ -z ${compose_profiles} ]]; then
+	ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' stop otelcol lgtm"
+fi
 ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES='${compose_profiles}' docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d --remove-orphans"
 
 if [[ ${skip_systemd} != "true" ]]; then

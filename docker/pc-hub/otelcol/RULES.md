@@ -47,7 +47,7 @@ Two stages use the same regexes:
 2. `transform/secrets` (OTTL, `error_mode: propagate`) covers what the redaction processor skips:
    - nested map and list attribute values (flattened first, so the stored shape becomes dotted keys);
    - attribute keys;
-   - map log bodies;
+   - map and list log bodies (a list body is wrapped into a map first);
    - span names, span status messages and span event names;
    - metric names and descriptions.
 
@@ -56,15 +56,16 @@ Two stages use the same regexes:
 The offline replay (`tests/fixtures/otel/replay.py`) seeds a unique synthetic secret on each of
 these surfaces. It checks that the sink holds the marker and no raw secret.
 
-### Known gaps (otelcol-contrib v0.166.0)
+### Rejected, not masked (otelcol-contrib v0.166.0)
 
-OTTL has no context for these two surfaces, so neither stage can mask them:
+OTTL can read `span.links` and `datapoint.exemplars` but cannot rewrite them; setting an empty
+slice fails at runtime. So `filter/unmaskable` drops the whole record instead:
 
-- span link attributes;
-- exemplar filtered attributes.
+- spans that carry links;
+- data points that carry exemplars.
 
-The replay reports both as `leaked` and keeps `ok: false`. Before any producer is pointed at the
-hub (#285 wave 2), show that it never emits links or exemplars, or block them.
+The replay confirms both carriers are absent at the sink. A producer that relies on links or
+exemplars loses those records until a maskable path exists.
 
 ## What does not carry over from gitleaks
 

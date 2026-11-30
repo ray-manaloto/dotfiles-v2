@@ -124,6 +124,7 @@ services:
     image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
     container_name: pc-hub-otelcol
     profiles: [telemetry]
+    platform: linux/amd64
     restart: unless-stopped
     command: [--config=/etc/otelcol/config.yaml]
     read_only: true
@@ -147,6 +148,7 @@ services:
     image: grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e
     container_name: pc-hub-lgtm
     profiles: [telemetry]
+    platform: linux/amd64
     restart: unless-stopped
     security_opt: [no-new-privileges:true]
     mem_limit: 3g
@@ -159,7 +161,7 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: 'false'
       GF_AUTH_DISABLE_LOGIN_FORM: 'false'
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin
+      GF_SECURITY_ADMIN_PASSWORD: ${PC_HUB_GRAFANA_ADMIN_PASSWORD:?set by hub:up from pc hub-secrets.env}
       GF_SERVER_ROOT_URL: https://${PC_HUB_TS_HOST:-pc-hub.invalid}/grafana/
       GF_SERVER_SERVE_FROM_SUB_PATH: 'true'
       GF_ANALYTICS_REPORTING_ENABLED: 'false'
@@ -170,7 +172,6 @@ services:
       PROMETHEUS_EXTRA_ARGS: --storage.tsdb.retention.time=30d --storage.tsdb.retention.size=8GB
     volumes:
       - ${PC_HUB_STATE_DIR:-./state}/lgtm_data:/data
-      - ${PC_HUB_STATE_DIR:-./state}/grafana-admin.secret:/run/secrets/grafana-admin:ro
       - ./lgtm/loki-config.yaml:/otel-lgtm/loki-config.yaml:ro
       - ./lgtm/tempo-config.yaml:/otel-lgtm/tempo-config.yaml:ro
       - ./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro

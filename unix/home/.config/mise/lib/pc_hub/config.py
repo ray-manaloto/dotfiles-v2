@@ -55,6 +55,21 @@ DEFAULT_PORTS: dict[str, int] = {
 # Telemetry B2 (dotfiles-v2 #285): the only OTel components allowed in docker/pc-hub/compose.yaml.
 # Both run only under the `telemetry` Compose profile, so a default `up` stays B1 (zero OTel).
 TELEMETRY_PROFILE = "telemetry"
+# Allowlist tuple: platform. The index digest is pinned and Compose selects this platform's manifest.
+TELEMETRY_PLATFORM = "linux/amd64"
+# Mounted lgtm overrides that must keep retention and git-only dashboards (rel to docker/pc-hub).
+LGTM_FILE_REQUIRED_TOKENS = {
+    "lgtm/loki-config.yaml": (
+        "retention_enabled: true",
+        "retention_period: 720h",
+        "delete_request_store: filesystem",
+    ),
+    "lgtm/tempo-config.yaml": ("block_retention: 720h",),
+    "lgtm/grafana-dashboards.yaml": (
+        "path: /otel-lgtm/dashboards-ai-harness",
+        "allowUiUpdates: false",
+    ),
+}
 OTELCOL_IMAGE = "otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f"
 OTELCOL_LINUX_AMD64_DIGEST = (
     "sha256:3a457b435f530121ad979771bc23d11f7ddd2cc7be219d27db0e6c3751750118"
@@ -76,7 +91,6 @@ TELEMETRY_ALLOWLIST: dict[str, dict[str, Any]] = {
         "ports": ("127.0.0.1:13000:3000",),
         "networks": ("telemetry", "telemetry-ui"),
         "volumes": (
-            "${PC_HUB_STATE_DIR:-./state}/grafana-admin.secret:/run/secrets/grafana-admin:ro",
             "${PC_HUB_STATE_DIR:-./state}/lgtm_data:/data",
             "./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro",
             "./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro",
@@ -89,14 +103,14 @@ TELEMETRY_ALLOWLIST: dict[str, dict[str, Any]] = {
 # Grafana settings that must hold for the lgtm service (anonymous Admin is the image default).
 LGTM_REQUIRED_ENV = (
     "GF_AUTH_ANONYMOUS_ENABLED: 'false'",
-    "GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin",
+    "GF_SECURITY_ADMIN_PASSWORD: ${PC_HUB_GRAFANA_ADMIN_PASSWORD:?",
     "GF_PLUGINS_PREINSTALL_DISABLED: 'true'",
     "GF_ANALYTICS_REPORTING_ENABLED: 'false'",
     "--storage.tsdb.retention.time=30d",
 )
 # sha256 of the reviewed docker/pc-hub/otelcol/config.yaml (allowlist tuple: config fingerprint).
 OTELCOL_CONFIG_SHA256 = (
-    "d51a27a6e670b30c311571e8966601115d8df56a22e8911899c3a5bfbf7b0bcd"
+    "6753f479f93376430dd70aaee3e2548bb5514d1c04e5b623dd74f4005a5602f3"
 )
 OTELCOL_ALLOWED_EXPORTERS = frozenset({"otlp_http/lgtm"})
 OTELCOL_REQUIRED_TOKENS = (
@@ -104,6 +118,8 @@ OTELCOL_REQUIRED_TOKENS = (
     "token: ${env:PC_HUB_OTEL_INGEST_TOKEN}",
     "summary: silent",
     "error_mode: propagate",
+    "- Len(span.links) > 0",
+    "- Len(datapoint.exemplars) > 0",
     "allow_all_keys: true",
     "endpoint: http://lgtm:4318",
     "max_request_body_size: 5242880",
@@ -230,9 +246,16 @@ def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str
                 violations.append(
                     f"{rel}: telemetry service `{name}` must not set `{forbidden_key}`"
                 )
+        if _block_scalar(block, "platform") != TELEMETRY_PLATFORM:
+            violations.append(
+                f"{rel}: telemetry service `{name}` must pin `platform: {TELEMETRY_PLATFORM}`"
+            )
         if name == "lgtm":
+            active_block = "\n".join(
+                ln for ln in block.splitlines() if not ln.lstrip().startswith("#")
+            )
             for required in LGTM_REQUIRED_ENV:
-                if required not in block:
+                if required not in active_block:
                     violations.append(
                         f"{rel}: telemetry service `lgtm` missing required setting `{required}`"
                     )
@@ -304,13 +327,14 @@ def _check_otelcol_config(config_path: Path, repo_root: Path) -> list[str]:
             violations.append(f"{rel}: pipeline `{pipeline}` missing or malformed")
             continue
         processors = [p.strip() for p in match.group(1).split(",")]
-        if processors[:3] != [
+        if processors[:4] != [
             "memory_limiter",
             "redaction/secrets",
             "transform/secrets",
+            "filter/unmaskable",
         ]:
             violations.append(
-                f"{rel}: pipeline `{pipeline}` must start with memory_limiter, redaction/secrets, transform/secrets"
+                f"{rel}: pipeline `{pipeline}` must start with memory_limiter, redaction/secrets, transform/secrets, filter/unmaskable"
             )
         if [e.strip() for e in match.group(2).split(",")] != ["otlp_http/lgtm"]:
             violations.append(
@@ -329,7 +353,8 @@ _OTELCOL_HEADER = """\
 # Pipeline: memory_limiter -> redaction/secrets -> transform/secrets -> [deltatocumulative] -> batch
 #   -> otlp_http/lgtm. Identity is kept (owner decision D2); secret-shaped strings are masked (D3).
 # redaction/secrets masks top-level attribute and string-body values; transform/secrets covers the
-# surfaces it skips (keys, nested maps, names, status text, event names, metric text).
+# surfaces it skips (keys, nested maps, list/map bodies, names, status text, event names, metric
+# text); filter/unmaskable drops spans with links and data points with exemplars (not maskable).
 # Masking regexes: gitleaks {version} ({commit}); provenance in RULES.md, license in NOTICE.
 """
 
@@ -372,6 +397,10 @@ def render_otelcol_config(repo_root: Path) -> str:
         common
         + maps("log.attributes")
         + [
+            # A list body is wrapped into a map (via the record cache; OTTL map literals cannot hold a
+            # slice) so flatten and the map masking below reach it.
+            'set(log.cache["items"], log.body) where IsList(log.body)',
+            "set(log.body, log.cache) where IsList(log.body)",
             "flatten(log.body) where IsMap(log.body)",
             f'replace_all_patterns(log.body, "value", {rx}, {mask}) where IsMap(log.body)',
             f'replace_all_patterns(log.body, "key", {rx}, {mask}) where IsMap(log.body)',
@@ -391,6 +420,19 @@ def render_otelcol_config(repo_root: Path) -> str:
         + block("log_statements", log)
         + block("metric_statements", metric + datapoint)
     )
+    # Span links and exemplars cannot be rewritten in OTTL v0.166.0 (setting an empty slice fails at
+    # runtime), so records carrying them are rejected before persistence.
+    unmaskable = (
+        "  filter/unmaskable:\n"
+        "    error_mode: propagate\n"
+        "    traces:\n"
+        "      span:\n"
+        "        - Len(span.links) > 0\n"
+        "    metrics:\n"
+        "      datapoint:\n"
+        "        - Len(datapoint.exemplars) > 0\n"
+    )
+    transform += unmaskable
     return _OTELCOL_HEADER.format(
         version=subset["version"], commit=subset["commit"]
     ) + _OTELCOL_BODY.format(blocked=blocked, transform=transform, mask=OTELCOL_MASK)
@@ -453,15 +495,15 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, redaction/secrets, transform/secrets, batch]
+      processors: [memory_limiter, redaction/secrets, transform/secrets, filter/unmaskable, batch]
       exporters: [otlp_http/lgtm]
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter, redaction/secrets, transform/secrets, deltatocumulative, batch]
+      processors: [memory_limiter, redaction/secrets, transform/secrets, filter/unmaskable, deltatocumulative, batch]
       exporters: [otlp_http/lgtm]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter, redaction/secrets, transform/secrets, batch]
+      processors: [memory_limiter, redaction/secrets, transform/secrets, filter/unmaskable, batch]
       exporters: [otlp_http/lgtm]
 """
 
@@ -659,6 +701,22 @@ def validate_pc_hub_repo(repo_root: Path) -> PcHubValidationOutcome:
         )
     )
     violations.extend(_check_otelcol_config(otelcol_cfg, repo_root))
+    for rel_file, tokens in LGTM_FILE_REQUIRED_TOKENS.items():
+        path = repo_root / "docker" / "pc-hub" / rel_file
+        checked.append(path.relative_to(repo_root).as_posix())
+        if not path.is_file():
+            violations.append(f"docker/pc-hub/{rel_file}: missing lgtm override")
+            continue
+        active = "\n".join(
+            ln
+            for ln in path.read_text(encoding="utf-8").splitlines()
+            if not ln.lstrip().startswith("#")
+        )
+        for token in tokens:
+            if token not in active:
+                violations.append(
+                    f"docker/pc-hub/{rel_file}: missing required `{token}`"
+                )
     violations.extend(_check_caddyfile(caddyfile, repo_root))
     violations.extend(_check_searxng_settings(searxng_cfg, repo_root))
     violations.extend(
