@@ -293,7 +293,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/config.toml",
         "docker/ubuntu/Dockerfile",
         "tasks/vm/up",
+        "tasks/pc/up",
         "tasks/env/doctor",
+        ".github/workflows/*.yml",
+        ".github/workflows/*.yaml",
+        "AGENTS.md",
+        "tasks/pc/doctor",
+        "unix/home/.agents/skills/mise-bootstrap-ops/SKILL.md",
       )
     check = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
   }

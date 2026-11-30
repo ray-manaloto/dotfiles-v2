@@ -15,6 +15,20 @@ for h in /sys/class/hwmon/hwmon*; do
   for l in "$h"/fan*_label; do [ "$(cat "$l")" = Chipset ] && CF=$(cat "${l%_label}_input"); done
 done
 ME=$(nvme smart-log /dev/nvme0 -o json 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin).get('media_errors',-1))")
+# The media_errors baseline lives in /etc/disk-health.conf (assets/pc/disk-health.conf), shared with pc:doctor.
+DHC=${DISK_HEALTH_CONF:-/etc/disk-health.conf}
+# Parse the one key instead of sourcing the file: a syntax error in a hand-edited conf must not abort the watchdog.
+NVME_MEDIA_ERRORS_BASELINE=
+[ -r "$DHC" ] && NVME_MEDIA_ERRORS_BASELINE=$(sed -n 's/^NVME_MEDIA_ERRORS_BASELINE=//p' "$DHC" | tail -n 1)
+# Accept 1 to 18 digits only, so the integer comparison below can never error out and skip the alert.
+case "$NVME_MEDIA_ERRORS_BASELINE" in
+	"" | *[!0-9]* | ???????????????????*) BASE_OK=0 ;;
+	*) BASE_OK=1 ;;
+esac
+case "$ME" in
+	"" | *[!0-9]* | ???????????????????*) ME_OK=0 ;;
+	*) ME_OK=1 ;;
+esac
 echo "tctl=$T pump=$P radfan=$F chipsetfan=$CF vrm=$V nvme=$N media_errors=$ME"
 
 W=""
@@ -28,7 +42,9 @@ if [ "$T" -ge 90 ]; then echo x >> $st; else rm -f $st; fi
 [ "$CF" -eq 0 ] && add "<4>WARN chipset fan at 0 RPM"
 [ "$N" -gt 70 ] && add "<4>WARN NVMe at $N C"
 [ "$V" -gt 100 ] && add "<4>WARN VRM at $V C"
-[ "$ME" -gt 2455 ] && add "<3>ERR NVMe media_errors rose to $ME (baseline 2455): plan a drive replacement"
+[ $BASE_OK -eq 1 ] || add "<4>WARN $DHC lacks a numeric media-error baseline: media_errors unchecked"
+[ $ME_OK -eq 1 ] || add "<4>WARN NVMe media_errors unreadable: media_errors unchecked"
+[ $BASE_OK -eq 1 ] && [ $ME_OK -eq 1 ] && [ "$ME" -gt "$NVME_MEDIA_ERRORS_BASELINE" ] && add "<3>ERR NVMe media_errors rose to $ME (baseline $NVME_MEDIA_ERRORS_BASELINE in $DHC): plan a drive replacement"
 [ -n "$W" ] && printf "%s" "$W"
 
 last=/run/hw-watch.last; now=$(date +%s)

@@ -8,10 +8,18 @@
   automerge: true,
   automergeType: "pr",
   schedule: ["before 6am"],
+  // Mirrors mise's global minimum_release_age = "1h" (unix/home/.config/mise/config.toml). The shared preset sets
+  // "0 days"; the rules below restore 0 for packages the owner controls, like mise's per-tool "0s" overrides.
+  minimumReleaseAge: "1 hour",
+  // deb, git-refs, github-release-attachments and github-release lookups carry no release timestamp; the default
+  // (timestamp-required) would hold those updates forever, so a missing timestamp must not block.
+  minimumReleaseAgeBehaviour: "timestamp-optional",
   lockFileMaintenance: {
     enabled: true,
     automerge: true,
     schedule: ["before 6am"],
+    // A maintenance run has no single candidate release timestamp; the top-level age would strand it.
+    minimumReleaseAge: null,
   },
   customManagers: [
     {
@@ -84,8 +92,11 @@
     },
     {
       customType: "regex",
-      description: "Updates prose `mise YYYY.N.N` mentions in AGENTS.md (the image reference has its own manager below)",
-      managerFilePatterns: ["/^AGENTS\\.md$/"],
+      description: "Updates prose `mise YYYY.N.N` mentions in AGENTS.md and the mise-bootstrap-ops skill (the image reference has its own manager below)",
+      managerFilePatterns: [
+        "/^AGENTS\\.md$/",
+        "/^unix\\/home\\/\\.agents\\/skills\\/mise-bootstrap-ops\\/SKILL\\.md$/",
+      ],
       datasourceTemplate: "github-releases",
       depNameTemplate: "mise",
       packageNameTemplate: "jdx/mise",
@@ -100,6 +111,19 @@
       depNameTemplate: "ghcr.io/jdx/mise",
       matchStrings: [
         "ghcr\\.io/jdx/mise:(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+    },
+    {
+      customType: "regex",
+      description: "Updates the tag and digest of the Scrutiny omnibus image in pc's scrutiny.service",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/scrutiny\\.service$/",
+      ],
+      datasourceTemplate: "docker",
+      depNameTemplate: "ghcr.io/analogj/scrutiny",
+      versioningTemplate: "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-omnibus$",
+      matchStrings: [
+        "ghcr\\.io/analogj/scrutiny:(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+-omnibus)@(?<currentDigest>sha256:[a-f0-9]{64})",
       ],
     },
     {
@@ -126,6 +150,35 @@
     },
   ],
   packageRules: [
+    {
+      description: 'Owner-controlled packages (ray-manaloto/*, jdx/*, incl. ghcr.io/jdx/mise) skip the release-age wait, mirroring mise\'s per-tool "0s" overrides.',
+      matchPackageNames: ["/(^|\\/)(ray-manaloto|jdx)\\//"],
+      minimumReleaseAge: "0 days",
+    },
+    {
+      description: "Every major waits for approval on the Dependency Dashboard (a major can need code or config migration that CI does not catch, e.g. valkey 8 to 9, ubuntu runner 24.04 to 26.04).",
+      matchUpdateTypes: ["major"],
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: "Policy repos (ray-manaloto/renovate-config and ray-manaloto/hk-config presets) change this repo's own update and lint policy, and hk.pkl pins hk-config from a mutable main tip: every bump waits for dashboard approval and never automerges.",
+      matchDepNames: ["/(^|\\/)(renovate-config|hk-config)$/"],
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
+    {
+      description: "HOLD hk: a new hk breaks knowledge-base-v2's hk-pin-match doctor check (it reads this host's [tools].hk) and GATE_INERT_BASELINE_HK. The preset's hk.pkl package manager already bumps hk.pkl's Builtins.pkl tag in the same `hk` PR as [tools].hk; approve only once knowledge-base-v2 can follow in lockstep.",
+      matchDepNames: ["hk"],
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
+    {
+      description: "HOLD tailscale: pkgs.tailscale.com/stable has not published 1.106.1 (404), so `mise lock` and the image build fail. Approve once the asset exists. allowedVersions keeps the owner's >= 1.104.4 floor (Tailworm TS-2026-014).",
+      matchDepNames: ["tailscale"],
+      allowedVersions: ">=1.104.4",
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
     {
       description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Remove this rule once #48216 ships in the Renovate release in use.",
       matchDatasources: ["deb"],
