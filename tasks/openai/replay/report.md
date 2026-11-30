@@ -4,6 +4,8 @@ Batch status is **completed**. Collected **161** merged PRs. dotfiles-v2 32, kno
 Production patch checks admitted **114** and declined **47**.
 Successfully parsed **114** Batch reviews.
 
+> The threshold and re-grade sections were measured with both repositories at the shared 1.0 floor, before #241 set dotfiles-v2 to 0.0. Their "production selected" figures describe that 1.0 floor; the 0.0 rows of the threshold table show the current dotfiles-v2 floor.
+
 Live replay requires `--allow-private` to send private repository patches or evidence to OpenAI. Cache-only report reproduction reads local receipts.
 
 ## Spend
@@ -84,7 +86,7 @@ The follow-up upper estimate was **$8.570862** against a **$10** added cap. Mete
 
 ### Severity floor recommendation
 
-The re-grade compared severity floor 0.0 with the baseline. Sol's estimated raw recall rises from 1.1% to 83.6%. The lower floor recovered 72 additional Sol-labeled defects and selected 6 additional labeled nondefects. Selection grew from 2 to 105.
+The re-grade compared severity floor 0.0 with the baseline floor 1.0. Sol's estimated raw recall rises from 1.1% to 83.6%. The lower floor recovered 72 additional Sol-labeled defects and selected 6 additional labeled nondefects. Selection grew from 2 to 105.
 
 - dotfiles-v2 already posts at severity floor 0.0.
 - knowledge-base-v2 still posts at severity floor 1.0.

@@ -1,6 +1,7 @@
 """Grade raw candidates using bounded, screened follow-up evidence."""
 
 import hashlib
+import importlib.util
 import json
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -22,7 +23,22 @@ VERDICTS = {
 
 # This checkout's live policy. Cache-only phases import review.py from the #251 pinned revision, whose
 # repo.json can predate #241's triage_min_severity, so the floor is never read from the pinned module.
-LIVE_POLICY = Path(__file__).resolve().parents[3] / ".github/openai-review/repo.json"
+LIVE_PIPELINE = Path(__file__).resolve().parents[3] / ".github/openai-review"
+LIVE_POLICY = LIVE_PIPELINE / "repo.json"
+
+
+def live_policy():
+    """Validate LIVE_POLICY with the live pipeline's own loader; `import repo_config` would load the pin's copy."""
+    spec = importlib.util.spec_from_file_location(
+        "live_repo_config", LIVE_PIPELINE / "repo_config.py"
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError(
+            f"Cannot load the live repository policy loader under {LIVE_PIPELINE}"
+        )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.load_repo_config(LIVE_POLICY)
 
 
 class PayloadMismatch(RuntimeError):
@@ -75,12 +91,7 @@ def production_floor(repo):
     REPOS[0]; every other replayed repository uses the shared default, like a repo.json without the key.
     """
     if repo == REPOS[0]:
-        floor = json.loads(LIVE_POLICY.read_bytes()).get(
-            "triage_min_severity", triage.MIN_SEVERITY
-        )
-        if type(floor) not in (int, float):
-            raise ValueError("Invalid repository policy triage_min_severity")
-        return floor
+        return live_policy().get("triage_min_severity", triage.MIN_SEVERITY)
     return triage.MIN_SEVERITY
 
 

@@ -135,6 +135,7 @@ def independent_section(summary, graded):
             floor_recommendation(
                 p,
                 s,
+                baseline_s,
                 f"Sol's estimated raw recall rises from {rate(base_tp, positives)} to "
                 f"{rate(tp, positives)}. The lower floor recovered {tp - base_tp} additional "
                 f"Sol-labeled defects and selected {fp - base_fp} additional labeled nondefects. "
@@ -144,7 +145,7 @@ def independent_section(summary, graded):
     return lines
 
 
-def floor_recommendation(probability, severity, evidence):
+def floor_recommendation(probability, severity, baseline, evidence):
     """Report the re-grade's severity proposal against each repository's live floor (#241).
 
     The re-grade is a saved experiment, but whether its proposal is still advice depends on today's
@@ -162,7 +163,7 @@ def floor_recommendation(probability, severity, evidence):
         "",
         "### Severity floor recommendation",
         "",
-        f"The re-grade compared severity floor {severity:.1f} with the baseline. {evidence}",
+        f"The re-grade compared severity floor {severity:.1f} with the baseline floor {baseline:.1f}. {evidence}",
         "",
     ]
     lines.extend(f"- {item}." for item in adopted + pending)

@@ -679,3 +679,27 @@ def test_production_floor_reads_the_live_policy_not_the_pinned_pipeline(
     monkeypatch.setattr(grade.review, "REPO_CONFIG", {"decline_channel": "artifact"})
     assert grade.production_floor(inputs.REPOS[0]) == 0.0
     assert grade.production_floor(inputs.REPOS[1]) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ({"triage_min_severity": 2.0}, 2.0),
+        ({}, 1.0),
+        ({"triage_min_severity": True}, ValueError),
+    ],
+)
+def test_production_floor_is_decided_by_the_live_policy_file(
+    replay_modules, monkeypatch, tmp_path, override, expected
+):
+    inputs, grade, *_ = replay_modules
+    policy = json.loads(grade.LIVE_POLICY.read_text())
+    policy.pop("triage_min_severity", None)
+    path = tmp_path / "repo.json"
+    path.write_text(json.dumps({**policy, **override}))
+    monkeypatch.setattr(grade, "LIVE_POLICY", path)
+    if expected is ValueError:
+        with pytest.raises(ValueError, match="triage_min_severity"):
+            grade.production_floor(inputs.REPOS[0])
+    else:
+        assert grade.production_floor(inputs.REPOS[0]) == expected
