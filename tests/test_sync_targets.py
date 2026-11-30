@@ -463,3 +463,37 @@ def test_flock_lock_ends_with_command_not_a_backgrounded_grandchild(
 def test_flock_exec_reports_a_signal_death_like_a_shell(tmp_path: Path) -> None:
     result = flock_run(tmp_path, "t", "--", "sh", "-c", "kill -TERM $$")
     assert result.returncode == 128 + 15
+
+
+def test_flock_exec_forwards_sigterm_to_command_and_keeps_the_lock_until_it_ends(
+    tmp_path: Path,
+) -> None:
+    import signal
+    import time
+
+    ready = tmp_path / "ready"
+    helper = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(FLOCK_EXEC),
+            "t",
+            "--",
+            "sh",
+            "-c",
+            f"touch {ready}; exec sleep 30",
+        ],
+        env={**CLEAN_ENV, "XDG_STATE_HOME": str(tmp_path / "state")},
+    )
+    try:
+        for _ in range(100):
+            if ready.exists():
+                break
+            time.sleep(0.05)
+        assert ready.exists()
+        helper.send_signal(signal.SIGTERM)
+        assert helper.wait(timeout=10) == 128 + 15
+    finally:
+        if helper.poll() is None:
+            helper.kill()

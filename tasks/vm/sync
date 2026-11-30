@@ -32,7 +32,7 @@ if [[ "$(uname -s)" != "Darwin" ]] || ! command -v tart >/dev/null 2>&1; then
 fi
 
 # One vm:sync per host at a time; macOS has no flock(1), so the lock fd is taken by python3 and
-# inherited across exec for the whole run.
+# held by the supervising helper for exactly the life of the command.
 if [[ -z ${DOTFILES_VM_SYNC_LOCKED:-} ]]; then
 	export DOTFILES_VM_SYNC_LOCKED=1
 	exec python3 -I -B "${root}/unix/home/.config/mise/lib/flock_exec.py" vm-sync -- "$0" "$@"

@@ -312,3 +312,23 @@ def test_check_does_not_call_a_signin_blocked_remote_plugin_missing(
     blocked = {"openai-curated-remote"} if signin else set()
     errs = _check_codex(lib, monkeypatch, tmp_path, blocked)
     assert any("missing/disabled" in e for e in errs) is (not signin), errs
+
+
+def test_check_still_reports_a_plugin_from_an_unblocked_marketplace(
+    monkeypatch, tmp_path
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
+    monkeypatch.setattr(
+        lib,
+        "_read_states",
+        lambda bins: {"codex": (set(), set(), {"openai-curated-remote"})},
+    )
+    monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+    errs = lib.check(
+        {"codex": {"plugins": ["p@local-mp", "q@openai-curated-remote"]}},
+        tmp_path,
+        plugins_only=True,
+    )
+    assert errs == ["codex plugin missing/disabled: p@local-mp"], errs

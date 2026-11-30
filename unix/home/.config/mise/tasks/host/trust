@@ -22,7 +22,7 @@ if [[ ${check} == true && (-n ${CI:-} || ${DOTFILES_DOCTOR_SCOPE:-full} == repo)
 fi
 # Serialize writers: concurrent syncs (container:sync, vm:sync, pc:sync and doctor repairs) would
 # otherwise race the read-modify-write of agy settings.json and ~/.codex/config.toml. The lock is
-# taken through python3 (macOS has no flock(1)) and held across exec for the whole run; --check
+# taken through python3 (macOS has no flock(1)) and held by the helper for exactly the life of the command; --check
 # only reads, so it never waits. Without python3 the task proceeds unlocked, with a warning.
 if [[ ${check} != true && -z ${DOTFILES_HOST_TRUST_LOCKED:-} ]]; then
 	lock_helper="$(cd "$(dirname "$0")/../../lib" && pwd)/flock_exec.py"

@@ -14,6 +14,7 @@ past --wait (default 0: fail at once); 2 for a bad invocation.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import math
 import os
@@ -70,13 +71,29 @@ def main(argv: list[str] | None = None) -> int:
             f"flock_exec: {args.name} is busy (another run holds {lock_path(args.name)})\n"
         )
         return BUSY
+    # Handlers go in before COMMAND starts; a signal that lands before the child exists is held and
+    # forwarded right after the spawn, so the helper (and the lock) never dies ahead of COMMAND.
+    box: dict[str, subprocess.Popen | None] = {"child": None}
+    pending: list[int] = []
+
+    def forward(signum: int, _frame: object) -> None:
+        child = box["child"]
+        if child is None:
+            pending.append(signum)
+            return
+        with contextlib.suppress(ProcessLookupError):
+            child.send_signal(signum)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, forward)
     try:
         child = subprocess.Popen(cmd, close_fds=True)
     except OSError as exc:
         sys.stderr.write(f"flock_exec: cannot run {cmd[0]}: {exc}\n")
-        return 127
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, lambda signum, _frame: child.send_signal(signum))
+        return 126 if isinstance(exc, PermissionError) else 127
+    box["child"] = child
+    for signum in pending:
+        forward(signum, None)
     rc = child.wait()
     return 128 - rc if rc < 0 else rc  # a signal death reads as 128+N, like a shell
 
