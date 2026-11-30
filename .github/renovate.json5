@@ -1,6 +1,6 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["github>ray-manaloto/renovate-config#v1.1.0"],
+  extends: ["github>ray-manaloto/renovate-config#v1.2.1"],
   // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
   // the branch is green (`ignoreTests` stays unset).
@@ -8,18 +8,10 @@
   automerge: true,
   automergeType: "pr",
   schedule: ["before 6am"],
-  // Mirrors mise's global minimum_release_age = "1h" (unix/home/.config/mise/config.toml). The shared preset sets
-  // "0 days"; the rules below restore 0 for packages the owner controls, like mise's per-tool "0s" overrides.
-  minimumReleaseAge: "1 hour",
-  // deb, git-refs, github-release-attachments and github-release lookups carry no release timestamp; the default
-  // (timestamp-required) would hold those updates forever, so a missing timestamp must not block.
-  minimumReleaseAgeBehaviour: "timestamp-optional",
   lockFileMaintenance: {
     enabled: true,
     automerge: true,
     schedule: ["before 6am"],
-    // A maintenance run has no single candidate release timestamp; the top-level age would strand it.
-    minimumReleaseAge: null,
   },
   customManagers: [
     {
@@ -66,19 +58,6 @@
         // Other keys may sit between uses:, with: and version:; `- ` (next step) never matches [A-Za-z_-]+:.
         "uses: jdx/mise-action@[^\\n]+(?:\\n\\s+[A-Za-z_-]+:[^\\n]*){0,8}?\\n\\s+version: (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)",
       ],
-    },
-    {
-      customType: "regex",
-      description: "Updates mise min_version pins checked by mise-version-parity",
-      managerFilePatterns: [
-        "/^mise\\.toml$/",
-        "/^unix\\/home\\/\\.config\\/mise\\/config\\.toml$/",
-      ],
-      datasourceTemplate: "github-releases",
-      depNameTemplate: "mise",
-      packageNameTemplate: "jdx/mise",
-      extractVersionTemplate: "^v(?<version>.+)$",
-      matchStrings: ['min_version = "(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)"'],
     },
     {
       customType: "regex",
@@ -151,20 +130,12 @@
   ],
   packageRules: [
     {
-      description: 'Owner-controlled packages (ray-manaloto/*, jdx/*, incl. ghcr.io/jdx/mise) skip the release-age wait, mirroring mise\'s per-tool "0s" overrides.',
-      matchPackageNames: ["/(^|\\/)(ray-manaloto|jdx)\\//"],
-      minimumReleaseAge: "0 days",
-    },
-    {
-      description: "Every major waits for approval on the Dependency Dashboard (a major can need code or config migration that CI does not catch, e.g. valkey 8 to 9, ubuntu runner 24.04 to 26.04).",
-      matchUpdateTypes: ["major"],
-      dependencyDashboardApproval: true,
-    },
-    {
-      description: "Policy repos (ray-manaloto/renovate-config and ray-manaloto/hk-config presets) change this repo's own update and lint policy, and hk.pkl pins hk-config from a mutable main tip: every bump waits for dashboard approval and never automerges.",
-      matchDepNames: ["/(^|\\/)(renovate-config|hk-config)$/"],
+      description: "The preset gates its policy repos by package name (ray-manaloto/hk-config); hk.pkl here pins hk-config by commit through the git-refs datasource, whose package name is the repo URL, so gate that pin locally: it needs dashboard approval, never automerges and (owner-controlled, like the preset's ray-manaloto/** rule) has no release-age wait.",
+      matchDatasources: ["git-refs"],
+      matchDepNames: ["hk-config"],
       dependencyDashboardApproval: true,
       automerge: false,
+      minimumReleaseAge: null,
     },
     {
       description: "HOLD hk: a new hk breaks knowledge-base-v2's hk-pin-match doctor check (it reads this host's [tools].hk) and GATE_INERT_BASELINE_HK. The preset's hk.pkl package manager already bumps hk.pkl's Builtins.pkl tag in the same `hk` PR as [tools].hk; approve only once knowledge-base-v2 can follow in lockstep.",
@@ -208,11 +179,6 @@
       matchPackageNames: ["ubuntu"],
       matchUpdateTypes: ["major", "minor"],
       automerge: false,
-    },
-    {
-      description: "Group every mise pin that mise-version-parity checks (Dockerfile, CI, vm:up, pc:up, min_version, env:doctor, AGENTS.md) into one PR",
-      matchPackageNames: ["jdx/mise", "ghcr.io/jdx/mise"],
-      groupName: "mise",
     },
   ],
 }
