@@ -3472,6 +3472,36 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
     )
 
 
+# Step fields (hk 2.14.0 Config.pkl) that let hk skip a step or make its failure non-blocking. The
+# evaluated JSON omits unset (null) fields, so any of these present and non-default disables the gate:
+# profiles / profile_condition / condition / step_condition skip it, `required` skips it when an env var
+# is unset, glob / types / match_any / dir / workspace_indicator narrow it to files or workspaces (none
+# selected means skipped), a non-empty exclude can empty its file set, allow_failure makes a failure pass.
+GATE_DISABLER_FIELDS = (
+    "profiles",
+    "profile_condition",
+    "condition",
+    "step_condition",
+    "required",
+    "glob",
+    "types",
+    "match_any",
+    "dir",
+    "workspace_indicator",
+    "exclude",
+)
+
+
+def _gate_disablers(step: dict[str, Any]) -> list[str]:
+    """Names of the hk Step fields that can disable or neutralise this evaluated step."""
+    found = [f for f in GATE_DISABLER_FIELDS if step.get(f) not in (None, [], "")]
+    if step.get("allow_failure") not in (None, False):
+        found.append("allow_failure")
+    if step.get("_type") not in (None, "step"):
+        found.append(f"_type={step['_type']}")
+    return found
+
+
 def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     """The shipping protocol is enforced, not just documented (docs/pr-shipping-protocol.md)."""
     errors: list[str] = []
@@ -3492,6 +3522,11 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     elif "--check-push" not in argv:
         errors.append(
             "ship-protocol: evaluated hk.pkl pre-push hook lacks the review-receipts step (agy-code-review-guard.py --check-push)"
+        )
+    elif isinstance(receipts, dict) and (disablers := _gate_disablers(receipts)):
+        errors.append(
+            "ship-protocol: pre-push review-receipts step is disabled or neutralised by hk fields "
+            f"({', '.join(disablers)}); it must run unconditionally on every push"
         )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
     if not re.search(r"^DOTFILES_PR_SHIP=1 exec shipkit pr ship\b", ship, re.MULTILINE):
