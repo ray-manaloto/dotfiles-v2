@@ -132,18 +132,51 @@ def independent_section(summary, graded):
         lines.append(f"Usage was unavailable for {unmetered} responses.")
     if tp > base_tp and p == baseline_p and s < baseline_s:
         lines.extend(
-            [
-                "",
-                "### Revised recommendation",
-                "",
-                f"Keep `MIN_PROBABILITY = {p:.2f}` and lower `MIN_SEVERITY` to `{s:.1f}` "
-                f"for the next calibration rollout. Sol's estimated raw recall rises from "
-                f"{rate(base_tp, positives)} to {rate(tp, positives)}. The lower floor recovered "
-                f"{tp - base_tp} additional Sol-labeled defects and selected {fp - base_fp} "
-                "additional labeled nondefects. Drop the zero-additional-false-positive rule. "
-                f"Selection grew from {len(baseline)} to {len(accepted)}. "
-                "Validate that volume in shadow mode before enabling automatic posting.",
-            ]
+            floor_recommendation(
+                p,
+                s,
+                baseline_s,
+                f"Sol's estimated raw recall rises from {rate(base_tp, positives)} to "
+                f"{rate(tp, positives)}. The lower floor recovered {tp - base_tp} additional "
+                f"Sol-labeled defects and selected {fp - base_fp} additional labeled nondefects. "
+                f"Selection grew from {len(baseline)} to {len(accepted)}.",
+            )
+        )
+    return lines
+
+
+def floor_recommendation(probability, severity, baseline, evidence):
+    """Report the re-grade's severity proposal against each repository's live floor (#241).
+
+    The re-grade is a saved experiment, but whether its proposal is still advice depends on today's
+    per-repo `triage_min_severity`, so the status is derived from production_floor, never hardcoded.
+    """
+    adopted, pending = [], []
+    for repo in REPOS:
+        floor = production_floor(repo)
+        name = repo.rsplit("/", 1)[1]
+        if floor <= severity:
+            adopted.append(f"{name} already posts at severity floor {floor:.1f}")
+        else:
+            pending.append(f"{name} still posts at severity floor {floor:.1f}")
+    lines = [
+        "",
+        "### Severity floor recommendation",
+        "",
+        f"The re-grade compared severity floor {severity:.1f} with the baseline floor {baseline:.1f}. {evidence}",
+        "",
+    ]
+    lines.extend(f"- {item}." for item in adopted + pending)
+    lines.append("")
+    if pending:
+        lines.append(
+            f"For each repository that still posts above {severity:.1f}, lower `triage_min_severity` "
+            f"to `{severity:.1f}` in its `repo.json`, keep `MIN_PROBABILITY = {probability:.2f}`, "
+            "and validate the volume in shadow mode before enabling automatic posting."
+        )
+    else:
+        lines.append(
+            f"No floor change is pending: every replayed repository posts at {severity:.1f} or lower."
         )
     return lines
 
