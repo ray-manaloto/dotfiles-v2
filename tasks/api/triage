@@ -165,7 +165,7 @@ else
 	fi
 	why="${lookup_note:-no usable CI review for base ${base:0:12} and this head}"
 fi
-# Both paths print the cost line exactly once before any spend.
+# The local-review paths (--local and the CI-lookup fallback) print the cost line exactly once, before any spend.
 echo "api:triage: PR #${pr} head ${head:0:12}: ${why}; reviewing locally (${cost})"
 
 # Path 2: local review. Collect the GitHub inputs first, outside the proxy and with no credentials.

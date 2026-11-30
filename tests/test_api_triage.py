@@ -378,6 +378,7 @@ def test_task_falls_back_to_local_review_when_a_lookup_step_fails(
     assert f"{step}; reviewing locally (dry run, no OpenAI request)" in proc.stdout, (
         proc.stderr
     )
+    assert proc.stdout.count("reviewing locally") == 1
     # Reached the local path: the collect pass declined the (now closed) PR without spending.
     assert proc.returncode == 3 and "nothing spent" in proc.stdout
 
