@@ -45,3 +45,68 @@ def test_gate_without_check_push_flag_is_rejected(tmp_path: Path) -> None:
     assert '"--check-push"' in text
     errors = _run(tmp_path, text.replace('"--check-push"', '"--noop"', 1))
     assert errors, "the gate must keep --check-push in its evaluated argv"
+
+
+@pytest.mark.parametrize(
+    "disabler",
+    [
+        'condition = "false"',
+        'step_condition = "false"',
+        'profiles = List("slow")',
+        "profile_condition = \"profile('slow')\"",
+        'required = List("NEVER_SET_ENV_VAR")',
+        'glob = List("nothing-matches.xyz")',
+        "allow_failure = true",
+        'exclude = List("**")',
+        "cache = true",
+        'check_diff = "true"',
+        'check_list_files = "true"',
+        "check_failed_files = true",
+        'fix = "true"',
+        'prefix = "true"',
+        'env { ["DOTFILES_OWNER_PUSH"] = "1" }',
+        'depends = "no-core-worktree"',
+        'shell = "true"',
+    ],
+)
+def test_gate_disabled_by_hk_field_is_rejected(tmp_path: Path, disabler: str) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    assert GATE in text
+    # Drop the Pkl-level throw so the doctor, not hk.pkl evaluation, is what refuses the gate.
+    unthrown = text.replace(
+        'if (prePushParityError == "") prePushSteps else throw(prePushParityError)',
+        "prePushSteps",
+        1,
+    )
+    assert unthrown != text
+    gated = unthrown.replace(GATE, GATE + f"\n    {disabler}\n", 1)
+    errors = _run(tmp_path, gated)
+    assert any("disabled or neutralised" in e for e in errors), errors
+
+
+def test_disabled_pre_push_hook_is_rejected(tmp_path: Path) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    anchor = '  ["pre-push"] {\n'
+    assert anchor in text
+    errors = _run(tmp_path, text.replace(anchor, anchor + "    enabled = false\n", 1))
+    assert any("disabled" in e for e in errors), errors
+
+
+def test_gate_without_hook_stdin_is_rejected(tmp_path: Path) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    start = text.index(GATE)
+    stdin = '    stdin = "{{hook_stdin}}"\n'
+    idx = text.index(stdin, start)
+    errors = _run(tmp_path, text[:idx] + text[idx + len(stdin) :])
+    assert any("pushed refs" in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["fix = true", "timeout = 5.s", 'env { ["HK_SKIP_STEPS"] = "review-receipts" }'],
+)
+def test_pre_push_hook_level_field_is_rejected(tmp_path: Path, line: str) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    anchor = '  ["pre-push"] {\n'
+    errors = _run(tmp_path, text.replace(anchor, anchor + f"    {line}\n", 1))
+    assert any("pre-push" in e for e in errors), errors
