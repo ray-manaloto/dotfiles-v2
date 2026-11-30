@@ -102,3 +102,30 @@ def test_lock_wait_is_bounded_with_a_clear_error(
             pass
     with guard._receipt_lock(tmp_path):  # free again once the holder lets go
         pass
+
+
+def test_lock_timeout_in_hook_and_push_paths_is_a_clear_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+    import json
+    import sys
+
+    guard = _load_guard()
+
+    def boom(*_a: object, **_k: object) -> object:
+        msg = "could not take the receipt lock X within 0.1s"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(guard, "_check_push", boom)
+    monkeypatch.setattr(sys, "argv", ["guard", "--check-push", "--repo", "."])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert guard.main() == 1
+    assert "REFUSED: could not take the receipt lock" in capsys.readouterr().err
+
+    monkeypatch.setattr(guard, "_run_hook", boom)
+    monkeypatch.setattr(sys, "argv", ["guard", "--event", "pre-tool-use"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+    assert guard.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["decision"] == "deny" and "receipt lock" in out["reason"]

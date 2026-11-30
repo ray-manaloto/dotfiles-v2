@@ -3335,7 +3335,10 @@ def main() -> int:
 
     if args.check_push:
         stdin_text = "" if sys.stdin.isatty() else sys.stdin.read()
-        rc, lines = _check_push(Path(args.repo), stdin_text)
+        try:
+            rc, lines = _check_push(Path(args.repo), stdin_text)
+        except RuntimeError as exc:
+            rc, lines = 1, [f"review-receipts: REFUSED: {exc}"]
         for line in lines:
             sys.stderr.write(line + "\n")
         return rc
@@ -3369,7 +3372,13 @@ def main() -> int:
         return 0
 
     raw = sys.stdin.read()
-    sys.stdout.write(json.dumps(_process_stdin_text(raw, event=args.event)) + "\n")
+    try:
+        result = _process_stdin_text(raw, event=args.event)
+    except RuntimeError as exc:
+        # e.g. the bounded receipt-lock wait expired: fail closed with a clear reason, never a traceback
+        sys.stderr.write(f"{exc}\n")
+        result = {} if args.event == "stop" else _deny(str(exc))
+    sys.stdout.write(json.dumps(result) + "\n")
     return 0
 
 
