@@ -8,7 +8,7 @@
 #USAGE flag "--only <ids>" help="Run only matching probe IDs or section prefixes (e.g. A,B1,C4,V2)"
 #USAGE flag "--shipkit <dir>" help="Run shipkit C++26 build and ctest acceptance inside the throwaway container"
 #USAGE flag "--json-out <file>" help="Write a JSON result summary file (or <file>.<target>.json when target=all)"
-#USAGE flag "--keep-image" help="Retain throwaway built image(s) after exit"
+#USAGE flag "--keep-image" help="Retain throwaway built image(s) after exit (reuse printed tag via --image <ref>)"
 set -euo pipefail
 
 target="${usage_target:-all}"
@@ -53,14 +53,17 @@ if [[ -n ${shipkit_dir} && ! -d ${shipkit_dir} ]]; then
 	exit 2
 fi
 
-if [[ -z ${image_ref} && -z ${container_name} ]]; then
-	short_sha="$(git -C "${root}" rev-parse --short=12 HEAD 2>/dev/null || printf 'worktree')"
-	if [[ ${do_build} != "true" ]]; then
-		image_ref="dotfiles-v2-cpp-cert:${short_sha}"
-	fi
-else
-	short_sha="$(git -C "${root}" rev-parse --short=12 HEAD 2>/dev/null || printf 'worktree')"
+if [[ ${do_build} != "true" && -z ${image_ref} && -z ${container_name} ]]; then
+	echo "cpp:cert: specify one of --build, --image <ref>, or --container <name>" >&2
+	exit 2
 fi
+
+if [[ ${keep_image} == "true" && ${do_build} != "true" ]]; then
+	echo "cpp:cert: --keep-image requires --build" >&2
+	exit 2
+fi
+
+short_sha="$(git -C "${root}" rev-parse --short=12 HEAD 2>/dev/null || printf 'worktree')"
 
 expect_digest="$(sed -nE 's/^FROM ubuntu:26\.10@(sha256:[a-f0-9]{64}).*/\1/p' "${dockerfile}" | tail -n 1)"
 tar_xattr_flags=()
@@ -189,7 +192,7 @@ run_one_target() (
 		DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"
 		built_here=1
 		if [[ ${keep_image} == "true" ]]; then
-			echo "cpp:cert [${label}]: kept image ${target_image}"
+			echo "cpp:cert [${label}]: kept image ${target_image} (reuse with --image ${target_image})"
 		fi
 	fi
 

@@ -178,6 +178,14 @@ def test_container_up_flags_and_recreate_without_privileged() -> None:
             {"usage_target": "all", "usage_container": "c1"},
             "--container cannot be combined with --target all",
         ),
+        (
+            {"usage_target": "mac"},
+            "specify one of --build, --image <ref>, or --container <name>",
+        ),
+        (
+            {"usage_target": "mac", "usage_image": "img:1", "usage_keep_image": "true"},
+            "--keep-image requires --build",
+        ),
     ],
 )
 def test_cpp_cert_cli_validation(
@@ -589,6 +597,25 @@ def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> N
     assert "-local-" in built_tag, built_tag
     assert rm_img_line == f"image rm {built_tag}"
     assert "image rm -f" not in "\n".join(build_lines)
+
+    # 1b. --build + --keep-image must retain the image and print a --image reuse hint.
+    log.unlink()
+    proc_keep = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            **base_env,
+            "usage_target": "local",
+            "usage_build": "true",
+            "usage_keep_image": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_keep.returncode == 0, proc_keep.stderr
+    assert "(reuse with --image " in proc_keep.stdout
+    assert "image rm " not in log.read_text(encoding="utf-8")
 
     # 2. --container + --shipkit must isolate in /build/.cpp-cert-shipkit.* and never wipe /build/shipkit-src.
     log.unlink()
