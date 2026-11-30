@@ -338,19 +338,24 @@ def cooling() -> str:
 
 
 def disk_health_conf() -> dict[str, int]:
-    """Integer settings from the deployed disk-health.conf (KEY=VALUE lines)."""
+    """Integer settings from the deployed disk-health.conf, parsed like hw-watch.
+
+    hw-watch runs sed 's/^KEY=//p' and keeps the last match, so match only
+    unpadded `KEY=value` lines split on newline, last one wins, no CR strip.
+    """
     try:
-        lines = DISK_HEALTH_CONF.read_text().splitlines()
-        pairs = (
-            line.split("=", 1) for line in lines if line.strip() and line[0] != "#"
-        )
-        conf = {key.strip(): value for key, value in pairs}
+        lines = DISK_HEALTH_CONF.read_bytes().decode().split("\n")
         out: dict[str, int] = {}
         for key in ("NVME_MEDIA_ERRORS_BASELINE", "SCRUTINY_PORT"):
+            values = [ln[len(key) + 1 :] for ln in lines if ln.startswith(key + "=")]
+            if not values:
+                raise KeyError(key)
             # Same rule as hw-watch: 1 to 18 ASCII digits, so both consumers agree.
-            if not re.fullmatch(r"[0-9]{1,18}", conf[key]):
-                raise ValueError(f"{key} must be 1 to 18 ASCII digits: {conf[key]!r}")
-            out[key] = int(conf[key])
+            if not re.fullmatch(r"[0-9]{1,18}", values[-1]):
+                raise ValueError(f"{key} must be 1 to 18 ASCII digits: {values[-1]!r}")
+            out[key] = int(values[-1])
+        if not 1 <= out["SCRUTINY_PORT"] <= 65535:
+            raise ValueError(f"SCRUTINY_PORT out of range: {out['SCRUTINY_PORT']}")
         return out
     except (OSError, ValueError, KeyError) as error:
         raise ValueError(f"cannot read {DISK_HEALTH_CONF}: {error!r}") from error

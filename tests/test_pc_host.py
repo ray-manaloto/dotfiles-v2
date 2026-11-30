@@ -671,3 +671,45 @@ def _run_hw_watch(
         text=True,
         check=False,
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "NVME_MEDIA_ERRORS_BASELINE=5\r\nSCRUTINY_PORT=8087\n",
+        " NVME_MEDIA_ERRORS_BASELINE=5\nSCRUTINY_PORT=8087\n",
+        "NVME_MEDIA_ERRORS_BASELINE =5\nSCRUTINY_PORT=8087\n",
+        "NVME_MEDIA_ERRORS_BASELINE=5\x0b1\nSCRUTINY_PORT=8087\n",
+        "NVME_MEDIA_ERRORS_BASELINE=5\nSCRUTINY_PORT=0\n",
+        "NVME_MEDIA_ERRORS_BASELINE=5\nSCRUTINY_PORT=70000\n",
+        "NVME_MEDIA_ERRORS_BASELINE=5\nSCRUTINY_PORT=abc\n",
+        "SCRUTINY_PORT=8087\n",
+        "NVME_MEDIA_ERRORS_BASELINE=9\nNVME_MEDIA_ERRORS_BASELINE=\nSCRUTINY_PORT=8087\n",
+    ],
+)
+def test_disk_health_conf_matches_hw_watch_parsing(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    text: str,
+) -> None:
+    path = tmp_path / "disk-health.conf"
+    path.write_bytes(text.encode())
+    monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", path)
+    with pytest.raises(ValueError, match="cannot read"):
+        pc_stack_doctor.disk_health_conf()
+
+
+def test_disk_health_conf_ignores_junk_lines_and_last_key_wins(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "disk-health.conf"
+    path.write_text(
+        "junk\n  # note\nNVME_MEDIA_ERRORS_BASELINE=1\n"
+        "NVME_MEDIA_ERRORS_BASELINE=7\nSCRUTINY_PORT=9090\n"
+    )
+    monkeypatch.setattr(pc_stack_doctor, "DISK_HEALTH_CONF", path)
+    assert pc_stack_doctor.disk_health_conf() == {
+        "NVME_MEDIA_ERRORS_BASELINE": 7,
+        "SCRUTINY_PORT": 9090,
+    }
