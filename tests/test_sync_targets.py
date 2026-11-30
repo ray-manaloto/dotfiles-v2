@@ -251,11 +251,22 @@ def test_vm_sync_refuses_rewind_unless_allowed(tmp_path: Path, checkout: Path) -
     )
 
 
-def test_vm_sync_allows_move_once_head_is_landed(
+def test_vm_sync_refuses_older_ref_even_when_head_is_landed(
     tmp_path: Path, checkout: Path
 ) -> None:
-    # HEAD (one) is already an ancestor of origin/main, so switching to another ref is allowed.
-    git(checkout, "branch", "other", "origin/main")
+    # HEAD is landed (on origin/main), but ref `stale` is older and does not contain it.
+    stale = git(checkout, "rev-parse", "HEAD~0")
+    git(checkout, "fetch", "-q", "origin", "main")
+    git(checkout, "merge", "-q", "--ff-only", "origin/main")
+    head = git(checkout, "rev-parse", "HEAD")
+    assert head != stale
+    git(checkout, "push", "-q", "origin", f"{stale}:refs/heads/stale")
+    result = vm_run(tmp_path, checkout, ref="stale")
+    assert result.returncode == 3 and "not contained" in result.stderr
+    assert git(checkout, "rev-parse", "HEAD") == head
+
+
+def test_vm_sync_allows_forward_move(tmp_path: Path, checkout: Path) -> None:
     result = vm_run(tmp_path, checkout, ref="main")
     assert result.returncode != 3
     assert git(checkout, "rev-parse", "HEAD") == git(

@@ -49,15 +49,13 @@ tart exec -i "${VM_NAME}" env REF="${ref}" REPO_URL="${REPO_URL}" ALLOW_REWIND="
 export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"
 co="${HOME}/dev/dotfiles-v2"
 git -C "${co}" fetch -q origin main "${REF}"
-# Guards: a dirty checkout is never overwritten, and HEAD only moves forward. A move to a ref that
-# does not contain HEAD is allowed only once HEAD is already on origin/main (landed work) or with
-# --allow-rewind.
+# Guards: a dirty checkout is never overwritten, and HEAD only moves forward: the target ref must
+# contain HEAD, otherwise --allow-rewind is required (this also stops a move to an older ref).
 if [[ -n "$(git -C "${co}" status --porcelain --untracked-files=no </dev/null)" ]]; then
   echo "vm:sync: refusing, ${co} has uncommitted changes" >&2
   exit 3
 fi
 if ! git -C "${co}" merge-base --is-ancestor HEAD "origin/${REF}" </dev/null \
-  && ! git -C "${co}" merge-base --is-ancestor HEAD origin/main </dev/null \
   && [[ "${ALLOW_REWIND}" != "true" ]]; then
   echo "vm:sync: refusing to move ${co} from $(git -C "${co}" rev-parse --short HEAD) to origin/${REF}: HEAD is not contained in it (pass --allow-rewind)" >&2
   exit 3
