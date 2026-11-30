@@ -50,6 +50,10 @@ day with no human step.
   doctor check and `GATE_INERT_BASELINE_HK`. Its PR already moves `[tools].hk` and the
   `hk.pkl` `Builtins.pkl` package tag together (the preset's `hk` manager); approve it
   only when knowledge-base-v2 can follow in lockstep.
+- Policy presets (`ray-manaloto/renovate-config`, and the `hk-config` commit pins in
+  `hk.pkl`, which track a mutable `main` tip) also wait for dashboard approval and never
+  automerge. `lockFileMaintenance` sets `minimumReleaseAge: null` so the 1 hour age cannot
+  strand it (a maintenance run has no single release timestamp).
 - `tailscale` is held on the dashboard while its release asset 404s on
   `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
 - `minimumReleaseAge` is `1 hour` (mise's global `minimum_release_age = "1h"`), and

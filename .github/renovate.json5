@@ -18,6 +18,8 @@
     enabled: true,
     automerge: true,
     schedule: ["before 6am"],
+    // A maintenance run has no single candidate release timestamp; the top-level age would strand it.
+    minimumReleaseAge: null,
   },
   customManagers: [
     {
@@ -144,6 +146,12 @@
       description: "Every major waits for approval on the Dependency Dashboard (a major can need code or config migration that CI does not catch, e.g. valkey 8 to 9, ubuntu runner 24.04 to 26.04).",
       matchUpdateTypes: ["major"],
       dependencyDashboardApproval: true,
+    },
+    {
+      description: "Policy repos (ray-manaloto/renovate-config and ray-manaloto/hk-config presets) change this repo's own update and lint policy, and hk.pkl pins hk-config from a mutable main tip: every bump waits for dashboard approval and never automerges.",
+      matchDepNames: ["/(^|\\/)(renovate-config|hk-config)$/"],
+      dependencyDashboardApproval: true,
+      automerge: false,
     },
     {
       description: "HOLD hk: a new hk breaks knowledge-base-v2's hk-pin-match doctor check (it reads this host's [tools].hk) and GATE_INERT_BASELINE_HK. The preset's hk.pkl package manager already bumps hk.pkl's Builtins.pkl tag in the same `hk` PR as [tools].hk; approve only once knowledge-base-v2 can follow in lockstep.",
