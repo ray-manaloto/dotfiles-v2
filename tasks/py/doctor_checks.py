@@ -5333,6 +5333,11 @@ def check_foreign_agent_hooks(repo_root: Path) -> tuple[list[str], str]:
     return [], f"no foreign agent hooks ({len(markers)} markers checked)"
 
 
+_DEBIAN_EXACT_VERSION_RE = re.compile(
+    r"^(?:[0-9]+:[0-9][0-9A-Za-z.+:~-]*|[0-9][0-9A-Za-z.+~-]*)$"
+)
+
+
 def check_cpp26_core(repo_root: Path) -> list[str]:
     """Verify container C++26 config, Dockerfile layers, cache routing, and runtime flags."""
     errors: list[str] = []
@@ -5353,93 +5358,100 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             errors.append(
                 f"cpp26-core: invalid TOML in config.container-cpp.toml: {exc}"
             )
-            cpp_cfg = {}
-        if cpp_cfg.get("tools"):
-            errors.append(
-                "cpp26-core: config.container-cpp.toml must declare zero [tools] (put shared tools in config.toml)"
-            )
-        llvm_src = (
-            cpp_cfg.get("bootstrap", {}).get("apt", {}).get("sources", {}).get("llvm")
-        )
-        if not isinstance(llvm_src, dict):
-            errors.append(
-                "cpp26-core: config.container-cpp.toml missing [bootstrap.apt.sources.llvm]"
-            )
         else:
-            if (
-                llvm_src.get("fingerprint")
-                != "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
-            ):
+            if cpp_cfg.get("tools"):
                 errors.append(
-                    "cpp26-core: config.container-cpp.toml LLVM fingerprint mismatch"
+                    "cpp26-core: config.container-cpp.toml must declare zero [tools] (put shared tools in config.toml)"
                 )
-            if "apt.llvm.org/" not in str(llvm_src.get("uris", "")):
+            bootstrap = cpp_cfg.get("bootstrap")
+            if not isinstance(bootstrap, dict):
                 errors.append(
-                    "cpp26-core: config.container-cpp.toml LLVM source uris must target apt.llvm.org"
+                    "cpp26-core: config.container-cpp.toml missing or invalid [bootstrap] table"
                 )
-        pkgs = cpp_cfg.get("bootstrap", {}).get("packages")
-        if not isinstance(pkgs, dict):
-            errors.append(
-                "cpp26-core: config.container-cpp.toml missing [bootstrap.packages]"
-            )
-        else:
-            for forbidden in ("apt:gcc", "apt:g++", "gcc", "g++"):
-                if forbidden in pkgs:
+            else:
+                apt_cfg = bootstrap.get("apt")
+                sources = apt_cfg.get("sources") if isinstance(apt_cfg, dict) else None
+                llvm_src = sources.get("llvm") if isinstance(sources, dict) else None
+                if not isinstance(llvm_src, dict):
                     errors.append(
-                        f"cpp26-core: config.container-cpp.toml must not install {forbidden!r} (pulls GCC 15)"
+                        "cpp26-core: config.container-cpp.toml missing [bootstrap.apt.sources.llvm]"
                     )
-            required_ubuntu = (
-                "binutils",
-                "cppcheck",
-                "doxygen",
-                "g++-16",
-                "gcc-16",
-                "gdb",
-                "libcap2-bin",
-                "linux-perf",
-                "make",
-                "pkg-config",
-                "python3",
-                "tar",
-                "unzip",
-                "valgrind",
-                "xz-utils",
-                "zip",
-            )
-            for pkg in required_ubuntu:
-                key = f"apt:{pkg}"
-                if key not in pkgs:
+                else:
+                    if (
+                        llvm_src.get("fingerprint")
+                        != "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
+                    ):
+                        errors.append(
+                            "cpp26-core: config.container-cpp.toml LLVM fingerprint mismatch"
+                        )
+                    if "apt.llvm.org/" not in str(llvm_src.get("uris", "")):
+                        errors.append(
+                            "cpp26-core: config.container-cpp.toml LLVM source uris must target apt.llvm.org"
+                        )
+                pkgs = bootstrap.get("packages")
+                if not isinstance(pkgs, dict):
                     errors.append(
-                        f"cpp26-core: config.container-cpp.toml missing Ubuntu package {key!r}"
+                        "cpp26-core: config.container-cpp.toml missing [bootstrap.packages]"
                     )
-            required_llvm = (
-                "bolt-23",
-                "clang-23",
-                "clang-format-23",
-                "clang-tidy-23",
-                "clang-tools-23",
-                "libc++-23-dev",
-                "libc++abi-23-dev",
-                "libclang-rt-23-dev",
-                "libfuzzer-23-dev",
-                "libomp-23-dev",
-                "lld-23",
-                "lldb-23",
-                "llvm-23",
-                "llvm-23-tools",
-                "python3-lldb-23",
-            )
-            for pkg in required_llvm:
-                key = f"apt:{pkg}"
-                ver = pkgs.get(key)
-                if (
-                    not isinstance(ver, str)
-                    or not ver.strip()
-                    or ver.strip() == "latest"
-                ):
-                    errors.append(
-                        f"cpp26-core: {key!r} must use plain exact string version pin (got {ver!r})"
+                else:
+                    for forbidden in ("apt:gcc", "apt:g++", "gcc", "g++"):
+                        if forbidden in pkgs:
+                            errors.append(
+                                f"cpp26-core: config.container-cpp.toml must not install {forbidden!r} (pulls GCC 15)"
+                            )
+                    required_ubuntu = (
+                        "binutils",
+                        "cppcheck",
+                        "doxygen",
+                        "g++-16",
+                        "gcc-16",
+                        "gdb",
+                        "libcap2-bin",
+                        "linux-perf",
+                        "make",
+                        "pkg-config",
+                        "python3",
+                        "tar",
+                        "unzip",
+                        "valgrind",
+                        "xz-utils",
+                        "zip",
                     )
+                    for pkg in required_ubuntu:
+                        key = f"apt:{pkg}"
+                        if key not in pkgs:
+                            errors.append(
+                                f"cpp26-core: config.container-cpp.toml missing Ubuntu package {key!r}"
+                            )
+                    required_llvm = (
+                        "bolt-23",
+                        "clang-23",
+                        "clang-format-23",
+                        "clang-tidy-23",
+                        "clang-tools-23",
+                        "libc++-23-dev",
+                        "libc++abi-23-dev",
+                        "libclang-rt-23-dev",
+                        "libfuzzer-23-dev",
+                        "libomp-23-dev",
+                        "lld-23",
+                        "lldb-23",
+                        "llvm-23",
+                        "llvm-23-tools",
+                        "python3-lldb-23",
+                    )
+                    for pkg in required_llvm:
+                        key = f"apt:{pkg}"
+                        ver = pkgs.get(key)
+                        if (
+                            not isinstance(ver, str)
+                            or ver != ver.strip()
+                            or ver.endswith("-")
+                            or not _DEBIAN_EXACT_VERSION_RE.fullmatch(ver)
+                        ):
+                            errors.append(
+                                f"cpp26-core: {key!r} must use plain exact string version pin (got {ver!r})"
+                            )
 
     if not cache_cfg_path.is_file():
         errors.append(

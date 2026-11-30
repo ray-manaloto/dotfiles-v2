@@ -18,15 +18,27 @@ json_out="${usage_json_out:-${JSON_OUT:-}}"
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--probes)
-		probes="${2:-}"
+		[[ $# -ge 2 ]] || {
+			echo "ubuntu-probes: --probes requires a value" >&2
+			exit 2
+		}
+		probes="$2"
 		shift 2
 		;;
 	--only)
-		only_raw="${2:-}"
+		[[ $# -ge 2 ]] || {
+			echo "ubuntu-probes: --only requires a value" >&2
+			exit 2
+		}
+		only_raw="$2"
 		shift 2
 		;;
 	--json-out)
-		json_out="${2:-}"
+		[[ $# -ge 2 ]] || {
+			echo "ubuntu-probes: --json-out requires a value" >&2
+			exit 2
+		}
+		json_out="$2"
 		shift 2
 		;;
 	*)
@@ -183,9 +195,9 @@ if want A3; then
 			res A3 PASS "${a}; Docker host ${HOST_ARCH}: native (non-privileged)" ||
 			res A3 FAIL "${a}; Docker host ${HOST_ARCH}"
 	else
-		[[ ${a} == "amd64 x86_64" && ${HOST_BINFMT_X86} == "no" ]] &&
-			res A3 PASS "${a}; no qemu-x86_64 in host binfmt_misc: native (non-privileged)" ||
-			res A3 FAIL "${a}; qemu-x86_64=${HOST_BINFMT_X86}"
+		[[ ${a} == "amd64 x86_64" && (${HOST_ARCH} == "x86_64" || ${HOST_ARCH} == "amd64") && ${HOST_BINFMT_X86} == "no" ]] &&
+			res A3 PASS "${a}; Docker host ${HOST_ARCH}; no qemu-x86_64 in host binfmt_misc: native (non-privileged)" ||
+			res A3 FAIL "${a}; Docker host ${HOST_ARCH}; qemu-x86_64=${HOST_BINFMT_X86}"
 	fi
 fi
 
@@ -221,13 +233,17 @@ fi
 
 if want A7; then
 	want_fingerprint="6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
-	f="/etc/apt/sources.list.d/mise-llvm.sources"
+	f="${LLVM_SOURCES_FILE:-/etc/apt/sources.list.d/mise-llvm.sources}"
 	if [[ -f ${f} ]]; then
 		ok_src=no
-		grep -qxE 'URIs: https://apt\.llvm\.org/(resolute|stonking)/' "${f}" &&
-			grep -qxE 'Suites: llvm-toolchain-(resolute|stonking)-23' "${f}" &&
-			grep -qx 'Components: main' "${f}" &&
+		llvm_codename="$(sed -nE 's#^URIs: https://apt\.llvm\.org/(resolute|stonking)/$#\1#p' "${f}" | head -n 1)"
+		if [[ -n ${llvm_codename} ]] &&
+			[[ $(grep -c '^URIs:' "${f}") -eq 1 ]] &&
+			[[ $(grep -c '^Suites:' "${f}") -eq 1 ]] &&
+			grep -qx "Suites: llvm-toolchain-${llvm_codename}-23" "${f}" &&
+			grep -qx 'Components: main' "${f}"; then
 			ok_src=yes
+		fi
 		src="$(grep -E '^(URIs|Suites|Components):' "${f}" | tr '\n' ' ')"
 		fingerprint="$(
 			python3 -I -B - "${f}" <<'PY' 2>/dev/null
@@ -283,7 +299,7 @@ PY
 		)"
 		[[ ${ok_src} == "yes" && ${fingerprint} == "${want_fingerprint}" ]] &&
 			res A7 PASS "${src}; key ${fingerprint}" ||
-			res A7 FAIL "mise-llvm.sources '${src:-none}'; key ${fingerprint:-none}"
+			res A7 FAIL "mise-llvm.sources (${ok_src}) '${src:-none}'; key ${fingerprint:-none}"
 	else
 		res A7 FAIL "missing /etc/apt/sources.list.d/mise-llvm.sources"
 	fi
@@ -731,7 +747,9 @@ if want T7; then
 fi
 
 # --- R. Profiling -------------------------------------------------------------
-"${G}" -std=c++26 -O2 "${PROBE}/p.cpp" -o "${PROBE}/rp" >/dev/null 2>&1
+if want R2 || want R7; then
+	"${G}" -std=c++26 -O2 "${PROBE}/p.cpp" -o "${PROBE}/rp" >/dev/null 2>&1
+fi
 
 if want R1; then
 	v="$(perf --version 2>&1 || true)"

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -326,3 +327,304 @@ def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
     pinned_llvm = [name for name, ver in extracted.items() if ver != "latest"]
     assert pinned_llvm
     assert all(llvm_pkg_re.match(name) for name in pinned_llvm), pinned_llvm
+
+
+@pytest.mark.parametrize(
+    ("bad_toml", "expected_fragment"),
+    [
+        ('bootstrap = "invalid"\n', "missing or invalid [bootstrap] table"),
+        (
+            "[bootstrap]\napt = []\npackages = []\n",
+            "missing [bootstrap.apt.sources.llvm]",
+        ),
+        (
+            '[bootstrap.apt.sources]\nllvm = "bad"\n[bootstrap.packages]\nclang-23 = "1:23.1.7~1"\n',
+            "missing [bootstrap.apt.sources.llvm]",
+        ),
+    ],
+)
+def test_check_cpp26_core_handles_malformed_bootstrap_shape(
+    tmp_path: Path,
+    bad_toml: str,
+    expected_fragment: str,
+) -> None:
+    doc = _load_doctor_checks()
+    root = _seed_cpp26_tree(tmp_path)
+    cpp_toml = root / "unix" / "home" / ".config" / "mise" / "config.container-cpp.toml"
+    cpp_toml.write_text(bad_toml, encoding="utf-8")
+    errs = doc.check_cpp26_core(root)
+    assert any(expected_fragment in err for err in errs), errs
+
+
+@pytest.mark.parametrize(
+    "bad_pin",
+    [
+        "1:23.*",
+        ">= 1:23.1.7",
+        " 1:23.1.7-1",
+        "1:23.1.7-",
+    ],
+)
+def test_check_cpp26_core_rejects_non_exact_llvm_pin(
+    tmp_path: Path,
+    bad_pin: str,
+) -> None:
+    doc = _load_doctor_checks()
+    root = _seed_cpp26_tree(tmp_path)
+    cpp_toml = root / "unix" / "home" / ".config" / "mise" / "config.container-cpp.toml"
+    txt = cpp_toml.read_text(encoding="utf-8")
+    m = re.search(r'"apt:clang-23"\s*=\s*"([^"]+)"', txt)
+    assert m is not None
+    cpp_toml.write_text(
+        txt.replace(
+            f'"apt:clang-23" = "{m.group(1)}"', f'"apt:clang-23" = "{bad_pin}"'
+        ),
+        encoding="utf-8",
+    )
+    errs = doc.check_cpp26_core(root)
+    assert any(
+        "'apt:clang-23' must use plain exact string version pin" in err for err in errs
+    ), errs
+
+
+@pytest.mark.parametrize("flag", ["--probes", "--only", "--json-out"])
+def test_ubuntu_probes_missing_flag_value_fails_fast(flag: str) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    proc = subprocess.run(
+        ["/bin/bash", str(probes_sh), flag],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "requires a value" in proc.stderr
+
+
+def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
+    tmp_path: Path,
+) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+    bad_llvm_src = tmp_path / "mise-llvm-bad.sources"
+    bad_llvm_src.write_text(
+        "\n".join(
+            [
+                "URIs: https://apt.llvm.org/resolute/",
+                "Suites: llvm-toolchain-stonking-23",
+                "Components: main",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    good_llvm_src = tmp_path / "mise-llvm-good.sources"
+    good_llvm_src.write_text(
+        "\n".join(
+            [
+                "URIs: https://apt.llvm.org/resolute/",
+                "Suites: llvm-toolchain-resolute-23",
+                "Components: main",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    base_env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CLANGD": "/usr/bin/true",
+        "HOST_BINFMT_X86": "no",
+    }
+    proc_bad = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "A3,A7",
+        ],
+        cwd=tmp_path,
+        env={
+            **base_env,
+            "HOST_ARCH": "aarch64",
+            "LLVM_SOURCES_FILE": str(bad_llvm_src),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_bad.returncode == 1
+    assert proc_bad.stderr == "", proc_bad.stderr
+    assert "A3    FAIL" in proc_bad.stdout, proc_bad.stdout
+    assert "A7    FAIL mise-llvm.sources (no)" in proc_bad.stdout, proc_bad.stdout
+
+    proc_good = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "A3,A7",
+        ],
+        cwd=tmp_path,
+        env={
+            **base_env,
+            "HOST_ARCH": "x86_64",
+            "LLVM_SOURCES_FILE": str(good_llvm_src),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_good.stderr == "", proc_good.stderr
+    assert "A3    PASS" in proc_good.stdout, proc_good.stdout
+    assert "A7    FAIL mise-llvm.sources (yes)" in proc_good.stdout, proc_good.stdout
+
+
+def _write_cert_docker_stub(
+    tmp_path: Path,
+    *,
+    cp_exit: int = 0,
+) -> tuple[Path, Path]:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(parents=True, exist_ok=True)
+    log = tmp_path / "docker.log"
+    docker_stub = fake_bin / "docker"
+    docker_stub.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                f'printf "%s\\n" "$*" >> "{log}"',
+                'case "$1" in',
+                '  info) if [ "$3" = "{{.NCPU}}" ]; then echo 4; else echo aarch64; fi ;;',
+                "  buildx|image|container|volume|inspect|run) exit 0 ;;",
+                "  exec)",
+                '    for arg in "$@"; do :; done',
+                '    case "$*" in',
+                '      *"mktemp -d /tmp/cpp-cert.XXXXXX"*) echo "/tmp/cpp-cert.stub12" ;;',
+                '      *"mktemp -d /build/.cpp-cert-shipkit.XXXXXX"*) echo "/build/.cpp-cert-shipkit.stub99" ;;',
+                "    esac",
+                "    cat >/dev/null",
+                "    exit 0",
+                "    ;;",
+                f"  cp) exit {cp_exit} ;;",
+                "  *) exit 0 ;;",
+                "esac",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    docker_stub.chmod(0o755)
+    return fake_bin, log
+
+
+def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> None:
+    fake_bin, log = _write_cert_docker_stub(tmp_path)
+    shipkit_stub = tmp_path / "shipkit-src"
+    shipkit_stub.mkdir()
+    git_bin = fake_bin / "git"
+    git_bin.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                f'if [ "$1" = "-C" ] && [ "$2" = "{shipkit_stub}" ]; then',
+                "  printf 'tar-stream'",
+                "  exit 0",
+                "fi",
+                f'exec "{shutil.which("git")}" "$@"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    git_bin.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+        "HOME": str(tmp_path),
+    }
+
+    # 1. --build must use an invocation-unique tag, not shared dotfiles-v2-cpp-cert:<sha12>.
+    proc_build = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={**base_env, "usage_target": "local", "usage_build": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_build.returncode == 0, proc_build.stderr
+    build_lines = log.read_text(encoding="utf-8").splitlines()
+    buildx_line = next(line for line in build_lines if line.startswith("buildx build "))
+    rm_img_line = next(line for line in build_lines if line.startswith("image rm "))
+    built_tag = buildx_line.split(" -t ", 1)[1].split(" ", 1)[0]
+    assert "-local-" in built_tag, built_tag
+    assert rm_img_line == f"image rm {built_tag}"
+    assert "image rm -f" not in "\n".join(build_lines)
+
+    # 2. --container + --shipkit must isolate in /build/.cpp-cert-shipkit.* and never wipe /build/shipkit-src.
+    log.unlink()
+    proc_sk = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            **base_env,
+            "usage_target": "local",
+            "usage_container": "existing-ct",
+            "usage_shipkit": str(shipkit_stub),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_sk.returncode == 0, proc_sk.stderr
+    sk_log = log.read_text(encoding="utf-8")
+    assert "rm -rf /build/shipkit-src" not in sk_log
+    assert "/build/.cpp-cert-shipkit.stub99/src" in sk_log
+
+
+def test_cpp_cert_json_out_fails_closed_and_keeps_existing_file_on_cp_error(
+    tmp_path: Path,
+) -> None:
+    fake_bin, _log = _write_cert_docker_stub(tmp_path, cp_exit=1)
+    jout = tmp_path / "report.json"
+    jout.write_text('{"previous": true}\n', encoding="utf-8")
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(tmp_path),
+            "usage_target": "local",
+            "usage_container": "existing-ct",
+            "usage_json_out": str(jout),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "failed to copy JSON report" in proc.stderr
+    assert jout.read_text(encoding="utf-8") == '{"previous": true}\n'
