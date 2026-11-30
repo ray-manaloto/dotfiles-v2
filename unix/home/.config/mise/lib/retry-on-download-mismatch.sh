@@ -47,7 +47,7 @@ while :; do
 		echo "${0##*/}: download-integrity failure persisted after ${attempts} attempts" >&2
 		exit "${rc}"
 	fi
-	echo "${0##*/}: download-integrity failure on attempt ${attempt}/${attempts}; retrying in $((delay * attempt))s" >&2
-	sleep "$((delay * attempt))"
+	echo "${0##*/}: download-integrity failure on attempt ${attempt}/${attempts}; retrying in $((10#${delay} * attempt))s" >&2
+	sleep "$((10#${delay} * attempt))"
 	attempt=$((attempt + 1))
 done

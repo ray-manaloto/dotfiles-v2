@@ -85,3 +85,24 @@ def test_invalid_retry_settings_fail_closed(tmp_path: Path) -> None:
             check=False,
         )
         assert res.returncode == 2
+
+
+def test_leading_zero_delay_is_decimal_not_octal(tmp_path: Path) -> None:
+    marker = tmp_path / "seen"
+    stub = tmp_path / "stub.sh"
+    stub.write_text(
+        f'#!/usr/bin/env bash\nif [ -e "{marker}" ]; then echo ok; exit 0; fi\n'
+        f'touch "{marker}"; echo "{MISMATCH}" >&2; exit 7\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    env = {"PATH": os.environ["PATH"], "DOWNLOAD_RETRY_DELAY": "08"}
+    res = subprocess.run(
+        ["bash", str(SCRIPT), str(stub)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0
+    assert "value too great" not in res.stderr
