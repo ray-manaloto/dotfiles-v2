@@ -82,9 +82,14 @@ The graders assigned the same six-way label to 92 of 135 candidates (68.1%), inc
 
 The follow-up upper estimate was **$8.570862** against a **$10** added cap. Metered usage cost **$0.793424** at standard rates. The responses recorded 210,207 input tokens, including 0 cached reads and 183,759 30-minute cache writes, and 28,113 output tokens. [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
 
-### Revised recommendation
+### Severity floor recommendation
 
-Keep `MIN_PROBABILITY = 0.85` and lower `MIN_SEVERITY` to `0.0` for the next calibration rollout. Sol's estimated raw recall rises from 1.1% to 83.6%. The lower floor recovered 72 additional Sol-labeled defects and selected 6 additional labeled nondefects. Drop the zero-additional-false-positive rule. Selection grew from 2 to 105. Validate that volume in shadow mode before enabling automatic posting.
+The re-grade compared severity floor 0.0 with the baseline. Sol's estimated raw recall rises from 1.1% to 83.6%. The lower floor recovered 72 additional Sol-labeled defects and selected 6 additional labeled nondefects. Selection grew from 2 to 105.
+
+- dotfiles-v2 already posts at severity floor 0.0.
+- knowledge-base-v2 still posts at severity floor 1.0.
+
+For each repository that still posts above 0.0, lower `triage_min_severity` to `0.0` in its `repo.json`, keep `MIN_PROBABILITY = 0.85`, and validate the volume in shadow mode before enabling automatic posting.
 
 <!-- BEGIN REPLAY SPOT CHECKS -->
 ### Spot checks

@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 import review
@@ -18,6 +18,11 @@ VERDICTS = {
     "duplicate": "The same defect was already identified by an earlier candidate in this review.",
     "insufficient-evidence": "The supplied evidence is insufficient to make a defensible determination.",
 }
+
+
+# This checkout's live policy. Cache-only phases import review.py from the #251 pinned revision, whose
+# repo.json can predate #241's triage_min_severity, so the floor is never read from the pinned module.
+LIVE_POLICY = Path(__file__).resolve().parents[3] / ".github/openai-review/repo.json"
 
 
 class PayloadMismatch(RuntimeError):
@@ -66,11 +71,16 @@ def decisions(
 def production_floor(repo):
     """The Decisions severity floor production posts at for repo (#241's per-repo floor).
 
-    This checkout's repo.json is dotfiles-v2's own policy, so its `triage_min_severity` applies only to
+    This checkout's live repo.json is dotfiles-v2's own policy, so its `triage_min_severity` applies only to
     REPOS[0]; every other replayed repository uses the shared default, like a repo.json without the key.
     """
     if repo == REPOS[0]:
-        return review.REPO_CONFIG.get("triage_min_severity", triage.MIN_SEVERITY)
+        floor = json.loads(LIVE_POLICY.read_bytes()).get(
+            "triage_min_severity", triage.MIN_SEVERITY
+        )
+        if type(floor) not in (int, float):
+            raise ValueError("Invalid repository policy triage_min_severity")
+        return floor
     return triage.MIN_SEVERITY
 
 
