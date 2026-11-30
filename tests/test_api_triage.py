@@ -544,3 +544,47 @@ def test_summarize_refuses_a_malformed_omitted_count(tmp_path) -> None:
     for bad in ("3", -1, True, 1.5):
         path.write_text(json.dumps({"findings": [], "omitted": bad}))
         assert replay.summarize(path) == 2
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "cost"),
+    [("true", "dry run, no OpenAI request"), ("false", "paid, up to $1.0")],
+)
+def test_local_flag_prints_the_cost_line_once(tmp_path, dry_run, cost) -> None:
+    # --local skips the CI lookup, so any artifact or run call fails loudly; the collect pass
+    # then declines the (now closed) PR at $0, so the paid variant spends nothing.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    (tmp_path / "closed.json").write_text(json.dumps(pr("closed")))
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "usage_pr": "7",
+        "usage_local": "true",
+        "usage_dry_run": dry_run,
+        "FAIL_ON": "actions/",
+        "BASE": "b" * 40,
+        "HEAD": "a" * 40,
+        "CLOSED_PR": str(tmp_path / "closed.json"),
+    }
+    text = TASK.read_text().replace(
+        'repo="ray-manaloto/dotfiles-v2"', 'repo="example/repo"'
+    )
+    script = tmp_path / "triage"
+    script.write_text(
+        text.replace(
+            'repo_root="$(cd "${script_dir}/../.." && pwd -P)"', f'repo_root="{ROOT}"'
+        )
+    )
+    proc = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, check=False
+    )
+    line = f"--local; reviewing locally ({cost})"
+    assert proc.stdout.count(line) == 1, (proc.stdout, proc.stderr)
+    assert proc.stdout.count("reviewing locally") == 1
+    assert "CI review lookup" not in proc.stdout + proc.stderr
+    assert proc.returncode == 3 and "nothing spent" in proc.stdout
