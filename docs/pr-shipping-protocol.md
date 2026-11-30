@@ -47,16 +47,37 @@ ambiguous and has produced live settings without owner approval.
       [--review-report .planning/<PLAN_ID>/reviews/<name>.md]` prints (or, with `--review-report`, writes, never
       overwriting) a valid skeleton for the head. The block holds `{"schema": "dotfiles-v2/stage1-findings/1", "head":
       "<40-hex>", "reviewer": "...", "rounds": [{"round": 1, "findings": [{"id": "F1", "severity":
-      "critical|high|medium|low|nit", "title": "...", "disposition": "fixed|rejected|deferred|open", "sha": "<iff fixed>",
+      "critical|high|medium|low|nit", "title": "...", "disposition": "fixed|rejected|deferred|open", "file": "<path>",
+      "lines": [start, end], "file_reason": "<iff file is null>", "sha": "<iff fixed: commit or [commits]>",
       "reason": "<iff rejected or deferred>"}]}]}`. `--record` refuses the report, naming the JSON path, when: the block is
       missing, duplicated, unterminated, not valid JSON (duplicate keys count) or violates the schema; `head` is not the
       recorded commit; round numbers do not strictly increase; an id repeats within a round or changes severity between
-      rounds; a `fixed` sha is not a commit that is an ancestor of the reviewed head; or a critical/high/medium finding's
+      rounds; a `fixed` sha is not a commit that is an ancestor of the reviewed head, or is a merge commit, or does not
+      touch the finding's `file` (below); or a critical/high/medium finding's
       latest disposition (finding ids are stable across rounds; the last round naming the id wins) is not `fixed` or
       `rejected` (`deferred` and `open` do not close one). The guard computes the open count from the block; no
       `Open ...` line is read or needed. Free-text reports (`## Round N`, `- [high] ... -- fixed <sha>`,
       `Open CRITICAL/HIGH/MEDIUM: 0`) are no longer parsed: they are refused with the one-line `--print-template`
       command that writes a valid skeleton. Receipts already recorded are not re-checked.
+      **Fixed-sha binding.** A `fixed` finding must say where it was and which commit(s) fixed it, so a citation cannot be
+      an unrelated ancestor:
+      - `file` is required on every `fixed` finding (any severity; the guard treats all alike) and optional elsewhere. It
+        is the repo-relative path at the reviewed head (no leading `/`, `..` or empty parts). Each cited commit must be
+        a non-merge ancestor of the head that changes it.
+      - A finding with no single file (cross-cutting design point) sets `"file": null` plus a non-empty `file_reason`;
+        each cited commit then only has to change at least one file, so the reason is what a human reviews. Prefer
+        naming the primary file (for a missing test, the test file).
+      - `sha` is one commit or a list (a fix spread over commits); every listed commit must touch `file`.
+      - Renames: a commit counts when `git diff-tree -M` shows `file` as either the old or the new path, or when the
+        commit is in `git log --follow <head> -- <file>` (so a fix made before a later rename still counts when `file`
+        is the head-time path).
+      - `lines` (`[start, end]`, optional, 1-based, in `file` as the reviewer saw it) is best effort: the file touch is
+        the hard rule. When given, at least one cited commit must have a pre-image hunk (`git diff-tree -p --unified=0`,
+        old-side line numbers, because the reviewer read the code before the fix) within 20 lines of the range. Commits
+        that add the file or touch it only through a `--follow` rename chain are not line-checked. Intervening commits
+        shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not.
+      Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
+      points at `--print-template`.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
       --summary ...`) and Stage 2 (`--verify --run ... --proof ...`; the `--run` command must exit 0, and a failed
       `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see Enforcement).

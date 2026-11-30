@@ -855,6 +855,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "f.txt").write_text("x", encoding="utf-8")
     _git(tmp_path, "add", "f.txt")
     _git(tmp_path, "commit", "-q", "-m", "fix")
+    (tmp_path / "g.txt").write_text("y", encoding="utf-8")
+    _git(tmp_path, "add", "g.txt")
+    _git(tmp_path, "commit", "-q", "-m", "other")
     return tmp_path
 
 
@@ -916,7 +919,10 @@ def _schema_cases() -> list[Any]:
     head = "a" * 40
     good = _block(
         head,
-        [_finding("F1", "high", "fixed", sha="abcdef1"), _finding("F2", "low", "open")],
+        [
+            _finding("F1", "high", "fixed", file="f.txt", sha="abcdef1"),
+            _finding("F2", "low", "open"),
+        ],
         [_finding("F3", "nit", "deferred")],
     )
     cases: list[Any] = [good, [], "x", None, {}]
@@ -935,7 +941,7 @@ def _schema_cases() -> list[Any]:
     ]
     for key in good:
         cases.append({k: v for k, v in good.items() if k != key})
-    base = _finding("F1", "medium", "fixed", sha="abcdef1")
+    base = _finding("F1", "medium", "fixed", file="f.txt", sha="abcdef1")
     for patch in (
         {"id": "x1"},
         {"id": "F"},
@@ -954,6 +960,26 @@ def _schema_cases() -> list[Any]:
         {"disposition": "open", "sha": "abcdef1"},
         {"title": 5},
         {"unknown": 1},
+        {"file": None},
+        {"file": None, "file_reason": "design"},
+        {"file": ""},
+        {"file": 5},
+        {"file_reason": ""},
+        {"lines": [1, 2]},
+        {"lines": [1]},
+        {"lines": [0, 2]},
+        {"lines": [1, 2, 3]},
+        {"lines": ["a", "b"]},
+        {"lines": [True, 2]},
+        {"sha": ["abcdef1", "abcdef2"]},
+        {"sha": []},
+        {"sha": ["xyz"]},
+        {"sha": [5]},
+        {"sha": ["abcdef1"] * 11},
+        {"disposition": "open", "sha": None},
+        {"disposition": "open", "file": "f.txt", "lines": [1, 2]},
+        {"disposition": "rejected", "reason": "r", "file": None},
+        {"disposition": "deferred", "reason": "r", "lines": [3, 4]},
     ):
         cases.append(_block(head, [{**base, **patch}]))
     for key in base:
@@ -986,7 +1012,7 @@ def test_stage1_valid_block_is_accepted_and_open_count_is_computed(repo: Path) -
         head,
         [_finding("F1", "high", "open"), _finding("F2", "medium", "rejected")],
         [
-            _finding("F1", "high", "fixed", sha=fix[:9]),
+            _finding("F1", "high", "fixed", file="f.txt", sha=fix[:9]),
             _finding("F3", "nit", "deferred"),
         ],
     )
@@ -1045,7 +1071,7 @@ def test_stage1_latest_round_decides_and_ids_are_stable(repo: Path) -> None:
     fix = _git(repo, "rev-parse", "HEAD~1")
     reopened = _block(
         head,
-        [_finding("F1", "high", "fixed", sha=fix)],
+        [_finding("F1", "high", "fixed", file="f.txt", sha=fix)],
         [_finding("F1", "high", "open")],
     )
     with pytest.raises(
@@ -1075,7 +1101,7 @@ def test_stage1_structure_violations_name_the_json_path(repo: Path) -> None:
         RuntimeError, match=r"\$\.rounds\[1\]\.round: 1 must be greater"
     ):
         _record(guard, repo, _report(order))
-    bad = _block(head, [_finding("F1", "high", "fixed")])
+    bad = _block(head, [_finding("F1", "high", "fixed", file="f.txt")])
     with pytest.raises(
         RuntimeError, match=r"\$\.rounds\[0\]\.findings\[0\]\.sha: required"
     ):
@@ -1102,7 +1128,7 @@ def test_stage1_head_must_be_the_recorded_head(repo: Path) -> None:
 def test_stage1_fixed_sha_must_be_an_ancestor_of_the_head(repo: Path) -> None:
     guard = _load_guard()
     head = _head(repo)
-    fake = _block(head, [_finding("F1", "high", "fixed", sha="deadbee")])
+    fake = _block(head, [_finding("F1", "high", "fixed", file="f.txt", sha="deadbee")])
     with pytest.raises(
         RuntimeError, match=r"findings\[0\]\.sha: deadbee is not a commit"
     ):
@@ -1111,10 +1137,10 @@ def test_stage1_fixed_sha_must_be_an_ancestor_of_the_head(repo: Path) -> None:
     _git(repo, "commit", "-q", "--allow-empty", "-m", "side")
     side = _git(repo, "rev-parse", "HEAD")
     _git(repo, "checkout", "-q", "-")
-    offside = _block(head, [_finding("F1", "high", "fixed", sha=side)])
+    offside = _block(head, [_finding("F1", "high", "fixed", file="f.txt", sha=side)])
     with pytest.raises(RuntimeError, match=r"is not a commit that is an ancestor"):
         _record(guard, repo, _report(offside))
-    low = _block(head, [_finding("F1", "low", "fixed", sha="deadbee")])
+    low = _block(head, [_finding("F1", "low", "fixed", file="f.txt", sha="deadbee")])
     with pytest.raises(RuntimeError, match=r"deadbee"):
         _record(guard, repo, _report(low))
 
@@ -1267,3 +1293,152 @@ def test_stage1_validator_edge_cases_match_draft_2020_12(repo: Path) -> None:
         json.loads(many[:-1] + ',"k1":0}', object_pairs_hook=guard._strict_json_object)
     json.loads(many, object_pairs_hook=guard._strict_json_object)
     assert time.monotonic() - start < 5
+
+
+# --- fixed findings are bound to their fixing commit(s) by file (and optionally lines) ---
+
+
+def _commit_file(repo: Path, name: str, text: str, msg: str) -> str:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", msg)
+    return _head(repo)
+
+
+def _fixed_report(repo: Path, **extra: Any) -> str:
+    return _report(_block(_head(repo), [_finding("F1", "high", "fixed", **extra)]))
+
+
+def _lines(count: int) -> str:
+    return "".join(f"line {n}\n" for n in range(1, count + 1))
+
+
+def test_stage1_fixed_sha_must_touch_the_findings_file(repo: Path) -> None:
+    guard = _load_guard()
+    other = _git(repo, "rev-parse", "HEAD")  # touches g.txt only
+    fix = _git(repo, "rev-parse", "HEAD~1")  # adds f.txt
+    assert _record(guard, repo, _fixed_report(repo, file="f.txt", sha=fix))["open"] == 0
+    with pytest.raises(RuntimeError) as err:
+        _record(guard, repo, _fixed_report(repo, file="f.txt", sha=other))
+    text = str(err.value)
+    assert "F1 [high]" in text and "f.txt" in text and other in text
+    assert "does not touch f.txt" in text
+
+
+def test_stage1_fix_spread_over_several_commits_needs_each_to_touch_the_file(
+    repo: Path,
+) -> None:
+    guard = _load_guard()
+    first = _commit_file(repo, "a.py", _lines(40), "add a")
+    second = _commit_file(repo, "a.py", _lines(40) + "more\n", "extend a")
+    ok = _fixed_report(repo, file="a.py", sha=[first, second])
+    assert _record(guard, repo, ok)["open"] == 0
+    stray = _git(repo, "rev-parse", "HEAD~3")
+    with pytest.raises(RuntimeError, match=r"does not touch a\.py"):
+        _record(guard, repo, _fixed_report(repo, file="a.py", sha=[first, stray]))
+    with pytest.raises(RuntimeError, match=r"sha: must be string"):
+        _record(guard, repo, _fixed_report(repo, file="a.py", sha=[]))
+
+
+def test_stage1_renames_count_under_either_name_and_through_follow(repo: Path) -> None:
+    guard = _load_guard()
+    added = _commit_file(repo, "a.py", _lines(40), "add a")
+    (repo / "pkg").mkdir()
+    _git(repo, "mv", "a.py", "pkg/a.py")
+    _git(repo, "commit", "-q", "-m", "rename")
+    renamed = _head(repo)
+    edited = _commit_file(repo, "pkg/a.py", _lines(40) + "x\n", "edit renamed")
+    for name in ("a.py", "pkg/a.py"):
+        assert (
+            _record(guard, repo, _fixed_report(repo, file=name, sha=renamed))["open"]
+            == 0
+        )
+    # pre-rename commit, finding names the path at the reviewed head (git log --follow)
+    both = _fixed_report(repo, file="pkg/a.py", sha=[added, edited])
+    assert _record(guard, repo, both)["open"] == 0
+
+
+def test_stage1_lines_are_checked_against_the_fix_pre_image(repo: Path) -> None:
+    guard = _load_guard()
+    _commit_file(repo, "a.py", _lines(100), "add a")
+    fix = _commit_file(repo, "a.py", _lines(100).replace("line 50\n", "fifty\n"), "fix")
+    _commit_file(
+        repo,
+        "a.py",
+        "new first line\n" + _lines(100).replace("line 50\n", "fifty\n"),
+        "shift",
+    )
+    ok = _fixed_report(repo, file="a.py", lines=[49, 51], sha=fix)
+    assert _record(guard, repo, ok)["open"] == 0
+    drift = _fixed_report(repo, file="a.py", lines=[60, 62], sha=fix)  # within slack
+    assert _record(guard, repo, drift)["open"] == 0
+    with pytest.raises(RuntimeError, match=r"within 20 lines of 90-95"):
+        _record(guard, repo, _fixed_report(repo, file="a.py", lines=[90, 95], sha=fix))
+    with pytest.raises(RuntimeError, match=r"start <= end"):
+        _record(guard, repo, _fixed_report(repo, file="a.py", lines=[9, 5], sha=fix))
+    with pytest.raises(RuntimeError, match=r"lines: must have at most 2"):
+        _record(guard, repo, _fixed_report(repo, file="a.py", lines=[1, 2, 3], sha=fix))
+
+
+def test_stage1_null_file_needs_a_reason_and_a_real_commit(repo: Path) -> None:
+    guard = _load_guard()
+    fix = _git(repo, "rev-parse", "HEAD~1")
+    ok = _fixed_report(
+        repo, file=None, file_reason="cross-cutting design point", sha=fix
+    )
+    assert _record(guard, repo, ok)["open"] == 0
+    with pytest.raises(
+        RuntimeError, match=r"file_reason: required when \"file\" is null"
+    ):
+        _record(guard, repo, _fixed_report(repo, file=None, sha=fix))
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
+    empty = _head(repo)
+    with pytest.raises(RuntimeError, match=r"changes no file"):
+        _record(guard, repo, _fixed_report(repo, file=None, file_reason="x", sha=empty))
+    with pytest.raises(RuntimeError, match=r"needs a file and start <= end"):
+        _record(
+            guard,
+            repo,
+            _fixed_report(repo, file=None, file_reason="x", lines=[1, 2], sha=fix),
+        )
+
+
+@pytest.mark.parametrize("path", ["/etc/passwd", "../x", "a//b", "a/./b", "a\\b", ""])
+def test_stage1_file_must_be_a_safe_repo_relative_path(repo: Path, path: str) -> None:
+    guard = _load_guard()
+    fix = _git(repo, "rev-parse", "HEAD~1")
+    with pytest.raises(RuntimeError, match=r"file: .*(repo-relative|at least 1)"):
+        _record(guard, repo, _fixed_report(repo, file=path, sha=fix))
+
+
+def test_stage1_merge_commits_cannot_be_cited_as_the_fix(repo: Path) -> None:
+    guard = _load_guard()
+    _git(repo, "checkout", "-q", "-b", "side", "HEAD~1")
+    _commit_file(repo, "s.txt", "s", "side")
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side")
+    merge = _head(repo)
+    with pytest.raises(RuntimeError, match=r"is a merge commit"):
+        _record(guard, repo, _fixed_report(repo, file="s.txt", sha=merge))
+
+
+def test_stage1_report_without_file_is_refused_with_the_migration_pointer(
+    repo: Path,
+) -> None:
+    guard = _load_guard()
+    fix = _git(repo, "rev-parse", "HEAD~1")
+    with pytest.raises(RuntimeError) as err:
+        _record(guard, repo, _fixed_report(repo, sha=fix))
+    text = str(err.value)
+    assert "findings[0].file: required" in text
+    assert (
+        "--print-template --head" in text and "earlier stage1-findings format" in text
+    )
+
+
+def test_stage1_template_documents_the_location_fields(repo: Path) -> None:
+    out = _cli(repo, "--print-template").stdout
+    for needle in ('"file"', '"lines"', '"file_reason"', "commit or [commits]"):
+        assert needle in out
