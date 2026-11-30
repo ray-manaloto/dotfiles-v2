@@ -3441,21 +3441,57 @@ SHIP_PACK_RULES = (
 )
 
 
+def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, str]:
+    """Return hooks["pre-push"].steps as evaluated by pkl, or (None, reason) when it cannot be read."""
+    pkl = shutil.which("pkl")
+    if pkl is None:
+        return None, "pkl is not on PATH (fail closed)"
+    try:
+        out = subprocess.run(
+            [pkl, "eval", "-f", "json", str(repo_root / "hk.pkl")],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=25,
+        )
+        if out.returncode != 0:
+            return None, (out.stderr.strip().splitlines() or ["pkl eval failed"])[-1]
+        steps = json.loads(out.stdout)["hooks"]["pre-push"]["steps"]
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    return (
+        (steps, "")
+        if isinstance(steps, dict)
+        else (None, "pre-push steps not a mapping")
+    )
+
+
 def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     """The shipping protocol is enforced, not just documented (docs/pr-shipping-protocol.md)."""
     errors: list[str] = []
-    hk_text = (repo_root / "hk.pkl").read_text(encoding="utf-8")
-    # The pre-push steps live in `prePushSteps` (hk.pkl parity guard), ahead of the hook.
-    _head, sep, tail = hk_text.partition("local const prePushSteps")
-    pre_push = tail.split("local const prePushRequired", 1)[0] if sep else ""
-    wired = 'steps = if (prePushParityError == "") prePushSteps' in hk_text
-    if (
-        not wired
-        or '["review-receipts"]' not in pre_push
-        or '"--check-push"' not in pre_push
-    ):
+    # Ask pkl for the evaluated pre-push hook so comments or dead text cannot satisfy the check.
+    pre_push, pkl_err = _evaluated_pre_push_steps(repo_root)
+    receipts = (pre_push or {}).get("review-receipts")
+    argv = (
+        receipts.get("check", {}).get("command", {}).get("argv", [])
+        if isinstance(receipts, dict)
+        and isinstance(receipts.get("check"), dict)
+        and isinstance(receipts["check"].get("command"), dict)
+        else []
+    )
+    if pkl_err:
         errors.append(
-            "ship-protocol: hk.pkl prePushSteps lacks the review-receipts step (agy-code-review-guard.py --check-push) or the pre-push hook does not use it"
+            f"ship-protocol: cannot evaluate hk.pkl pre-push steps: {pkl_err}"
+        )
+    elif "--check-push" not in argv:
+        errors.append(
+            "ship-protocol: evaluated hk.pkl pre-push hook lacks the review-receipts step (agy-code-review-guard.py --check-push)"
         )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
     if not re.search(r"^DOTFILES_PR_SHIP=1 exec shipkit pr ship\b", ship, re.MULTILINE):
