@@ -46,7 +46,7 @@ if [[ -d "$checkout/.git" ]]; then
 		echo "pc:sync: refusing, $checkout HEAD $(git -C "$checkout" rev-parse --short HEAD) is not an ancestor of origin/main" >&2
 		exit 3
 	fi
-	git -c core.hooksPath=/dev/null -C "$checkout" merge --ff-only origin/main </dev/null
+	git -c core.hooksPath=/dev/null -C "$checkout" merge --ff-only --no-overwrite-ignore origin/main </dev/null
 else
 	mkdir -p "$HOME/dev"
 	git clone "$repo" "$checkout" </dev/null

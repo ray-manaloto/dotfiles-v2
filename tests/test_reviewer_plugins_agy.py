@@ -195,3 +195,14 @@ def test_wrong_shape_codex_state_is_an_error(monkeypatch, payload) -> None:
     monkeypatch.setattr(lib, "_json", fake)
     with pytest.raises(lib.StateError):
         lib.codex_state("codex")
+
+
+def test_codex_state_requires_the_installed_key(monkeypatch) -> None:
+    lib = _lib()
+
+    def fake(argv):
+        return {"marketplaces": []} if "marketplace" in argv else {}
+
+    monkeypatch.setattr(lib, "_json", fake)
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")

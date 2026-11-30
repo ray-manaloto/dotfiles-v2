@@ -383,3 +383,17 @@ def test_flock_exec_short_wait_does_not_overshoot_deadline(tmp_path: Path) -> No
     finally:
         holder.kill()
         holder.wait()
+
+
+def test_pc_sync_never_overwrites_an_ignored_local_file(
+    tmp_path: Path, checkout: Path
+) -> None:
+    # origin/main adds "two"; an ignored host-local file already occupies that path.
+    (checkout / ".git/info/exclude").write_text("two\n")
+    (checkout / "two").write_text("local")
+    before = git(checkout, "rev-parse", "HEAD")
+    bindir = stubs(tmp_path, flock="exit 0")
+    result = run_payload(pc_payload(), tmp_path, bindir)
+    assert result.returncode not in (0, 75)
+    assert (checkout / "two").read_text() == "local"
+    assert git(checkout, "rev-parse", "HEAD") == before
