@@ -12,7 +12,13 @@ import independent
 import review
 import triage
 from filelock import FileLock
-from grade import PayloadMismatch, grade, grade_context, production_scores
+from grade import (
+    PayloadMismatch,
+    grade,
+    grade_context,
+    production_floor,
+    production_scores,
+)
 from inputs import (
     LOGGER,
     collect,
@@ -103,6 +109,7 @@ def analyze(
         ]
         eligible_ids = {item["id"] for item in eligible}
         counts["changed_line_candidates"] += len(eligible)
+        floor = production_floor(row["repo"])
         try:
             scores, accepted = production_scores(
                 cache,
@@ -110,6 +117,7 @@ def analyze(
                 row_id,
                 eligible,
                 patches,
+                min_severity=floor,
                 retry_reserved=retry_reserved,
                 allow_legacy=allow_legacy,
             )
@@ -156,7 +164,8 @@ def analyze(
                 counts["grader_unavailable"] += 1
                 label, context = "insufficient-evidence", False
             score = scores.get(item["id"], (-1, -1))
-            graded.append((label, *score, item["id"] in eligible_ids))
+            # The fifth field is the severity floor production uses for this row's repository.
+            graded.append((label, *score, item["id"] in eligible_ids, floor))
             if regrade:
                 records.append(
                     {

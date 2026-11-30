@@ -5,6 +5,7 @@ from collections import Counter
 import batch
 import independent
 import triage
+from grade import production_floor
 from inputs import REPOS, read_json
 from spend import totals
 
@@ -33,6 +34,23 @@ def thresholds(graded):
         for p in sorted({*PROBS, baseline[0]})
         for s in sorted({*SEVERITIES, baseline[1]})
     }
+
+
+def production(graded):
+    """Rows production would post: MIN_PROBABILITY plus each row's own repository floor (field 4)."""
+    accepted = [
+        row for row in graded if row[1] >= triage.MIN_PROBABILITY and row[2] >= row[4]
+    ]
+    tp = sum(row[0] == "defect" for row in accepted)
+    unknown = sum(row[0] == "insufficient-evidence" for row in accepted)
+    return len(accepted), tp, unknown
+
+
+def production_label():
+    floors = ", ".join(
+        f"{production_floor(repo):.1f} for {repo.rsplit('/', 1)[1]}" for repo in REPOS
+    )
+    return f"probability {triage.MIN_PROBABILITY:.2f}; severity floor {floors}"
 
 
 def money(amount):
@@ -88,7 +106,8 @@ def independent_section(summary, graded):
             if held
             else "The comparison has no sampled rejects.",
             f"Luna's full-cohort recall was {rate(full[1], full[4])} across all raw candidates "
-            f"and {rate(full[1], full[5])} among changed-line candidates. Under Sol, production "
+            f"and {rate(full[1], full[5])} among changed-line candidates. Under Sol, the baseline "
+            f"thresholds (probability {baseline_p:.2f}, severity {baseline_s:.1f}) "
             f"selected {len(baseline)} candidates (defects {base_tp}, nondefects {base_fp}, "
             f"inconclusive {base_unknown}). Estimated raw recall was {rate(base_tp, positives)}.",
             "",
@@ -217,11 +236,13 @@ def render(
             f"{rate(tp, changed_positives)} |"
         )
     base = (triage.MIN_PROBABILITY, triage.MIN_SEVERITY)
-    base_selected, base_tp, _, base_unknown, positives, changed_positives = grid[base]
+    *_, positives, changed_positives = grid[base]
+    base_selected, base_tp, base_unknown = production(graded)
     lines.extend(
         [
             "",
-            f"The production thresholds selected {base_selected} candidates. "
+            f"The current production thresholds ({production_label()}) would select "
+            f"{base_selected} candidates. "
             f"The grader labeled {base_unknown} inconclusive and recovered {base_tp} "
             f"of {positives} labeled defects across all raw candidates. "
             f"{changed_positives} labeled defects were on changed lines.",

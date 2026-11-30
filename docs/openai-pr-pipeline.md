@@ -23,7 +23,9 @@ severity score at or above the repository's floor on the zero-based low-to-criti
 scale: `triage_min_severity` in `repo.json`, or `MIN_SEVERITY = 1.0` in `triage.py`
 when the key is absent. This repository sets `0.0`; see
 [OpenAI triage calibration](openai-triage-calibration.md) for the evidence.
-The `findings.json` artifact records the PR, base, head, and accepted findings.
+The `findings.json` artifact records the PR, base, head, and accepted findings,
+plus `omitted`: how many lower-severity findings the multi-chunk 16-finding cap
+dropped (`0` otherwise; readers treat a missing key as `0`).
 When triage is unavailable or the review declines, the job succeeds and
 writes a short `not reviewed` reason without a findings artifact. A separate
 job without an OpenAI key posts the reason if the PR is still open at the

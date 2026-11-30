@@ -68,3 +68,28 @@ run; it never starts one.
 
 Re-check this page when the posted volume per head rises well above the shadow-period mean, when
 reviewers start rejecting low-severity comments, or before enabling autofix without the label.
+
+## Post-merge observation (2026-11-30)
+
+PR #241 merged at 2026-11-30T00:01:56Z. Every `openai-pr-review.yml` run created after that time ran
+with main at or after `33ae91c`. At floor 0.0 nothing that passes the 0.85 probability check can be
+held, because the floor equals the shadow floor. The artifacts record no Decisions severity scores, so the
+observable sign of the new floor is an empty `shadow` list next to posted findings.
+
+| Run | PR | Posted | Held | Note |
+| --- | --- | ---: | ---: | --- |
+| 46325112470 (before) | #240 | 0 | 4 | Floor 1.0: four candidates held, nothing posted |
+| 46329974014 | #243 | 0 | 0 | The reviewer returned no candidates, so triage did not run |
+| 46330732644 | #244 | 1 | 0 | F1 posted |
+
+Spot check of the posted finding:
+
+- #244 F1, `tasks/py/doctor_checks.py:3452`, labelled medium: **real defect, low impact.**
+  `check_ship_protocol` tests the `prePushSteps` wiring with a substring search over all of `hk.pkl`.
+  A comment or another hook containing the same text would let the check pass while the pre-push
+  hook no longer uses `prePushSteps`. The fix it suggests, checking the actual hook assignment, is
+  sound. The `medium` label overstates the impact.
+
+Run against the trusted `triage.partition` with a stubbed Decisions answer, a `repo.json` without
+the `triage_min_severity` key still holds a p=0.95, severity-0.5 finding, so the default floor of 1.0
+still applies to every other repository. This repository's `repo.json` posts that same finding.
