@@ -1997,7 +1997,9 @@ def check_packslip_mise_pin(
     try:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         binary = root / f"packslip-{packslip_ver}-{os_arch}-{packslip_sha[:12]}"
-        if not binary.is_file() or _sha256_file(binary) != packslip_sha:
+        if binary.is_file() and _sha256_file(binary) == packslip_sha:
+            binary.chmod(0o755)
+        else:
             tmp = binary.with_suffix(f".{os.getpid()}.part")
             try:
                 fetch(

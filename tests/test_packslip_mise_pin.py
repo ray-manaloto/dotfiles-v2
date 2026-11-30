@@ -211,8 +211,11 @@ def _cli(env_extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_cli_skip_is_warning_locally_but_error_in_ci() -> None:
-    offline = {"XDG_CACHE_HOME": "/nonexistent/x", "HOME": "/nonexistent/h"}
+def test_cli_skip_is_warning_locally_but_error_in_ci(tmp_path: Path) -> None:
+    # A cache dir below a regular file cannot be created, even when run as root.
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    offline = {"XDG_CACHE_HOME": str(blocker / "cache"), "HOME": str(blocker / "home")}
     assert _cli(offline).returncode == 0
     strict = _cli({**offline, "CI": "true"})
     assert strict.returncode != 0
@@ -227,3 +230,12 @@ def test_pin_with_trailing_characters_is_malformed(doc_mod, repo, tmp_path) -> N
         repo, fetch=lambda *_: None, cache_dir=tmp_path / "c"
     )
     assert any("well-formed" in e for e in errors)
+
+
+def test_cached_binary_without_exec_bit_is_repaired(doc_mod, repo, tmp_path) -> None:
+    cache = tmp_path / "c"
+    doc_mod.check_packslip_mise_pin(repo, fetch=_fetch_ok, run=_run(0), cache_dir=cache)
+    for f in cache.glob("packslip-v*"):
+        f.chmod(0o644)
+    doc_mod.check_packslip_mise_pin(repo, fetch=_fetch_ok, run=_run(0), cache_dir=cache)
+    assert all(f.stat().st_mode & 0o100 for f in cache.glob("packslip-v*"))
