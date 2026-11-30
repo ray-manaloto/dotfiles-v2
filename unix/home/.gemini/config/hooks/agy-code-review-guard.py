@@ -895,6 +895,33 @@ def _mask_fenced_lines(rel: str, lines: list[str]) -> list[str]:
     return masked
 
 
+_ZERO_SEV = r"(?:critical|high|medium|important|blocker|low|nit)"
+REVIEW_ZERO_SUMMARY_RE = re.compile(
+    r"(?:found\s+)?(?:0|none|no)\s+"
+    + _ZERO_SEV
+    + r"(?:\s*[/,&]\s*"
+    + _ZERO_SEV
+    + r")*(?:\s+(?:findings?|issues?|items?|bugs?|blockers?))?\b(?P<tail>.*)",
+    re.IGNORECASE,
+)
+# A finding that leads with a file path: `src/a.py:42 -- HIGH: race`.
+REVIEW_PATH_FIRST_RE = re.compile(
+    r"^(?=[\w./~@+-]*[./])[\w./~@+-]+(?::\d+(?::\d+)?)?:?\s*[:\-\u2013\u2014|]*\s*("
+    + _REVIEW_SEV
+    + r")(?![-\w])",
+    re.IGNORECASE,
+)
+
+
+def _is_zero_summary(text: str) -> bool:
+    """`0 critical/high/medium findings; 2 low`: a zero summary whose tail names no nonzero important count."""
+    found = REVIEW_ZERO_SUMMARY_RE.fullmatch(text.strip())
+    if not found:
+        return False
+    tail = re.sub(r"\b0\s+\w+(?:\s*[/,&]\s*\w+)*", "", found.group("tail"))
+    return not REVIEW_ANY_IMPORTANT_RE.search(tail)
+
+
 def _tally_counts(line: str) -> dict[str, int] | None:
     """Return {severity: count} when the line is only a tally (`- High: 0`, `High: 0, Medium: 1`), else None."""
     body = re.sub(r"[*_`]", "", line).strip()
@@ -980,16 +1007,10 @@ def _line_severities(
         loose = REVIEW_LOOSE_LABEL_RE.match(plain)
         labeled_tally = re.match(r"^[^:\n]{1,30}:\s*(.*)$", plain)
         tally = _tally_counts(labeled_tally.group(1)) if labeled_tally else None
-        if (
-            tally is None
-            and labeled_tally
-            and re.fullmatch(
-                r"(?:0|none)\s+(?:critical|high|medium|important|low|nit)(?:\s*[/,]\s*(?:critical|high|medium|important|low|nit))*\W*",
-                labeled_tally.group(1).strip(),
-                re.IGNORECASE,
-            )
-        ):
+        if tally is None and labeled_tally and _is_zero_summary(labeled_tally.group(1)):
             tally = {}  # `Result: 0 critical/high/medium`
+        if tally is None and _is_zero_summary(plain):
+            tally = {}
         if (
             tally is not None
         ):  # `Summary: 0 high, 1 medium`: only nonzero counts are findings
@@ -998,6 +1019,10 @@ def _line_severities(
             r"\d|\b(?:severity|sev|id)\b", plain[: loose.start(1)], re.IGNORECASE
         ):
             sevs.add(loose.group(1).lower())
+        elif not sevs:
+            path_first = REVIEW_PATH_FIRST_RE.match(plain)
+            if path_first:
+                sevs.add(path_first.group(1).lower())
     if not sevs and heading_sev:
         item = REVIEW_LIST_ITEM_RE.match(line)
         content = item.group(1) if item else line

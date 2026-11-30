@@ -1652,3 +1652,45 @@ def test_review_report_labeled_nonzero_tally_is_a_finding() -> None:
     text = f"{_REPORT_HEAD}## Round 1\n- Summary: 0 high, 2 medium\n{_OPEN0}"
     with pytest.raises(RuntimeError, match=r"without a trailing"):
         guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "- 0 critical/high/medium findings",
+        "- Result: 0 critical/high/medium issues",
+        "- Result: 0 critical/high/medium; 2 low",
+        "- Result: 0 critical/high/medium (2 low)",
+        "- Found 0 critical/high/medium findings",
+        "- Summary: 0 high/medium findings, 3 low",
+        "- Verdict: 0 high findings; 1 low nit",
+        "- Result: 0 blocker/critical/high/medium",
+    ],
+)
+def test_review_report_zero_summary_shapes_are_not_findings(body: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{body}\n{_OPEN0}"
+    guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- Result: 0 critical/high/medium; 2 high remain",
+        "- src/a.py:42 -- HIGH: race",
+        "- src/a.py:42: HIGH race",
+        "- src/a.py: High: race",
+        "- unix/home/x.py:42: Medium: leak",
+        "- `src/a.py:42` HIGH race",
+        "- **src/a.py:42** -- **High**: race",
+        "1. src/a/b.py:42 -- high -- race",
+        "- src/a.py:42 | high | race",
+    ],
+)
+def test_review_report_path_first_and_mixed_summary_findings_are_refused(
+    line: str,
+) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{line}\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
