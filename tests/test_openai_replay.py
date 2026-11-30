@@ -677,7 +677,8 @@ def test_production_floor_reads_the_live_policy_not_the_pinned_pipeline(
     inputs, grade, *_ = replay_modules
     # A pre-#241 pinned pipeline: its repo_config has no triage_min_severity.
     monkeypatch.setattr(grade.review, "REPO_CONFIG", {"decline_channel": "artifact"})
-    assert grade.production_floor(inputs.REPOS[0]) == 0.0
+    live = json.loads(grade.LIVE_POLICY.read_text())["triage_min_severity"]
+    assert grade.production_floor(inputs.REPOS[0]) == live == 0.0
     assert grade.production_floor(inputs.REPOS[1]) == 1.0
 
 

@@ -1,5 +1,6 @@
 """Grade raw candidates using bounded, screened follow-up evidence."""
 
+import functools
 import hashlib
 import importlib.util
 import json
@@ -29,6 +30,11 @@ LIVE_POLICY = LIVE_PIPELINE / "repo.json"
 
 def live_policy():
     """Validate LIVE_POLICY with the live pipeline's own loader; `import repo_config` would load the pin's copy."""
+    return _load_policy(LIVE_POLICY)
+
+
+@functools.cache
+def _load_policy(path):
     spec = importlib.util.spec_from_file_location(
         "live_repo_config", LIVE_PIPELINE / "repo_config.py"
     )
@@ -38,7 +44,7 @@ def live_policy():
         )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.load_repo_config(LIVE_POLICY)
+    return module.load_repo_config(path)
 
 
 class PayloadMismatch(RuntimeError):

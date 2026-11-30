@@ -4,7 +4,7 @@ Batch status is **completed**. Collected **161** merged PRs. dotfiles-v2 32, kno
 Production patch checks admitted **114** and declined **47**.
 Successfully parsed **114** Batch reviews.
 
-> The threshold and re-grade sections were measured with both repositories at the shared 1.0 floor, before #241 set dotfiles-v2 to 0.0. Their "production selected" figures describe that 1.0 floor; the 0.0 rows of the threshold table show the current dotfiles-v2 floor.
+> The threshold and re-grade sections were measured with both repositories at the shared 1.0 floor, before #241 set dotfiles-v2 to 0.0. Their "production selected" figures describe that 1.0 floor. The table applies one floor to both repositories, so no row shows today's mix (0.0 for dotfiles-v2, 1.0 for knowledge-base-v2); a faithful cache-only regeneration will report it.
 
 Live replay requires `--allow-private` to send private repository patches or evidence to OpenAI. Cache-only report reproduction reads local receipts.
 
