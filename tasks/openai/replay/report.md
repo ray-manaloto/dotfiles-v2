@@ -4,8 +4,6 @@ Batch status is **completed**. Collected **161** merged PRs. dotfiles-v2 32, kno
 Production patch checks admitted **114** and declined **47**.
 Successfully parsed **114** Batch reviews.
 
-> The threshold and re-grade sections were measured with both repositories at the shared 1.0 floor, before #241 set dotfiles-v2 to 0.0. Their "production selected" figures describe that 1.0 floor. The table applies one floor to both repositories, so no row shows today's mix (0.0 for dotfiles-v2, 1.0 for knowledge-base-v2); a faithful cache-only regeneration will report it.
-
 Live replay requires `--allow-private` to send private repository patches or evidence to OpenAI. Cache-only report reproduction reads local receipts.
 
 ## Spend
@@ -28,7 +26,8 @@ Live replay requires `--allow-private` to send private repository patches or evi
 - graded with follow up sources — 136
 - missing or unmetered batch — 0
 - parsed — 114
-- production selected — 2
+- production selected — 31
+- production triage attempted — 79
 - raw candidates — 148
 - raw grade defect — 70
 - raw grade incorrect — 4
@@ -56,7 +55,7 @@ Resolved precision excludes inconclusive labels. The precision lower bound count
 | 0.95 | 1.0 | 1 | 0 | 0 | 1 | — | 0.0% | 0.0% | 0.0% |
 | 0.95 | 2.0 | 0 | 0 | 0 | 0 | — | — | 0.0% | 0.0% |
 
-The production thresholds selected 2 candidates. The grader labeled 2 inconclusive and recovered 0 of 70 labeled defects across all raw candidates. 68 labeled defects were on changed lines.
+The current production thresholds (probability 0.85; severity floor 0.0 for dotfiles-v2, 1.0 for knowledge-base-v2) would select 31 candidates. The grader labeled 16 inconclusive and recovered 15 of 70 labeled defects across all raw candidates. 68 labeled defects were on changed lines.
 
 ## False-positive labels in the raw candidate pool
 
@@ -78,7 +77,7 @@ GPT-6 Sol graded all 105 candidates selected at probability 0.85 and severity 0.
 | GPT-6 Sol | 73 / 6 / 26 | 10 / 6 / 14 | 92.4% | 69.5% | 83.6% |
 
 Each sampled reject represents 43/30 rejects when estimating raw recall.
-Luna's full-cohort recall was 84.3% across all raw candidates and 86.8% among changed-line candidates. Under Sol, production selected 2 candidates (defects 1, nondefects 0, inconclusive 1). Estimated raw recall was 1.1%.
+Luna's full-cohort recall was 84.3% across all raw candidates and 86.8% among changed-line candidates. Under Sol, the baseline thresholds (probability 0.85, severity 1.0) selected 2 candidates (defects 1, nondefects 0, inconclusive 1). Estimated raw recall was 1.1%.
 
 The graders assigned the same six-way label to 92 of 135 candidates (68.1%), including 36 jointly inconclusive cases. They agreed on defect versus nondefect for 57 of the 66 cases both resolved (86.4%). Sol called 24 of Luna's inconclusive cases defects.
 
