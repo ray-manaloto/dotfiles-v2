@@ -5281,7 +5281,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
         errors.append("cpp26-core: missing docker/ubuntu/Dockerfile")
     else:
         df_txt = dockerfile_path.read_text(encoding="utf-8")
-        from_match = re.search(
+        from_matches = re.findall(
             r"^FROM\s+ubuntu:26\.10@(sha256:[a-f0-9]{64})\b",
             df_txt,
             re.MULTILINE,
@@ -5290,13 +5290,13 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             r'org\.opencontainers\.image\.base\.digest="?(sha256:[a-f0-9]{64})"?',
             df_txt,
         )
-        if not from_match:
+        if not from_matches:
             errors.append(
                 "cpp26-core: Dockerfile missing digest-pinned FROM ubuntu:26.10@sha256:..."
             )
-        elif not label_match or label_match.group(1) != from_match.group(1):
+        elif not label_match or label_match.group(1) != from_matches[-1]:
             errors.append(
-                "cpp26-core: Dockerfile org.opencontainers.image.base.digest label missing or mismatches FROM digest"
+                "cpp26-core: Dockerfile org.opencontainers.image.base.digest label missing or mismatches final FROM digest"
             )
         for needle in (
             "AS clangd-extract",

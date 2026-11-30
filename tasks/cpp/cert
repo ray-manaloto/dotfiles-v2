@@ -58,7 +58,7 @@ if [[ -z ${image_ref} && -z ${container_name} ]]; then
 	image_ref="dotfiles-v2-cpp-cert:${short_sha}"
 fi
 
-expect_digest="$(sed -nE 's/^FROM ubuntu:26\.10@(sha256:[a-f0-9]{64}).*/\1/p' "${dockerfile}" | head -n 1)"
+expect_digest="$(sed -nE 's/^FROM ubuntu:26\.10@(sha256:[a-f0-9]{64}).*/\1/p' "${dockerfile}" | tail -n 1)"
 tar_xattr_flags=()
 [[ "$(uname -s)" == "Darwin" ]] && tar_xattr_flags=(--no-xattrs)
 
@@ -133,7 +133,7 @@ json_path_for() {
 	fi
 }
 
-run_one_target() {
+run_one_target() (
 	local label="$1"
 	shift
 	local -a dcmd=("$@")
@@ -142,15 +142,10 @@ run_one_target() {
 
 	if [[ ${label} == "mac" && "$(uname -s)" != "Darwin" ]]; then
 		echo "cpp:cert: mac target must run on macOS" >&2
-		return 1
+		exit 1
 	fi
 
-	host_threads="$("${dcmd[@]}" info -f '{{.NCPU}}')"
-	host_arch="$("${dcmd[@]}" info -f '{{.Architecture}}')"
-	if [[ ${label} == "pc" ]]; then
-		host_binfmt="$(ssh -o BatchMode=yes "${host}" 'test -e /proc/sys/fs/binfmt_misc/qemu-x86_64 && echo yes || echo no')"
-	fi
-
+	# shellcheck disable=SC2329
 	cleanup_target() {
 		if [[ -n ${cname} && -z ${container_name} ]]; then
 			"${dcmd[@]}" rm -f "${cname}" >/dev/null 2>&1 || true
@@ -162,7 +157,15 @@ run_one_target() {
 			"${dcmd[@]}" image rm -f "${image_ref}" >/dev/null 2>&1 || true
 		fi
 	}
-	trap cleanup_target RETURN
+	trap 'trap - EXIT INT TERM; cleanup_target' EXIT
+	trap 'trap - EXIT INT TERM; cleanup_target; exit 130' INT
+	trap 'trap - EXIT INT TERM; cleanup_target; exit 143' TERM
+
+	host_threads="$("${dcmd[@]}" info -f '{{.NCPU}}')"
+	host_arch="$("${dcmd[@]}" info -f '{{.Architecture}}')"
+	if [[ ${label} == "pc" ]]; then
+		host_binfmt="$(ssh -o BatchMode=yes "${host}" 'test -e /proc/sys/fs/binfmt_misc/qemu-x86_64 && echo yes || echo no')"
+	fi
 
 	if [[ ${do_build} == "true" ]]; then
 		apt_cache="$(resolve_apt_cache_url || true)"
@@ -178,9 +181,9 @@ run_one_target() {
 	else
 		"${dcmd[@]}" image inspect "${image_ref}" >/dev/null
 		local run_id="${label}-$$-$RANDOM"
-		cname="dotfiles-v2-cpp-cert-${run_id}"
 		build_vol="dotfiles-v2-cpp-cert-build-${run_id}"
 		"${dcmd[@]}" volume create "${build_vol}" >/dev/null
+		cname="dotfiles-v2-cpp-cert-${run_id}"
 		"${dcmd[@]}" run -d --rm \
 			--init \
 			--security-opt seccomp=unconfined \
@@ -228,15 +231,17 @@ run_one_target() {
 		run_shipkit_in_container "${cname}" "${sk_arch}" "${dcmd[@]}" || rc=$?
 	fi
 
-	return "${rc}"
-}
+	exit "${rc}"
+)
 
 _tmp_cert_dir=""
 
 run_all_targets() {
-	local log_pc log_mac pid_pc pid_mac rc_pc=0 rc_mac=0
+	local log_pc log_mac pid_pc="" pid_mac="" rc_pc=0 rc_mac=0
 	_tmp_cert_dir="$(mktemp -d)"
 	trap 'rm -rf "${_tmp_cert_dir:-}"' EXIT
+	trap 'kill "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; wait "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; rm -rf "${_tmp_cert_dir:-}"; exit 130' INT
+	trap 'kill "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; wait "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; rm -rf "${_tmp_cert_dir:-}"; exit 143' TERM
 	log_pc="${_tmp_cert_dir}/pc.log"
 	log_mac="${_tmp_cert_dir}/mac.log"
 

@@ -217,3 +217,70 @@ def test_glob_discovery_picks_up_extra_configs_and_locks(tmp_path: Path) -> None
 
     locked = auditor._load_locked_versions(mise_dir)
     assert locked == {"basetool": {"1.0.0"}, "customtool": {"2.0.0"}}
+
+
+def test_check_cpp26_core_detects_final_stage_digest_mismatch(tmp_path: Path) -> None:
+    doc = _load_doctor_checks()
+    root = _seed_cpp26_tree(tmp_path)
+    df = root / "docker" / "ubuntu" / "Dockerfile"
+    txt = df.read_text(encoding="utf-8")
+    stale_digest = "sha256:" + "0" * 64
+    prefix, sep, suffix = txt.rpartition("\nFROM ubuntu:26.10@")
+    assert sep
+    df.write_text(
+        f"{prefix}{sep}{stale_digest}{suffix[len('sha256:' + '0' * 64) :]}",
+        encoding="utf-8",
+    )
+    errs = doc.check_cpp26_core(root)
+    assert any("mismatches final FROM digest" in err for err in errs), errs
+
+
+def test_cpp_cert_cleans_up_container_and_volume_on_set_e_failure(
+    tmp_path: Path,
+) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    log = tmp_path / "docker.log"
+    docker_stub = fake_bin / "docker"
+    docker_stub.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                f'printf "%s\\n" "$*" >> "{log}"',
+                'case "$1" in',
+                '  info) if [ "$3" = "{{.NCPU}}" ]; then echo 4; else echo aarch64; fi ;;',
+                "  image|container) exit 0 ;;",
+                "  volume) exit 0 ;;",
+                "  run) exit 0 ;;",
+                "  exec) exit 42 ;;",
+                "  *) exit 0 ;;",
+                "esac",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    docker_stub.chmod(0o755)
+    env = {
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "usage_target": "local",
+        "usage_image": "fake:1",
+    }
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 42
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert any(
+        line.startswith("rm -f dotfiles-v2-cpp-cert-local-") for line in lines
+    ), lines
+    assert any(
+        line.startswith("volume rm -f dotfiles-v2-cpp-cert-build-local-")
+        for line in lines
+    ), lines
