@@ -77,7 +77,7 @@ ambiguous and has produced live settings without owner approval.
         that add the file or touch it only through a `--follow` rename chain have no pre-image and never satisfy `lines`.
       - When `origin/main` (or `origin/master`) exists and the head is ahead of it, every cited commit must be on the
         branch (not an ancestor of the merge-base), so a months-old commit that happens to touch the file cannot be cited. The check is skipped when no `origin/main`/`origin/master` ref exists or the head is already on it. Intervening commits
-        shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not.
+        shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not. A fix made before a later rename can satisfy `lines` only by citing the pre-rename path.
         Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
         points at `--print-template`.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
