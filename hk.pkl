@@ -388,11 +388,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "mise.toml",
         "hk.pkl",
         "tasks/**",
-        "docs/**/*.md",
+        "docs/**",
         ".github/**",
         "unix/home/.config/mise/**",
         "unix/home/.gemini/config/**",
         "unix/home/.agents/**",
+        "unix/home/.claude/**",
+        "unix/home/.codex/**",
       )
     check = "python3 -I -B tasks/py/isolated_import_lint.py"
   }

@@ -112,6 +112,50 @@ def test_unittest_and_pytest_cwd_forms(tmp_path: Path) -> None:
     assert ":2:" not in err and ":4:" not in err
 
 
+def test_review_round_1_shapes(tmp_path: Path) -> None:
+    pair(tmp_path, "import b\n")
+    (tmp_path / "mise.toml").write_text(
+        'a = "python3 -I -W error tasks/a.py"\n'
+        'b = "python3 -I -X utf8 tasks/a.py"\n'
+        'c = "python3 -I \\"tasks/a.py\\""\n',
+        encoding="utf-8",
+    )
+    err = lint(tmp_path, "mise.toml").stderr
+    assert all(f"mise.toml:{n}: isolated-sibling-import" in err for n in (1, 2, 3))
+
+
+def test_bootstrap_must_be_in_scope_and_live(tmp_path: Path) -> None:
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "tasks/b.py").write_text("X = 1\n", encoding="utf-8")
+    cases = {
+        "fn.py": "import sys\ndef f():\n    sys.path.insert(0, '.')\nimport b\n",
+        "dead.py": "import sys\nif False:\n    sys.path.insert(0, '.')\nimport b\n",
+    }
+    ok = {
+        "typing.py": "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import b\n",
+        "local.py": "import sys\ndef f():\n    sys.path.insert(0, '.')\n    import b\n",
+    }
+    for name, body in {**cases, **ok}.items():
+        (tmp_path / "tasks" / name).write_text(body, encoding="utf-8")
+    runs = "".join(
+        f'x{i} = "python3 -I -B tasks/{n}"\n' for i, n in enumerate([*cases, *ok])
+    )
+    (tmp_path / "mise.toml").write_text(runs, encoding="utf-8")
+    err = lint(tmp_path, "mise.toml").stderr
+    assert "mise.toml:1:" in err and "mise.toml:2:" in err
+    assert "mise.toml:3:" not in err and "mise.toml:4:" not in err
+
+
+def test_extensionless_shebang_task_and_unreadable_file(tmp_path: Path) -> None:
+    pair(tmp_path, "")
+    (tmp_path / "tasks/task").write_text(
+        "#!/usr/bin/env -S python3 -I\nimport b\n", encoding="utf-8"
+    )
+    assert lint(tmp_path, "tasks/task").returncode == 1
+    missing = lint(tmp_path, "nope.toml")
+    assert missing.returncode == 1 and "isolated-unreadable" in missing.stderr
+
+
 def test_allow_comment(tmp_path: Path) -> None:
     pair(tmp_path, "import b\n")
     (tmp_path / "mise.toml").write_text(

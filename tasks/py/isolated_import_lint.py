@@ -11,7 +11,7 @@ and the shebang line of every tracked `.py`. An invocation is `python[3] <flags 
 or `... -m unittest|pytest`; shell line continuations and hk argv lists
 (`"python3", "-I", "-B", "x.py"`) are joined first. A script path is resolved from the repo
 root; `${VAR}/rest`, `~/rest` and `$VAR/rest` fall back to a unique tracked file ending in `rest`
-(unresolvable paths are skipped).
+(unresolvable or ambiguous paths, e.g. `"${helper}"` or `$(dirname "$0")/x.py`, are skipped: this gate does not see them).
 
 Rules:
 - `isolated-sibling-import`: the target script imports a top-level module that resolves only to a
@@ -66,7 +66,7 @@ TEXT_SUFFIXES = {
     ".py",
 }
 # `.py` files are scanned only for their shebang, never for strings mentioning an invocation.
-SEP = re.compile(r'\\\n|"\s*,\s*"')
+SEP = re.compile(r'\\\n|"\s*,\s*"|\\"')
 PY = re.compile(r"""(?:^|(?<=[\s"'`(;|&=]))(?:\S*/)?python(?:3(?:\.\d+)?)?(?=[\s"'])""")
 TOKEN = re.compile(r"""\s+("[^"\n]*"|'[^'\n]*'|[^\s"';|&)<>]+)""")
 
@@ -80,9 +80,10 @@ def normalize(text: str) -> tuple[str, list[int], list[int]]:
     n = 0
     for m in SEP.finditer(text):
         seg = text[pos : m.start()]
+        join = '"' if m.group() == '\\"' else " "
         marks.append(n)
         origs.append(pos)
-        out.append(seg + " ")
+        out.append(seg + join)
         n += len(seg) + 1
         pos = m.end()
     marks.append(n)
@@ -124,6 +125,10 @@ def parse_invocation(
             return ("module", args) if isolated and args else None
         if tok in ("-c", "-"):
             return None
+        if tok in ("-W", "-X", "--check-hash-based-pycs"):
+            m = TOKEN.match(norm, pos)
+            pos = m.end() if m else pos
+            continue
         if tok.startswith("-") and not tok.startswith("--"):
             isolated = isolated or "I" in tok[1:]
             continue
@@ -221,6 +226,67 @@ def optional_import_lines(tree: ast.AST) -> set[int]:
     return lines
 
 
+def flatten(body: list[ast.stmt]) -> list[ast.stmt]:
+    """Statements of a scope that run when it runs: descend compound statements, not defs.
+
+    `if TYPE_CHECKING:` and constant-false branches never execute and are dropped.
+    """
+    out: list[ast.stmt] = []
+    for stmt in body:
+        if isinstance(stmt, ast.If):
+            test = stmt.test
+            dead = (
+                (isinstance(test, ast.Constant) and not test.value)
+                or (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING")
+                or (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING")
+            )
+            out += flatten(stmt.orelse if dead else stmt.body + stmt.orelse)
+        elif isinstance(stmt, ast.Try):
+            parts = stmt.body + stmt.orelse + stmt.finalbody
+            for h in stmt.handlers:
+                parts += h.body
+            out += flatten(parts)
+        elif isinstance(stmt, (ast.With, ast.For, ast.While)):
+            more = [] if isinstance(stmt, ast.With) else stmt.orelse
+            out += flatten(stmt.body + more)
+        else:
+            out.append(stmt)
+    return out
+
+
+def scope_hits(
+    body: list[ast.stmt],
+    inherited: list[int],
+    sibs: set[str],
+    stdlib: set[str],
+    optional: set[int],
+) -> list[tuple[int, str]]:
+    stmts = flatten(body)
+    boots = inherited + [
+        s.lineno
+        for s in stmts
+        if (isinstance(s, ast.Expr) and is_path_mutation(s.value))
+        or (isinstance(s, (ast.AugAssign, ast.Assign)) and is_path_mutation(s))
+    ]
+    hits: list[tuple[int, str]] = []
+    for stmt in stmts:
+        names: list[str] = []
+        if isinstance(stmt, ast.Import):
+            names = [a.name.split(".")[0] for a in stmt.names]
+        elif isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module:
+            names = [stmt.module.split(".")[0]]
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            hits += scope_hits(stmt.body, boots, sibs, stdlib, optional)
+            continue
+        for name in names:
+            if name in stdlib or name not in sibs or stmt.lineno in optional:
+                continue
+            if any(b < stmt.lineno for b in boots):
+                continue
+            hits.append((stmt.lineno, name))
+    return hits
+
+
 def unbootstrapped_sibling_imports(root: Path, script: str) -> list[tuple[int, str]]:
     path = root / script
     try:
@@ -229,29 +295,9 @@ def unbootstrapped_sibling_imports(root: Path, script: str) -> list[tuple[int, s
         return []
     stdlib = set(sys.stdlib_module_names)
     sibs = sibling_names(root, script)
-    boot = sorted(
-        n.lineno
-        for n in ast.walk(tree)
-        if isinstance(n, (ast.Call, ast.AugAssign, ast.Assign)) and is_path_mutation(n)
+    return sorted(
+        set(scope_hits(tree.body, [], sibs, stdlib, optional_import_lines(tree)))
     )
-    optional = optional_import_lines(tree)
-    hits: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        names: list[str] = []
-        if isinstance(node, ast.Import):
-            names = [a.name.split(".")[0] for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names = [node.module.split(".")[0]]
-        else:
-            continue
-        line = node.lineno
-        for name in names:
-            if name in stdlib or name not in sibs or line in optional:
-                continue
-            if any(b < line for b in boot):
-                continue
-            hits.append((line, name))
-    return sorted(set(hits))
 
 
 def scan_file(tree: Tree, rel: str, text: str) -> list[str]:
@@ -267,16 +313,15 @@ def scan_file(tree: Tree, rel: str, text: str) -> list[str]:
             return
         problems.append(f"{rel}:{line}: {rule}: {msg}")
 
-    if rel.endswith(".py"):
-        # Only the shebang of a script is an invocation; strings in its body are not.
-        first = text.split("\n", 1)[0]
-        scan_texts = [first] if first.startswith("#!") else []
-    else:
-        scan_texts = [text]
-    for body in scan_texts:
+    # The shebang of any script is an invocation of the file itself; strings in a .py body are not.
+    first = text.split("\n", 1)[0]
+    scan_texts = [(first, True)] if first.startswith("#!") else []
+    if not rel.endswith(".py"):
+        scan_texts.append((text, False))
+    for body, is_shebang in scan_texts:
         norm, marks, origs = normalize(body)
         for m in PY.finditer(norm):
-            inv = parse_invocation(norm, m.end(), rel.endswith(".py"))
+            inv = parse_invocation(norm, m.end(), is_shebang)
             if inv is None:
                 continue
             line = body.count("\n", 0, orig_offset(marks, origs, m.start())) + 1
@@ -299,7 +344,7 @@ def scan_file(tree: Tree, rel: str, text: str) -> list[str]:
                         "`-I -m pytest --pyargs` imports by module name through the cwd; pass file paths",
                     )
                 continue
-            script = rel if rel.endswith(".py") else tree.resolve(args[0])
+            script = rel if is_shebang else tree.resolve(args[0])
             if script is None or not (tree.root / script).is_file():
                 continue
             for lineno, name in unbootstrapped_sibling_imports(tree.root, script):
@@ -353,7 +398,11 @@ def main(argv: list[str]) -> int:
     for rel in scan:
         try:
             text = (root / rel).read_text(encoding="utf-8")
-        except OSError, UnicodeDecodeError:
+        except (OSError, UnicodeDecodeError) as err:
+            if args:
+                problems.append(
+                    f"{rel}:1: isolated-unreadable: {err.__class__.__name__}"
+                )
             continue
         problems += scan_file(tree, rel, text)
     for p in problems:

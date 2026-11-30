@@ -87,7 +87,7 @@ Modules added after the timing run (2026-11-27, not in the totals above):
 | --- | --- | --- | --- | --- |
 | `tests/test_doppler_token_lint.py` | 9 | n/a | migrate | one test lints the real tracked tree; hk `doppler-token-lint` covers it at commit time, and it is in `hooks["pre-push"]` (pushed-range files only) |
 | `tests/test_swallowed_lookup_lint.py` | 8 | n/a | migrate | one test lints the real tracked shell tree; hk `swallowed-lookup-lint` covers it at commit time, and it is in `hooks["pre-push"]` (pushed-range files only) |
-| `tests/test_isolated_import_lint.py` | 8 | n/a | migrate | one test lints the real tracked tree; hk `isolated-import-lint` covers it at commit time and in `hooks["pre-push"]` (flags `python3 -I script.py` siblings without a sys.path bootstrap, and `-I -m unittest <name>`) |
+| `tests/test_isolated_import_lint.py` | 11 | n/a | migrate | one test lints the real tracked tree; hk `isolated-import-lint` covers it at commit time and in `hooks["pre-push"]` (flags `python3 -I script.py` siblings without a sys.path bootstrap, and `-I -m unittest <name>`) |
 | `tests/test_env_board.py` | 11 | n/a | keep | `env:board` parsing and rendering with fixtures |
 | `tests/test_herdr_tidy.py` | 6 | n/a | keep | `shipkit herdr tidy` / `tasks/herdr/tidy` rules with a fake `hc` |
 
