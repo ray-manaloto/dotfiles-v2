@@ -21,7 +21,10 @@ import subprocess
 import sys
 import time
 
-STALE_HEAD = re.compile(r"head is ([0-9a-f]{7,40}),? expected ([0-9a-f]{7,40})")
+STALE_HEAD = re.compile(
+    r"^(?:pr:ship: )?#\d+ head is ([0-9a-f]{7,40}),? expected ([0-9a-f]{7,40})\s*$",
+    re.MULTILINE,
+)
 PR_NUMBER = re.compile(r"#(\d+)\s+head is")
 GH_CALL_TIMEOUT = 15
 DEFAULT_WAIT_SECONDS = 60.0

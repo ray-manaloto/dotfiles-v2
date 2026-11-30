@@ -31,6 +31,7 @@ esac
 GH = """#!/usr/bin/env bash
 echo "$*" >> "$SHIM_DIR/gh.calls"
 [ -n "$MOVE_HEAD" ] && git commit -q --allow-empty -m moved
+[ -n "$DIRTY" ] && echo x > tracked.txt
 n=$(wc -l < "$SHIM_DIR/gh.calls")
 if [ "$n" -le "$GH_STALE_CALLS" ]; then echo "$OLD_SHA"; else echo "$HEAD_SHA"; fi
 """
@@ -48,6 +49,7 @@ def _drive(
     wait: str = "30",
     extra=None,
     ship_args=(),
+    tracked=False,
 ):
     work = tmp_path / "work"
     shims = tmp_path / "shims"
@@ -72,6 +74,21 @@ def _drive(
         ["git", "-C", str(work), "rev-parse", "HEAD"],
         check=True, capture_output=True, text=True, env=env,
     ).stdout.strip()  # fmt: skip
+    if tracked:
+        (work / "tracked.txt").write_text("a\n")
+        subprocess.run(
+            ["git", "-C", str(work), "add", "tracked.txt"], check=True, env=env
+        )
+        subprocess.run(
+            ["git", "-C", str(work), "commit", "-q", "-m", "t"], check=True, env=env
+        )
+        head = subprocess.run(
+            ["git", "-C", str(work), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        ).stdout.strip()
     _shim(shims / "shipkit", SHIPKIT)
     _shim(shims / "gh", GH)
     env.update(
@@ -145,3 +162,16 @@ def test_rerun_failure_exit_code_propagates_and_args_forward(tmp_path):
     first, second = calls("shipkit")
     assert "--title T" in first and "--title T" in second
     assert second.count("--skip-local-gates") == 1
+
+
+def test_dirty_tracked_tree_during_the_wait_fails_closed(tmp_path):
+    proc, calls = _drive(
+        tmp_path, "stale", stale_calls=0, extra={"DIRTY": "1"}, tracked=True
+    )
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert len(calls("shipkit")) == 1
+
+
+def test_polls_the_pr_named_in_the_refusal(tmp_path):
+    _, calls = _drive(tmp_path, "stale", stale_calls=0)
+    assert calls("gh")[0].startswith("pr view 7 ")
