@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/stage1_findings.schema.json",
+  "title": "Stage1Findings",
+  "description": "The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "head", "reviewer", "rounds"],
+  "properties": {
+    "schema": {
+      "const": "dotfiles-v2/stage1-findings/1"
+    },
+    "head": {
+      "type": "string",
+      "description": "Full 40-hex sha of the reviewed head; must equal the commit being recorded.",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "reviewer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "rounds": {
+      "type": "array",
+      "description": "One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": { "$ref": "#/$defs/Round" }
+    }
+  },
+  "$defs": {
+    "Severity": {
+      "type": "string",
+      "description": "critical, high and medium block a receipt until closed; low and nit never do.",
+      "enum": ["critical", "high", "medium", "low", "nit"]
+    },
+    "Round": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["round", "findings"],
+      "properties": {
+        "round": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "findings": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": { "$ref": "#/$defs/Finding" }
+        }
+      }
+    },
+    "Finding": {
+      "description": "fixed needs sha; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither.",
+      "oneOf": [
+        { "$ref": "#/$defs/FixedFinding" },
+        { "$ref": "#/$defs/ReasonedFinding" },
+        { "$ref": "#/$defs/OpenFinding" }
+      ]
+    },
+    "FixedFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "severity", "title", "disposition", "sha"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^F[0-9]{1,5}$" },
+        "severity": { "$ref": "#/$defs/Severity" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "disposition": { "const": "fixed" },
+        "sha": {
+          "type": "string",
+          "description": "Fixing commit; must be an ancestor of the reviewed head.",
+          "pattern": "^[0-9a-f]{7,40}$"
+        }
+      }
+    },
+    "ReasonedFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "severity", "title", "disposition", "reason"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^F[0-9]{1,5}$" },
+        "severity": { "$ref": "#/$defs/Severity" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "disposition": { "enum": ["rejected", "deferred"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    },
+    "OpenFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "severity", "title", "disposition"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^F[0-9]{1,5}$" },
+        "severity": { "$ref": "#/$defs/Severity" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "disposition": { "const": "open" }
+      }
+    }
+  }
+}
