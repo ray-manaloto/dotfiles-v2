@@ -150,7 +150,7 @@
       allowedVersions: "/^[0-9]+\\.[0-9]+$/",
     },
     {
-      description: "A new Ubuntu release needs re-pinned apt packages and no CI job builds the image, so it is not automerged; digest and same-release updates still are.",
+      description: "A new Ubuntu release needs re-pinned apt packages, so it is not automerged; digest and same-release updates still are.",
       matchDatasources: ["docker"],
       matchPackageNames: ["ubuntu"],
       matchUpdateTypes: ["major", "minor"],
@@ -160,9 +160,6 @@
       description: "Group every mise pin that mise-version-parity checks (Dockerfile, CI, vm:up, pc:up, min_version, env:doctor, AGENTS.md) into one PR",
       matchPackageNames: ["jdx/mise", "ghcr.io/jdx/mise"],
       groupName: "mise",
-      prBodyNotes: [
-        "Before merging: confirm `PACKSLIP_MISE_PIN` in `tasks/vm/up` and `tasks/pc/up` is still valid for the new mise release (Renovate cannot update it), then run `mise doctor project`.",
-      ],
     },
   ],
 }
