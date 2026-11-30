@@ -8,7 +8,7 @@
 #USAGE flag "--only <ids>" help="Run only matching probe IDs or section prefixes (e.g. A,B1,C4,V2)"
 #USAGE flag "--shipkit <dir>" help="Run shipkit C++26 build and ctest acceptance inside the throwaway container"
 #USAGE flag "--json-out <file>" help="Write a JSON result summary file (or <file>.<target>.json when target=all)"
-#USAGE flag "--keep-image" help="Retain throwaway built image(s) after exit (reuse printed tag via --image <ref>)"
+#USAGE flag "--keep-image" help="Retain throwaway built image(s) after exit (reuse printed tag via --target <t> --image <ref>)"
 set -euo pipefail
 
 target="${usage_target:-all}"
@@ -87,8 +87,8 @@ run_shipkit_in_container() {
 
 	echo "=== shipkit acceptance (${preset} + ${clang_triplet}) ==="
 	# shellcheck disable=SC2016
-	"${dcmd[@]}" exec -i "${cname}" sh -eu -c 'rm -rf "$1/src" && mkdir -p "$1/src"' sh "${sk_root}" </dev/null
-	git -C "${shipkit_dir}" archive --format=tar HEAD | "${dcmd[@]}" exec -i "${cname}" tar -C "${sk_root}/src" -xf -
+	"${dcmd[@]}" exec -i "${cname}" sh -eu -c 'rm -rf "$1/src" && mkdir -p "$1/src"' sh "${sk_root}" </dev/null || return 1
+	git -C "${shipkit_dir}" archive --format=tar HEAD | "${dcmd[@]}" exec -i "${cname}" tar -C "${sk_root}/src" -xf - || return 1
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -i -e "SK_PRESET=${preset}" -e "SK_CLANG_TRIPLET=${clang_triplet}" -e "SK_ROOT=${sk_root}" "${cname}" bash -euo pipefail -c '
 		export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0
@@ -128,7 +128,7 @@ EOF
 		cmake --build "${SK_ROOT}/build-${SK_CLANG_TRIPLET}"
 		ctest --test-dir "${SK_ROOT}/build-${SK_CLANG_TRIPLET}" --output-on-failure --no-tests=error
 		rm -rf "${SK_ROOT}"
-	'
+	' || return 1
 }
 
 json_path_for() {
@@ -192,7 +192,7 @@ run_one_target() (
 		DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"
 		built_here=1
 		if [[ ${keep_image} == "true" ]]; then
-			echo "cpp:cert [${label}]: kept image ${target_image} (reuse with --image ${target_image})"
+			echo "cpp:cert [${label}]: kept image ${target_image} (reuse with --target ${label} --image ${target_image})"
 		fi
 	fi
 

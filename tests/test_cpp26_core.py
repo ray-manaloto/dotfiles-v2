@@ -450,6 +450,7 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
                 "URIs: https://apt.llvm.org/resolute/",
                 "Suites: llvm-toolchain-resolute-23",
                 "Components: main",
+                "Signed-By: invalid",
                 "",
             ]
         ),
@@ -614,7 +615,7 @@ def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> N
         check=False,
     )
     assert proc_keep.returncode == 0, proc_keep.stderr
-    assert "(reuse with --image " in proc_keep.stdout
+    assert "(reuse with --target local --image " in proc_keep.stdout
     assert "image rm " not in log.read_text(encoding="utf-8")
 
     # 2. --container + --shipkit must isolate in /build/.cpp-cert-shipkit.* and never wipe /build/shipkit-src.
@@ -1179,3 +1180,174 @@ def test_dap_probe_reports_launch_rejection_immediately(tmp_path: Path) -> None:
     )
     assert proc.returncode == 1
     assert "FAIL: RuntimeError: launch: launch denied" in proc.stdout
+
+
+def test_ubuntu_probes_a7_rejects_extra_pgp_primary_key_and_json_lf_only(
+    tmp_path: Path,
+) -> None:
+    import base64
+    import hashlib
+
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_txt = probes_sh.read_text(encoding="utf-8")
+    assert 'json.dumps([{"directory": sys.argv[1]' in probes_txt
+    assert 'newline="\\n"' in probes_txt
+    assert ".splitlines()" not in probes_txt
+
+    # Extract the inline OpenPGP fingerprint parser from A7 so both positive and
+    # multi-key negative cases exercise the exact production logic.
+    match = re.search(
+        r'python3 -I -B - "\$\{f\}" <<\'PY\' 2>/dev/null\n(.*?)\nPY\n',
+        probes_txt,
+        flags=re.DOTALL,
+    )
+    assert match is not None
+    parser_py = match.group(1)
+
+    def _pkt(ptag: int, body: bytes) -> bytes:
+        hdr = bytes([0xC0 | ptag, len(body)])
+        return hdr + body
+
+    k1_body = b"\x04\x00\x00\x00\x01\x01" + b"\xaa" * 16
+    k2_body = b"\x04\x00\x00\x00\x02\x01" + b"\xbb" * 16
+    subkey_body = b"\x04\x00\x00\x00\x03\x01" + b"\xcc" * 16
+    expected_fingerprint = (
+        hashlib.sha1(b"\x99" + len(k1_body).to_bytes(2, "big") + k1_body)
+        .hexdigest()
+        .upper()
+    )
+
+    def _write_sources(path: Path, armors: list[bytes]) -> None:
+        blocks: list[str] = []
+        for raw in armors:
+            b64 = base64.b64encode(raw).decode("ascii")
+            blocks.append("-----BEGIN PGP PUBLIC KEY BLOCK-----")
+            blocks.append(".")
+            blocks.append(b64)
+            blocks.append("-----END PGP PUBLIC KEY BLOCK-----")
+        indented = "\n ".join(blocks)
+        path.write_text(
+            f"Types: deb\nURIs: https://apt.llvm.org/resolute/\nSuites: llvm-toolchain-resolute-23\nComponents: main\nSigned-By: {indented}\n",
+            encoding="utf-8",
+        )
+
+    src_one = tmp_path / "one.sources"
+    _write_sources(src_one, [_pkt(6, k1_body) + _pkt(14, subkey_body)])
+    res_one = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", parser_py, str(src_one)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_one.returncode == 0, res_one.stderr
+    assert res_one.stdout.strip() == expected_fingerprint
+
+    src_two_pkts = tmp_path / "two-pkts.sources"
+    _write_sources(src_two_pkts, [_pkt(6, k1_body) + _pkt(6, k2_body)])
+    res_two_pkts = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", parser_py, str(src_two_pkts)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_two_pkts.returncode != 0
+    assert res_two_pkts.stdout.strip() == ""
+
+    src_two_blocks = tmp_path / "two-blocks.sources"
+    _write_sources(src_two_blocks, [_pkt(6, k1_body), _pkt(6, k2_body)])
+    res_two_blocks = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", parser_py, str(src_two_blocks)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_two_blocks.returncode != 0
+    assert res_two_blocks.stdout.strip() == ""
+
+    # U+2028 inside check evidence must not be split into a partial record by --json-out.
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+    jout = tmp_path / "u2028.json"
+    proc_u2028 = subprocess.run(
+        [
+            "/bin/bash",
+            str(probes_sh),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "A3",
+            "--json-out",
+            str(jout),
+        ],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{fake_bin}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "CLANGD": "/usr/bin/true",
+            "HOST_ARCH": "x86_64\u2028bad",
+            "HOST_BINFMT_X86": "no",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_u2028.returncode == 1  # A3 fails because host_arch != ARCH
+    payload = json.loads(jout.read_text(encoding="utf-8"))
+    assert payload["fail"] == 1
+    assert "x86_64\u2028bad" in payload["checks"][0]["evidence"]
+
+
+def test_cpp_cert_shipkit_aborts_when_archive_extract_fails(tmp_path: Path) -> None:
+    shipkit_stub = tmp_path / "shipkit-src"
+    shipkit_stub.mkdir()
+    fake_bin, log = _write_cert_docker_stub(tmp_path, container_arch="aarch64")
+    ssh_stub = fake_bin / "ssh"
+    ssh_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    ssh_stub.chmod(0o755)
+    git_bin = fake_bin / "git"
+    git_bin.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                f'if [ "$1" = "-C" ] && [ "$2" = "{shipkit_stub}" ] && [ "$3" = "archive" ]; then',
+                "  exit 1",
+                "fi",
+                f'exec "{shutil.which("git")}" "$@"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    git_bin.chmod(0o755)
+
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(tmp_path),
+            "usage_target": "local",
+            "usage_container": "existing-ct",
+            "usage_shipkit": str(shipkit_stub),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "SK_PRESET=" not in log.read_text(encoding="utf-8")

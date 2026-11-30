@@ -249,6 +249,7 @@ if want A7; then
 		if [[ -n ${llvm_codename} ]] &&
 			[[ $(grep -c '^URIs:' "${f}") -eq 1 ]] &&
 			[[ $(grep -c '^Suites:' "${f}") -eq 1 ]] &&
+			[[ $(grep -c '^Signed-By:' "${f}") -eq 1 ]] &&
 			grep -qx "Suites: llvm-toolchain-${llvm_codename}-23" "${f}" &&
 			grep -qx 'Components: main' "${f}"; then
 			ok_src=yes
@@ -268,42 +269,61 @@ with open(sys.argv[1], encoding="utf-8") as fh:
 		if inkey:
 			s = raw.strip()
 			lines.append("" if s == "." else s)
-body, seen_blank, started = [], False, False
+blocks, body, seen_blank, in_block = [], [], False, False
 for s in lines:
 	if s.startswith("-----BEGIN PGP PUBLIC KEY BLOCK"):
-		started = True
+		assert not in_block
+		in_block, seen_blank, body = True, False, []
 		continue
-	if not started:
+	if not in_block:
 		continue
-	if s.startswith("-----END"):
-		break
+	if s.startswith("-----END PGP PUBLIC KEY BLOCK"):
+		assert body
+		blocks.append(base64.b64decode("".join(body)))
+		in_block = False
+		continue
 	if not seen_blank:
 		seen_blank = (s == "")
 		continue
 	if s.startswith("="):
-		break
+		continue
 	body.append(s)
-data = base64.b64decode("".join(body))
-tag = data[0]
-assert tag & 0x80
-if tag & 0x40:
-	ptag, l0 = tag & 0x3F, data[1]
-	if l0 < 192:
-		hlen, plen = 2, l0
-	elif l0 < 224:
-		hlen, plen = 3, ((l0 - 192) << 8) + data[2] + 192
-	elif l0 == 255:
-		hlen, plen = 6, int.from_bytes(data[2:6], "big")
-	else:
-		raise ValueError("partial length")
-else:
-	ptag, lt = (tag >> 2) & 0x0F, tag & 3
-	n = {0: 1, 1: 2, 2: 4}[lt]
-	hlen, plen = 1 + n, int.from_bytes(data[1:1 + n], "big")
-assert ptag == 6
-pkt = data[hlen:hlen + plen]
-assert len(pkt) == plen and pkt[0] == 4
-print(hashlib.sha1(b"\x99" + len(pkt).to_bytes(2, "big") + pkt).hexdigest().upper())
+assert not in_block and blocks
+fingerprints = []
+for data in blocks:
+	pos, end = 0, len(data)
+	assert end > 0
+	while pos < end:
+		tag = data[pos]
+		assert tag & 0x80
+		if tag & 0x40:
+			ptag = tag & 0x3F
+			assert pos + 2 <= end
+			l0 = data[pos + 1]
+			if l0 < 192:
+				hlen, plen = 2, l0
+			elif l0 < 224:
+				assert pos + 3 <= end
+				hlen, plen = 3, ((l0 - 192) << 8) + data[pos + 2] + 192
+			elif l0 == 255:
+				assert pos + 6 <= end
+				hlen, plen = 6, int.from_bytes(data[pos + 2:pos + 6], "big")
+			else:
+				raise ValueError("partial length")
+		else:
+			ptag, lt = (tag >> 2) & 0x0F, tag & 3
+			assert lt in (0, 1, 2)
+			n = {0: 1, 1: 2, 2: 4}[lt]
+			assert pos + 1 + n <= end
+			hlen, plen = 1 + n, int.from_bytes(data[pos + 1:pos + 1 + n], "big")
+		assert pos + hlen + plen <= end
+		pkt = data[pos + hlen:pos + hlen + plen]
+		pos += hlen + plen
+		if ptag == 6:
+			assert len(pkt) >= 1 and pkt[0] == 4
+			fingerprints.append(hashlib.sha1(b"\x99" + len(pkt).to_bytes(2, "big") + pkt).hexdigest().upper())
+assert len(fingerprints) == 1
+print(fingerprints[0])
 PY
 		)"
 		[[ ${ok_src} == "yes" && ${fingerprint} == "${want_fingerprint}" ]] &&
@@ -683,7 +703,10 @@ if want E2; then
 	lv="$("${L}" --version | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 	mkdir -p "${PROBE}/e2"
 	printf '#include <vector>\n#include <print>\nint main(){std::vector<int> v{1}; std::println("{}", v[0]);}\n' >"${PROBE}/e2/e.cpp"
-	printf '[{"directory":"%s","file":"e.cpp","arguments":["clang++-23","-std=c++26","-c","e.cpp"]}]\n' "${PROBE}/e2" >"${PROBE}/e2/compile_commands.json"
+	python3 -I -B - "${PROBE}/e2" >"${PROBE}/e2/compile_commands.json" <<'PY'
+import json, sys
+print(json.dumps([{"directory": sys.argv[1], "file": "e.cpp", "arguments": ["clang++-23", "-std=c++26", "-c", "e.cpp"]}]))
+PY
 	o="$(cd "${PROBE}/e2" && timeout 120 "${CLANGD}" --check=e.cpp 2>&1 || true)"
 	if [[ -n ${cv} && ${cv%%.*} == "${lv%%.*}" && ${o} == *"All checks completed, 0 errors"* && ${o} == *"include/c++/16"* ]]; then
 		res E2 PASS "clangd ${cv} (${CLANGD}) matches LLVM ${lv%%.*} with 0 errors on libstdc++ 16"
@@ -969,9 +992,13 @@ import json, sys
 from pathlib import Path
 
 rows = []
-for raw in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
-	cid, st, ev = raw.split("\t", 2)
-	rows.append({"id": cid, "status": st, "evidence": ev})
+with open(sys.argv[1], encoding="utf-8", newline="\n") as fh:
+	for raw in fh:
+		raw = raw.removesuffix("\n")
+		if not raw:
+			continue
+		cid, st, ev = raw.split("\t", 2)
+		rows.append({"id": cid, "status": st, "evidence": ev})
 payload = {
 	"arch": sys.argv[6],
 	"base_digest": sys.argv[7],
