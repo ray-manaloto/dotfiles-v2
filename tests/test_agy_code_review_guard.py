@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -1246,3 +1247,23 @@ def test_stage1_print_template_to_stdout_is_a_valid_block(repo: Path) -> None:
     block = guard._extract_findings_block("t.md", out.stdout, head, "x")
     assert guard._check_findings_block("t.md", block, head)["open"] == 0
     assert _cli(repo, "--print-template", "--head", "abc").returncode == 1
+
+
+def test_stage1_validator_edge_cases_match_draft_2020_12(repo: Path) -> None:
+    guard = _load_guard()
+    head = _head(repo)
+    # `$` must not accept a trailing newline (ECMA-262 semantics)
+    nl = _block(head, [_finding("F1\n", "low", "open")])
+    with pytest.raises(RuntimeError, match=r"findings\[0\]\.id: must match"):
+        _record(guard, repo, _report(nl))
+    # U+2028 in a title is legal JSON text and must not be split into lines
+    fancy = _block(head, [_finding("F1", "low", "open", title="a b")])
+    out = _record(guard, repo, _report(json.dumps(fancy, ensure_ascii=False)))
+    assert out["open"] == 0
+    # many distinct keys must not make the duplicate check quadratic
+    many = "{" + ",".join(f'"k{i}":0' for i in range(60000)) + "}"
+    start = time.monotonic()
+    with pytest.raises(ValueError, match="duplicate"):
+        json.loads(many[:-1] + ',"k1":0}', object_pairs_hook=guard._strict_json_object)
+    json.loads(many, object_pairs_hook=guard._strict_json_object)
+    assert time.monotonic() - start < 5

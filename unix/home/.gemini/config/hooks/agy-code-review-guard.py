@@ -759,7 +759,9 @@ def _schema_errors(
     if "enum" in schema and (not isinstance(value, str) or value not in schema["enum"]):
         errors.append(f"{path}: must be one of {', '.join(schema['enum'])}")
     if isinstance(value, str):
-        if "pattern" in schema and not re.search(schema["pattern"], value):
+        if "pattern" in schema and not re.search(
+            schema["pattern"].replace("$", r"\Z"), value
+        ):
             errors.append(f"{path}: must match {schema['pattern']}")
         if len(value) < schema.get("minLength", 0):
             errors.append(
@@ -827,7 +829,11 @@ def _schema_errors(
 
 def _strict_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     keys = [key for key, _ in pairs]
-    dup = sorted({key for key in keys if keys.count(key) > 1})
+    seen: set[str] = set()
+    dups: set[str] = set()
+    for key in keys:
+        (dups if key in seen else seen).add(key)
+    dup = sorted(dups)
     if dup:
         msg = f"duplicate key(s) {', '.join(dup)}"
         raise ValueError(msg)
@@ -846,7 +852,7 @@ def _extract_findings_block(
 
     Only fence lines are inspected; the prose around the block is never parsed.
     """
-    lines = text.splitlines()
+    lines = text.replace("\r\n", "\n").split("\n")
     blocks: list[str] = []
     idx = 0
     while idx < len(lines):
