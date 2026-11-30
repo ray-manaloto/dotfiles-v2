@@ -405,3 +405,28 @@ def test_prepare_rechecks_visibility_before_using_cached_inputs(
     assert inputs.read_json(path) == {"private": False}
     assert inputs.collect(tmp_path, allow_private=True) == [{"private": True}]
     assert inputs.read_json(path) == {"private": True}
+
+
+def test_production_floor_is_per_repository(replay_modules):
+    inputs, grade, *_ = replay_modules
+    own, other = inputs.REPOS
+    floor = grade.review.REPO_CONFIG.get(
+        "triage_min_severity", grade.triage.MIN_SEVERITY
+    )
+    assert grade.production_floor(own) == floor
+    assert grade.production_floor(other) == grade.triage.MIN_SEVERITY
+
+
+def test_report_counts_production_at_each_row_floor(replay_modules):
+    reporting = importlib.import_module("reporting")
+    graded = [
+        ("defect", 0.9, 0.0, True, 0.0),  # posts at a 0.0 floor
+        ("defect", 0.9, 0.0, True, 1.0),  # held at the shared 1.0 floor
+        ("insufficient-evidence", 0.9, 2.0, True, 1.0),
+        ("defect", 0.5, 3.0, True, 0.0),  # below MIN_PROBABILITY
+        ("defect", 0.9, 1.0, True),  # legacy 4-field row: shared floor
+    ]
+    assert reporting.production(graded) == (3, 2, 1)
+    label = reporting.production_label()
+    for repo in importlib.import_module("inputs").REPOS:
+        assert f"for {repo.rsplit('/', 1)[1]}" in label

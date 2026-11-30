@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 import review
 import triage
-from inputs import github, payload_fingerprint, read_json, write_json
+from inputs import REPOS, github, payload_fingerprint, read_json, write_json
 from spend import MAX_GRADE_BYTES, meter, reserve, token_bound, upper_cost
 
 VERDICTS = {
@@ -63,8 +63,27 @@ def decisions(
     return result
 
 
+def production_floor(repo):
+    """The Decisions severity floor production posts at for repo (#241's per-repo floor).
+
+    This checkout's repo.json is dotfiles-v2's own policy, so its `triage_min_severity` applies only to
+    REPOS[0]; every other replayed repository uses the shared default, like a repo.json without the key.
+    """
+    if repo == REPOS[0]:
+        return review.REPO_CONFIG.get("triage_min_severity", triage.MIN_SEVERITY)
+    return triage.MIN_SEVERITY
+
+
 def production_scores(
-    cache, key, row_id, findings, patches, *, retry_reserved=False, allow_legacy=False
+    cache,
+    key,
+    row_id,
+    findings,
+    patches,
+    *,
+    min_severity=None,
+    retry_reserved=False,
+    allow_legacy=False,
 ):
     captured = {}
 
@@ -82,7 +101,7 @@ def production_scores(
         )
         return result
 
-    accepted = triage.select(findings, patches, key, send)
+    accepted = triage.select(findings, patches, key, send, min_severity)
     scores = {}
     for finding in findings:
         identifier = finding["id"]
