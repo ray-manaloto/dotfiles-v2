@@ -1352,3 +1352,59 @@ def test_review_report_round4_shapes_are_findings(block: str) -> None:
 def test_review_report_round4_clean_shapes_stay_accepted(block: str) -> None:
     guard = _load_guard()
     guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}")
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "- [high] foo bar -- deferred to follow-up PR",
+        "- [high] foo bar -- Deferred",
+        "- [high] foo bar (deferred)",
+        "- [high] foo bar -- **deferred**: x",
+        "- [high] foo bar -- `deferred:` x",
+        "- [high] foo bar -- follow-up: #12",
+        "- [high] foo bar. Deferred: later",
+        "| 1 | high | foo bar | deferred: x |",
+        "### High\n- foo bar -- deferred: x",
+        "- [high] cli.py:3 -- race in lock -- deferred: later",
+    ],
+)
+def test_review_report_deferral_spellings_stay_open(earlier: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
+
+
+def test_review_report_deferral_not_closed_by_a_different_finding() -> None:
+    guard = _load_guard()
+    text = (
+        f"{_REPORT_HEAD}## Round 1\n- [high] cli.py:3 -- race in lock -- deferred: later\n"
+        f"## Round 2\n- [high] cli.py:3 -- typo in message -- fixed abc1234\n{_OPEN0}"
+    )
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
+    closed = text.replace("typo in message", "race in lock")
+    guard._check_review_findings("r.md", closed)
+    empty_key = (
+        f"{_REPORT_HEAD}## Round 1\n- [high] -- deferred: x\n"
+        f"## Round 2\n- [high] -- rejected: y\n{_OPEN0}"
+    )
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", empty_key)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "- [low] cli.py:3 (high-level) naming",
+        "- [nit] bar (critical path) comment",
+        "- [low] see [high-priority list] for context",
+        "- [nit] priority: high-ish wording",
+        "### Critical\n_None_",
+        "### High\n| 1 | typo | -- fixed abc1234 |",
+    ],
+)
+def test_review_report_round5_prose_stays_accepted(block: str) -> None:
+    guard = _load_guard()
+    guard._check_review_findings("r.md", f"{_REPORT_HEAD}## Round 1\n{block}\n{_OPEN0}")
