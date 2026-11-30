@@ -1123,6 +1123,9 @@ def _check_review_findings(
                 deferred_scope_level = 0
             if REVIEW_DEFERRED_RE.search(earlier):
                 deferred_scope_level = level
+        elif re.match(r"^\s*(?:>\s*)?[*_`]*[A-Za-z][^\n]*:[*_`\s]*$", earlier):
+            # A plain or bold label line (`**Deferred:**`, `Fixed:`) scopes the items under it.
+            deferred_scope_level = 7 if REVIEW_DEFERRED_RE.search(earlier) else 0
         elif deferred_scope_level:
             in_deferred_scope = True
         plain = re.sub(r"[*_`]", "", earlier)

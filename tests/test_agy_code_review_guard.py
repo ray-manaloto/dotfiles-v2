@@ -1520,3 +1520,20 @@ def test_review_report_round8_false_negatives_stay_open(earlier: str) -> None:
     text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
     with pytest.raises(RuntimeError, match=r"without a trailing"):
         guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["**Deferred:**", "Deferred:", "Deferred findings:", "**Deferred to follow-up:**"],
+)
+def test_review_report_deferral_label_line_scopes_items_below(label: str) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{label}\n- [high] foo bar\n## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
+
+
+def test_review_report_other_label_line_ends_deferral_scope() -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n**Deferred:**\n- [low] nit\n**Fixed:**\n- [high] foo bar -- fixed deadbee\n## Round 2\nNo findings.\n{_OPEN0}"
+    guard._check_review_findings("r.md", text)
