@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
@@ -110,3 +111,84 @@ def test_pre_push_hook_level_field_is_rejected(tmp_path: Path, line: str) -> Non
     anchor = '  ["pre-push"] {\n'
     errors = _run(tmp_path, text.replace(anchor, anchor + f"    {line}\n", 1))
     assert any("pre-push" in e for e in errors), errors
+
+
+def test_pinned_hk_equals_gate_baseline_version() -> None:
+    """A hk bump PR must regenerate GATE_INERT_BASELINE and GATE_INERT_BASELINE_HK with it."""
+    mod = load_module("doctor_checks")
+    assert mod._pinned_hk_version(ROOT) == mod.GATE_INERT_BASELINE_HK, (
+        f"regenerate with `{mod.GATE_BASELINE_REGEN_CMD}` and update GATE_INERT_BASELINE_HK"
+    )
+
+
+def test_regenerated_baseline_matches_the_dict() -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    mod = load_module("doctor_checks")
+    try:
+        fresh = mod.regenerate_inert_baseline(mod.GATE_INERT_BASELINE_HK)
+    except RuntimeError as exc:  # hk package not fetchable offline
+        pytest.skip(f"cannot evaluate hk Config.pkl: {exc}")
+    assert fresh == mod.GATE_INERT_BASELINE
+
+
+def test_pinned_version_drift_names_the_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    mod = load_module("doctor_checks")
+    monkeypatch.setattr(mod, "_pinned_hk_version", lambda _root: "99.0.0")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for entry in ROOT.iterdir():
+        if entry.name != ".git":
+            (repo / entry.name).symlink_to(entry)
+    errors, _ = mod.check_ship_protocol(repo)
+    assert any(
+        "hk is pinned to 99.0.0" in e
+        and f"captured from hk {mod.GATE_INERT_BASELINE_HK}" in e
+        and "gate-baseline" in e
+        for e in errors
+    ), errors
+
+
+def test_hk_pkl_import_version_equals_gate_baseline_version() -> None:
+    mod = load_module("doctor_checks")
+    match = re.search(
+        r"hk/releases/download/v([^/\s\"]+)/hk@", (ROOT / "hk.pkl").read_text()
+    )
+    assert match and match.group(1) == mod.GATE_INERT_BASELINE_HK
+
+
+def test_regenerate_rejects_unknown_step_and_bad_version() -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    mod = load_module("doctor_checks")
+    with pytest.raises(RuntimeError, match="unknown gated step"):
+        mod.regenerate_inert_baseline("2.14.0", "nope")
+    with pytest.raises(RuntimeError, match="plain hk version"):
+        mod.regenerate_inert_baseline('2.14.0"\n', "review-receipts")
+
+
+def test_hk_pkl_import_version_drift_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    mod = load_module("doctor_checks")
+    text = (ROOT / "hk.pkl").read_text()
+    drifted = text.replace(
+        f"v{mod.GATE_INERT_BASELINE_HK}/hk@{mod.GATE_INERT_BASELINE_HK}",
+        "v99.0.0/hk@99.0.0",
+        1,
+    )
+    assert drifted != text
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for entry in ROOT.iterdir():
+        if entry.name not in {"hk.pkl", ".git"}:
+            (repo / entry.name).symlink_to(entry)
+    (repo / "hk.pkl").write_text(drifted)
+    errors, _ = mod.check_ship_protocol(repo)
+    assert any("hk package import is 99.0.0" in e for e in errors), errors
