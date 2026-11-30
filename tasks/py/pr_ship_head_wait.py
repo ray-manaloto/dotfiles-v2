@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 STALE_HEAD = re.compile(
@@ -101,22 +102,33 @@ def wait_for_head(
 
 
 def run_shipkit(args: list, cwd: str):
-    """Run shipkit, stream its output through, return (exit code, captured text)."""
+    """Run shipkit, forward stdout and stderr to their own streams, return (exit code, both texts)."""
     proc = subprocess.Popen(
         ["shipkit", "pr", "ship", *args],
         cwd=cwd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
         text=True,
     )
-    lines = []
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        lines.append(line)
-    return proc.wait(), "".join(lines)
+    captured = {"out": [], "err": []}
+
+    def pump(pipe, sink, key):
+        for line in pipe:
+            sink.write(line)
+            sink.flush()
+            captured[key].append(line)
+
+    assert proc.stdout is not None and proc.stderr is not None
+    threads = [
+        threading.Thread(target=pump, args=(proc.stdout, sys.stdout, "out")),
+        threading.Thread(target=pump, args=(proc.stderr, sys.stderr, "err")),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return proc.wait(), "".join(captured["out"]) + "".join(captured["err"])
 
 
 def local_head(cwd: str) -> str:
