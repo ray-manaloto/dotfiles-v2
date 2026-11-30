@@ -21,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
 from pathlib import Path
+from pprint import pformat
 from typing import Any
 
 FORBIDDEN_PROJECT_RUNTIME_DEPS = frozenset(
@@ -3519,6 +3520,24 @@ SHIP_GATE_ARGV = [
 ]
 
 
+# hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
+# `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
+GATE_INERT_BASELINE_HK = "2.14.0"
+
+# Pkl body of each gated step's explicit (non-default) fields, per step name. The regeneration command
+# evaluates it against the pinned hk Config.pkl and keeps the inert-default remainder, so another gated step
+# (for example betterleaks-commits) only needs its own `<NAME>_INERT_BASELINE` plus an entry here.
+GATE_BASELINE_STEP_PKL: dict[str, str] = {
+    "review-receipts": f"""
+        exclusive = true
+        stdin = "{{{{hook_stdin}}}}"
+        check = new CommandSpec {{
+          command = new Command {{ argv = List({", ".join(json.dumps(a) for a in SHIP_GATE_ARGV)}) }}
+          effect = "read"
+        }}
+""",
+}
+
 GATE_INERT_BASELINE: dict[str, Any] = {
     "_type": "step",
     "allow_binary": False,
@@ -3564,11 +3583,111 @@ def _gate_disablers(step: dict[str, Any]) -> list[str]:
     return found
 
 
+GATE_BASELINE_REGEN_CMD = "python3 -I -B tasks/py/doctor_checks.py gate-baseline"
+
+
+def _pinned_hk_version(repo_root: Path) -> str | None:
+    """`[tools].hk` version pinned in the managed global mise config, or None when unreadable."""
+    try:
+        cfg = tomllib.loads(
+            (
+                repo_root / "unix" / "home" / ".config" / "mise" / "config.toml"
+            ).read_text(encoding="utf-8")
+        )
+    except (OSError, tomllib.TOMLDecodeError):  # fmt: skip
+        return None
+    tool = cfg.get("tools", {}).get("hk")
+    version = tool.get("version") if isinstance(tool, dict) else tool
+    return version if isinstance(version, str) else None
+
+
+def _installed_hk_version() -> str | None:
+    """Version printed by `hk --version`, or None when hk is absent or unparsable."""
+    hk = shutil.which("hk")
+    if hk is None:
+        return None
+    try:
+        out = subprocess.run(
+            [hk, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return None
+    match = re.search(r"\d+\.\d+\.\d+\S*", out.stdout)
+    return match.group(0) if match else None
+
+
+def _baseline_drift(repo_root: Path) -> tuple[str, str]:
+    """(pin_error, drift_hint): pin_error is non-empty when the pinned hk differs from the baseline."""
+    pinned = _pinned_hk_version(repo_root)
+    installed = _installed_hk_version()
+    pin_error = ""
+    if pinned != GATE_INERT_BASELINE_HK:
+        pin_error = (
+            f"ship-protocol: hk is pinned to {pinned} but GATE_INERT_BASELINE was captured from "
+            f"hk {GATE_INERT_BASELINE_HK}; regenerate it with `{GATE_BASELINE_REGEN_CMD}`, paste the output "
+            "over GATE_INERT_BASELINE and set GATE_INERT_BASELINE_HK to the pinned version"
+        )
+    differing = next(
+        (v for v in (pinned, installed) if v and v != GATE_INERT_BASELINE_HK), None
+    )
+    hint = (
+        f" (hk is {differing} but GATE_INERT_BASELINE was captured from {GATE_INERT_BASELINE_HK};"
+        f" a changed hk default is the likely cause, regenerate it with `{GATE_BASELINE_REGEN_CMD}`)"
+        if differing
+        else ""
+    )
+    return pin_error, hint
+
+
+def regenerate_inert_baseline(
+    hk_version: str, step: str = "review-receipts"
+) -> dict[str, Any]:
+    """Evaluate the step against hk `hk_version`'s Config.pkl and return its inert baseline dict.
+
+    Drops every field `_gate_disablers` judges separately (disabler fields, allow_failure, cache)
+    and every empty default, which is exactly what GATE_INERT_BASELINE holds.
+    """
+    pkl = shutil.which("pkl")
+    if pkl is None:
+        raise RuntimeError("pkl is not on PATH")
+    src = (
+        f'amends "package://github.com/jdx/hk/releases/download/v{hk_version}/hk@{hk_version}#/Config.pkl"\n'
+        f'hooks {{ ["pre-push"] {{ steps {{ ["probe"] = new Step {{{GATE_BASELINE_STEP_PKL[step]}}} }} }} }}\n'
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / "probe.pkl"
+        probe.write_text(src, encoding="utf-8")
+        out = subprocess.run(
+            [pkl, "eval", "-f", "json", str(probe)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+    if out.returncode != 0:
+        raise RuntimeError((out.stderr.strip().splitlines() or ["pkl eval failed"])[-1])
+    evaluated = json.loads(out.stdout)["hooks"]["pre-push"]["steps"]["probe"]
+    skip = set(GATE_DISABLER_FIELDS) | {"allow_failure", "cache"}
+    return {
+        k: v
+        for k, v in evaluated.items()
+        if k not in skip and v not in (None, [], {}, "")
+    }
+
+
 def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     """The shipping protocol is enforced, not just documented (docs/pr-shipping-protocol.md)."""
     errors: list[str] = []
     # Ask pkl for the evaluated pre-push hook so comments or dead text cannot satisfy the check.
     pre_push, pkl_err = _evaluated_pre_push_steps(repo_root)
+    pin_error, drift_hint = _baseline_drift(repo_root)
+    if pin_error:
+        errors.append(pin_error)
     receipts = (pre_push or {}).get("review-receipts")
     argv = (
         receipts.get("check", {}).get("command", {}).get("argv", [])
@@ -3596,7 +3715,7 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     elif isinstance(receipts, dict) and (disablers := _gate_disablers(receipts)):
         errors.append(
             "ship-protocol: pre-push review-receipts step is disabled or neutralised by hk fields "
-            f"({', '.join(disablers)}); it must run unconditionally on every push"
+            f"({', '.join(disablers)}); it must run unconditionally on every push{drift_hint}"
         )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
     if not re.search(r"^DOTFILES_PR_SHIP=1 exec shipkit pr ship\b", ship, re.MULTILINE):
@@ -3662,9 +3781,10 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
                 "ship-protocol: ~/.config/dcg/packs/ship-protocol.yaml is not linked; run `mise dot apply`"
             )
         live = "dcg pack linked on this host"
+    warn = f"; WARN: {drift_hint.strip(' ()')}" if drift_hint and not errors else ""
     return (
         errors,
-        f"pre-push review-receipts gate, pr:ship marker and dcg ship_protocol pack present; {live}",
+        f"pre-push review-receipts gate, pr:ship marker and dcg ship_protocol pack present; {live}{warn}",
     )
 
 
@@ -4638,6 +4758,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("agentsview-pc-only")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("ship-protocol")
+    p_base = sub.add_parser(
+        "gate-baseline",
+        help="print GATE_INERT_BASELINE regenerated from the pinned hk (--check compares)",
+    )
+    p_base.add_argument("--step", default="review-receipts")
+    p_base.add_argument("--hk-version", default=None)
+    p_base.add_argument("--check", action="store_true")
     sub.add_parser("python-ca-bundle")
     sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
@@ -4818,6 +4945,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agentsview-pc-only":
         errs, msg = check_agentsview_pc_only()
         return _report("agentsview-pc-only", errs, msg)
+    if args.cmd == "gate-baseline":
+        version = args.hk_version or _pinned_hk_version(repo_root)
+        if not version:
+            sys.stderr.write("gate-baseline: cannot read pinned [tools].hk\n")
+            return 1
+        try:
+            fresh = regenerate_inert_baseline(version, args.step)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:  # fmt: skip
+            sys.stderr.write(f"gate-baseline: {exc}\n")
+            return 1
+        if args.check:
+            if fresh != GATE_INERT_BASELINE:
+                sys.stderr.write(
+                    f"gate-baseline: GATE_INERT_BASELINE differs from hk {version} evaluated defaults;"
+                    f" regenerate it with `{GATE_BASELINE_REGEN_CMD}`\n"
+                )
+                return 1
+            sys.stdout.write(f"gate-baseline: matches hk {version}\n")
+            return 0
+        sys.stdout.write(f'GATE_INERT_BASELINE_HK = "{version}"\n')
+        sys.stdout.write(f"GATE_INERT_BASELINE = {pformat(fresh, sort_dicts=False)}\n")
+        return 0
     if args.cmd == "ship-protocol":
         errs, msg = check_ship_protocol(repo_root)
         return _report("ship-protocol", errs, msg)

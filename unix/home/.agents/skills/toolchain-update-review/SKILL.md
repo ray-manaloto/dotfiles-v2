@@ -49,6 +49,11 @@ Check every reported category:
    find "$MISE_CONFIG_DIR/locks" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
    ```
 
+   On an `hk` bump, also regenerate the ship-protocol gate baseline in the same PR:
+   run `python3 -I -B tasks/py/doctor_checks.py gate-baseline`, paste its output over
+   `GATE_INERT_BASELINE` and `GATE_INERT_BASELINE_HK` in `tasks/py/doctor_checks.py`, then
+   confirm with `gate-baseline --check`. Otherwise `mise doctor project` fails on `ship-protocol`.
+
 2. Run full verification gates:
 
    ```sh
