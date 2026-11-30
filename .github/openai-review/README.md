@@ -39,9 +39,10 @@ In **Actions → OpenAI PR review** (or **Claude PR review**) **→ Run workflow
 leave the default branch selected and enter an open PR number. Both reviewers
 send GitHub file patches with paths and write the exact reviewed head in the
 run summary. The OpenAI workflow posts candidates that pass triage with
-defect probability of at least 0.85 and severity of at least 1.0. The job
-summary and artifact include a shadow range from 0.0 up to 1.0 as described
-in the runbook.
+defect probability of at least 0.85 and severity at or above the repository
+floor (`triage_min_severity` in `repo.json`, default 1.0; this repository uses
+0.0). The job summary and artifact include the shadow range below the floor as
+described in the runbook.
 Neither review job checks out or executes PR code. Required reviews still apply.
 
 ## Sync to knowledge-base-v2

@@ -6,5 +6,6 @@
   "autofix_path_pattern": "(?:tests/|unix/home/\\.config/mise/lib/)(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.py",
   "protected_files": ["conftest.py", "__init__.py", "tasks_py_loader.py"],
   "protected_directory_components": ["generated"],
-  "protect_test_fixtures": true
+  "protect_test_fixtures": true,
+  "triage_min_severity": 0.0
 }

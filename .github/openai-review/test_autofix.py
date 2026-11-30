@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import repo_config
+import triage
 from autofix import (
     MAX_FINDINGS_ARTIFACT_BYTES,
     REPO_CONFIG,
@@ -59,6 +61,17 @@ class RepoPolicyTests(unittest.TestCase):
                 r"tests/[",
             ),
         }
+        invalid_values["triage_min_severity"] = (
+            -0.5,
+            3.5,
+            True,
+            "0",
+            None,
+            float("inf"),
+            float("-inf"),
+            float("nan"),
+            10**400,
+        )
         missing = dict(self.policy)
         del missing["protected_files"]
         invalid_policies = [None, missing, {**self.policy, "extra": True}]
@@ -72,6 +85,28 @@ class RepoPolicyTests(unittest.TestCase):
                 self.path.write_text(json.dumps(policy))
                 with self.assertRaises(ValueError):
                     load_repo_config(self.path)
+
+    def test_severity_floor_bound_matches_triage_levels_and_schema(self):
+        schema = json.loads(Path(__file__).with_name("repo.schema.json").read_bytes())
+        floor = schema["properties"]["triage_min_severity"]
+        self.assertEqual(repo_config.MAX_SEVERITY_SCORE, len(triage.LEVELS) - 1)
+        self.assertEqual(
+            (floor["minimum"], floor["maximum"]), (0, repo_config.MAX_SEVERITY_SCORE)
+        )
+
+    def test_severity_floor_is_optional(self):
+        policy = dict(self.policy)
+        policy.pop("triage_min_severity", None)
+        self.path.write_text(json.dumps(policy))
+        self.assertNotIn("triage_min_severity", load_repo_config(self.path))
+        for floor in (0, 0.0, 1.0, 3):
+            with self.subTest(floor=floor):
+                self.path.write_text(
+                    json.dumps({**policy, "triage_min_severity": floor})
+                )
+                self.assertEqual(
+                    load_repo_config(self.path)["triage_min_severity"], floor
+                )
 
     def test_import_rejects_invalid_policy(self):
         source = Path(__file__).with_name("repo_config.py")

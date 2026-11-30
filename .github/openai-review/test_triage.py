@@ -56,6 +56,21 @@ class TriageTests(unittest.TestCase):
                 [{"id": "F1"}, {"id": "F3"}],
             )
 
+    def test_explicit_floor_overrides_the_default(self):
+        send = Mock(return_value={"answers": self.answers})
+        self.assertEqual(
+            triage.partition(self.candidates, [], "test", send, 0.0),
+            ([{"id": "F1"}, {"id": "F3"}], []),
+        )
+        self.assertEqual(
+            triage.partition(self.candidates, [], "test", send, 3),
+            ([], [{"id": "F1"}, {"id": "F3"}]),
+        )
+        self.assertEqual(
+            triage.select(self.candidates, [], "test", send, 0.0),
+            [{"id": "F1"}, {"id": "F3"}],
+        )
+
     def test_malformed_responses_fail_closed(self):
         for answers in (
             self.answers[1:],

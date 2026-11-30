@@ -815,21 +815,31 @@ def run(env, send=None):
                 if finding["line"] in lines.get(finding["file"], set())
             ]
             try:
-                posted, held = triage.partition(candidates, patches, key, send)
+                posted, held = triage.partition(
+                    candidates,
+                    patches,
+                    key,
+                    send,
+                    REPO_CONFIG.get("triage_min_severity"),
+                )
             except (triage.TriageError, ReviewError):
                 write_decline(env, number, base, head, "Triage unavailable.", usage)
                 return
             findings += posted
             shadow_candidates += held
         omitted = 0
+        # Most severe model label first, so a low severity floor cannot spend autofix's source
+        # budget on low findings before higher ones (stable within a label). The Decisions score
+        # gates posting but is not used for order.
+        findings.sort(key=lambda finding: SEVERITIES.index(finding["severity"]))
         if len(chunks) > 1:
-            # Keep IDs unique and the artifact within the schema for autofix.
-            findings.sort(key=lambda finding: SEVERITIES.index(finding["severity"]))
+            # Keep the artifact within the schema for autofix.
             limit = schema["properties"]["findings"]["maxItems"]
             omitted = max(len(findings) - limit, 0)
             findings = findings[:limit]
-            for index, finding in enumerate(findings, 1):
-                finding["id"] = f"F{index}"
+        # Number in posted order, which also keeps IDs unique across chunks.
+        for index, finding in enumerate(findings, 1):
+            finding["id"] = f"F{index}"
         shadow = [
             {
                 "path": finding["file"],

@@ -117,6 +117,8 @@ class ReviewTests(unittest.TestCase):
                 decline_channel="outputs",
             )
         )
+        # Shared tests exercise the triage.py default floor; a repository may opt in to its own.
+        review.REPO_CONFIG.pop("triage_min_severity", None)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.summary = Path(self.directory.name) / "summary"
@@ -246,6 +248,48 @@ class ReviewTests(unittest.TestCase):
                 self.assertNotIn("Shadow suggestion", artifact)
                 self.assertNotIn("Shadow suggestion", summary)
                 self.assertEqual("No findings passed triage." in comment, not posted)
+
+    def test_repository_severity_floor_posts_the_shadow_range(self):
+        review.REPO_CONFIG["triage_min_severity"] = 0.0
+        output = Path(self.directory.name) / "floor"
+        low = finding(id="F1", severity="low")
+        answers = [
+            {"type": "predicate", "name": "F1_defect", "probability": 0.85},
+            {"type": "score", "name": "F1_severity", "score": 0.0},
+        ]
+        send = Mock(
+            side_effect=[pr(), [item()], pr(), openai_ok(low), {"answers": answers}]
+        )
+        review.run(dict(self.env, REVIEW_OUTPUT_DIR=str(output)), send)
+        payload = json.loads((output / "findings.json").read_text())
+        self.assertEqual(payload["findings"], [low])
+        self.assertEqual(payload["shadow"], [])
+
+    def test_single_chunk_posts_most_severe_first(self):
+        review.REPO_CONFIG["triage_min_severity"] = 0.0
+        output = Path(self.directory.name) / "order"
+        low, high = finding(id="F1", severity="low"), finding(id="F2", severity="high")
+        answers = []
+        for name in ("F1", "F2"):
+            answers += [
+                {"type": "predicate", "name": f"{name}_defect", "probability": 0.9},
+                {"type": "score", "name": f"{name}_severity", "score": 0.0},
+            ]
+        send = Mock(
+            side_effect=[
+                pr(),
+                [item()],
+                pr(),
+                openai_ok(low, high),
+                {"answers": answers},
+            ]
+        )
+        review.run(dict(self.env, REVIEW_OUTPUT_DIR=str(output)), send)
+        payload = json.loads((output / "findings.json").read_text())
+        self.assertEqual(
+            [(f["id"], f["severity"]) for f in payload["findings"]],
+            [("F1", "high"), ("F2", "low")],
+        )
 
     def test_automatic_review_requires_same_repo(self):
         env = dict(

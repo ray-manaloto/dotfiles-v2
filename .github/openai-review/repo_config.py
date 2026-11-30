@@ -18,6 +18,10 @@ POLICY_KEYS = {
     "autofix_path_pattern",
     "protect_test_fixtures",
 }
+# Optional: the Decisions severity floor for posting (zero-based low-to-critical score).
+# Absent means triage.MIN_SEVERITY, so each repository opts in after its own shadow period.
+OPTIONAL_KEYS = {"triage_min_severity"}
+MAX_SEVERITY_SCORE = 3
 
 # Every alternative has a literal directory root. The remaining syntax permits
 # only the supported Python filename and subdirectory patterns.
@@ -32,8 +36,15 @@ PATH_COMPONENT = re.compile(r"[A-Za-z0-9_.-]+")
 
 def load_repo_config(path):
     policy = json.loads(path.read_bytes())
-    if not isinstance(policy, dict) or policy.keys() != POLICY_KEYS:
+    if not isinstance(policy, dict) or not (
+        POLICY_KEYS <= policy.keys() <= POLICY_KEYS | OPTIONAL_KEYS
+    ):
         raise ValueError("Invalid repository policy keys")
+    if "triage_min_severity" in policy:
+        floor = policy["triage_min_severity"]
+        # Type check, then a range check with no float conversion: rejects bool, inf, NaN and huge ints.
+        if type(floor) not in (int, float) or not 0 <= floor <= MAX_SEVERITY_SCORE:
+            raise ValueError("Invalid repository policy triage_min_severity")
     for key, values in POLICY_VALUES.items():
         if policy[key] not in values:
             raise ValueError(f"Invalid repository policy {key}")
