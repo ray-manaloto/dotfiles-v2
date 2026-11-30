@@ -169,3 +169,26 @@ def test_regenerate_rejects_unknown_step_and_bad_version() -> None:
         mod.regenerate_inert_baseline("2.14.0", "nope")
     with pytest.raises(RuntimeError, match="plain hk version"):
         mod.regenerate_inert_baseline('2.14.0"\n', "review-receipts")
+
+
+def test_hk_pkl_import_version_drift_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    mod = load_module("doctor_checks")
+    text = (ROOT / "hk.pkl").read_text()
+    drifted = text.replace(
+        f"v{mod.GATE_INERT_BASELINE_HK}/hk@{mod.GATE_INERT_BASELINE_HK}",
+        "v99.0.0/hk@99.0.0",
+        1,
+    )
+    assert drifted != text
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for entry in ROOT.iterdir():
+        if entry.name not in {"hk.pkl", ".git"}:
+            (repo / entry.name).symlink_to(entry)
+    (repo / "hk.pkl").write_text(drifted)
+    errors, _ = mod.check_ship_protocol(repo)
+    assert any("hk package import is 99.0.0" in e for e in errors), errors

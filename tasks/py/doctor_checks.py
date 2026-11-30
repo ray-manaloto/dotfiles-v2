@@ -3630,12 +3630,23 @@ def _baseline_drift(repo_root: Path) -> tuple[str, str]:
         pkl_text = (repo_root / "hk.pkl").read_text(encoding="utf-8")
     except OSError:  # fmt: skip
         pkl_text = ""
-    imported = re.search(r"hk/releases/download/v([^/\s\"]+)/hk@", pkl_text)
-    imported_version = imported.group(1) if imported else None
+    live_lines = [
+        ln for ln in pkl_text.splitlines() if not ln.lstrip().startswith("//")
+    ]
+    imported = sorted(
+        {
+            m
+            for ln in live_lines
+            for m in re.findall(r"hk/releases/download/v([^/\s\"]+)/hk@", ln)
+        }
+    )
+    imported_version = (
+        imported[0] if len(imported) == 1 else (", ".join(imported) or None)
+    )
     pin_error = ""
     if imported_version != GATE_INERT_BASELINE_HK:
         pin_error = (
-            f"ship-protocol: hk.pkl imports hk@{imported_version} but GATE_INERT_BASELINE was captured "
+            f"ship-protocol: hk.pkl hk package import is {imported_version or 'missing'} but GATE_INERT_BASELINE was captured "
             f"from hk {GATE_INERT_BASELINE_HK}; regenerate it with `{GATE_BASELINE_REGEN_CMD}` and keep the "
             "hk.pkl package import, [tools].hk and GATE_INERT_BASELINE_HK on one version"
         )
