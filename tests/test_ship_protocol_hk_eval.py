@@ -78,3 +78,20 @@ def test_gate_disabled_by_hk_field_is_rejected(tmp_path: Path, disabler: str) ->
     gated = unthrown.replace(GATE, GATE + f"\n    {disabler}\n", 1)
     errors = _run(tmp_path, gated)
     assert any("disabled or neutralised" in e for e in errors), errors
+
+
+def test_disabled_pre_push_hook_is_rejected(tmp_path: Path) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    anchor = '  ["pre-push"] {\n'
+    assert anchor in text
+    errors = _run(tmp_path, text.replace(anchor, anchor + "    enabled = false\n", 1))
+    assert any("disabled" in e for e in errors), errors
+
+
+def test_gate_without_hook_stdin_is_rejected(tmp_path: Path) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    start = text.index(GATE)
+    stdin = '    stdin = "{{hook_stdin}}"\n'
+    idx = text.index(stdin, start)
+    errors = _run(tmp_path, text[:idx] + text[idx + len(stdin) :])
+    assert any("pushed refs" in e for e in errors), errors

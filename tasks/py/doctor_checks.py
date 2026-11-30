@@ -3456,7 +3456,10 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
         )
         if out.returncode != 0:
             return None, (out.stderr.strip().splitlines() or ["pkl eval failed"])[-1]
-        steps = json.loads(out.stdout)["hooks"]["pre-push"]["steps"]
+        hook = json.loads(out.stdout)["hooks"]["pre-push"]
+        if hook.get("enabled", True) is not True:
+            return None, 'hooks["pre-push"] is disabled (enabled = false)'
+        steps = hook["steps"]
     except (
         OSError,
         subprocess.SubprocessError,
@@ -3537,6 +3540,10 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     elif "--check-push" not in argv:
         errors.append(
             "ship-protocol: evaluated hk.pkl pre-push hook lacks the review-receipts step (agy-code-review-guard.py --check-push)"
+        )
+    elif isinstance(receipts, dict) and receipts.get("stdin") != "{{hook_stdin}}":
+        errors.append(
+            'ship-protocol: pre-push review-receipts must read the pushed refs (stdin = "{{hook_stdin}}")'
         )
     elif argv != SHIP_GATE_ARGV:
         errors.append(
