@@ -6,7 +6,12 @@
 #USAGE flag "--no-new-proposals" help="Record a no_new_proposals review (needs --reason)"
 #USAGE flag "--reason <text>" help="Why nothing survived (>= 40 chars; becomes the review notes)"
 #USAGE flag "--plan-error-ref <ref>" var=#true help="Plan error row provenance ref, repeatable (needed when the plan logged errors and there are no proposals)"
-#USAGE flag "--repo <owner/name>" help="GitHub repository (default ray-manaloto/dotfiles-v2)"
+#USAGE flag "--closes-proposal <id>" var=#true help="Learn proposal id this PR ships, repeatable; marked shipped with the merge sha"
+#USAGE flag "--ack-comments <ids>" var=#true help="Bot comment ids you triaged (comma-separated, repeatable); unaddressed bot comments otherwise refuse the merge"
+#USAGE flag "--allow-openai-findings" help="Merge despite open critical/high/medium or untriaged OpenAI findings (needs --openai-review-reason)"
+#USAGE flag "--skip-openai-review" help="Merge although the OpenAI review run failed or is missing (needs --openai-review-reason)"
+#USAGE flag "--openai-review-reason <text>" help="Why the OpenAI review disposition is overridden (>= 20 chars; recorded in the review notes)"
+#USAGE flag "--repo <owner/name>" help="GitHub repository (default: the checkout's, from gh repo view)"
 #USAGE flag "--dry-run" help="Run only the read-only checks; print each command instead of running it"
 set -euo pipefail
 
@@ -16,12 +21,21 @@ args=(--pr "${usage_pr:?--pr is required}" --sha "${usage_sha:?--sha is required
 [[ -n ${usage_reason:-} ]] && args+=(--reason "${usage_reason}")
 [[ -n ${usage_repo:-} ]] && args+=(--repo "${usage_repo}")
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
-if [[ -n ${usage_plan_error_ref:-} ]]; then
-	# var=#true: usage hands over the repeated values as one shell-quoted string; split it without eval.
-	while IFS= read -r -d '' ref; do
-		args+=(--plan-error-ref "${ref}")
-	done < <(/usr/bin/python3 -I -B -c 'import shlex, sys; sys.stdout.write("".join(v + "\0" for v in shlex.split(sys.argv[1])))' "${usage_plan_error_ref}")
-fi
+[[ ${usage_allow_openai_findings:-false} == "true" ]] && args+=(--allow-openai-findings)
+[[ ${usage_skip_openai_review:-false} == "true" ]] && args+=(--skip-openai-review)
+[[ -n ${usage_openai_review_reason:-} ]] && args+=(--openai-review-reason "${usage_openai_review_reason}")
+
+# var=#true: usage hands over the repeated values as one shell-quoted string; split it without eval.
+split_flag() {
+	local flag="$1" values="$2" item
+	[[ -n ${values} ]] || return 0
+	while IFS= read -r -d '' item; do
+		args+=("${flag}" "${item}")
+	done < <(python3 -I -B -c 'import shlex, sys; sys.stdout.write("".join(v + "\0" for v in shlex.split(sys.argv[1])))' "${values}")
+}
+split_flag --plan-error-ref "${usage_plan_error_ref:-}"
+split_flag --closes-proposal "${usage_closes_proposal:-}"
+split_flag --ack-comments "${usage_ack_comments:-}"
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
-exec /usr/bin/python3 -I -B "${script_dir}/../py/pr_finish.py" "${args[@]}"
+exec python3 -I -B "${script_dir}/../py/pr_finish.py" "${args[@]}"

@@ -4,9 +4,15 @@ on:
   pull_request_target:  # zizmor: ignore[dangerous-triggers] Loads trusted main; PR patches are data only.
     types: [opened, synchronize, reopened]
     branches: [main]
-    paths-ignore:
-      - docs/**
-      - '**/*.md'
+    # paths-ignore cannot negate; a later positive pattern re-includes agent-instruction markdown.
+    # pr:finish mirrors this filter (REVIEWED_MARKDOWN in tasks/py/pr_finish.py): keep them in step.
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '**/AGENTS.md'
+      - '**/SKILL.md'
+      - '**/CLAUDE.md'
   workflow_dispatch:
     inputs:
       pr_number:

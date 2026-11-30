@@ -87,7 +87,7 @@ printf '%s' "${pub}" | grep -qxE 'ssh-ed25519 [A-Za-z0-9+/=]+ [^ ]+' || {
 }
 
 # Mac side: one managed authorized_keys line for this key.
-/usr/bin/python3 -I -B - "${HOME}/.ssh/authorized_keys" "${hub_ip}" "${pub}" "${gate}" <<'PY'
+python3 -I -B - "${HOME}/.ssh/authorized_keys" "${hub_ip}" "${pub}" "${gate}" <<'PY'
 import os
 import sys
 from pathlib import Path

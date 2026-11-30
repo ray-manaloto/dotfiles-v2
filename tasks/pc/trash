@@ -26,5 +26,6 @@ if [[ ${usage_dry_run:-false} == true ]]; then
 	exit 0
 fi
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# local-python-ok: this command string runs on the remote host over ssh
 printf -v remote '/usr/bin/python3 -I -B - %q' "$path"
 ssh -o BatchMode=yes -- "$host" "$remote" <"$taskdir/../py/pc_trash.py"

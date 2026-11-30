@@ -12,8 +12,9 @@ fi
 py_bin=""
 if command -v python3 >/dev/null 2>&1; then
 	py_bin="$(command -v python3)"
+# local-python-ok: last-resort fallback only when mise python3 is not on PATH
 elif [[ -x /usr/bin/python3 ]]; then
-	py_bin="/usr/bin/python3"
+	py_bin="/usr/bin/python3" # local-python-ok: fallback
 fi
 
 if [[ -z ${py_bin} ]]; then

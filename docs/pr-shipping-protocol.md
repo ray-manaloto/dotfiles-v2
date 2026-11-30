@@ -140,10 +140,19 @@ ambiguous and has produced live settings without owner approval.
    `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
    allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
    `mise run pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
-   from the task worktree: it verifies head == `--sha`, the required checks and `MERGEABLE`, prints the bot line comment count, merges with exactly
-   that command (skipped when the PR is already MERGED at the same sha), records each proposal and the review (computing `plan-sha256`), runs `pr:land`
-   and prints the merge sha and the main checkout's branch and head. `--dry-run` runs only the read-only checks and prints the rest. It validates proposals (each needs provenance) and the plan-error-ref rule before any merge.
-   A re-run after a late failure skips the merge but appends another review record, so fix the cause and re-run only the failed step by hand when the review is already recorded.
+   from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the
+   worktree's `mise.local.toml`, ahead of the environment); PR head, required checks and `MERGEABLE` (a short bounded re-read while GitHub says
+   `UNKNOWN`); unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each id is in `--ack-comments`);
+   the OpenAI review disposition for the exact sha; and every learn input (task_plan.md path, `--plan-error-ref`, `--reason`, `--closes-proposal` ids).
+   The OpenAI gate refuses while the `openai-pr-review.yml` run for the sha is queued or in progress (no override), refuses open critical/high/medium
+   or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
+   `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
+   still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
+   It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha), records each proposal and the review
+   (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded for the same plan path and sha256 is not recorded
+   twice), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
+   and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns each refusal into a warning and prints the rest.
+   A re-run after a late failure skips the merge and the gates, and does not record the review twice.
 7. **Learn**: run the `post-task-learn` skill for the worktree and record its review
    (`mise run learn:record-review --worktree-slug <slug> --plan-id <PLAN_ID> ...`, `no_new_proposals` with provenance when
    nothing survives). The retro is this step: corrections, failed attempts and bot findings become ledger proposals.
