@@ -714,10 +714,160 @@ STAGE1_IMPORTANT = frozenset({"critical", "high", "medium"})
 STAGE1_CLOSED = frozenset({"fixed", "rejected"})
 STAGE1_MAX_REPORT_BYTES = 1_000_000
 STAGE1_GUARD_CMD = "python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py"
+
+
+STAGE1_LINE_SLACK = 20
+STAGE1_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", re.MULTILINE)
+STAGE1_MIGRATION = (
+    "Reports in the earlier stage1-findings format name no location for a fixed finding. Every `fixed` finding now "
+    'needs `"file": "<repo-relative path at the reviewed head>"` (or `"file": null` plus `"file_reason"` for a '
+    'finding with no single file), optional `"lines": [start, end]`, and `sha` may be a list of commits. '
+    f"Regenerate a skeleton with `{STAGE1_GUARD_CMD} --print-template --head <sha> --review-report <new file>` "
+    "and copy your findings over (docs/pr-shipping-protocol.md, Stage 1)"
+)
+
+
+def _safe_repo_path(path: str) -> bool:
+    parts = path.split("/")
+    return (
+        not path.startswith("/")
+        and "\\" not in path
+        and "\0" not in path
+        and all(part not in {"", ".", ".."} for part in parts)
+    )
+
+
+def _commit_changes(repo_root: Path, full: str) -> list[tuple[str, str, str]]:
+    """(status letter, old path, new path) for each file a non-merge commit changes, renames detected."""
+    code, out = _git_output(
+        repo_root,
+        "diff-tree",
+        "--root",
+        "-r",
+        "-M",
+        "--name-status",
+        "-z",
+        "--no-commit-id",
+        full,
+    )
+    if code != 0:
+        return []
+    tokens = [tok for tok in out.split("\0") if tok]
+    changes: list[tuple[str, str, str]] = []
+    idx = 0
+    while idx < len(tokens):
+        status = tokens[idx][0]
+        width = 2 if status in {"R", "C"} else 1
+        paths = tokens[idx + 1 : idx + 1 + width]
+        if len(paths) == width:
+            changes.append((status, paths[0], paths[-1]))
+        idx += 1 + width
+    return changes
+
+
+def _lines_overlap(
+    repo_root: Path, full: str, old: str, new: str, lines: list[int]
+) -> bool:
+    """True when the commit's pre-image hunks in the file come within STAGE1_LINE_SLACK of `lines`."""
+    code, out = _git_output(
+        repo_root, "--literal-pathspecs", "diff-tree", "--root", "-p", "-r", "-M", "--unified=0",
+        "--no-commit-id", full, "--", old, new,
+    )  # fmt: skip
+    if code != 0:
+        return False
+    low, high = lines[0] - STAGE1_LINE_SLACK, lines[1] + STAGE1_LINE_SLACK
+    for match in STAGE1_HUNK_RE.finditer(out):
+        start = int(match.group(1))
+        count = 1 if match.group(2) is None else int(match.group(2))
+        first, last = (start, start + 1) if count == 0 else (start, start + count - 1)
+        if first <= high and last >= low:
+            return True
+    return False
+
+
+def _branch_base(repo_root: Path, head: str) -> str:
+    """merge-base of `head` and origin/main (or origin/master), or "" when there is none or head is on it."""
+    for ref in ("origin/main", "origin/master"):
+        code, base = _git_output(repo_root, "merge-base", ref, head)
+        if code == 0 and base:
+            return "" if base == head else base
+    return ""
+
+
+def _fix_binding_problem(
+    repo_root: Path,
+    shas: list[str],
+    file: str | None,
+    lines: list[int] | None,
+    head: str,
+) -> str:
+    """ "" when the fixing commit(s) really touch `file` (and, if given, near `lines`); else why not.
+
+    File touch is the hard rule: every commit must be a non-merge ancestor of `head` that changes `file`
+    (a rename counts under either name; a commit before a later rename counts via `git log --follow` from
+    `head`). `lines` is judged against each commit's pre-image hunks, because the reviewer read the code
+    before the fix; at least one commit must come within STAGE1_LINE_SLACK lines of the range. A commit
+    that adds the file, or that touches it only through a `--follow` rename chain, has no usable pre-image
+    and so never satisfies `lines` by itself.
+    A null `file` only demands that each commit changes at least one file.
+    """
+    followed: set[str] | None = None
+    line_ok = lines is None or file is None
+    base = _branch_base(repo_root, head)
+    for sha in dict.fromkeys(shas):
+        _, full = _git_output(
+            repo_root, "rev-parse", "--verify", "-q", f"{sha}^{{commit}}"
+        )
+        if (
+            base
+            and _git_output(repo_root, "merge-base", "--is-ancestor", full, base)[0]
+            == 0
+        ):
+            return f"{sha} is not on this branch: it is already in origin's main line ({base[:9]}); cite a commit made on the branch"
+        _, parents = _git_output(repo_root, "rev-list", "--parents", "-n", "1", full)
+        if len(parents.split()) > 2:
+            return f"{sha} is a merge commit; cite the non-merge commit(s) that made the change"
+        changes = _commit_changes(repo_root, full)
+        if file is None:
+            if not changes:
+                return f"{sha} changes no file"
+            continue
+        direct = [c for c in changes if file in (c[1], c[2])]
+        if not direct:
+            if followed is None:
+                _, log = _git_output(
+                    repo_root,
+                    "--literal-pathspecs",
+                    "log",
+                    "--follow",
+                    "--format=%H",
+                    head,
+                    "--",
+                    file,
+                )
+                followed = set(log.split())
+            if full not in followed:
+                return f"{sha} does not touch {file}"
+            continue
+        status, old, new = direct[0]
+        if (
+            lines is not None
+            and status != "A"
+            and _lines_overlap(repo_root, full, old, new, lines)
+        ):
+            line_ok = True
+    if not line_ok and lines is not None:
+        return (
+            f"no cited commit changes {file} within {STAGE1_LINE_SLACK} lines of {lines[0]}-{lines[1]} "
+            "(compared with each commit's pre-image); fix `lines`, or omit `lines` when only the file is known"
+        )
+    return ""
+
+
 # Byte-for-byte copy of schemas/stage1_findings.schema.json (the canonical Draft 2020-12 schema); a test keeps
 # the two equal and checks `_schema_errors` against the real `jsonschema` library. The hook is stdlib-only.
 STAGE1_SCHEMA: dict[str, Any] = json.loads(
-    r"""{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://dotfiles-v2.local/schemas/stage1_findings.schema.json","title":"Stage1Findings","description":"The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.","type":"object","additionalProperties":false,"required":["schema","head","reviewer","rounds"],"properties":{"schema":{"const":"dotfiles-v2/stage1-findings/1"},"head":{"type":"string","description":"Full 40-hex sha of the reviewed head; must equal the commit being recorded.","pattern":"^[0-9a-f]{40}$"},"reviewer":{"type":"string","minLength":1,"maxLength":200},"rounds":{"type":"array","description":"One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Round"}}},"$defs":{"Severity":{"type":"string","description":"critical, high and medium block a receipt until closed; low and nit never do.","enum":["critical","high","medium","low","nit"]},"Round":{"type":"object","additionalProperties":false,"required":["round","findings"],"properties":{"round":{"type":"integer","minimum":1,"maximum":100000},"findings":{"type":"array","maxItems":1000,"items":{"$ref":"#/$defs/Finding"}}}},"Finding":{"description":"fixed needs sha; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither.","oneOf":[{"$ref":"#/$defs/FixedFinding"},{"$ref":"#/$defs/ReasonedFinding"},{"$ref":"#/$defs/OpenFinding"}]},"FixedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"type":"string","description":"Fixing commit; must be an ancestor of the reviewed head.","pattern":"^[0-9a-f]{7,40}$"}}},"ReasonedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","reason"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"enum":["rejected","deferred"]},"reason":{"type":"string","minLength":1,"maxLength":1000}}},"OpenFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"open"}}}}}"""
+    r"""{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://dotfiles-v2.local/schemas/stage1_findings.schema.json","title":"Stage1Findings","description":"The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.","type":"object","additionalProperties":false,"required":["schema","head","reviewer","rounds"],"properties":{"schema":{"const":"dotfiles-v2/stage1-findings/1"},"head":{"type":"string","description":"Full 40-hex sha of the reviewed head; must equal the commit being recorded.","pattern":"^[0-9a-f]{40}$"},"reviewer":{"type":"string","minLength":1,"maxLength":200},"rounds":{"type":"array","description":"One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Round"}}},"$defs":{"Severity":{"type":"string","description":"critical, high and medium block a receipt until closed; low and nit never do.","enum":["critical","high","medium","low","nit"]},"Round":{"type":"object","additionalProperties":false,"required":["round","findings"],"properties":{"round":{"type":"integer","minimum":1,"maximum":100000},"findings":{"type":"array","maxItems":1000,"items":{"$ref":"#/$defs/Finding"}}}},"Finding":{"description":"fixed needs file (or null plus file_reason) and sha; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither. file and lines are optional on rejected, deferred and open findings.","oneOf":[{"$ref":"#/$defs/FixedFinding"},{"$ref":"#/$defs/ReasonedFinding"},{"$ref":"#/$defs/OpenFinding"}]},"FixedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","file","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null: why no single file applies (a cross-cutting design point).","minLength":1,"maxLength":1000}}},"ReasonedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","reason"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"enum":["rejected","deferred"]},"reason":{"type":"string","minLength":1,"maxLength":1000},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"OpenFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"open"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"File":{"description":"Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file (then `file_reason` is required on a fixed finding).","oneOf":[{"type":"string","minLength":1,"maxLength":500},{"const":null}]},"Lines":{"type":"array","description":"Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":10000000}},"Sha":{"type":"string","pattern":"^[0-9a-f]{7,40}$"},"FixShas":{"description":"One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.","oneOf":[{"$ref":"#/$defs/Sha"},{"type":"array","minItems":1,"maxItems":10,"items":{"$ref":"#/$defs/Sha"}}]}}}"""
 )
 
 
@@ -903,6 +1053,46 @@ def _extract_findings_block(
     raise RuntimeError(msg)
 
 
+def _fixed_finding_problems(
+    where: str, finding: dict[str, Any], commit_sha: str, repo_root: Path | None
+) -> list[str]:
+    """Problems with one finding's location and fixing commit(s); `file` paths are checked on any disposition."""
+    out: list[str] = []
+    file = finding.get("file")
+    if isinstance(file, str) and not _safe_repo_path(file):
+        return [
+            f"{where}.file: {file!r} must be a repo-relative path (no leading /, `..` or empty parts)"
+        ]
+    if finding["disposition"] != "fixed":
+        return out
+    lines = finding.get("lines")
+    shas = finding["sha"] if isinstance(finding["sha"], list) else [finding["sha"]]
+    label = f"{finding['id']} [{finding['severity']}]"
+    if file is None and not finding.get("file_reason"):
+        out.append(
+            f'{where}.file_reason: required when "file" is null ({label} has no single file; say why)'
+        )
+    if lines is not None and (file is None or lines[0] > lines[1]):
+        return [
+            *out,
+            f"{where}.lines: needs a file and start <= end, got {lines} with file {file!r}",
+        ]
+    if repo_root is None:
+        return out
+    bad = [sha for sha in shas if not _commit_exists(repo_root, sha, commit_sha)]
+    for sha in bad:
+        out.append(
+            f"{where}.sha: {sha} is not a commit that is an ancestor of the reviewed head {commit_sha}"
+        )
+    if not bad:
+        why = _fix_binding_problem(repo_root, shas, file, lines, commit_sha)
+        if why:
+            out.append(
+                f"{where}: finding {label} cites fix commit(s) {', '.join(shas)} for file {file}, but {why}"
+            )
+    return out
+
+
 def _check_findings_block(
     rel: str, block: str, commit_sha: str, repo_root: Path | None = None
 ) -> dict[str, int]:
@@ -926,6 +1116,8 @@ def _check_findings_block(
         shown = "; ".join(problems[:8]) + (
             f"; ... {len(problems) - 8} more" if len(problems) > 8 else ""
         )
+        if any(p.endswith(".file: required") for p in problems):
+            shown = f"{STAGE1_MIGRATION}. Details: {shown}"
         msg = f"--review-report {rel}: the stage1-findings block violates schemas/stage1_findings.schema.json: {shown}"
         raise RuntimeError(msg)
     if data["head"] != commit_sha:
@@ -959,14 +1151,7 @@ def _check_findings_block(
                     f"{where}.severity: {finding['id']} was {before[1]['severity']} at {before[0]}; "
                     "close the old finding as rejected with a reason and open a new id instead of re-rating it"
                 )
-            if (
-                finding["disposition"] == "fixed"
-                and repo_root is not None
-                and not _commit_exists(repo_root, finding["sha"], commit_sha)
-            ):
-                problems.append(
-                    f"{where}.sha: {finding['sha']} is not a commit that is an ancestor of the reviewed head {commit_sha}"
-                )
+            problems += _fixed_finding_problems(where, finding, commit_sha, repo_root)
             latest[finding["id"]] = (where, finding)
     open_findings = [
         (where, f)
@@ -1022,8 +1207,12 @@ def _findings_template(head: str) -> str:
     return (
         f"# Stage 1 review\n\nProse for humans; the guard never parses it for findings. Only the block below counts.\n"
         f'Add each finding to `findings` as {{"id": "F1", "severity": "critical|high|medium|low|nit", '
-        f'"title": "...", "disposition": "fixed|rejected|deferred|open", "sha": "<fixed only>", '
-        f'"reason": "<rejected/deferred only>"}}; keep the same id in later rounds.\n\n'
+        f'"title": "...", "disposition": "fixed|rejected|deferred|open", '
+        f'"file": "<repo-relative path at the reviewed head; null if no single file>", '
+        f'"lines": [10, 20], "file_reason": "<only when file is null>", '
+        f'"sha": "<fixed only: commit or [commits] that touch file>", '
+        f'"reason": "<rejected/deferred only>"}}; `file` is required on a fixed finding, `lines` is optional, '
+        f"and a fix commit must touch `file`. Keep the same id in later rounds.\n\n"
         f"```{STAGE1_BLOCK_INFO}\n{json.dumps(block, indent=2)}\n```\n"
     )
 

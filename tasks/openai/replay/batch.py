@@ -163,7 +163,9 @@ def reservation_path(cache):
     )
 
 
-def submit(cache: Path, key, requests, estimate_row, *, retry_reserved=False):
+def submit(
+    cache: Path, key, requests, estimate_row, *, retry_reserved=False, pipeline=None
+):
     receipt = cache / "batch.json"
     if receipt.exists():
         return existing_batch(cache, requests)
@@ -192,6 +194,8 @@ def submit(cache: Path, key, requests, estimate_row, *, retry_reserved=False):
             "id": identifier,
             "request_digest": request_digest(requests),
             "reservation": reservation.name,
+            # The pipeline revision that built these requests; cache-only phases rebuild from it.
+            **({"pipeline": pipeline} if pipeline else {}),
         },
     )
     LOGGER.info("batch_submitted", requests=len(requests), batch_id=identifier)
