@@ -3529,7 +3529,7 @@ def _hk_user_config_path(env: Mapping[str, str]) -> Path:
 def _hk_user_config_error(pkl: str, env: Mapping[str, str]) -> str:
     """Non-empty reason when the user-level hk config skips a gated step or the pre-push hook, or cannot be read."""
     path = _hk_user_config_path(env)
-    if not path.is_file():
+    if not os.path.lexists(path):
         return ""
     try:
         out = subprocess.run(
@@ -3556,9 +3556,20 @@ def _hk_user_config_error(pkl: str, env: Mapping[str, str]) -> str:
             return f"user hk config {path} sets skip_hooks covering {HK_SKIP_HOOK}"
         if cfg.get("exclude"):
             return f"user hk config {path} sets exclude (it can hide files from a gated step)"
+        # Top-level env reaches every gated step (an owner-push marker would pass review-receipts).
+        if cfg.get("env"):
+            return (
+                f"user hk config {path} sets env (it is merged into every gated step)"
+            )
+        if cfg.get("defaults"):
+            return f"user hk config {path} sets defaults (a skip_steps/skip_hooks/exclude source)"
         pre_push = (cfg.get("hooks") or {}).get(HK_SKIP_HOOK)
-        if isinstance(pre_push, dict) and pre_push.get("enabled", True) is not True:
-            return f"user hk config {path} disables the {HK_SKIP_HOOK} hook"
+        if isinstance(pre_push, dict) and (
+            pre_push.get("enabled", True) is not True or pre_push.get("env")
+        ):
+            return (
+                f"user hk config {path} disables or sets env on the {HK_SKIP_HOOK} hook"
+            )
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
         return f"cannot read user hk config {path}: {type(exc).__name__}: {exc} (fail closed)"
     return ""

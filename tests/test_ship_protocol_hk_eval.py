@@ -436,6 +436,8 @@ def test_clean_hermetic_environment_passes(tmp_path: Path, hermetic: Path) -> No
         ('skip_hooks = List("pre-push")', "skip_hooks"),
         ('exclude = List("**")', "exclude"),
         ('hooks { ["pre-push"] { enabled = false } }', "disables"),
+        ('env { ["DOTFILES_OWNER_PUSH"] = "1" }', "sets env"),
+        ('hooks { ["pre-push"] { env { ["X"] = "1" } } }', "sets env"),
     ],
 )
 def test_user_hk_config_skip_is_rejected(
