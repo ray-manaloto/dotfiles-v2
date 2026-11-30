@@ -1,0 +1,217 @@
+"""`mise run review:stage1` keeps the headless reviewer's report or fails loudly.
+
+Regression for the learn proposals prop-52f05b2fa8d2 / prop-45396b445695 / prop-0d3d47833156 /
+prop-6dfc7641ae4d: a hand-rolled `claude -p` Stage 1 review kept losing the report, because the
+reviewer ended with a pointer ("I sent you the full report"), routed the report through
+SendUserMessage, or had its prompt swallowed by the variadic tool flags. A fake `claude` on PATH
+replays each failure shape as stream-json; the task must fail on every one and write the report
+only when the output holds a stage1-findings block for the reviewed head.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+TASK = ROOT / "tasks/review/stage1"
+GUARD = ROOT / "unix/home/.gemini/config/hooks/agy-code-review-guard.py"
+PLAN_ID = "2026-11-29-fake-plan"
+
+FAKE_CLAUDE = r"""#!/usr/bin/env python3
+import json, os, re, sys
+prompt = sys.stdin.read()
+log = os.environ["FAKE_CLAUDE_LOG"]
+with open(log, "w") as fh:
+    json.dump({"argv": sys.argv[1:], "prompt": prompt, "api_key": "ANTHROPIC_API_KEY" in os.environ}, fh)
+mode = os.environ["FAKE_MODE"]
+head = re.search(r'"head": "([0-9a-f]{40})"', prompt).group(1)
+rnd = int(re.search(r"This is review round (\d+)", prompt).group(1))
+prior = re.search(r"```json stage1-findings\n(.*?)\n```", prompt.split("OUTPUT CONTRACT")[0], re.S)
+rounds = json.loads(prior.group(1))["rounds"] if prior else []
+if mode == "wronghead":
+    head = "0" * 40
+if mode == "dropround":
+    rounds = []
+rounds = rounds + [{"round": rnd, "findings": [{"id": "F1", "severity": "low", "title": "t", "disposition": "open", "file": "a.txt"}]}]
+block = "```json stage1-findings\n" + json.dumps({"schema": "dotfiles-v2/stage1-findings/1", "head": head, "reviewer": "fake", "rounds": rounds}, indent=2) + "\n```"
+report = "# Stage 1 review\n\nOne low finding.\n\n" + block + "\n"
+def emit(ev):
+    print(json.dumps(ev), flush=True)
+emit({"type": "system", "subtype": "init"})
+def say(text):
+    emit({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+if mode == "pointer":
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "I sent you the full report in my message above."})
+elif mode == "sendmsg":
+    emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "SendUserMessage", "input": {"message": report}}]}})
+    say("Report sent.")
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "Report sent."})
+elif mode == "early-then-pointer":
+    say(report)
+    say("Done - see the report above.")
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "Done - see the report above."})
+elif mode == "crash":
+    sys.exit(7)
+else:
+    say(report)
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": report})
+"""
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    r = tmp_path / "repo"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "main")
+    _git(r, "config", "user.email", "t@example.invalid")
+    _git(r, "config", "user.name", "t")
+    (r / "a.txt").write_text("one\n")
+    _git(r, "add", "a.txt")
+    _git(r, "commit", "-qm", "base")
+    _git(r, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (r / "a.txt").write_text("two\n")
+    _git(r, "commit", "-qam", "change")
+    return r
+
+
+@pytest.fixture
+def fake_bin(tmp_path: Path) -> Path:
+    b = tmp_path / "bin"
+    b.mkdir()
+    claude = b / "claude"
+    claude.write_text(FAKE_CLAUDE)
+    claude.chmod(0o755)
+    return b
+
+
+def run_task(repo: Path, fake_bin: Path, mode: str, **flags: str):
+    log = repo.parent / "claude-log.json"
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("usage_") and k != "PLAN_ID"
+    }
+    env.update(
+        PATH=f"{fake_bin}:{env['PATH']}",
+        FAKE_MODE=mode,
+        FAKE_CLAUDE_LOG=str(log),
+        MISE_ORIGINAL_CWD=str(repo),
+        PLAN_ID=PLAN_ID,
+        STAGE1_REVIEW_GUARD=str(GUARD),
+        ANTHROPIC_API_KEY="not" + "-a-real-key",
+    )
+    for key, value in flags.items():
+        env[f"usage_{key}"] = value
+    proc = subprocess.run(
+        ["bash", str(TASK)],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    seen = json.loads(log.read_text()) if log.exists() else None
+    return proc, seen
+
+
+def report_file(repo: Path, name: str = "stage1.md") -> Path:
+    return repo / ".planning" / PLAN_ID / "reviews" / name
+
+
+@pytest.mark.parametrize(
+    ("mode", "needle"),
+    [
+        ("pointer", "no ```json stage1-findings block"),
+        ("sendmsg", "disallowed tools: SendUserMessage"),
+        ("wronghead", "block head is"),
+        ("crash", "claude -p failed"),
+    ],
+)
+def test_lost_or_wrong_report_fails_and_keeps_the_stream(repo, fake_bin, mode, needle):
+    proc, _ = run_task(repo, fake_bin, mode)
+    assert proc.returncode in (3, 4), proc.stdout + proc.stderr
+    assert needle in proc.stderr
+    assert not report_file(repo).exists()
+    if mode != "crash":
+        assert report_file(repo, "stage1.md.round1.stream.jsonl").exists()
+
+
+def test_report_printed_before_a_closing_pointer_is_kept(repo, fake_bin):
+    proc, _ = run_task(repo, fake_bin, "early-then-pointer")
+    assert proc.returncode == 0, proc.stderr
+    assert "```json stage1-findings" in report_file(repo).read_text()
+
+
+def test_good_run_writes_a_report_the_guard_reads(repo, fake_bin):
+    proc, seen = run_task(repo, fake_bin, "good")
+    assert proc.returncode == 0, proc.stderr
+    text = report_file(repo).read_text()
+    head = _git(repo, "rev-parse", "HEAD")
+    assert text.count("```json stage1-findings") == 1
+    assert f'"head": "{head}"' in text
+    argv = seen["argv"]
+    # The prompt travels on stdin: nothing after the variadic tool flags can be eaten.
+    assert seen["prompt"] and seen["prompt"] not in argv
+    disallowed = argv[argv.index("--disallowedTools") + 1].split(",")
+    assert {"SendUserMessage", "Edit", "Write"} <= set(disallowed)
+    assert (
+        argv[argv.index("--output-format") + 1] == "stream-json" and "--verbose" in argv
+    )
+    assert "--bare" not in argv
+    assert (
+        seen["api_key"] is False
+    )  # subscription only: the API key never reaches claude
+    # The skeleton came from the guard's --print-template for this head.
+    assert "Keep the same id in later rounds" in seen["prompt"]
+
+
+def test_round_two_appends_and_protects_earlier_rounds(repo, fake_bin):
+    assert run_task(repo, fake_bin, "good")[0].returncode == 0
+    (repo / "a.txt").write_text("three\n")
+    _git(repo, "commit", "-qam", "fix")
+    proc, _ = run_task(repo, fake_bin, "good", round="2")
+    assert proc.returncode == 0, proc.stderr
+    block = (
+        report_file(repo)
+        .read_text()
+        .split("```json stage1-findings\n")[1]
+        .split("\n```")[0]
+    )
+    data = json.loads(block)
+    assert [r["round"] for r in data["rounds"]] == [1, 2]
+    assert data["head"] == _git(repo, "rev-parse", "HEAD")
+    before = report_file(repo).read_text()
+    proc, _ = run_task(repo, fake_bin, "dropround", round="3")
+    assert proc.returncode == 3 and "earlier round" in proc.stderr
+    assert report_file(repo).read_text() == before
+
+
+@pytest.mark.parametrize(
+    ("flags", "needle"),
+    [
+        ({"out": "../escape.md"}, "--out must be a file directly under"),
+        ({"round": "2"}, "needs the earlier rounds"),
+        ({"head": "no-such-ref"}, "failed"),
+    ],
+)
+def test_bad_input_is_refused_before_claude_runs(repo, fake_bin, flags, needle):
+    proc, seen = run_task(repo, fake_bin, "good", **flags)
+    assert proc.returncode == 2 and needle in proc.stderr
+    assert seen is None
+
+
+def test_round_one_never_overwrites_an_existing_report(repo, fake_bin):
+    assert run_task(repo, fake_bin, "good")[0].returncode == 0
+    proc, _ = run_task(repo, fake_bin, "good")
+    assert proc.returncode == 2 and "already exists" in proc.stderr

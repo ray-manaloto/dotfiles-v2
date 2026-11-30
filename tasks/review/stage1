@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#MISE description="Headless read-only Stage 1 review with claude -p on the subscription; writes .planning/<PLAN_ID>/reviews/<file> and fails unless it holds a json stage1-findings block"
+#USAGE flag "--head <ref>" default="HEAD" help="Committed revision to review (commit first; the report is bound to its sha)"
+#USAGE flag "--base <ref>" default="origin/main" help="Diff base; the review covers merge-base(base, head)...head"
+#USAGE flag "--round <n>" default="1" help="Review round; round 2+ appends to the existing --out report and keeps earlier rounds unchanged"
+#USAGE flag "--out <file>" default="stage1.md" help="Report file name under .planning/<PLAN_ID>/reviews/"
+#USAGE flag "--plan-id <id>" help="Plan id (default: PLAN_ID from the worktree's mise.local.toml)"
+#USAGE flag "--prompt-file <path>" help="Extra reviewer instructions (focus areas, slices)"
+#USAGE flag "--model <model>" default="opus" help="Reviewer model" {
+#USAGE   choices "opus" "sonnet" "haiku"
+#USAGE }
+#USAGE flag "--effort <level>" help="Reasoning effort passed to claude --effort" {
+#USAGE   choices "low" "medium" "high" "xhigh" "max"
+#USAGE }
+#USAGE flag "--max-turns <n>" default="60" help="Turn cap for the reviewer"
+#USAGE flag "--timeout-sec <s>" default="1800" help="Wall-clock limit for the claude -p run"
+#USAGE flag "--dry-run" help="Print the claude argv and report path; run nothing"
+# The prompt goes over stdin, never after the variadic --allowedTools/--disallowedTools flags.
+# ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN are dropped for the child: this never bills API credits.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
+# Review the checkout the caller is in (a linked worktree), not wherever mise resolved the task.
+repo="$(git -C "${caller_cwd}" rev-parse --show-toplevel 2>/dev/null || printf '%s' "${repo_root}")"
+args=(--repo "${repo}" --head "${usage_head:-HEAD}" --base "${usage_base:-origin/main}"
+	--round "${usage_round:-1}" --out "${usage_out:-stage1.md}" --model "${usage_model:-opus}"
+	--max-turns "${usage_max_turns:-60}" --timeout "${usage_timeout_sec:-1800}")
+[[ -n ${usage_plan_id:-} ]] && args+=(--plan-id "${usage_plan_id}")
+if [[ -n ${usage_prompt_file:-} ]]; then
+	case "${usage_prompt_file}" in /*) pf="${usage_prompt_file}" ;; *) pf="${caller_cwd}/${usage_prompt_file}" ;; esac
+	args+=(--prompt-file "${pf}")
+fi
+[[ -n ${usage_effort:-} ]] && args+=(--effort "${usage_effort}")
+[[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
+exec python3 -I -B "${repo_root}/unix/home/.config/mise/lib/stage1_review/run.py" "${args[@]}"
