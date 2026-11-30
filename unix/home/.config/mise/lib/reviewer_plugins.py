@@ -276,8 +276,14 @@ def codex_state(codex: str) -> tuple[set[str], set[str]]:
             for mp in market_names
         ]
     )
-    for data in reads:
+    for mp, data in zip(market_names, reads, strict=True):
         if isinstance(data, StateError):
+            # The remote catalog needs a ChatGPT sign-in; an unauthenticated host (CI image build,
+            # fresh container) legitimately has nothing installed from it. Any other failure stays fatal.
+            if mp in CODEX_REMOTE_MARKETPLACES and "authentication required" in str(
+                data
+            ):
+                continue
             raise data
         if not isinstance(data, dict) or not isinstance(data.get("installed"), list):
             raise StateError("codex plugin list did not return an object with a list")

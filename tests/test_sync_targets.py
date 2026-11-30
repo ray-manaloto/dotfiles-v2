@@ -144,7 +144,9 @@ def test_flock_exec_busy_returns_75_while_holder_runs(tmp_path: Path) -> None:
             "--",
             "sh",
             "-c",
-            f"touch {ready}; exec sleep 30",
+            'touch "$1"; exec sleep 30',
+            "sh",
+            str(ready),
         ],
         env={**CLEAN_ENV, "XDG_STATE_HOME": str(tmp_path / "state")},
     )
@@ -365,17 +367,30 @@ def test_failed_git_status_is_not_read_as_a_clean_tree(
 def test_flock_exec_short_wait_does_not_overshoot_deadline(tmp_path: Path) -> None:
     import time
 
+    ready = tmp_path / "ready"
+    # The marker is created by the command that runs under the held lock, so the lock is held.
     holder = subprocess.Popen(
-        [sys.executable, "-I", "-B", str(FLOCK_EXEC), "t", "--", "sleep", "30"],
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(FLOCK_EXEC),
+            "t",
+            "--",
+            "sh",
+            "-c",
+            'touch "$1"; exec sleep 30',
+            "sh",
+            str(ready),
+        ],
         env={**CLEAN_ENV, "XDG_STATE_HOME": str(tmp_path / "state")},
     )
     try:
-        lock = tmp_path / "state/dotfiles-v2/t.lock"
         for _ in range(200):
-            if lock.exists():
-                time.sleep(0.3)
+            if ready.exists():
                 break
             time.sleep(0.05)
+        assert ready.exists()
         start = time.monotonic()
         busy = flock_run(tmp_path, "--wait", "0.05", "t", "--", "true")
         assert busy.returncode == 75

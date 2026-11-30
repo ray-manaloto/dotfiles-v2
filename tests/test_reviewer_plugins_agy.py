@@ -206,3 +206,44 @@ def test_codex_state_requires_the_installed_key(monkeypatch) -> None:
     monkeypatch.setattr(lib, "_json", fake)
     with pytest.raises(lib.StateError):
         lib.codex_state("codex")
+
+
+def _codex_fake(lib, failures):
+    def fake(argv):
+        if "marketplace" in argv:
+            return {"marketplaces": [{"name": "local-mp"}]}
+        mp = argv[argv.index("-m") + 1]
+        if mp in failures:
+            raise lib.StateError(failures[mp])
+        return {"installed": []}
+
+    return fake
+
+
+AUTH = "codex plugin list failed: rc=1 Error: chatgpt authentication required"
+
+
+def test_codex_state_tolerates_unauthenticated_remote_catalog(monkeypatch) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_json", _codex_fake(lib, {"openai-curated-remote": AUTH}))
+    assert lib.codex_state("codex") == (set(), {"local-mp"})
+
+
+def test_codex_state_keeps_other_remote_failures_fatal(monkeypatch) -> None:
+    lib = _lib()
+    monkeypatch.setattr(
+        lib,
+        "_json",
+        _codex_fake(lib, {"openai-curated-remote": "codex plugin list failed: rc=2"}),
+    )
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")
+
+
+def test_codex_state_keeps_auth_failure_on_a_local_marketplace_fatal(
+    monkeypatch,
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_json", _codex_fake(lib, {"local-mp": AUTH}))
+    with pytest.raises(lib.StateError):
+        lib.codex_state("codex")
