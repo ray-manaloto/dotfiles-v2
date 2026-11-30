@@ -39,10 +39,7 @@ def thresholds(graded):
 def production(graded):
     """Rows production would post: MIN_PROBABILITY plus each row's own repository floor (field 4)."""
     accepted = [
-        row
-        for row in graded
-        if row[1] >= triage.MIN_PROBABILITY
-        and row[2] >= (row[4] if len(row) > 4 else triage.MIN_SEVERITY)
+        row for row in graded if row[1] >= triage.MIN_PROBABILITY and row[2] >= row[4]
     ]
     tp = sum(row[0] == "defect" for row in accepted)
     unknown = sum(row[0] == "insufficient-evidence" for row in accepted)
@@ -244,7 +241,8 @@ def render(
     lines.extend(
         [
             "",
-            f"The production thresholds ({production_label()}) selected {base_selected} candidates. "
+            f"The current production thresholds ({production_label()}) would select "
+            f"{base_selected} candidates. "
             f"The grader labeled {base_unknown} inconclusive and recovered {base_tp} "
             f"of {positives} labeled defects across all raw candidates. "
             f"{changed_positives} labeled defects were on changed lines.",

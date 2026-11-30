@@ -1,6 +1,7 @@
 """Exercise replay changes with local fixtures and fake providers."""
 
 import importlib
+import json
 import sys
 from pathlib import Path
 
@@ -410,11 +411,50 @@ def test_prepare_rechecks_visibility_before_using_cached_inputs(
 def test_production_floor_is_per_repository(replay_modules):
     inputs, grade, *_ = replay_modules
     own, other = inputs.REPOS
-    floor = grade.review.REPO_CONFIG.get(
-        "triage_min_severity", grade.triage.MIN_SEVERITY
+    policy = json.loads((ROOT / ".github/openai-review/repo.json").read_text())
+    # dotfiles-v2 opted into the 0.0 floor in #241; other replayed repos keep the shared default.
+    assert policy["triage_min_severity"] == 0.0
+    assert grade.production_floor(own) == 0.0
+    assert grade.production_floor(other) == grade.triage.MIN_SEVERITY == 1.0
+
+
+def test_analyze_triages_each_row_at_its_repository_floor(
+    replay_modules, monkeypatch, tmp_path
+):
+    inputs, *_ = replay_modules
+    run = importlib.import_module("run")
+    own, other = inputs.REPOS
+    patch = "@@ -0,0 +1 @@\n+x = 1\n"
+    rows = [
+        {
+            "id": "0-1",
+            "repo": own,
+            "data": json.dumps([{"path": "a.py", "patch": patch}]),
+        },
+        {
+            "id": "1-1",
+            "repo": other,
+            "data": json.dumps([{"path": "a.py", "patch": patch}]),
+        },
+    ]
+    candidate = {"id": "F1", "file": "a.py", "line": 1, "claim": "c"}
+    monkeypatch.setattr(
+        run,
+        "batch_reviews",
+        lambda requests, result: ({"0-1": {}, "1-1": {}}, {"0-1", "1-1"}),
     )
-    assert grade.production_floor(own) == floor
-    assert grade.production_floor(other) == grade.triage.MIN_SEVERITY
+    monkeypatch.setattr(run, "candidates_for", lambda output, schema: [dict(candidate)])
+    floors = {}
+
+    def scores(cache, key, row_id, findings, patches, *, min_severity, **kwargs):
+        floors[row_id] = min_severity
+        return {"F1": (0.9, 0.0)}, set()
+
+    monkeypatch.setattr(run, "production_scores", scores)
+    monkeypatch.setattr(run, "grade", lambda *a, **k: ("defect", False))
+    _, graded, _ = run.analyze(tmp_path, None, rows, [], {}, {"status": "incomplete"})
+    assert floors == {"0-1": 0.0, "1-1": 1.0}
+    assert [row[4] for row in graded] == [0.0, 1.0]
 
 
 def test_report_counts_production_at_each_row_floor(replay_modules):
@@ -424,9 +464,8 @@ def test_report_counts_production_at_each_row_floor(replay_modules):
         ("defect", 0.9, 0.0, True, 1.0),  # held at the shared 1.0 floor
         ("insufficient-evidence", 0.9, 2.0, True, 1.0),
         ("defect", 0.5, 3.0, True, 0.0),  # below MIN_PROBABILITY
-        ("defect", 0.9, 1.0, True),  # legacy 4-field row: shared floor
     ]
-    assert reporting.production(graded) == (3, 2, 1)
+    assert reporting.production(graded) == (2, 1, 1)
     label = reporting.production_label()
     for repo in importlib.import_module("inputs").REPOS:
         assert f"for {repo.rsplit('/', 1)[1]}" in label

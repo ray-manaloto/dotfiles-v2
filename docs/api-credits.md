@@ -155,7 +155,8 @@ refused. `--dry-run` stops after the free collection pass. Nothing is posted to 
 line counts the findings that passed triage, those held below the thresholds, and the files the
 reviewer skipped, naming up to five skipped files with their reason. When a multi-chunk review
 exceeds the 16-finding cap, it also prints how many lower-severity findings the cap omitted. The
-replay line before it reports only the metered cost, so each count prints once.
+local replay line reports only the metered cost, and the CI-reuse line names only the reused
+artifact, so each count prints once.
 
 The ledger lives under `$XDG_STATE_HOME/dotfiles-v2/api-ledger/` on each machine. It does not see
 CI workflows (`openai-pr-review.yml`, `openai-pr-autofix.yml`, `claude-pr-review.yml`) or runs on other

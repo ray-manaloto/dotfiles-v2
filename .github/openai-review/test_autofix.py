@@ -308,7 +308,8 @@ class PatchTests(unittest.TestCase):
             prepare_prompt(findings_path, template, prompt, self.repo, "5", base, head)
         self.assertFalse(prompt.exists())
         payload["skipped"] = [{"path": "s" * 63_000, "reason": "over-budget"}]
-        completed = dict(payload, triage="completed")
+        # Review writes "omitted" (multi-chunk cap drops); autofix must accept the extra key.
+        completed = dict(payload, triage="completed", omitted=2)
         self.assertLess(len(json.dumps(completed).encode()), 64_000)
         findings_path.write_text(json.dumps(dict(completed, shadow=shadow)) + "\n")
         self.assertGreater(findings_path.stat().st_size, 64_000)

@@ -406,8 +406,20 @@ def test_summarize_refuses_a_malformed_file(tmp_path) -> None:
 
 @pytest.mark.parametrize(
     "tamper",
-    [{"pr": "8"}, {"skipped": None}, {"shadow": "x"}],
-    ids=["other-pr", "skipped-not-list", "shadow-not-list"],
+    [
+        {"pr": "8"},
+        {"skipped": None},
+        {"shadow": "x"},
+        {"omitted": -1},
+        {"omitted": "3"},
+    ],
+    ids=[
+        "other-pr",
+        "skipped-not-list",
+        "shadow-not-list",
+        "omitted-negative",
+        "omitted-not-int",
+    ],
 )
 def test_task_refuses_a_verified_artifact_whose_content_does_not_match(
     tmp_path, tamper
