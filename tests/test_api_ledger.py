@@ -1061,23 +1061,44 @@ def test_settle_within_reservation_has_no_overrun_warning(
     assert "reservation by" not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("ending", "rc_want"),
+    [("sys.exit(1)", 1), ("os.kill(os.getpid(), signal.SIGTERM)", 128 + 15)],
+)
 def test_failed_child_report_above_budget_raises_the_charge(
-    tmp_path, caps_file, capsys
+    tmp_path, caps_file, capsys, ending, rc_want
 ) -> None:
-    """A failed run's report may raise the charge above its budget (never lower it), and is flagged."""
-    cmd = [
-        sys.executable,
-        "-I",
-        "-B",
-        "-c",
-        "import os, sys; open(os.environ['API_LEDGER_SETTLE_FILE'],'w').write('{\"usd\": 2.3}'); sys.exit(1)",
-    ]
-    rc, out = _run(tmp_path, caps_file, capsys, "openai", 2, cmd)
-    assert rc == 1 and out["actual_usd"] == 2.3 and out["cost_source"] == "provider"
+    """A failed or killed run's report may raise the charge above its budget (never lower it)."""
+    rc = cli.main(
+        [
+            "run",
+            "--pool",
+            "openai",
+            "--budget-usd",
+            "2",
+            "--caps",
+            str(caps_file),
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--",
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import os, signal, sys; "
+            "open(os.environ['API_LEDGER_SETTLE_FILE'],'w').write('{\"usd\": 2.3}'); "
+            + ending,
+        ]
+    )
+    err = capsys.readouterr().err
+    assert rc == rc_want
+    assert "settled $2.3000 (provider)" in err
+    assert "over its $2.0000 reservation by $0.3000" in err
 
 
+@pytest.mark.parametrize("also_failed", [False, True])
 def test_api_review_reports_cost_when_claude_stops_at_its_budget(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, also_failed
 ) -> None:
     """claude bills the turn that crosses --max-budget-usd, so that cost must still reach the ledger."""
     from api_runner import cli as review_cli
@@ -1104,7 +1125,12 @@ def test_api_review_reports_cost_when_claude_stops_at_its_budget(
             ApiRunnerErrorEntry(
                 code=ApiRunnerErrorCode.ERR_BUDGET_EXCEEDED,
                 message="error_max_budget_usd",
-            )
+            ),
+            *(
+                [ApiRunnerErrorEntry(code=ApiRunnerErrorCode.ERR_MODEL_ERROR)]
+                if also_failed
+                else []
+            ),
         ],
         returns=[],
     )
