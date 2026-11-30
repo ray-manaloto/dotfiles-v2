@@ -462,6 +462,55 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         for rel in ("tasks/vm/up", "tasks/pc/up", ".github/workflows/ci.yml"):
             (root / rel).unlink()
 
+        # pc:doctor must derive the expected mise from tasks/pc/up, and the skill prose is a pin site.
+        (root / "tasks" / "pc" / "doctor").write_text(
+            "[[ $(mise --version) == 2026.11.14\\ * ]]\n", encoding="utf-8"
+        )
+        assert any(
+            "tasks/pc/doctor hardcodes a mise version" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        # Exporting EXPECTED_MISE_VER without comparing it is not enough.
+        (root / "tasks" / "pc" / "doctor").write_text(
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$v\"\nexpected=$(sed MISE_VER= up)\n",
+            encoding="utf-8",
+        )
+        assert any(
+            "must compare `mise --version` to EXPECTED_MISE_VER" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        # A comment, or a missing derivation, must not satisfy the gate.
+        for body in (
+            "# [[ $(mise --version) == $EXPECTED_MISE_VER ]]\n"
+            "# printf 'export EXPECTED_MISE_VER=%q\\n' x\n"
+            "# expected=$(sed MISE_VER= up)\n",
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$x\"\n"
+            '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
+        ):
+            (root / "tasks" / "pc" / "doctor").write_text(body, encoding="utf-8")
+            assert any(
+                "must compare `mise --version` to EXPECTED_MISE_VER" in e
+                for e in doc_mod.check_mise_version_parity(root)
+            )
+        (root / "tasks" / "pc" / "doctor").write_text(
+            "expected=$(sed -n 's/^MISE_VER=//p' up)\n"
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
+            '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
+            encoding="utf-8",
+        )
+        assert not any(
+            "hardcodes" in e or "must compare" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        skill = root / "unix" / "home" / ".agents" / "skills" / "mise-bootstrap-ops"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("copy mise 2026.11.13 here\n", encoding="utf-8")
+        assert any(
+            "mise-bootstrap-ops/SKILL.md (2026.11.13)" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        (skill / "SKILL.md").unlink()
+
         # The workflow scanner reads the step's own with.version in any key order.
         scan = doc_mod._mise_action_with_version
         with_first = [
