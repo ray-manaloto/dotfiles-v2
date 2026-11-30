@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -1902,6 +1903,9 @@ def _mise_action_with_version(lines: list[str], uses_idx: int) -> str | None:
 
 
 PACKSLIP_NET_TIMEOUT = 20
+PACKSLIP_DOWNLOAD_BUDGET = (
+    30  # seconds per download; two downloads plus verify stay under 120s
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -1912,8 +1916,14 @@ def _packslip_fetch(url: str, dest: Path) -> None:
     """Download ``url`` to ``dest`` (HTTPS only); urllib/OS errors go to the caller."""
     if not url.startswith("https://"):
         raise ValueError(f"refusing non-HTTPS URL {url}")
+    deadline = time.monotonic() + PACKSLIP_DOWNLOAD_BUDGET
     with urllib.request.urlopen(url, timeout=PACKSLIP_NET_TIMEOUT) as resp:
-        dest.write_bytes(resp.read())
+        chunks: list[bytes] = []
+        while chunk := resp.read(1 << 16):
+            chunks.append(chunk)
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"download of {url} exceeded its time budget")
+    dest.write_bytes(b"".join(chunks))
 
 
 def check_packslip_mise_pin(
@@ -1985,15 +1995,24 @@ def check_packslip_mise_pin(
         / "dotfiles-v2-doctor"
     )
     try:
-        root.mkdir(parents=True, exist_ok=True)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
         binary = root / f"packslip-{packslip_ver}-{os_arch}-{packslip_sha[:12]}"
         if not binary.is_file() or _sha256_file(binary) != packslip_sha:
             tmp = binary.with_suffix(".part")
-            fetch(
-                "https://github.com/jdx/packslip/releases/download/"
-                f"{packslip_ver}/packslip-{packslip_ver}-{os_arch}",
-                tmp,
-            )
+            try:
+                fetch(
+                    "https://github.com/jdx/packslip/releases/download/"
+                    f"{packslip_ver}/packslip-{packslip_ver}-{os_arch}",
+                    tmp,
+                )
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    errors.append(
+                        f"packslip-mise-pin: packslip {packslip_ver} has no {os_arch} release asset "
+                        "(PACKSLIP_VER is wrong)"
+                    )
+                    return errors, warnings
+                raise
             if _sha256_file(tmp) != packslip_sha:
                 tmp.unlink(missing_ok=True)
                 errors.append(
@@ -2016,20 +2035,34 @@ def check_packslip_mise_pin(
                 )
                 return errors, warnings
             raise
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        http.client.HTTPException,
+    ) as exc:
         warnings.append(
             "WARNING packslip-mise-pin: skipped signer verification "
             f"(network or cache unavailable: {type(exc).__name__})"
         )
         return errors, warnings
 
-    proc = run(
-        [str(binary), "verify", str(bundle), "--pin", pin],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+    try:
+        proc = run(
+            [str(binary), "verify", str(bundle), "--pin", pin],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        warnings.append(
+            "WARNING packslip-mise-pin: skipped signer verification (packslip verify timed out)"
+        )
+        return errors, warnings
+    except OSError as exc:
+        errors.append(f"packslip-mise-pin: cannot execute pinned packslip: {exc}")
+        return errors, warnings
     head = (proc.stdout or "").splitlines()[:1]
     want = f"ok: github.com/jdx/mise {mise_ver} "
     if proc.returncode != 0:

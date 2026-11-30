@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import subprocess
 import sys
 import urllib.error
@@ -126,13 +127,65 @@ def test_malformed_or_skewed_pin_is_error(doc_mod, repo, tmp_path) -> None:
     assert any("well-formed" in e for e in errs)
 
 
-def test_real_repo_offline_parts_pass(doc_mod) -> None:
+def test_real_repo_offline_parts_pass(doc_mod, tmp_path) -> None:
     root = Path(__file__).resolve().parents[1]
 
     def down(url: str, dest: Path) -> None:
         raise urllib.error.URLError("offline")
 
     errs, _ = doc_mod.check_packslip_mise_pin(
-        root, fetch=down, run=subprocess.run, cache_dir=Path("/nonexistent-cache/x")
+        root, fetch=down, run=subprocess.run, cache_dir=tmp_path / "c"
     )
     assert errs == []
+
+
+def test_binary_404_is_error(doc_mod, repo, tmp_path) -> None:
+    def fetch(url: str, dest: Path) -> None:
+        raise urllib.error.HTTPError(url, 404, "Not Found", Message(), None)
+
+    errs, warns = doc_mod.check_packslip_mise_pin(
+        repo, fetch=fetch, run=_run(0), cache_dir=tmp_path / "c"
+    )
+    assert any("PACKSLIP_VER is wrong" in e for e in errs)
+    assert warns == []
+
+
+def test_incomplete_read_and_verify_timeout_warn(doc_mod, repo, tmp_path) -> None:
+    def partial(url: str, dest: Path) -> None:
+        raise http.client.IncompleteRead(b"x")
+
+    errs, warns = doc_mod.check_packslip_mise_pin(
+        repo, fetch=partial, run=_run(0), cache_dir=tmp_path / "c1"
+    )
+    assert errs == [] and warns
+
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired("packslip", 30)
+
+    errs, warns = doc_mod.check_packslip_mise_pin(
+        repo, fetch=_fetch_ok, run=slow, cache_dir=tmp_path / "c2"
+    )
+    assert errs == [] and any("timed out" in w for w in warns)
+
+
+def test_cached_binary_is_reused_and_poisoned_one_replaced(
+    doc_mod, repo, tmp_path
+) -> None:
+    cache = tmp_path / "c"
+    calls: list[str] = []
+
+    def fetch(url: str, dest: Path) -> None:
+        calls.append(url)
+        _fetch_ok(url, dest)
+
+    doc_mod.check_packslip_mise_pin(repo, fetch=fetch, run=_run(0), cache_dir=cache)
+    calls.clear()
+    doc_mod.check_packslip_mise_pin(repo, fetch=fetch, run=_run(0), cache_dir=cache)
+    assert all("sigstore" in u for u in calls)
+    for f in cache.glob("packslip-v*"):
+        f.write_bytes(b"poisoned")
+    calls.clear()
+    errs, _ = doc_mod.check_packslip_mise_pin(
+        repo, fetch=fetch, run=_run(0), cache_dir=cache
+    )
+    assert errs == [] and any("packslip-v1.11.5" in u for u in calls)

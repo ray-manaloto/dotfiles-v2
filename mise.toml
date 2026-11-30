@@ -188,7 +188,7 @@ hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, task
 [doctor.checks.packslip-mise-pin]
 description = "PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up is the signer of the pinned mise release (verified with the pinned packslip; warns and skips when offline)"
 run = "python3 -I -B tasks/py/doctor_checks.py packslip-mise-pin"
-timeout = "90s"
+timeout = "120s"
 hint = "Re-derive the pin with `packslip pin <packslip.sigstore.json of the mise release>` and set PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up. Details: `mise run doctor:explain packslip-mise-pin`."
 
 [doctor.checks.config-hygiene]
