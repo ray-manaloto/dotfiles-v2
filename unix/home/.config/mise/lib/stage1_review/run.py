@@ -112,10 +112,14 @@ def report_path(repo: Path, plan_id: str, out: str) -> Path:
         )
     reviews = (repo / ".planning" / plan_id / "reviews").resolve()
     raw = Path(out)
-    path = (raw if raw.is_absolute() else reviews / raw).resolve()
+    given = raw if raw.is_absolute() else reviews / raw
+    # Check the link before resolve(), which would follow it and hide it.
+    if given.is_symlink():
+        raise Fail(2, f"--out {given} is a symlink")
+    path = given.resolve()
     if path.parent != reviews or not path.name or path.name.startswith("."):
         raise Fail(2, f"--out must be a file directly under {reviews}")
-    if path.is_symlink() or path.is_dir():
+    if path.is_dir():
         raise Fail(2, f"--out {path} is a symlink or directory")
     return path
 

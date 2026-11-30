@@ -307,3 +307,13 @@ def test_the_prompt_lists_each_commit_with_its_files(repo, fake_bin):
     proc, seen = run_task(repo, fake_bin, "good")
     assert proc.returncode == 0, proc.stderr
     assert "M\ta.txt" in seen["prompt"]
+
+
+def test_a_symlinked_report_inside_reviews_is_refused(repo, fake_bin):
+    reviews = repo / ".planning" / PLAN_ID / "reviews"
+    reviews.mkdir(parents=True)
+    (reviews / "real.md").write_text("x\n")
+    (reviews / "link.md").symlink_to(reviews / "real.md")
+    proc, seen = run_task(repo, fake_bin, "good", out="link.md")
+    assert proc.returncode == 2 and "is a symlink" in proc.stderr
+    assert seen is None
