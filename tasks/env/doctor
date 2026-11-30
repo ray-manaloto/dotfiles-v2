@@ -618,9 +618,15 @@ main_checkout() {
 	dirname "$(git rev-parse --path-format=absolute --git-common-dir)"
 }
 
+# `check_mac_host skip-ok` (the `all` fan-out) prints a visible SKIPPED row on a non-Darwin runner and
+# does not fail it; an explicit `--target mac-host` still fails there, so a skip is never read as a pass.
 check_mac_host() {
 	if [[ "$(uname -s)" != Darwin ]]; then
-		fail_row "mac-host" "not probed: this runner is $(uname -s), run env:doctor on the Mac host"
+		if [[ ${1:-} == skip-ok ]]; then
+			printf 'SKIPPED %-6s  %s\n' "mac-host" "not probed: this runner is $(uname -s), run env:doctor on the Mac host"
+		else
+			fail_row "mac-host" "not probed: this runner is $(uname -s), run env:doctor on the Mac host"
+		fi
 		return
 	fi
 	local co have
@@ -736,7 +742,7 @@ all)
 	log_mac="${tmp_dir}/mac.log"
 	log_vm="${tmp_dir}/vm.log"
 
-	run_doctor_target "${log_mac_host}" check_mac_host &
+	run_doctor_target "${log_mac_host}" check_mac_host skip-ok &
 	pid_mac_host=$!
 
 	run_doctor_target "${log_pc_host}" check_pc_host &

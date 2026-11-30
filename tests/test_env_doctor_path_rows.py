@@ -109,3 +109,33 @@ def test_rows_run_beside_parity_before_the_gates() -> None:
         assert body.index("path_rows ") > parity
         gate = 'doctor_out="$(' if check == "check_container" else "tart exec -i"
         assert body.index("path_rows ") < body.index(gate)
+
+
+def _mac_host(arg: str) -> subprocess.CompletedProcess:
+    text = DOCTOR.read_text(encoding="utf-8")
+    fn = re.search(r"^check_mac_host\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL)
+    pr = re.search(r"^fail_row\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL)
+    assert fn and pr
+    script = (
+        "uname() { echo Linux; }\nfail_count=0\n"
+        + pr.group(0)
+        + fn.group(0)
+        + f"check_mac_host {arg}\necho fail_count=$fail_count\n"
+    )
+    return subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, timeout=20
+    )
+
+
+def test_mac_host_is_skipped_visibly_in_the_all_fan_out_off_darwin() -> None:
+    out = _mac_host("skip-ok").stdout
+    assert "SKIPPED mac-host" in out and "fail_count=0" in out, out
+
+
+def test_explicit_mac_host_target_still_fails_off_darwin() -> None:
+    out = _mac_host("").stdout
+    assert "FAIL  mac-host" in out and "fail_count=1" in out, out
+
+
+def test_all_fan_out_passes_skip_ok_to_the_mac_host_probe() -> None:
+    assert "check_mac_host skip-ok &" in DOCTOR.read_text(encoding="utf-8")

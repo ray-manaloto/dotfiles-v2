@@ -261,23 +261,13 @@ def is_connected(status: str | None) -> bool:
     return bool(status) and re.fullmatch(r"(?:✔\s*)?Connected", str(status)) is not None
 
 
-def _needs_signin(codex: str, pid: str) -> bool:
-    """True when `pid` lives in a remote catalog that is unreadable only for want of a ChatGPT sign-in."""
-    mp = pid.rpartition("@")[2]
-    if mp not in CODEX_REMOTE_MARKETPLACES:
-        return False
-    try:
-        _json([codex, "plugin", "list", "-m", mp, "--json"])
-    except StateError as exc:
-        return "authentication required" in str(exc)
-    return False
-
-
-def codex_state(codex: str) -> tuple[set[str], set[str]]:
+def codex_state(codex: str) -> tuple[set[str], set[str], set[str]]:
+    """(installed plugin ids, marketplace names, remote marketplaces blocked on a ChatGPT sign-in)."""
     data = _json([codex, "plugin", "marketplace", "list", "--json"])
     mps = data.get("marketplaces", []) if isinstance(data, dict) else []
     names = {str(m.get("name")) for m in mps if isinstance(m, dict)}
     installed: set[str] = set()
+    blocked: set[str] = set()
     # Remote marketplaces are absent from `marketplace list`, and the unfiltered `plugin list` omits
     # the desktop app's openai-curated, so query each marketplace by name, remote ones included.
     # The per-marketplace reads are independent, so they run concurrently.
@@ -295,6 +285,7 @@ def codex_state(codex: str) -> tuple[set[str], set[str]]:
             if mp in CODEX_REMOTE_MARKETPLACES and "authentication required" in str(
                 data
             ):
+                blocked.add(mp)
                 continue
             raise data
         if not isinstance(data, dict) or not isinstance(data.get("installed"), list):
@@ -311,7 +302,7 @@ def codex_state(codex: str) -> tuple[set[str], set[str]]:
                         or f"{p.get('name')}@{p.get('marketplaceName')}"
                     )
                 )
-    return installed, names
+    return installed, names, blocked
 
 
 def agy_archive_spec(target: object) -> tuple[str, str] | None:
@@ -569,7 +560,7 @@ def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
 
 
 def _sync_codex(spec: dict, host: dict, codex: str, state: Any) -> list[str]:
-    installed, mps = state
+    installed, mps, _blocked = state
     log: list[str] = []
     for name, src in _marketplaces(spec, host).items():
         if name not in mps:
@@ -730,7 +721,7 @@ def check(
                 if n not in state and _applies(spec, n, host)
             ]
             continue
-        have, mps = state
+        have, mps, *rest = state
         errors += [
             f"{name} marketplace missing: {m}"
             for m in _marketplaces(spec, host)
@@ -744,7 +735,9 @@ def check(
         if name == "codex":
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
             # not call the same plugin missing while that sign-in is the only thing absent.
-            missing = [p for p in missing if not _needs_signin(bins["codex"], p)]
+            # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.
+            blocked = rest[0] if rest else set()
+            missing = [p for p in missing if p.rpartition("@")[2] not in blocked]
         errors += [f"{name} plugin missing/disabled: {p}" for p in missing]
         if name == "claude" and require_connected and not plugins_only:
             errors += mcp_connection_errors(manifest, home)

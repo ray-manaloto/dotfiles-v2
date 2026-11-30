@@ -412,3 +412,54 @@ def test_pc_sync_never_overwrites_an_ignored_local_file(
     assert result.returncode not in (0, 75)
     assert (checkout / "two").read_text() == "local"
     assert git(checkout, "rev-parse", "HEAD") == before
+
+
+@pytest.mark.parametrize("which", ["pc", "vm"])
+def test_untracked_file_is_drift_and_refused_before_bootstrap(
+    tmp_path: Path, checkout: Path, which: str
+) -> None:
+    (checkout / "scratch.txt").write_text("not committed")
+    if which == "pc":
+        result = run_payload(pc_payload(), tmp_path, stubs(tmp_path, flock="exit 0"))
+    else:
+        result = vm_run(tmp_path, checkout)
+    assert result.returncode == 3 and "uncommitted" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("which", ["pc", "vm"])
+def test_git_ignored_file_is_not_drift(
+    tmp_path: Path, checkout: Path, which: str
+) -> None:
+    (checkout / ".git/info/exclude").write_text("ignored.txt\n")
+    (checkout / "ignored.txt").write_text("host-local")
+    if which == "pc":
+        result = run_payload(pc_payload(), tmp_path, stubs(tmp_path, flock="exit 0"))
+    else:
+        result = vm_run(tmp_path, checkout)
+    assert "uncommitted" not in result.stderr, result.stderr
+
+
+def test_flock_lock_ends_with_command_not_a_backgrounded_grandchild(
+    tmp_path: Path,
+) -> None:
+    first = flock_run(
+        tmp_path,
+        "t",
+        "--",
+        "sh",
+        "-c",
+        "sleep 30 >/dev/null 2>&1 </dev/null & echo $!",
+    )
+    grandchild = int(first.stdout.strip())
+    try:
+        assert first.returncode == 0
+        os.kill(grandchild, 0)  # the grandchild really outlives COMMAND
+        second = flock_run(tmp_path, "t", "--", "true")
+        assert second.returncode == 0, second.stderr
+    finally:
+        os.kill(grandchild, 9)
+
+
+def test_flock_exec_reports_a_signal_death_like_a_shell(tmp_path: Path) -> None:
+    result = flock_run(tmp_path, "t", "--", "sh", "-c", "kill -TERM $$")
+    assert result.returncode == 128 + 15

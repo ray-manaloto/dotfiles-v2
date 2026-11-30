@@ -36,7 +36,7 @@ checkout="$HOME/dev/dotfiles-v2"
 config="$HOME/.config/mise"
 if [[ -d "$checkout/.git" ]]; then
 	git -c core.hooksPath=/dev/null -C "$checkout" fetch -q origin main </dev/null
-	dirty=$(git -C "$checkout" status --porcelain --untracked-files=no </dev/null)
+	dirty=$(git -C "$checkout" status --porcelain --untracked-files=normal </dev/null)
 	if [[ -n $dirty ]]; then
 		echo "pc:sync: refusing, $checkout has uncommitted changes" >&2
 		exit 3

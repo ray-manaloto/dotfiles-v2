@@ -2297,7 +2297,7 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
         "repowise_repos",
         lambda *_args: pytest.fail("headless doctor probed Repowise repos"),
     )
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set()))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), set()))
     errs, _ = doc_mod.check_reviewer_plugins(root)
     assert "reviewer-plugins: codex marketplace missing: planning-with-files" in errs
     assert (
@@ -2341,7 +2341,7 @@ def test_reviewer_plugin_gates_match_in_sync_and_check(
     if container:
         monkeypatch.setenv("container", container)
     monkeypatch.setattr(lib, "_bin", lambda name, _h: name if name == "codex" else None)
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set()))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), set()))
     calls = []
     monkeypatch.setattr(
         lib, "_run", lambda argv, timeout=180: calls.append(argv) or (0, "")
@@ -3688,11 +3688,11 @@ def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
     orig = lib._json
     lib._json = fake_json
     try:
-        installed, names = lib.codex_state("codex")
+        installed, names, blocked = lib.codex_state("codex")
     finally:
         lib._json = orig
     assert installed == {"coderabbit@openai-curated-remote", "egm@egm"}
-    assert names == {"egm"}
+    assert names == {"egm"} and blocked == set()
     assert ["plugin", "list", "-m", "openai-curated-remote", "--json"] in calls
 
 

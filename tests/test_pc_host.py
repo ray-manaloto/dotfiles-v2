@@ -151,7 +151,7 @@ def test_sync_bootstraps_without_identity(tmp_path: Path, login_shell: str) -> N
 test "$MISE_SYSTEM_CONFIG_DIR" = "/nonexistent"
 case "$*" in
     "-c core.hooksPath=/dev/null -C $HOME/dev/dotfiles-v2 fetch -q origin main") ;;
-    "-C $HOME/dev/dotfiles-v2 status --porcelain --untracked-files=no") ;;
+    "-C $HOME/dev/dotfiles-v2 status --porcelain --untracked-files=normal") ;;
     "-C $HOME/dev/dotfiles-v2 merge-base --is-ancestor HEAD origin/main") ;;
     "-c core.hooksPath=/dev/null -C $HOME/dev/dotfiles-v2 merge --ff-only --no-overwrite-ignore origin/main") ;;
     *) echo "unexpected git $*" >&2; exit 99 ;;

@@ -2,9 +2,10 @@
 
     python3 -I -B flock_exec.py [--wait SECONDS] NAME -- COMMAND [ARG...]
 
-macOS ships no flock(1), so mutating sync tasks take `fcntl.flock` through this helper. The lock
-file descriptor is inherited across `exec`, so the lock is held for the whole life of COMMAND (and
-dies with it, even on SIGKILL) instead of only while this helper runs.
+macOS ships no flock(1), so mutating sync tasks take `fcntl.flock` through this helper. This process
+keeps the lock descriptor and runs COMMAND as a child that never inherits it (`close_fds`), so the
+lock ends with COMMAND: a backgrounded grandchild that outlives it cannot keep the lock. SIGINT,
+SIGTERM and SIGHUP are forwarded to COMMAND. The lock still dies with this helper, even on SIGKILL.
 
 Exit status: COMMAND's own status once it ran; 75 (EX_TEMPFAIL) when another holder keeps the lock
 past --wait (default 0: fail at once); 2 for a bad invocation.
@@ -17,6 +18,8 @@ import fcntl
 import math
 import os
 import re
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -30,7 +33,7 @@ def lock_path(name: str) -> Path:
 
 
 def acquire(name: str, wait: float) -> int:
-    """Open the lock file and take LOCK_EX; return the inheritable fd, or -1 when still busy."""
+    """Open the lock file and take LOCK_EX; return the (non-inheritable) fd, or -1 when still busy."""
     path = lock_path(name)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -45,7 +48,6 @@ def acquire(name: str, wait: float) -> int:
                 return -1
             time.sleep(min(0.2, remaining))
         else:
-            os.set_inheritable(fd, True)
             return fd
 
 
@@ -69,10 +71,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return BUSY
     try:
-        os.execvp(cmd[0], cmd)
+        child = subprocess.Popen(cmd, close_fds=True)
     except OSError as exc:
         sys.stderr.write(f"flock_exec: cannot run {cmd[0]}: {exc}\n")
         return 127
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda signum, _frame: child.send_signal(signum))
+    rc = child.wait()
+    return 128 - rc if rc < 0 else rc  # a signal death reads as 128+N, like a shell
 
 
 if __name__ == "__main__":
