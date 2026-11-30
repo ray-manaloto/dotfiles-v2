@@ -43,4 +43,13 @@ field: rerun with `--pipeline-revision <sha>` (`df86a0d` for the historical
 cache); the request digest verifies the choice and the pin is then recorded.
 Only the review pipeline files are pinned; a change to the replay code itself
 still shows up as a request digest mismatch.
+
+The severity floor is an evaluation parameter, not a request input (Decisions
+bodies do not contain it), so it is read from this checkout's live `repo.json`
+even under a pin, which can predate `triage_min_severity`. Replay calls the
+pinned `triage.select` by its own signature: a revision whose `select` takes
+four arguments is called with four and the floor is applied replay-side to the
+cached scores. An arity mismatch fails `finish` (`PipelineApiMismatch`) instead
+of reading as an unavailable triage, and `finish` also fails when triage was
+unavailable for every row that had changed-line candidates.
 The committed report predates the per-repo floor.

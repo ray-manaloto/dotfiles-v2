@@ -15,6 +15,7 @@ import triage
 from filelock import FileLock
 from grade import (
     PayloadMismatch,
+    PipelineApiMismatch,
     grade,
     grade_context,
     production_floor,
@@ -111,6 +112,8 @@ def analyze(
         eligible_ids = {item["id"] for item in eligible}
         counts["changed_line_candidates"] += len(eligible)
         floor = production_floor(row["repo"])
+        if eligible:
+            counts["production_triage_attempted"] += 1
         try:
             scores, accepted = production_scores(
                 cache,
@@ -180,6 +183,13 @@ def analyze(
             prior.append(item["claim"][:80])
             counts["graded_with_follow_up_sources"] += context
             counts[f"raw_grade_{label}"] += 1
+    attempted = counts["production_triage_attempted"]
+    if attempted and counts["production_triage_unavailable"] == attempted:
+        raise RuntimeError(
+            f"Production triage was unavailable for all {attempted} rows that had changed-line candidates; "
+            "the report would show an empty threshold grid. Check the pinned pipeline revision and the "
+            "cached Decisions responses."
+        )
     return counts, graded, records
 
 
@@ -335,7 +345,7 @@ if __name__ == "__main__":
         main()
     except (OSError, RuntimeError, review.ReviewError, *review.MALFORMED_ERRORS) as exc:
         # Provider response payloads and subprocess stderr can contain private evidence.
-        if type(exc) in (RuntimeError, PayloadMismatch):
+        if type(exc) in (RuntimeError, PayloadMismatch, PipelineApiMismatch):
             LOGGER.error("replay_failed", reason=str(exc))
         else:
             LOGGER.error("replay_failed", error_type=type(exc).__name__)
