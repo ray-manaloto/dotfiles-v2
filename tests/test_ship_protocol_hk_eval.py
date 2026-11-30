@@ -1,0 +1,40 @@
+"""ship-protocol doctor check reads the evaluated pre-push hook, not hk.pkl text."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+from tasks_py_loader import load_module
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE = '  ["review-receipts"] = new Step {'
+
+
+def _run(tmp_path: Path, hk_text: str) -> list[str]:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for entry in ROOT.iterdir():
+        if entry.name not in {"hk.pkl", ".git"}:
+            (repo / entry.name).symlink_to(entry)
+    (repo / "hk.pkl").write_text(hk_text)
+    mod = load_module("doctor_checks")
+    errors, _ = mod.check_ship_protocol(repo)
+    return [e for e in errors if "pre-push" in e]
+
+
+def test_real_hk_pkl_has_the_gate(tmp_path: Path) -> None:
+    assert _run(tmp_path, (ROOT / "hk.pkl").read_text()) == []
+
+
+def test_step_name_only_in_a_comment_is_rejected(tmp_path: Path) -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    assert GATE in text
+    hollow = text.replace(
+        GATE, '  // ["review-receipts"] "--check-push"\n  ["x-review"] = new Step {', 1
+    )
+    errors = _run(tmp_path, hollow)
+    assert errors, "a comment must not satisfy the gate"
