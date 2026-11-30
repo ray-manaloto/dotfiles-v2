@@ -30,7 +30,7 @@ if [ "$T" -ge 90 ]; then echo x >> $st; else rm -f $st; fi
 [ "$CF" -eq 0 ] && add "<4>WARN chipset fan at 0 RPM"
 [ "$N" -gt 70 ] && add "<4>WARN NVMe at $N C"
 [ "$V" -gt 100 ] && add "<4>WARN VRM at $V C"
-[ -n "${NVME_MEDIA_ERRORS_BASELINE:-}" ] || add "<4>WARN /etc/disk-health.conf has no NVME_MEDIA_ERRORS_BASELINE: media_errors unchecked"
+[ -n "${NVME_MEDIA_ERRORS_BASELINE:-}" ] || add "<4>WARN /etc/disk-health.conf lacks the media-error baseline key: media_errors unchecked"
 [ -n "${NVME_MEDIA_ERRORS_BASELINE:-}" ] && [ "$ME" -gt "$NVME_MEDIA_ERRORS_BASELINE" ] && add "<3>ERR NVMe media_errors rose to $ME (baseline $NVME_MEDIA_ERRORS_BASELINE in /etc/disk-health.conf): plan a drive replacement"
 [ -n "$W" ] && printf "%s" "$W"
 

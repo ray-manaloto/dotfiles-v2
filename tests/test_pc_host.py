@@ -520,7 +520,8 @@ def test_disk_health_declarations() -> None:
     assert "--cap-add SYS_RAWIO --cap-add SYS_ADMIN" in unit
     assert "--security-opt no-new-privileges" in unit
     # A missing baseline must warn, not silently skip the media_errors alert.
-    assert "has no NVME_MEDIA_ERRORS_BASELINE" in (ASSETS / "hw-watch").read_text()
+    # The wording must not contain ERR or CRIT: hw-watch pages urgent on those substrings.
+    assert "lacks the media-error baseline key" in (ASSETS / "hw-watch").read_text()
     assert re.search(r"scrutiny:v\d+\.\d+\.\d+-omnibus@sha256:[0-9a-f]{64}", unit)
     smartd = [
         line
