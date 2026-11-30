@@ -4770,23 +4770,183 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
     )
     live = [
         f"reviewer-plugins: {e}"
-        for e in lib.check(manifest, home, plugins_only=plugins_only)
+        for e in lib.check(
+            manifest, home, require_connected=False, plugins_only=plugins_only
+        )
     ]
     if live:
         live.append(
             "reviewer-plugins: run `mise run bootstrap:reviewer-plugins` to sync plugins"
         )
-        if not plugins_only:
-            live.append(
-                "reviewer-plugins: sign in via Claude /mcp -> <server> -> Authenticate"
-            )
         return live, ""
     if plugins_only:
         return [], "applicable harness plugin checks passed"
     return (
         [],
-        "applicable harness plugin, Claude MCP and Repowise checks passed",
+        "applicable harness plugin and Repowise checks passed (Claude MCP sign-in: see reviewer-plugins-auth)",
     )
+
+
+def check_reviewer_plugins_auth(repo_root: Path) -> tuple[list[str], str]:
+    """Advisory: declared Claude plugin MCPs that need interactive `/mcp` sign-in on this host.
+
+    Sign-in is a per-host owner action no agent can perform, so a permanent "Needs authentication"
+    is a warning (shown by doctor:matrix and `doctor:explain`), never a doctor failure. Manifest
+    drift, missing plugins and an unguarded Repowise stay failures in `reviewer-plugins`.
+    """
+    if _live_host_skipped():
+        return [], _skip_reason("Claude MCP sign-in not probed")
+    home = Path.home()
+    if (
+        sys.platform != "darwin"
+        or (home / ".config" / "dotfiles-v2" / "vm-env.sh").is_file()
+    ):
+        return [], "Claude MCP sign-in is only probed on the Mac host"
+    try:
+        lib = _load_reviewer_plugins_lib(repo_root)
+        manifest = lib.load_manifest(
+            repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+        )
+    except (OSError, ImportError, ValueError) as exc:  # fmt: skip
+        return [f"reviewer-plugins-auth: cannot load manifest/lib: {exc}"], ""
+    warnings = [
+        f"reviewer-plugins-auth: {e}" for e in lib.mcp_connection_errors(manifest, home)
+    ]
+    if warnings:
+        warnings.append(
+            "reviewer-plugins-auth: owner action: in Claude Code run /mcp -> <server> -> Authenticate"
+        )
+    return warnings, "every declared Claude plugin MCP is Connected"
+
+
+# A pin in the main checkout has no legitimate long life: every plan lives in a `worktree:new`
+# worktree, and the pinned plan is injected into every prompt run from the main checkout. Same-day
+# PR cycles are normal here, so 2 days of silence means the task ended or was abandoned; it is
+# tighter than the 3-day `worktree-stale` window because a stale pin costs context on every prompt.
+MAIN_PLAN_PIN_STALE_DAYS = 2
+_PLAN_DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}-")
+_PLAN_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _on_first_parent_chain(repo: Path, branch: str, ref: str) -> bool:
+    """True when the branch tip is on ``ref``'s first-parent chain (never diverged).
+
+    Fails closed: any git error or empty answer returns True, so no "landed" warning is raised.
+    """
+    try:
+        tip = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", branch],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        chain = subprocess.run(
+            ["git", "-C", str(repo), "rev-list", "--first-parent", ref],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except OSError, subprocess.SubprocessError:
+        return True
+    if (
+        tip.returncode
+        or chain.returncode
+        or not tip.stdout.strip()
+        or not chain.stdout.strip()
+    ):
+        return True
+    return tip.stdout.strip() in chain.stdout.split()
+
+
+def _git_ok(repo: Path, *args: str) -> bool:
+    try:
+        return (
+            subprocess.run(
+                ["git", "-C", str(repo), *args],
+                capture_output=True,
+                check=False,
+                timeout=15,
+            ).returncode
+            == 0
+        )
+    except OSError, subprocess.SubprocessError:
+        return False
+
+
+def _main_plan_pin(main_root: Path) -> str | None:
+    try:
+        data = tomllib.loads(
+            (main_root / "mise.local.toml").read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):  # fmt: skip
+        return None
+    env = data.get("env")
+    pin = env.get("PLAN_ID") if isinstance(env, dict) else None
+    return pin.strip() if isinstance(pin, str) and pin.strip() else None
+
+
+def check_main_checkout_plan_pin(
+    repo_root: Path, *, now: float | None = None
+) -> tuple[list[str], str]:
+    """Warn-only: the main checkout's git-ignored `mise.local.toml` must not pin a dead PLAN_ID.
+
+    The planning-with-files UserPromptSubmit hook injects the pinned plan into every prompt, and
+    agents work in `worktree:new` worktrees, never on main, so a pin left there keeps feeding a
+    finished or abandoned plan to every session. Flags a pin whose plan dir is missing, untouched
+    for MAIN_PLAN_PIN_STALE_DAYS days, or whose slug names a `wt/*` branch already merged.
+    """
+    if _live_host_skipped():
+        return [], _skip_reason("main checkout plan pin not probed (live host check)")
+    main_root = _main_checkout_root(repo_root)
+    pin = _main_plan_pin(main_root)
+    if pin is None:
+        return [], "the main checkout pins no PLAN_ID"
+    reasons: list[str] = []
+    plan_dir = main_root / ".planning" / pin
+    if not _PLAN_SLUG.fullmatch(pin) or not plan_dir.is_dir():
+        reasons.append(f".planning/{pin}/ does not exist")
+    else:
+        try:
+            mtimes = [p.stat().st_mtime for p in plan_dir.rglob("*") if p.is_file()]
+            newest = max(mtimes, default=plan_dir.stat().st_mtime)
+        except OSError:
+            newest = None  # plan files changed mid-scan: advisory only, never fail
+        if newest is not None:
+            age_days = ((time.time() if now is None else now) - newest) / 86400
+            if age_days > MAIN_PLAN_PIN_STALE_DAYS:
+                reasons.append(
+                    f"its plan files are {int(age_days)} days old (limit {MAIN_PLAN_PIN_STALE_DAYS})"
+                )
+    slug = _PLAN_DATE_PREFIX.sub("", pin)
+    branch = f"refs/heads/wt/{slug}"
+    if _PLAN_SLUG.fullmatch(slug) and _git_ok(
+        main_root, "rev-parse", "-q", "--verify", branch
+    ):
+        # Landed = merged with a merge commit (the repo's --merge flow): the tip is an ancestor of main
+        # but off its first-parent chain. A fresh commit-less branch sits on that chain, so it never
+        # matches; squash or fast-forward merges are missed (a false negative, never a false alarm).
+        for ref in ("refs/remotes/origin/main", "refs/heads/main"):
+            if _git_ok(
+                main_root, "merge-base", "--is-ancestor", branch, ref
+            ) and not _on_first_parent_chain(main_root, branch, ref):
+                reasons.append(f"worktree branch wt/{slug} already landed")
+                break
+    if not reasons:
+        return [], f"main checkout pins active plan {pin}"
+    return [
+        f"main-checkout-plan-pin: {main_root.name}/mise.local.toml pins PLAN_ID={pin}: "
+        + "; ".join(reasons)
+        + ". The planning hook injects it into every prompt. Clear it: delete the PLAN_ID line from "
+        "mise.local.toml in the main checkout (agents never pin a plan there; use "
+        "`mise run worktree:new <slug>`)"
+        + (
+            f", then archive the plan: mv .planning/{pin} .planning/.archive/"
+            if _PLAN_SLUG.fullmatch(pin) and plan_dir.is_dir()
+            else ""
+        )
+    ], ""
 
 
 _CA_PROBE = (
@@ -5006,6 +5166,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mise-doctor-clean")
     sub.add_parser("host-hygiene")
     sub.add_parser("reviewer-plugins")
+    sub.add_parser("reviewer-plugins-auth")
+    sub.add_parser("main-checkout-plan-pin")
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("board-pc-only")
@@ -5184,6 +5346,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)
+    if args.cmd in ("reviewer-plugins-auth", "main-checkout-plan-pin"):
+        # Warn-only (like roadmap-drift): exit 0 so a host-auth or stale-pin note never fails doctor.
+        warn_check = (
+            check_reviewer_plugins_auth
+            if args.cmd == "reviewer-plugins-auth"
+            else check_main_checkout_plan_pin
+        )
+        warnings, msg = warn_check(repo_root)
+        for warning in warnings:
+            sys.stdout.write(f"WARN  {warning}\n")
+        if not warnings:
+            sys.stdout.write(f"{args.cmd}: {msg}\n")
+        return 0
     if args.cmd == "mcp-policy":
         errs, msg = check_mcp_policy(repo_root)
         return _report("mcp-policy", errs, msg)

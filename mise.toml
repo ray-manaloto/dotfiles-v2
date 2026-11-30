@@ -542,10 +542,26 @@ timeout = "120s"
 hint = "Run `mise run host:trust`. See docs/harness-trust.md. Details: `mise run doctor:explain harness-trust`."
 
 [doctor.checks.reviewer-plugins]
-description = "Applicable user plugins match the manifest, Claude plugin MCPs are Connected, and Repowise Bash rewriting is disabled"
+description = "Applicable user plugins match the manifest and Repowise Bash rewriting is disabled (Claude MCP sign-in is the advisory reviewer-plugins-auth)"
 run = "python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
-timeout = "420s"
-hint = "Run `mise run bootstrap:reviewer-plugins` (and `mise run repowise:guard`), then in Claude Code run /mcp -> <server> -> Authenticate. Details: `mise run doctor:explain reviewer-plugins`."
+timeout = "240s"
+hint = "Run `mise run bootstrap:reviewer-plugins` (and `mise run repowise:guard`). Details: `mise run doctor:explain reviewer-plugins`."
+
+# Advisory tier (mise has no native warn severity; a check only passes or fails): exits 0 so an
+# owner-only `/mcp` sign-in never fails doctor, and `mise doctor project` hides a passing check's
+# output. doctor:matrix and `mise run doctor:explain reviewer-plugins-auth` print the WARN lines.
+[doctor.checks.reviewer-plugins-auth]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): declared Claude plugin MCPs are Connected on this Mac host (needs interactive /mcp sign-in)"
+run = "python3 -I -B tasks/py/doctor_checks.py reviewer-plugins-auth"
+timeout = "300s"
+hint = "In Claude Code run /mcp -> <server> -> Authenticate. Details: `mise run doctor:explain reviewer-plugins-auth`."
+
+# Warn-only like worktree-stale. The check resolves the main checkout from any worktree.
+[doctor.checks.main-checkout-plan-pin]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the main checkout's mise.local.toml does not pin a PLAN_ID whose plan is missing, over 2 days old, or already landed"
+run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
+timeout = "30s"
+hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
 
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy"

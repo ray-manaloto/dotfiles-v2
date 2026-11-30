@@ -1,8 +1,11 @@
 """Grade raw candidates using bounded, screened follow-up evidence."""
 
+import functools
 import hashlib
+import importlib.util
+import inspect
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 import review
@@ -20,8 +23,37 @@ VERDICTS = {
 }
 
 
+# This checkout's live policy. Cache-only phases import review.py from the #251 pinned revision, whose
+# repo.json can predate #241's triage_min_severity, so the floor is never read from the pinned module.
+LIVE_PIPELINE = Path(__file__).resolve().parents[3] / ".github/openai-review"
+LIVE_POLICY = LIVE_PIPELINE / "repo.json"
+
+
+def live_policy():
+    """Validate LIVE_POLICY with the live pipeline's own loader; `import repo_config` would load the pin's copy."""
+    return _load_policy(LIVE_POLICY)
+
+
+@functools.cache
+def _load_policy(path):
+    spec = importlib.util.spec_from_file_location(
+        "live_repo_config", LIVE_PIPELINE / "repo_config.py"
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError(
+            f"Cannot load the live repository policy loader under {LIVE_PIPELINE}"
+        )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.load_repo_config(path)
+
+
 class PayloadMismatch(RuntimeError):
     """A cached result cannot be attributed to the current request."""
+
+
+class PipelineApiMismatch(PayloadMismatch):
+    """The pinned pipeline's `triage.select` cannot be called the way replay calls it (a programming error)."""
 
 
 def decisions(
@@ -66,11 +98,11 @@ def decisions(
 def production_floor(repo):
     """The Decisions severity floor production posts at for repo (#241's per-repo floor).
 
-    This checkout's repo.json is dotfiles-v2's own policy, so its `triage_min_severity` applies only to
+    This checkout's live repo.json is dotfiles-v2's own policy, so its `triage_min_severity` applies only to
     REPOS[0]; every other replayed repository uses the shared default, like a repo.json without the key.
     """
     if repo == REPOS[0]:
-        return review.REPO_CONFIG.get("triage_min_severity", triage.MIN_SEVERITY)
+        return live_policy().get("triage_min_severity", triage.MIN_SEVERITY)
     return triage.MIN_SEVERITY
 
 
@@ -101,7 +133,24 @@ def production_scores(
         )
         return result
 
-    accepted = triage.select(findings, patches, key, send, min_severity)
+    floor = triage.MIN_SEVERITY if min_severity is None else min_severity
+    # `triage.select` grew `min_severity` in #241; a #251-pinned older revision takes four arguments. Bind
+    # the signature first so an arity mismatch fails loudly instead of looking like a malformed response.
+    signature = inspect.signature(triage.select)
+    named = signature.parameters.get("min_severity")
+    takes_floor = (
+        named is not None and named.kind is not inspect.Parameter.POSITIONAL_ONLY
+    )
+    arguments = (findings, patches, key, send)
+    keywords = {"min_severity": floor} if takes_floor else {}
+    try:
+        signature.bind(*arguments, **keywords)
+    except TypeError as exc:
+        raise PipelineApiMismatch(
+            f"The pinned review pipeline's triage.select{signature} does not accept "
+            f"the arguments replay passes: {exc}"
+        ) from None
+    accepted = triage.select(*arguments, **keywords)
     scores = {}
     for finding in findings:
         identifier = finding["id"]
@@ -109,6 +158,16 @@ def production_scores(
         severity = captured[f"{identifier}_severity"]
         if predicate["type"] != "refusal" and severity["type"] != "refusal":
             scores[identifier] = (predicate["probability"], severity["score"])
+    if not takes_floor:
+        # The pinned select applies its own hardcoded floor, so apply today's per-repo floor replay-side
+        # (select above already validated the answer set). Same predicate as triage.partition's posted list.
+        accepted = [
+            finding
+            for finding in findings
+            if finding["id"] in scores
+            and scores[finding["id"]][0] >= triage.MIN_PROBABILITY
+            and scores[finding["id"]][1] >= floor
+        ]
     return scores, {finding["id"] for finding in accepted}
 
 

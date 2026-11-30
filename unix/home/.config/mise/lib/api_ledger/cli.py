@@ -182,12 +182,11 @@ def run_cmd(
         for s, h in old.items():
             signal.signal(s, h)
 
-    # Trust a cost report only from a child that ran and exited cleanly; otherwise charge the budget.
-    reported = (
-        read_settle_report(settle_file)
-        if child is not None and exit_code == 0
-        else None
-    )
+    # Trust a cost report as-is only from a child that ran and exited cleanly. A failed child is
+    # charged the budget, unless its report is higher: that can only raise the charge, never lower it.
+    reported = read_settle_report(settle_file) if child is not None else None
+    if reported is not None and exit_code != 0 and not reported > budget_usd:
+        reported = None
     with contextlib.suppress(OSError):
         settle_file.unlink(missing_ok=True)
     if child is None:
@@ -222,6 +221,22 @@ def run_cmd(
         }
     )
     log.info("api_run_settled", outcome=outcome)
+    overrun = round(actual - budget_usd, 6)
+    if overrun > 0:
+        # The true cost is recorded (never clamped), so the pool can pass its cap by the overrun;
+        # a caller whose budget does not cover its worst case must raise its floor.
+        log.warning(
+            "api_run_overrun",
+            pool=pool,
+            run_id=run_id,
+            budget_usd=budget_usd,
+            actual_usd=round(actual, 6),
+            overrun_usd=overrun,
+        )
+        sys.stderr.write(
+            f"WARNING api:run: {pool.value} run {run_id[:8]} settled ${actual:.4f}, "
+            f"over its ${budget_usd:.4f} reservation by ${overrun:.4f}\n"
+        )
     _emit(outcome, json_out)
     if not json_out:
         sys.stderr.write(

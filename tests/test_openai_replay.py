@@ -609,3 +609,264 @@ def test_pin_heals_content_corrupted_materialisation(
     (directory / "review.py").write_text("tampered\n", encoding="utf-8")
 
     assert pin.digest(pin.resolve(root, cache)) == first["digest"]
+
+
+def regrade_summary():
+    """A re-grade where the 0.0 floor recovers one more defect than the 1.0 baseline."""
+    usage = {"input_tokens": 1, "output_tokens": 1}
+    row = {"luna": "defect", "verdict": "defect", "completed": True, "usage": usage}
+    return {
+        "rows": [
+            {**row, "selected": True, "baseline": True},
+            {**row, "selected": True, "baseline": False},
+            {**row, "selected": False, "baseline": False, "verdict": "incorrect"},
+        ],
+        "total_rejected": 1,
+        "seed": "fixture",
+        "estimate": 0,
+        "thresholds": {"proposed": [0.85, 0.0], "baseline": [0.85, 1.0]},
+    }
+
+
+@pytest.mark.parametrize(
+    ("floors", "adopted", "pending"),
+    [
+        (
+            {"dotfiles-v2": 0.0, "knowledge-base-v2": 1.0},
+            ["dotfiles-v2"],
+            ["knowledge-base-v2"],
+        ),
+        (
+            {"dotfiles-v2": 0.0, "knowledge-base-v2": 0.0},
+            ["dotfiles-v2", "knowledge-base-v2"],
+            [],
+        ),
+        (
+            {"dotfiles-v2": 1.0, "knowledge-base-v2": 1.0},
+            [],
+            ["dotfiles-v2", "knowledge-base-v2"],
+        ),
+    ],
+)
+def test_recommendation_reflects_each_repository_floor(
+    replay_modules, monkeypatch, floors, adopted, pending
+):
+    """The re-grade's severity proposal is reported against each repo's live floor, not as stale advice."""
+    reporting = importlib.import_module("reporting")
+    monkeypatch.setattr(
+        reporting, "production_floor", lambda repo: floors[repo.rsplit("/", 1)[1]]
+    )
+    graded = [("defect", 0.9, 0.0, True, 0.0)]
+    text = "\n".join(reporting.independent_section(regrade_summary(), graded))
+    section = text.split("### Severity floor recommendation", 1)[1]
+    assert "Revised recommendation" not in text
+    for name in adopted:
+        assert f"{name} already posts at severity floor 0.0" in section
+    for name in pending:
+        assert f"{name} still posts at severity floor 1.0" in section
+    if pending:
+        assert "lower `triage_min_severity` to `0.0`" in section
+    else:
+        assert "No floor change is pending" in section
+
+
+def test_production_floor_reads_the_live_policy_not_the_pinned_pipeline(
+    replay_modules, monkeypatch
+):
+    """Under a #251 pin the pipeline's repo.json can predate #241; the floor is today's policy."""
+    inputs, grade, *_ = replay_modules
+    # A pre-#241 pinned pipeline: its repo_config has no triage_min_severity.
+    monkeypatch.setattr(grade.review, "REPO_CONFIG", {"decline_channel": "artifact"})
+    live = json.loads(grade.LIVE_POLICY.read_text())["triage_min_severity"]
+    assert grade.production_floor(inputs.REPOS[0]) == live == 0.0
+    assert grade.production_floor(inputs.REPOS[1]) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ({"triage_min_severity": 2.0}, 2.0),
+        ({}, 1.0),
+        ({"triage_min_severity": True}, ValueError),
+    ],
+)
+def test_production_floor_is_decided_by_the_live_policy_file(
+    replay_modules, monkeypatch, tmp_path, override, expected
+):
+    inputs, grade, *_ = replay_modules
+    policy = json.loads(grade.LIVE_POLICY.read_text())
+    policy.pop("triage_min_severity", None)
+    path = tmp_path / "repo.json"
+    path.write_text(json.dumps({**policy, **override}))
+    monkeypatch.setattr(grade, "LIVE_POLICY", path)
+    if expected is ValueError:
+        with pytest.raises(ValueError, match="triage_min_severity"):
+            grade.production_floor(inputs.REPOS[0])
+    else:
+        assert grade.production_floor(inputs.REPOS[0]) == expected
+
+
+def _decisions_send(answers):
+    def send(_url, _key, *, body):
+        return {"answers": answers(body)}
+
+    return send
+
+
+def _scripted_answers(probability, severity):
+    def answers(body):
+        out = []
+        for question in body["questions"]:
+            name = question["name"]
+            if question["type"] == "predicate":
+                out.append(
+                    {"name": name, "type": "predicate", "probability": probability}
+                )
+            else:
+                out.append({"name": name, "type": "score", "score": severity})
+        return out
+
+    return answers
+
+
+def _four_arg_select(monkeypatch, grade):
+    """A #251-pinned pre-#241 triage.select: four arguments, hardcoded MIN_SEVERITY (1.0)."""
+    real = grade.triage.partition
+
+    def select(findings, patches, key, send):
+        return [f for f in real(findings, patches, key, send)[0]]
+
+    monkeypatch.setattr(grade.triage, "select", select)
+
+
+def test_production_scores_applies_the_floor_replay_side_for_a_four_argument_select(
+    replay_modules, monkeypatch, tmp_path
+):
+    _, grade, *_ = replay_modules
+    _four_arg_select(monkeypatch, grade)
+    monkeypatch.setattr(
+        grade,
+        "decisions",
+        lambda cache, key, rid, body, **kw: {
+            "answers": _scripted_answers(0.9, 0.5)(body)
+        },
+    )
+    findings = [{"id": "F1", "file": "a.py", "line": 1, "claim": "c"}]
+    # Severity 0.5: below the pinned 1.0 floor, above today's 0.0 floor.
+    _, at_zero = grade.production_scores(
+        tmp_path, None, "r", findings, [], min_severity=0.0
+    )
+    _, at_one = grade.production_scores(
+        tmp_path, None, "r", findings, [], min_severity=1.0
+    )
+    assert at_zero == {"F1"}
+    assert at_one == set()
+
+
+def test_production_scores_passes_the_floor_to_a_current_select(
+    replay_modules, monkeypatch, tmp_path
+):
+    _, grade, *_ = replay_modules
+    monkeypatch.setattr(
+        grade,
+        "decisions",
+        lambda cache, key, rid, body, **kw: {
+            "answers": _scripted_answers(0.9, 0.5)(body)
+        },
+    )
+    findings = [{"id": "F1", "file": "a.py", "line": 1, "claim": "c"}]
+    _, accepted = grade.production_scores(
+        tmp_path, None, "r", findings, [], min_severity=0.0
+    )
+    assert accepted == {"F1"}
+
+
+def test_an_incompatible_select_signature_fails_loudly(
+    replay_modules, monkeypatch, tmp_path
+):
+    _, grade, *_ = replay_modules
+    monkeypatch.setattr(grade.triage, "select", lambda findings, patches: [])
+    with pytest.raises(grade.PipelineApiMismatch, match="does not accept"):
+        grade.production_scores(tmp_path, None, "r", [], [], min_severity=0.0)
+
+
+def test_analyze_fails_when_triage_is_unavailable_for_every_attempted_row(
+    replay_modules, monkeypatch, tmp_path
+):
+    inputs, *_ = replay_modules
+    run = importlib.import_module("run")
+    patch = "@@ -0,0 +1 @@\n+x = 1\n"
+    rows = [
+        {
+            "id": "0-1",
+            "repo": inputs.REPOS[0],
+            "data": json.dumps([{"path": "a.py", "patch": patch}]),
+        }
+    ]
+    candidate = {"id": "F1", "file": "a.py", "line": 1, "claim": "c"}
+    monkeypatch.setattr(
+        run, "batch_reviews", lambda requests, result: ({"0-1": {}}, {"0-1"})
+    )
+    monkeypatch.setattr(run, "candidates_for", lambda output, schema: [dict(candidate)])
+
+    def unavailable(*args, **kwargs):
+        raise KeyError("missing")
+
+    monkeypatch.setattr(run, "production_scores", unavailable)
+    monkeypatch.setattr(run, "grade", lambda *a, **k: ("defect", False))
+    with pytest.raises(RuntimeError, match="unavailable for all 1 rows"):
+        run.analyze(tmp_path, None, rows, [], {}, {"status": "incomplete"})
+
+
+def test_analyze_reports_partial_triage_unavailability(
+    replay_modules, monkeypatch, tmp_path
+):
+    inputs, *_ = replay_modules
+    run = importlib.import_module("run")
+    patch = "@@ -0,0 +1 @@\n+x = 1\n"
+    data = json.dumps([{"path": "a.py", "patch": patch}])
+    rows = [{"id": f"0-{n}", "repo": inputs.REPOS[0], "data": data} for n in (1, 2)]
+    candidate = {"id": "F1", "file": "a.py", "line": 1, "claim": "c"}
+    monkeypatch.setattr(
+        run,
+        "batch_reviews",
+        lambda requests, result: ({"0-1": {}, "0-2": {}}, {"0-1", "0-2"}),
+    )
+    monkeypatch.setattr(run, "candidates_for", lambda output, schema: [dict(candidate)])
+
+    def scores(cache, key, row_id, *args, **kwargs):
+        if row_id == "0-1":
+            raise KeyError("missing")
+        return {"F1": (0.9, 0.0)}, {"F1"}
+
+    monkeypatch.setattr(run, "production_scores", scores)
+    monkeypatch.setattr(run, "grade", lambda *a, **k: ("defect", False))
+    counts, *_ = run.analyze(tmp_path, None, rows, [], {}, {"status": "incomplete"})
+    assert counts["production_triage_unavailable"] == 1
+
+
+@pytest.mark.parametrize(
+    ("named", "expected_kwargs"),
+    [(False, {}), (True, {"min_severity": 0.0})],
+)
+def test_production_scores_passes_the_floor_by_keyword_only_when_named(
+    replay_modules, monkeypatch, tmp_path, named, expected_kwargs
+):
+    _, grade, *_ = replay_modules
+    seen = []
+    if named:
+
+        def select(findings, patches, key, send, *, min_severity=None):
+            seen.append({"min_severity": min_severity})
+            return []
+
+    else:
+
+        def select(findings, patches, key, send, **kw):
+            seen.append(dict(kw))
+            return []
+
+    monkeypatch.setattr(grade.triage, "select", select)
+    _, accepted = grade.production_scores(tmp_path, None, "r", [], [], min_severity=0.0)
+    assert seen == [expected_kwargs]
+    assert accepted == set()
