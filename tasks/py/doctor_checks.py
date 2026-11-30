@@ -2545,6 +2545,135 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     return errors
 
 
+_APT_PIN_KEY_RE = re.compile(r"^apt:([a-z0-9][a-z0-9+.-]+)(?::(amd64|arm64))?$")
+_APT_UPSTREAM_VER_RE = re.compile(r"^[0-9][A-Za-z0-9.+~:-]*$")
+_APT_REVISION_VER_RE = re.compile(r"^[A-Za-z0-9.+~]+$")
+_APT_ARCH_OS = {"amd64": "linux/x64", "arm64": "linux/arm64"}
+
+
+_APT_MAX_EPOCH = 2147483647
+
+
+def _is_exact_apt_version(ver: str) -> bool:
+    if not isinstance(ver, str) or not ver or ver.lower() == "latest":
+        return False
+    if any(ch.isspace() for ch in ver):
+        return False
+    epoch, sep, rest = ver.partition(":")
+    if sep:
+        if not epoch or not (epoch.isascii() and epoch.isdigit()):
+            return False
+        norm_epoch = epoch.lstrip("0") or "0"
+        if len(norm_epoch) > 10 or int(norm_epoch) > _APT_MAX_EPOCH:
+            return False
+    else:
+        rest = ver
+    if not rest:
+        return False
+    upstream, rev_sep, revision = rest.rpartition("-")
+    if rev_sep:
+        if not revision or _APT_REVISION_VER_RE.fullmatch(revision) is None:
+            return False
+    else:
+        upstream = rest
+    if _APT_UPSTREAM_VER_RE.fullmatch(upstream) is None:
+        return False
+    return not (not sep and ":" in upstream)
+
+
+def check_container_apt_pins(repo_root: Path) -> list[str]:
+    """Fail if any `apt:*` entry in `config.container*.toml` uses `latest` or non-exact values."""
+    mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    cfg_files = sorted(mise_dir.glob("config.container*.toml"))
+    if not cfg_files:
+        return [
+            "container-apt-pins: no unix/home/.config/mise/config.container*.toml files found"
+        ]
+
+    errors: list[str] = []
+    for cfg_file in cfg_files:
+        rel = cfg_file.relative_to(repo_root).as_posix()
+        try:
+            cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"container-apt-pins: {rel}: invalid TOML ({exc})")
+            continue
+
+        bootstrap = cfg_data.get("bootstrap")
+        if bootstrap is None:
+            continue
+        if not isinstance(bootstrap, dict):
+            errors.append(f"container-apt-pins: {rel}: [bootstrap] must be a table")
+            continue
+        packages = bootstrap.get("packages")
+        if packages is None:
+            continue
+        if not isinstance(packages, dict):
+            errors.append(
+                f"container-apt-pins: {rel}: [bootstrap.packages] must be a table"
+            )
+            continue
+
+        seen_pkg_arches: dict[str, set[str | None]] = {}
+        for raw_key, spec in packages.items():
+            key = str(raw_key)
+            if not key.startswith("apt:"):
+                continue
+            key_m = _APT_PIN_KEY_RE.fullmatch(key)
+            if key_m is None:
+                errors.append(
+                    f"container-apt-pins: {rel}: invalid apt key {key!r}; expected 'apt:<pkg>' or 'apt:<pkg>:(amd64|arm64)'"
+                )
+                continue
+            pkg, arch = key_m.group(1), key_m.group(2)
+            seen_pkg_arches.setdefault(pkg, set()).add(arch)
+
+            if isinstance(spec, str):
+                if arch is not None:
+                    errors.append(
+                        f"container-apt-pins: {rel}: arch-qualified {key!r} must use an inline table with os = {_APT_ARCH_OS[arch]!r}"
+                    )
+                elif not _is_exact_apt_version(spec):
+                    errors.append(
+                        f"container-apt-pins: {rel}: {key!r} uses non-exact version {spec!r}; run `mise run deps:apt-pin`"
+                    )
+            elif isinstance(spec, dict):
+                extra_keys = set(spec) - {"version", "os"}
+                if extra_keys:
+                    errors.append(
+                        f"container-apt-pins: {rel}: {key!r} has unsupported inline-table keys {sorted(extra_keys)}"
+                    )
+                raw_ver = spec.get("version")
+                if not isinstance(raw_ver, str) or not _is_exact_apt_version(raw_ver):
+                    errors.append(
+                        f"container-apt-pins: {rel}: {key!r} uses missing or non-exact version {raw_ver!r}; run `mise run deps:apt-pin`"
+                    )
+                if arch is not None:
+                    expected_os = _APT_ARCH_OS[arch]
+                    os_val = spec.get("os")
+                    valid_os = os_val == expected_os or os_val == [expected_os]
+                    if not valid_os:
+                        errors.append(
+                            f"container-apt-pins: {rel}: arch-qualified {key!r} must set os = {expected_os!r} (got {os_val!r})"
+                        )
+                elif "os" in spec:
+                    errors.append(
+                        f"container-apt-pins: {rel}: unqualified {key!r} cannot carry an `os` filter; use arch-qualified `{key}:amd64` / `{key}:arm64`"
+                    )
+            else:
+                errors.append(
+                    f"container-apt-pins: {rel}: unsupported declaration type for {key!r}"
+                )
+
+        for pkg, arches in sorted(seen_pkg_arches.items()):
+            if None in arches and len(arches) > 1:
+                errors.append(
+                    f"container-apt-pins: {rel}: package {pkg!r} mixes plain `apt:{pkg}` and arch-qualified entries"
+                )
+
+    return errors
+
+
 def _strip_merge_target(target_key: str) -> str:
     """Resolve `~/.path/to/file.json/subkey` -> `.path/to/file.json`."""
     rel = target_key[2:] if target_key.startswith("~/") else target_key
@@ -5484,6 +5613,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("roadmap-drift")
     sub.add_parser("mise-version-parity")
     sub.add_parser("config-hygiene")
+    sub.add_parser("container-apt-pins")
     p_audit = sub.add_parser("mise-audit-fixable")
     p_audit.add_argument("--json-file", type=Path, required=True)
     p_audit.add_argument("--rc", type=int, default=0)
@@ -5590,6 +5720,12 @@ def main(argv: list[str] | None = None) -> int:
             "config-hygiene",
             check_config_hygiene(repo_root),
             "configs and programs.json clean",
+        )
+    if args.cmd == "container-apt-pins":
+        return _report(
+            "container-apt-pins",
+            check_container_apt_pins(repo_root),
+            "all apt:* entries in config.container*.toml use exact pins",
         )
     if args.cmd == "mise-audit-fixable":
         err_text = (

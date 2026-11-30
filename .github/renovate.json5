@@ -119,6 +119,19 @@
     },
     {
       customType: "regex",
+      description: 'Updates per-arch apt pins ("apt:<pkg>:<arch>" = { version = "<version>", os = "..." } under [bootstrap.packages]) in the container mise configs via the deb datasource',
+      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/config\\.container[^/]*\\.toml$/"],
+      datasourceTemplate: "deb",
+      versioningTemplate: "deb",
+      depTypeTemplate: "apt-{{arch}}",
+      // Default registry is the Ubuntu archive (ports.ubuntu.com for arm64, archive.ubuntu.com for amd64); LLVM packages override it below.
+      registryUrlTemplate: '{{#if (equals arch "arm64")}}https://ports.ubuntu.com/ubuntu-ports?suite=stonking-updates&components=main,universe&binaryArch=arm64{{else}}https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64{{/if}}',
+      matchStrings: [
+        '(?:^|\\n)[ \\t]*"apt:(?<depName>[^":]+):(?<arch>amd64|arm64)"[ \\t]*=[ \\t]*\\{[^\\n}]*\\bversion[ \\t]*=[ \\t]*"(?<currentValue>[^"]+)"[^\\n}]*\\}',
+      ],
+    },
+    {
+      customType: "regex",
       description: 'Updates apt pins ("apt:<pkg>" = "<version>" under [bootstrap.packages]) in the container mise configs via the deb datasource',
       managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/config\\.container[^/]*\\.toml$/"],
       datasourceTemplate: "deb",
@@ -179,6 +192,18 @@
       matchPackageNames: ["ubuntu"],
       matchUpdateTypes: ["major", "minor"],
       automerge: false,
+    },
+    {
+      description: "Override binaryArch to arm64 for apt-arm64 LLVM pins so per-arch splits look up against the arm64 index (keep matchPackageNames and suite synced with the apt.llvm.org rule above).",
+      matchDatasources: ["deb"],
+      matchDepTypes: ["apt-arm64"],
+      matchPackageNames: [
+        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly)(-|$)/",
+      ],
+      registryUrls: [
+        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute&components=main&binaryArch=arm64",
+      ],
+      enabled: true,
     },
   ],
 }
