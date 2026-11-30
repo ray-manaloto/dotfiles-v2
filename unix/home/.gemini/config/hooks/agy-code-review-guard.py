@@ -209,22 +209,41 @@ REVIEW_DISPOSITION_RE = re.compile(
     re.IGNORECASE,
 )
 REVIEW_DEFERRED_RE = re.compile(
-    r"\b(?:defer(?:red)?|follow-?up|won['']?t[- ]?fix|will not fix)\b", re.IGNORECASE
+    r"\b(?:defer(?:s|red|ring)?|follow[- ]?ups?|won['\u2019]?t[- ]?fix|will not (?:be )?fix(?:ed)?)\b",
+    re.IGNORECASE,
+)
+# `none deferred`, `Deferred: 0`, `Follow-up: none`, `no follow-up`: a deferral word that negates itself.
+REVIEW_DEFER_NEGATED_RE = re.compile(
+    r"\b(?:none|no|nothing|zero|0)\s+\w{0,12}\s*$|^\W*(?:0|none|nothing|n/?a|nil|no)\b",
+    re.IGNORECASE,
 )
 
 
-def _finding_key(line: str, cut: int | None = None) -> str:
-    """Match key for a finding across rounds: its text before the disposition, minus severity and punctuation."""
+def _finding_key(line: str, cut: int | None = None, end: int | None = None) -> str:
+    """Match key for a finding across rounds: its text before the disposition, minus severity and punctuation.
+
+    With `end` (the end of a leading deferral marker such as `Deferred:`), the text after it is the key when
+    nothing but severity words precedes the marker.
+    """
     text = re.sub(r"[*_`]", "", line)
     if cut is None:
         disposition = REVIEW_DISPOSITION_RE.search(text)
         cut = disposition.start() if disposition else len(text)
-    text = re.sub(_REVIEW_SEV_WORD + r"|[^a-z0-9]+", " ", text[:cut].lower())
-    return " ".join(text.split())
+
+    def norm(chunk: str) -> str:
+        chunk = re.sub(_REVIEW_SEV_WORD + r"|[^a-z0-9]+", " ", chunk.lower())
+        return " ".join(chunk.split())
+
+    key = norm(text[:cut])
+    if not key and end is not None:
+        disposition = REVIEW_DISPOSITION_RE.search(text)
+        key = norm(text[end : disposition.start() if disposition else len(text)])
+    return key
 
 
 REVIEW_CLOSED_ANYWHERE_RE = re.compile(
-    r"\bfixed\s+(?:in\s+)?`?[0-9a-f]{7,40}\b|\brejected:", re.IGNORECASE
+    r"\b(?:fixed|addressed|resolved)\b[^\n]{0,30}?\b[0-9a-f]{7,40}\b|\brejected:|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b",
+    re.IGNORECASE,
 )
 REVIEW_OPEN_RE = re.compile(
     r"^\s*(?:>\s*)?(?:[-*+]\s+)?[*_]*Open CRITICAL/HIGH/MEDIUM[*_\s]*:[*_\s]*(\d{1,6})\b",
@@ -1082,11 +1101,15 @@ def _check_review_findings(
             unknown_shas.append((idx + 1, disposition.group("sha")))
     early_heading: str | None = None
     early_level = 0
+    deferred_scope_level = 0
+    fixed_earlier_keys: list[str] = []
     for idx in range(last_start):
         earlier = lines[idx]
         if REVIEW_OPEN_RE.match(earlier):
             early_heading = None
+            deferred_scope_level = 0
             continue
+        in_deferred_scope = False
         if REVIEW_HEADING_RE.match(earlier):
             sev_head = REVIEW_HEADING_SEV_RE.match(earlier)
             level = len(earlier.lstrip().split(" ", 1)[0])
@@ -1094,17 +1117,40 @@ def _check_review_findings(
                 early_heading, early_level = sev_head.group(1).lower(), level
             elif early_heading and level <= early_level:
                 early_heading = None
+            if deferred_scope_level and level <= deferred_scope_level:
+                deferred_scope_level = 0
+            if REVIEW_DEFERRED_RE.search(earlier):
+                deferred_scope_level = level
+        elif deferred_scope_level:
+            in_deferred_scope = True
         plain = re.sub(r"[*_`]", "", earlier)
+        if REVIEW_DISPOSITION_RE.search(plain) or REVIEW_CLOSED_ANYWHERE_RE.search(
+            plain
+        ):
+            fixed_earlier_keys.append(_finding_key(earlier))
         deferral = REVIEW_DEFERRED_RE.search(plain)
-        if (
-            not deferral
-            or REVIEW_DISPOSITION_RE.search(plain)
+        marker_end = None
+        if deferral:
+            before = plain[: deferral.start()]
+            after = plain[deferral.end() : deferral.end() + 14]
+            if REVIEW_DEFER_NEGATED_RE.search(before) or REVIEW_DEFER_NEGATED_RE.search(
+                after
+            ):
+                deferral = None
+            else:
+                marker_end = deferral.end()
+        if not (deferral or in_deferred_scope) or (
+            REVIEW_DISPOSITION_RE.search(plain)
             or REVIEW_CLOSED_ANYWHERE_RE.search(plain)
-            or not re.search(r"\w", plain[: deferral.start()])
         ):
             continue
         sevs = _line_severities(earlier, early_heading) & REVIEW_IMPORTANT
-        key = _finding_key(earlier, deferral.start())
+        key = _finding_key(earlier, deferral.start() if deferral else None, marker_end)
+        marker_led = deferral is not None and not _finding_key(
+            earlier, deferral.start()
+        )
+        if marker_led and any(f and f in key for f in fixed_earlier_keys):
+            continue  # a `Follow-up:` note about a finding already fixed/rejected above
         if sevs and (not key or key not in closed_keys):
             undisposed.append((idx + 1, sorted(sevs)[0], earlier.strip()))
     if unknown_shas:

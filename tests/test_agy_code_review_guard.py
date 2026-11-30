@@ -1451,3 +1451,49 @@ def test_review_report_wontfix_spellings_stay_open(word: str) -> None:
     text = f"{_REPORT_HEAD}## Round 1\n- [high] foo bar -- {word}: x\n## Round 2\nNo findings.\n{_OPEN0}"
     with pytest.raises(RuntimeError, match=r"without a trailing"):
         guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "- Deferred: [high] race in y",
+        "- DEFERRED (high): race in y",
+        "- Deferred (High): race in y",
+        "### High\n- Deferred: race in y",
+        "### High\n- Follow-up: race in y",
+        "### High\n- **Deferred** race in y",
+        "### Deferred\n- [high] race in y",
+        "- [high] race in y -- follow up later",
+        "- [high] race in y -- deferring to next PR",
+        "- [high] race in y -- defers to follow-ups",
+        "- [high] race in y -- will not be fixed",
+    ],
+)
+def test_review_report_marker_led_and_spelled_deferrals_stay_open(
+    earlier: str,
+) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    with pytest.raises(RuntimeError, match=r"without a trailing"):
+        guard._check_review_findings("r.md", text)
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "- [high] race in y -- fixed by abc1234; follow-up test added",
+        "- [high] race in y -- fixed in commit abc1234 (no follow-up needed)",
+        "- [high] race in y -- addressed in abc1234; follow-up: none",
+        "- [high] race in y; follow-up commit abc1234 fixes it",
+        "Summary: 1 high, 2 medium; none deferred",
+        "Summary: 1 high fixed, deferred nothing; no follow-up.",
+        "Deferred 0 high findings",
+        "- Follow-up: none (high risk avoided)",
+    ],
+)
+def test_review_report_fixed_or_negated_earlier_mentions_are_not_deferrals(
+    earlier: str,
+) -> None:
+    guard = _load_guard()
+    text = f"{_REPORT_HEAD}## Round 1\n{earlier}\n## Round 2\nNo findings.\n{_OPEN0}"
+    guard._check_review_findings("r.md", text)
