@@ -85,6 +85,13 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_inherited_doctor_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    # DOTFILES_DOCTOR_SCOPE=repo belongs on the `mise doctor project` command line only. Inherited from a shell
+    # that exported it, it flips host-scope assertions and failed 14 tests (#332). Tests that need it set it.
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_home(
     request: pytest.FixtureRequest,
     tmp_path_factory: pytest.TempPathFactory,
