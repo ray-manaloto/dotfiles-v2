@@ -1,6 +1,6 @@
 #!/usr/bin/env -S usage exec bash
 # shellcheck shell=bash
-#MISE description="Preview or apply pc's system files, services and firewall (mise bootstrap --only files,services,firewall) from the clean checkout, never restarting runner slots"
+#MISE description="Preview or apply pc's system files, services and firewall (mise bootstrap --only files,services,firewall,linux-systemd-units) from the clean checkout, never restarting runner slots"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 #USAGE flag "--dry-run" help="Describe the task without connecting"
 #USAGE flag "--apply" help="Apply after the preview; without it the task only previews"
@@ -22,7 +22,7 @@ mode=preview
 allow="${usage_allow_runner_change:-false}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 if [[ ${usage_dry_run:-false} == true ]]; then
-	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) mise bootstrap --only files then services,firewall (linux,pc) and reload-or-restart only the changed non-runner units; fail if any gha-slot ActiveEnterTimestamp moved"
+	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall,linux-systemd-units, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) mise bootstrap --only files then services,firewall and changed systemd user units (linux,pc) and reload-or-restart only the changed non-runner units; fail if any gha-slot ActiveEnterTimestamp moved"
 	exit 0
 fi
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -80,15 +80,21 @@ cd "$HOME"
 helper="$lock_dir/pc_system_apply.py"
 printf '%s' "$helper_b64" | base64 -d >"$helper"
 plan_json="$lock_dir/apply-system.plan.json"
+units_json="$lock_dir/apply-system.units.json"
 classify_flags=()
 [[ $allow == true ]] && classify_flags+=(--allow-runner-change)
 
 plan() {
 	# `plan -J` prints the report even when a resource is unknown; the classifier refuses what it cannot read.
 	mise bootstrap plan -J </dev/null >"$plan_json" 2>"$lock_dir/apply-system.plan.err" || true
+	if ! mise bootstrap linux systemd-units status --json </dev/null >"$units_json"; then
+		echo "pc:apply-system: could not read systemd user unit status" >&2
+		rc=12
+		return
+	fi
 	rc=0
 	# local-python-ok: this heredoc runs on pc over ssh, where the stdlib /usr/bin/python3 is the interpreter
-	"${PC_APPLY_PYTHON:-/usr/bin/python3}" -I -B "$helper" classify "$plan_json" ${classify_flags[@]+"${classify_flags[@]}"} >"$lock_dir/apply-system.decision" || rc=$?
+	"${PC_APPLY_PYTHON:-/usr/bin/python3}" -I -B "$helper" classify "$plan_json" "$units_json" ${classify_flags[@]+"${classify_flags[@]}"} >"$lock_dir/apply-system.decision" || rc=$?
 	cat "$lock_dir/apply-system.decision"
 }
 slot_units() { systemctl list-units --plain --no-legend --all 'gha-slot@*' | awk '{print $1}' | grep -E '^gha-slot@.+\.service$' || true; }
@@ -219,8 +225,8 @@ echo "--- mise bootstrap plan (declared vs on disk) ---"
 rc=0
 plan
 decision=$rc
-echo "--- mise bootstrap --only files,services,firewall --dry-run ---"
-mise bootstrap --only files,services,firewall --dry-run </dev/null 2>&1 | grep -E '^(would |mise bootstrap:|mise WARN)' || true
+echo "--- mise bootstrap --only files,services,firewall,linux-systemd-units --dry-run ---"
+mise bootstrap --only files,services,firewall,linux-systemd-units --dry-run </dev/null 2>&1 | grep -E '^(would |mise bootstrap:|mise WARN)' || true
 if ((decision == 12)); then
 	echo "pc:apply-system: the plan could not be read; see $lock_dir/apply-system.plan.err" >&2
 	exit 6
@@ -283,6 +289,9 @@ mise bootstrap --only files --yes </dev/null || {
 if ((files_ok)); then
 	sudo -n systemctl daemon-reload </dev/null || apply_rc=$?
 	mise bootstrap --only services,firewall --yes </dev/null || apply_rc=$?
+	if grep -q '^CHANGE [^ ]* linux-systemd-unit:' "$lock_dir/apply-system.decision"; then
+		mise bootstrap --only linux-systemd-units --yes </dev/null || apply_rc=$?
+	fi
 	# After a failed files stage a unit may be half written, so nothing is restarted onto it (the entries
 	# stay queued in $pending_file for the next successful files stage).
 	for u in $(pending); do

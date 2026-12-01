@@ -588,6 +588,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
 timeout = "30s"
 hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
 
+# Warn-only like main-checkout-plan-pin.
+[doctor.checks.host-dns]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the system resolver answers a stable name within 3s; on failure names the culprit (Tailscale MagicDNS 100.100.100.100) with load average"
+run = "python3 -I -B tasks/py/doctor_checks.py host-dns"
+timeout = "30s"
+hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscale if pegged. Details: `mise run doctor:explain host-dns`."
+
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"

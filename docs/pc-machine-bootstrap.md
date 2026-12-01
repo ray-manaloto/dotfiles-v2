@@ -83,9 +83,10 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
    `origin/main`, requires `~/.config/mise` linked to that checkout, and exits 4 when pc is offline.
    It never advances the checkout; run `pc:sync` first to pick up a merged change.
 2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
-   the `--only files,services,firewall --dry-run` output. Without `--apply` it stops here.
+   user-unit drift from `mise bootstrap linux systemd-units status --json` and the
+   `--only files,services,firewall,linux-systemd-units --dry-run` output. Without `--apply` it stops here.
 3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch
-   and hw-heartbeat units, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
+   and hw-heartbeat units, the agents-secrets service and timer, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
    service or firewall resource (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
    `acu-trial`, docker, CDI, anything new) is runner-affecting: it is refused unless
    `--allow-runner-change` is passed, and then the task checks every `pc-x86-*` runner container for a
@@ -97,7 +98,8 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
    check and the stop completing is cancelled by the stop; it never runs beside the apply. A classifier
    crash or unknown exit code also refuses (exit 6).
 4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
-   `--only services,firewall`. Files do not notify services, so the task itself runs
+   `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
+   This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
    `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
    (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). Restarts are queued in
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
