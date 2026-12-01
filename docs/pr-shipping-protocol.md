@@ -139,6 +139,7 @@ ambiguous and has produced live settings without owner approval.
 6. **Merge** after `pr:ship` prints READY: re-run `hk check --all` on that exact head with a clean tree, then
    `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
    allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
+   **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
    `mise run pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
    from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the
    worktree's `mise.local.toml`, ahead of the environment); PR head, required checks and `MERGEABLE` (a short bounded re-read while GitHub says

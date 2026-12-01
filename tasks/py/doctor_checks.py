@@ -4567,6 +4567,28 @@ def check_agentsview_pc_only() -> tuple[list[str], str]:
     )
 
 
+def check_agents_config_links(home: Path | None = None) -> tuple[list[str], str]:
+    """No dangling symlink under ~/.config/agents (an orphan from a retired managed dotfile entry)."""
+    if home is None:
+        if (
+            os.environ.get("CI")
+            or os.environ.get("DOTFILES_DOCTOR_SCOPE", "full") == "repo"
+        ):
+            return [], "skipped (live host check; CI or DOTFILES_DOCTOR_SCOPE=repo)"
+        home = Path.home()
+    root = home / ".config" / "agents"
+    if not root.is_dir():
+        return [], "~/.config/agents is absent"
+    errors = [
+        f"agents-config-links: ~/.config/agents/{p.relative_to(root)} is a dangling symlink "
+        f"(target {os.readlink(p)}); the canonical file is ~/.agents/AGENTS.md. Remove it with "
+        f"`rm ~/.config/agents/{p.relative_to(root)}` (owner approval)"
+        for p in sorted(root.rglob("*"))
+        if p.is_symlink() and not p.exists()
+    ]
+    return errors, "no dangling symlinks under ~/.config/agents"
+
+
 def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     """Managed Claude settings (repo) and the live host keep /ship, /steward and feature-flag fetching, and keep claude.ai connectors off."""
     errors: list[str] = []
@@ -5792,6 +5814,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-model-routing")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
+    sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
@@ -6027,6 +6050,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agentsview-pc-only":
         errs, msg = check_agentsview_pc_only()
         return _report("agentsview-pc-only", errs, msg)
+    if args.cmd == "agents-config-links":
+        errs, msg = check_agents_config_links()
+        return _report("agents-config-links", errs, msg)
     if args.cmd == "gate-baseline":
         version = args.hk_version or _pinned_hk_version(repo_root)
         if not version:

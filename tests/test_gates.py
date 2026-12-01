@@ -4116,3 +4116,16 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     )
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert errors == []
+
+
+def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (tmp_path / "good.md").write_text("x", encoding="utf-8")
+    (root / "ok.md").symlink_to(tmp_path / "good.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert errs == []
+    (root / "AGENTS.md").symlink_to(tmp_path / "missing" / "AGENTS.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0] and "dangling" in errs[0]

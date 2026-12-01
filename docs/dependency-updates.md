@@ -33,7 +33,7 @@ re-add a rule the preset covers; change the preset instead.
    pending check blocks it). `lockFileMaintenance` follows the same schedule and
    merge path.
 4. **Target sync.** Merging updates the repo only. Rolling the new pins onto the
-   Day-1 targets (`pc`, `mac`, `vm`) is `env:converge` (coming); until it lands,
+   Day-1 targets (`pc`, `mac`, `vm`) is `env:converge` (planned, not shipped: no such task exists yet); until it lands,
    `container:up` / `container:sync` and `vm:up` / `vm:sync` apply them.
 
 ## What is covered
@@ -132,8 +132,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   [renovatebot/renovate#48216](https://github.com/renovatebot/renovate/pull/48216)
   (SHA512 `InRelease` support) is open. Until `#48216` ships in the Renovate
   release in use, **`mise run deps:apt-pin`** (run on demand today, and intended
-  to be invoked by the external scheduled update pipeline tracked in the
-  `update-egm` plan) is the bump path.
+  manual today; a scheduled workflow is tracked in worktree slug
+  `apt-pin-schedule`) is the bump path.
   Once `#48216` ships, remove the Ubuntu-disabled `packageRules` entry in
   [`.github/renovate.json5`](../.github/renovate.json5) so Renovate bumps
   Ubuntu archive pins automatically too.
