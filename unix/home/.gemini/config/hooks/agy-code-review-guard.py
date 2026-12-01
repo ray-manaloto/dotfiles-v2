@@ -1985,24 +1985,11 @@ def _stack_push_process() -> bool:
     default_data = home / ".local/share"
     data = Path(os.environ.get("XDG_DATA_HOME") or default_data)
     extension = data / "gh/extensions/gh-stack/gh-stack"
-    if not extension.is_file():
+    if not data.is_absolute() or not extension.is_file():
         return False
     pid = os.getppid()
     child_is_git = False
     try:
-        if data != default_data:
-            # A caller can choose XDG_DATA_HOME. Authenticate that executable
-            # against the account's installed mise lock, outside the PR tree.
-            # The system Python running this hook predates tomllib.
-            lock = (home / ".config/mise/mise.lock").read_text(encoding="utf-8")
-            hashes = re.findall(
-                r'^\[tools\."github:github/gh-stack"\."platforms\.[^"\n]+"\]\s*\n'
-                r'checksum = "sha256:([0-9a-f]{64})"$',
-                lock,
-                re.MULTILINE,
-            )
-            if not data.is_absolute() or _sha256_file(extension) not in hashes:
-                return False
         for _ in range(32):
             if pid <= 1:
                 return False
@@ -2021,6 +2008,18 @@ def _stack_push_process() -> bool:
             # Linux comm is a short name; /proc exposes the executable path.
             exe = Path(f"/proc/{pid}/exe") if sys.platform == "linux" else Path(row[1])
             if child_is_git and exe.resolve() == extension.resolve():
+                # Authenticate the running executable against the account's
+                # installed lock, including at the default extension path.
+                # The system Python running this hook predates tomllib.
+                lock = (home / ".config/mise/mise.lock").read_text(encoding="utf-8")
+                hashes = re.findall(
+                    r'^\[tools\."github:github/gh-stack"\."platforms\.[^"\n]+"\]\s*\n'
+                    r'checksum = "sha256:([0-9a-f]{64})"$',
+                    lock,
+                    re.MULTILINE,
+                )
+                if _sha256_file(exe) not in hashes:
+                    return False
                 argv = subprocess.check_output(
                     ["/bin/ps", "-ww", "-p", str(pid), "-o", "args="],
                     text=True,
@@ -2087,19 +2086,31 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
             local_ref != remote_ref
             or not remote_ref.startswith("refs/heads/wt/")
             or ZERO_SHA_RE.match(local_sha)
-            or (
-                not ZERO_SHA_RE.match(remote_sha)
-                and _git_output(
-                    repo_root, "merge-base", "--is-ancestor", remote_sha, local_sha
-                )[0]
-                != 0
-            )
         ):
             rc = 1
             lines.append(
                 f"review-receipts: REFUSED {remote_ref}: stacks may only create or fast-forward matching wt/* refs"
             )
             continue
+        if via_stack and not ZERO_SHA_RE.match(remote_sha):
+            ancestry, _ = _git_output(
+                repo_root, "merge-base", "--is-ancestor", remote_sha, local_sha
+            )
+            if ancestry:
+                rc = 1
+                shallow = (
+                    _git_output(repo_root, "rev-parse", "--is-shallow-repository")[
+                        1
+                    ].strip()
+                    == "true"
+                )
+                reason = (
+                    "cannot verify ancestry; fetch the remote branch or deepen a shallow checkout and retry"
+                    if ancestry != 1 or shallow
+                    else "stacks may only fast-forward existing wt/* refs"
+                )
+                lines.append(f"review-receipts: REFUSED {remote_ref}: {reason}")
+                continue
         if not remote_ref.startswith("refs/heads/wt/") or ZERO_SHA_RE.match(local_sha):
             continue
         name = remote_ref[len("refs/heads/") :]

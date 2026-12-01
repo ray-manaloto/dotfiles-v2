@@ -896,6 +896,21 @@ def finish(args) -> int:
         return run(argv, cwd=cwd)
 
     if not merged:
+        if args.base != "main":
+            # REST exposes native stack membership and the current target in one read.
+            current = gh_json(["api", f"repos/{repo['name']}/pulls/{args.pr}"])
+            if current.get("stack") is not None:
+                raise Fail(
+                    "linked upper PR: a native stack merge includes lower PRs. "
+                    "Coordinate gh stack unstack with the stack owner, confirm the "
+                    "parent and re-ship each standalone PR before finishing."
+                )
+            if (
+                current.get("state") != "open"
+                or (current.get("base") or {}).get("ref") != args.base
+                or (current.get("head") or {}).get("sha") != args.sha
+            ):
+                raise Fail("upper PR head, base or state changed before merge; re-ship")
         step(
             merge_argv(args.pr, repo["name"], args.sha),
             label=f"sanctioned merge of #{args.pr}",

@@ -40,7 +40,8 @@ checkout, so never use it. A harness without an Agent tool (codex, agy) runs
 reviewer; either way the reviewer is read-only and not the implementer. The brief to the reviewer carries:
 
 - the worktree path, the diff `git -C <worktree> diff <base-ref>...HEAD`, and the goal. Use
-  `origin/main` for a main-targeting PR. For an upper layer use `refs/remotes/origin/wt/<parent>`
+  `origin/main` for a main-targeting PR. For an upper layer, fetch its published parent first with
+  `git fetch origin refs/heads/wt/<parent>:refs/remotes/origin/wt/<parent>`. Use `refs/remotes/origin/wt/<parent>`
   and pass that exact ref to `mise run review:stage1 --base <base-ref>`;
 - a ban on checkout, switch, edits, commits, pushes and any `cd` into the main checkout;
 - a request to probe behaviour by running things where that is safe;

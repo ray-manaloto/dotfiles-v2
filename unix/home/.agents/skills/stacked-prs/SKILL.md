@@ -35,9 +35,10 @@ Done when `gh stack view` lists every layer in order, bottom to top.
 
 - `gh stack submit --auto` pushes all layers atomically and opens one PR per layer, linked as a Stack on GitHub
   (new PRs are drafts; add `--open` for ready-for-review).
-- After a review fix on a lower layer: `gh stack bottom` (or `down`), commit, `gh stack rebase`, `gh stack push`.
-- After a layer merges: `gh stack sync --prune` fetches, fast-forwards trunk, rebases the rest, pushes, and deletes merged
-  local branches.
+- On dotfiles-v2, ship a lower-layer fix, fetch origin, then merge its published branch into each affected upper
+  branch in order. Review, verify and ship each resulting head against its parent. This preserves fast-forward pushes.
+- For unpublished layers, `gh stack rebase` can update a local stack. After a layer merges in dotfiles-v2,
+  fast-forward its parent and repeat the parent's review and shipping gates.
 - `gh stack rebase` stops on conflict (exit 3): resolve, `git add`, `gh stack rebase --continue`; `--abort` restores
   every branch.
 
@@ -58,10 +59,13 @@ to that layer.
 | `pr:ship`             | Ship the bottom layer normally. Ship each upper layer with `--base wt/<parent>` after fetching its published parent. Wait for READY on each PR. |
 | `pr:finish` / `pr:land` | For an upper PR, supply the same `--base wt/<parent>`. Finish verifies the expected head and parent and defers main-checkout cleanup. Main-targeting PRs use the regular land path. |
 
-On dotfiles-v2, merge through `pr:finish`. When an upper PR merges into its parent, the parent head changes.
+On dotfiles-v2, publish ordinary parent-targeting PRs through `pr:ship`, then merge each through `pr:finish`.
+`gh stack submit` creates a native linked stack. GitHub merges a linked upper together with its lower PRs.
+Finishing a linked upper requires coordinating `gh stack unstack` with the owner and re-shipping the standalone PRs.
+When an upper PR merges into its parent, the parent head changes.
 Fetch it, fast-forward the parent worktree and repeat its review, verification and shipping gates before merging it.
 The installed `gh stack push` and `gh stack submit` commands can create or fast-forward matching `wt/*`
-refs. The pre-push hook checks every outgoing code head's receipts and report. Rewriting a published layer is refused.
+refs. The pre-push hook checks every outgoing code head's receipts and report and refuses rewrites through those stack commands.
 
 ## Pitfalls
 
