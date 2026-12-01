@@ -328,6 +328,7 @@ esac""",
             "XDG_STATE_HOME": str(tmp_path / "state"),
             "PATH": f"{bindir}:{os.environ['PATH']}",
             "PC_APPLY_PYTHON": python,
+            "PC_APPLY_SLOT_RETRY_SLEEP": "0",
         },
     )
     return result, calls.read_text().splitlines()
@@ -350,7 +351,7 @@ def test_apply_restarts_only_changed_units_that_were_active(
         "mise bootstrap --only files --yes",
         "systemctl daemon-reload",
         "mise bootstrap --only services,firewall --yes",
-        "systemctl reload-or-restart smartd.service",
+        "systemctl reload-or-restart -- smartd.service",
     ]
     assert "applied; plan is clean" in result.stdout
 
@@ -392,11 +393,8 @@ def test_runner_change_with_flag_and_idle_slots_applies_without_restarting_runne
     assert "idle" in result.stdout
     assert not [c for c in calls if "restart" in c]
     # Admission is closed by draining the slot units around the apply, and reopened afterwards.
-    assert calls[0:2] == [
-        "systemctl stop gha-slot@glaze.service",
-        "systemctl stop gha-slot@dotfiles.service",
-    ]
-    assert calls.index("mise bootstrap --only files --yes") > 1
+    assert calls[0] == "systemctl stop gha-slot@glaze.service gha-slot@dotfiles.service"
+    assert calls.index("mise bootstrap --only files --yes") == 1
     assert calls[-2:] == [
         "systemctl start gha-slot@glaze.service",
         "systemctl start gha-slot@dotfiles.service",
@@ -583,7 +581,7 @@ def test_restarts_still_run_when_the_services_stage_fails(
 ) -> None:
     result, calls = run_apply(tmp_path, fail_services=True)
     assert result.returncode == 9, result.stderr
-    assert "systemctl reload-or-restart smartd.service" in calls
+    assert "systemctl reload-or-restart -- smartd.service" in calls
 
 
 def test_first_install_of_a_protected_unit_needs_only_the_flag(
@@ -642,7 +640,7 @@ def test_runner_apply_drains_slots_and_restores_them_when_a_stage_fails(
     stops = [i for i, c in enumerate(calls) if c.startswith("systemctl stop ")]
     starts = [i for i, c in enumerate(calls) if c.startswith("systemctl start ")]
     last_mise = max(i for i, c in enumerate(calls) if c.startswith("mise "))
-    assert len(stops) == 2 and len(starts) == 2
+    assert len(stops) == 1 and len(starts) == 2
     assert max(stops) < calls.index("mise bootstrap --only files --yes")
     assert min(starts) > last_mise
 
@@ -673,7 +671,7 @@ def test_failed_files_stage_keeps_restarts_queued_for_the_next_apply(
     assert queue.read_text().split() == ["smartd.service"]
     result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
     assert result.returncode == 0, result.stderr
-    assert "systemctl reload-or-restart smartd.service" in calls
+    assert "systemctl reload-or-restart -- smartd.service" in calls
     assert queue.read_text().strip() == ""
 
 
@@ -686,5 +684,19 @@ def test_a_failed_restart_stays_queued_until_it_succeeds(
     assert queue.read_text().split() == ["smartd.service"]
     result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
     assert result.returncode == 0, result.stderr
-    assert "systemctl reload-or-restart smartd.service" in calls
+    assert "systemctl reload-or-restart -- smartd.service" in calls
+    assert queue.read_text().strip() == ""
+
+
+def test_a_dead_queued_unit_is_dropped_instead_of_wedging_every_apply(
+    tmp_path: Path, host: Path
+) -> None:
+    state = tmp_path / "state/dotfiles-v2"
+    state.mkdir(parents=True)
+    queue = state / "apply-system.pending-restarts"
+    queue.write_text("--evil.service\nsmartd.service\n")
+    result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
+    assert result.returncode == 0, result.stderr
+    assert "systemctl reload-or-restart -- smartd.service" in calls
+    assert not [c for c in calls if "evil" in c]
     assert queue.read_text().strip() == ""

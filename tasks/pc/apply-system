@@ -102,30 +102,36 @@ active_slot_units() {
 	awk '$3 == "active" || $3 == "activating" || $3 == "reloading" || $3 == "deactivating" {print $1}' <<<"$listing" | grep -E '^gha-slot@.+\.service$' || true
 }
 slots_busy=0
+slots_hard=0
+checked_units=()
 check_slots() {
 	local names c rc name u inv_ok=1 matched
-	local -a containers=() units=() claimed=()
+	local -a containers=() units=()
 	slots_busy=0
+	slots_hard=0
 	if ! names=$(docker ps --format '{{.Names}}' </dev/null); then
 		echo "slot check: docker ps failed, treated as busy"
 		slots_busy=1
+		slots_hard=1
 		inv_ok=0
 	fi
 	if ! units=($(active_slot_units)); then
 		echo "slot check: systemctl inventory failed, treated as busy"
 		slots_busy=1
+		slots_hard=1
 		inv_ok=0
 	fi
 	((inv_ok)) || return 0
+	checked_units=(${units[@]+"${units[@]}"})
 	while read -r c; do
 		[[ -n $c ]] || continue
 		containers+=("$c")
 		rc=0
 		docker exec "$c" pgrep -f Runner.Worker >/dev/null 2>&1 </dev/null || rc=$?
 		case $rc in
-		0) echo "slot $c: BUSY (job running)" && slots_busy=1 ;;
+		0) echo "slot $c: BUSY (job running)" && slots_busy=1 && slots_hard=1 ;;
 		1) echo "slot $c: idle" ;;
-		*) echo "slot $c: state unknown (docker exec rc $rc), treated as busy" && slots_busy=1 ;;
+		*) echo "slot $c: state unknown (docker exec rc $rc), treated as busy" && slots_busy=1 && slots_hard=1 ;;
 		esac
 	done < <(grep -E '^pc-x86-.*-[0-9]{14}$' <<<"$names" || true)
 	# Every active slot unit must own a runner container (pc-x86-<slot>-<14 digits>), or its state is unknown.
@@ -145,20 +151,38 @@ check_slots() {
 	done
 }
 
+# A slot between rounds (warm step, the 10 s restart gap) has no job container yet: retry before refusing.
+check_slots_settled() {
+	local i
+	for i in 1 2 3 4 5 6; do
+		check_slots
+		((slots_busy && !slots_hard)) || return 0
+		((i == 6)) || sleep "${PC_APPLY_SLOT_RETRY_SLEEP:-10}"
+	done
+}
+
 # Admission control. gha-slot has no maintenance hook (its loop registers a JIT runner and takes the next
 # job at GitHub), so the only mechanism that closes admission is stopping the slot unit. Active slots are
 # stopped (bounded) after the idle check and started again on every exit path.
 drained=()
 drain_slots() {
-	local u
-	for u in $(active_slot_units); do
-		echo "drain: stopping $u (no job can start while its unit is stopped)"
-		drained+=("$u")
-		if ! timeout 90 sudo -n systemctl stop "$u" </dev/null; then
-			echo "pc:apply-system: could not stop $u within 90 s" >&2
-			return 1
-		fi
-	done
+	local live u
+	if ! live=$(active_slot_units); then
+		echo "pc:apply-system: slot inventory failed at drain time" >&2
+		return 1
+	fi
+	if [[ $(printf '%s\n' "$live" | sort) != "$(printf '%s\n' ${checked_units[@]+"${checked_units[@]}"} | sort)" ]]; then
+		echo "pc:apply-system: the active slot set changed since the idle check" >&2
+		return 1
+	fi
+	[[ -n $live ]] || return 0
+	# shellcheck disable=SC2206
+	drained=($live)
+	echo "drain: stopping ${drained[*]} (no job can start while the units are stopped)"
+	if ! timeout 90 sudo -n systemctl stop "${drained[@]}" </dev/null; then
+		echo "pc:apply-system: could not stop the slot units within 90 s" >&2
+		return 1
+	fi
 }
 restore_slots() {
 	local u left=() bad=0
@@ -183,6 +207,12 @@ on_exit() {
 trap on_exit EXIT
 
 pending_file="$lock_dir/apply-system.pending-restarts"
+drop_pending() {
+	local rc=0
+	grep -vxF -- "$1" "$pending_file" >"$pending_file.new" || rc=$?
+	((rc <= 1)) || return "$rc"
+	mv -f "$pending_file.new" "$pending_file"
+}
 pending() { [[ -s $pending_file ]] && cat "$pending_file" || true; }
 
 echo "--- mise bootstrap plan (declared vs on disk) ---"
@@ -204,7 +234,7 @@ case $decision in
 esac
 if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
 	echo "--- runner slots ---"
-	check_slots
+	check_slots_settled
 fi
 if ((decision == 11)); then
 	echo "pc:apply-system: refused (see REFUSE lines above)" >&2
@@ -223,7 +253,7 @@ if [[ $mode != apply ]]; then
 fi
 if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
 	echo "--- runner slots (recheck right before applying) ---"
-	check_slots
+	check_slots_settled
 	if ((slots_busy)); then
 		echo "pc:apply-system: refusing, a runner slot is busy or its state is unknown; wait for the jobs to finish" >&2
 		exit 5
@@ -256,10 +286,25 @@ if ((files_ok)); then
 	# After a failed files stage a unit may be half written, so nothing is restarted onto it (the entries
 	# stay queued in $pending_file for the next successful files stage).
 	for u in $(pending); do
+		if [[ ! $u =~ ^[A-Za-z0-9@_.:-]+\.(service|timer)$ || $u == -* ]]; then
+			echo "pc:apply-system: dropping invalid queued unit name" >&2
+			drop_pending "$u"
+			continue
+		fi
+		state=$(systemctl show -p LoadState --value "$u" </dev/null 2>/dev/null || true)
+		if [[ $state == not-found ]]; then
+			echo "restart: $u no longer exists, dropped from the queue"
+			drop_pending "$u"
+			continue
+		fi
+		if ! systemctl is-active --quiet "$u" </dev/null && ! systemctl is-failed --quiet "$u" </dev/null; then
+			echo "restart: $u is stopped, not starting it; dropped from the queue"
+			drop_pending "$u"
+			continue
+		fi
 		echo "restart: $u (active before, its file changed)"
-		if sudo -n systemctl reload-or-restart "$u" </dev/null; then
-			grep -vxF -- "$u" "$pending_file" >"$pending_file.new" || true
-			mv -f "$pending_file.new" "$pending_file"
+		if sudo -n systemctl reload-or-restart -- "$u" </dev/null; then
+			drop_pending "$u"
 		else
 			apply_rc=$?
 			echo "pc:apply-system: restart of $u failed; kept queued in $pending_file" >&2
