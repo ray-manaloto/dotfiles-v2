@@ -21,6 +21,7 @@ from deps_audit.auditor import audit_dependencies
 from dotfiles_py.generated.deps_apt_pin_schema import (
     AptPinAction,
     AptPinErrorCode,
+    AptPinResolver,
     AptPinResponse,
     AptPinReturnCode,
     AptPinStatus,
@@ -574,7 +575,9 @@ def test_cli_help_filters_json_envelope_and_log(
     monkeypatch.setattr("deps_apt_pin.cli.resolve_for_spans", fake_resolve)
 
     # Unmatched --package exits 2 cleanly.
-    bad_resp = run_apt_pin(tmp_path, packages=["nonexistent"])
+    bad_resp = run_apt_pin(
+        tmp_path, packages=["nonexistent"], resolver=AptPinResolver.CONTAINER
+    )
     assert bad_resp.rc == 2
     assert bad_resp.errors[0].code == AptPinErrorCode.ERR_INVALID_INPUT
 
@@ -584,6 +587,8 @@ def test_cli_help_filters_json_envelope_and_log(
         [
             "--repo",
             str(tmp_path),
+            "--resolver",
+            "container",
             "--file",
             "config.container.toml",
             "--package",
@@ -611,6 +616,8 @@ def test_cli_help_filters_json_envelope_and_log(
         [
             "--repo",
             str(tmp_path),
+            "--resolver",
+            "container",
             "--file",
             "config.container.toml",
             "--json",
@@ -627,6 +634,8 @@ def test_cli_help_filters_json_envelope_and_log(
         [
             "--repo",
             str(tmp_path),
+            "--resolver",
+            "container",
             "--check",
             "--json",
         ]
@@ -770,6 +779,8 @@ def test_rewriter_and_cli_hardening_regression_cases(
         [
             "--repo",
             str(tmp_path),
+            "--resolver",
+            "container",
             "--check",
             "--json",
             "--state-dir",
@@ -783,7 +794,7 @@ def test_rewriter_and_cli_hardening_regression_cases(
 
     # Unreadable/non-UTF-8 Dockerfile returns ERR_IO_FAILURE.
     (tmp_path / "docker" / "ubuntu" / "Dockerfile").write_bytes(b"\xff\xfe\xfd")
-    df_err = run_apt_pin(tmp_path)
+    df_err = run_apt_pin(tmp_path, resolver=AptPinResolver.CONTAINER)
     assert df_err.rc == 2
     assert df_err.errors[0].code == AptPinErrorCode.ERR_IO_FAILURE
 
@@ -798,6 +809,7 @@ def test_rewriter_and_cli_hardening_regression_cases(
     env["usage_docker_context"] = "nonexistent-context"
     env["usage_no_cache"] = "true"
     env["usage_json"] = "true"
+    env["usage_resolver"] = "container"
     proc = subprocess.run(
         ["bash", str(REPO_ROOT / "tasks" / "deps" / "apt-pin")],
         env=env,
@@ -826,7 +838,12 @@ def test_cli_mixed_valid_and_unknown_package_fails_before_resolving_or_writing(
     monkeypatch.setattr("deps_apt_pin.cli.find_ca_bundle", fail_if_called)
     monkeypatch.setattr("deps_apt_pin.cli.resolve_for_spans", fail_if_called)
 
-    resp = run_apt_pin(tmp_path, packages=["zsh", "nonexistent"], check_only=False)
+    resp = run_apt_pin(
+        tmp_path,
+        packages=["zsh", "nonexistent"],
+        check_only=False,
+        resolver=AptPinResolver.CONTAINER,
+    )
     assert resp.rc == 2
     assert resp.items == []
     assert resp.apt_cache_used is False
@@ -857,7 +874,7 @@ def test_invalid_utf8_and_doctor_inline_table_parity(
     monkeypatch.setattr("deps_apt_pin.cli.probe_apt_cache_url", fail_if_called)
     monkeypatch.setattr("deps_apt_pin.cli.find_ca_bundle", fail_if_called)
     monkeypatch.setattr("deps_apt_pin.cli.resolve_for_spans", fail_if_called)
-    resp = run_apt_pin(tmp_path, check_only=False)
+    resp = run_apt_pin(tmp_path, check_only=False, resolver=AptPinResolver.CONTAINER)
     assert resp.rc == 2
     assert resp.items == []
     assert resp.apt_cache_used is False

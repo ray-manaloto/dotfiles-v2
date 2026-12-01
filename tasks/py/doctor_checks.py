@@ -3814,11 +3814,31 @@ def _claude_settings_ship_errors(label: str, data: object) -> list[str]:
     return errors
 
 
+# Synced plugins whose bundled connector MCP servers (slack, notion, gmail, ...) the owner keeps off
+# in every Claude Code session; they are for Claude Desktop work. `disableClaudeAiConnectors` does
+# not cover plugin-bundled servers, so `enabledPlugins` must turn them off (owner, 2026-12-01).
+_CONNECTOR_PLUGINS = ("finance@synced", "productivity@synced")
+
+
+def _connector_plugins_off(data: object) -> bool:
+    plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
+    return isinstance(plugins, dict) and all(
+        plugins.get(name) is False for name in _CONNECTOR_PLUGINS
+    )
+
+
 def _claude_settings_mcp_errors(label: str, data: object) -> list[str]:
     """Owner rule: claude.ai connectors stay off unless a concrete need is shown."""
     if not isinstance(data, dict):
         return []
     errors: list[str] = []
+    plugins = data.get("enabledPlugins")
+    if isinstance(plugins, dict):
+        for name in _CONNECTOR_PLUGINS:
+            if plugins.get(name) is True:
+                errors.append(
+                    f"claude-ship-env: {label} enabledPlugins turns {name} on; its connector MCP servers stay off in Claude Code"
+                )
     if data.get("disableClaudeAiConnectors") is False:
         errors.append(
             f"claude-ship-env: {label} disableClaudeAiConnectors=false turns claude.ai connectors on"
@@ -4799,6 +4819,7 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
         }
     )
     connectors_off = False
+    plugins_off = False
     for path in managed:
         rel = path.relative_to(repo_root).as_posix()
         text = path.read_text(encoding="utf-8")
@@ -4811,6 +4832,7 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
                     isinstance(data, dict)
                     and data.get("disableClaudeAiConnectors") is True
                 )
+                plugins_off |= _connector_plugins_off(data)
             except ValueError as exc:
                 errors.append(f"claude-ship-env: {rel}: invalid JSON: {exc}")
         else:  # templates (.json.tera) are not JSON until rendered: match the same three settings textually
@@ -4827,11 +4849,26 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
                 errors.append(
                     f"claude-ship-env: {rel} disableBundledSkills removes /ship and /steward"
                 )
+            for name in _CONNECTOR_PLUGINS:
+                if re.search(rf'"{re.escape(name)}"\s*:\s*true', text):
+                    errors.append(
+                        f"claude-ship-env: {rel} enabledPlugins turns {name} on; its connector MCP servers stay off in Claude Code"
+                    )
+            plugins_off |= all(
+                re.search(rf'"{re.escape(name)}"\s*:\s*false', text)
+                for name in _CONNECTOR_PLUGINS
+            )
             if re.search(r'"disableClaudeAiConnectors"\s*:\s*false', text):
                 errors.append(f"claude-ship-env: {rel} turns claude.ai connectors on")
     if managed and not connectors_off:
         errors.append(
             "claude-ship-env: no managed Claude settings file sets disableClaudeAiConnectors=true; claude.ai connectors stay off unless needed"
+        )
+    if managed and not plugins_off:
+        errors.append(
+            "claude-ship-env: no managed Claude settings file sets enabledPlugins false for "
+            + " and ".join(_CONNECTOR_PLUGINS)
+            + "; their connector MCP servers stay off in Claude Code"
         )
     if errors or _live_host_skipped():
         return errors, (
@@ -4853,6 +4890,12 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
             ):
                 errors.append(
                     "claude-ship-env: ~/.claude/settings.json does not set disableClaudeAiConnectors=true; run `mise dot apply`"
+                )
+            if not _connector_plugins_off(live):
+                errors.append(
+                    "claude-ship-env: ~/.claude/settings.json does not set enabledPlugins false for "
+                    + " and ".join(_CONNECTOR_PLUGINS)
+                    + "; run `mise dot apply`"
                 )
         except (OSError, ValueError) as exc:
             errors.append(
@@ -6143,6 +6186,44 @@ _DEBIAN_EXACT_VERSION_RE = re.compile(
 )
 
 
+def check_apt_snapshot_age(
+    repo_root: Path, now: float | None = None, max_days: int = 7
+) -> tuple[list[str], str]:
+    """Warn when APT::Snapshot is older than `max_days`: a snapshot pin freezes Ubuntu security fixes."""
+    import datetime as dt
+
+    rel = "unix/home/.config/mise/assets/container/apt-snapshot.conf"
+    path = repo_root / rel
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [f"apt-snapshot-age: cannot read {rel}: {exc}"], ""
+    m = re.search(r'^APT::Snapshot\s+"(\d{8}T\d{6}Z)"\s*;', text, re.MULTILINE)
+    if not m:
+        return [
+            f'apt-snapshot-age: {rel} has no APT::Snapshot "<YYYYMMDDTHHMMSSZ>"; line'
+        ], ""
+    try:
+        stamp = dt.datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(
+            tzinfo=dt.UTC
+        )
+    except ValueError:
+        return [
+            f"apt-snapshot-age: APT::Snapshot {m.group(1)} is not a valid UTC stamp"
+        ], ""
+    current = dt.datetime.fromtimestamp(now if now is not None else time.time(), dt.UTC)
+    if stamp > current:
+        return [f"apt-snapshot-age: APT::Snapshot {m.group(1)} is in the future"], ""
+    elapsed = current - stamp
+    age = elapsed.days
+    if elapsed > dt.timedelta(days=max_days):
+        return [
+            f"apt-snapshot-age: APT::Snapshot {m.group(1)} is {age} days old (> {max_days}); "
+            "Ubuntu security fixes are frozen until `mise run deps:apt-pin` moves it"
+        ], ""
+    return [], f"APT::Snapshot {m.group(1)} is {age} days old (<= {max_days})"
+
+
 def check_cpp26_core(repo_root: Path) -> list[str]:
     """Verify container C++26 config, Dockerfile layers, cache routing, and runtime flags."""
     errors: list[str] = []
@@ -6151,6 +6232,45 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
     cache_cfg_path = mise_dir / "config.ubuntu-cache.toml"
     dockerfile_path = repo_root / "docker" / "ubuntu" / "Dockerfile"
     container_up_path = repo_root / "tasks" / "container" / "up"
+
+    for cfg_name in ("config.container.toml", "config.container-cpp.toml"):
+        cfg_path = mise_dir / cfg_name
+        cfg_txt = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
+        try:
+            snap_entry: object = tomllib.loads(cfg_txt)
+            for key in ("bootstrap", "files", "/etc/apt/apt.conf.d/50-snapshot"):
+                snap_entry = (
+                    snap_entry.get(key, {}) if isinstance(snap_entry, dict) else {}
+                )
+        except tomllib.TOMLDecodeError:
+            snap_entry = {}
+        if (
+            not isinstance(snap_entry, dict)
+            or snap_entry.get("source") != "./assets/container/apt-snapshot.conf"
+        ):
+            errors.append(
+                f'cpp26-core: {cfg_name} [bootstrap.files."/etc/apt/apt.conf.d/50-snapshot"] '
+                'must have source = "./assets/container/apt-snapshot.conf"'
+            )
+    if '[bootstrap.files."/etc/apt/apt.conf.d/10-retries"]' not in (
+        (mise_dir / "config.container.toml").read_text(encoding="utf-8")
+        if (mise_dir / "config.container.toml").is_file()
+        else ""
+    ):
+        errors.append("cpp26-core: config.container.toml missing the 10-retries file")
+    # Both phases write the same file; a later phase that drops CaInfo leaves apt
+    # unable to verify https://snapshot.ubuntu.com (hashed cert dir is absent).
+    for cfg_name in ("config.container.toml", "config.container-cpp.toml"):
+        cfg_file = mise_dir / cfg_name
+        if (
+            cfg_file.is_file()
+            and 'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt"'
+            not in (cfg_file.read_text(encoding="utf-8"))
+        ):
+            errors.append(
+                f"cpp26-core: {cfg_name} 10-retries must keep Acquire::https::CaInfo "
+                "(the later phase overwrites the same file)"
+            )
 
     if not cpp_cfg_path.is_file():
         errors.append(
@@ -6280,12 +6400,14 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "/etc/apt/apt.conf.d/40-apt-cache-routes",
             'Acquire::https::Proxy "DIRECT";',
             "http://HTTPS///apt.llvm.org/",
+            'Acquire::Snapshots::URI::Origin::Ubuntu "http://HTTPS///snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";',
+            "Acquire::Snapshots::URI::Host::security.ubuntu.com",
         ):
             if needle not in cache_txt:
                 errors.append(
                     f"cpp26-core: config.ubuntu-cache.toml missing {needle!r}"
                 )
-        for banned in ('Acquire::By-Hash "no"', "APT::Snapshot"):
+        for banned in ('Acquire::By-Hash "no"', 'APT::Snapshot "'):
             if banned in cache_txt:
                 errors.append(
                     f"cpp26-core: config.ubuntu-cache.toml must not set {banned!r}"
@@ -6323,6 +6445,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
             "/usr/lib/llvm-23/bin",
             "find /tmp/phase1b/locks -type f -exec chmod 0644",
+            "COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf",
         ):
             if needle not in df_txt:
                 errors.append(f"cpp26-core: Dockerfile missing {needle!r}")
@@ -6369,6 +6492,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins")
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
+    sub.add_parser("apt-snapshot-age")
     sub.add_parser("native-status-coverage")
     sub.add_parser("landed-plan-open-phases")
     sub.add_parser("host-dns")
@@ -6587,6 +6711,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd in (
         "reviewer-plugins-auth",
         "main-checkout-plan-pin",
+        "apt-snapshot-age",
         "native-status-coverage",
         "landed-plan-open-phases",
         "host-dns",
@@ -6596,6 +6721,7 @@ def main(argv: list[str] | None = None) -> int:
         warn_check = {
             "reviewer-plugins-auth": check_reviewer_plugins_auth,
             "main-checkout-plan-pin": check_main_checkout_plan_pin,
+            "apt-snapshot-age": check_apt_snapshot_age,
             "native-status-coverage": check_native_status_coverage,
             "landed-plan-open-phases": check_landed_plan_open_phases,
             "host-dns": check_host_dns,

@@ -41,6 +41,7 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
     """Copy minimal files required by check_cpp26_core into a scratch tree."""
     for rel in (
         "unix/home/.config/mise/config.container-cpp.toml",
+        "unix/home/.config/mise/config.container.toml",
         "unix/home/.config/mise/config.ubuntu-cache.toml",
         "docker/ubuntu/Dockerfile",
         "tasks/container/up",
@@ -88,6 +89,18 @@ def test_check_cpp26_core_passes_on_repo() -> None:
             "--cap-add PERFMON",
             "--privileged",
             "must never use --privileged",
+        ),
+        (
+            "unix/home/.config/mise/config.container.toml",
+            'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";',
+            "",
+            "must keep Acquire::https::CaInfo",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";',
+            "",
+            "must keep Acquire::https::CaInfo",
         ),
         (
             "unix/home/.config/mise/config.ubuntu-cache.toml",
@@ -2222,3 +2235,24 @@ def test_ubuntu_probes_san_fires_rejects_timeout_124(tmp_path: Path) -> None:
         assert "G4    PASS fired: asan tsan ubsan lsan" in proc_ok.stdout, (
             proc_ok.stdout
         )
+
+
+def test_apt_snapshot_age_warns_only_past_seven_days(tmp_path: Path) -> None:
+    doc = _load_doctor_checks()
+    rel = "unix/home/.config/mise/assets/container/apt-snapshot.conf"
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True)
+    path.write_text('APT::Snapshot "20261120T000000Z";\n', encoding="utf-8")
+    day = 86400
+    base = 1795132800  # 2026-11-20T00:00:00Z
+    assert doc.check_apt_snapshot_age(tmp_path, now=base + 7 * day)[0] == []
+    warns, _ = doc.check_apt_snapshot_age(tmp_path, now=base + 8 * day + 1)
+    assert len(warns) == 1 and "8 days old" in warns[0], warns
+    path.write_text("nothing\n", encoding="utf-8")
+    assert "no APT::Snapshot" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]
+    path.write_text('APT::Snapshot "20261320T000000Z";\n', encoding="utf-8")
+    assert (
+        "not a valid UTC stamp" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]
+    )
+    path.write_text('APT::Snapshot "20261125T000000Z";\n', encoding="utf-8")
+    assert "in the future" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]

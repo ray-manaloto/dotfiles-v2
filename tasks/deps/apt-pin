@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
-#MISE description="Resolve and check or rewrite exact amd64/arm64 apt pins in config.container*.toml inside throwaway ubuntu:26.10 containers"
+#MISE description="Resolve and check or rewrite exact amd64/arm64 apt pins in config.container*.toml from checksum-verified archive indexes, and move APT::Snapshot with the Ubuntu pins"
 #USAGE flag "--repo <path>" help="Repository root (default: this repository)"
 #USAGE flag "--check" help="Exit non-zero on drift or non-exact pins without modifying files"
+#USAGE flag "--resolver <mode>" help="direct (default): verified archive indexes, moves APT::Snapshot; container: throwaway ubuntu containers, never moves the snapshot" {
+#USAGE   choices "direct" "container"
+#USAGE }
+#USAGE flag "--group <name>" help="Pin group to change: all (default), llvm or ubuntu (direct resolver only)" {
+#USAGE   choices "all" "llvm" "ubuntu"
+#USAGE }
+#USAGE flag "--fail-on <kind>" help="With --check: drift (default, any pin that would move) or gone (only a pin no longer installable from its index or snapshot)" {
+#USAGE   choices "drift" "gone"
+#USAGE }
+#USAGE flag "--max-snapshot-age <days>" help="With --check: also fail when APT::Snapshot is older than <days> days (frozen Ubuntu security fixes)"
+#USAGE flag "--indexes <dir>" help="Read indexes from <dir>/{ubuntu,ubuntu-snapshot,llvm} (file: URIs) instead of the network; for tests"
 #USAGE flag "--file <path>" var=#true help="Filter to specific config.container*.toml path(s) (repeatable)"
 #USAGE flag "--package <name>" var=#true help="Filter to specific apt package name(s) (repeatable)"
 #USAGE flag "--json" help="Emit schema-validated AptPinResponse JSON"
@@ -49,6 +60,16 @@ fi
 
 args=(--repo "${target_repo}")
 [[ ${usage_check:-false} == "true" ]] && args+=(--check)
+[[ -n ${usage_resolver:-} ]] && args+=(--resolver "${usage_resolver}")
+[[ -n ${usage_group:-} ]] && args+=(--group "${usage_group}")
+[[ -n ${usage_fail_on:-} ]] && args+=(--fail-on "${usage_fail_on}")
+[[ -n ${usage_max_snapshot_age:-} ]] && args+=(--max-snapshot-age "${usage_max_snapshot_age}")
+if [[ -n ${usage_indexes:-} ]]; then
+	case "${usage_indexes}" in
+	/*) args+=(--indexes "${usage_indexes}") ;;
+	*) args+=(--indexes "${caller_cwd}/${usage_indexes}") ;;
+	esac
+fi
 [[ ${usage_json:-false} == "true" ]] && args+=(--json)
 [[ -n ${usage_docker_context:-} ]] && args+=(--docker-context "${usage_docker_context}")
 [[ ${usage_no_cache:-false} == "true" ]] && args+=(--no-cache)
