@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit repo config. Goal: stop review-bot churn on big, long-lived PRs
+# (cpp26 PR #281 took 15 review rounds, 11 of them bot-driven).
+# Reference: https://docs.coderabbit.ai/reference/configuration
+reviews:
+  auto_review:
+    # Incremental review is the default; keep it explicit so it stays on.
+    auto_incremental_review: true
+    # Pause automatic reviews after 2 reviewed commits (default 5, 0 disables
+    # pausing). A paused PR resumes on demand with `@coderabbitai review`.
+    auto_pause_after_reviewed_commits: 2
+  # Exclude generated or machine-owned files (a leading `!` excludes).
+  # Lockfiles and generated code add diff volume and no reviewable intent.
+  path_filters:
+    - '!**/mise*.lock'
+    - '!**/uv.lock'
+    - '!**/aube-lock.yaml'
+    - '!unix/home/.config/mise/locks/**'
+    - '!unix/home/.config/mise/lib/dotfiles_py/generated/**'
+  # Per-review chatter that carries no review signal.
+  poem: false
+  in_progress_fortune: false
