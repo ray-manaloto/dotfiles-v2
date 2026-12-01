@@ -108,6 +108,18 @@ main=$!
 trap 'stopping=1; kill -TERM "${main}" 2>/dev/null || true' TERM INT
 provision_viewer &
 prov=$!
+# Whichever child ends first decides: a dead image entrypoint must not wait out the provisioning retries
+# (the restart policy would be delayed by minutes), and its exit status is preserved.
+while kill -0 "${prov}" 2>/dev/null && kill -0 "${main}" 2>/dev/null; do
+	sleep 1
+done
+if ! kill -0 "${main}" 2>/dev/null; then
+	kill -TERM "${prov}" 2>/dev/null || true
+	wait "${prov}" 2>/dev/null || true
+	main_rc=0
+	wait "${main}" || main_rc=$?
+	exit "${main_rc}"
+fi
 prov_rc=0
 wait "${prov}" || prov_rc=$?
 if ((prov_rc != 0 && stopping == 0)); then

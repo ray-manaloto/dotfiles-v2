@@ -249,16 +249,19 @@ code=200
 case "${method} ${path}" in
 	"PATCH /api/org/users/7") code="${PATCH_ROLE_CODE:-200}" ;;
 	"PUT /api/admin/users/7/permissions") code="${PERM_CODE:-200}" ;;
+	"GET /api/health") code="${HEALTH_CODE:-200}" ;;
 esac
 [[ -z ${out} ]] || printf '{"id":7,"isGrafanaAdmin":true}' >"${out}"
 printf '%s' "${code}"
 """
 
 
-def _run_entrypoint(tmp_path: Path, **extra_env: str) -> tuple[int, float, list[str]]:
+def _run_entrypoint(
+    tmp_path: Path, main_body: str = "exec sleep 6\n", **extra_env: str
+) -> tuple[int, float, list[str]]:
     root = tmp_path / "otel-lgtm"
     root.mkdir()
-    _stub(root / "entrypoint.sh", "exec sleep 6\n")
+    _stub(root / "entrypoint.sh", main_body)
     secrets = tmp_path / "secrets"
     secrets.mkdir()
     (secrets / "grafana_admin_password").write_text("A" * 40, encoding="utf-8")
@@ -307,6 +310,18 @@ def test_viewer_server_admin_flag_is_cleared_or_the_container_stops(
     rc, elapsed, calls = _run_entrypoint(tmp_path, PERM_CODE="403")
     assert "PUT /api/admin/users/7/permissions" in calls
     assert rc != 0 and elapsed < 5.5
+
+
+@needs_docker
+def test_image_entrypoint_exit_stops_the_wrapper_before_provisioning_gives_up(
+    tmp_path: Path,
+) -> None:
+    rc, elapsed, _calls = _run_entrypoint(
+        tmp_path, main_body="sleep 1\nexit 3\n", HEALTH_CODE="503"
+    )
+    assert rc == 3 and elapsed < 20, (
+        "the wrapper kept waiting for viewer provisioning after the image entrypoint exited"
+    )
 
 
 @needs_docker
