@@ -5522,8 +5522,11 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
     pitchfork = repo_root / "unix/home/.config/pitchfork/config.toml"
     try:
         pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        pf_data = {}  # the optional pitchfork config may be absent
     except OSError, tomllib.TOMLDecodeError:
         pf_data = {}
+        found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     for name, daemon in (pf_data.get("daemons") or {}).items():
         if isinstance(daemon, dict) and (
             daemon.get("boot_start") or daemon.get("cron")

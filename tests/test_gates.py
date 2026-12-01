@@ -4147,6 +4147,13 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
         "| `user-service` |\n| `launchd-agent` |\n| `systemd-unit` |\n"
     )
     assert doc_mod.check_native_status_coverage(tmp_path)[0] == []
+    # A malformed pitchfork config is reported, never read as "no daemons".
+    pf = tmp_path / "unix/home/.config/pitchfork/config.toml"
+    pf.parent.mkdir(parents=True)
+    pf.write_text("[daemons\n")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
+    pf.unlink()
     # A kind absent from the table is reported, never silently accepted.
     warns, _ = doc_mod.check_native_status_coverage(
         tmp_path, {"user-service": {"plan": True}}
