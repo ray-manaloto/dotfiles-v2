@@ -45,7 +45,7 @@ echo "$*" >> "$FAKE_DIR/mise-calls"
 case " $* " in
 *" --version "*) echo "2099.1.1 linux-arm64 (2099-01-01)"; exit 0 ;;
 *" bootstrap "*)
-	[ -e "$FAKE_DIR/bootstrap-fails" ] && { echo "mise ERROR bootstrap failed" >&2; exit 1; }
+	[ -e "$FAKE_DIR/bootstrap-fails" ] && { echo "mise ERROR bootstrap failed" >&2; exit 7; }
 	dir=""
 	prev=""
 	for a in "$@"; do [ "$prev" = --from-dir ] && dir="$a"; prev="$a"; done
@@ -186,5 +186,13 @@ def test_wrong_head_in_container_is_not_ready(tmp_path: Path) -> None:
 def test_trust_still_runs_when_bootstrap_fails(tmp_path: Path) -> None:
     """Symptom 2: a failed bootstrap used to skip host:trust, so harness-trust failed later."""
     proc, calls = _run(tmp_path, stale_calls=0, bootstrap_fails=True, sha="HEAD")
-    assert proc.returncode != 0, "the bootstrap failure must still fail the sync"
+    assert proc.returncode == 7, "the bootstrap rc must be preserved"
+    assert not any("prune-codex-otel" in c for c in calls)
     assert any("run -q host:trust" in c for c in calls)
+
+
+def test_pc_leg_without_expected_sha_only_gates_on_origin(tmp_path: Path) -> None:
+    """The pc leg passes no sha: the origin lookup alone gates, and the sync passes."""
+    proc, calls = _run(tmp_path, stale_calls=2, sha=None)
+    assert proc.returncode == 0, proc.stderr
+    assert any(" bootstrap " in f" {c} " for c in calls)

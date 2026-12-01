@@ -52,7 +52,7 @@ bootstrap_phase2() {
 		    fi
 		    sleep 0.5
 		  done
-		  echo "container:sync: /workspace is a stale bind-mount view (no origin remote, or HEAD != ${1:-any}) after 30s; rerun container:sync" >&2
+		  echo "container:sync: /workspace is a stale bind-mount view (no origin remote, or HEAD != ${1:-any}) after 30s; rerun container:sync, or check ownership/safe.directory if it persists" >&2
 		  return 1
 		}
 		workspace_ready "${2:-}"
@@ -119,7 +119,9 @@ sync_mac() {
 	local_dir="${HOME}/dev/containers/${name}"
 	git -C "${local_dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}"
 	git -C "${local_dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "origin/${ref}"
-	bootstrap_phase2 "$(git -C "${local_dir}" rev-parse HEAD)" env -u DOCKER_HOST docker --context desktop-linux
+	local sha
+	sha="$(git -C "${local_dir}" rev-parse HEAD)"
+	bootstrap_phase2 "${sha}" env -u DOCKER_HOST docker --context desktop-linux
 	sync_clients mac
 }
 
