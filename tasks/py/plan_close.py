@@ -31,7 +31,9 @@ from pathlib import Path
 SLUG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 SHA = re.compile(r"^[0-9a-f]{7,64}$")
 PHASE = re.compile(r"^### Phase (\d+)\b")
-HEADING = re.compile(r"^#{1,3} ")
+# A level-3 subsection that is not a `### Phase` stays inside the phase block, so a
+# `Carried forward:` line under it is still seen; only `#` and `##` end a phase.
+HEADING = re.compile(r"^#{1,2} ")
 STATUS = re.compile(r"\*\*Status:\*\*\s*(\S+)")
 CARRIED = re.compile(r"carried[ -]forward:", re.IGNORECASE)
 
