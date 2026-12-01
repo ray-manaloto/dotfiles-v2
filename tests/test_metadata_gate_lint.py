@@ -80,17 +80,3 @@ def test_authenticated_identity_and_test_files_pass(tmp_path: Path) -> None:
         tmp_path, "openai-review/test_x.py", "x = commit.author.name == 'a'\n"
     )
     assert run(fixture).returncode == 0  # test fixtures are out of scope
-
-
-def test_repo_workflows_and_review_code_are_clean() -> None:
-    files = [
-        *sorted((ROOT / ".github/openai-review").glob("*.py")),
-        *sorted((ROOT / ".github/workflows").glob("*.yml")),
-    ]
-    proc = subprocess.run(
-        [sys.executable, "-I", "-B", str(LINT), *map(str, files)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr

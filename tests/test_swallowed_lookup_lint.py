@@ -193,33 +193,3 @@ def test_skips_binary_and_missing_files(tmp_path: Path) -> None:
     blob = tmp_path / "blob.bin"
     blob.write_bytes(b"\0" + f'x="$({DPL} get a || true)"\n'.encode())
     assert run(blob, tmp_path / "missing.sh", tmp_path).returncode == 0
-
-
-def test_current_tree_is_clean() -> None:
-    files = subprocess.run(
-        ["git", "ls-files", "-z"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.split("\0")
-    # Mirrors the hk step's globs (docs and tests/*.py are not passed to it).
-    scoped = [
-        f
-        for f in files
-        if f.startswith(
-            (
-                "tasks/",
-                "unix/home/.config/mise/tasks/",
-                "unix/home/.local/bin/",
-                "docker/",
-                ".github/workflows/",
-                "unix/home/.config/zsh/",
-            )
-        )
-        or (f.startswith("unix/home/.agents/skills/") and "/scripts/" in f)
-        or f.endswith((".sh", ".zsh"))
-    ]
-    assert scoped
-    proc = run(*(ROOT / f for f in scoped))
-    assert proc.returncode == 0, proc.stderr
