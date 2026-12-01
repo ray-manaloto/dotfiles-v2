@@ -125,21 +125,22 @@ Security boundary:
   `tag:ci -> tag:pc-x86` on `tcp:3142` only, with policy tests that accept `:3142` and deny
   `:22` and `:443`. Tailscale calls the sample `tag:ci -> *` grant demo-only; do not widen it.
   Same-repo PR authors can run code on the node, so keep the grant this narrow.
-- **No hostname in the repo.** The pc address comes from the repository variables below.
+- **No hostname in the repo.** The pc address comes from the `PC_APT_CACHE_HOST` environment secret (`ci-tailnet`) (masked in logs).
   Prefer pc's tailnet IP over a MagicDNS name: BuildKit containers may not use the runner's
   tailnet DNS.
 
 Owner setup (account changes; not done by CI or by the task agent):
 
 1. `mise run tailnet:policy --check`, then `mise run tailnet:policy --apply` (adds the
-   `tag:ci` owner, the grant and the policy tests).
+   `tag:ci` tag with an empty owner list (Tailscale KB 1068/1586), the grant and the policy tests).
 2. In the Tailscale admin console, Settings > Trust credentials > Credential > OpenID
    Connect: issuer GitHub Actions, subject for this repository
    (`repo:<owner>/<repo>:*`; narrow further by branch or `job_workflow_ref` where the
    subject allows), scope `auth_keys` (write) with tag `tag:ci`. See
    <https://tailscale.com/kb/1581/workload-identity-federation> and
    <https://tailscale.com/kb/1623/trust-credentials>.
-3. Set the repository variables `TS_CI_CLIENT_ID`, `TS_CI_AUDIENCE` and `PC_APT_CACHE_HOST`.
+3. Set the repository variables `TS_CI_CLIENT_ID` and `TS_CI_AUDIENCE` (not secrets), and the
+   `ci-tailnet` environment secret `PC_APT_CACHE_HOST` (pc tailnet IP; a secret so a public repo never logs it).
    While any is unset, the join step is skipped.
 
 ## apt pins

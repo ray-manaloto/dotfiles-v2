@@ -141,10 +141,13 @@ jobs:
     name: Image Build (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    environment: ci-tailnet  # holds the PC_APT_CACHE_HOST secret (no protection rules; auto-created)
     permissions:
       contents: read
       id-token: write  # OIDC for the tailnet join only; fork PRs and Dependabot never get it
     env:
+      # Secret (masked in logs; the repo is public). Mapped here because secrets cannot be used in `if:`.
+      PC_APT_CACHE_HOST: ${{ secrets.PC_APT_CACHE_HOST }}
       # Only code that already lives in this repository may join the tailnet: pushes to main,
       # manual runs on main, and same-repo PRs (never fork PRs or Dependabot). Add merge_group here if
       # this workflow ever gains that trigger.
@@ -174,22 +177,20 @@ jobs:
       # miss (unset variables, join failure, failed probe) builds with no cache, exactly as before.
       - name: Join tailnet (ephemeral tag:ci node)
         id: tailnet
-        if: ${{ env.TRUSTED_EVENT == 'true' && vars.TS_CI_CLIENT_ID != '' && vars.TS_CI_AUDIENCE != '' && vars.PC_APT_CACHE_HOST != '' }}
+        if: ${{ env.TRUSTED_EVENT == 'true' && vars.TS_CI_CLIENT_ID != '' && vars.TS_CI_AUDIENCE != '' && env.PC_APT_CACHE_HOST != '' }}
         continue-on-error: true
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c  # v4.4.0
         with:
           oauth-client-id: ${{ vars.TS_CI_CLIENT_ID }}
           audience: ${{ vars.TS_CI_AUDIENCE }}
           tags: tag:ci
-          ping: ${{ vars.PC_APT_CACHE_HOST }}
+          ping: ${{ env.PC_APT_CACHE_HOST }}
 
       # Same probe as tasks/container/up resolve_apt_cache_url.
       - name: Probe pc apt cache
         id: apt
         if: ${{ steps.tailnet.outcome == 'success' }}
         continue-on-error: true
-        env:
-          PC_APT_CACHE_HOST: ${{ vars.PC_APT_CACHE_HOST }}
         run: |
           if [[ ! ${PC_APT_CACHE_HOST} =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "::warning::PC_APT_CACHE_HOST is not a plain host name or address; building without the apt cache"

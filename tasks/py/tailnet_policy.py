@@ -43,7 +43,7 @@ CI_APT_CACHE_TEST = {
 # tag:ci must be owned or Tailscale rejects the grant ("tag not found"). Insert-only: an existing
 # owner list is never rewritten.
 TAG_OWNER_TAG = "tag:ci"
-TAG_OWNER_VALUE = ["autogroup:admin"]
+TAG_OWNER_VALUE = []
 # Extensible: append another (section, rule) here, e.g. a future client -> pc tcp:443 /otel path.
 REQUIRED_RULES = (
     ("grants", REQUIRED_GRANT),

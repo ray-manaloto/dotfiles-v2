@@ -245,7 +245,7 @@ def test_tag_owner_is_inserted_once_and_existing_owners_are_kept() -> None:
     new, missing = tp.plan(POLICY)
     assert "tagOwners" in missing
     owners = tp.to_json(new)["tagOwners"]
-    assert owners["tag:ci"] == ["autogroup:admin"]
+    assert owners["tag:ci"] == []
     assert owners["tag:dev-env"] == ["autogroup:admin"]  # untouched
     assert "// trailing comment" in new
     assert tp.plan(new) == (new, [])
@@ -257,7 +257,7 @@ def test_tag_owner_is_inserted_once_and_existing_owners_are_kept() -> None:
 def test_tag_owner_section_is_created_when_absent() -> None:
     new, missing = tp.plan("{\n}\n")
     assert missing[0] == "tagOwners"
-    assert tp.to_json(new)["tagOwners"] == {"tag:ci": ["autogroup:admin"]}
+    assert tp.to_json(new)["tagOwners"] == {"tag:ci": []}
 
 
 def test_non_object_tag_owners_is_refused() -> None:
