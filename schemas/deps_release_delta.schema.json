@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/deps_release_delta.schema.json",
+  "title": "DepsReleaseDeltaModels",
+  "description": "Schema-first response for `deps:release-delta`: upstream releases newer than the last reviewed one, with breaking lines, PR links, and keyword hits mapped to repo files.",
+  "$defs": {
+    "ReleaseDeltaErrorCode": {
+      "type": "string",
+      "description": "Closed domain error codes for deps_release_delta.",
+      "enum": [
+        "ERR_UNKNOWN",
+        "ERR_INVALID_INPUT",
+        "ERR_ASSET_PARSE",
+        "ERR_UPSTREAM_FETCH",
+        "ERR_IO_FAILURE"
+      ]
+    },
+    "ReleaseDeltaReturnCode": {
+      "type": "string",
+      "description": "Closed domain return codes for deps_release_delta.",
+      "enum": ["RET_OK", "RET_DELTA", "RET_ERROR"]
+    },
+    "ReleaseDeltaErrorEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": { "$ref": "#/$defs/ReleaseDeltaErrorCode" },
+        "message": { "type": ["string", "null"], "minLength": 1, "default": null },
+        "detail": { "type": ["object", "null"], "additionalProperties": true, "default": null }
+      }
+    },
+    "ReleaseDeltaReturnEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": { "$ref": "#/$defs/ReleaseDeltaReturnCode" },
+        "message": { "type": ["string", "null"], "minLength": 1, "default": null },
+        "detail": { "type": ["object", "null"], "additionalProperties": true, "default": null }
+      }
+    },
+    "HitSource": {
+      "type": "string",
+      "description": "keyword: a declared keyword matched a release-note line. breaking_token: a code span inside a breaking-change line.",
+      "enum": ["keyword", "breaking_token"]
+    },
+    "KeywordHit": {
+      "type": "object",
+      "description": "A release-note line that mentions a config key, with the repo files that use that key.",
+      "additionalProperties": false,
+      "required": ["keyword", "source", "line", "repo_file_count", "repo_files"],
+      "properties": {
+        "keyword": { "type": "string", "minLength": 1 },
+        "source": { "$ref": "#/$defs/HitSource" },
+        "line": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The release-note line, truncated."
+        },
+        "repo_file_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tracked files in grep_paths containing the keyword."
+        },
+        "repo_files": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "At most 8 of those files."
+        }
+      }
+    },
+    "ReleaseDeltaEntry": {
+      "type": "object",
+      "description": "One upstream release newer than the last reviewed version.",
+      "additionalProperties": false,
+      "required": [
+        "tag",
+        "version",
+        "url",
+        "published_at",
+        "breaking",
+        "pr_links",
+        "keyword_hits",
+        "notes",
+        "notes_truncated"
+      ],
+      "properties": {
+        "tag": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "minLength": 1 },
+        "published_at": { "type": ["string", "null"], "default": null },
+        "breaking": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Lines under a Breaking heading or marked breaking, truncated."
+        },
+        "pr_links": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Unique pull request URLs mentioned in the notes."
+        },
+        "keyword_hits": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/KeywordHit" }
+        },
+        "notes": { "type": "string", "description": "Release body, truncated to the notes limit." },
+        "notes_truncated": { "type": "boolean" }
+      }
+    },
+    "ReleaseDeltaStatus": {
+      "type": "string",
+      "description": "current: nothing newer than last_reviewed. delta: newer releases exist. error: the upstream could not be read.",
+      "enum": ["current", "delta", "error"]
+    },
+    "ReleaseDeltaItem": {
+      "type": "object",
+      "description": "One tool's delta.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "repo",
+        "status",
+        "last_reviewed",
+        "pinned",
+        "latest",
+        "needs_bump",
+        "truncated",
+        "releases"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "repo": { "type": "string", "minLength": 1 },
+        "status": { "$ref": "#/$defs/ReleaseDeltaStatus" },
+        "last_reviewed": { "type": "string", "minLength": 1 },
+        "pinned": { "type": ["string", "null"], "default": null },
+        "latest": { "type": ["string", "null"], "default": null },
+        "needs_bump": {
+          "type": "boolean",
+          "description": "True when this repo pins the tool older than the newest release."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "True when the release window ended before reaching last_reviewed, or the release list hit the cap."
+        },
+        "releases": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ReleaseDeltaEntry" },
+          "description": "Oldest first."
+        },
+        "error": { "type": ["string", "null"], "default": null }
+      }
+    },
+    "ReleaseDeltaCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tools", "with_delta", "releases", "breaking_lines", "errors_count"],
+      "properties": {
+        "tools": { "type": "integer", "minimum": 0 },
+        "with_delta": { "type": "integer", "minimum": 0 },
+        "releases": { "type": "integer", "minimum": 0 },
+        "breaking_lines": { "type": "integer", "minimum": 0 },
+        "errors_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ReleaseDeltaResponse": {
+      "type": "object",
+      "description": "Top-level typed response envelope for `mise run deps:release-delta`.",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "repo_root",
+        "offline",
+        "rc",
+        "summary",
+        "items",
+        "timestamp",
+        "timestamp_unix_ns",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "command": { "type": "string", "minLength": 1 },
+        "repo_root": { "type": "string", "minLength": 1 },
+        "offline": {
+          "type": "boolean",
+          "description": "True when releases came from --fixture-dir instead of gh."
+        },
+        "rc": { "type": "integer" },
+        "summary": { "$ref": "#/$defs/ReleaseDeltaCounts" },
+        "items": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ReleaseDeltaItem" }
+        },
+        "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+        "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "errors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ReleaseDeltaErrorEntry" },
+          "default": []
+        },
+        "returns": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ReleaseDeltaReturnEntry" },
+          "default": []
+        }
+      }
+    }
+  }
+}
