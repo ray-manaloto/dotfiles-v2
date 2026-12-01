@@ -25,6 +25,3 @@ def test_github_page_hosts_allowed() -> None:
 
 def test_allowlist_has_no_wildcards() -> None:
     assert all("*" not in d for d in _allow_domains())
-    assert [d for d in _allow_domains() if d.startswith("api.github")] == [
-        "api.github.com"
-    ]

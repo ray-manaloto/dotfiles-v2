@@ -7,8 +7,6 @@ import = ["./config.toml", "./shared.toml"]
 
 [proxy]
 egress = "strict"
-# github.com and raw.githubusercontent.com let webclaw fetch GitHub pages (its /raw/ links redirect to the
-# latter; release assets via objects.githubusercontent.com stay refused).
 # Keyless hosts last30days fetches with no credential (scripts/lib: github.py, reddit_listing.py,
 # reddit_arctic.py, hackernews.py, polymarket.py; YouTube via yt-dlp). Without them strict egress refuses
 # the CONNECT ("Tunnel connection failed: 403 Forbidden") and each route silently returns 0 results.
@@ -16,6 +14,9 @@ egress = "strict"
 # a process under this profile can send data to these hosts. This profile holds no credential for any
 # of them, so it can only act anonymously there. Every other host stays refused; credentials still go
 # only to the rules below.
+# github.com and raw.githubusercontent.com let webclaw fetch GitHub pages (its /raw/ links redirect to the
+# latter; release assets via objects.githubusercontent.com stay refused). github.com is a broad host: a
+# process here can reach any path on it anonymously, including git smart-HTTP clone/fetch.
 allow_domains = [
   "api.github.com",
   "github.com",
