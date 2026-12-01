@@ -22,7 +22,9 @@ def offline_env(tmp_path: Path) -> dict[str, str]:
     # Record only the requested command. Never interpret a remote script.
     for command in ("ssh", "mise"):
         stub = tmp_path / command
-        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PC_CALLS"\n')
+        # ssh drains stdin so the piped token and script writer never gets SIGPIPE.
+        drain = "cat >/dev/null\n" if command == "ssh" else ""
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PC_CALLS"\n' + drain)
         stub.chmod(0o755)
     return {
         **os.environ,
