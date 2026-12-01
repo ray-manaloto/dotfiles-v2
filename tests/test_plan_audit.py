@@ -396,3 +396,34 @@ def test_unreadable_worktree_listing_marks_every_plan_live(
     rows = {r["plan_id"]: r for r in mod.audit(root, prs)}
     assert rows[ids["merged"]]["bucket"] == "merged-open"
     assert rows[ids["merged"]]["live_worktree"] is True
+
+
+def test_failed_archive_is_retried_by_the_next_apply(tmp_path: Path) -> None:
+    root, ids, prs, _sha = _fixture(tmp_path)
+    bad, good = tmp_path / "bad", tmp_path / "good"
+    for d, set_active in ((bad, "#!/bin/sh\nexit 1\n"), (good, SET_ACTIVE)):
+        d.mkdir()
+        for name, body in (
+            ("phase-status.sh", PHASE_STATUS),
+            ("attest-plan.sh", ATTEST),
+            ("set-active-plan.sh", set_active),
+        ):
+            (d / name).write_text(body, encoding="utf-8")
+    env = {"PLAN_AUDIT_ALLOW_PRS_JSON": "1"}
+    first = _audit(
+        root, prs, tmp_path, "--apply", env={**env, "PWF_SCRIPTS_DIR": str(bad)}
+    )
+    assert first.returncode == 1 and "archive failed" in first.stdout
+    # The close succeeded and the archive did not: closed, unarchived, report-visible.
+    assert _buckets(root, prs, tmp_path)[ids["merged"]]["bucket"] == "closed-unarchived"
+    warn = _audit(root, prs, tmp_path, "--warn")
+    assert f"{ids['merged']} is closed but still unarchived" in warn.stdout
+    second = _audit(
+        root, prs, tmp_path, "--apply", env={**env, "PWF_SCRIPTS_DIR": str(good)}
+    )
+    assert second.returncode == 0, second.stderr + second.stdout
+    assert f"{ids['merged']}: archived" in second.stdout
+    assert (root / ".planning" / ".archive" / ids["merged"]).is_dir()
+    assert not (root / ".planning" / ids["merged"]).exists()
+    # A plan that is merely closed, with no verified landing, is never archived.
+    assert (root / ".planning" / ids["closed"]).is_dir()

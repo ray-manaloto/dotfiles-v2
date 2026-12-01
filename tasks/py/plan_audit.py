@@ -5,6 +5,9 @@ Before #338, `pr:land` never closed a plan's phases, so landed plans kept `in_pr
 exactly one bucket:
 
 - `closed`: no open phase.
+- `closed-unarchived`: no open phase, a `- Landed: PR #N merged <sha>` line in `progress.md`
+  (written by `plan_close.py`), and that PR is a verified merged same-repo PR on main. A close whose
+  archive step failed lands here, so the next `--apply` retries the archive.
 - `carried-forward`: has open phases and a `Carried forward:` line (report-only).
 - `merged-open`: open phases and a MERGED PR whose head branch is `wt/<slug>` or `agent/<slug>`
   (the slug is the PLAN_ID minus its `YYYY-MM-DD-` prefix), the PR merged on or after the plan's
@@ -12,7 +15,7 @@ exactly one bucket:
 - `unmerged`: an open PR, a newest PR that closed unmerged, or a branch with unmerged commits.
 - `unknown`: anything else (no PR or branch, ambiguous slug, unverifiable merge, no phases).
 
-A name alone is never merge evidence. `--apply` closes and archives `merged-open` plans only,
+A name alone is never merge evidence. `--apply` closes and archives `merged-open` plans and archives `closed-unarchived` plans only,
 through `plan_close.py` and the planning-with-files `set-active-plan.sh --archive`; it skips a
 plan whose worktree still exists and never touches another bucket. Without `--apply` nothing is
 written. `--warn` is the doctor mode: it prints WARN lines and exits 0, skipping silently when
@@ -33,7 +36,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-BUCKETS = ("closed", "merged-open", "unmerged", "unknown", "carried-forward")
+BUCKETS = (
+    "closed",
+    "closed-unarchived",
+    "merged-open",
+    "unmerged",
+    "unknown",
+    "carried-forward",
+)
+LANDED = re.compile(r"^- Landed: PR #(\d+) merged ([0-9a-f]{7,40})\b", re.M)
 DATE_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})-(.+)$")
 PR_FIELDS = "number,state,headRefName,mergeCommit,mergedAt,isCrossRepository"
 
@@ -163,6 +174,7 @@ def classify(
     *,
     on_main_fn,
     branch_state_fn,
+    progress: str = "",
 ) -> dict:
     """One plan -> {plan_id, bucket, evidence, pr, merge_sha}."""
     result = {"plan_id": plan_id, "bucket": "unknown", "evidence": "", "pr": None}
@@ -173,6 +185,33 @@ def classify(
         return result
     if not todo:
         result.update(bucket="closed", evidence="no open phases")
+        landed = LANDED.search(progress)
+        if landed:
+            number, sha = int(landed.group(1)), landed.group(2)
+            slug = split_plan_id(plan_id)[1]
+            pr = next(
+                (
+                    p
+                    for p in prs
+                    if p.get("number") == number
+                    and p.get("state") == "MERGED"
+                    and not p.get("isCrossRepository")
+                    and p.get("headRefName") in (f"wt/{slug}", f"agent/{slug}")
+                    and ((p.get("mergeCommit") or {}).get("oid") or "").startswith(sha)
+                ),
+                None,
+            )
+            if (
+                pr
+                and slug_counts.get(slug, 0) <= 1
+                and on_main_fn(pr["mergeCommit"]["oid"])
+            ):
+                result.update(
+                    bucket="closed-unarchived",
+                    evidence=f"PR #{number} merged {sha[:9]}; closed but not archived",
+                    pr=number,
+                    merge_sha=pr["mergeCommit"]["oid"],
+                )
         return result
     if carried:
         result.update(
@@ -313,11 +352,17 @@ def audit(main_root: Path, prs: list) -> list:
         text = (main_root / ".planning" / pid / "task_plan.md").read_text(
             encoding="utf-8", errors="replace"
         )
+        progress_file = main_root / ".planning" / pid / "progress.md"
         row = classify(
             pid,
             text,
             prs,
             counts,
+            progress=(
+                progress_file.read_text(encoding="utf-8", errors="replace")
+                if progress_file.is_file() and not progress_file.is_symlink()
+                else ""
+            ),
             on_main_fn=lambda sha: on_main(main_root, sha),
             branch_state_fn=lambda names: branch_state(main_root, names),
         )
@@ -328,12 +373,26 @@ def audit(main_root: Path, prs: list) -> list:
     return rows
 
 
+def archive_plan(main_root: Path, scripts: Path, pid: str, done: str) -> str:
+    archived = run(
+        ["sh", str(scripts / "set-active-plan.sh"), "--archive", pid, "--yes"],
+        cwd=str(main_root),
+        timeout=60,
+        env={
+            k: v for k, v in os.environ.items() if k not in ("PLAN_ID", "PWF_PLAN_ROOT")
+        },
+    )
+    if archived.returncode:
+        return "archive failed: " + (archived.stderr or archived.stdout).strip()
+    return done
+
+
 def apply_rows(main_root: Path, rows: list) -> list:
     """Close and archive merged-open plans only. Returns [(plan_id, outcome)]."""
     scripts = None
     results = []
     for row in rows:
-        if row["bucket"] != "merged-open":
+        if row["bucket"] not in ("merged-open", "closed-unarchived"):
             continue
         pid = row["plan_id"]
         if row["live_worktree"]:
@@ -341,6 +400,9 @@ def apply_rows(main_root: Path, rows: list) -> list:
             continue
         if scripts is None:
             scripts = plan_close.find_scripts(Path.home())
+        if row["bucket"] == "closed-unarchived":
+            results.append((pid, archive_plan(main_root, scripts, pid, "archived")))
+            continue
         closer = run(
             [
                 sys.executable,
@@ -370,22 +432,9 @@ def apply_rows(main_root: Path, rows: list) -> list:
         if not parsed or still_open:
             results.append((pid, "closed but phases unverified or open; not archived"))
             continue
-        archived = run(
-            ["sh", str(scripts / "set-active-plan.sh"), "--archive", pid, "--yes"],
-            cwd=str(main_root),
-            timeout=60,
-            env={
-                k: v
-                for k, v in os.environ.items()
-                if k not in ("PLAN_ID", "PWF_PLAN_ROOT")
-            },
+        results.append(
+            (pid, archive_plan(main_root, scripts, pid, "closed and archived"))
         )
-        if archived.returncode:
-            results.append(
-                (pid, "archive failed: " + (archived.stderr or archived.stdout).strip())
-            )
-        else:
-            results.append((pid, "closed and archived"))
     return results
 
 
@@ -465,10 +514,15 @@ def main(argv: list) -> int:
         return 1
     rows = audit(main_root, prs)
     if args.warn:
-        stale = [r for r in rows if r["bucket"] == "merged-open"]
+        stale = [r for r in rows if r["bucket"] in ("merged-open", "closed-unarchived")]
         for row in stale:
+            what = (
+                "is closed but still unarchived;"
+                if row["bucket"] == "closed-unarchived"
+                else "has open phases but"
+            )
             say(
-                f"WARN  landed-plan-open-phases: {row['plan_id']} has open phases but {row['evidence']}"
+                f"WARN  landed-plan-open-phases: {row['plan_id']} {what} {row['evidence']}"
             )
         if stale:
             say(
@@ -511,7 +565,8 @@ def main(argv: list) -> int:
             todo = sum(
                 1
                 for r in rows
-                if r["bucket"] == "merged-open" and not r["live_worktree"]
+                if r["bucket"] in ("merged-open", "closed-unarchived")
+                and not r["live_worktree"]
             )
             say(f"preview only: --apply would close and archive {todo} plan(s)")
     failed = [
