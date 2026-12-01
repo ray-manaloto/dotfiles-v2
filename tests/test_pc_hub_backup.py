@@ -552,3 +552,38 @@ def test_grafana_api_does_not_retry_a_4xx(tmp_path: Path) -> None:
 def test_grafana_api_gives_up_on_a_persistent_5xx(tmp_path: Path) -> None:
     out, calls = run_grafana_api(ENTRYPOINT.read_text(), tmp_path, ["500"])
     assert (out, calls) == ("500", 6)
+
+
+def test_restore_extracts_the_bytes_it_verified_not_a_swapped_archive(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    out = bk.backup(state, FakeEngine(running=False), now=1_000_000_000)
+    archive = state / "backups" / str(out["archive"])
+
+    class Swapping(FakeEngine):
+        def stop_lgtm(self) -> None:
+            super().stop_lgtm()
+            archive.write_bytes(b"swapped after the check")  # a racing writer
+
+    docker = Swapping()
+    bk.restore(state, archive, docker, now=1_000_000_001)
+    assert (state / "lgtm_data" / "loki" / "idx").read_text(encoding="utf-8") == "logs"
+    assert not list((state / "backups").glob(".restore-*"))  # the private copy is gone
+
+
+def test_create_archive_never_writes_through_a_planted_part_path(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    backups = state / "backups"
+    backups.mkdir()
+    victim = tmp_path / "victim"
+    victim.write_text("keep", encoding="utf-8")
+    archive = backups / bk.archive_name(1_000_000_000)
+    (backups / (archive.name + ".part")).symlink_to(victim)
+    bk.create_archive(FakeEngine(), state, archive)
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert bk.verify_archive(archive)

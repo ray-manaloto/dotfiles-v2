@@ -59,8 +59,11 @@ fi
 
 remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 state_dir="${remote_home}/.local/state/pc-hub"
-ssh -o BatchMode=yes "${host}" "test -d '${state_dir}/lgtm_data'" || {
-	echo "hub:backup: no lgtm_data on ${host}; nothing to ${action}" >&2
+# Only a backup needs the live data; a restore may seed a host that lost it and a verify reads an archive.
+need="${state_dir}"
+[[ ${action} == "backup" ]] && need="${state_dir}/lgtm_data"
+ssh -o BatchMode=yes "${host}" "test -d '${need}'" || {
+	echo "hub:backup: ${need} is missing on ${host}; nothing to ${action}" >&2
 	exit 1
 }
 

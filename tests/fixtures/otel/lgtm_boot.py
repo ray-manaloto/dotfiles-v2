@@ -114,13 +114,22 @@ def exec_curl(container: str, url: str) -> str:
     return replay.docker("exec", container, "curl", "-fsS", url, check=False).stdout
 
 
-def prom_value(lgtm: str, metric_prefix: str) -> float | None:
+def prom_query(lgtm: str, metric_prefix: str) -> tuple[bool, float | None]:
+    """(answered, value): `answered` is True only for a successful query, so an empty result is told apart
+    from a Prometheus that did not respond."""
     query = urllib.parse.quote(f'{{__name__=~"{metric_prefix}.*"}}')
     body = exec_curl(lgtm, f"http://127.0.0.1:9090/api/v1/query?query={query}")
     if not body.startswith("{"):
-        return None
-    result = json.loads(body)["data"]["result"]
-    return max((float(r["value"][1]) for r in result), default=None)
+        return False, None
+    payload = json.loads(body)
+    if payload.get("status") != "success":
+        return False, None
+    result = payload["data"]["result"]
+    return True, max((float(r["value"][1]) for r in result), default=None)
+
+
+def prom_value(lgtm: str, metric_prefix: str) -> float | None:
+    return prom_query(lgtm, metric_prefix)[1]
 
 
 def compose(project: str, stack: Path, env: dict[str, str], *args: str):
@@ -291,6 +300,7 @@ EXPECTED_CHECKS = frozenset(
         "prometheus_delta_2_plus_3_is_5",
         "prometheus_value_survives_restart",
         "backup_archive_verified",
+        "wipe_deleted_the_data",
         "wipe_loses_the_value",
         "restore_brings_the_value_back",
         "old_admin_password_refused",
@@ -750,7 +760,7 @@ def run() -> dict:
                 ),
             }
         replay.docker("stop", "-t", "60", lgtm)
-        replay.docker(
+        wipe = replay.docker(
             "run",
             "--rm",
             "-v",
@@ -762,11 +772,13 @@ def run() -> dict:
             "rm -rf /s/lgtm_data/* /s/lgtm_data/.[!.]*",
             check=False,
         )
+        checks["wipe_deleted_the_data"] = wipe.returncode == 0
         replay.docker("start", lgtm)
         checks["lgtm_ready_after_wipe"] = wait_lgtm(lgtm)
-        wiped = prom_value(lgtm, "replay_delta_l")
+        answered, wiped = prom_query(lgtm, "replay_delta_l")
         report["prometheus_value_after_wipe"] = wiped
-        checks["wipe_loses_the_value"] = wiped is None
+        # Lost for the right reason: Prometheus answered the query and the series is gone.
+        checks["wipe_loses_the_value"] = answered and wiped is None
         restored = backup.restore(state, archive, engine)
         checks["lgtm_ready_after_restore"] = wait_lgtm(lgtm)
         value_restored = None

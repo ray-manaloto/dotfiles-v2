@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+import yaml
 
 from dotfiles_py.generated.pc_hub_schema import (
     AgentsViewOffloadOutcome,
@@ -2637,6 +2638,15 @@ def test_qualify_workflow_is_separate_pinned_and_runs_the_boot_fixture() -> None
     assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses), uses
     assert "tests/fixtures/otel/lgtm_boot.py" in workflow
     assert "runs-on: ubuntu-24.04" in workflow  # GitHub-hosted, native amd64
-    assert (
-        "permissions: {}" in workflow
-    )  # top level denies; the job grants contents: read only
+    parsed = yaml.safe_load(workflow)
+    assert parsed["permissions"] == {}  # the top level denies everything
+    assert [job.get("permissions") for job in parsed["jobs"].values()] == [
+        {"contents": "read"}
+    ]  # and the one job grants contents: read only
+    paths = parsed[True]["pull_request"]["paths"]  # YAML 1.1 reads the key `on` as True
+    for needed in (
+        "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/mise.lock",
+        "unix/home/.config/mise/lib/retry-on-download-mismatch.sh",
+    ):
+        assert needed in paths, needed

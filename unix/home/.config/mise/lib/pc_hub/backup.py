@@ -30,6 +30,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import zlib
 from collections.abc import Callable, Generator
@@ -218,8 +219,9 @@ class DockerEngine:
         # The stage holds root-owned files; clear them from inside a helper, then drop the empty directory.
         image = self._inspect(self.helper, "{{.Image}}")
         if image is not None:
+            cleaned: subprocess.CompletedProcess[bytes] | None = None
             with contextlib.suppress(subprocess.SubprocessError, OSError):
-                subprocess.run(
+                cleaned = subprocess.run(
                     [
                         "docker",
                         "run",
@@ -248,7 +250,15 @@ class DockerEngine:
                     check=False,
                     timeout=HELPER_TIMEOUT_S,
                 )
+            if cleaned is None or cleaned.returncode != 0:
+                sys.stderr.write(
+                    f"restore stage {stage} could not be cleared by the helper\n"
+                )
         shutil.rmtree(stage_dir, ignore_errors=True)
+        if stage_dir.exists():
+            sys.stderr.write(
+                f"restore stage {stage_dir} was left behind; remove it as root\n"
+            )
 
 
 def _sha256(path: Path) -> str:
@@ -319,10 +329,14 @@ def create_archive(engine: Engine, state_dir: Path, archive: Path) -> str:
     """Write `archive` (+ `<archive>.sha256`) from `<state_dir>/lgtm_data`; returns the digest."""
     if not (state_dir / DATA_DIRNAME).is_dir():
         raise BackupError("the LGTM data directory does not exist")
-    tmp = archive.with_name(archive.name + ".part")
     sidecar = archive.with_name(archive.name + ".sha256")
+    # mkstemp creates the file exclusively with mode 0600, so a planted path or symlink cannot be followed.
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=archive.name + ".", suffix=".part", dir=archive.parent
+    )
+    os.close(fd)
+    tmp = Path(tmp_name)
     try:
-        tmp.touch(mode=0o600)
         engine.pack(state_dir, tmp)
         digest = _sha256(tmp)
         os.replace(tmp, archive)
@@ -368,6 +382,22 @@ def restore_archive(
         return aside
     finally:
         engine.remove_stage(state_dir, stage)
+
+
+@contextlib.contextmanager
+def _private_copy(state_dir: Path, archive: Path) -> Generator[Path]:
+    """Copy the archive and its sidecar into a private 0700 directory and verify the copy."""
+    sidecar = archive.with_name(archive.name + ".sha256")
+    work = Path(tempfile.mkdtemp(prefix=".restore-", dir=state_dir / BACKUP_DIRNAME))
+    try:
+        for src in (archive, sidecar):
+            if src.is_symlink() or not src.is_file():
+                raise BackupError("archive or its .sha256 sidecar is missing")
+            shutil.copyfile(src, work / src.name)
+        verify_archive(work / archive.name)
+        yield work / archive.name
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def prune(backup_dir: Path, keep: int, protect: str | None = None) -> list[str]:
@@ -489,13 +519,14 @@ def restore(
     now: float | None = None,
 ) -> dict[str, object]:
     engine = engine or DockerEngine()
-    verify_archive(archive)  # fail before the container is touched
-    with _exclusive(state_dir):
+    with _exclusive(state_dir), _private_copy(state_dir, archive) as snapshot:
+        # `snapshot` is verified and then extracted: the same private bytes, so the archive cannot be swapped
+        # between the check and the use, and a bad one fails before the container is touched.
         was_running = engine.lgtm_running()
         aside, restart_error = _while_stopped(
             engine,
             was_running,
-            lambda: restore_archive(engine, state_dir, archive, now=now),
+            lambda: restore_archive(engine, state_dir, snapshot, now=now),
         )
     result: dict[str, object] = {
         "restored": archive.name,
