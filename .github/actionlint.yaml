@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=https://json.schemastore.org/actionlint.json
+self-hosted-runner:
+  labels:
+    - dotfiles-v2-gates-v1

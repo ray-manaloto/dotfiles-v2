@@ -1,0 +1,181 @@
+name: PC gates
+
+on:
+  workflow_call:
+    inputs:
+      expected_sha:
+        type: string
+        default: ''
+      canary:
+        type: boolean
+        default: false
+    outputs:
+      lint_result:
+        value: ${{ jobs.lint-and-test.outputs.passed }}
+      bootstrap_result:
+        value: ${{ jobs.bootstrap-convergence.outputs.passed }}
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint-and-test:
+    name: Lint, Gates, and Tests
+    outputs:
+      passed: ${{ steps.pass.outputs.result }}
+    if: ${{ !inputs.canary }}
+    runs-on: &gate-runner >-
+      ${{ vars.PC_GATE_RUNNER == 'enabled' &&
+          github.repository_id == '1467938345' &&
+          (github.actor_id == '1428022' || github.actor_id == '29139614') &&
+          (github.triggering_actor == github.actor || github.triggering_actor == 'sortakool') &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.deleted == false) ||
+          (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) ||
+          (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.id == 1467938345 &&
+            github.event.pull_request.base.repo.id == 1467938345 &&
+            (github.event.pull_request.user.id == 1428022 || github.event.pull_request.user.id == 29139614))) &&
+          'dotfiles-v2-gates-v1' || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - name: Verify the dispatched commit
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha != '' }}
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          if [[ "${GITHUB_SHA}" != "${EXPECTED_SHA}" ]]; then
+            printf '%s\n' 'The dispatched commit differs from the autofix commit.' >&2
+            exit 1
+          fi
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78  # v5.3.0
+        with:
+          version: 2026.12.0
+          cache: false
+          install: false
+
+      - name: Install locked global tools and project Python environment
+        env:
+          # Authenticated GitHub API calls avoid the anonymous 403 rate limit.
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          MISE_YES=1 mise deps uv
+
+      - name: Verify mise lockfile and backend parity
+        run: |
+          MISE_OFFLINE=1 mise -C unix/home/.config/mise lock --check --global
+          switch_out="$(mise -C unix/home/.config/mise backends switch --dry-run --global)"
+          printf '%s\n' "${switch_out}"
+          if printf '%s\n' "${switch_out}" | grep -Eq 'would switch|would replace stale'; then
+            echo "mise backends switch --dry-run detected backend drift" >&2
+            exit 1
+          fi
+
+      - name: Run hk check suite
+        # private-paths uses repotools to scan for the machine's own $HOME and $USER paths.
+        # On the runner those patterns describe the runner account.
+        run: hk check --all --skip-step private-paths
+
+      - name: Run mise doctor project checks
+        env:
+          CI: 'true'
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # Doctor hides check stderr. Keep the first failure from this run, including any lock diff.
+          DOTFILES_LOCK_DIAGNOSTIC="$(mktemp)"
+          export DOTFILES_LOCK_DIAGNOSTIC
+          if mise doctor project; then
+            exit 0
+          fi
+          cat "${DOTFILES_LOCK_DIAGNOSTIC}"
+          exit 1
+      - id: pass
+        run: echo 'result=success' >> "${GITHUB_OUTPUT}"
+
+  bootstrap-convergence:
+    name: Bootstrap Convergence
+    outputs:
+      passed: ${{ steps.pass.outputs.result }}
+    if: ${{ !inputs.canary }}
+    runs-on: *gate-runner
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78  # v5.3.0
+        with:
+          version: 2026.12.0
+          cache: false
+          install: false
+
+      - name: Install locked tools
+        env:
+          # Token only for the tool downloads; the bootstrap tasks below run without it.
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+
+      - name: Run idempotent 2x mise bootstrap and verify zero missing dotfiles
+        run: |
+          mise trust --all
+          # mise bootstrap --from must match the checkout's origin exactly (actions/checkout omits ".git").
+          repo_url="$(git config --get remote.origin.url)"
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E linux bootstrap \
+            --from "${repo_url}" \
+            --from-dir "${PWD}" \
+            --config-dir unix/home/.config/mise \
+            --only dotfiles,tools,task \
+            --force-dotfiles --yes
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E linux bootstrap \
+            --from "${repo_url}" \
+            --from-dir "${PWD}" \
+            --config-dir unix/home/.config/mise \
+            --only dotfiles,tools,task \
+            --force-dotfiles --yes
+          mise dot status --missing
+      - id: pass
+        run: echo 'result=success' >> "${GITHUB_OUTPUT}"
+
+  canary:
+    name: Verify the permitted workflow
+    if: >-
+      ${{ inputs.canary && github.repository_id == '1467938345' &&
+          github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+          github.event.label.name == 'pc-runner-allow' && github.actor_id == '1428022' &&
+          github.triggering_actor == 'sortakool' && github.event.pull_request.head.repo.id == 1467938345 &&
+          github.event.pull_request.user.id == 1428022 }}
+    # Owner-only canary, fixed command, no checkout or token permissions.
+    # jactionlint ignore=self-hosted-runner
+    runs-on:
+      group: dotfiles-v2-ci
+      labels: dotfiles-v2-gates-v1
+    timeout-minutes: 2
+    steps:
+      - name: Confirm self-hosted admission
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: test "${RUNNER_KIND}" = self-hosted
