@@ -80,27 +80,54 @@ sync_mac() {
 
 _tmp_sync_dir=""
 
+# Fan out through mise's own scheduler: two complete leaf invocations (`:::`), both always run
+# (--continue-on-error), grouped per target in label order (keep-order). The report file is the single
+# source of per-target outcomes; a missing or unparsable report fails closed. Leaves never get --target all.
+report_rc() {
+	# $1 report file, $2 target -> prints "<rc>" (0 only for a passed leaf), reason on stderr when not passed.
+	local status code
+	status="$(jq -r --arg t "$2" '[.tasks[] | select(.name == "container:sync") | select((.args | index("--target")) as $i | $i != null and .args[$i + 1] == $t)] | if length == 1 then .[0].status else "missing" end' "$1" 2>/dev/null)" || status="unparsable"
+	case "${status}" in
+	passed) printf '0' ;;
+	failed)
+		code="$(jq -r --arg t "$2" '[.tasks[] | select(.name == "container:sync") | select((.args | index("--target")) as $i | $i != null and .args[$i + 1] == $t)][0].exit_code // 1' "$1" 2>/dev/null)" || code=1
+		[[ ${code} =~ ^[0-9]+$ && ${code} -ne 0 ]] || code=1
+		printf '%s' "${code}"
+		;;
+	*)
+		echo "container:sync [$2]: report status '${status}'" >&2
+		printf '1'
+		;;
+	esac
+}
+
 run_all_sync() {
-	local log_pc log_mac pid_pc pid_mac rc_pc=0 rc_mac=0
+	local report rc_pc=1 rc_mac=1 rc_run=0
+	command -v jq >/dev/null || {
+		echo "container:sync: jq is required to read the mise run report" >&2
+		return 1
+	}
 	_tmp_sync_dir="$(mktemp -d)"
 	trap 'rm -rf "${_tmp_sync_dir:-}"' EXIT
-	log_pc="${_tmp_sync_dir}/pc.log"
-	log_mac="${_tmp_sync_dir}/mac.log"
+	# INT/TERM reach mise through the process group; keep this shell alive to summarize and exit nonzero.
+	trap ':' INT TERM
+	report="${_tmp_sync_dir}/report.json"
 
-	sync_pc >"${log_pc}" 2>&1 &
-	pid_pc=$!
-	sync_mac >"${log_mac}" 2>&1 &
-	pid_mac=$!
+	mise -C "${root}" run -j 2 --continue-on-error --output keep-order --report-file "${report}" \
+		container:sync --target pc --host "${host}" --ref "${ref}" ::: \
+		container:sync --target mac --host "${host}" --ref "${ref}" || rc_run=$?
 
-	wait "${pid_pc}" || rc_pc=$?
-	wait "${pid_mac}" || rc_mac=$?
+	if [[ -s ${report} ]] && jq -e '.version == 1 and (.tasks | type == "array")' "${report}" >/dev/null 2>&1; then
+		rc_pc="$(report_rc "${report}" pc)"
+		rc_mac="$(report_rc "${report}" mac)"
+	else
+		echo "container:sync: missing or unparsable mise run report (mise rc=${rc_run})" >&2
+	fi
 
 	printf '=== container:sync [pc] (rc=%d) ===\n' "${rc_pc}"
-	cat "${log_pc}"
 	printf '=== container:sync [mac] (rc=%d) ===\n' "${rc_mac}"
-	cat "${log_mac}"
 
-	if [[ ${rc_pc} -ne 0 || ${rc_mac} -ne 0 ]]; then
+	if [[ ${rc_pc} -ne 0 || ${rc_mac} -ne 0 || ${rc_run} -ne 0 ]]; then
 		echo "container:sync: failed (pc=${rc_pc}, mac=${rc_mac})" >&2
 		return 1
 	fi

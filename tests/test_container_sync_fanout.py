@@ -1,0 +1,362 @@
+"""`container:sync --target all` fans out through `mise run -j 2 ... :::`, not hand-rolled shell children.
+
+The real task script runs inside a throwaway mise project with fake `ssh`, `docker` and `uname`
+on PATH (no real containers). Each fake `docker exec` waits for the sibling target to start, so a
+sequential implementation fails the handshake instead of passing by accident.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+SYNC = Path(__file__).resolve().parents[1] / "tasks/container/sync"
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("mise") is None or shutil.which("jq") is None,
+    reason="needs mise and jq",
+)
+
+FAKE_DOCKER = """#!/bin/bash
+# DOCKER_HOST set => pc, otherwise mac (`docker --context desktop-linux`).
+case " $* " in *" exec "*) ;; *) exit 0 ;; esac
+t=mac
+[ -n "${DOCKER_HOST:-}" ] && t=pc
+other=pc
+[ "$t" = pc ] && other=mac
+echo "$*" | head -n1 >> "$FAKE_DIR/exec-$t"
+echo $$ > "$FAKE_DIR/pid-$t"
+: > "$FAKE_DIR/started-$t"
+for _ in $(seq 1 100); do
+	[ -e "$FAKE_DIR/started-$other" ] && break
+	sleep 0.05
+done
+[ -e "$FAKE_DIR/started-$other" ] || { echo "no sibling started ($t)" >&2; exit 99; }
+echo "stdout-$t"
+echo "stderr-$t" >&2
+if [ -e "$FAKE_DIR/hang" ]; then
+	: > "$FAKE_DIR/hanging-$t"
+	sleep 30
+fi
+rc_file="$FAKE_DIR/rc-$t"
+[ -e "$rc_file" ] && exit "$(cat "$rc_file")"
+exit 0
+"""
+
+FAKE_SSH = """#!/bin/bash
+echo "$*" >> "$FAKE_DIR/ssh"
+case "$*" in *printf*) printf '%s' /remote/dev/containers/dotfiles-v2 ;; esac
+exit 0
+"""
+
+FAKE_UNAME = """#!/bin/bash
+[ -e "$FAKE_DIR/not-darwin" ] && { echo Linux; exit 0; }
+exec /usr/bin/uname "$@"
+"""
+
+STUB_SYNC_CLIENTS = """#!/usr/bin/env bash
+#MISE description="stub"
+#USAGE flag "--target <t>"
+#USAGE flag "--host <h>"
+exit 0
+"""
+
+
+def _git(*args: str, cwd: Path) -> None:
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env={
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_SYSTEM": "/dev/null",
+        },
+    )
+
+
+def _exe(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    path.chmod(0o755)
+
+
+class Rig:
+    def __init__(self, tmp: Path, home: Path) -> None:
+        self.dir = tmp / "fake"
+        self.dir.mkdir()
+        proj = tmp / "proj"
+        proj.mkdir()
+        (proj / "mise.toml").write_text("")
+        _exe(proj / "mise-tasks/container/sync", SYNC.read_text())
+        _exe(proj / "mise-tasks/hub/sync-clients", STUB_SYNC_CLIENTS)
+        _git("init", "-q", "-b", "main", cwd=proj)
+        # mac leaf fetches/checks out inside $HOME/dev/containers/dotfiles-v2
+        origin = tmp / "origin.git"
+        subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True
+        )
+        seed = tmp / "seed"
+        seed.mkdir()
+        _git("init", "-q", "-b", "main", cwd=seed)
+        (seed / "f").write_text("x")
+        _git("add", "f", cwd=seed)
+        _git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "i",
+            cwd=seed,
+        )
+        _git("push", "-q", str(origin), "main", cwd=seed)
+        clone_parent = home / "dev/containers"
+        clone_parent.mkdir(parents=True)
+        subprocess.run(
+            ["git", "clone", "-q", str(origin), str(clone_parent / "dotfiles-v2")],
+            check=True,
+            env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"},
+        )
+        bin_dir = tmp / "bin"
+        _exe(bin_dir / "docker", FAKE_DOCKER)
+        _exe(bin_dir / "ssh", FAKE_SSH)
+        _exe(bin_dir / "uname", FAKE_UNAME)
+        self.proj = proj
+        self.env = {
+            **os.environ,
+            "HOME": str(home),
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_DIR": str(self.dir),
+            "MISE_TRUSTED_CONFIG_PATHS": str(proj),
+            "MISE_YES": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        }
+
+    def popen(self, *extra: str) -> subprocess.Popen[str]:
+        return subprocess.Popen(
+            [
+                "mise",
+                "-C",
+                str(self.proj),
+                "run",
+                "container:sync",
+                "--target",
+                "all",
+                "--ref",
+                "main",
+                *extra,
+            ],
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+
+    def run(self, *extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "mise",
+                "-C",
+                str(self.proj),
+                "run",
+                "container:sync",
+                "--target",
+                "all",
+                "--ref",
+                "main",
+                *extra,
+            ],
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    home = Path(os.environ["HOME"])
+    return Rig(tmp_path, home)
+
+
+def _combined(r: subprocess.CompletedProcess[str]) -> str:
+    return r.stdout + r.stderr
+
+
+def test_all_runs_both_targets_concurrently_with_native_grouped_output(
+    rig: Rig,
+) -> None:
+    r = rig.run("--host", "pc")
+    assert r.returncode == 0, _combined(r)
+    out = _combined(r)
+    # native keep-order labels every leaf line; the hand-rolled version printed unlabeled logs
+    assert "[container:sync --target pc" in out
+    assert "[container:sync --target mac" in out
+    pc_idx = [
+        i
+        for i, ln in enumerate(out.splitlines())
+        if "--target pc" in ln and "stdout-pc" in ln
+    ]
+    mac_idx = [
+        i
+        for i, ln in enumerate(out.splitlines())
+        if "--target mac" in ln and "stdout-mac" in ln
+    ]
+    assert pc_idx and mac_idx
+    assert "=== container:sync [pc] (rc=0) ===" in out
+    assert "=== container:sync [mac] (rc=0) ===" in out
+    # no recursion: exactly one exec per target, with the forwarded ref
+    assert len((rig.dir / "exec-pc").read_text().splitlines()) == 1
+    assert len((rig.dir / "exec-mac").read_text().splitlines()) == 1
+
+
+def test_each_targets_output_stays_grouped_in_label_order(rig: Rig) -> None:
+    p = rig.popen()
+    merged, _ = p.communicate(timeout=120)
+    assert p.returncode == 0, merged
+    lines = [
+        ln
+        for ln in merged.splitlines()
+        if ln.startswith("[container:sync --target")
+        and ("stdout-" in ln or "stderr-" in ln)
+    ]
+    labels = [ln.split("]", 1)[0].lstrip("[") for ln in lines]
+    labels = [" ".join(lab.split()[:3]) for lab in labels]
+    collapsed = [lab for i, lab in enumerate(labels) if i == 0 or lab != labels[i - 1]]
+    assert collapsed == ["container:sync --target pc", "container:sync --target mac"], (
+        labels
+    )
+
+
+def test_one_failing_target_still_runs_the_other_and_exits_nonzero(rig: Rig) -> None:
+    (rig.dir / "rc-pc").write_text("7")
+    r = rig.run()
+    assert r.returncode == 1, _combined(r)
+    out = _combined(r)
+    assert "=== container:sync [pc] (rc=7) ===" in out
+    assert "=== container:sync [mac] (rc=0) ===" in out
+    assert "container:sync: failed (pc=7, mac=0)" in r.stderr
+    assert (rig.dir / "exec-mac").exists()
+
+
+def test_two_failing_siblings_report_each_code(rig: Rig) -> None:
+    (rig.dir / "rc-pc").write_text("7")
+    (rig.dir / "rc-mac").write_text("3")
+    r = rig.run()
+    assert r.returncode == 1
+    out = _combined(r)
+    assert "=== container:sync [pc] (rc=7) ===" in out
+    assert "=== container:sync [mac] (rc=3) ===" in out
+    assert "container:sync: failed (pc=7, mac=3)" in r.stderr
+
+
+def test_unavailable_target_fails_closed_while_sibling_runs(rig: Rig) -> None:
+    (rig.dir / "not-darwin").write_text("")
+    (rig.dir / "started-mac").write_text(
+        ""
+    )  # mac never reaches docker; release the pc handshake
+    r = rig.run()
+    assert r.returncode == 1, _combined(r)
+    out = _combined(r)
+    assert "=== container:sync [pc] (rc=0) ===" in out
+    assert "=== container:sync [mac] (rc=1) ===" in out
+    assert "must run on macOS" in out
+
+
+def _mise_clobbering_report(tmp_path: Path, after: str) -> None:
+    """A `mise` wrapper that runs the real one, then damages the --report-file it was given."""
+    real = shutil.which("mise")
+    assert real
+    _exe(
+        tmp_path / "bin/mise",
+        '#!/bin/bash\nrf=""\nprev=""\nfor a in "$@"; do\n'
+        '  [ "$prev" = --report-file ] && rf="$a"\n  prev="$a"\ndone\n'
+        f'{real} "$@"; rc=$?\n[ -n "$rf" ] && {{ {after}; }}\nexit $rc\n',
+    )
+
+
+def test_missing_report_fails_closed(rig: Rig, tmp_path: Path) -> None:
+    _mise_clobbering_report(tmp_path, 'rm -f "$rf"')
+    r = rig.run()
+    assert r.returncode == 1, _combined(r)
+    assert "missing or unparsable mise run report" in r.stderr
+    assert "=== container:sync [pc] (rc=1) ===" in r.stdout
+
+
+def test_unparsable_report_fails_closed(rig: Rig, tmp_path: Path) -> None:
+    _mise_clobbering_report(tmp_path, 'echo "{not json" > "$rf"')
+    r = rig.run()
+    assert r.returncode == 1, _combined(r)
+    assert "missing or unparsable mise run report" in r.stderr
+    assert "=== container:sync [mac] (rc=1) ===" in r.stdout
+
+
+def test_sigint_stops_both_children_and_exits_nonzero(rig: Rig) -> None:
+    (rig.dir / "hang").write_text("")
+    p = rig.popen()
+    deadline = time.time() + 30
+    while time.time() < deadline and not all(
+        (rig.dir / f"hanging-{t}").exists() for t in ("pc", "mac")
+    ):
+        time.sleep(0.1)
+    assert all((rig.dir / f"hanging-{t}").exists() for t in ("pc", "mac")), (
+        "children never started"
+    )
+    os.killpg(p.pid, signal.SIGINT)
+    out, _ = p.communicate(timeout=60)
+    assert p.returncode not in (0, None), out
+    time.sleep(0.5)
+    for t in ("pc", "mac"):
+        pid = int((rig.dir / f"pid-{t}").read_text())
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+def test_single_target_is_unchanged_and_never_dispatches(rig: Rig) -> None:
+    # a lone target has no sibling, so the handshake would fail; give it one
+    (rig.dir / "started-mac").write_text("")
+    r = subprocess.run(
+        [
+            "mise",
+            "-C",
+            str(rig.proj),
+            "run",
+            "container:sync",
+            "--target",
+            "pc",
+            "--ref",
+            "main",
+        ],
+        env=rig.env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert r.returncode == 0, _combined(r)
+    assert "=== container:sync" not in _combined(r)
+    assert "[container:sync --target" not in _combined(r)
+    assert (rig.dir / "exec-pc").exists()
+    assert not (rig.dir / "exec-mac").exists()
+
+
+def test_host_and_ref_are_forwarded_to_the_leaves(rig: Rig) -> None:
+    r = rig.run("--host", "pcbox")
+    assert r.returncode == 0, _combined(r)
+    ssh_log = (rig.dir / "ssh").read_text()
+    assert "pcbox" in ssh_log
+    assert "origin 'main'" in ssh_log
