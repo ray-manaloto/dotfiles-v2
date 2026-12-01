@@ -18,7 +18,7 @@ const ROUTES = [
     key: "qmd",
     title: "pc qmd",
     brief:
-      'The pc host indexes 135 collections with qmd (examples: src-select-runner, docs-gha-docs, src-vercel-board, wiki-tailscale, src-jdx-*). Write a script file (Write tool) holding `~/.local/bin/qmd collection list` (check `~/.local/bin/qmd --help` for exact subcommands), then `~/.local/bin/qmd search "<terms>" -c <collection>` for the 3-6 best-fitting collections and `~/.local/bin/qmd get <id>` for the best hits, and run it as `ssh pc bash -s < <scriptfile> </dev/null` (dcg blocks inline `ssh pc <interpreter>`). Control: search a collection for a term that must hit.',
+      'The pc host indexes many collections with qmd (examples: src-select-runner, docs-gha-docs, src-vercel-board, wiki-tailscale, src-jdx-*). Write a script file (Write tool) holding `~/.local/bin/qmd collection list` (check `~/.local/bin/qmd --help` for exact subcommands), then `~/.local/bin/qmd search "<terms>" -c <collection>` for the 3-6 best-fitting collections and `~/.local/bin/qmd get <id>` for the best hits, and run it as `ssh pc bash -s < <scriptfile> </dev/null` (dcg blocks inline `ssh pc <interpreter>`). Control: search a collection for a term that must hit.',
   },
   {
     key: "openwiki",
@@ -126,12 +126,17 @@ const routeLedger = (results) =>
         hits: [],
       };
     const hits = Array.isArray(x.hits) ? x.hits : [];
-    if (x.status === "OK" && hits.length === 0 && !String(x.control || "").trim()) {
+    if (
+      x.status === "OK" &&
+      hits.length === 0 &&
+      (String(x.control || "").trim().length < 8 ||
+        /^(none|n\/a|na|skipped|not run|no control)\b/i.test(String(x.control).trim()))
+    ) {
       return {
         key: r.key,
         title: r.title,
         status: "FAILED",
-        detail: "unarmed zero: no hits and no control arm",
+        detail: "unarmed zero: no hits and no real control arm",
         hits,
       };
     }

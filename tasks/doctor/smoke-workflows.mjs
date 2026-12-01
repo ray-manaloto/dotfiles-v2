@@ -79,7 +79,7 @@ for (const f of readdirSync(dir)
   .filter((n) => n.endsWith(".js"))
   .sort()) {
   const name = f.replace(/\.js$/, "");
-  for (const mode of ["all-ok", "route-agent-dies"]) {
+  for (const mode of ["all-ok", "route-agent-dies", "unarmed-zero"]) {
     const src = readFileSync(join(dir, f), "utf8").replace(/^export const meta\b/m, "const meta");
     let calls = 0;
     let nulled = 0;
@@ -91,6 +91,8 @@ for (const f of readdirSync(dir)
         nulled++;
         return null;
       }
+      if (mode === "unarmed-zero" && String(opts.label).startsWith("route:"))
+        return { ...fill(opts.schema), status: "OK", hits: [], control: "none" };
       return opts.schema ? fill(opts.schema) : "text";
     };
     const parallel = async (thunks) =>
@@ -146,6 +148,10 @@ for (const f of readdirSync(dir)
         problems.push(`${tag}: Research checked lacks route ${k}`);
     if (mode === "route-agent-dies" && !/qmd FAILED/.test(checked))
       problems.push(`${tag}: a dead route agent was not reported as FAILED`);
+    if (mode === "unarmed-zero")
+      for (const k of KEYS)
+        if (!new RegExp(`\\b${k} FAILED`).test(checked))
+          problems.push(`${tag}: unarmed zero on ${k} was not downgraded to FAILED`);
     if (mode === "all-ok" && /FAILED/.test(checked))
       problems.push(`${tag}: all-ok run reported FAILED: ${checked.slice(0, 200)}`);
     if (calls < 10) problems.push(`${tag}: only ${calls} agent calls (routes did not fan out)`);

@@ -29,8 +29,10 @@ The scripts live in `~/dev/github/ray-manaloto/dotfiles-v2/.claude/workflows/`. 
 
 Every workflow runs one agent per route concurrently, downgrades an unarmed zero to FAILED, builds the
 `Research checked:` line in code, and finishes with a completeness critic. Tune with `args`, not by
-editing the script. `mise doctor project` (check `research-workflows`) keeps the four scripts parseable and
-their shared ROUTES block identical; after editing the block run
+editing the script. Route agents hold full tool access while reading untrusted web output, so they are not sandboxed:
+read-only and no-secrets are prompt rules, and fetched text is sanitized before it reaches later prompts.
+`mise doctor project` (check `research-workflows`) is static plus a mock-runtime dry run (parse, literal
+meta, shared ROUTES block, unarmed zeros downgraded); the first real run is the behavioral check. After editing the block run
 `node tasks/doctor/validate-workflows.mjs --sync` in the dotfiles-v2 checkout.
 
 ## Other harnesses: run the routes yourself
