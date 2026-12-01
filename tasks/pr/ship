@@ -5,10 +5,17 @@
 #USAGE flag "--skip-local-gates" help="Skip hk/doctor/py:test (already run on this exact head)"
 #USAGE flag "--wait-timeout <dur>" help="Timeout for each gh event listen wait"
 #USAGE flag "--max-waits <n>" help="Maximum event waits before giving up"
+#USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
 
 command -v shipkit >/dev/null 2>&1 || {
 	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
+	exit 1
+}
+
+ship_help="$(shipkit pr ship --help </dev/null 2>/dev/null || true)"
+[[ ${ship_help} == *--head-wait* ]] || {
+	printf '%s\n' 'pr:ship requires shipkit >= 0.1.2 (--head-wait). Run mise -C ~/.config/mise install --locked.' >&2
 	exit 1
 }
 
@@ -20,6 +27,10 @@ if [[ ${usage_skip_local_gates:-false} == "true" || ${usage_skip_local_gates:-} 
 fi
 [[ -n ${usage_wait_timeout:-} ]] && args+=(--wait-timeout "${usage_wait_timeout}")
 [[ -n ${usage_max_waits:-} ]] && args+=(--max-waits "${usage_max_waits}")
+# Event-driven head convergence (shipkit >= 0.1.2): right after a push GitHub can still report the old PR head, which
+# used to refuse with "head is <old sha>". 300 s covers that lag; it costs nothing once the head converges, and
+# stays under shipkit's 600 s cap (its own default is 60 s, which was too short).
+args+=(--head-wait "${usage_head_wait:-300}")
 
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.

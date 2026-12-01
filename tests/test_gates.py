@@ -4116,3 +4116,64 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     )
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert errors == []
+
+
+def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
+    """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    flag_line = "  --head-wait INT  Seconds to wait\\n" if with_head_wait else ""
+    fake = bindir / "shipkit"
+    fake.write_text(
+        f"""#!/bin/sh
+case "$*" in
+  "pr ship --help") printf 'OPTIONS:\\n  --max-waits INT\\n{flag_line}' ;;
+  "pr ship"*) printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
+  *) exit 9 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return bindir
+
+
+@pytest.mark.parametrize(
+    ("usage_head_wait", "expected"),
+    [(None, "--head-wait 300"), ("45", "--head-wait 45")],
+)
+def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None:
+    """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    env["PATH"] = f"{_fake_shipkit(tmp_path, with_head_wait=True)}:{env['PATH']}"
+    if usage_head_wait is not None:
+        env["usage_head_wait"] = usage_head_wait
+    proc = subprocess.run(
+        cmd,
+        cwd=env["_WORK"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    argv = (tmp_path / "argv.txt").read_text(encoding="utf-8")
+    assert expected in argv, argv
+
+
+def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    env["PATH"] = f"{_fake_shipkit(tmp_path, with_head_wait=False)}:{env['PATH']}"
+    proc = subprocess.run(
+        cmd,
+        cwd=env["_WORK"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "shipkit >= 0.1.2" in proc.stderr
+    assert not (tmp_path / "argv.txt").exists()
