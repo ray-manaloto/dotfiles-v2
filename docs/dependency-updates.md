@@ -89,13 +89,60 @@ re-add a rule the preset covers; change the preset instead.
 - Docker and compose digest and minor bumps merge on green CI. The `Image Build`
   check builds `docker/ubuntu/Dockerfile` (linux/amd64 and linux/arm64, GHA
   BuildKit cache) and runs `docker compose config` on every compose file.
-  It skips the pc-only apt cache, so it does not exercise `DOTFILES_APT_CACHE`.
+  Trusted runs use the pc apt cache over the tailnet (see
+  [CI apt cache over the tailnet](#ci-apt-cache-over-the-tailnet)); every other run,
+  and every run before the owner setup below, builds with no `DOTFILES_APT_CACHE`.
 - `PACKSLIP_MISE_PIN` is enforced by the `packslip-mise-pin` doctor check, which
   verifies the pin against the pinned mise release's packslip bundle using the
   pinned packslip binary. It warns and skips when the network is unavailable;
   CI has the network, so the `mise` group PR cannot merge with a stale pin.
 - A new `ray-manaloto/renovate-config` release is itself an automerged update, so
   it can change this policy without a human step.
+
+## CI apt cache over the tailnet
+
+`Image Build` (`.github/workflows/ci.yml`) can use the pc `acu-trial` apt cache
+(`:3142`). The GitHub-hosted runner joins the tailnet with
+`tailscale/github-action` using workload identity federation (OIDC, `id-token: write`
+on that job only), so no Tailscale secret is stored in GitHub. No self-hosted runner is
+involved (the repo is public and the pc runner slots cannot run docker).
+
+Flow: join (`continue-on-error`) -> probe `http://<host>:3142/healthz` (the same probe as
+`tasks/container/up`) -> pass `DOTFILES_APT_CACHE` as a build-arg only when the probe
+succeeds. Any miss in the join or probe builds with an empty build-arg. The probe runs on the runner host, so a cache that passes it but is unreachable from the BuildKit container (or drops mid-build) can still fail the build; verify once on the first trusted run after owner setup. The
+build-arg changes the layer cache key, so cached and uncached builds do not share `type=gha`
+layers.
+
+Security boundary:
+
+- **Trusted events only.** The join and probe steps run for `push` to main,
+  `workflow_dispatch` on `refs/heads/main`, and `pull_request` whose head
+  repository is this repository and whose actor is not Dependabot. Fork PRs and Dependabot
+  never join (fork and Dependabot tokens also cannot mint the OIDC token).
+- **Ephemeral node, tag-only identity.** The node carries `tag:ci` and no user identity,
+  disappears when the job ends, and has only the access the tag ACLs grant.
+- **Bots.** Same-repo bot PRs (Renovate) count as trusted; the `ci-tailnet` environment has no protection rules, so the narrow grant is the real boundary. Each run records a `ci-tailnet` deployment.
+- **One port.** `tasks/py/tailnet_policy.py` requires the grant
+  `tag:ci -> tag:pc-x86` on `tcp:3142` only, with policy tests that accept `:3142` and deny
+  `:22` and `:443`. Tailscale calls the sample `tag:ci -> *` grant demo-only; do not widen it.
+  Same-repo PR authors can run code on the node, so keep the grant this narrow.
+- **No hostname in the repo.** The pc address comes from the `PC_APT_CACHE_HOST` environment secret (`ci-tailnet`) (masked in logs).
+  Prefer pc's tailnet IP over a MagicDNS name: BuildKit containers may not use the runner's
+  tailnet DNS.
+
+Owner setup (account changes; not done by CI or by the task agent):
+
+1. `mise run tailnet:policy --check`, then `mise run tailnet:policy --apply` (adds the
+   `tag:ci` tag with an empty owner list (Tailscale KB 1068/1586), the grant and the policy tests).
+2. In the Tailscale admin console, Settings > Trust credentials > Credential > OpenID
+   Connect: issuer GitHub Actions, subject exactly
+   `repo:<owner>/<repo>:environment:ci-tailnet` (the job declares `environment: ci-tailnet`, which
+   replaces the ref or pull_request subject; do not narrow by branch), scope `auth_keys` (write) with tag `tag:ci`. See
+   <https://tailscale.com/kb/1581/workload-identity-federation> and
+   <https://tailscale.com/kb/1623/trust-credentials>.
+3. Set the repository variables `TS_CI_CLIENT_ID` and `TS_CI_AUDIENCE` (not secrets), and the
+   `ci-tailnet` environment secret `PC_APT_CACHE_HOST` (pc tailnet IP; a secret so a public repo never logs it).
+   While any is unset, the join step is skipped.
 
 ## apt pins
 
