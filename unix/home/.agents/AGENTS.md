@@ -66,6 +66,7 @@ hosts, Linux containers, and macOS VMs.
   offline repos/docs, session/git history, OpenWiki, Context7, Exa, Firecrawl,
   Last30Days, and GitHub issues/PRs/discussions/code) before proposing custom
   builds, and report every route run plus any failed route (`Research checked:`).
+  Run `research-sweep` (skill) or the `.claude/workflows/` research workflows before proposing builds or asking the owner.
   Root-cause and fix (or report exact remediation for) every tool, MCP, proxy,
   or permission failure first rather than ignoring or bypassing it. Ask the owner
   decisions interactively (the harness question tool): recommended option first,
