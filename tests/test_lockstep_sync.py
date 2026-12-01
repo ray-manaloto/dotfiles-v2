@@ -702,3 +702,29 @@ def test_pc_sync_stays_put_when_a_prior_up_already_passed_the_pin(
     res = _pc_pin(clone, c1)  # HEAD (c2) contains the pin: no rewind, no failure
     assert res.returncode == 0, res.stderr
     assert git(clone, "rev-parse", "HEAD") == c2
+
+
+def test_pc_sync_refuses_a_checkout_with_unpushed_commits_past_the_pin(
+    tmp_path: Path,
+) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    git(clone, "fetch", "-q", "origin")
+    git(clone, "reset", "-q", "--hard", c2)
+    git(
+        clone,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "local",
+    )
+    local = git(clone, "rev-parse", "HEAD")
+    res = _pc_pin(
+        clone, c1
+    )  # HEAD holds a commit that is not on origin/main: never verified
+    assert res.returncode == 3 and "not an ancestor" in res.stderr
+    assert git(clone, "rev-parse", "HEAD") == local

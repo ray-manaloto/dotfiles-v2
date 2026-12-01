@@ -63,7 +63,8 @@ if [[ -n "${SYNC_SHA:-}" ]]; then
     exit 3
   fi
   # A preceding vm:up may already sit past the pin on the same lineage: stay put, never rewind.
-  if git -C "${co}" merge-base --is-ancestor "${SYNC_SHA}" HEAD </dev/null; then
+  if git -C "${co}" merge-base --is-ancestor "${SYNC_SHA}" HEAD </dev/null \
+    && git -C "${co}" merge-base --is-ancestor HEAD "origin/${REF}" </dev/null; then
     target="$(git -C "${co}" rev-parse HEAD </dev/null)"
   else
     target="${SYNC_SHA}"

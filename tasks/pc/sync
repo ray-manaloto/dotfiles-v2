@@ -17,15 +17,15 @@ if [[ ${usage_dry_run:-false} == true ]]; then
 	echo "pc:sync dry-run ($host): lock, require a clean checkout, fast-forward origin/main only (never backwards), migrate legacy config, mise bootstrap --only dotfiles,tools,task --force-dotfiles (linux,pc), mise deps uv in checkout"
 	exit 0
 fi
-# Classify an unreachable target apart from a failing remote command (ssh also exits 255 for those).
-if ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
-	echo "pc:sync: ${host} is offline (ssh connect failed); not synced" >&2
-	exit 4
-fi
 sha="${usage_sha:-}"
 if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
 	echo "pc:sync: invalid --sha '${sha}' (want 40 lowercase hex)" >&2
 	exit 64
+fi
+# Classify an unreachable target apart from a failing remote command (ssh also exits 255 for those).
+if ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
+	echo "pc:sync: ${host} is offline (ssh connect failed); not synced" >&2
+	exit 4
 fi
 ssh "${ssh_opts[@]}" -- "$host" env "SYNC_SHA=${sha}" /bin/bash -euo pipefail <<'REMOTE'
 # One sync per target: the lock fd stays open for the whole script and dies with it.
@@ -62,7 +62,8 @@ if [[ -d "$checkout/.git" ]]; then
 			exit 3
 		fi
 		# A preceding pc:up may already sit past the pin on the same lineage: stay put, never rewind.
-		if git -C "$checkout" merge-base --is-ancestor "$SYNC_SHA" HEAD </dev/null; then
+		if git -C "$checkout" merge-base --is-ancestor "$SYNC_SHA" HEAD </dev/null \
+			&& git -C "$checkout" merge-base --is-ancestor HEAD origin/main </dev/null; then
 			target=$(git -C "$checkout" rev-parse HEAD </dev/null)
 		else
 			target=$SYNC_SHA
