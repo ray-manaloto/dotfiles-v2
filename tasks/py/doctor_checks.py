@@ -22,7 +22,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
 from pathlib import Path
@@ -5778,6 +5778,52 @@ def check_native_status_coverage(
     )
 
 
+def check_landed_plan_open_phases(
+    repo_root: Path, *, runner: Callable[[list[str]], str] | None = None
+) -> tuple[list[str], str]:
+    """Warn-only: a main-checkout plan whose PR merged still has open phases.
+
+    Runs `tasks/py/plan_audit.py --warn` (one `gh pr list` for the whole repo). It skips, and so
+    stays quiet, in CI / repo scope, and when `gh` is missing or offline.
+    """
+    if _live_host_skipped():
+        return [], _skip_reason("landed plans not probed (needs gh)")
+    main_root = _main_checkout_root(repo_root)
+    script = Path(__file__).resolve().with_name("plan_audit.py")
+    cmd = [
+        sys.executable,
+        "-I",
+        "-B",
+        str(script),
+        "--warn",
+        "--main-root",
+        str(main_root),
+    ]
+    try:
+        if runner is not None:
+            out = runner(cmd)
+        else:
+            out = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                timeout=45,
+            ).stdout
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return [], "landed plans not probed (audit unavailable)"
+    warnings = [
+        line[len("WARN  ") :]
+        for line in out.splitlines()
+        if line.startswith("WARN  landed-plan-open-phases:")
+    ]
+    if warnings:
+        return warnings, ""
+    first = out.splitlines()[0] if out.strip() else "no audit output"
+    return [], first
+
+
 _CA_PROBE = (
     "import os, ssl\n"
     "c = ssl.create_default_context()\n"
@@ -6346,6 +6392,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
     sub.add_parser("native-status-coverage")
+    sub.add_parser("landed-plan-open-phases")
     sub.add_parser("host-dns")
     sub.add_parser("stale-workaround")
     sub.add_parser("mcp-policy")
@@ -6562,6 +6609,7 @@ def main(argv: list[str] | None = None) -> int:
         "reviewer-plugins-auth",
         "main-checkout-plan-pin",
         "native-status-coverage",
+        "landed-plan-open-phases",
         "host-dns",
         "stale-workaround",
     ):
@@ -6570,6 +6618,7 @@ def main(argv: list[str] | None = None) -> int:
             "reviewer-plugins-auth": check_reviewer_plugins_auth,
             "main-checkout-plan-pin": check_main_checkout_plan_pin,
             "native-status-coverage": check_native_status_coverage,
+            "landed-plan-open-phases": check_landed_plan_open_phases,
             "host-dns": check_host_dns,
             "stale-workaround": check_stale_workaround,
         }[args.cmd]
