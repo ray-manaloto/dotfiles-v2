@@ -2158,6 +2158,46 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
         ):
             observed[f"AGENTS.md ({ver})"] = ver
 
+    skill_md = (
+        repo_root
+        / "unix"
+        / "home"
+        / ".agents"
+        / "skills"
+        / "mise-bootstrap-ops"
+        / "SKILL.md"
+    )
+    if skill_md.is_file():
+        for ver in sorted(
+            set(
+                re.findall(
+                    r"mise[ :]([0-9]{4}\.[0-9]+\.[0-9]+)",
+                    skill_md.read_text(encoding="utf-8"),
+                )
+            )
+        ):
+            observed[f"mise-bootstrap-ops/SKILL.md ({ver})"] = ver
+
+    pc_doctor = repo_root / "tasks" / "pc" / "doctor"
+    if pc_doctor.is_file():
+        pc_doctor_text = re.sub(
+            r"(?m)^\s*#.*$", "", pc_doctor.read_text(encoding="utf-8")
+        )
+        if re.search(r"[0-9]{4}\.[0-9]+\.[0-9]+", pc_doctor_text):
+            errors.append(
+                "mise-version-parity: tasks/pc/doctor hardcodes a mise version; derive it from MISE_VER in tasks/pc/up"
+            )
+        elif not (
+            re.search(
+                r"\$\(mise --version\)\s*==[^\n]*EXPECTED_MISE_VER", pc_doctor_text
+            )
+            and re.search(r"EXPECTED_MISE_VER=%q", pc_doctor_text)
+            and re.search(r"(?<![A-Z_])MISE_VER=", pc_doctor_text)
+        ):
+            errors.append(
+                "mise-version-parity: tasks/pc/doctor must compare `mise --version` to EXPECTED_MISE_VER, exported from MISE_VER in tasks/pc/up"
+            )
+
     env_doctor = repo_root / "tasks" / "env" / "doctor"
     if env_doctor.is_file():
         ed_text = env_doctor.read_text(encoding="utf-8")
@@ -2499,6 +2539,135 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     return errors
 
 
+_APT_PIN_KEY_RE = re.compile(r"^apt:([a-z0-9][a-z0-9+.-]+)(?::(amd64|arm64))?$")
+_APT_UPSTREAM_VER_RE = re.compile(r"^[0-9][A-Za-z0-9.+~:-]*$")
+_APT_REVISION_VER_RE = re.compile(r"^[A-Za-z0-9.+~]+$")
+_APT_ARCH_OS = {"amd64": "linux/x64", "arm64": "linux/arm64"}
+
+
+_APT_MAX_EPOCH = 2147483647
+
+
+def _is_exact_apt_version(ver: str) -> bool:
+    if not isinstance(ver, str) or not ver or ver.lower() == "latest":
+        return False
+    if any(ch.isspace() for ch in ver):
+        return False
+    epoch, sep, rest = ver.partition(":")
+    if sep:
+        if not epoch or not (epoch.isascii() and epoch.isdigit()):
+            return False
+        norm_epoch = epoch.lstrip("0") or "0"
+        if len(norm_epoch) > 10 or int(norm_epoch) > _APT_MAX_EPOCH:
+            return False
+    else:
+        rest = ver
+    if not rest:
+        return False
+    upstream, rev_sep, revision = rest.rpartition("-")
+    if rev_sep:
+        if not revision or _APT_REVISION_VER_RE.fullmatch(revision) is None:
+            return False
+    else:
+        upstream = rest
+    if _APT_UPSTREAM_VER_RE.fullmatch(upstream) is None:
+        return False
+    return not (not sep and ":" in upstream)
+
+
+def check_container_apt_pins(repo_root: Path) -> list[str]:
+    """Fail if any `apt:*` entry in `config.container*.toml` uses `latest` or non-exact values."""
+    mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    cfg_files = sorted(mise_dir.glob("config.container*.toml"))
+    if not cfg_files:
+        return [
+            "container-apt-pins: no unix/home/.config/mise/config.container*.toml files found"
+        ]
+
+    errors: list[str] = []
+    for cfg_file in cfg_files:
+        rel = cfg_file.relative_to(repo_root).as_posix()
+        try:
+            cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"container-apt-pins: {rel}: invalid TOML ({exc})")
+            continue
+
+        bootstrap = cfg_data.get("bootstrap")
+        if bootstrap is None:
+            continue
+        if not isinstance(bootstrap, dict):
+            errors.append(f"container-apt-pins: {rel}: [bootstrap] must be a table")
+            continue
+        packages = bootstrap.get("packages")
+        if packages is None:
+            continue
+        if not isinstance(packages, dict):
+            errors.append(
+                f"container-apt-pins: {rel}: [bootstrap.packages] must be a table"
+            )
+            continue
+
+        seen_pkg_arches: dict[str, set[str | None]] = {}
+        for raw_key, spec in packages.items():
+            key = str(raw_key)
+            if not key.startswith("apt:"):
+                continue
+            key_m = _APT_PIN_KEY_RE.fullmatch(key)
+            if key_m is None:
+                errors.append(
+                    f"container-apt-pins: {rel}: invalid apt key {key!r}; expected 'apt:<pkg>' or 'apt:<pkg>:(amd64|arm64)'"
+                )
+                continue
+            pkg, arch = key_m.group(1), key_m.group(2)
+            seen_pkg_arches.setdefault(pkg, set()).add(arch)
+
+            if isinstance(spec, str):
+                if arch is not None:
+                    errors.append(
+                        f"container-apt-pins: {rel}: arch-qualified {key!r} must use an inline table with os = {_APT_ARCH_OS[arch]!r}"
+                    )
+                elif not _is_exact_apt_version(spec):
+                    errors.append(
+                        f"container-apt-pins: {rel}: {key!r} uses non-exact version {spec!r}; run `mise run deps:apt-pin`"
+                    )
+            elif isinstance(spec, dict):
+                extra_keys = set(spec) - {"version", "os"}
+                if extra_keys:
+                    errors.append(
+                        f"container-apt-pins: {rel}: {key!r} has unsupported inline-table keys {sorted(extra_keys)}"
+                    )
+                raw_ver = spec.get("version")
+                if not isinstance(raw_ver, str) or not _is_exact_apt_version(raw_ver):
+                    errors.append(
+                        f"container-apt-pins: {rel}: {key!r} uses missing or non-exact version {raw_ver!r}; run `mise run deps:apt-pin`"
+                    )
+                if arch is not None:
+                    expected_os = _APT_ARCH_OS[arch]
+                    os_val = spec.get("os")
+                    valid_os = os_val == expected_os or os_val == [expected_os]
+                    if not valid_os:
+                        errors.append(
+                            f"container-apt-pins: {rel}: arch-qualified {key!r} must set os = {expected_os!r} (got {os_val!r})"
+                        )
+                elif "os" in spec:
+                    errors.append(
+                        f"container-apt-pins: {rel}: unqualified {key!r} cannot carry an `os` filter; use arch-qualified `{key}:amd64` / `{key}:arm64`"
+                    )
+            else:
+                errors.append(
+                    f"container-apt-pins: {rel}: unsupported declaration type for {key!r}"
+                )
+
+        for pkg, arches in sorted(seen_pkg_arches.items()):
+            if None in arches and len(arches) > 1:
+                errors.append(
+                    f"container-apt-pins: {rel}: package {pkg!r} mixes plain `apt:{pkg}` and arch-qualified entries"
+                )
+
+    return errors
+
+
 def _strip_merge_target(target_key: str) -> str:
     """Resolve `~/.path/to/file.json/subkey` -> `.path/to/file.json`."""
     rel = target_key[2:] if target_key.startswith("~/") else target_key
@@ -2810,11 +2979,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
                 errors.append(f"{label}: {failure or f'exit {result.returncode}'}")
 
         try:
-            # The two merge fragments currently own disjoint top-level sections.
-            base = "\n".join(
-                (assets / name).read_text(encoding="utf-8")
-                for name in ("team-defaults.toml", "mcp-fnox-policy.toml")
-            )
+            base = (assets / "config-common.toml").read_text(encoding="utf-8")
             startup = ["app-server", "--strict-config", "--print-startup-config"]
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
@@ -2977,13 +3142,13 @@ def _codex_marketplace_policy_errors(
     desktop = defaults.get("desktop") or {}
     if desktop.get("external-agent-import-sync-enabled") is not False:
         errors.append(
-            "codex-marketplaces: team-defaults.toml must pin [desktop] external-agent-import-sync-enabled = false"
+            "codex-marketplaces: config-common.toml must pin [desktop] external-agent-import-sync-enabled = false"
         )
     pinned = desktop.get("external-agent-import-sync-item-types") or {}
     for item in types:
         if pinned.get(item) is not False:
             errors.append(
-                f"codex-marketplaces: team-defaults.toml must pin import item type {item} = false"
+                f"codex-marketplaces: config-common.toml must pin import item type {item} = false"
             )
     codex = reviewer.get("codex") or {}
     for name in codex.get("marketplaces") or {}:
@@ -3069,7 +3234,7 @@ def check_codex_marketplaces(repo_root: Path) -> tuple[list[str], str]:
             (mise_dir / "assets/codex/marketplaces.json").read_text(encoding="utf-8")
         )
         defaults = tomllib.loads(
-            (mise_dir / "assets/codex/team-defaults.toml").read_text(encoding="utf-8")
+            (mise_dir / "assets/codex/config-common.toml").read_text(encoding="utf-8")
         )
         reviewer = json.loads(
             (mise_dir / "assets/reviewer-plugins.json").read_text(encoding="utf-8")
@@ -4488,6 +4653,66 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+_CLAUDE_MODEL_ROUTING = (
+    ("advisorModel", "fable"),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "sonnet"),
+)
+
+
+def _claude_model_routing_errors(label: str, data: object) -> list[str]:
+    """Owner rule: `/advisor` is Fable and every subagent defaults to Sonnet (native `advisorModel`; no settings key exists for the subagent default, so its env var)."""
+    if not isinstance(data, dict):
+        return [f"claude-model-routing: {label} is not a JSON object"]
+    env = data.get("env")
+    got = {
+        "advisorModel": data.get("advisorModel"),
+        "env.CLAUDE_CODE_SUBAGENT_MODEL": env.get("CLAUDE_CODE_SUBAGENT_MODEL")
+        if isinstance(env, dict)
+        else None,
+    }
+    return [
+        f"claude-model-routing: {label} {key}={got[key]!r}, expected {want!r}"
+        for key, want in _CLAUDE_MODEL_ROUTING
+        if got[key] != want
+    ]
+
+
+def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
+    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=sonnet."""
+    errors: list[str] = []
+    fragment = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    merged: dict = {}
+    try:
+        data = json.loads(fragment.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        errors.append(f"claude-model-routing: {fragment.name}: cannot read: {exc}")
+    else:
+        merged = data if isinstance(data, dict) else {}
+    errors += _claude_model_routing_errors("settings-common.json", merged)
+    if errors or _live_host_skipped():
+        return errors, (
+            _skip_reason(
+                "managed fragments set advisor=fable, subagent=sonnet; live not probed"
+            )
+            if not errors
+            else ""
+        )
+    settings = Path.home() / ".claude/settings.json"
+    try:
+        errors += _claude_model_routing_errors(
+            "~/.claude/settings.json",
+            json.loads(settings.read_text(encoding="utf-8")),
+        )
+    except (OSError, ValueError) as exc:
+        errors.append(
+            f"claude-model-routing: cannot read ~/.claude/settings.json: {exc}; run `mise dot apply`"
+        )
+    return (
+        errors,
+        "managed and live Claude settings set advisorModel=fable and CLAUDE_CODE_SUBAGENT_MODEL=sonnet",
+    )
+
+
 _MCP_POLICY_PATH = "unix/home/.config/mise/assets/mcp-policy.json"
 _MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "opencode", "zcode"}
 
@@ -4706,7 +4931,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     managed_home = repo_root / "unix/home"
     assets = managed_home / ".config/mise/assets"
     repo_fix = f"${{EDITOR:-vi}} {_MCP_POLICY_PATH}"
-    permissions = assets / "claude/permissions.json"
+    permissions = assets / "claude/settings-common.json"
 
     def scan(
         path: Path,
@@ -4835,8 +5060,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         if path.name.endswith((".json", ".json.tera")):
             scan(path, path.relative_to(repo_root).as_posix(), "claude")
     for rel, harness in (
-        (".config/mise/assets/codex/team-defaults.toml", "codex"),
-        (".config/mise/assets/codex/mcp-fnox-policy.toml", "codex"),
+        (".config/mise/assets/codex/config-common.toml", "codex"),
         (".config/opencode/opencode.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".claude.json", "claude"),
@@ -5394,7 +5618,16 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                         "cpp26-core: config.container-cpp.toml missing [bootstrap.packages]"
                     )
                 else:
-                    for forbidden in ("apt:gcc", "apt:g++", "gcc", "g++"):
+                    for forbidden in (
+                        "apt:gcc",
+                        "apt:g++",
+                        "apt:gcc:amd64",
+                        "apt:gcc:arm64",
+                        "apt:g++:amd64",
+                        "apt:g++:arm64",
+                        "gcc",
+                        "g++",
+                    ):
                         if forbidden in pkgs:
                             errors.append(
                                 f"cpp26-core: config.container-cpp.toml must not install {forbidden!r} (pulls GCC 15)"
@@ -5419,7 +5652,9 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                     )
                     for pkg in required_ubuntu:
                         key = f"apt:{pkg}"
-                        if key not in pkgs:
+                        if key not in pkgs and not (
+                            f"{key}:amd64" in pkgs and f"{key}:arm64" in pkgs
+                        ):
                             errors.append(
                                 f"cpp26-core: config.container-cpp.toml missing Ubuntu package {key!r}"
                             )
@@ -5554,6 +5789,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("main-checkout-plan-pin")
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
+    sub.add_parser("claude-model-routing")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
     sub.add_parser("codex-daemon-guest")
@@ -5580,6 +5816,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("roadmap-drift")
     sub.add_parser("mise-version-parity")
     sub.add_parser("config-hygiene")
+    sub.add_parser("container-apt-pins")
     p_audit = sub.add_parser("mise-audit-fixable")
     p_audit.add_argument("--json-file", type=Path, required=True)
     p_audit.add_argument("--rc", type=int, default=0)
@@ -5688,6 +5925,12 @@ def main(argv: list[str] | None = None) -> int:
             check_config_hygiene(repo_root),
             "configs and programs.json clean",
         )
+    if args.cmd == "container-apt-pins":
+        return _report(
+            "container-apt-pins",
+            check_container_apt_pins(repo_root),
+            "all apt:* entries in config.container*.toml use exact pins",
+        )
     if args.cmd == "mise-audit-fixable":
         err_text = (
             args.err_file.read_text(encoding="utf-8").strip()
@@ -5767,6 +6010,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "claude-ship-env":
         errs, msg = check_claude_ship_env(repo_root)
         return _report("claude-ship-env", errs, msg)
+    if args.cmd == "claude-model-routing":
+        errs, msg = check_claude_model_routing(repo_root)
+        return _report("claude-model-routing", errs, msg)
     if args.cmd == "board-pc-only":
         errs, msg = check_board_pc_only()
         return _report("board-pc-only", errs, msg)

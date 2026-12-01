@@ -39,7 +39,7 @@ description: >-
 ## 3. Binary Verification (`packslip v1.11.5` & Digest-Pinned Docker)
 
 - With `jdx/packslip` `v1.11.5` (PR `#347`, fixing `#346`'s 8 MiB `/releases`
-  response cap), copy digest-pinned `ghcr.io/jdx/mise` (`2026.11.15`) in Docker
+  response cap), copy digest-pinned `ghcr.io/jdx/mise` (mise 2026.11.15) in Docker
   and run `packslip install github.com/jdx/mise --version ... --pin <pin> --system --bin-dir /usr/local/bin --force`
   on macOS.
 - `[hooks] postinstall` runs `bootstrap:skills` and `host:harden-bins` (`chmod a-w`
@@ -151,7 +151,7 @@ description: >-
   fragment to tighten it on every apply:
 
   ```toml
-  "~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp-openwiki.json", merge = true, permissions = "0600" }
+  "~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp_config-openwiki.json", merge = true, permissions = "0600" }
   "~/.gemini/config/mcp_config.json" = { permissions = "0600" }
   ```
 

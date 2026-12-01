@@ -61,8 +61,8 @@ def test_check_cpp26_core_passes_on_repo() -> None:
     [
         (
             "unix/home/.config/mise/config.container-cpp.toml",
-            '"apt:g++-16" = "latest"',
-            '"apt:g++" = "latest"',
+            '"apt:g++-16" = "',
+            '"apt:g++" = "',
             "must not install 'apt:g++'",
         ),
         (
@@ -306,37 +306,76 @@ def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
     cpp_toml = (
         REPO_ROOT / "unix" / "home" / ".config" / "mise" / "config.container-cpp.toml"
     ).read_text(encoding="utf-8")
-    assert "suite=llvm-toolchain-resolute-23" in renovate_txt
+    assert (
+        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=amd64"
+        in renovate_txt
+    )
+    assert (
+        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=arm64"
+        in renovate_txt
+    )
     assert 'groupName: "llvm-23"' in renovate_txt
     assert 'matchRegistryUrls: ["https://apt.llvm.org/**"]' in renovate_txt
     assert "groupSingleUpdates: true" in renovate_txt
     assert "separateMajorMinor: false" in renovate_txt
 
     assert r'(?:^|\\n)[ \\t]*"apt:(?<depName>[^"]+)"' in renovate_txt
+    assert (
+        r'(?:^|\\n)[ \\t]*"apt:(?<depName>[^":]+):(?<arch>amd64|arm64)"' in renovate_txt
+    )
 
-    # Verify the custom deb manager regex extracts every apt package in config.container-cpp.toml.
+    # Verify the custom deb manager regexes extract every apt package in config.container-cpp.toml.
     pkgs = tomllib.loads(cpp_toml)["bootstrap"]["packages"]
-    deb_re = re.compile(
+    deb_plain_re = re.compile(
         r'(?:^|\n)[ \t]*"apt:(?P<depName>[^"]+)"[ \t]*=[ \t]*"(?P<currentValue>[^"]+)"'
     )
-    extracted = {
-        m.group("depName"): m.group("currentValue") for m in deb_re.finditer(cpp_toml)
+    deb_arch_re = re.compile(
+        r'(?:^|\n)[ \t]*"apt:(?P<depName>[^":]+):(?P<arch>amd64|arm64)"[ \t]*=[ \t]*\{[^\n}]*\bversion[ \t]*=[ \t]*"(?P<currentValue>[^"]+)"[^\n}]*\}'
+    )
+    extracted: dict[str, str] = {}
+    for m in deb_plain_re.finditer(cpp_toml):
+        extracted[f"apt:{m.group('depName')}"] = m.group("currentValue")
+    for m in deb_arch_re.finditer(cpp_toml):
+        extracted[f"apt:{m.group('depName')}:{m.group('arch')}"] = m.group(
+            "currentValue"
+        )
+    expected = {
+        k: (v["version"] if isinstance(v, dict) else v) for k, v in pkgs.items()
     }
-    assert extracted == {k.removeprefix("apt:"): v for k, v in pkgs.items()}
+    assert extracted == expected
+    assert all(ver != "latest" for ver in extracted.values()), extracted
 
     llvm_pkg_re = re.compile(
         r"^(clang|clangd|clang-format|clang-tidy|libclang|libc\+\+|libc\+\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)"
     )
-    for pat_part in (
-        "libfuzzer",
-        "python3-lldb",
-        r"llvm-toolchain-resolute-23",
-    ):
-        assert pat_part in renovate_txt
+    assert (
+        renovate_txt.count(
+            r"/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)/"
+        )
+        >= 2
+    )
+    assert "llvm-toolchain-resolute-23" in renovate_txt
 
-    pinned_llvm = [name for name, ver in extracted.items() if ver != "latest"]
-    assert pinned_llvm
-    assert all(llvm_pkg_re.match(name) for name in pinned_llvm), pinned_llvm
+    llvm_pins = [
+        k.removeprefix("apt:").split(":", 1)[0]
+        for k in extracted
+        if "-23" in k
+        or k.removeprefix("apt:").startswith(
+            (
+                "clang",
+                "llvm",
+                "lld",
+                "lldb",
+                "bolt",
+                "libc++",
+                "libfuzzer",
+                "libomp",
+                "python3-lldb",
+            )
+        )
+    ]
+    assert llvm_pins
+    assert all(llvm_pkg_re.match(name) for name in llvm_pins), llvm_pins
 
 
 @pytest.mark.parametrize(
@@ -2019,3 +2058,167 @@ def test_ubuntu_probes_t7_requires_zero_exit_status(tmp_path: Path) -> None:
     )
     assert proc_pass.returncode == 0, proc_pass.stdout + proc_pass.stderr
     assert "T7    PASS" in proc_pass.stdout, proc_pass.stdout
+
+
+def test_ubuntu_probes_t1_enforces_clang_format_werror(tmp_path: Path) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    assert (
+        'timeout 60 clang-format-23 --dry-run --Werror "${PROBE}/dap.cpp" >/dev/null 2>&1'
+        in probes_sh.read_text(encoding="utf-8")
+    )
+    dap_cpp = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "probes" / "dap.cpp"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    (probes_dir / "dap.cpp").write_text(
+        dap_cpp.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    fmt_args = tmp_path / "fmt.args"
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+        ("timeout", '#!/bin/sh\nshift\nexec "$@"\n'),
+        ("clang-tidy-23", "#!/bin/sh\nexit 0\n"),
+        (
+            "clang-format-23",
+            "\n".join(
+                [
+                    "#!/bin/sh",
+                    f'printf "%s\\n" "$*" > "{fmt_args}"',
+                    'case " $* " in *" --Werror "*) ;; *) exit 0 ;; esac',
+                    'exit "${TEST_FMT_EXIT:-1}"',
+                    "",
+                ]
+            ),
+        ),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CLANGD": "/usr/bin/true",
+        "HOST_ARCH": "x86_64",
+        "HOST_BINFMT_X86": "no",
+    }
+
+    proc_fail = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "T1"],
+        cwd=tmp_path,
+        env={**base_env, "TEST_FMT_EXIT": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_fail.returncode == 1
+    assert "T1    FAIL" in proc_fail.stdout, proc_fail.stdout
+    assert "format exit 1" in proc_fail.stdout, proc_fail.stdout
+    assert "--dry-run --Werror " in fmt_args.read_text(encoding="utf-8")
+
+    proc_pass = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "T1"],
+        cwd=tmp_path,
+        env={**base_env, "TEST_FMT_EXIT": "0"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_pass.returncode == 0, proc_pass.stdout + proc_pass.stderr
+    assert "T1    PASS" in proc_pass.stdout, proc_pass.stdout
+
+
+def test_ubuntu_probes_san_fires_rejects_timeout_124(tmp_path: Path) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    for src in ("san.cpp", "ubsan.cpp", "msan.cpp", "leak.cpp"):
+        (probes_dir / src).write_text("int main() { return 0; }\n", encoding="utf-8")
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+        ("timeout", '#!/bin/sh\nshift\nexec "$@"\n'),
+        (
+            "g++-16",
+            "\n".join(
+                [
+                    "#!/bin/sh",
+                    'out=""',
+                    'prev=""',
+                    'for a in "$@"; do',
+                    '  if [ "$prev" = "-o" ]; then out="$a"; fi',
+                    '  prev="$a"',
+                    "done",
+                    "cat > \"$out\" <<'EOF'",
+                    "#!/bin/sh",
+                    "echo 'heap-buffer-overflow'",
+                    "echo 'data race'",
+                    "echo 'signed integer overflow'",
+                    "echo 'detected memory leaks'",
+                    'exit "${TEST_SAN_EXIT:-124}"',
+                    "EOF",
+                    'chmod 755 "$out"',
+                    "exit 0",
+                    "",
+                ]
+            ),
+        ),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CLANGD": "/usr/bin/true",
+        "GXX": "g++-16",
+        "HOST_ARCH": "x86_64",
+        "HOST_BINFMT_X86": "no",
+    }
+
+    proc_timeout = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "G4"],
+        cwd=tmp_path,
+        env={**base_env, "TEST_SAN_EXIT": "124"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_timeout.returncode == 1
+    assert "G4    FAIL" in proc_timeout.stdout, proc_timeout.stdout
+    assert "fired: none" in proc_timeout.stdout, proc_timeout.stdout
+
+    for ok_rc in ("1", "0"):
+        proc_ok = subprocess.run(
+            ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "G4"],
+            cwd=tmp_path,
+            env={**base_env, "TEST_SAN_EXIT": ok_rc},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
+        assert "G4    PASS fired: asan tsan ubsan lsan" in proc_ok.stdout, (
+            proc_ok.stdout
+        )

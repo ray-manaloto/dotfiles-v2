@@ -293,7 +293,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/config.toml",
         "docker/ubuntu/Dockerfile",
         "tasks/vm/up",
+        "tasks/pc/up",
         "tasks/env/doctor",
+        ".github/workflows/*.yml",
+        ".github/workflows/*.yaml",
+        "AGENTS.md",
+        "tasks/pc/doctor",
+        "unix/home/.agents/skills/mise-bootstrap-ops/SKILL.md",
       )
     check = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
   }
@@ -306,6 +312,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.gemini/config/hooks.json",
       )
     check = "python3 -I -B tasks/py/doctor_checks.py config-hygiene"
+  }
+  ["container-apt-pins"] = new Step {
+    glob = List("unix/home/.config/mise/config.container*.toml", "tasks/py/doctor_checks.py")
+    check = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
   }
   ["dcg-packs"] = new Step {
     // Validates every pack, then replays tests/fixtures/dcg-cases/<pack>.tsv (expected deny/allow per
@@ -452,8 +462,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.claude.json",
         "unix/home/.claude/**/*.json",
         "unix/home/.config/mise/assets/claude/**",
-        "unix/home/.config/mise/assets/codex/mcp-fnox-policy.toml",
-        "unix/home/.config/mise/assets/codex/team-defaults.toml",
+        "unix/home/.config/mise/assets/codex/config-common.toml",
         "unix/home/.config/mise/assets/mcp-policy.json",
         "unix/home/.config/mise/assets/reviewer-plugins.json",
         "unix/home/.config/opencode/opencode.json",
@@ -605,6 +614,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["agnix"] = fastSteps["agnix"]
   ["mise-lock-integrity"] = fastSteps["mise-lock-integrity"]
   ["config-hygiene"] = fastSteps["config-hygiene"]
+  ["container-apt-pins"] = fastSteps["container-apt-pins"]
   ["dcg-packs"] = fastSteps["dcg-packs"]
   ["no-installs-clobber"] = fastSteps["no-installs-clobber"]
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.

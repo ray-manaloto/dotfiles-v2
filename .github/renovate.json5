@@ -1,6 +1,6 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["github>ray-manaloto/renovate-config#v1.1.0"],
+  extends: ["github>ray-manaloto/renovate-config#v1.2.1"],
   // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
   // the branch is green (`ignoreTests` stays unset).
@@ -61,19 +61,6 @@
     },
     {
       customType: "regex",
-      description: "Updates mise min_version pins checked by mise-version-parity",
-      managerFilePatterns: [
-        "/^mise\\.toml$/",
-        "/^unix\\/home\\/\\.config\\/mise\\/config\\.toml$/",
-      ],
-      datasourceTemplate: "github-releases",
-      depNameTemplate: "mise",
-      packageNameTemplate: "jdx/mise",
-      extractVersionTemplate: "^v(?<version>.+)$",
-      matchStrings: ['min_version = "(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)"'],
-    },
-    {
-      customType: "regex",
       description: "Updates the mise version floor in env:doctor (every quoted YYYY.N.N there is the mise floor)",
       managerFilePatterns: ["/^tasks\\/env\\/doctor$/"],
       datasourceTemplate: "github-releases",
@@ -84,8 +71,11 @@
     },
     {
       customType: "regex",
-      description: "Updates prose `mise YYYY.N.N` mentions in AGENTS.md (the image reference has its own manager below)",
-      managerFilePatterns: ["/^AGENTS\\.md$/"],
+      description: "Updates prose `mise YYYY.N.N` mentions in AGENTS.md and the mise-bootstrap-ops skill (the image reference has its own manager below)",
+      managerFilePatterns: [
+        "/^AGENTS\\.md$/",
+        "/^unix\\/home\\/\\.agents\\/skills\\/mise-bootstrap-ops\\/SKILL\\.md$/",
+      ],
       datasourceTemplate: "github-releases",
       depNameTemplate: "mise",
       packageNameTemplate: "jdx/mise",
@@ -104,6 +94,19 @@
     },
     {
       customType: "regex",
+      description: "Updates the tag and digest of the Scrutiny omnibus image in pc's scrutiny.service",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/scrutiny\\.service$/",
+      ],
+      datasourceTemplate: "docker",
+      depNameTemplate: "ghcr.io/analogj/scrutiny",
+      versioningTemplate: "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-omnibus$",
+      matchStrings: [
+        "ghcr\\.io/analogj/scrutiny:(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+-omnibus)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+    },
+    {
+      customType: "regex",
       description: "Updates the commit-pinned ray-manaloto/hk-config preset imports in hk.pkl (the preset's own manager only matches v-tag URLs)",
       managerFilePatterns: ["/(^|/)hk\\.pkl$/"],
       datasourceTemplate: "git-refs",
@@ -112,6 +115,19 @@
       currentValueTemplate: "main",
       matchStrings: [
         "https://raw\\.githubusercontent\\.com/ray-manaloto/hk-config/(?<currentDigest>[a-f0-9]{40})/",
+      ],
+    },
+    {
+      customType: "regex",
+      description: 'Updates per-arch apt pins ("apt:<pkg>:<arch>" = { version = "<version>", os = "..." } under [bootstrap.packages]) in the container mise configs via the deb datasource',
+      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/config\\.container[^/]*\\.toml$/"],
+      datasourceTemplate: "deb",
+      versioningTemplate: "deb",
+      depTypeTemplate: "apt-{{arch}}",
+      // Default registry is the Ubuntu archive (ports.ubuntu.com for arm64, archive.ubuntu.com for amd64); LLVM packages override it below.
+      registryUrlTemplate: '{{#if (equals arch "arm64")}}https://ports.ubuntu.com/ubuntu-ports?suite=stonking-updates&components=main,universe&binaryArch=arm64{{else}}https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64{{/if}}',
+      matchStrings: [
+        '(?:^|\\n)[ \\t]*"apt:(?<depName>[^":]+):(?<arch>amd64|arm64)"[ \\t]*=[ \\t]*\\{[^\\n}]*\\bversion[ \\t]*=[ \\t]*"(?<currentValue>[^"]+)"[^\\n}]*\\}',
       ],
     },
     {
@@ -128,6 +144,27 @@
     },
   ],
   packageRules: [
+    {
+      description: "The preset gates its policy repos by package name (ray-manaloto/hk-config); hk.pkl here pins hk-config by commit through the git-refs datasource, whose package name is the repo URL, so gate that pin locally: it needs dashboard approval, never automerges and (owner-controlled, like the preset's ray-manaloto/** rule) has no release-age wait.",
+      matchDatasources: ["git-refs"],
+      matchDepNames: ["hk-config"],
+      dependencyDashboardApproval: true,
+      automerge: false,
+      minimumReleaseAge: null,
+    },
+    {
+      description: "HOLD hk: a new hk breaks knowledge-base-v2's hk-pin-match doctor check (it reads this host's [tools].hk) and GATE_INERT_BASELINE_HK. The preset's hk.pkl package manager already bumps hk.pkl's Builtins.pkl tag in the same `hk` PR as [tools].hk; approve only once knowledge-base-v2 can follow in lockstep.",
+      matchDepNames: ["hk"],
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
+    {
+      description: "HOLD tailscale: pkgs.tailscale.com/stable has not published 1.106.1 (404), so `mise lock` and the image build fail. Approve once the asset exists. allowedVersions keeps the owner's >= 1.104.4 floor (Tailworm TS-2026-014).",
+      matchDepNames: ["tailscale"],
+      allowedVersions: ">=1.104.4",
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
     {
       description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Remove this rule once #48216 ships in the Renovate release in use.",
       matchDatasources: ["deb"],
@@ -167,9 +204,16 @@
       automerge: false,
     },
     {
-      description: "Group every mise pin that mise-version-parity checks (Dockerfile, CI, vm:up, pc:up, min_version, env:doctor, AGENTS.md) into one PR",
-      matchPackageNames: ["jdx/mise", "ghcr.io/jdx/mise"],
-      groupName: "mise",
+      description: "Override binaryArch to arm64 for apt-arm64 LLVM pins so per-arch splits look up against the arm64 index (keep matchPackageNames and suite synced with the apt.llvm.org rule above).",
+      matchDatasources: ["deb"],
+      matchDepTypes: ["apt-arm64"],
+      matchPackageNames: [
+        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)/",
+      ],
+      registryUrls: [
+        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=arm64",
+      ],
+      enabled: true,
     },
   ],
 }

@@ -196,6 +196,11 @@ description = "mise configs and programs.json pass canonical registry, prereleas
 run = "python3 -I -B tasks/py/doctor_checks.py config-hygiene"
 hint = "Check `unix/home/.config/mise/config*.toml` and `unix/home/.config/herdr-app/programs.json` against Tier 1/2 hygiene rules. Details: `mise run doctor:explain config-hygiene`."
 
+[doctor.checks.container-apt-pins]
+description = "All apt:* entries in config.container*.toml use exact Debian version pins (never latest or wildcards)"
+run = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
+hint = "Replace non-exact apt:* values with exact pins via `mise run deps:apt-pin`. Details: `mise run doctor:explain container-apt-pins`."
+
 [doctor.checks.no-repo-skills]
 description = "No duplicated repo-level .agents/skills or .claude/skills directories"
 # Only skill dirs are forbidden: Claude Code writes runtime state under .claude/ (e.g. scheduled_tasks.lock for
@@ -516,6 +521,11 @@ hint = "Inspect docker/pc-hub/{compose.yaml,Caddyfile,searxng/settings.yml} and 
 description = "Managed and live Claude settings never disable feature-flag fetching, /ship or /steward, and keep claude.ai connectors off (env, skillOverrides, disableBundledSkills, disableClaudeAiConnectors, shell env, active checkout venv)"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-ship-env"
 hint = "Remove the flagged env var / override; keep disableClaudeAiConnectors=true unless a connector is really needed; scope telemetry opt-outs to a single command. See docs/pr-shipping-protocol.md. Details: `mise run doctor:explain claude-ship-env`."
+
+[doctor.checks.claude-model-routing]
+description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Sonnet (env CLAUDE_CODE_SUBAGENT_MODEL)"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-model-routing"
+hint = "Set advisorModel=fable and env.CLAUDE_CODE_SUBAGENT_MODEL=sonnet in unix/home/.config/mise/assets/claude/settings-common.json, then `mise dot apply`. A subagent definition's own `model:` or the Agent tool's model parameter still wins over the env var. Details: `mise run doctor:explain claude-model-routing`."
 
 [doctor.checks.board-pc-only]
 description = "Boards are hosted only on pc: no board daemon, port-4100 listener, tailscale serve route, or local BOARD_URL on a Mac"

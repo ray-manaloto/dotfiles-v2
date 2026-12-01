@@ -421,7 +421,16 @@ def _is_repo_managed_user_hook(
     row: dict[str, Any], codex_home: Path, source_path: str
 ) -> bool:
     """Recognize the dcg, heredoc-hint, and learn commands merged into the shared hooks.json."""
-    if row.get("source") != "user" or Path(source_path) != codex_home / "hooks.json":
+    if row.get("source") != "user":
+        return False
+    # Compare resolved paths so a symlinked CODEX_HOME (or /var vs /private/var) still matches.
+    try:
+        same = Path(source_path).resolve(strict=False) == (
+            codex_home / "hooks.json"
+        ).resolve(strict=False)
+    except OSError, RuntimeError:  # a symlink loop is a non-match, never a crash
+        return False
+    if not same:
         return False
     command = str(row.get("command") or "")
     event = row.get("eventName")

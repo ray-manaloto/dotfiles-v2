@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -460,6 +461,55 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         )
         for rel in ("tasks/vm/up", "tasks/pc/up", ".github/workflows/ci.yml"):
             (root / rel).unlink()
+
+        # pc:doctor must derive the expected mise from tasks/pc/up, and the skill prose is a pin site.
+        (root / "tasks" / "pc" / "doctor").write_text(
+            "[[ $(mise --version) == 2026.11.14\\ * ]]\n", encoding="utf-8"
+        )
+        assert any(
+            "tasks/pc/doctor hardcodes a mise version" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        # Exporting EXPECTED_MISE_VER without comparing it is not enough.
+        (root / "tasks" / "pc" / "doctor").write_text(
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$v\"\nexpected=$(sed MISE_VER= up)\n",
+            encoding="utf-8",
+        )
+        assert any(
+            "must compare `mise --version` to EXPECTED_MISE_VER" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        # A comment, or a missing derivation, must not satisfy the gate.
+        for body in (
+            "# [[ $(mise --version) == $EXPECTED_MISE_VER ]]\n"
+            "# printf 'export EXPECTED_MISE_VER=%q\\n' x\n"
+            "# expected=$(sed MISE_VER= up)\n",
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$x\"\n"
+            '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
+        ):
+            (root / "tasks" / "pc" / "doctor").write_text(body, encoding="utf-8")
+            assert any(
+                "must compare `mise --version` to EXPECTED_MISE_VER" in e
+                for e in doc_mod.check_mise_version_parity(root)
+            )
+        (root / "tasks" / "pc" / "doctor").write_text(
+            "expected=$(sed -n 's/^MISE_VER=//p' up)\n"
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
+            '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
+            encoding="utf-8",
+        )
+        assert not any(
+            "hardcodes" in e or "must compare" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        skill = root / "unix" / "home" / ".agents" / "skills" / "mise-bootstrap-ops"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("copy mise 2026.11.13 here\n", encoding="utf-8")
+        assert any(
+            "mise-bootstrap-ops/SKILL.md (2026.11.13)" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        (skill / "SKILL.md").unlink()
 
         # The workflow scanner reads the step's own with.version in any key order.
         scan = doc_mod._mise_action_with_version
@@ -2010,10 +2060,19 @@ def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> 
     opencode = tmp_path / "unix/home/.config/opencode"
     opencode.mkdir(parents=True)
     shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
-    codex = tmp_path / "unix/home/.config/mise/assets/codex/team-defaults.toml"
+    codex = tmp_path / "unix/home/.config/mise/assets/codex/config-common.toml"
     private_value = "private-" + "transport-value"
-    with codex.open("a", encoding="utf-8") as handle:
-        handle.write(f'\n[mcp_servers.{server}]\ncommand = "{private_value}"\n')
+    # config-common.toml already declares the (disabled) openaiDeveloperDocs table: drop it so the
+    # appended table is the only declaration of `server` (a duplicate table is invalid TOML).
+    base = re.sub(
+        rf"\n\[mcp_servers\.{server}\]\n(?:[^\[\n][^\n]*\n|\n)*",
+        "\n",
+        codex.read_text(encoding="utf-8"),
+    )
+    codex.write_text(
+        f'{base}\n[mcp_servers.{server}]\ncommand = "{private_value}"\n',
+        encoding="utf-8",
+    )
     errors, message = doc_mod.check_mcp_policy(tmp_path)
     assert private_value not in "\n".join(errors)
     if decision is None:
@@ -2049,7 +2108,7 @@ def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
     [
         "unix/home/.config/opencode/opencode.json",
         # tomllib.loads("") is {}: an empty managed TOML must fail too.
-        "unix/home/.config/mise/assets/codex/mcp-fnox-policy.toml",
+        "unix/home/.config/mise/assets/codex/config-common.toml",
     ],
 )
 def test_mcp_policy_still_fails_on_empty_managed_file(
@@ -2202,7 +2261,7 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     root = Path(__file__).resolve().parents[1]
     assets = "unix/home/.config/mise/assets"
     shutil.copytree(root / assets, tmp_path / assets)
-    permissions = tmp_path / assets / "claude/permissions.json"
+    permissions = tmp_path / assets / "claude/settings-common.json"
     data = json.loads(permissions.read_text(encoding="utf-8"))
     data["deniedMcpServers"].remove({"serverName": "github"})
     permissions.write_text(json.dumps(data), encoding="utf-8")
@@ -2297,7 +2356,7 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
         "repowise_repos",
         lambda *_args: pytest.fail("headless doctor probed Repowise repos"),
     )
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set()))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), set()))
     errs, _ = doc_mod.check_reviewer_plugins(root)
     assert "reviewer-plugins: codex marketplace missing: planning-with-files" in errs
     assert (
@@ -2341,7 +2400,7 @@ def test_reviewer_plugin_gates_match_in_sync_and_check(
     if container:
         monkeypatch.setenv("container", container)
     monkeypatch.setattr(lib, "_bin", lambda name, _h: name if name == "codex" else None)
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set()))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), set()))
     calls = []
     monkeypatch.setattr(
         lib, "_run", lambda argv, timeout=180: calls.append(argv) or (0, "")
@@ -2924,8 +2983,9 @@ def test_claude_ship_env_flags_managed_settings(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     assets = tmp_path / "unix/home/.config/mise/assets/claude"
     assets.mkdir(parents=True)
-    (assets / "env-common.json").write_text('{"env": {"CLAUDE_CODE_BRIEF": "1"}}')
-    (assets / "permissions.json").write_text('{"disableClaudeAiConnectors": true}')
+    (assets / "settings-common.json").write_text(
+        '{"env": {"CLAUDE_CODE_BRIEF": "1"}, "disableClaudeAiConnectors": true}'
+    )
     errors, msg = doc_mod.check_claude_ship_env(tmp_path)
     assert errors == [] and "not probed" in msg
     (assets / "bad.json").write_text(
@@ -3313,7 +3373,7 @@ def test_real_managed_claude_settings_keep_connectors_off() -> None:
     data = json.loads(
         (
             Path(__file__).resolve().parents[1]
-            / "unix/home/.config/mise/assets/claude/permissions.json"
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
         ).read_text()
     )
     assert data["disableClaudeAiConnectors"] is True
@@ -3537,7 +3597,7 @@ def _codex_policy() -> tuple[dict, dict, dict]:
     import tomllib
 
     defaults = tomllib.loads(
-        (root / "codex/team-defaults.toml").read_text(encoding="utf-8")
+        (root / "codex/config-common.toml").read_text(encoding="utf-8")
     )
     reviewer = json.loads((root / "reviewer-plugins.json").read_text(encoding="utf-8"))
     return policy, defaults, reviewer
@@ -3688,11 +3748,11 @@ def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
     orig = lib._json
     lib._json = fake_json
     try:
-        installed, names = lib.codex_state("codex")
+        installed, names, blocked = lib.codex_state("codex")
     finally:
         lib._json = orig
     assert installed == {"coderabbit@openai-curated-remote", "egm@egm"}
-    assert names == {"egm"}
+    assert names == {"egm"} and blocked == set()
     assert ["plugin", "list", "-m", "openai-curated-remote", "--json"] in calls
 
 
@@ -4023,3 +4083,36 @@ def test_main_checkout_plan_pin_flags_missing_stale_and_landed(
     assert doc_mod.check_main_checkout_plan_pin(main)[0] == []
     monkeypatch.delenv("CI")
     assert doc_mod.main(["main-checkout-plan-pin"]) == 0  # warn-only exit code
+
+
+def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
+    tmp_path, monkeypatch
+) -> None:
+    """The check fails when settings-common.json loses either value, ignores unregistered assets, and passes on the real repo."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    errors, _ = doc_mod.check_claude_model_routing(Path(__file__).resolve().parents[1])
+    assert errors == []
+    assets = tmp_path / "unix/home/.config/mise/assets/claude"
+    assets.mkdir(parents=True)
+    common = assets / "settings-common.json"
+    common.write_text(
+        '{"advisorModel": "opus", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"}}'
+    )
+    # An unregistered asset with the right values must not mask the real fragment.
+    (assets / "other.json").write_text(
+        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
+    )
+    errors, _ = doc_mod.check_claude_model_routing(tmp_path)
+    assert [e.split(" expected")[0] for e in errors] == [
+        "claude-model-routing: settings-common.json advisorModel='opus',",
+        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL='haiku',",
+    ], errors
+    common.write_text('{"env": "oops"}')
+    errors, _ = doc_mod.check_claude_model_routing(tmp_path)
+    assert len(errors) == 2 and all("expected" in e for e in errors), errors
+    common.write_text(
+        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
+    )
+    errors, _ = doc_mod.check_claude_model_routing(tmp_path)
+    assert errors == []

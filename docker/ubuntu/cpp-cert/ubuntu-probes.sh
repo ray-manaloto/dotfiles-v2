@@ -127,11 +127,12 @@ san_fires() {
 	local exe="${PROBE}/s_${san}_${tag}"
 	# shellcheck disable=SC2086
 	"${cxx}" -g -std=c++26 ${flags} -fsanitize="${san}" "${src}" -o "${exe}" >"${exe}.log" 2>&1 || return 2
-	local out i n=1
+	local out i n=1 san_rc=0
 	[[ ${san} == "thread" ]] && n=3
 	for ((i = 1; i <= n; i++)); do
-		out="$(ASAN_OPTIONS=detect_leaks=0 timeout 60 "${exe}" 2>&1 || true)"
-		[[ ${out} == *"${needle}"* ]] && return 0
+		san_rc=0
+		out="$(ASAN_OPTIONS=detect_leaks=0 timeout 60 "${exe}" 2>&1)" || san_rc=$?
+		[[ ${san_rc} -ne 124 && ${out} == *"${needle}"* ]] && return 0
 	done
 	return 1
 }
@@ -152,10 +153,10 @@ san_set() {
 
 lsan_fires() {
 	local cxx="$1" tag="$2"
-	local exe="${PROBE}/lsan_${tag}" out
+	local exe="${PROBE}/lsan_${tag}" out lsan_rc=0
 	"${cxx}" -g -fsanitize=leak "${PROBE}/leak.cpp" -o "${exe}" >/dev/null 2>&1 || return 2
-	out="$(timeout 60 "${exe}" 2>&1 || true)"
-	[[ ${out} == *"detected memory leaks"* ]]
+	out="$(timeout 60 "${exe}" 2>&1)" || lsan_rc=$?
+	[[ ${lsan_rc} -ne 124 && ${out} == *"detected memory leaks"* ]]
 }
 
 dap_probe() {
@@ -732,7 +733,7 @@ if want T1; then
 	o1="$(timeout 120 clang-tidy-23 --checks='bugprone-*' "${PROBE}/dap.cpp" -- -std=c++26 2>&1)"
 	r1=$?
 	e1="$(grep -c 'error:' <<<"${o1}" || true)"
-	timeout 60 clang-format-23 --dry-run "${PROBE}/dap.cpp" >/dev/null 2>&1
+	timeout 60 clang-format-23 --dry-run --Werror "${PROBE}/dap.cpp" >/dev/null 2>&1
 	r2=$?
 	[[ ${r1} == "0" && ${e1} == "0" && ${r2} == "0" ]] &&
 		res T1 PASS "clang-tidy-23 and clang-format-23 pass on C++26 code" ||
