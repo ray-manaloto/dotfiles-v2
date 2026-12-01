@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Sync dotfiles-v2 inside dotfiles-v2-macos VM and apply Option A mise bootstrap"
 #USAGE flag "--ref <ref>" help="Git branch or ref to sync (default: current branch)"
+#USAGE flag "--sha <sha>" help="Pin the guest checkout to this commit (40 hex, must be on origin/<ref>) instead of the branch tip"
 #USAGE flag "--allow-rewind" help="Allow moving the guest checkout to a ref that does not contain its HEAD"
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 5 guest mise older than the min_version floor, 4 VM not reachable, 75 another
 # vm:sync holds the lock. Bootstrap runs `--only dotfiles,tools,task`: launchd agents, services and
@@ -38,17 +39,41 @@ if [[ -z ${DOTFILES_VM_SYNC_LOCKED:-} ]]; then
 	exec python3 -I -B "${root}/unix/home/.config/mise/lib/flock_exec.py" vm-sync -- "$0" "$@"
 fi
 
+ref="$(resolve_ref)"
+sha="${usage_sha:-}"
+if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
+	echo "vm:sync: invalid --sha '${sha}' (want 40 lowercase hex)" >&2
+	exit 64
+fi
+if [[ -n ${sha} && ${usage_allow_rewind:-false} == true ]]; then
+	echo "vm:sync: --sha pins to a verified commit and cannot be combined with --allow-rewind" >&2
+	exit 64
+fi
+
 if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
 	echo "VM ${VM_NAME} is not running (tart exec failed); run 'mise run vm:up' first" >&2
 	exit 4
 fi
 
-ref="$(resolve_ref)"
-
-tart exec -i "${VM_NAME}" env REF="${ref}" REPO_URL="${REPO_URL}" ALLOW_REWIND="${usage_allow_rewind:-false}" /bin/bash -euo pipefail <<'GUEST'
+tart exec -i "${VM_NAME}" env REF="${ref}" SYNC_SHA="${sha}" REPO_URL="${REPO_URL}" ALLOW_REWIND="${usage_allow_rewind:-false}" /bin/bash -euo pipefail <<'GUEST'
 export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"
 co="${HOME}/dev/dotfiles-v2"
 git -C "${co}" fetch -q origin main "${REF}"
+# --sha pins the guest to a CI-verified commit on origin/<ref>; an absent sha fails closed.
+target="origin/${REF}"
+if [[ -n "${SYNC_SHA:-}" ]]; then
+  if ! git -C "${co}" merge-base --is-ancestor "${SYNC_SHA}" "origin/${REF}" </dev/null; then
+    echo "vm:sync: refusing, ${SYNC_SHA} is not on origin/${REF} (unknown or not fetched)" >&2
+    exit 3
+  fi
+  # A preceding vm:up may already sit past the pin on the same lineage: stay put, never rewind.
+  if git -C "${co}" merge-base --is-ancestor "${SYNC_SHA}" HEAD </dev/null \
+    && git -C "${co}" merge-base --is-ancestor HEAD "origin/${REF}" </dev/null; then
+    target="$(git -C "${co}" rev-parse HEAD </dev/null)"
+  else
+    target="${SYNC_SHA}"
+  fi
+fi
 # Guards: a dirty checkout is never overwritten, and HEAD only moves forward: the target ref must
 # contain HEAD, otherwise --allow-rewind is required (this also stops a move to an older ref).
 dirty="$(git -C "${co}" status --porcelain --untracked-files=normal </dev/null)"
@@ -56,21 +81,21 @@ if [[ -n "${dirty}" ]]; then
   echo "vm:sync: refusing, ${co} has uncommitted changes" >&2
   exit 3
 fi
-if ! git -C "${co}" merge-base --is-ancestor HEAD "origin/${REF}" </dev/null \
+if ! git -C "${co}" merge-base --is-ancestor HEAD "${target}" </dev/null \
   && [[ "${ALLOW_REWIND}" != "true" ]]; then
-  echo "vm:sync: refusing to move ${co} from $(git -C "${co}" rev-parse --short HEAD) to origin/${REF}: HEAD is not contained in it (pass --allow-rewind)" >&2
+  echo "vm:sync: refusing to move ${co} from $(git -C "${co}" rev-parse --short HEAD) to ${target}: HEAD is not contained in it (pass --allow-rewind)" >&2
   exit 3
 fi
 # `checkout -B` also resets REF when it is not checked out: its local tip must be contained in the
 # target too, or its local-only commits would vanish without --allow-rewind.
 if git -C "${co}" show-ref --verify --quiet "refs/heads/${REF}" </dev/null \
-  && ! git -C "${co}" merge-base --is-ancestor "refs/heads/${REF}" "origin/${REF}" </dev/null \
+  && ! git -C "${co}" merge-base --is-ancestor "refs/heads/${REF}" "${target}" </dev/null \
   && [[ "${ALLOW_REWIND}" != "true" ]]; then
-  echo "vm:sync: refusing to reset local ${REF}: its tip is not contained in origin/${REF} (pass --allow-rewind)" >&2
+  echo "vm:sync: refusing to reset local ${REF}: its tip is not contained in ${target} (pass --allow-rewind)" >&2
   exit 3
 fi
 # --no-overwrite-ignore: an ignored guest-local file at a newly tracked path aborts instead of vanishing.
-git -C "${co}" checkout -q --no-overwrite-ignore -B "${REF}" "origin/${REF}"
+git -C "${co}" checkout -q --no-overwrite-ignore -B "${REF}" "${target}"
 # mise-floor-guard:begin
 # Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
 mise_floor_guard() {
