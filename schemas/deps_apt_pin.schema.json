@@ -1,0 +1,331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/deps_apt_pin.schema.json",
+  "title": "DepsAptPinModels",
+  "description": "Schema-first models, enums, and typed responses for updating pinned apt packages (`deps:apt-pin`).",
+  "$defs": {
+    "AptArch": {
+      "type": "string",
+      "description": "Supported Debian architecture for container apt resolution.",
+      "enum": ["amd64", "arm64"]
+    },
+    "AptPinStatus": {
+      "type": "string",
+      "description": "Evaluated status of an apt package pin across target architectures.",
+      "enum": ["current", "updated", "drifted", "skewed", "error"]
+    },
+    "AptPinAction": {
+      "type": "string",
+      "description": "Action planned or applied to an apt package declaration.",
+      "enum": ["unchanged", "update", "convert-latest", "split-arch", "collapse-arch"]
+    },
+    "AptPinErrorCode": {
+      "type": "string",
+      "description": "Closed domain error codes for deps_apt_pin operations.",
+      "enum": [
+        "ERR_UNKNOWN",
+        "ERR_INVALID_INPUT",
+        "ERR_CONFIG_PARSE",
+        "ERR_DOCKER_FAILED",
+        "ERR_RESOLVE_FAILED",
+        "ERR_KEY_FINGERPRINT",
+        "ERR_DOWNGRADE_REFUSED",
+        "ERR_IO_FAILURE"
+      ]
+    },
+    "AptPinReturnCode": {
+      "type": "string",
+      "description": "Closed domain return codes for deps_apt_pin operations.",
+      "enum": ["RET_OK", "RET_UPDATED", "RET_DRIFT", "RET_ERROR"]
+    },
+    "AptPinErrorEntry": {
+      "type": "object",
+      "description": "Typed deps_apt_pin domain error entry.",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/AptPinErrorCode"
+        },
+        "message": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "detail": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "default": null
+        }
+      }
+    },
+    "AptPinReturnEntry": {
+      "type": "object",
+      "description": "Typed deps_apt_pin domain return entry.",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/AptPinReturnCode"
+        },
+        "message": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "detail": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "default": null
+        }
+      }
+    },
+    "AptPinSpan": {
+      "type": "object",
+      "description": "Parsed apt package entry inside a container mise config file.",
+      "additionalProperties": false,
+      "required": ["package", "raw_key", "version", "is_table", "line_index", "indent"],
+      "properties": {
+        "package": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AptArch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "raw_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string"
+        },
+        "os_filter": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "is_table": {
+          "type": "boolean"
+        },
+        "line_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "indent": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "AptPinArchVersions": {
+      "type": "object",
+      "description": "Per-architecture Debian package versions.",
+      "additionalProperties": false,
+      "properties": {
+        "amd64": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "arm64": {
+          "type": ["string", "null"],
+          "default": null
+        }
+      }
+    },
+    "AptPinItem": {
+      "type": "object",
+      "description": "Single evaluated apt package pin across amd64 and arm64.",
+      "additionalProperties": false,
+      "required": ["file_path", "package", "status", "action"],
+      "properties": {
+        "file_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "package": {
+          "type": "string",
+          "minLength": 1
+        },
+        "current_amd64": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "current_arm64": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "candidate_amd64": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "candidate_arm64": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "status": {
+          "$ref": "#/$defs/AptPinStatus"
+        },
+        "action": {
+          "$ref": "#/$defs/AptPinAction"
+        },
+        "note": {
+          "type": ["string", "null"],
+          "default": null
+        }
+      }
+    },
+    "AptPinSummary": {
+      "type": "object",
+      "description": "Aggregate counters across evaluated apt package pins.",
+      "additionalProperties": false,
+      "required": [
+        "files_checked",
+        "files_modified",
+        "total",
+        "current",
+        "updated",
+        "drifted",
+        "skewed",
+        "errors_count",
+        "timestamp",
+        "timestamp_unix_ns",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "files_checked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_modified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "current": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "drifted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skewed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errors_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AptPinErrorEntry"
+          },
+          "default": []
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AptPinReturnEntry"
+          },
+          "default": []
+        }
+      }
+    },
+    "AptPinResponse": {
+      "type": "object",
+      "description": "Top-level typed response envelope for `mise run deps:apt-pin`.",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "repo_root",
+        "base_image",
+        "check_only",
+        "apt_cache_used",
+        "rc",
+        "summary",
+        "items",
+        "timestamp",
+        "timestamp_unix_ns",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repo_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_image": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "check_only": {
+          "type": "boolean"
+        },
+        "apt_cache_used": {
+          "type": "boolean"
+        },
+        "rc": {
+          "type": "integer"
+        },
+        "summary": {
+          "$ref": "#/$defs/AptPinSummary"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AptPinItem"
+          },
+          "default": []
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AptPinErrorEntry"
+          },
+          "default": []
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AptPinReturnEntry"
+          },
+          "default": []
+        }
+      }
+    }
+  }
+}

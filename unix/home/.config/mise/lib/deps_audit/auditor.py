@@ -324,8 +324,12 @@ def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
 
 
 def _infer_cfg_os_scope(cfg_name: str, spec: Any) -> list[str]:
-    if isinstance(spec, dict) and isinstance(spec.get("os"), list):
-        return [str(x) for x in spec["os"]]
+    if isinstance(spec, dict):
+        os_val = spec.get("os")
+        if isinstance(os_val, list):
+            return [str(x) for x in os_val]
+        if isinstance(os_val, str) and os_val.strip():
+            return [os_val.strip()]
     if "container" in cfg_name:
         return ["linux", "container"]
     if "linux" in cfg_name:
@@ -444,10 +448,15 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         bootstrap = data.get("bootstrap")
         if isinstance(bootstrap, dict) and isinstance(bootstrap.get("packages"), dict):
             for pkg_name, pkg_ver in bootstrap["packages"].items():
+                ver_str = (
+                    str(pkg_ver.get("version") or "")
+                    if isinstance(pkg_ver, dict)
+                    else str(pkg_ver)
+                )
                 raw_entries.append(
                     (
                         str(pkg_name),
-                        str(pkg_ver),
+                        ver_str,
                         _infer_cfg_os_scope(cfg_path.name, pkg_ver),
                         rel,
                         False,
