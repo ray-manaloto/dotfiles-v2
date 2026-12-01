@@ -106,25 +106,25 @@ url_api = "https://api.github.com/repos/owenlamont/ryl/releases/assets/757823626
 provenance = "github-attestations"
 
 [[tools.aube]]
-version = "2.11.0"
+version = "2.11.1"
 backend = "packslip:github.com/aubepkg/aube"
-specifiers = ["2.11.0"]
+specifiers = ["v2.11.1"]
 
 [tools.aube."platforms.linux-arm64"]
-checksum = "sha256:6b188df1296f24565f59483583a9238c075aad0aca541f111a582544b97e261b"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.0/aube-v2.11.0-aarch64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:928e4760086440b19d2917221ed6b8844e3130dfe6d9ffcbcc08c55d30d8025b"
+url = "https://github.com/aubepkg/aube/releases/download/v2.11.1/aube-v2.11.1-aarch64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 repository_ids = { repository = "1214542327" }
 
 [tools.aube."platforms.linux-x64"]
-checksum = "sha256:c13c0038283e3cf1ea080b520dcd35498cc5b493fae63b2d3b4e3b28da0e5a9e"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.0/aube-v2.11.0-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:341b0af6b846b80feb6b85d6cea9860021abace54cf95929882676727771402d"
+url = "https://github.com/aubepkg/aube/releases/download/v2.11.1/aube-v2.11.1-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 repository_ids = { repository = "1214542327" }
 
 [tools.aube."platforms.macos-arm64"]
-checksum = "sha256:30924b4afa4e47e308af74277fa6c318214b12e78583a93b49011118ac8e5ca7"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.0/aube-v2.11.0-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:fa91d4bf473bfe7a50aab86c031e194d0e38b4a1324304ff73e9b22cdbc8ef9a"
+url = "https://github.com/aubepkg/aube/releases/download/v2.11.1/aube-v2.11.1-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 repository_ids = { repository = "1214542327" }
 
