@@ -66,6 +66,7 @@ COPY --from=clangd-extract /opt/llvm-${CLANGD_VER} /opt/llvm-${CLANGD_VER}
 COPY unix/home/.config/mise/config.container-cpp.toml \
     unix/home/.config/mise/config.ubuntu-cache.toml \
     /tmp/phase1-cpp/
+COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf
 
 RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lib-${TARGETARCH},target=/var/lib/apt,sharing=locked \

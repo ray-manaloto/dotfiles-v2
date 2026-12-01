@@ -15,9 +15,15 @@ phase = "pre-packages"
 remove_empty = true
 template = true
 
+# The snapshot ID itself lives only in assets/container/apt-snapshot.conf; apt would otherwise fetch
+# snapshot.ubuntu.com directly, bypassing the proxy. Both the Origin and Host rules are overridden.
 [bootstrap.files."/etc/apt/apt.conf.d/40-apt-cache-routes"]
 content = """
 Acquire::https::Proxy "DIRECT";
+Acquire::Snapshots::URI::Origin::Ubuntu "http://HTTPS///snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";
+Acquire::Snapshots::URI::Host::archive.ubuntu.com "http://HTTPS///snapshot.ubuntu.com/@PATH@/@SNAPSHOTID@/";
+Acquire::Snapshots::URI::Host::.archive.ubuntu.com "http://HTTPS///snapshot.ubuntu.com/@PATH@/@SNAPSHOTID@/";
+Acquire::Snapshots::URI::Host::security.ubuntu.com "http://HTTPS///snapshot.ubuntu.com/@PATH@/@SNAPSHOTID@/";
 """
 group = "root"
 mode = "0644"

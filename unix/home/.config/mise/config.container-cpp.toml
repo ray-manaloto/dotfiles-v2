@@ -3,7 +3,8 @@
 # Installs only system packages and apt config/source files during Dockerfile Phase 1a (root).
 # Owner D3 decisions (2026-11-30):
 # - apt.llvm.org packages use exact pins (updated daily by Renovate deb customManager, grouped as `llvm-23`).
-# - Ubuntu archive packages use exact pins maintained via `mise run deps:apt-pin` until upstream renovatebot/renovate#48216 (SHA512) lands; no APT::Snapshot.
+# - Ubuntu archive packages use exact pins maintained via `mise run deps:apt-pin` until upstream renovatebot/renovate#48216 (SHA512) lands. The pins are served by the
+#   APT::Snapshot ID in assets/container/apt-snapshot.conf, bumped together with them by `deps:apt-pin`.
 # - clangd comes from Dockerfile `clangd-extract` (LLVM 23.1.6 tarball) until apt.llvm.org/stonking/ opens.
 
 [bootstrap.files."/etc/apt/apt.conf.d/90-no-recommends"]
@@ -11,6 +12,13 @@ content = """
 APT::Install-Recommends "false";
 APT::Install-Suggests "false";
 """
+group = "root"
+mode = "0644"
+owner = "root"
+phase = "pre-packages"
+
+[bootstrap.files."/etc/apt/apt.conf.d/50-snapshot"]
+source = "./assets/container/apt-snapshot.conf"
 group = "root"
 mode = "0644"
 owner = "root"
