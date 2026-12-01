@@ -1,4 +1,4 @@
-"""Offline three-signal replay through the pinned pc Hub collector (dotfiles-v2 #285 wave 1a).
+"""Offline three-signal replay through the pinned pc Hub collector (dotfiles-v2 #285 wave 1a, blocker 6).
 
 Runs the committed docker/pc-hub/otelcol/config.yaml unchanged in the pinned
 otel/opentelemetry-collector-contrib image, on a private Docker network, with:
@@ -6,13 +6,14 @@ otel/opentelemetry-collector-contrib image, on a private Docker network, with:
 - a second pinned-collector container answering as `lgtm`, writing every export to a file;
 - a third pinned-collector container acting as a client that re-sends OTLP as protobuf.
 
-It then:
+It then, once over OTLP/HTTP JSON (`j`) and once over protobuf through the client (`p`):
 
-- seeds a unique synthetic secret on every surface of the plan's redaction-gap list, once over
-  OTLP/HTTP JSON (`j`) and once over protobuf through the client (`p`);
-- checks that benign values, a look-alike and an identity attribute survive;
+- sends one request per case from `mask_cases.py` (one field or one key shape per record, one
+  unique scope name per case) and compares the stored record with the expected record, field by
+  field: the masked value is present, every retained control is present, nothing else changed;
+- counts policy drops (span links; attribute-key collisions) and requires a sibling record in
+  the same request to arrive, so a drop is never confused with a failed OTLP request or a lost one;
 - sends delta sums 2 then 3 and expects a cumulative 5 at the sink;
-- expects spans with links and points with exemplars to be dropped, not stored;
 - probes rejection cases: no token, wrong token, malformed body, oversized body, backend down.
 
 Prints one JSON report on stdout and exits 0 only when nothing leaks and every check passes.
@@ -36,9 +37,14 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG = REPO_ROOT / "docker" / "pc-hub" / "otelcol" / "config.yaml"
 FIXTURES = Path(__file__).resolve().parent
-MARKER = "[REDACTED-SECRET]"
+sys.path.insert(0, str(FIXTURES))
+
+import mask_cases  # noqa: E402
+
+MARKER = mask_cases.MARKER
 TOKEN = "replay" + "-ingest-" + "token-not-real"
 VARIANTS = ("j", "p")
+probe = mask_cases.probe
 
 
 def otelcol_image() -> str:
@@ -48,200 +54,64 @@ def otelcol_image() -> str:
     return OTELCOL_IMAGE
 
 
-def secret(tag: str) -> str:
-    """Unique GitHub-PAT-shaped synthetic secret: `ghp_` + 36 alphanumerics, tagged per surface."""
-    body = (tag.replace("_", "").replace("-", "") + "Zq9Xw7Vb" * 6)[:36]
-    return "gh" + "p_" + body
-
-
-def aws_key(tag: str) -> str:
-    """`\\b`-anchored AWS-key shape (`AKIA` + 16 of [A-Z2-7]), exercising regex escapes in OTTL."""
-    letters = "".join(c for c in tag.upper() if "A" <= c <= "Z")
-    return "AK" + "IA" + (letters + "QRSTUVWXYZ234567" * 2)[:16]
-
-
-def pem(tag: str) -> str:
-    head = "-----BEGIN " + "PRIVATE KEY-----"
-    tail = "-----END " + "PRIVATE KEY-----"
-    body = (tag + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" * 4)[:128]
-    return f"{head}\n{body[:64]}\n{body[64:]}\n{tail}"
-
-
-GH_SURFACES = (
-    "resattr",
-    "scopeattr",
-    "spanattr",
-    "spannested",
-    "spanlist",
-    "spankey",
-    "spanname",
-    "statusmsg",
-    "eventname",
-    "eventattr",
-    "reservedkey",
-    "logbody",
-    "logattr",
-    "lognested",
-    "logkey",
-    "logbodymap",
-    "logbodylist",
-    "dpattr",
-    "metricname",
-    "metricdesc",
-    "metricunit",
-)
-# Carried only by records the collector must drop (span links and exemplars are not maskable).
-DROPPED_SURFACES = ("linkattr", "exemplarattr")
-
-
-def surfaces(variant: str) -> dict[str, str]:
-    out = {name: secret(variant + name) for name in GH_SURFACES + DROPPED_SURFACES}
-    out["awsspanname"] = aws_key(variant + "spanname")
-    out["awsnested"] = aws_key(variant + "nested")
-    out["logpem"] = pem(variant + "logpem")
-    # Token rules whose gitleaks end boundary excluded `,` and `)` (collector compat map, #288 review).
-    out["npmcomma"] = (
-        "np" + "m_" + (variant + "npmcommaa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5")[:36]
-    )
-    out["jwtparen"] = (
-        "ey"
-        + "J"
-        + variant
-        + "hbGciOiJIUzI1NiJ9xyz"
-        + ".ey"
-        + "JzdWIiOiIxMjM0NTY3ODkw"
-        + "."
-        + "SflKxwRJSMeKKF2QT4fw"
-    )
-    return out
-
-
-BENIGN = {
-    "benign_lookalike": "gh" + "p_short",
-    "benign_value": "ordinary-value-7731",
-    "identity": "replay-user@example.invalid",
-}
-
-
-def s(v: str) -> dict:
-    return {"stringValue": v}
-
-
 def kv(k: str, v: dict) -> dict:
     return {"key": k, "value": v}
 
 
-def resource(sx: dict[str, str]) -> dict:
+def surfaces(variant: str) -> dict[str, str]:
+    """A few synthetic secrets for the rejection, diagnostics and boot fixtures."""
+    sec = mask_cases.Secrets(variant)
     return {
-        "attributes": [
-            kv("service.name", s("replay-harness")),
-            kv("user.email", s(BENIGN["identity"])),
-            kv("token.res", s(sx["resattr"])),
-        ]
-    }
-
-
-def scope(sx: dict[str, str]) -> dict:
-    return {"name": "replay", "attributes": [kv("token.scope", s(sx["scopeattr"]))]}
-
-
-def traces_payload(sx: dict[str, str], variant: str, now_ns: int) -> dict:
-    span = {
-        "traceId": "5b8efff798038103d269b633813fc60c",
-        "spanId": "eee19b7ec3c1b174",
-        "name": f"op {sx['spanname']} {sx['awsspanname']} end",
-        "kind": 1,
-        "startTimeUnixNano": str(now_ns - 1_000_000),
-        "endTimeUnixNano": str(now_ns),
-        "attributes": [
-            kv("token.span", s(sx["spanattr"])),
-            kv("plain", s(BENIGN["benign_value"])),
-            kv("lookalike", s(BENIGN["benign_lookalike"])),
-            kv(
-                "nested",
-                {
-                    "kvlistValue": {
-                        "values": [
-                            kv("inner", s(sx["spannested"])),
-                            kv("aws", s("key " + sx["awsnested"] + " end")),
-                        ]
-                    }
-                },
-            ),
-            kv("listed", {"arrayValue": {"values": [s(sx["spanlist"])]}}),
-            kv("k-" + sx["spankey"], s("v")),
-            kv("redaction.masked.keys", s(sx["reservedkey"])),
-        ],
-        "events": [
-            {
-                "timeUnixNano": str(now_ns),
-                "name": "ev " + sx["eventname"],
-                "attributes": [kv("token.event", s(sx["eventattr"]))],
-            }
-        ],
-        "status": {
-            "code": 2,
-            "message": f"failed {sx['statusmsg']} (npm {sx['npmcomma']}), retry",
-        },
-    }
-    link_carrier = {
-        "traceId": "5b8efff798038103d269b633813fc60c",
-        "spanId": "aaa19b7ec3c1b174",
-        "name": f"link-carrier-{variant}",
-        "kind": 1,
-        "startTimeUnixNano": str(now_ns - 1_000_000),
-        "endTimeUnixNano": str(now_ns),
-        "links": [
-            {
-                "traceId": "0af7651916cd43dd8448eb211c80319c",
-                "spanId": "b7ad6b7169203331",
-                "attributes": [kv("token.link", s(sx["linkattr"]))],
-            }
-        ],
-    }
-    return {
-        "resourceSpans": [
-            {
-                "resource": resource(sx),
-                "scopeSpans": [{"scope": scope(sx), "spans": [span, link_carrier]}],
-            }
-        ]
+        name: sec.make("gh", name)
+        for name in ("resattr", "logbody", "logbodymap", "logbodylist")
     }
 
 
 def logs_payload(sx: dict[str, str], now_ns: int) -> dict:
-    def rec(body: dict, attrs: list | None = None) -> dict:
-        return {
-            "timeUnixNano": str(now_ns),
-            "severityNumber": 9,
-            "body": body,
-            "attributes": attrs or [],
-        }
+    """One logs request carrying a string, a map and a list body (the list body needs the cache path)."""
 
-    records = [
-        rec(
-            s(
-                f"tool output {sx['logbody']} {BENIGN['benign_value']} (auth {sx['jwtparen']})"
-            ),
-            [
-                kv("token.log", s(sx["logattr"])),
-                kv(
-                    "nested",
-                    {"kvlistValue": {"values": [kv("inner", s(sx["lognested"]))]}},
-                ),
-                kv("k-" + sx["logkey"], s("v")),
-                kv("event.name", s("replay.log")),
-            ],
-        ),
-        rec(s(sx["logpem"])),
-        rec({"kvlistValue": {"values": [kv("tool.args", s(sx["logbodymap"]))]}}),
-        rec({"arrayValue": {"values": [s("argv"), s(sx["logbodylist"])]}}),
-    ]
+    def rec(body: dict) -> dict:
+        return {"timeUnixNano": str(now_ns), "severityNumber": 9, "body": body}
+
     return {
         "resourceLogs": [
             {
-                "resource": resource(sx),
-                "scopeLogs": [{"scope": scope(sx), "logRecords": records}],
+                "resource": {
+                    "attributes": [
+                        kv("service.name", {"stringValue": "replay-harness"}),
+                        kv("token.res", {"stringValue": sx["resattr"]}),
+                    ]
+                },
+                "scopeLogs": [
+                    {
+                        "scope": {"name": "replay"},
+                        "logRecords": [
+                            rec({"stringValue": f"tool output {sx['logbody']}"}),
+                            rec(
+                                {
+                                    "kvlistValue": {
+                                        "values": [
+                                            kv(
+                                                "tool.args",
+                                                {"stringValue": sx["logbodymap"]},
+                                            )
+                                        ]
+                                    }
+                                }
+                            ),
+                            rec(
+                                {
+                                    "arrayValue": {
+                                        "values": [
+                                            {"stringValue": "argv"},
+                                            {"stringValue": sx["logbodylist"]},
+                                        ]
+                                    }
+                                }
+                            ),
+                        ],
+                    }
+                ],
             }
         ]
     }
@@ -254,61 +124,34 @@ def metrics_payload(
     start_ns: int,
     value: int,
     *,
-    first: bool,
+    first: bool = False,
 ) -> dict:
+    """A delta-sum request (`first` and `sx` are accepted for the boot fixture and unused)."""
+    del sx, first
     point = {
         "startTimeUnixNano": str(start_ns),
         "timeUnixNano": str(now_ns),
         "asInt": str(value),
-        "attributes": [kv("model", s("replay-model")), kv("token.dp", s(sx["dpattr"]))],
+        "attributes": [kv("model", {"stringValue": "replay-model"})],
     }
-    metrics: list[dict] = [
-        {
-            "name": f"replay.delta.{variant}",
-            "unit": "1",
-            "sum": {
-                "aggregationTemporality": 1,
-                "isMonotonic": True,
-                "dataPoints": [point],
-            },
-        }
-    ]
-    if first:
-        metrics.append(
-            {
-                "name": "replay.names." + sx["metricname"],
-                "description": "desc " + sx["metricdesc"],
-                "unit": "{" + sx["metricunit"] + "}",
-                "gauge": {"dataPoints": [{"timeUnixNano": str(now_ns), "asInt": "1"}]},
-            }
-        )
-        metrics.append(
-            {
-                "name": f"replay.exemplar.carrier.{variant}",
-                "gauge": {
-                    "dataPoints": [
-                        {
-                            "timeUnixNano": str(now_ns),
-                            "asInt": "1",
-                            "exemplars": [
-                                {
-                                    "timeUnixNano": str(now_ns),
-                                    "asInt": "1",
-                                    "filteredAttributes": [
-                                        kv("token.ex", s(sx["exemplarattr"]))
-                                    ],
-                                }
-                            ],
-                        }
-                    ]
-                },
-            }
-        )
+    metric = {
+        "name": f"replay.delta.{variant}",
+        "unit": "1",
+        "sum": {
+            "aggregationTemporality": 1,
+            "isMonotonic": True,
+            "dataPoints": [point],
+        },
+    }
     return {
         "resourceMetrics": [
             {
-                "resource": resource(sx),
-                "scopeMetrics": [{"scope": scope(sx), "metrics": metrics}],
+                "resource": {
+                    "attributes": [
+                        kv("service.name", {"stringValue": "replay-harness"})
+                    ]
+                },
+                "scopeMetrics": [{"scope": {"name": "replay"}, "metrics": [metric]}],
             }
         ]
     }
@@ -352,39 +195,163 @@ def wait_ready(port: int, token: str | None) -> None:
         time.sleep(0.5)
 
 
-def send_all(port: int, variant: str, token: str | None) -> dict[str, int]:
-    sx = surfaces(variant)
-    now = time.time_ns()
+def send_cases(
+    port: int, variant: str, token: str | None, now: int
+) -> tuple[dict[str, int], list[mask_cases.Case], mask_cases.Secrets]:
+    """One request per case. Returns the HTTP status per case id."""
+    cases, sec = mask_cases.build_cases(variant)
+    statuses: dict[str, int] = {}
+    for case in cases:
+        body = json.dumps(
+            mask_cases.encode(case.signal, [r.spec for r in case.records], now)
+        ).encode()
+        path = {"traces": "/v1/traces", "logs": "/v1/logs", "metrics": "/v1/metrics"}[
+            case.signal
+        ]
+        statuses[case.cid] = post(port, path, body, token=token)
+    return statuses, cases, sec
 
-    def body(payload: dict) -> bytes:
-        return json.dumps(payload).encode()
 
+def send_delta(port: int, variant: str, token: str | None, now: int) -> dict[str, int]:
+    out = {}
+    for label, (start, end, value) in {
+        "delta_2": (now - 2_000_000_000, now, 2),
+        "delta_3": (now, now + 1_000_000_000, 3),
+    }.items():
+        payload = metrics_payload({}, variant, end, start, value)
+        out[f"{variant}_metrics_{label}"] = post(
+            port, "/v1/metrics", json.dumps(payload).encode(), token=token
+        )
+    return out
+
+
+def diff(path: str, got: object, want: object, out: list[str]) -> None:
+    """Collect the leaf paths where `got` differs from `want` (values are synthetic, safe to print)."""
+    if isinstance(want, dict) and isinstance(got, dict):
+        for key in sorted(set(want) | set(got)):
+            if key not in got:
+                out.append(f"{path}.{key}: missing (want {want[key]!r})")
+            elif key not in want:
+                out.append(f"{path}.{key}: unexpected {got[key]!r}")
+            else:
+                diff(f"{path}.{key}", got[key], want[key], out)
+    elif got != want:
+        out.append(f"{path}: got {got!r} want {want!r}")
+
+
+def evaluate(
+    variant: str,
+    cases: list[mask_cases.Case],
+    sec: mask_cases.Secrets,
+    statuses: dict[str, int],
+    lines: dict[str, list[dict]],
+    text: str,
+) -> dict:
+    """Per-field verdicts, policy-drop counts and unexpected records for one variant."""
+    stored: dict[str, dict[str, list[dict]]] = {}
+    for signal, signal_lines in lines.items():
+        for rec in mask_cases.sink_records(signal, signal_lines):
+            tag = mask_cases.tag_of(signal, rec)
+            if tag is not None:
+                stored.setdefault(signal, {}).setdefault(tag, []).append(rec)
+    verdicts: dict[str, str] = {}
+    details: dict[str, list[str]] = {}
+    policy_drops: list[str] = []
+    expected_tags: set[tuple[str, str]] = set()
+    for case in cases:
+        status_ok = statuses[case.cid] == 200
+        for exp in case.records:
+            key = f"{variant}.{case.cid}" + (
+                ""
+                if exp.tag == f"{variant}-{case.cid}"
+                else "#" + exp.tag.rsplit("-", 1)[-1]
+            )
+            found = stored.get(exp.signal, {}).get(exp.tag, [])
+            leaked = any(probe(raw) in text for raw in [])  # filled below per record
+            del leaked
+            if not status_ok:
+                verdicts[key] = "request_failed"
+                details[key] = [f"HTTP {statuses[case.cid]}"]
+                continue
+            if exp.policy == "drop":
+                if found:
+                    verdicts[key] = "not_dropped"
+                else:
+                    verdicts[key] = "dropped"
+                    policy_drops.append(f"{variant}.{case.cid}:{case.reason}")
+                continue
+            expected_tags.add((exp.signal, exp.tag))
+            if not found:
+                verdicts[key] = "missing"
+                continue
+            if len(found) != 1:
+                verdicts[key] = "duplicated"
+                continue
+            want = mask_cases.expected(exp.signal, exp.spec, sec)
+            if exp.override is not None:
+                exp.override(want)
+            problems: list[str] = []
+            diff("record", found[0], want, problems)
+            if problems:
+                verdicts[key] = "mismatch"
+                details[key] = problems
+            else:
+                verdicts[key] = (
+                    "masked" if exp.tag.endswith("sibling") is False else "retained"
+                )
+    # Drops must be counted exactly: every non-expected tag at the sink is a defect.
+    unexpected = sorted(
+        f"{signal}:{tag}"
+        for signal, by_tag in stored.items()
+        for tag in by_tag
+        if tag.split("-", 1)[0] == variant
+        and (signal, tag) not in expected_tags
+        and not any(
+            exp.tag == tag and exp.policy == "drop" and signal == exp.signal
+            for case in cases
+            for exp in case.records
+        )
+    )
+    dropped_but_stored = sorted(
+        f"{signal}:{tag}"
+        for case in cases
+        for exp in case.records
+        if exp.policy == "drop"
+        for signal in (exp.signal,)
+        for tag in (exp.tag,)
+        if tag in stored.get(signal, {})
+    )
+    secret_leaks = sorted(
+        {
+            name
+            for name, raw in zip(
+                (f"s{i}" for i in range(len(sec.raws()))), sec.raws(), strict=True
+            )
+            if probe(raw) in text
+        }
+    )
     return {
-        f"{variant}_traces": post(
-            port, "/v1/traces", body(traces_payload(sx, variant, now)), token=token
-        ),
-        f"{variant}_logs": post(
-            port, "/v1/logs", body(logs_payload(sx, now)), token=token
-        ),
-        f"{variant}_metrics_delta_2": post(
-            port,
-            "/v1/metrics",
-            body(metrics_payload(sx, variant, now, now - 2_000_000_000, 2, first=True)),
-            token=token,
-        ),
-        f"{variant}_metrics_delta_3": post(
-            port,
-            "/v1/metrics",
-            body(
-                metrics_payload(sx, variant, now + 1_000_000_000, now, 3, first=False)
-            ),
-            token=token,
-        ),
+        "verdicts": verdicts,
+        "details": details,
+        "policy_drops": sorted(policy_drops),
+        "unexpected": unexpected,
+        "dropped_but_stored": dropped_but_stored,
+        "secret_leaks": secret_leaks,
     }
 
 
-def probe(raw: str) -> str:
-    return raw.splitlines()[1] if "\n" in raw else raw
+def read_sink(sink: Path, wanted: dict[str, set[str]], deadline_s: float = 60) -> str:
+    """Poll the sink file until every non-dropped tag of each signal arrived (or time is up)."""
+    text = ""
+    deadline = time.time() + deadline_s
+    while time.time() < deadline:
+        text = sink.read_text(encoding="utf-8") if sink.exists() else ""
+        if all(all(tag in text for tag in tags) for tags in wanted.values()) and all(
+            text.count(f"replay.delta.{v}") >= 2 for v in VARIANTS
+        ):
+            break
+        time.sleep(1)
+    return text
 
 
 def cumulative_points(lines: list[dict], name: str) -> list[dict]:
@@ -477,8 +444,12 @@ def run(config: Path = CONFIG) -> dict:
         wait_ready(port, TOKEN)
         wait_ready(client_port, None)
 
-        statuses = send_all(port, "j", TOKEN)
-        statuses.update(send_all(client_port, "p", None))
+        now = time.time_ns()
+        per_variant: dict[str, tuple] = {}
+        delta_statuses: dict[str, int] = {}
+        for variant, target, token in (("j", port, TOKEN), ("p", client_port, None)):
+            per_variant[variant] = send_cases(target, variant, token, now)
+            delta_statuses.update(send_delta(target, variant, token, now))
         empty = b'{"resourceLogs":[]}'
         rejections = {
             "no_token": post(port, "/v1/logs", empty, token=None),
@@ -490,45 +461,67 @@ def run(config: Path = CONFIG) -> dict:
                 b'{"resourceLogs":[],"pad":"' + b"x" * (6 * 1024 * 1024) + b'"}',
             ),
         }
-        sink = out_dir / "sink.jsonl"
-        text = ""
-        deadline = time.time() + 60
-        while time.time() < deadline:
-            text = sink.read_text(encoding="utf-8") if sink.exists() else ""
-            if (
-                all(text.count(f"replay.delta.{v}") >= 2 for v in VARIANTS)
-                and text.count("resourceLogs") >= 2
-            ):
-                break
-            time.sleep(1)
-        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
-
-        surface_report: dict[str, str] = {}
+        wanted: dict[str, set[str]] = {"traces": set(), "logs": set(), "metrics": set()}
         for variant in VARIANTS:
-            for name, raw in surfaces(variant).items():
-                key = f"{variant}.{name}"
-                if probe(raw) in text:
-                    surface_report[key] = "leaked"
-                elif name in DROPPED_SURFACES:
-                    carrier = (
-                        f"link-carrier-{variant}"
-                        if name == "linkattr"
-                        else f"replay.exemplar.carrier.{variant}"
-                    )
-                    surface_report[key] = (
-                        "stored-without-secret" if carrier in text else "dropped"
-                    )
-                else:
-                    surface_report[key] = "masked"
-        cumulative = {
-            v: cumulative_points(lines, f"replay.delta.{v}") for v in VARIANTS
+            for case in per_variant[variant][1]:
+                for exp in case.records:
+                    if exp.policy != "drop":
+                        wanted[exp.signal].add(exp.tag)
+        sink = out_dir / "sink.jsonl"
+        text = read_sink(sink, {k: v for k, v in wanted.items()})
+        all_lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+        by_signal = {
+            "traces": [ln for ln in all_lines if "resourceSpans" in ln],
+            "logs": [ln for ln in all_lines if "resourceLogs" in ln],
+            "metrics": [ln for ln in all_lines if "resourceMetrics" in ln],
         }
+
+        variants_report = {
+            variant: evaluate(
+                variant,
+                per_variant[variant][1],
+                per_variant[variant][2],
+                per_variant[variant][0],
+                by_signal,
+                text,
+            )
+            for variant in VARIANTS
+        }
+        cumulative = {
+            v: cumulative_points(by_signal["metrics"], f"replay.delta.{v}")
+            for v in VARIANTS
+        }
+        verdicts = {
+            k: v for r in variants_report.values() for k, v in r["verdicts"].items()
+        }
+        expected_drops = {
+            f"{variant}.{case.cid}:{case.reason}"
+            for variant in VARIANTS
+            for case in per_variant[variant][1]
+            if any(e.policy == "drop" for e in case.records)
+        }
+        actual_drops = {d for r in variants_report.values() for d in r["policy_drops"]}
+        statuses = {
+            f"{v}.{cid}": st for v in VARIANTS for cid, st in per_variant[v][0].items()
+        }
+        statuses.update(delta_statuses)
+        good = {"masked", "retained", "dropped"}
         checks = {
-            "accepted_all_signals": all(v == 200 for v in statuses.values()),
+            "every_case_request_accepted": all(st == 200 for st in statuses.values()),
+            "every_field_masked_or_dropped_as_expected": all(
+                v in good for v in verdicts.values()
+            ),
+            "policy_drop_count_exact": expected_drops == actual_drops,
+            "no_dropped_record_stored": all(
+                not r["dropped_but_stored"] for r in variants_report.values()
+            ),
+            "no_unexpected_records": all(
+                not r["unexpected"] for r in variants_report.values()
+            ),
+            "no_secret_anywhere_in_sink": all(
+                not r["secret_leaks"] for r in variants_report.values()
+            ),
             "marker_present": MARKER in text,
-            "benign_value_survives": BENIGN["benign_value"] in text,
-            "benign_lookalike_survives": BENIGN["benign_lookalike"] in text,
-            "identity_survives": BENIGN["identity"] in text,
             "protobuf_ingress_delivered": "replay.delta.p" in text,
             "delta_2_plus_3_is_cumulative_5": all(
                 any(c["temporality"] == 2 and c["value"] == 5 for c in pts)
@@ -538,42 +531,49 @@ def run(config: Path = CONFIG) -> dict:
             "wrong_token_rejected": rejections["wrong_token"] == 401,
             "malformed_rejected": rejections["malformed"] == 400,
             "oversized_rejected": rejections["oversized"] in (400, 413),
-            "unmaskable_carriers_dropped": all(
-                surface_report[f"{v}.{n}"] == "dropped"
-                for v in VARIANTS
-                for n in DROPPED_SURFACES
-            ),
         }
 
-        # Backend rejection: with the sink gone the front still accepts (the sending queue retries). Retry
-        # messages are info-level, below the configured `warn`, so they are not asserted here. Nothing the
-        # front logs (including the transform/limiter errors above) may carry payload values.
+        # Backend rejection: with the sink gone the front still accepts (the sending queue retries).
+        # Nothing the front logs (including transform/limiter errors) may carry payload values.
         docker("rm", "-f", f"{tag}-sink", check=False)
-        down_body = json.dumps(logs_payload(surfaces("b"), time.time_ns())).encode()
+        backend_sx = surfaces("b")
+        down_body = json.dumps(logs_payload(backend_sx, time.time_ns())).encode()
         rejections["backend_down"] = post(port, "/v1/logs", down_body)
         time.sleep(8)
         logs = docker("logs", f"{tag}-front", check=False)
         diagnostics = logs.stdout + logs.stderr
         checks["backend_down_accepted_and_queued"] = rejections["backend_down"] == 200
+        all_raws = [raw for v in VARIANTS for raw in per_variant[v][2].raws()] + list(
+            backend_sx.values()
+        )
         checks["diagnostics_free_of_secrets"] = not any(
-            probe(raw) in diagnostics
-            for v in (*VARIANTS, "b")
-            for raw in surfaces(v).values()
+            probe(raw) in diagnostics for raw in all_raws
         )
-        leaked = sorted(
-            k
-            for k, v in surface_report.items()
-            if v in ("leaked", "stored-without-secret")
-        )
+        counts = {
+            "cases": sum(len(per_variant[v][1]) for v in VARIANTS),
+            "records_expected_stored": sum(
+                1 for v in verdicts.values() if v in ("masked", "retained")
+            ),
+            "policy_drops": len(actual_drops),
+        }
         report.update(
             {
                 "statuses": statuses,
                 "rejections": rejections,
                 "cumulative_points": cumulative,
-                "surfaces": surface_report,
+                "counts": counts,
+                "policy_drops": sorted(actual_drops),
+                "fields": dict(sorted(verdicts.items())),
+                "details": {
+                    k: v
+                    for r in variants_report.values()
+                    for k, v in r["details"].items()
+                },
+                "unexpected": [
+                    x for r in variants_report.values() for x in r["unexpected"]
+                ],
                 "checks": checks,
-                "leaked": leaked,
-                "ok": all(checks.values()) and not leaked,
+                "ok": all(checks.values()),
             }
         )
         return report

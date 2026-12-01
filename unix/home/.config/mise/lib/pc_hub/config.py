@@ -181,7 +181,7 @@ COMPOSE_FORBIDDEN_SECRET_TOKENS = (
 )
 # sha256 of the reviewed docker/pc-hub/otelcol/config.yaml (allowlist tuple: config fingerprint).
 OTELCOL_CONFIG_SHA256 = (
-    "03efcc742e8b4ecc6995b3b6f10fa3dede54e232d8269da0f3bfddfacb590ab6"
+    "2e6b89d84212b468cb61e3f20f1940416806c02a8afd361957e8b8ee2a38f467"
 )
 OTELCOL_ALLOWED_EXPORTERS = frozenset({"otlp_http/lgtm"})
 OTELCOL_REQUIRED_TOKENS = (
@@ -189,8 +189,8 @@ OTELCOL_REQUIRED_TOKENS = (
     "filename: /run/secrets/otel_ingest_token",
     "summary: silent",
     "error_mode: propagate",
-    "- Len(span.links) > 0",
-    "- Len(datapoint.exemplars) > 0",
+    "- 'Len(span.links) > 0'",
+    "context: exemplar",
     "allow_all_keys: true",
     "endpoint: http://lgtm:4318",
     "max_request_body_size: 5242880",
@@ -635,6 +635,7 @@ def _check_otelcol_config(config_path: Path, repo_root: Path) -> list[str]:
 
 
 OTELCOL_MASK = "[REDACTED-SECRET]"
+OTELCOL_COLLISION_KEY = "pc_hub.mask_collision"
 OTELCOL_SUBSET_REL = "docker/pc-hub/otelcol/gitleaks-subset.json"
 
 _OTELCOL_HEADER = """\
@@ -643,9 +644,11 @@ _OTELCOL_HEADER = """\
 # Pinned image: otel/opentelemetry-collector-contrib:0.166.0 (digest in docker/pc-hub/compose.yaml).
 # Pipeline: memory_limiter -> redaction/secrets -> transform/secrets -> [deltatocumulative] -> batch
 #   -> otlp_http/lgtm. Identity is kept (owner decision D2); secret-shaped strings are masked (D3).
-# redaction/secrets masks top-level attribute and string-body values; transform/secrets covers the
-# surfaces it skips (keys, nested maps, list/map bodies, names, status text, event names, metric
-# text); filter/unmaskable drops spans with links and data points with exemplars (not maskable).
+# redaction/secrets masks top-level attribute and string-body values; transform/secrets (one explicit
+# OTTL context per OTLP level) masks every other free-text field: attribute keys and nested maps,
+# scope and schema URL text, span and event names, trace state, status text, log body/severity/event
+# name, metric text and metadata, exemplar attributes. filter/unmaskable drops what cannot be masked
+# (spans with links) and items whose masked keys merged (pc_hub.mask_collision); see RULES.md.
 # Masking regexes: gitleaks {version} ({commit}); provenance in RULES.md, license in NOTICE.
 """
 
@@ -682,58 +685,156 @@ def render_otelcol_config(repo_root: Path) -> str:
     rx = _ottl_string(combined)
     mask = _ottl_string(OTELCOL_MASK)
 
-    def maps(*paths: str) -> list[str]:
-        out: list[str] = []
-        for path in paths:
-            out.append(f"flatten({path})")
-            out.append(f'replace_all_patterns({path}, "value", {rx}, {mask})')
-            out.append(f'replace_all_patterns({path}, "key", {rx}, {mask})')
-        return out
+    marker = _ottl_string(OTELCOL_COLLISION_KEY)
+
+    def maps(path: str) -> list[str]:
+        """Flatten (conflicts kept under a numeric suffix), mask values and keys, flag key merges.
+
+        Masking a key can make two keys equal; the later write would silently replace the earlier
+        value. The map length is remembered before key masking and compared after it: a shorter map
+        means a merge, and the map then carries `pc_hub.mask_collision` so a filter rejects the item.
+        """
+        ctx = path.split(".", 1)[0]
+        cache = f'{ctx}.cache["n_{path.replace(".", "_")}"]'
+        return [
+            f"flatten({path}, resolveConflicts=true)",
+            f"set({cache}, Len({path}))",
+            f'replace_all_patterns({path}, "key", {rx}, {mask})',
+            f'replace_all_patterns({path}, "value", {rx}, {mask})',
+            f"set({path}[{marker}], true) where Len({path}) < {cache}",
+        ]
 
     def texts(*paths: str) -> list[str]:
         return [f"replace_pattern({path}, {rx}, {mask})" for path in paths]
 
-    common = maps("resource.attributes", "scope.attributes")
-    trace = common + maps("span.attributes") + texts("span.name", "span.status.message")
-    event = maps("spanevent.attributes") + texts("spanevent.name")
-    log = (
-        common
-        + maps("log.attributes")
+    # One explicit context per OTLP level. Statements without a context are all run in the lowest
+    # context any of them names, so a span without events would skip every span statement.
+    resource = [
+        ("resource", maps("resource.attributes") + texts("resource.schema_url"))
+    ]
+    scope = [
+        (
+            "scope",
+            maps("scope.attributes")
+            + texts("scope.name", "scope.version", "scope.schema_url"),
+        )
+    ]
+    trace = (
+        resource
+        + scope
         + [
-            # A list body is wrapped into a map (via the record cache; OTTL map literals cannot hold a
-            # slice) so flatten and the map masking below reach it.
-            'set(log.cache["items"], log.body) where IsList(log.body)',
-            "set(log.body, log.cache) where IsList(log.body)",
-            "flatten(log.body) where IsMap(log.body)",
-            f'replace_all_patterns(log.body, "value", {rx}, {mask}) where IsMap(log.body)',
-            f'replace_all_patterns(log.body, "key", {rx}, {mask}) where IsMap(log.body)',
+            (
+                "span",
+                maps("span.attributes")
+                + texts("span.name", "span.status.message", "span.trace_state"),
+            ),
+            ("spanevent", maps("spanevent.attributes") + texts("spanevent.name")),
         ]
     )
-    metric = common + texts("metric.name", "metric.description", "metric.unit")
-    datapoint = maps("datapoint.attributes")
+    body = [
+        "flatten(log.body, resolveConflicts=true) where IsMap(log.body)",
+        'set(log.cache["n_body"], Len(log.body)) where IsMap(log.body)',
+        f'replace_all_patterns(log.body, "key", {rx}, {mask}) where IsMap(log.body)',
+        f'replace_all_patterns(log.body, "value", {rx}, {mask}) where IsMap(log.body)',
+        f"set(log.body[{marker}], true) where IsMap(log.body) and Len(log.body) < log.cache["
+        '"n_body"]',
+    ]
+    log = (
+        resource
+        + scope
+        + [
+            (
+                "log",
+                [
+                    # A list body is wrapped into a map (via the record cache; OTTL map literals
+                    # cannot hold a slice) so the map handling below reaches it. Keep this first:
+                    # the cache is copied into the body at this point.
+                    'set(log.cache["items"], log.body) where IsList(log.body)',
+                    "set(log.body, log.cache) where IsList(log.body)",
+                    *maps("log.attributes"),
+                    *texts("log.severity_text", "log.event_name"),
+                    *body,
+                ],
+            )
+        ]
+    )
+    exemplar = [
+        "flatten(exemplar.filtered_attributes, resolveConflicts=true)",
+        'set(exemplar.cache["n"], Len(exemplar.filtered_attributes))',
+        f'replace_all_patterns(exemplar.filtered_attributes, "key", {rx}, {mask})',
+        f'replace_all_patterns(exemplar.filtered_attributes, "value", {rx}, {mask})',
+        # Exemplars cannot be filtered out singly; a merged-key exemplar keeps only the flag.
+        f"set(exemplar.filtered_attributes, {{{marker}: true}}) where "
+        'Len(exemplar.filtered_attributes) < exemplar.cache["n"]',
+    ]
+    metric = (
+        resource
+        + scope
+        + [
+            (
+                "metric",
+                maps("metric.metadata")
+                + texts("metric.name", "metric.description", "metric.unit"),
+            ),
+            ("datapoint", maps("datapoint.attributes")),
+            ("exemplar", exemplar),
+        ]
+    )
 
-    def block(name: str, statements: list[str]) -> str:
-        body = "".join(f"          - {_yaml_single(st)}\n" for st in statements)
-        return f"    {name}:\n      - statements:\n{body}"
+    def block(name: str, contexts: list[tuple[str, list[str]]]) -> str:
+        out = f"    {name}:\n"
+        for context, statements in contexts:
+            out += f"      - context: {context}\n        statements:\n"
+            out += "".join(f"          - {_yaml_single(st)}\n" for st in statements)
+        return out
 
     transform = (
         "  transform/secrets:\n"
         "    error_mode: propagate\n"
-        + block("trace_statements", trace + event)
+        + block("trace_statements", trace)
         + block("log_statements", log)
-        + block("metric_statements", metric + datapoint)
+        + block("metric_statements", metric)
     )
-    # Span links and exemplars cannot be rewritten in OTTL v0.166.0 (setting an empty slice fails at
-    # runtime), so records carrying them are rejected before persistence.
+
+    def flagged(*paths: str) -> list[str]:
+        return [f"{path}[{marker}] != nil" for path in paths]
+
+    # Spans with links cannot be rewritten (the OTTL span context exposes no link content and the
+    # slice cannot be reset), so they are rejected before persistence. Items whose keys merged under
+    # masking are rejected too; both are counted by the filter processor.
+    shared = ("resource.attributes", "scope.attributes")
     unmaskable = (
         "  filter/unmaskable:\n"
         "    error_mode: propagate\n"
         "    traces:\n"
         "      span:\n"
-        "        - Len(span.links) > 0\n"
-        "    metrics:\n"
-        "      datapoint:\n"
-        "        - Len(datapoint.exemplars) > 0\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n"
+            for c in ["Len(span.links) > 0", *flagged("span.attributes", *shared)]
+        )
+        + "      spanevent:\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n" for c in flagged("spanevent.attributes")
+        )
+        + "    metrics:\n"
+        "      metric:\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n"
+            for c in flagged("metric.metadata", *shared)
+        )
+        + "      datapoint:\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n" for c in flagged("datapoint.attributes")
+        )
+        + "    logs:\n"
+        "      log_record:\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n"
+            for c in [
+                *flagged("log.attributes", *shared),
+                f"IsMap(log.body) and log.body[{marker}] != nil",
+            ]
+        )
     )
     transform += unmaskable
     return _OTELCOL_HEADER.format(
