@@ -139,6 +139,7 @@ ambiguous and has produced live settings without owner approval.
 6. **Merge** after `pr:ship` prints READY: re-run `hk check --all` on that exact head with a clean tree, then
    `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
    allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
+   **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
    `mise run pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
    from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the
    worktree's `mise.local.toml`, ahead of the environment); PR head, required checks and `MERGEABLE` (a short bounded re-read while GitHub says
@@ -177,6 +178,31 @@ ambiguous and has produced live settings without owner approval.
    (`shipkit herdr tidy --apply --cwd`); a working agent, a plain shell and the terminal running `pr:land` are never closed. Verify the
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
+   Plans that landed before `plan_close.py` existed stay open: `mise run pwf:landed-audit` (read-only, one `gh pr list`) buckets every
+   main-checkout `.planning/<PLAN_ID>` as `closed`, `merged-open`, `unmerged`, `unknown` or `carried-forward`. `merged-open` needs a MERGED PR
+   from `wt/<slug>` or `agent/<slug>` (slug = PLAN_ID minus its date prefix) merged on or after the plan date, newest for that branch, whose merge
+   commit is on `main` and whose branch has no newer unmerged commits; a name alone, a shared slug (archived plans count) or an unverifiable merge is `unknown`, and a blocked or deferred phase is `carried-forward`. `--apply` (main checkout, branch `main`) runs
+   `plan_close.py` and `set-active-plan.sh --archive <id> --yes` for `merged-open` plans, and only the archive for a `closed-unarchived` plan (closed, a `Landed: PR #N merged <sha>` line in `progress.md`, verified merged PR), so a failed archive is retried by the next run; it skips a plan whose worktree still exists.
+   The warn-only doctor check `landed-plan-open-phases` prints a WARN for each `merged-open` or `closed-unarchived` plan and skips when `gh` is offline.
+
+## Stacked pull requests
+
+Use a `wt/*` branch for each layer. Ship the bottom layer to main first. After its branch is available on origin,
+fetch it and review the next layer with `mise run review:stage1 --head <sha> --base refs/remotes/origin/wt/<parent>`.
+Record Stage 1 and Stage 2 on that exact head. Give each layer a distinct report path when working in one checkout.
+Run `mise run pr:ship --base wt/<parent>` from the upper branch. Its receipt preflight counts only commits beyond
+that parent. Regular pull-request CI runs on both main and stack bases with read-only permissions.
+
+The lead can finish the upper PR with `pr:finish --base wt/<parent>` and the usual head, learn and comment arguments.
+Finish checks the expected base and the configured CI jobs. The privileged OpenAI review workflow runs only on
+main-targeting PRs. Finishing into a parent retains the worktree and defers land. After the upper merge, fast-forward
+the parent, review and verify its new head, then ship it before finishing into main.
+
+Use ordinary parent-targeting PRs for this sequence. GitHub merges a native linked upper together with all lower
+layers. The upper finish gate checks for native membership immediately before merging. Coordinate unstacking with
+the stack owner, verify each parent and re-ship the standalone PRs if the gate reports native membership.
+Serialize PR retargeting with finish. GitHub's single-PR merge checks the expected head atomically. Finish also
+re-reads the base immediately before the request, but GitHub offers no atomic expected-base condition.
 
 ## Enforcement
 
@@ -184,9 +210,12 @@ Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt gua
 stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent review. Three guards now hold the line:
 
 - **hk pre-push `review-receipts`** (`agy-code-review-guard.py --check-push`) reads git's pushed refs. For each
-  `refs/heads/wt/*` head (deletes pass) it requires the push to come from `pr:ship` (`DOTFILES_PR_SHIP=1`, set only on
-  `pr:ship`'s own push), a Stage 1 receipt for that exact sha carrying an unchanged `--review-report` that names it, and a
-  passing Stage 2 receipt with at least one `--run` command (evidence alone does not ship). Exemptions: a branch whose
+  `refs/heads/wt/*` head it accepts `pr:ship` (`DOTFILES_PR_SHIP=1`, set on its own push) and the managed
+  `gh stack push` / `gh stack submit` commands. Stack updates must create or fast-forward matching `wt/*` refs.
+  Every head in a stack push and every upper layer shipped with `pr:ship --base` requires a Stage 1 receipt for that
+  exact SHA carrying an unchanged `--review-report` that names it, and a passing Stage 2 receipt with at least one
+  `--run` command. A layer can undo a parent's code change and appear empty against main.
+  For ordinary main-targeting pushes, the guard exempts a branch whose
   changed paths (against `merge-base origin/main`, renames listed on both sides) are all plain docs (`.md`, `.rst`, `.adoc`, `.txt`,
   ...). Never agent instructions, which are reviewed: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder; paths are matched relative to the repo root), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
 - **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from
