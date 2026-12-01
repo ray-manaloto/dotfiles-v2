@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -34,6 +35,49 @@ MISE_DIR = Path(__file__).resolve().parent.parent
 MANIFEST = MISE_DIR / "assets" / "reviewer-plugins.json"
 # Codex remote marketplaces: usable on every host, never listed by `marketplace list`.
 CODEX_REMOTE_MARKETPLACES = ("openai-curated-remote",)
+# A Codex marketplace source may end in `@<40-hex commit>`; Codex stores it as `ref` in config.toml.
+COMMIT_REF = re.compile(r"[0-9a-f]{40}")
+# A pinned re-add clones the marketplace repo at that commit (repowise took ~97 s on 2026-11-30).
+MARKETPLACE_ADD_TIMEOUT_S = 900
+
+
+def split_ref(source: str) -> tuple[str, str]:
+    """`owner/repo@<sha>` -> (`owner/repo`, sha); a source without a commit ref -> (source, "")."""
+    base, sep, ref = source.rpartition("@")
+    return (base, ref) if sep and COMMIT_REF.fullmatch(ref) else (source, "")
+
+
+def repo_key(source: str) -> str:
+    """Normalize `owner/repo`, an https or ssh GitHub URL, to `owner/repo` (lowercase, no .git)."""
+    s = source.strip().rstrip("/").lower().removesuffix(".git")
+    for prefix in ("https://github.com/", "git@github.com:"):
+        s = s.removeprefix(prefix)
+    return s
+
+
+def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str]] | None:
+    """Live (raw source, ref) per Codex marketplace (ref "" when unpinned); None when config.toml
+    is unreadable. Compare with `repo_key(source)` so a fork at the same commit still counts as
+    drift; keep the raw source so a rollback restores the exact transport (https or ssh).
+
+    `codex plugin marketplace list --json` omits the ref, so read config.toml directly. Like the
+    codex binary, `$CODEX_HOME` wins over `home / ".codex"`.
+    """
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    try:
+        live = tomllib.loads((codex_home / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # fmt: skip
+        return None
+    mps = live.get("marketplaces")
+    if not isinstance(mps, dict):
+        return {}
+    return {
+        str(name): (str(spec.get("source") or ""), str(spec.get("ref") or ""))
+        for name, spec in mps.items()
+        if isinstance(spec, dict)
+    }
+
+
 GUARD_LINE = "Disables the auto-approved Bash rewrite (dotfiles-v2 repowise guard)."
 GUARD_YAML = f"# {GUARD_LINE}\ndistill:\n  commands:\n    enabled: false\n"
 
@@ -574,13 +618,66 @@ def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
     return log
 
 
-def _sync_codex(spec: dict, host: dict, codex: str, state: Any) -> list[str]:
+def _sync_codex(
+    spec: dict, host: dict, codex: str, state: Any, home: Path | None = None
+) -> list[str]:
     installed, mps, _blocked = state
     log: list[str] = []
+    refs = codex_marketplace_refs(home or Path.home())
     for name, src in _marketplaces(spec, host).items():
-        if name not in mps:
-            rc, out = _run([codex, "plugin", "marketplace", "add", src])
-            log.append(_result(f"codex marketplace add {src}", rc, out))
+        base, want = split_ref(src)
+        if name in mps and not want:
+            continue
+        if name in mps and refs is None:
+            # Never re-point (remove + re-clone) on a config it could not read: fail closed.
+            log.append(
+                f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
+            )
+            continue
+        old_src, old = (refs or {}).get(name, ("", ""))
+        if name in mps and not old_src:
+            # Codex lists it but config.toml has no usable source: never remove what we could
+            # not restore; report the mismatch instead.
+            log.append(
+                f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
+            )
+            continue
+        if name in mps and repo_key(old_src) == repo_key(base) and old == want:
+            continue
+        if name in mps:
+            # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
+            # installed plugins, and the re-add re-points them at the pinned commit.
+            rc, out = _run([codex, "plugin", "marketplace", "remove", name])
+            log.append(
+                _result(
+                    f"codex marketplace remove {name} (ref {old or 'unpinned'} -> {want})",
+                    rc,
+                    out,
+                )
+            )
+            if rc != 0:
+                continue
+        rc, out = _run(
+            [codex, "plugin", "marketplace", "add", src],
+            timeout=MARKETPLACE_ADD_TIMEOUT_S,
+        )
+        log.append(_result(f"codex marketplace add {src}", rc, out))
+        if rc != 0 and name in mps:
+            # Roll back to the exact previous registration (raw source, so a fork stays a fork
+            # and ssh stays ssh) so installed plugins keep a marketplace.
+            argv = [codex, "plugin", "marketplace", "add", old_src]
+            if old:
+                argv += ["--ref", old]
+            prev = f"{old_src} --ref {old}" if old else old_src
+            rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
+            log.append(
+                f"{FAIL}codex marketplace {name}: pinned add failed; "
+                + (
+                    "rolled back to " + prev
+                    if rc2 == 0
+                    else f"rollback to {prev} failed: {out2}"
+                )
+            )
     for pid in spec.get("plugins", []):
         if pid not in installed and _applies(spec, pid, host):
             rc, out = _run([codex, "plugin", "add", pid])
@@ -633,7 +730,11 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
     host = _platform(home)
     bins = _harness_bins(manifest, home)
     states = _read_states(bins)
-    syncers = {"claude": _sync_claude, "codex": _sync_codex, "agy": _sync_agy}
+    syncers = {
+        "claude": _sync_claude,
+        "codex": lambda *a: _sync_codex(*a, home=home),
+        "agy": _sync_agy,
+    }
     jobs: list[Callable[[], list[str]]] = []
     for name, state in states.items():
         if isinstance(state, StateError):
@@ -748,6 +849,28 @@ def check(
             if p not in have and _applies(spec, p, host)
         ]
         if name == "codex":
+            src_of = _marketplaces(spec, host)
+            pinned = {
+                m: want
+                for m, src in src_of.items()
+                if m in mps and (want := split_ref(src)[1])
+            }
+            refs = codex_marketplace_refs(home) if pinned else {}
+            if refs is None:
+                errors.append(
+                    "cannot read codex config.toml to verify pinned marketplace refs"
+                )
+                refs = {}
+            for m, want in pinned.items():
+                have_src, have_ref = refs.get(m, ("", ""))
+                have_repo = repo_key(have_src)
+                want_repo = split_ref(src_of[m])[0]
+                if have_ref != want or have_repo != repo_key(want_repo):
+                    errors.append(
+                        f"codex marketplace {m} at {have_repo or '?'}@{have_ref or 'unpinned'}, "
+                        f"want {want_repo}@{want} "
+                        "(run `mise run bootstrap:reviewer-plugins`)"
+                    )
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
             # not call the same plugin missing while that sign-in is the only thing absent.
             # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.
