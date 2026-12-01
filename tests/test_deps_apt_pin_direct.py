@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -91,8 +92,15 @@ class _Keys:
 
 
 @pytest.fixture(scope="module")
-def keys() -> _Keys:
-    return _Keys()
+def keys() -> Iterator[_Keys]:
+    made = _Keys()
+    yield made
+    subprocess.run(
+        ["gpgconf", "--homedir", str(made.home), "--kill", "all"],
+        check=False,
+        capture_output=True,
+    )
+    shutil.rmtree(made.home, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
