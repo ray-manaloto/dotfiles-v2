@@ -322,9 +322,14 @@ def resolve_direct(
     refused: set[str] = set()
     skipped: set[str] = set()
     indexes: dict[str, Index] = {}
+    other: dict[str, Index] = {}
     for name, src in sources.items():
         if name not in groups:
-            skipped.add(name)
+            # Read only to classify pins of an unasked group; an unreadable one stays unknown.
+            try:
+                other[name] = read_index(src, wanted, get)
+            except AptPinIndexError, OSError, ValueError, lzma.LZMAError, EOFError:
+                skipped.add(name)
             continue
         try:
             indexes[name] = read_index(src, wanted, get)
@@ -341,8 +346,15 @@ def resolve_direct(
             if any(pkg in idx.packages[a] for a in ARCHES)
         ]
         if len(where) != 1:
-            if not where and (refused or skipped):
-                # Likely a package of a source that was not asked for or could not be read.
+            if not where and (
+                refused
+                or skipped
+                or any(
+                    any(pkg in idx.packages[a] for a in ARCHES)
+                    for idx in other.values()
+                )
+            ):
+                # A package of a source that was not asked for or could not be read.
                 continue
             problems.append(
                 (

@@ -501,3 +501,18 @@ def test_failed_pin_write_rolls_back_every_write_of_the_run(
     assert snapshot_of(repo) == SNAP_OLD
     assert read_cfg(repo, "config.container.toml") == CONFIG
     assert read_cfg(repo, "config.container-cpp.toml") == CONFIG_CPP
+
+
+@pytest.mark.parametrize("group", ["ubuntu", "llvm"])
+def test_pin_missing_from_every_index_fails_even_when_one_group_is_asked(
+    tmp_path: Path, group: str
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    cfg = repo / "unix/home/.config/mise/config.container.toml"
+    cfg.write_text(
+        cfg.read_text().replace('"apt:zsh"', '"apt:ghost" = "1.0-1"\n"apt:zsh"', 1),
+        encoding="utf-8",
+    )
+    resp = run(repo, idx, f"group={group}")
+    assert resp.rc != 0
+    assert snapshot_of(repo) == SNAP_OLD
