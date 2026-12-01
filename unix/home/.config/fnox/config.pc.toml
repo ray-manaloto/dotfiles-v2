@@ -43,3 +43,15 @@ PC_HUB_GRAFANA_VIEWER_PASSWORD = { provider = "doppler_dotfiles_dev_personal", v
 
 [profiles.doppler-auth.secrets]
 DOPPLER_TOKEN = { provider = "pc_doppler_token_file", value = "DOPPLER_TOKEN", env = false }
+
+# Strict Telemetry B2 profile (use with `-c ~/.config/fnox/config.pc.toml -P hub-telemetry --no-defaults exec`).
+# fnox fetches every secret of a Doppler provider in one batched request, so a shared key absent from config
+# `pc` (the if_missing = "ignore" entries above) fails the whole batch and leaves these three unset. This profile
+# holds only keys that config `pc` has (workaround for jdx/fnox#1277).
+[profiles.hub-telemetry]
+inherits = ["doppler-auth"]
+
+[profiles.hub-telemetry.secrets]
+PC_HUB_OTEL_INGEST_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_OTEL_INGEST_TOKEN", env = "exec" }
+PC_HUB_GRAFANA_ADMIN_PASSWORD = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_GRAFANA_ADMIN_PASSWORD", env = "exec" }
+PC_HUB_GRAFANA_VIEWER_PASSWORD = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_GRAFANA_VIEWER_PASSWORD", env = "exec" }

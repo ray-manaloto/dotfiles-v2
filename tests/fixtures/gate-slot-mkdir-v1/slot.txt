@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+#MISE description="Run a heavy gate while holding a shared gate slot (s1/s2/s3 by 1-minute load); --status lists slots, --reap-dead removes dead holders"
+#USAGE flag "--status" help="Read-only: list the slots, their owners, age and whether the holder pid is alive"
+#USAGE flag "--reap-dead" help="Remove only slots whose recorded holder pid is dead (never ownerless or live slots); prints what it removed"
+#USAGE flag "--timeout <seconds>" help="Give up waiting for a slot after this many seconds (exit 75); default: wait forever"
+#USAGE flag "--who <name>" help="Holder label written to the owner file (default: $PLAN_ID, else user@dir)"
+#USAGE arg "[cmd]..." var=#true double_dash="required" help="Command to run while holding a slot; put it after --"
+#
+# Shared gate-slot protocol (docs/pr-shipping-protocol.md, "Shared gate slots").
+#   Slot dir: $DOTFILES_GATE_SLOTS_DIR (default ~/dev/tmp/gate-slots); slots s1, s2, s3.
+#   Acquire : s1 when the 1-minute load is < 60, s2 when < 30, s3 when < 20, by atomic `mkdir`; write sN/owner at once.
+#   Wait    : sleep $DOTFILES_GATE_POLL seconds (default 60) and retry; never touch a slot another holder created.
+#   Release : on EXIT/INT/TERM remove sN/owner then rmdir sN, only while the owner file still carries our token.
+#   Test hooks: DOTFILES_GATE_LOAD (integer load stub), DOTFILES_GATE_POLL (poll seconds).
+set -uo pipefail
+
+base="${DOTFILES_GATE_SLOTS_DIR:-${HOME}/dev/tmp/gate-slots}"
+poll="${DOTFILES_GATE_POLL:-60}"
+slots=(s1:60 s2:30 s3:20)
+
+load_int() {
+	local raw
+	if [[ -n ${DOTFILES_GATE_LOAD:-} ]]; then
+		printf '%s\n' "${DOTFILES_GATE_LOAD%%.*}"
+		return
+	fi
+	if raw="$(sysctl -n vm.loadavg 2>/dev/null)" && [[ -n ${raw} ]]; then
+		raw="${raw#\{ }" # "{ 1.2 3.4 5.6 }" -> "1.2 3.4 5.6 }"
+	else
+		raw="$(cat /proc/loadavg 2>/dev/null)" || raw="0"
+	fi
+	raw="${raw%% *}"
+	printf '%s\n' "${raw%%.*}"
+}
+
+pid_start() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/  */ /g'; }
+
+# read_owner <slotdir>: sets o_token o_pid o_pidstart o_who o_started o_cmd; returns 1 when there is no owner file.
+read_owner() {
+	local f="$1/owner" k v
+	o_token="" o_pid="" o_pidstart="" o_who="" o_started="" o_cmd=""
+	[[ -f ${f} ]] || return 1
+	while IFS='=' read -r k v || [[ -n ${k} ]]; do
+		case "${k}" in
+		token) o_token="${v}" ;;
+		pid) o_pid="${v}" ;;
+		pidstart) o_pidstart="${v}" ;;
+		who) o_who="${v}" ;;
+		started) o_started="${v}" ;;
+		cmd) o_cmd="${v}" ;;
+		esac
+	done <"${f}"
+	return 0
+}
+
+# holder_alive: succeeds when the recorded pid exists and is the same process (start time matches).
+holder_alive() {
+	[[ ${o_pid} =~ ^[0-9]+$ ]] || return 1
+	kill -0 "${o_pid}" 2>/dev/null || return 1
+	[[ -z ${o_pidstart} || "$(pid_start "${o_pid}")" == "${o_pidstart}" ]]
+}
+
+human_age() {
+	local s="$1"
+	if ((s >= 3600)); then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60)); elif ((s >= 60)); then printf '%dm%02ds' $((s / 60)) $((s % 60)); else printf '%ds' "${s}"; fi
+}
+
+dir_mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || date +%s; }
+
+do_status() {
+	local now pair n cap d
+	now="$(date +%s)"
+	printf 'slots dir: %s (load %s)\n' "${base}" "$(load_int)"
+	for pair in "${slots[@]}"; do
+		n="${pair%%:*}" cap="${pair##*:}" d="${base}/${n}"
+		if [[ ! -d ${d} ]]; then
+			printf '%s (load<%s): free\n' "${n}" "${cap}"
+		elif read_owner "${d}"; then
+			if holder_alive; then a="alive"; else a="DEAD"; fi
+			printf '%s (load<%s): held by %s pid=%s %s age=%s cmd=%s\n' "${n}" "${cap}" "${o_who}" "${o_pid}" "${a}" \
+				"$(human_age $((now - ${o_started:-${now}})))" "${o_cmd}"
+		else
+			printf '%s (load<%s): ownerless age=%s (acquiring or crashed; never reaped automatically)\n' "${n}" "${cap}" \
+				"$(human_age $((now - $(dir_mtime "${d}"))))"
+		fi
+	done
+}
+
+do_reap_dead() {
+	local pair n d t removed=0
+	for pair in "${slots[@]}"; do
+		n="${pair%%:*}" d="${base}/${n}"
+		[[ -d ${d} ]] || continue
+		read_owner "${d}" || continue # ownerless: never reaped
+		holder_alive && continue
+		t="${o_token}"
+		read_owner "${d}" && [[ ${o_token} == "${t}" ]] || continue # changed hands since the check
+		rm -f "${d}/owner" && rmdir "${d}" 2>/dev/null &&
+			printf 'reaped %s: holder %s pid=%s was dead (cmd=%s)\n' "${d}" "${o_who}" "${o_pid}" "${o_cmd}" && removed=$((removed + 1))
+	done
+	printf 'reaped %d slot(s)\n' "${removed}"
+}
+
+if [[ ${usage_status:-false} == "true" ]]; then
+	do_status
+	exit 0
+fi
+if [[ ${usage_reap_dead:-false} == "true" ]]; then
+	do_reap_dead
+	exit 0
+fi
+
+# Split the shell-quoted command string without eval.
+cmd=()
+if [[ -n ${usage_cmd:-} ]]; then
+	while IFS= read -r -d '' item; do
+		cmd+=("${item}")
+	done < <(python3 -I -B -c 'import shlex, sys; sys.stdout.write("".join(v + "\0" for v in shlex.split(sys.argv[1])))' "${usage_cmd}")
+fi
+if ((${#cmd[@]} == 0)); then
+	printf '%s\n' 'gate:slot: no command given; usage: mise run gate:slot -- <cmd> [args...] (or --status / --reap-dead)' >&2
+	exit 2
+fi
+if [[ -n ${usage_timeout:-} && ! ${usage_timeout} =~ ^[0-9]+$ ]]; then
+	printf '%s\n' 'gate:slot: --timeout must be a whole number of seconds' >&2
+	exit 2
+fi
+
+who="${usage_who:-${PLAN_ID:-${USER:-agent}@$(basename "${PWD}")}}"
+token="$$.${RANDOM}${RANDOM}.$(date +%s)"
+slot=""
+child=""
+
+# shellcheck disable=SC2329 # invoked via trap
+release() {
+	[[ -n ${slot} ]] || return 0
+	if read_owner "${slot}" && [[ ${o_token} == "${token}" ]]; then
+		rm -f "${slot}/owner" && rmdir "${slot}" 2>/dev/null
+	fi
+	slot=""
+}
+
+acquire() {
+	local pair n cap load
+	load="$(load_int)"
+	for pair in "${slots[@]}"; do
+		n="${pair%%:*}" cap="${pair##*:}"
+		((load < cap)) || continue
+		mkdir "${base}/${n}" 2>/dev/null || continue # atomic; failure means another holder owns it, leave it alone
+		slot="${base}/${n}"
+		# Write the owner at once, via a temp file in our own slot, so readers never see a half-written owner.
+		{
+			printf 'token=%s\npid=%s\npidstart=%s\nwho=%s\nstarted=%s\ncmd=%s\n' "${token}" "$$" "$(pid_start "$$")" \
+				"${who}" "$(date +%s)" "${cmd[*]//$'\n'/ }"
+		} >"${slot}/.owner.tmp" && mv -f "${slot}/.owner.tmp" "${slot}/owner"
+		return 0
+	done
+	return 1
+}
+
+# shellcheck disable=SC2329 # invoked via trap
+on_signal() {
+	if [[ -n ${child} ]]; then
+		kill -TERM "${child}" 2>/dev/null
+		wait "${child}" 2>/dev/null
+	fi
+	release
+	exit "$1"
+}
+trap release EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
+mkdir -p "${base}" || exit 1
+waited=0
+while ! acquire; do
+	if [[ -n ${usage_timeout:-} ]] && ((waited >= usage_timeout)); then
+		printf 'gate:slot: no slot after %ss (load %s); not running: %s\n' "${waited}" "$(load_int)" "${cmd[*]}" >&2
+		exit 75
+	fi
+	step="${poll}"
+	if [[ -n ${usage_timeout:-} ]] && ((usage_timeout - waited < step)); then step=$((usage_timeout - waited)); fi
+	sleep "${step}" &
+	wait $! # interruptible by the INT/TERM traps
+	waited=$((waited + step))
+done
+printf 'gate:slot: holding %s as %s: %s\n' "${slot##*/}" "${who}" "${cmd[*]}" >&2
+
+# Background + wait so the signal traps run while the command is live; <&0 keeps the caller's stdin.
+"${cmd[@]}" <&0 &
+child=$!
+wait "${child}"
+rc=$?
+child=""
+exit "${rc}"
