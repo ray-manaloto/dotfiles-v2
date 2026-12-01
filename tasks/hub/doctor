@@ -2,12 +2,16 @@
 #MISE description="Verify pc Hub security invariants (offline config + live pc): B1 zero OTel or the exact B2 telemetry allowlist (#285), zero codebase-memory-mcp HTTP exposure, and Beszel/Caddy auth routing"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux hub SSH host alias"
 #USAGE flag "--offline" help="Run offline committed config/Caddy/Compose invariant checks only"
+#USAGE flag "--expect <mode>" help="Judge the live telemetry profile: b1 (containers absent, no telemetry listeners) or b2 (exact healthy set)" {
+#USAGE   choices "b1" "b2"
+#USAGE }
 #USAGE flag "--json" help="Emit JSON output (combined offline+live verdict unless --offline)"
 set -euo pipefail
 
 host="${usage_host:-pc}"
 offline="${usage_offline:-false}"
 json_out="${usage_json:-false}"
+expect="${usage_expect:-}"
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 repo_root="$(cd "${script_dir}/../.." && pwd -P)"
@@ -31,6 +35,10 @@ if [[ ! -x ${venv_py} ]]; then
 	exit 1
 fi
 
+if [[ ${offline} == "true" && -n ${expect} ]]; then
+	echo "hub:doctor: --expect needs the live probe; it cannot be combined with --offline" >&2
+	exit 2
+fi
 if [[ ${offline} == "true" ]]; then
 	args=(validate --repo "${repo_root}")
 	[[ ${json_out} == "true" ]] && args+=(--json)
@@ -144,10 +152,81 @@ for kind in ("serve", "funnel"):
     ts[f"{kind}_rc"] = res.returncode
     ts[f"{kind}_json"] = res.stdout
 
-print(json.dumps({"ok": not errs, "errors": errs, "tailscale": ts}))
+# Telemetry facts for `--expect`: the Mac judges them (pc_hub.config.check_telemetry_mode); this only reports.
+def docker_json(*args):
+    res = subprocess.run(["docker", *args], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        # Only "No such object" means absent; anything else is an error the judge must not read as absent.
+        return "absent" if "No such" in res.stderr else "error"
+    try:
+        return json.loads(res.stdout)
+    except ValueError:
+        return "error"
+
+
+state_dir = os.path.expanduser("~/.local/state/pc-hub")
+facts = {"containers": {}, "images": {}, "network_peers": {}, "listeners": None, "state_dir": state_dir, "caddyfile_sha256": None, "caddy_running_sha256": None, "inspect_errors": []}
+for name in sorted(allowed):
+    doc = docker_json("inspect", name)
+    if doc == "error":
+        facts["inspect_errors"].append(name)
+        continue
+    if doc == "absent" or not doc:
+        continue
+    d = doc[0]
+    st, hc, cfg, net = d.get("State") or {}, d.get("HostConfig") or {}, d.get("Config") or {}, d.get("NetworkSettings") or {}
+    facts["containers"][name] = {
+        "status": st.get("Status"),
+        "exit_code": st.get("ExitCode"),
+        "restarting": bool(st.get("Restarting")),
+        "labels": {k: v for k, v in (cfg.get("Labels") or {}).items() if k.startswith("com.docker.compose.")},
+        "image": cfg.get("Image"),
+        "image_id": d.get("Image"),
+        "privileged": bool(hc.get("Privileged")),
+        "network_mode": hc.get("NetworkMode"),
+        "mounts": [
+            {"type": m.get("Type"), "source": m.get("Source", ""), "target": m.get("Destination", ""), "rw": bool(m.get("RW"))}
+            for m in d.get("Mounts") or []
+        ],
+        "networks": {n: {"ip": (v or {}).get("IPAddress")} for n, v in (net.get("Networks") or {}).items()},
+        "ports": net.get("Ports") or {},
+    }
+for ref in sorted(set(allowed.values())):
+    doc = docker_json("image", "inspect", ref)
+    if isinstance(doc, list) and doc:
+        facts["images"][ref] = {
+            "id": doc[0].get("Id"),
+            "repo_digests": doc[0].get("RepoDigests") or [],
+            "os": doc[0].get("Os"),
+            "arch": doc[0].get("Architecture"),
+        }
+net_doc = docker_json("network", "inspect", "pc-hub_telemetry")
+if isinstance(net_doc, list) and net_doc:
+    facts["network_peers"]["pc-hub_telemetry"] = sorted((c or {}).get("Name") for c in (net_doc[0].get("Containers") or {}).values())
+ss = subprocess.run(["ss", "-Hltn"], capture_output=True, text=True, check=False)
+if ss.returncode == 0:
+    facts["listeners"] = sorted({cols[3] for cols in (ln.split() for ln in ss.stdout.splitlines()) if len(cols) > 3})
+try:
+    import hashlib
+
+    with open(os.path.join(state_dir, "caddy", "Caddyfile"), "rb") as fh:
+        facts["caddyfile_sha256"] = hashlib.sha256(fh.read()).hexdigest()
+except OSError:
+    pass
+# What the running front Caddy actually serves (the bind-mounted inode only changes on a restart).
+cx = subprocess.run(["docker", "exec", "pc-hub-caddy", "sha256sum", "/etc/caddy/Caddyfile"], capture_output=True, text=True, check=False)
+if cx.returncode == 0 and cx.stdout.split():
+    facts["caddy_running_sha256"] = cx.stdout.split()[0]
+
+print(json.dumps({"ok": not errs, "errors": errs, "tailscale": ts, "telemetry": facts}))
 PY
 REMOTE_DOC
 )"
+
+caddy_sha=""
+if [[ -n ${expect} ]]; then
+	caddy_sha="$("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from pc_hub.config import expected_caddyfile_sha256; print(expected_caddyfile_sha256(Path(sys.argv[2]), sys.argv[3]))' "${lib_dir}" "${repo_root}" "${expect}")"
+fi
 
 combined="$(
 	"${venv_py}" -I -B -c '
@@ -160,8 +239,10 @@ try:
     live = json.loads(sys.argv[3])
 except ValueError:
     live = {"ok": False, "errors": ["live probe returned non-JSON output"]}
-print(json.dumps(combine_hub_verdict(offline, live)))
-' "${lib_dir}" "${offline_json}" "${live_check}"
+expect = sys.argv[4] or None
+sha = sys.argv[5] or None
+print(json.dumps(combine_hub_verdict(offline, live, expect=expect, caddy_sha256=sha)))
+' "${lib_dir}" "${offline_json}" "${live_check}" "${expect}" "${caddy_sha}"
 )"
 
 rc=0
