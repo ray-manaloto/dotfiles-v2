@@ -5402,29 +5402,36 @@ def _dns_direct_lookup(server: str, name: str, timeout: float) -> bool:
     that tells a MagicDNS stall from an uplink outage; the check is warn-only and skipped in CI.
     True only for a response (QR set) with a matching ID, RCODE 0 and at least one answer.
     """
+    import secrets
     import socket
     import struct
 
+    txid = secrets.randbits(16)
     qname = (
         b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.split(".")) + b"\0"
     )
     query = (
-        struct.pack(">HHHHHH", 0x4D44, 0x0100, 1, 0, 0, 0)
+        struct.pack(">HHHHHH", txid, 0x0100, 1, 0, 0, 0)
         + qname
         + struct.pack(">HH", 1, 1)
     )
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.settimeout(timeout)
-            sock.sendto(query, (server, 53))
-            data, _ = sock.recvfrom(512)
+            sock.connect(
+                (server, 53)
+            )  # the kernel then drops replies from any other source
+            sock.send(query)
+            data = sock.recv(512)
     except OSError:
         return False
     if len(data) < 12:
         return False
     ident, flags, _qd, ancount, _ns, _ar = struct.unpack(">HHHHHH", data[:12])
+    question = query[12:]
     return (
-        ident == 0x4D44
+        data[12 : 12 + len(question)].lower() == question.lower()
+        and ident == txid
         and bool(flags & 0x8000)
         and (flags & 0x000F) == 0
         and ancount >= 1
@@ -5483,9 +5490,9 @@ def check_host_dns(
         )
     elif MAGICDNS_IP in servers:
         verdict = (
-            f"{HOST_DNS_FALLBACK} answered directly, so the local resolver path is at fault; "
-            f"Tailscale MagicDNS ({MAGICDNS_IP}) is a configured resolver and the likely "
-            f"culprit (load average {load}; a saturated tailscaled/network extension can stall it)"
+            f"MagicDNS ({MAGICDNS_IP}) is configured; the public resolver {HOST_DNS_FALLBACK} "
+            f"answered, so the local resolver path is the likely culprit (unconfirmed: scoped "
+            f"resolvers are listed too; load average {load})"
         )
     else:
         verdict = (
