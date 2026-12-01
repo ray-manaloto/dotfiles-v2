@@ -43,7 +43,7 @@ jobs:
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
 
       - name: Run online mise audit check
         run: |

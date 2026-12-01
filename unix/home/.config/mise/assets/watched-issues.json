@@ -2,6 +2,25 @@
   "$schema": "../../../../../schemas/watched_issues.schema.json",
   "entries": [
     {
+      "id": "packslip-cdn-verify",
+      "upstream": { "repo": "jdx/mise", "number": 16283 },
+      "fix_pr": 16283,
+      "state": "shipped_in_release",
+      "fixed_in": "2026.12.0",
+      "verified_pin": null,
+      "pin": { "path": "docker/ubuntu/Dockerfile", "regex": "^FROM ghcr\\.io/jdx/mise:([0-9.]+)@" },
+      "workarounds": [
+        {
+          "path": "unix/home/.config/mise/lib/retry-on-download-mismatch.sh",
+          "note": "retries packslip sha256 mismatch and malformed bundle on a CDN glitch; 2026.12.0 retries the 618 status but is not shown to cover the packslip verification path"
+        },
+        {
+          "path": "tests/test_retry_on_download_mismatch.py",
+          "note": "covers the retry wrapper"
+        }
+      ]
+    },
+    {
       "id": "renovate-deb-sha512",
       "upstream": { "repo": "renovatebot/renovate", "number": 48216 },
       "state": "open",
