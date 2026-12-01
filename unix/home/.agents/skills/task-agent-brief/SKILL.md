@@ -54,11 +54,17 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 
 ## 4. Gates and commits
 
-- `hk check --all`, then read its exit code.
-- `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise doctor project </dev/null`. Set the scope on this command line
-  only. Never `export` it: an inherited `DOTFILES_DOCTOR_SCOPE=repo` makes `py:test` fail tests that expect host
-  scope (14 false failures in #332).
-- `MISE_YES=1 mise run py:test </dev/null`, in a shell without `DOTFILES_DOCTOR_SCOPE` set.
+- Run each heavy gate (these three, and `pr:ship` / `pr:finish`) while holding a shared slot:
+  `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
+  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view, and the Shared gate slots section of
+  `docs/pr-shipping-protocol.md` has the protocol. Before the lead announces the cutover, `gate:slot` exits 70 on the
+  default lock dir (it is created only at cutover): hold a slot in the lead's directory by hand as the spawn prompt
+  says, and never point `DOTFILES_GATE_SLOTS_DIR` at that mkdir directory.
+- `mise run gate:slot -- hk check --all`, then read its exit code.
+- `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise run gate:slot -- mise doctor project </dev/null`. Set the scope on this
+  command line only. Never `export` it: an inherited `DOTFILES_DOCTOR_SCOPE=repo` makes `py:test` fail tests that
+  expect host scope (14 false failures in #332).
+- `MISE_YES=1 mise run gate:slot -- mise run py:test </dev/null`, in a shell without `DOTFILES_DOCTOR_SCOPE` set.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
   footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
