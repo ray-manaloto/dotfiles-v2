@@ -44,28 +44,96 @@ Two stages use the same regexes:
 
 1. `redaction/secrets` masks top-level attribute values and string log bodies.
 
-2. `transform/secrets` (OTTL, `error_mode: propagate`) covers what the redaction processor skips:
-   - nested map and list attribute values (flattened first, so the stored shape becomes dotted keys);
-   - attribute keys;
-   - map and list log bodies (a list body is wrapped into a map first);
-   - span names, span status messages and span event names;
-   - metric names and descriptions.
+2. `transform/secrets` (OTTL, `error_mode: propagate`) masks every other free-text field. It uses
+   one explicit OTTL `context:` per OTLP level (resource, scope, span, span event, log, metric,
+   data point, exemplar). Statements without a context all run in the lowest context any of them
+   names, so a span with no events used to skip every span statement; explicit contexts remove that.
 
-   It applies to resource, scope, span, span-event, log and data-point attributes.
+`filter/unmaskable` then rejects what cannot be masked (see "Rejected, not masked").
 
-The offline replay (`tests/fixtures/otel/replay.py`) seeds a unique synthetic secret on each of
-these surfaces. It checks that the sink holds the marker and no raw secret.
+### Coverage matrix (otelcol-contrib v0.166.0)
 
-### Rejected, not masked (otelcol-contrib v0.166.0)
+Every row is proven per record by `tests/fixtures/otel/replay.py` (one OTLP request per case, a unique
+scope name per case, JSON and protobuf ingress; the stored record must equal the expected record field
+by field, so the masked value and every retained control are asserted, not only the absence of a
+secret). Case ids below are the `mask_cases.py` ids with the signal letter `t`, `l` or `m`.
 
-OTTL can read `span.links` and `datapoint.exemplars` but cannot rewrite them; setting an empty
-slice fails at runtime. So `filter/unmaskable` drops the whole record instead:
+| OTLP field | Signals | How it is masked | Replay case |
+| --- | --- | --- | --- |
+| resource attribute values | t l m | redaction; map values after flatten | `res-attr-value`, `res-attr-nested` |
+| resource attribute keys | t l m | `replace_all_patterns` key mode | `res-attr-key` |
+| resource schema URL | t l m | `replace_pattern` | `res-schema-url` |
+| scope name | t l m | `replace_pattern` | `scope-name` |
+| scope version | t l m | `replace_pattern` | `scope-version` |
+| scope schema URL | t l m | `replace_pattern` | `scope-schema-url` |
+| scope attribute values and keys | t l m | as resource attributes | `scope-attr-value`, `scope-attr-key` |
+| span, log, data-point attribute values | t l m | redaction; nested maps and lists flattened (list `k` becomes `k`, `k.0`, `k.1`), every element masked | `leaf-attr-value`, `leaf-attr-nested`, `leaf-attr-list` |
+| span, log, data-point attribute keys | t l m | key mode, including the reserved `redaction.masked.keys` key | `leaf-attr-key`, `leaf-attr-reserved-key` |
+| attribute value ending a token at `,` or `)` | t l m | collector suffix compatibility (npm, jwt) | `leaf-attr-jwt-comma` |
+| span name | t | `replace_pattern` | `t-name` |
+| span trace state | t | `replace_pattern` | `t-trace-state` |
+| span status message | t | `replace_pattern` | `t-status-message` |
+| span event name | t | `replace_pattern` | `t-event-name` |
+| span event attributes (values, keys, nested) | t | as attributes | `t-event-attr-value`, `t-event-attr-key`, `t-event-attr-nested` |
+| log body, string | l | redaction (including multi-line PEM) | `l-body-string`, `l-body-pem` |
+| log body, map (values and keys) | l | flatten, then value and key masking | `l-body-map`, `l-body-map-key` |
+| log body, list | l | wrapped into `{items: [...]}`, then flattened as a map | `l-body-list` |
+| log severity text | l | `replace_pattern` | `l-severity-text` |
+| log event name | l | `replace_pattern` | `l-event-name` |
+| metric name | m | `replace_pattern` | `m-name` |
+| metric description | m | `replace_pattern` | `m-description` |
+| metric unit | m | `replace_pattern` | `m-unit` |
+| metric metadata (values and keys) | m | map masking | `m-metadata-value`, `m-metadata-key` |
+| exemplar filtered attributes (values, keys, nested) | m | explicit `exemplar` context, map masking | `m-exemplar-value`, `m-exemplar-key`, `m-exemplar-nested` |
 
-- spans that carry links;
-- data points that carry exemplars.
+The exemplar drop that earlier versions applied is gone: the OTTL `exemplar` context reads and
+rewrites `exemplar.filtered_attributes`, so exemplars are kept and masked.
 
-The replay confirms both carriers are absent at the sink. A producer that relies on links or
-exemplars loses those records until a maskable path exists.
+### Rejected, not masked
+
+| Field | Why it cannot be masked | Policy |
+| --- | --- | --- |
+| span links (link attributes, link trace state) | the OTTL span context exposes only the link count; link content is unreadable and the slice cannot be reset (setting an empty slice fails at runtime) | `filter/unmaskable` drops the span (`Len(span.links) > 0`); the replay counts it (`span-links`) and requires a sibling span of the same request to be stored |
+| masked-key collisions (see below) | storing the item would silently lose one of the two values | filtered out (exemplars keep only the flag); counted as `key-collision` |
+
+A request that carries a dropped item still answers 200; the replay tells a drop from a failed OTLP
+request by asserting every request's status and that the sibling record of the same request arrived.
+
+### Known gap: `bytesValue`
+
+OTTL has no way to read or rewrite a `bytesValue` attribute or body, and `IsBytes` could not be
+proven usable in a condition on 0.166.0. A secret sent as raw bytes is therefore stored unmasked. No
+instrumentation we deploy emits bytes attributes (Claude Code, Codex and agy telemetry are strings and
+numbers); this is recorded as an open gap rather than silently accepted. The replay does not cover it
+because there is no collector-side behaviour to assert.
+
+### Key collisions
+
+Flattening nested maps can make two keys equal (`a.b` next to `a: {b: ...}`), and masking a key can
+make two keys equal (two keys that each contain a different secret both become `...[REDACTED-SECRET]`).
+
+- Flatten uses `resolveConflicts=true`: both values survive, the nested one under a numeric suffix
+  (`a.b` and `a.b.0`). Nothing is overwritten before backend projection.
+- Key masking would overwrite one of the two. The transform records the map length before key
+  masking and, if it shrank, sets `pc_hub.mask_collision: true` on that map. `filter/unmaskable` then
+  drops the span, log record, metric or data point (the span event only, for event attributes). A
+  merged exemplar is replaced with `{pc_hub.mask_collision: true}` because exemplars cannot be
+  filtered singly. Collisions are rejected and counted, never silently merged.
+
+### D3 reconciliation
+
+Decision D3 is: store new fields; mask only secret-shaped values. Every row above masks only values
+that match a reviewed gitleaks regex; all other values are stored unchanged (the replay asserts the
+retained controls). The deliberate exceptions to "store everything" are:
+
+1. Attribute keys are masked when the key itself is secret-shaped (a key is a value an application
+   chose).
+2. Span links are dropped (not maskable); this is a counted loss, not a mask.
+3. Masked-key collisions are dropped or flagged (above): keeping the item would lose data silently.
+4. `bytesValue` is the one gap that stores a possible secret unmasked.
+
+The replay also asserts the pass-through side of D3: a short lookalike (`gh` plus `p_short`) and
+ordinary values are stored unchanged.
 
 ## What does not carry over from gitleaks
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
@@ -1766,6 +1767,39 @@ def test_otelcol_config_is_rendered_from_reviewed_subset() -> None:
         assert f"`{rule['id']}`" in rules_md
 
 
+def test_otelcol_coverage_matrix_names_every_replay_field_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RULES.md lists a replay case for each masked field, and the config uses explicit contexts."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tests" / "fixtures" / "otel"))
+
+    mask_cases = importlib.import_module("mask_cases")
+    rules_md = (REPO_ROOT / "docker/pc-hub/otelcol/RULES.md").read_text(
+        encoding="utf-8"
+    )
+    cases, _ = mask_cases.build_cases("j")
+    field_ids = [c.cid for c in cases if "collide" not in c.cid and c.cid != "t-links"]
+    assert len(field_ids) >= 40
+    # A case id appears in the matrix as `<suffix>` (shared fields: signal letter dropped) or in full.
+    missing = [
+        cid
+        for cid in field_ids
+        if f"`{cid}`" not in rules_md and f"`{cid[2:]}`" not in rules_md
+    ]
+    assert missing == [], missing
+    committed = (REPO_ROOT / OTELCOL_CFG_REL).read_text(encoding="utf-8")
+    import yaml
+
+    doc = yaml.safe_load(committed)
+    for key, contexts in (
+        ("trace_statements", {"resource", "scope", "span", "spanevent"}),
+        ("log_statements", {"resource", "scope", "log"}),
+        ("metric_statements", {"resource", "scope", "metric", "datapoint", "exemplar"}),
+    ):
+        blocks = doc["processors"]["transform/secrets"][key]
+        assert {b["context"] for b in blocks} == contexts, key
+
+
 def test_combined_doctor_verdict_fails_when_offline_fails_but_live_passes(
     tmp_path: Path,
 ) -> None:
@@ -2019,15 +2053,43 @@ def test_three_signal_replay_masks_every_addressable_surface() -> None:
     )
     report = json.loads(res.stdout)
     assert all(report["checks"].values()), report["checks"]
-    assert report["leaked"] == [], report["leaked"]
     assert report["ok"] is True and res.returncode == 0
-    # JSON and protobuf ingress both mask every surface; link and exemplar carriers are dropped.
-    assert {
-        v
-        for k, v in report["surfaces"].items()
-        if k.endswith(("linkattr", "exemplarattr"))
-    } == {"dropped"}
-    assert len(report["surfaces"]) == 2 * 28
+    assert report["unexpected"] == [], report["unexpected"]
+    # Every case, per field and per ingress variant (json `j`, protobuf `p`), has an explicit verdict:
+    # the masked value and the retained controls are present, or the record was dropped on purpose.
+    verdicts = report["fields"]
+    bad = {
+        k: v for k, v in verdicts.items() if v not in ("masked", "retained", "dropped")
+    }
+    assert bad == {}, {k: report["details"].get(k) for k in bad}
+    sys.path.insert(0, str(REPO_ROOT / "tests" / "fixtures" / "otel"))
+    mask_cases = importlib.import_module("mask_cases")
+
+    for variant in ("j", "p"):
+        cases, _ = mask_cases.build_cases(variant)
+        for case in cases:
+            for exp in case.records:
+                key = f"{variant}.{case.cid}" + (
+                    ""
+                    if exp.tag == f"{variant}-{case.cid}"
+                    else "#" + exp.tag.rsplit("-", 1)[-1]
+                )
+                want = "dropped" if exp.policy == "drop" else None
+                assert key in verdicts, key
+                if want:
+                    assert verdicts[key] == want, key
+                elif exp.tag.endswith("sibling"):
+                    assert verdicts[key] == "retained", key
+                else:
+                    assert verdicts[key] == "masked", key
+    # Policy drops are counted exactly, and every request answered 200 (a drop is not a failed request).
+    reasons = sorted(d.rsplit(":", 1)[1] for d in report["policy_drops"])
+    assert reasons.count("span-links") == 2 and reasons.count("key-collision") == 20, (
+        reasons
+    )
+    assert report["counts"]["policy_drops"] == len(reasons) == 22
+    assert set(report["statuses"].values()) == {200}
+    assert report["counts"]["cases"] == 2 * len(mask_cases.build_cases("j")[0])
 
 
 @needs_docker
@@ -2035,13 +2097,12 @@ def test_transform_error_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.syspath_prepend(str(REPO_ROOT / "tests" / "fixtures" / "otel"))
-    import importlib
 
     replay = importlib.import_module("replay")
 
     broken = tmp_path / "broken.yaml"
     base = (REPO_ROOT / OTELCOL_CFG_REL).read_text(encoding="utf-8")
-    anchor = "    log_statements:\n      - statements:\n"
+    anchor = "      - context: log\n        statements:\n"
     assert anchor in base
     # An OTTL map literal cannot hold a slice: this statement errors at runtime on list bodies.
     broken.write_text(
