@@ -12,9 +12,11 @@ Rules (each failure prints `path:line: decisions-log: <reason>` and the exit cod
 * Amends and Supersedes are `-` or comma-separated IDs that exist, are not the row itself and are
   not dated after the row;
 * a `superseded` row is named by some Supersedes cell, and every Supersedes target is `superseded`;
+* the table has at least one ruling row and exactly one header row; separator rows contain only
+  `-`, `:` and spaces (with at least one `-`);
 * no `/Users/` home path anywhere in either file.
 
-The ledger (`owner-directives.md`) holds verbatim blocks. Each `## YYYY-MM-DD (D1, D2)` section names
+The ledger (`owner-directives.md`, required) holds verbatim blocks. Each `## YYYY-MM-DD (D1, D2)` section names
 IDs that exist in the log, carries a `> ` quote line and a `Source:` line.
 
 Runs under /usr/bin/python3 3.9 (py39-compat): stdlib only.
@@ -46,6 +48,7 @@ COLUMNS = [
 STATUSES = ("active", "superseded")
 ID_RE = re.compile(r"^D[0-9]+$")
 HOME_PATH = "/Users/"
+SEPARATOR_RE = re.compile(r"^[-: ]*-[-: ]*$")
 
 
 def _date(text: str):
@@ -77,13 +80,16 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
             continue
         cells = _cells(line)
         if cells and cells[0] == "ID":
+            if header_seen:
+                errors.append(f"{path}:{no}: {RULE}: duplicate header row")
+                continue
             header_seen = True
             if cells != COLUMNS:
                 errors.append(
                     f"{path}:{no}: {RULE}: header must be exactly {' | '.join(COLUMNS)}"
                 )
             continue
-        if set("".join(cells)) <= set("-: "):
+        if SEPARATOR_RE.match("".join(cells)):
             continue
         if not header_seen:
             errors.append(f"{path}:{no}: {RULE}: table row before the header row")
@@ -123,6 +129,8 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
         date_of[rid] = d
     if not header_seen:
         errors.append(f"{path}:1: {RULE}: no table header row found")
+    elif not rows:
+        errors.append(f"{path}:1: {RULE}: the table has no ruling rows")
     superseded_by: dict[str, list[str]] = {}
     for rid, rec in rows.items():
         where = f"{path}:{line_of[rid]}: {RULE}: {rid}"
@@ -186,6 +194,9 @@ def main(argv: list[str]) -> int:
     args = list(argv)
     if "--root" in args:
         i = args.index("--root")
+        if i + 1 >= len(args):
+            sys.stderr.write("usage: decisions_log_check.py [--root DIR]\n")
+            return 2
         root = Path(args[i + 1]).resolve()
     log, ledger = root / LOG_REL, root / LEDGER_REL
     if not log.is_file():
@@ -194,6 +205,8 @@ def main(argv: list[str]) -> int:
     errors, rows = check_log(log)
     if ledger.is_file():
         errors += check_ledger(ledger, rows)
+    else:
+        errors.append(f"{ledger}:1: {RULE}: missing {LEDGER_REL}")
     for e in errors:
         sys.stdout.write(e + "\n")
     return 1 if errors else 0

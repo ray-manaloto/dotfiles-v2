@@ -112,3 +112,97 @@ def test_ledger_unknown_id_and_missing_quote_are_red(tmp_path: Path) -> None:
     assert "unknown D7" in r.stdout
     assert "no `> ` verbatim quote" in r.stdout
     assert "no `Source: `" in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("name", "log", "expect"),
+    [
+        ("header only, zero rows", HEADER, "no ruling rows"),
+        (
+            "second header row",
+            HEADER + row("D1") + HEADER.splitlines()[0] + "\n",
+            "duplicate header",
+        ),
+        (
+            "all-empty row",
+            HEADER + "|" + " |" * 9 + "\n" + row("D1"),
+            "is not D<number>",
+        ),
+        (
+            "empty cells row",
+            HEADER + "|  |  |  |  |  |  |  |  |  |\n",
+            "is not D<number>",
+        ),
+        (
+            "colon-only separator",
+            HEADER + "| : | : | : | : | : | : | : | : | : |\n" + row("D1"),
+            "is not D<number>",
+        ),
+        ("pipe inside a cell", HEADER + row(ruling="a | b"), "cells, expected 9"),
+        ("supersedes missing target", HEADER + row("D1", sup="D9"), "unknown D9"),
+    ],
+)
+def test_fail_closed_cases_are_red(
+    tmp_path: Path, name: str, log: str, expect: str
+) -> None:
+    r = run(tmp_path, log, '## 2026-11-01 (D1)\n\n> "w"\n\nSource: t\n')
+    assert r.returncode == 1, name
+    assert expect in r.stdout, r.stdout
+
+
+def test_missing_ledger_is_red(tmp_path: Path) -> None:
+    r = run(tmp_path, HEADER + row("D1"))
+    assert r.returncode == 1
+    assert "missing docs/decisions/owner-directives.md" in r.stdout
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        HEADER + row("D1").rstrip("\n") + "   \n",
+        HEADER + "\n" + row("D1") + "\n\n" + row("D2", date="2026-11-02"),
+    ],
+)
+def test_whitespace_and_blank_lines_are_green(tmp_path: Path, log: str) -> None:
+    ledger = '## 2026-11-01 (D1)\n\n> "w"\n\nSource: t\n'
+    assert run(tmp_path, log, ledger).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "ledger", "expect"),
+    [
+        (
+            "empty quote line",
+            "## 2026-11-01 (D1)\n\n> \n\nSource: t\n",
+            "no `> ` verbatim quote",
+        ),
+        (
+            "malformed heading",
+            '## November (D1)\n\n> "w"\n\nSource: t\n',
+            "heading must be",
+        ),
+        (
+            "bad heading date",
+            '## 2026-13-45 (D1)\n\n> "w"\n\nSource: t\n',
+            "heading must be",
+        ),
+        ("no sections", "just text\n", "no `## YYYY-MM-DD"),
+    ],
+)
+def test_ledger_malformed_is_red(
+    tmp_path: Path, name: str, ledger: str, expect: str
+) -> None:
+    r = run(tmp_path, HEADER + row("D1"), ledger)
+    assert r.returncode == 1, name
+    assert expect in r.stdout, r.stdout
+
+
+def test_root_without_value_is_usage_error() -> None:
+    r = subprocess.run(
+        [sys.executable, "-I", "-B", str(CHECK), "--root"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.returncode == 2
+    assert "usage:" in r.stderr

@@ -1,7 +1,8 @@
 # Owner directives (verbatim)
 
-Verbatim owner words behind the rulings in [decisions-log.md](decisions-log.md). This file is the
-primary source for the quotes; log rows and rules cite it instead of restating each other.
+Verbatim owner words behind the rulings in [decisions-log.md](decisions-log.md). Log rows carry
+short quote excerpts from the same sources (auto-memory, session history); this file holds the longer
+blocks. The checker does not cross-check the two, so a log quote is only as exact as its cited source.
 Append a dated section when the owner gives a directive in their own words. Do not edit or
 paraphrase a quote. Each section names the D-ids it supports, one `>` quote block, and a `Source:` line.
 `mise run decisions:check` validates the ids.
@@ -40,13 +41,13 @@ Source: owner messages, 2026-11-29, as recorded in auto-memory ask-interactively
 
 ## 2026-11-30 (D16, D25)
 
-> stop asking me questions without doing your due diligence
+> stop asking me questions without doing your dilligence
 > i keep repeating this
 
-Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview session search "stop asking me"), and the decisions-log task brief. Spelling of "diligence" normalized so the typos check passes.
+Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview session search "stop asking me"), and the decisions-log task brief. The owner's spelling is kept; `_typos.toml` exempts it.
 
 ## 2026-11-30 (D20)
 
 > every change made must be lock-step sync'ed to the mac/vm/containers so we know it actually works
 
-Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview session search "lock-step sync").
+Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview session mac~c1ff8969-1d71-437f-9b92-a17aa80dd50f, message 2638).
