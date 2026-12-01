@@ -2,6 +2,7 @@
 #MISE description="Upstream release notes newer than each tool's last reviewed version, mapped to repo files"
 #USAGE flag "--tool <id>" help="Limit to one tool id from assets/release-review-tools.json"
 #USAGE flag "--from <version>" help="Override last_reviewed for this run (read-only; incompatible with --mark-reviewed)"
+#USAGE flag "--through <version>" help="With --mark-reviewed and --tool: mark exactly this version (the one you read), not the newest"
 #USAGE flag "--json" help="Emit schema-validated ReleaseDeltaResponse JSON"
 #USAGE flag "--mark-reviewed" help="Persist each tool's newest release as last_reviewed in the asset"
 #USAGE flag "--fixture-dir <path>" help="Read <id>.json GitHub release arrays from this directory instead of calling gh"
@@ -39,6 +40,7 @@ args=(--repo "${repo_root}")
 [[ -n ${usage_from:-} ]] && args+=(--from "${usage_from}")
 [[ ${usage_json:-false} == "true" ]] && args+=(--json)
 [[ ${usage_mark_reviewed:-false} == "true" ]] && args+=(--mark-reviewed)
+[[ -n ${usage_through:-} ]] && args+=(--through "${usage_through}")
 [[ -n ${usage_fixture_dir:-} ]] && args+=(--fixture-dir "${usage_fixture_dir}")
 [[ ${usage_include_prerelease:-false} == "true" ]] && args+=(--include-prerelease)
 

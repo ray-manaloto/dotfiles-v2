@@ -112,6 +112,12 @@ def _build_app() -> cyclopts.App:
                 # Mark only the version the reviewer read, never a release that
                 # landed after the sweep started.
                 for i in resp.items:
+                    if i.truncated:
+                        sys.stderr.write(
+                            f"deps:release-delta: {i.id} truncated; "
+                            "refusing --through, nothing marked\n"
+                        )
+                        return 2
                     if not any(r.version == through for r in i.releases):
                         sys.stderr.write(
                             f"deps:release-delta: {through} is not in the "

@@ -292,3 +292,29 @@ def test_through_marks_only_the_named_version(
     assert asset.read_text(encoding="utf-8") == before
     assert cli.main([*base, "--through", "2026.12.0"]) == 0
     assert '"last_reviewed": "2026.12.0"' in asset.read_text(encoding="utf-8")
+
+
+def test_through_refuses_a_truncated_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deps_release_delta import cli
+
+    repo = _repo(tmp_path)
+    real = cli.collect_release_delta
+
+    def truncated_collect(root: Path, **kw: object) -> ReleaseDeltaResponse:
+        resp = real(
+            root,
+            tool_ids=["mise"],
+            fixture_dir=FIXTURES,
+            grep=_fake_grep,
+        )
+        items = [i.model_copy(update={"truncated": True}) for i in resp.items]
+        return resp.model_copy(update={"items": items})
+
+    monkeypatch.setattr(cli, "collect_release_delta", truncated_collect)
+    asset = repo / "unix/home/.config/mise/assets/release-review-tools.json"
+    before = asset.read_text(encoding="utf-8")
+    base = ["--repo", str(repo), "--tool", "mise", "--mark-reviewed"]
+    assert cli.main([*base, "--through", "2026.12.0"]) == 2
+    assert asset.read_text(encoding="utf-8") == before
