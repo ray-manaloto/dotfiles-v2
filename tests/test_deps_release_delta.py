@@ -238,3 +238,9 @@ def test_backport_on_page_one_does_not_hide_newer_pages(tmp_path: Path) -> None:
 
 def test_negated_breaking_phrases_are_ignored() -> None:
     assert breaking_lines("No breaking changes here\nnon-breaking tweak\n") == []
+
+
+def test_negated_heading_does_not_open_a_breaking_section() -> None:
+    body = "## No breaking changes\n- fixed foo\n- added `bar_baz`\n## Other\n- x\n"
+    assert breaking_lines(body) == []
+    assert breaking_lines("a no-breaking fix\nnon breaking thing\n") == []

@@ -51,8 +51,11 @@ Fetcher = Callable[[str, int], list[dict[str, Any]]]
 Grepper = Callable[[str, Sequence[str], bool], list[str]]
 
 _BREAKING_LINE = re.compile(
-    r"(?<!no )(?<!non-)(?<!not )\bbreaking\b|^\s*[-*]\s*(?:\*\*)?(?:removed|deprecated)\b|\(\w+\)!:",
+    r"(?<!no )(?<!no-)(?<!non-)(?<!non )(?<!not )\bbreaking\b|^\s*[-*]\s*(?:\*\*)?(?:removed|deprecated)\b|\(\w+\)!:",
     re.IGNORECASE,
+)
+_BREAKING_WORD = re.compile(
+    r"(?<!no )(?<!no-)(?<!non-)(?<!non )(?<!not )\bbreaking\b", re.IGNORECASE
 )
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 _TABLE_RULE = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
@@ -100,7 +103,7 @@ def breaking_lines(body: str) -> list[str]:
             depth = len(h.group(1))
             if level is not None and depth <= level:
                 level = None
-            if "breaking" in h.group(2).lower():
+            if _BREAKING_WORD.search(h.group(2)):
                 level = depth
             continue
         line = raw.strip()
@@ -301,15 +304,17 @@ def collect_tool(
     for page in range(1, MAX_PAGES + 1):
         batch = fetch(tool.repo, page)
         newer_on_page = False
+        eligible_on_page = False
         for rel in batch:
             if _eligible(rel, tool, include_prerelease=include_prerelease):
                 stable.append(rel)
+                eligible_on_page = True
                 if is_newer(_tag_version(rel["tag_name"], tool), baseline):
                     newer_on_page = True
         # GitHub orders by creation date, not version: stop only after a whole
         # page with nothing newer (or the last, short page), so a backport that
         # sorts early cannot hide newer releases on later pages.
-        if len(batch) < PER_PAGE or (stable and not newer_on_page):
+        if len(batch) < PER_PAGE or (eligible_on_page and not newer_on_page):
             reached = True
             break
     versions = [(_tag_version(r["tag_name"], tool), r) for r in stable]

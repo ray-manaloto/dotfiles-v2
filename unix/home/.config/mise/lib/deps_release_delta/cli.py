@@ -10,7 +10,11 @@ from typing import Annotated
 import cyclopts
 import orjson
 
-from deps_release_delta.collector import collect_release_delta, mark_reviewed
+from deps_release_delta.collector import (
+    DeltaError,
+    collect_release_delta,
+    mark_reviewed,
+)
 from dotfiles_py.generated.deps_release_delta_schema import ReleaseDeltaResponse
 
 
@@ -98,7 +102,11 @@ def _build_app() -> cyclopts.App:
                         f"deps:release-delta: {i.id} truncated, not marked; "
                         "review the gap, then edit last_reviewed by hand\n"
                     )
-            mark_reviewed(root, newest)
+            try:
+                mark_reviewed(root, newest)
+            except DeltaError as exc:
+                sys.stderr.write(f"deps:release-delta: {exc}\n")
+                return 2
         if json_out:
             _emit_json(resp)
         else:
