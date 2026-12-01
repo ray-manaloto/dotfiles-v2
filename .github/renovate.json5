@@ -138,7 +138,9 @@
       versioningTemplate: "deb",
       // Default registry is the Ubuntu archive (suite and arch are lookup context only); LLVM packages override it below.
       registryUrlTemplate: "https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64",
-      matchStrings: ['"apt:(?<depName>[^"]+)"\\s*=\\s*"(?<currentValue>[^"]+)"'],
+      matchStrings: [
+        '(?:^|\\n)[ \\t]*"apt:(?<depName>[^"]+)"[ \\t]*=[ \\t]*"(?<currentValue>[^"]+)"',
+      ],
     },
   ],
   packageRules: [
@@ -169,15 +171,23 @@
       enabled: false,
     },
     {
-      description: "apt.llvm.org InRelease is SHA256, so LLVM apt pins resolve today. Switch the suite to stonking once apt.llvm.org publishes it.",
+      description: "apt.llvm.org InRelease is SHA256, so LLVM 23 apt pins resolve today. Switch the suite to stonking once apt.llvm.org publishes it.",
       matchDatasources: ["deb"],
       matchPackageNames: [
-        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly)(-|$)/",
+        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)/",
       ],
       registryUrls: [
-        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute&components=main&binaryArch=amd64",
+        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=amd64",
       ],
       enabled: true,
+    },
+    {
+      description: "Group all apt.llvm.org deb pins (LLVM 23) into one Renovate PR so nightly builds open one PR a day, not 15.",
+      matchDatasources: ["deb"],
+      matchRegistryUrls: ["https://apt.llvm.org/**"],
+      groupName: "llvm-23",
+      groupSingleUpdates: true,
+      separateMajorMinor: false,
     },
     {
       description: "Keep the NN.MM tag: Renovate otherwise swaps it for the same image's `stonking-<date>` tag (identical digest, pure churn).",
@@ -198,10 +208,10 @@
       matchDatasources: ["deb"],
       matchDepTypes: ["apt-arm64"],
       matchPackageNames: [
-        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly)(-|$)/",
+        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)/",
       ],
       registryUrls: [
-        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute&components=main&binaryArch=arm64",
+        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=arm64",
       ],
       enabled: true,
     },

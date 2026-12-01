@@ -932,14 +932,8 @@ def _collect_host_tools_and_wrappers(
         if isinstance(data.get("tools"), dict):
             used_tools.update(str(k) for k in data["tools"])
 
-    for name in (
-        "config.toml",
-        "config.macos.toml",
-        "config.linux.toml",
-        "config.vm.toml",
-        "config.container.toml",
-    ):
-        _collect(mise_dir / name, collect_wrappers=True)
+    for cfg_path in sorted(mise_dir.glob("config*.toml")):
+        _collect(cfg_path, collect_wrappers=True)
     conf_d = mise_dir / "conf.d"
     if conf_d.is_dir():
         for fragment in sorted(conf_d.rglob("*.toml")):
@@ -5563,6 +5557,215 @@ def check_foreign_agent_hooks(repo_root: Path) -> tuple[list[str], str]:
     return [], f"no foreign agent hooks ({len(markers)} markers checked)"
 
 
+_DEBIAN_EXACT_VERSION_RE = re.compile(
+    r"^(?:[0-9]+:[0-9][0-9A-Za-z.+:~-]*|[0-9][0-9A-Za-z.+~-]*)$"
+)
+
+
+def check_cpp26_core(repo_root: Path) -> list[str]:
+    """Verify container C++26 config, Dockerfile layers, cache routing, and runtime flags."""
+    errors: list[str] = []
+    mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    cpp_cfg_path = mise_dir / "config.container-cpp.toml"
+    cache_cfg_path = mise_dir / "config.ubuntu-cache.toml"
+    dockerfile_path = repo_root / "docker" / "ubuntu" / "Dockerfile"
+    container_up_path = repo_root / "tasks" / "container" / "up"
+
+    if not cpp_cfg_path.is_file():
+        errors.append(
+            "cpp26-core: missing unix/home/.config/mise/config.container-cpp.toml"
+        )
+    else:
+        try:
+            cpp_cfg = tomllib.loads(cpp_cfg_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as exc:  # fmt: skip
+            errors.append(
+                f"cpp26-core: invalid TOML in config.container-cpp.toml: {exc}"
+            )
+        else:
+            if cpp_cfg.get("tools"):
+                errors.append(
+                    "cpp26-core: config.container-cpp.toml must declare zero [tools] (put shared tools in config.toml)"
+                )
+            bootstrap = cpp_cfg.get("bootstrap")
+            if not isinstance(bootstrap, dict):
+                errors.append(
+                    "cpp26-core: config.container-cpp.toml missing or invalid [bootstrap] table"
+                )
+            else:
+                apt_cfg = bootstrap.get("apt")
+                sources = apt_cfg.get("sources") if isinstance(apt_cfg, dict) else None
+                llvm_src = sources.get("llvm") if isinstance(sources, dict) else None
+                if not isinstance(llvm_src, dict):
+                    errors.append(
+                        "cpp26-core: config.container-cpp.toml missing [bootstrap.apt.sources.llvm]"
+                    )
+                else:
+                    if (
+                        llvm_src.get("fingerprint")
+                        != "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
+                    ):
+                        errors.append(
+                            "cpp26-core: config.container-cpp.toml LLVM fingerprint mismatch"
+                        )
+                    if "apt.llvm.org/" not in str(llvm_src.get("uris", "")):
+                        errors.append(
+                            "cpp26-core: config.container-cpp.toml LLVM source uris must target apt.llvm.org"
+                        )
+                pkgs = bootstrap.get("packages")
+                if not isinstance(pkgs, dict):
+                    errors.append(
+                        "cpp26-core: config.container-cpp.toml missing [bootstrap.packages]"
+                    )
+                else:
+                    for forbidden in (
+                        "apt:gcc",
+                        "apt:g++",
+                        "apt:gcc:amd64",
+                        "apt:gcc:arm64",
+                        "apt:g++:amd64",
+                        "apt:g++:arm64",
+                        "gcc",
+                        "g++",
+                    ):
+                        if forbidden in pkgs:
+                            errors.append(
+                                f"cpp26-core: config.container-cpp.toml must not install {forbidden!r} (pulls GCC 15)"
+                            )
+                    required_ubuntu = (
+                        "binutils",
+                        "cppcheck",
+                        "doxygen",
+                        "g++-16",
+                        "gcc-16",
+                        "gdb",
+                        "libcap2-bin",
+                        "linux-perf",
+                        "make",
+                        "pkg-config",
+                        "python3",
+                        "tar",
+                        "unzip",
+                        "valgrind",
+                        "xz-utils",
+                        "zip",
+                    )
+                    for pkg in required_ubuntu:
+                        key = f"apt:{pkg}"
+                        if key not in pkgs and not (
+                            f"{key}:amd64" in pkgs and f"{key}:arm64" in pkgs
+                        ):
+                            errors.append(
+                                f"cpp26-core: config.container-cpp.toml missing Ubuntu package {key!r}"
+                            )
+                    required_llvm = (
+                        "bolt-23",
+                        "clang-23",
+                        "clang-format-23",
+                        "clang-tidy-23",
+                        "clang-tools-23",
+                        "libc++-23-dev",
+                        "libc++abi-23-dev",
+                        "libclang-rt-23-dev",
+                        "libfuzzer-23-dev",
+                        "libomp-23-dev",
+                        "lld-23",
+                        "lldb-23",
+                        "llvm-23",
+                        "llvm-23-tools",
+                        "python3-lldb-23",
+                    )
+                    for pkg in required_llvm:
+                        key = f"apt:{pkg}"
+                        ver = pkgs.get(key)
+                        if (
+                            not isinstance(ver, str)
+                            or ver != ver.strip()
+                            or ver.endswith("-")
+                            or not _DEBIAN_EXACT_VERSION_RE.fullmatch(ver)
+                        ):
+                            errors.append(
+                                f"cpp26-core: {key!r} must use plain exact string version pin (got {ver!r})"
+                            )
+
+    if not cache_cfg_path.is_file():
+        errors.append(
+            "cpp26-core: missing unix/home/.config/mise/config.ubuntu-cache.toml"
+        )
+    else:
+        cache_txt = cache_cfg_path.read_text(encoding="utf-8")
+        for needle in (
+            "/etc/apt/apt.conf.d/39-apt-cache-proxy",
+            "/etc/apt/apt.conf.d/40-apt-cache-routes",
+            'Acquire::https::Proxy "DIRECT";',
+            "http://HTTPS///apt.llvm.org/",
+        ):
+            if needle not in cache_txt:
+                errors.append(
+                    f"cpp26-core: config.ubuntu-cache.toml missing {needle!r}"
+                )
+        for banned in ('Acquire::By-Hash "no"', "APT::Snapshot"):
+            if banned in cache_txt:
+                errors.append(
+                    f"cpp26-core: config.ubuntu-cache.toml must not set {banned!r}"
+                )
+
+    if not dockerfile_path.is_file():
+        errors.append("cpp26-core: missing docker/ubuntu/Dockerfile")
+    else:
+        df_txt = dockerfile_path.read_text(encoding="utf-8")
+        from_matches = re.findall(
+            r"^FROM\s+ubuntu:26\.10@(sha256:[a-f0-9]{64})\b",
+            df_txt,
+            re.MULTILINE,
+        )
+        label_match = re.search(
+            r'org\.opencontainers\.image\.base\.digest="?(sha256:[a-f0-9]{64})"?',
+            df_txt,
+        )
+        if not from_matches:
+            errors.append(
+                "cpp26-core: Dockerfile missing digest-pinned FROM ubuntu:26.10@sha256:..."
+            )
+        elif not label_match or label_match.group(1) != from_matches[-1]:
+            errors.append(
+                "cpp26-core: Dockerfile org.opencontainers.image.base.digest label missing or mismatches final FROM digest"
+            )
+        for needle in (
+            "AS clangd-extract",
+            "CLANGD_SHA256_AMD64=",
+            "CLANGD_SHA256_ARM64=",
+            ".tar.zst",
+            "/etc/apt/sources.list.d/mise-*.sources",
+            "setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf",
+            "sed -i 's|http://HTTPS///|https://|g' /etc/apt/sources.list.d/mise-llvm.sources",
+            "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
+            "/usr/lib/llvm-23/bin",
+            "find /tmp/phase1b/locks -type f -exec chmod 0644",
+        ):
+            if needle not in df_txt:
+                errors.append(f"cpp26-core: Dockerfile missing {needle!r}")
+
+    if not container_up_path.is_file():
+        errors.append("cpp26-core: missing tasks/container/up")
+    else:
+        up_txt = container_up_path.read_text(encoding="utf-8")
+        if "--privileged" in up_txt:
+            errors.append("cpp26-core: tasks/container/up must never use --privileged")
+        for needle in (
+            "--security-opt seccomp=unconfined",
+            "--cap-add SYS_PTRACE",
+            "--cap-add PERFMON",
+            "-e container=docker",
+            "--init",
+            '-v "${name}-build:/build"',
+        ):
+            if needle not in up_txt:
+                errors.append(f"cpp26-core: tasks/container/up missing {needle!r}")
+
+    return errors
+
+
 def _report(label: str, errors: list[str], ok_msg: str) -> int:
     if errors:
         sys.stderr.write("\n".join(errors) + "\n")
@@ -5629,6 +5832,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rc = sub.add_parser("agy-rc-health")
     p_rc.add_argument("--strict-host", action="store_true")
     sub.add_parser("skills-6harness-parity")
+    sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
 
     args = parser.parse_args(argv)
@@ -5867,6 +6071,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "skills-6harness-parity":
         errs, msg = check_skills_6harness_parity(repo_root)
         return _report("skills-6harness-parity", errs, msg)
+    if args.cmd == "cpp26-core":
+        return _report(
+            "cpp26-core",
+            check_cpp26_core(repo_root),
+            "container C++26 core config, Dockerfile, and runtime flags valid",
+        )
     if args.cmd == "post-commit-advisory":
         return post_commit_advisory(repo_root)
 

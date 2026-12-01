@@ -1,10 +1,45 @@
 FROM ghcr.io/jdx/mise:2026.11.15@sha256:ef583bc6f3a78e5b07902ffcd3920592163fd2e93a704b4e3ed6bc8753bc8948 AS mise
 
+# Pre-extract clangd + LLVM resource headers from the pinned LLVM release tarball until
+# apt.llvm.org opens a Ubuntu 26.10 (stonking) suite without resolute libabsl skew.
+FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS clangd-extract
+
+ARG TARGETARCH
+ARG CLANGD_VER=23.1.6
+ARG CLANGD_SHA256_AMD64=59e14234f145927f982b50627e8bafaf2fca50151b7d973d6a0b40796ddcfe9a
+ARG CLANGD_SHA256_ARM64=be9ce7840a8f5273cb22305cc6227f737f05735d84df889dad0e123660902698
+
+ENV DEBIAN_FRONTEND=noninteractive
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+COPY --from=mise /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+
+# hadolint ignore=DL3008
+RUN --mount=type=cache,id=apt-cache-clangd-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-clangd-${TARGETARCH},target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+    && apt-get update -o Acquire::Retries=5 \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 ca-certificates curl zstd \
+    && rm -rf /var/lib/apt/lists/* \
+    && case "${TARGETARCH}" in \
+        amd64) t="LLVM-${CLANGD_VER}-Linux-X64" h="${CLANGD_SHA256_AMD64}" ;; \
+        arm64) t="LLVM-${CLANGD_VER}-Linux-ARM64" h="${CLANGD_SHA256_ARM64}" ;; \
+        *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSLo /tmp/llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-${CLANGD_VER}/${t}.tar.zst" \
+    && echo "${h}  /tmp/llvm.tar.zst" | sha256sum -c - \
+    && mkdir -p "/opt/llvm-${CLANGD_VER}" \
+    && zstd -dc --long=30 /tmp/llvm.tar.zst | tar -C "/opt/llvm-${CLANGD_VER}" --strip-components=1 -xf - "${t}/bin/clangd" "${t}/lib/clang" \
+    && rm -f /tmp/llvm.tar.zst
+
 FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd
+
+LABEL org.opencontainers.image.base.digest="sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd"
 
 ARG DOTFILES_APT_CACHE=""
 ARG DOTFILES_V2_ROOT=/workspace
 ARG TARGETARCH
+ARG CLANGD_VER=23.1.6
 
 # ZCODE_CREDENTIAL_SECRET_FILE is a path inside a runtime volume, not a secret value.
 # hadolint ignore=DL3064
@@ -19,13 +54,42 @@ ENV container=docker \
     MISE_ENV=container \
     MISE_YES=1 \
     MISE_TRUSTED_CONFIG_PATHS=${DOTFILES_V2_ROOT}:/workspace:/home/dev/.config/mise \
-    PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/lib/llvm-23/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 COPY --from=mise /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=clangd-extract /opt/llvm-${CLANGD_VER} /opt/llvm-${CLANGD_VER}
 
+# Phase 1a-cpp (root): heavy C++26 apt toolchain layer, isolated from container dotfile/dir edits.
+COPY unix/home/.config/mise/config.container-cpp.toml \
+    unix/home/.config/mise/config.ubuntu-cache.toml \
+    /tmp/phase1-cpp/
+
+RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-${TARGETARCH},target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean /etc/apt/sources.list.d/mise-*.sources \
+    && export HOME=/tmp/phase1-home \
+      XDG_DATA_HOME=/tmp/phase1-home/data \
+      XDG_STATE_HOME=/tmp/phase1-home/state \
+      XDG_CACHE_HOME=/tmp/phase1-home/cache \
+      MISE_DATA_DIR=/tmp/phase1-mise \
+      MISE_CACHE_DIR=/tmp/phase1-mise/cache \
+      MISE_STATE_DIR=/tmp/phase1-mise/state \
+      MISE_CONFIG_DIR=/tmp/phase1-cpp \
+      MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1-cpp \
+    && mise --version \
+    && envs="container-cpp" \
+    && if [ -n "${DOTFILES_APT_CACHE}" ]; then envs="${envs},ubuntu-cache"; fi \
+    && mise -E "${envs}" bootstrap --only packages,files --yes \
+    && if [ ! -x /usr/lib/llvm-23/bin/clangd ]; then ln -sfn "/opt/llvm-${CLANGD_VER}/bin/clangd" /usr/local/bin/clangd; fi \
+    && if [ -x /usr/bin/perf ]; then setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf; fi \
+    && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
+       /tmp/phase1-cpp /tmp/phase1-home /tmp/phase1-mise \
+    && if [ -f /etc/apt/sources.list.d/mise-llvm.sources ]; then sed -i 's|http://HTTPS///|https://|g' /etc/apt/sources.list.d/mise-llvm.sources; fi
+
+# Phase 1a-base (root): accounts, base tools, directories, and profile files.
 COPY unix/home/.config/mise/config.container-prune-ubuntu.toml \
     unix/home/.config/mise/config.container.toml \
     unix/home/.config/mise/config.linux.toml \
@@ -48,16 +112,20 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     && mise --version \
     && mise -E container-prune-ubuntu bootstrap --only accounts --yes \
     && envs="container,linux" \
-    && if [ -n "${DOTFILES_APT_CACHE}" ]; then envs="${envs},ubuntu-cache"; fi \
+    && if [ -n "${DOTFILES_APT_CACHE}" ]; then rm -f /etc/apt/sources.list.d/mise-*.sources && envs="${envs},ubuntu-cache"; fi \
     && mise -E "${envs}" bootstrap --only accounts,packages,files --yes \
-    && rm -rf /etc/apt/apt.conf.d/01proxy /tmp/phase1 /tmp/phase1-home /tmp/phase1-mise
+    && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
+       /tmp/phase1 /tmp/phase1-home /tmp/phase1-mise \
+    && if [ -f /etc/apt/sources.list.d/mise-llvm.sources ]; then sed -i 's|http://HTTPS///|https://|g' /etc/apt/sources.list.d/mise-llvm.sources; fi
 
 USER 1000:1000
 
 COPY --chown=1000:1000 unix/home/.config/mise/ /tmp/phase1b/
 
 RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,uid=1000,gid=1000 \
+    --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
     chmod 0644 /tmp/phase1b/mise*.lock \
+    && find /tmp/phase1b/locks -type f -exec chmod 0644 {} + \
     && chmod +x /tmp/phase1b/tasks/bootstrap/* \
     && export MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b \
     && bash /tmp/phase1b/lib/retry-on-download-mismatch.sh mise -E container,linux install --locked \
