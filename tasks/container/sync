@@ -7,6 +7,10 @@ set -euo pipefail
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
+if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
+	echo "invalid ssh host '${host}'" >&2
+	exit 1
+fi
 name="dotfiles-v2"
 repo_url="https://github.com/ray-manaloto/dotfiles-v2.git"
 root="$(git rev-parse --show-toplevel)"

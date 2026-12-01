@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034 # FANOUT_RC is read by the sourcing task
-# Shared by tasks/container/{sync,up}: native `mise run ... :::` fan-out plus a report-file adapter.
+# Used by tasks/container/sync (container:up still has its own fan-out; adopting this is the follow-up). Native `mise run ... :::` fan-out plus a report-file adapter.
 # Sourced, not executed. Needs jq. Public contract kept by callers: both leaves always run, output is
 # grouped per leaf (keep-order), an unreadable report fails closed, per-target rc is exact.
 

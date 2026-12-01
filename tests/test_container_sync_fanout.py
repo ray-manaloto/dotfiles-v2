@@ -386,3 +386,10 @@ def test_mise_rc_nonzero_with_clean_report_still_fails_and_says_why(
     r = rig.run()
     assert r.returncode == 1, _combined(r)
     assert "exited 5 although both leaves report passed" in r.stderr
+
+
+def test_host_that_could_split_the_dispatch_chain_is_rejected(rig: Rig) -> None:
+    r = rig.run("--host", ":::")
+    assert r.returncode == 1, _combined(r)
+    assert "invalid ssh host" in r.stderr
+    assert not (rig.dir / "exec-pc").exists()
