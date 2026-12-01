@@ -93,7 +93,7 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 ssh -o BatchMode=yes "${host}" "fnox --non-interactive -c \"\$HOME/.config/fnox/config.pc.toml\" exec -- ${fetch_cmd}"
 # The three names point compose at the secrets directory and the non-root user; `.env` holds no credential.
 # grep -v exits 1 when every line is dropped and >=2 on a read error: the latter must never replace the file.
-ssh -o BatchMode=yes "${host}" "rc=0; grep -v -E '^(PC_HUB_SECRETS_DIR|PC_HUB_UID|PC_HUB_GID)=' '${state_dir}/.env' >'${state_dir}/.env.new' || rc=\$?; [ \$rc -le 1 ] && printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${secrets_dir}' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env.new' && chmod 0600 '${state_dir}/.env.new' && mv -f '${state_dir}/.env.new' '${state_dir}/.env'"
+ssh -o BatchMode=yes "${host}" "rc=0; grep -v -E '^(PC_HUB_SECRETS_DIR|PC_HUB_UID|PC_HUB_GID)=' '${state_dir}/.env' >'${state_dir}/.env.new.$$' || rc=\$?; [ \$rc -le 1 ] && printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${secrets_dir}' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env.new.$$' && chmod 0600 '${state_dir}/.env.new.$$' && mv -f '${state_dir}/.env.new.$$' '${state_dir}/.env'"
 
 remote_lifecycle activate-b2 "${state_dir}" "${caddy_port}"
 

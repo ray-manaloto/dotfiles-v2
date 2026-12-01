@@ -432,3 +432,36 @@ def test_status_tailscale_row_uses_the_parsed_serve_allowlist(tmp_path: Path) ->
     doc = json.loads(res.stdout)
     row = next(s for s in doc["services"] if s["service"] == "tailscale-serve")
     assert row["state"] == "FAIL", row
+
+
+def test_legacy_secret_cleanup_never_truncates_when_new_file_cannot_be_written(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    home = tmp_path / "home"
+    (home / ".config/board").mkdir(parents=True)
+    (home / ".config/agentsview").mkdir(parents=True)
+    state.mkdir()
+    secrets = state / "hub-secrets.env"
+    secrets.write_text("BESZEL_TOKEN=keep-this-beszel-token\n", encoding="utf-8")
+    # A directory squatting on the .new path makes the redirect fail (bash exits 1, like grep's "no match").
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    _stub(
+        stubs / "rm",
+        'case "$*" in *hub-secrets.env.new*) exit 0;; esac\nexec /bin/rm "$@"\n',
+    )
+    (state / "hub-secrets.env.new").mkdir()
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", _remote_secrets_script()],
+        env={
+            "PATH": f"{stubs}:{SAFE_PATH}",
+            "STATE_DIR": str(state),
+            "REMOTE_HOME": str(home),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "BESZEL_TOKEN=keep-this-beszel-token" in secrets.read_text(encoding="utf-8")
+    assert res.returncode != 0

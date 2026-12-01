@@ -586,6 +586,7 @@ def stage_release(
     images: dict[str, str],
     *,
     expected_effective: dict[str, Any] | None = None,
+    env_file: Path | None = None,
 ) -> str:
     """Verify, validate and publish `incoming` as releases/<id>; does NOT switch `stack`."""
     rid = release_id(manifest)
@@ -594,7 +595,7 @@ def stage_release(
     with deploy_lock(state_dir):
         normalize_modes(incoming, manifest)
         problems = verify_tree(incoming, manifest)
-        env_file = state_dir / ".env"
+        env_file = env_file or state_dir / ".env"
         problems += pinned_validations(
             incoming,
             env_file,
@@ -635,6 +636,12 @@ def stage_release(
             raise LifecycleError("candidate release rejected: " + "; ".join(problems))
         releases.mkdir(parents=True, exist_ok=True)
         if final.exists() and verify_tree(final, manifest):
+            stack = state_dir / "stack"
+            if stack.is_symlink() and os.readlink(stack) == f"releases/{rid}":
+                shutil.rmtree(incoming, ignore_errors=True)
+                raise LifecycleError(
+                    "the active release is modified on disk; refusing to replace it in place"
+                )
             shutil.rmtree(final)  # a partial or modified earlier copy is never trusted
         if final.exists():
             shutil.rmtree(incoming, ignore_errors=True)
@@ -761,6 +768,7 @@ def main(argv: list[str]) -> int:
                 subprocess_runner,
                 images,
                 expected_effective=manifest.get("effective"),
+                env_file=Path(argv[4]) if len(argv) > 4 else None,
             )
             _emit(json.dumps({"ok": True, "release": rid}))
         elif cmd == "switch":

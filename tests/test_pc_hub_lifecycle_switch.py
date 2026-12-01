@@ -408,3 +408,108 @@ def test_cli_reports_bad_input_as_json_not_a_traceback(
 ) -> None:
     assert lc.main(["refresh-caddy", str(tmp_path), "b1", "notaport"]) == 1
     assert '"ok": false' in capsys.readouterr().out
+
+
+# --- healthy B2 judge (positive control) and mutations -------------------------------------------
+
+
+def _healthy_b2_facts() -> dict[str, Any]:
+    from pc_hub.config import (
+        LIVE_TELEMETRY_CONTAINERS,
+        TELEMETRY_ATTACHMENTS,
+        TELEMETRY_COMPOSE_PROJECT,
+        TELEMETRY_GATE_BINDINGS,
+        TELEMETRY_NETWORK,
+        TELEMETRY_SERVICES,
+    )
+
+    state = "/s"
+    containers: dict[str, Any] = {}
+    images: dict[str, Any] = {}
+    for name, service in TELEMETRY_SERVICES.items():
+        ref = LIVE_TELEMETRY_CONTAINERS[name]
+        one_shot = service == "telemetry-guard"
+        images[ref] = {
+            "id": "sha256:" + ref[-8:],
+            "repo_digests": ["x/y@" + ref.rpartition("@")[2]],
+            "os": "linux",
+            "arch": "amd64",
+        }
+        ports: dict[str, Any] = {}
+        if service == "telemetry-gate":
+            ports = {
+                f"{i}/tcp": [{"HostIp": h, "HostPort": p}]
+                for i, (h, p) in enumerate(sorted(TELEMETRY_GATE_BINDINGS))
+            }
+        containers[name] = {
+            "status": "exited" if one_shot else "running",
+            "exit_code": 0,
+            "restarting": False,
+            "labels": {
+                "com.docker.compose.project": TELEMETRY_COMPOSE_PROJECT,
+                "com.docker.compose.service": service,
+            },
+            "image": ref,
+            "image_id": "sha256:" + ref[-8:],
+            "privileged": False,
+            "network_mode": "none" if one_shot else "default",
+            "mounts": [],
+            "networks": {
+                n: {"ip": ip} for n, ip in TELEMETRY_ATTACHMENTS[name].items()
+            },
+            "ports": ports,
+        }
+    peers = sorted(
+        n for n, a in TELEMETRY_ATTACHMENTS.items() if TELEMETRY_NETWORK in a
+    )
+    return {
+        "containers": containers,
+        "images": images,
+        "network_peers": {TELEMETRY_NETWORK: peers},
+        "listeners": ["127.0.0.1:14318", "127.0.0.1:13000", "127.0.0.1:8880"],
+        "state_dir": state,
+        "caddyfile_sha256": SHA,
+        "caddy_running_sha256": SHA,
+    }
+
+
+def test_healthy_b2_facts_pass_and_each_mutation_fails() -> None:
+    import copy
+
+    good = _healthy_b2_facts()
+    assert check_telemetry_mode("b2", good, caddy_sha256=SHA) == []
+
+    def mutated(fn: Any) -> list[str]:
+        facts = copy.deepcopy(good)
+        fn(facts)
+        return check_telemetry_mode("b2", facts, caddy_sha256=SHA)
+
+    c = "pc-hub-lgtm"
+    assert mutated(lambda f: f["containers"].pop(c))
+    assert mutated(lambda f: f["containers"][c].update(status="exited"))
+    assert mutated(lambda f: f["containers"][c].update(privileged=True))
+    assert mutated(lambda f: f["containers"][c]["labels"].clear())
+    assert mutated(lambda f: f["containers"][c].update(image="other:1"))
+    assert mutated(lambda f: f["containers"][c]["networks"].clear())
+    assert mutated(lambda f: f["listeners"].append("0.0.0.0:14318"))
+    assert mutated(lambda f: f["listeners"].remove("127.0.0.1:13000"))
+    assert mutated(lambda f: f.update(caddy_running_sha256="b" * 64))
+    assert mutated(lambda f: f["network_peers"].clear())
+
+
+def test_stage_uses_the_candidate_env_file_not_the_live_one(tmp_path: Path) -> None:
+    state, incoming, manifest, host = _stage(tmp_path, set())
+    candidate = state / ".env.new.1"
+    candidate.write_text("X=1\n")
+    seen: list[str] = []
+
+    def runner(argv: list[str], **kw: Any) -> lc.Result:
+        if "--env-file" in argv:
+            seen.append(argv[argv.index("--env-file") + 1])
+            if not Path(seen[-1]).is_file():
+                return lc.Result(1, "env file missing")
+        return host(argv, **kw)
+
+    lc.stage_release(state, incoming, manifest, runner, IMAGES, env_file=candidate)
+    assert seen and set(seen) == {str(candidate)}
+    assert not (state / ".env").exists()
