@@ -7,6 +7,10 @@ set -euo pipefail
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
+if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
+	echo "invalid ssh host '${host}'" >&2
+	exit 1
+fi
 name="dotfiles-v2"
 repo_url="https://github.com/ray-manaloto/dotfiles-v2.git"
 root="$(git rev-parse --show-toplevel)"
@@ -94,26 +98,36 @@ sync_mac() {
 _tmp_sync_dir=""
 
 run_all_sync() {
-	local log_pc log_mac pid_pc pid_mac rc_pc=0 rc_mac=0
+	local report rc_pc=1 rc_mac=1
+	command -v jq >/dev/null || {
+		echo "container:sync: jq is required to read the mise run report" >&2
+		return 1
+	}
+	# shellcheck disable=SC1091 # sourced from the checkout root at run time
+	. "${root}/unix/home/.config/mise/lib/fanout/report.sh"
 	_tmp_sync_dir="$(mktemp -d)"
 	trap 'rm -rf "${_tmp_sync_dir:-}"' EXIT
-	log_pc="${_tmp_sync_dir}/pc.log"
-	log_mac="${_tmp_sync_dir}/mac.log"
+	report="${_tmp_sync_dir}/report.json"
 
-	sync_pc >"${log_pc}" 2>&1 &
-	pid_pc=$!
-	sync_mac >"${log_mac}" 2>&1 &
-	pid_mac=$!
+	# Two complete leaf invocations (`:::`) with distinct args; the leaves never get --target all.
+	fanout_run "${root}" "${report}" 2 \
+		container:sync --target pc --host "${host}" --ref "${ref}" ::: \
+		container:sync --target mac --host "${host}" --ref "${ref}"
 
-	wait "${pid_pc}" || rc_pc=$?
-	wait "${pid_mac}" || rc_mac=$?
+	if fanout_report_ok "${report}"; then
+		rc_pc="$(fanout_report_rc "${report}" container:sync pc)"
+		rc_mac="$(fanout_report_rc "${report}" container:sync mac)"
+	else
+		echo "container:sync: missing or unparsable mise run report (mise rc=${FANOUT_RC})" >&2
+	fi
 
 	printf '=== container:sync [pc] (rc=%d) ===\n' "${rc_pc}"
-	cat "${log_pc}"
 	printf '=== container:sync [mac] (rc=%d) ===\n' "${rc_mac}"
-	cat "${log_mac}"
 
-	if [[ ${rc_pc} -ne 0 || ${rc_mac} -ne 0 ]]; then
+	if [[ ${rc_pc} -ne 0 || ${rc_mac} -ne 0 || ${FANOUT_RC} -ne 0 ]]; then
+		if [[ ${rc_pc} -eq 0 && ${rc_mac} -eq 0 ]]; then
+			echo "container:sync: mise run exited ${FANOUT_RC} although both leaves report passed" >&2
+		fi
 		echo "container:sync: failed (pc=${rc_pc}, mac=${rc_mac})" >&2
 		return 1
 	fi
