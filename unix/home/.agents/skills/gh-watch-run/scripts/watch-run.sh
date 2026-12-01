@@ -270,9 +270,11 @@ snapshot() {
 
 # Transition probes for poll mode, and the fallback when an event stream ends.
 poll_loop() {
-	local next_beat=$((SECONDS + progress_every))
+	local next_beat=$((SECONDS + progress_every)) remaining
 	while true; do
-		sleep "${probe_every}"
+		remaining=$((next_beat - SECONDS))
+		((remaining > probe_every)) && remaining=${probe_every}
+		((remaining > 0)) && sleep "${remaining}"
 		if ((SECONDS >= next_beat)); then
 			snapshot
 			next_beat=$((SECONDS + progress_every))

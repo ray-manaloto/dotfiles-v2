@@ -338,6 +338,35 @@ def test_events_required_but_impossible_exits_69(tmp_path: Path) -> None:
     assert "--mode events is not possible" in result.stderr
 
 
+@pytest.mark.parametrize("conclusion", ["timed_out", "cancelled", "action_required"])
+def test_poll_heartbeat_and_terminal_logs(tmp_path: Path, conclusion: str) -> None:
+    env = build_env(tmp_path, pull_requests=[])
+    sleep = tmp_path / "bin" / "sleep"
+    sleep.write_text(
+        '#!/bin/sh\nif [ "$1" -gt 3 ]; then echo "$1" > "$FAKE_DIR/delay"; fi\n'
+        'exec /bin/sleep "$1"\n'
+    )
+    sleep.chmod(0o755)
+    job = run_document("failure")
+    job["jobs"][0]["conclusion"] = conclusion
+    (tmp_path / "fake" / "run-failed.json").write_text(json.dumps(job))
+    result = run_watch(
+        tmp_path,
+        env,
+        "--mode",
+        "poll",
+        "--probe-every",
+        "300",
+        "--progress-every",
+        "60",
+    )
+    assert result.returncode == 0, result.stderr
+    assert 0 < int((tmp_path / "fake" / "delay").read_text()) <= 60
+    assert (
+        "latest log lines for job 101" in result.stdout.split("progress snapshot")[-1]
+    )
+
+
 def test_dead_event_stream_falls_back_to_polling(tmp_path: Path) -> None:
     env = build_env(tmp_path, pull_requests=[{"number": 7}], FAKE_LISTEN_FAILS="1")
     result = run_watch(tmp_path, env, "--progress-every", "60")

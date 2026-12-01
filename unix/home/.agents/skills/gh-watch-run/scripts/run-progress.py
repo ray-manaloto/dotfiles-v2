@@ -15,6 +15,14 @@ from typing import Any
 ANSI_ESCAPE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 LOG_TIMESTAMP = re.compile(r"^(?P<timestamp>\d{4}-\d{2}-\d{2}T\S+?Z)(?:\s|$)")
 ZERO_TIME = "0001-01-01T00:00:00Z"
+UNSUCCESSFUL = {
+    "failure",
+    "timed_out",
+    "cancelled",
+    "action_required",
+    "startup_failure",
+    "stale",
+}
 RESOURCE_SIGNAL = re.compile(
     r"(no space left on device|disk quota exceeded|(?:^|\s)enospc(?:\s|$)|"
     r"0\s+(?:mb|gb)\s+(?:available|free)|out of memory|oom-kill|killed process)",
@@ -264,8 +272,8 @@ def main() -> int:
     newly_failed = {
         int(job_id)
         for job_id, value in current_state["jobs"].items()
-        if value["state"] == "failure"
-        and previous_jobs.get(job_id, {}).get("state") != "failure"
+        if value["state"] in UNSUCCESSFUL
+        and previous_jobs.get(job_id, {}).get("state") != value["state"]
     }
     repo_command = ["repo", "view"]
     if args.repo:
@@ -343,7 +351,7 @@ def main() -> int:
                 selected_logs.append(job)
         elif (
             job.get("status") == "in_progress"
-            or (not args.active_only and job.get("conclusion") == "failure")
+            or (not args.active_only and job.get("conclusion") in UNSUCCESSFUL)
             or job_id in newly_failed
         ):
             selected_logs.append(job)
