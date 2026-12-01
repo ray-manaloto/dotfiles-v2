@@ -6,7 +6,8 @@ set -euo pipefail
 
 # Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
 # DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
-shipkit_bin="${DOTFILES_SHIPKIT_BIN:-$(mise which shipkit </dev/null 2>/dev/null)}"
+shipkit_bin="${DOTFILES_SHIPKIT_BIN:-}"
+[[ -n ${shipkit_bin} ]] || shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
 [[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'herdr:tidy requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
 	exit 1

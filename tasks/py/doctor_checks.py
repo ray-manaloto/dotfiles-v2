@@ -4265,7 +4265,14 @@ def regenerate_inert_baseline(
     }
 
 
-SHIPKIT_TASKS = ("pr/ship", "pr/land", "worktree/new", "worktree/rm", "herdr/tidy")
+SHIPKIT_TASKS = (
+    "pr/ship",
+    "pr/land",
+    "worktree/new",
+    "worktree/rm",
+    "herdr/tidy",
+    "doctor/matrix",
+)
 
 
 def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
@@ -4329,14 +4336,21 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     # shipkit must resolve through mise (`mise which shipkit`), never the bare PATH: long-lived agent sessions
     # inherit a stale PATH that can put an older shipkit first.
     for rel in SHIPKIT_TASKS:
-        text = (repo_root / "tasks" / rel).read_text(encoding="utf-8")
-        if "mise which shipkit" not in text:
+        text = "\n".join(
+            line
+            for line in (repo_root / "tasks" / rel)
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        if not re.search(r"shipkit_bin=.*mise which shipkit", text):
             errors.append(
-                f"ship-protocol: tasks/{rel} must resolve shipkit with `mise which shipkit`"
+                f"ship-protocol: tasks/{rel} must set shipkit_bin from `mise which shipkit`"
             )
         if re.search(
-            r"(?m)^(?:[A-Z_]+=\S+ )*(?:exec )?shipkit\b|\$\(shipkit\b|command -v shipkit",
+            r"(?:^|[;&|(]|\b(?:exec|then|env|do)\s)\s*(?:[A-Z_]+=\S+\s+)*shipkit\b|\$\(shipkit\b|command -v shipkit",
             text,
+            re.MULTILINE,
         ):
             errors.append(
                 f"ship-protocol: tasks/{rel} runs shipkit from the bare PATH; use the mise-resolved $shipkit_bin"
