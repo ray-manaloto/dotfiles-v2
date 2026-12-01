@@ -4849,6 +4849,15 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
                 errors.append(
                     f"claude-ship-env: {rel} disableBundledSkills removes /ship and /steward"
                 )
+            for name in _CONNECTOR_PLUGINS:
+                if re.search(rf'"{re.escape(name)}"\s*:\s*true', text):
+                    errors.append(
+                        f"claude-ship-env: {rel} enabledPlugins turns {name} on; its connector MCP servers stay off in Claude Code"
+                    )
+            plugins_off |= all(
+                re.search(rf'"{re.escape(name)}"\s*:\s*false', text)
+                for name in _CONNECTOR_PLUGINS
+            )
             if re.search(r'"disableClaudeAiConnectors"\s*:\s*false', text):
                 errors.append(f"claude-ship-env: {rel} turns claude.ai connectors on")
     if managed and not connectors_off:

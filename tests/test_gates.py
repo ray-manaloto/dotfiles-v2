@@ -3369,6 +3369,29 @@ def test_claude_ship_env_keeps_connectors_off(
     ], errors
 
 
+def test_claude_ship_env_reads_connector_plugins_in_templates(
+    tmp_path, monkeypatch
+) -> None:
+    """A .json.tera fragment counts for (and against) the connector-plugin rule, like the JSON ones."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    assets = tmp_path / "unix/home/.config/mise/assets/claude"
+    assets.mkdir(parents=True)
+    (assets / "x.json").write_text('{"disableClaudeAiConnectors": true}')
+    (assets / "y.json.tera").write_text(
+        '{"enabledPlugins": {"finance@synced": false, "productivity@synced": false}}'
+    )
+    errors, _ = doc_mod.check_claude_ship_env(tmp_path)
+    assert errors == [], errors
+    (assets / "y.json.tera").write_text(
+        '{"enabledPlugins": {"finance@synced": true, "productivity@synced": false}}'
+    )
+    errors, _ = doc_mod.check_claude_ship_env(tmp_path)
+    assert any(
+        "y.json.tera enabledPlugins turns finance@synced on" in e for e in errors
+    ), errors
+
+
 def test_managed_claude_settings_turn_off_connector_plugins() -> None:
     """The real fragment keeps the synced finance/productivity plugins (and their connector MCPs) off."""
     data = json.loads(
@@ -3391,6 +3414,7 @@ def test_claude_ship_env_live_requires_connector_plugins_off(
     (home / ".claude").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.delenv("CI", raising=False)  # the live check is skipped under CI
     live = {
         "disableClaudeAiConnectors": True,
         "enabledPlugins": {"finance@synced": False},
