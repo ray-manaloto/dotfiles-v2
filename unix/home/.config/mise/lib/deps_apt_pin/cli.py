@@ -6,7 +6,7 @@ import logging
 import os
 import sys
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -228,6 +228,9 @@ def run_apt_pin(
             repo_root=resolved_root,
             base_image=None,
             check_only=check_only,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
             apt_cache_used=False,
             files_checked=0,
             files_modified=0,
@@ -242,6 +245,9 @@ def run_apt_pin(
             repo_root=resolved_root,
             base_image=None,
             check_only=check_only,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
             apt_cache_used=False,
             files_checked=0,
             files_modified=0,
@@ -268,6 +274,9 @@ def run_apt_pin(
             repo_root=resolved_root,
             base_image=base_image,
             check_only=check_only,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
             apt_cache_used=False,
             files_checked=0,
             files_modified=0,
@@ -321,6 +330,9 @@ def run_apt_pin(
             repo_root=resolved_root,
             base_image=base_image,
             check_only=check_only,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
             apt_cache_used=False,
             files_checked=files_checked,
             files_modified=0,
@@ -474,8 +486,9 @@ def _stale_snapshot(snapshot: AptPinSnapshot | None, max_days: int) -> str | Non
         )
     except ValueError:
         return f"APT::Snapshot {snapshot.current} is not a valid UTC stamp"
-    age = (datetime.now(UTC) - stamp).days
-    if age <= max_days:
+    elapsed = datetime.now(UTC) - stamp
+    age = elapsed.days
+    if elapsed <= timedelta(days=max_days):
         return None
     return (
         f"APT::Snapshot {snapshot.current} is {age} days old (> {max_days}); "
@@ -572,6 +585,12 @@ def _build_app() -> cyclopts.App:
     ) -> int:
         """Resolve and check or update apt:* pins across config.container*.toml."""
         resolved_repo = (repo or Path.cwd()).resolve()
+        if resolver is None:
+            resolver = (
+                AptPinResolver.CONTAINER
+                if (docker_context or no_cache)
+                else AptPinResolver.DIRECT
+            )
         try:
             _configure_logging(state_dir, json_mode=json_out, write_log=write_log)
         except OSError as exc:
@@ -579,6 +598,9 @@ def _build_app() -> cyclopts.App:
                 repo_root=resolved_repo,
                 base_image=None,
                 check_only=check,
+                resolver=resolver,
+                group=group,
+                installable_only=fail_on == "gone",
                 apt_cache_used=False,
                 files_checked=0,
                 files_modified=0,
@@ -612,6 +634,9 @@ def _build_app() -> cyclopts.App:
                 repo_root=resolved_repo,
                 base_image=None,
                 check_only=check,
+                resolver=resolver,
+                group=group,
+                installable_only=fail_on == "gone",
                 apt_cache_used=False,
                 files_checked=0,
                 files_modified=0,
@@ -627,12 +652,6 @@ def _build_app() -> cyclopts.App:
             else:
                 _emit_human(err_resp)
             return err_resp.rc
-        if resolver is None:
-            resolver = (
-                AptPinResolver.CONTAINER
-                if (docker_context or no_cache)
-                else AptPinResolver.DIRECT
-            )
         resp = run_apt_pin(
             resolved_repo,
             check_only=check,

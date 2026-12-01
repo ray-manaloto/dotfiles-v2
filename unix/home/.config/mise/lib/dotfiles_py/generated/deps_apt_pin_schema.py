@@ -22,7 +22,7 @@ class AptArch(StrEnum):
 
 class AptPinStatus(StrEnum):
     """
-    Evaluated status of an apt package pin across target architectures. `unavailable`: the pinned version is no longer installable (absent from the live index and from the snapshot).
+    Evaluated status of an apt package pin across target architectures. `unavailable`: the pinned version is no longer installable from the source the image uses (absent from the configured APT::Snapshot for Ubuntu pins, or from the applicable index for LLVM pins).
     """
 
     CURRENT = "current"

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.client
 import lzma
 import os
 import re
@@ -111,14 +112,17 @@ def fetch(url: str) -> bytes:
         msg = f"{url}: only https (or the vectors' file: indexes) is read"
         raise AptPinIndexError(msg)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    last: OSError | None = None
+    last: Exception | None = None
     for attempt in range(_FETCH_ATTEMPTS):
         try:
             with _OPENER.open(req, timeout=120) as resp:
                 return resp.read()
         except AptPinIndexError:
             raise
-        except OSError as exc:  # URLError, HTTPError and timeouts; snapshot.ubuntu.com returns sporadic 5xx
+        except (
+            OSError,
+            http.client.HTTPException,
+        ) as exc:  # URLError, HTTPError, timeouts, IncompleteRead; snapshot.ubuntu.com returns sporadic 5xx
             last = exc
             if url.startswith("file:") or attempt == _FETCH_ATTEMPTS - 1:
                 break
@@ -482,9 +486,9 @@ def build_sources(
                 if (snapshot_view and src.name == "ubuntu")
                 else src.name
             )
-            chosen = indexes_dir / sub
-            if not chosen.is_dir():
-                chosen = indexes_dir / src.name
+            chosen = (
+                indexes_dir / sub
+            )  # the snapshot view never falls back to the live tree
             src.base = chosen.resolve().as_uri()
         src.base = src.base.rstrip("/") + "/"
     return found

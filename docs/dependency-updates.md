@@ -190,7 +190,7 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 ```sh
 mise run deps:apt-pin --check              # exit non-zero on drift or non-exact pins
 mise run deps:apt-pin                      # update pins in place across amd64 & arm64
-mise run deps:apt-pin --file config.container.toml --package curl --json
+mise run deps:apt-pin --group llvm --json  # LLVM pins only (Ubuntu pins move only with APT::Snapshot)
 mise run deps:apt-pin --group ubuntu      # one group; moves APT::Snapshot with the Ubuntu pins
 mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14  # what the daily workflow runs
 mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass pc:3142 cache

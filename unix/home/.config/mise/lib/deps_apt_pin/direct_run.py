@@ -55,6 +55,9 @@ class DirectOutcome:
     errors: list[AptPinErrorEntry] = field(default_factory=list)
     files_modified: int = 0
     snapshot: AptPinSnapshot | None = None
+    written: dict[Path, str] = field(
+        default_factory=dict
+    )  # file -> text this run wrote
 
 
 def _err(code: AptPinErrorCode, message: str) -> AptPinErrorEntry:
@@ -67,8 +70,8 @@ def _find_llvm_source(root: Path):
     ):
         try:
             src = llvm_source(read_text_preserve_newlines(cfg))
-        except tomllib.TOMLDecodeError:
-            continue  # a malformed config is reported when it is a selected target; never crash on it here
+        except tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, OSError:
+            continue  # an unselected config that cannot give a source is skipped; selected ones report their own errors
         if src is not None:
             return src
     return None
@@ -146,6 +149,22 @@ def run_direct(
                                 )
                             )
 
+    if (
+        check_only
+        and current_id is None
+        and indexes_dir is None
+        and "ubuntu" in asked
+        and "ubuntu" not in refused
+        and any(g == "ubuntu" for g in live.groups.values())
+    ):
+        out.errors.append(
+            _err(
+                AptPinErrorCode.ERR_CONFIG_PARSE,
+                f"{SNAPSHOT_REL}: missing, so Ubuntu pins cannot be checked against the snapshot the image installs from",
+            )
+        )
+        refused.add("ubuntu")
+
     allowed_groups = {g for g in asked if g not in refused}
     allowed = {
         p
@@ -165,6 +184,29 @@ def run_direct(
                 )
             )
             allowed = set()  # a refused request changes nothing
+        elif held and pkg_filter is None:
+            stale = sorted(
+                {
+                    f"{rel}: {span.package}"
+                    for _, rel, _, spans in parsed_targets
+                    for span in spans
+                    if span.package in held
+                    and is_exact_deb_version(span.version)
+                    and any(
+                        live.candidates[a].get(span.package) not in (None, span.version)
+                        for a in ("amd64", "arm64")
+                    )
+                }
+            )
+            if stale:
+                out.errors.append(
+                    _err(
+                        AptPinErrorCode.ERR_INVALID_INPUT,
+                        "Ubuntu pins move only with APT::Snapshot; run an unfiltered "
+                        "`deps:apt-pin` instead of --file for: " + ", ".join(stale),
+                    )
+                )
+                allowed = set()
         allowed -= held
 
     # Ubuntu pins are judged against the snapshot that serves them (what the image installs from).
@@ -303,19 +345,25 @@ def run_direct(
             else i
             for i in out.items
         ]
+        stuck: list[str] = []
         for cfg_path, rel, raw_text, _spans in parsed_targets:
+            wrote = out.written.get(cfg_path)
+            if wrote is None:
+                continue  # this run never wrote it, so a later edit of it is not ours to undo
             try:
-                if read_text_preserve_newlines(cfg_path) != raw_text:
-                    _atomic_write(cfg_path, raw_text)
+                _atomic_write(cfg_path, raw_text, expected_raw_text=wrote)
             except (AptPinConfigError, OSError) as exc:
+                stuck.append(rel)
                 out.errors.append(
                     _err(
                         AptPinErrorCode.ERR_IO_FAILURE, f"{rel}: rollback failed: {exc}"
                     )
                 )
         try:
-            _atomic_write(snap_path, snap_text)
+            _atomic_write(snap_path, snap_text, expected_raw_text=new_snap)
         except (AptPinConfigError, OSError) as exc:
+            stuck.append(SNAPSHOT_REL)
+            snap_written = True
             out.errors.append(
                 _err(
                     AptPinErrorCode.ERR_IO_FAILURE,
@@ -325,7 +373,12 @@ def run_direct(
         out.errors.append(
             _err(
                 AptPinErrorCode.ERR_IO_FAILURE,
-                "a pin file could not be rewritten; every write of this run was rolled back",
+                "a pin file could not be rewritten; "
+                + (
+                    "these files may still hold this run's changes: " + ", ".join(stuck)
+                    if stuck
+                    else "every write of this run was rolled back"
+                ),
             )
         )
 
@@ -374,4 +427,5 @@ def _plan_all(
         items.extend(file_items)
         if apply and modified:
             out.files_modified += 1
+            out.written[cfg_path] = read_text_preserve_newlines(cfg_path)
     return items

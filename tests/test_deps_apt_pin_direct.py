@@ -284,6 +284,9 @@ def test_bump_moves_pins_and_snapshot_together_and_only_versions(
         "make": "ubuntu",
     }
     # Second run is a no-op: nothing to change, the snapshot stays.
+    write_source(
+        idx, "ubuntu-snapshot", UBUNTU_SUITES
+    )  # the moved snapshot must have its own tree
     again = run(repo, idx, "check")
     assert again.rc == 0 and again.snapshot is not None and not again.snapshot.moved
 
@@ -812,3 +815,76 @@ def test_signature_by_an_expired_key_is_refused(tmp_path: Path, keys: _Keys) -> 
     ring.write_bytes(keys._gpg("--export", "old@example.invalid").stdout)
     with pytest.raises(direct.AptPinIndexError, match="no valid signature"):
         direct.verify_inrelease(signed, "u", ring, tmp_path)
+
+
+def test_snapshot_age_compares_the_full_elapsed_time(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from deps_apt_pin.cli import _stale_snapshot
+    from dotfiles_py.generated.deps_apt_pin_schema import AptPinSnapshot
+
+    stamp = (datetime.now(UTC) - timedelta(days=14, hours=1)).strftime("%Y%m%dT%H%M%SZ")
+    snap = AptPinSnapshot(path=SNAPSHOT_REL, current=stamp, target=None, moved=False)
+    assert _stale_snapshot(snap, 14) is not None  # 14d1h is older than 14 days
+    assert _stale_snapshot(snap, 15) is None
+
+
+def test_fetch_retries_a_truncated_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+
+    calls: list[int] = []
+
+    class _Resp:
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *a: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            calls.append(1)
+            if len(calls) == 1:
+                raise http.client.IncompleteRead(b"x")
+            return b"ok"
+
+    monkeypatch.setattr(direct._OPENER, "open", lambda *a, **k: _Resp())
+    monkeypatch.setattr(direct.time, "sleep", lambda s: None)
+    assert direct.fetch("https://example.invalid/x") == b"ok"
+    assert len(calls) == 2
+
+
+def test_unreadable_unselected_config_never_breaks_the_llvm_lookup(
+    tmp_path: Path,
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    bad = repo / "unix/home/.config/mise/config.container-bad.toml"
+    bad.write_bytes(b"\xff\xfe not utf-8")
+    resp = run(repo, idx, "check")
+    assert all(e.code != AptPinErrorCode.ERR_INDEX_FAILED for e in resp.errors)
+
+
+def test_early_error_keeps_the_requested_resolver(tmp_path: Path) -> None:
+    resp = run_apt_pin(tmp_path, resolver=AptPinResolver.CONTAINER)
+    assert resp.rc != 0
+    assert resp.resolver == AptPinResolver.CONTAINER
+
+
+def test_file_filtered_apply_reports_held_ubuntu_pins(tmp_path: Path) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    before = read_cfg(repo, "config.container.toml")
+    resp = run_apt_pin(
+        repo,
+        indexes_dir=idx,
+        resolver=AptPinResolver.DIRECT,
+        files=["config.container.toml"],
+    )
+    assert resp.rc != 0
+    assert any(e.code == AptPinErrorCode.ERR_INVALID_INPUT for e in resp.errors)
+    assert read_cfg(repo, "config.container.toml") == before
+
+
+def test_snapshot_view_needs_its_own_tree(tmp_path: Path) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)  # no ubuntu-snapshot tree
+    resp = run(repo, idx, "check")
+    assert resp.rc != 0
+    assert any(e.code == AptPinErrorCode.ERR_INDEX_FAILED for e in resp.errors)
