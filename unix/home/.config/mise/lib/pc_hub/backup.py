@@ -32,7 +32,7 @@ import sys
 import tarfile
 import time
 import zlib
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import IO, Protocol
 
@@ -116,7 +116,7 @@ class DockerEngine:
         name = f"pc-hub-backup-helper-{os.getpid()}"
         try:
             return self._run_helper(name, image, mount, stdin, stdout, *tar)
-        except (subprocess.SubprocessError, OSError) as exc:
+        except BaseException as exc:
             # The docker client is gone but the container may still be reading or writing the data.
             subprocess.run(
                 ["docker", "rm", "-f", name],
@@ -124,7 +124,11 @@ class DockerEngine:
                 check=False,
                 timeout=120,
             )
-            raise BackupError(f"archive helper failed: {type(exc).__name__}") from exc
+            if isinstance(exc, (subprocess.SubprocessError, OSError)):
+                raise BackupError(
+                    f"archive helper failed: {type(exc).__name__}"
+                ) from exc
+            raise
 
     def _run_helper(
         self,
@@ -281,7 +285,7 @@ def verify_archive(archive: Path) -> str:
         raise BackupError("archive digest does not match its .sha256 sidecar")
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
-        symlinks = {m.name for m in members if m.issym()}
+        symlinks = {posixpath.normpath(m.name) for m in members if m.issym()}
         for member in members:
             name = member.name
             if not _inside(DATA_DIRNAME, name) or name.startswith("/"):
@@ -422,6 +426,25 @@ def _restart(engine: Engine, was_running: bool) -> str | None:
     return None
 
 
+def _while_stopped[T](
+    engine: Engine, was_running: bool, action: Callable[[], T]
+) -> tuple[T, str | None]:
+    """Run `action` with LGTM stopped, always try to restart it, and never lose a restart failure."""
+    try:
+        # The stop is inside the try: `docker stop` can stop the container and still report failure.
+        if was_running:
+            engine.stop_lgtm()
+        result = action()
+    except BaseException as exc:
+        restart_error = _restart(engine, was_running)
+        if restart_error and isinstance(exc, BackupError):
+            raise BackupError(
+                f"{exc}; LGTM also failed to restart: {restart_error}"
+            ) from exc
+        raise
+    return result, _restart(engine, was_running)
+
+
 def backup(
     state_dir: Path,
     engine: Engine | None = None,
@@ -436,14 +459,9 @@ def backup(
         if archive.exists():
             raise BackupError(f"{archive.name} already exists; wait one second")
         was_running = engine.lgtm_running()
-        restart_error: str | None = None
-        try:
-            # The stop is inside the try: `docker stop` can stop the container and still report failure.
-            if was_running:
-                engine.stop_lgtm()
-            digest = create_archive(engine, state_dir, archive)
-        finally:
-            restart_error = _restart(engine, was_running)
+        digest, restart_error = _while_stopped(
+            engine, was_running, lambda: create_archive(engine, state_dir, archive)
+        )
         size = archive.stat().st_size
         removed = prune(backup_dir, keep, protect=archive.name)
     result: dict[str, object] = {
@@ -469,12 +487,11 @@ def restore(
     verify_archive(archive)  # fail before the container is touched
     with _exclusive(state_dir):
         was_running = engine.lgtm_running()
-        try:
-            if was_running:
-                engine.stop_lgtm()
-            aside = restore_archive(engine, state_dir, archive, now=now)
-        finally:
-            restart_error = _restart(engine, was_running)
+        aside, restart_error = _while_stopped(
+            engine,
+            was_running,
+            lambda: restore_archive(engine, state_dir, archive, now=now),
+        )
     result: dict[str, object] = {
         "restored": archive.name,
         "previous_kept_as": aside.name if aside else None,

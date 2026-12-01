@@ -341,6 +341,31 @@ def test_failed_restart_is_reported_and_keeps_the_archive(tmp_path: Path) -> Non
     assert (state / "backups" / str(out["archive"])).is_file()
 
 
+def test_restart_failure_is_kept_when_the_copy_also_fails(tmp_path: Path) -> None:
+    class NoRestart(FakeEngine):
+        def start_lgtm(self) -> None:
+            self.calls.append("start")
+            raise bk.BackupError("the LGTM container did not restart")
+
+    state = tmp_path / "state"  # no lgtm_data: pack fails after the stop
+    state.mkdir()
+    with pytest.raises(bk.BackupError, match="also failed to restart") as caught:
+        bk.backup(state, NoRestart())
+    assert "did not restart" in str(caught.value)
+
+    seed_state = tmp_path / "restore-state"
+    seed(seed_state)
+    good = bk.backup(seed_state, FakeEngine(), now=1_000_000_000)
+    archive = seed_state / "backups" / str(good["archive"])
+
+    class BrokenUnpack(NoRestart):
+        def unpack(self, state_dir: Path, archive: Path, stage: str) -> None:
+            raise bk.BackupError("unpack failed")
+
+    with pytest.raises(bk.BackupError, match="also failed to restart"):
+        bk.restore(seed_state, archive, BrokenUnpack())
+
+
 def test_prune_never_removes_the_archive_just_written(tmp_path: Path) -> None:
     backups = tmp_path / "backups"
     backups.mkdir()
