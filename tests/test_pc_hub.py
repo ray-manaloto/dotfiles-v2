@@ -655,10 +655,11 @@ def test_hub_up_script_invariants() -> None:
         in up_text
     )
     assert (
-        'mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}"'
+        'mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp@${cbm_ver}"'
         in up_text
     )
-    assert 'ln -sfn "${cbm_dir}/codebase-memory-mcp" "${cbm_bin}"' in up_text
+    assert 'ln -sfn "${cbm_stable}" "${cbm_bin}"' in up_text
+    assert up_text.index("# mise-floor-guard:end") < up_text.index('cbm_ver="')
     assert "codebase-memory-mcp-linux-amd64-portable.tar.gz" not in up_text
     assert 'cbm_ver="' + CODEBASE_MEMORY_MCP_VERSION + '"' in up_text
     assert (

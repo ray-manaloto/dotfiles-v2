@@ -226,24 +226,6 @@ if [[ -z ${mac_ssh} ]]; then
 fi
 printf -v bins_cmd 'env REMOTE_HOME=%q MAC_SSH=%q MAC_INTERVAL=%q HUB_REMOTE_B64=%q /bin/bash -euo pipefail' "${remote_home}" "${mac_ssh}" "${mac_interval}" "${hub_remote_b64}"
 ssh -o BatchMode=yes "${host}" "${bins_cmd}" <<'REMOTE_BINS'
-# codebase-memory-mcp is mise-managed (config.toml pins github:DeusData/codebase-memory-mcp; its postinstall links
-# ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp). Keep the CLI-only ~/.local/bin entry pointing at it.
-cbm_ver="0.12.1"
-cbm_bin="${REMOTE_HOME}/.local/bin/codebase-memory-mcp"
-cbm_out=""
-if [[ -x ${cbm_bin} ]]; then
-	cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"
-fi
-if [[ ! -x ${cbm_bin} ]] || ! grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then
-	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp@${cbm_ver}" >/dev/null
-	cbm_dir="$(mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}")"
-	if [[ ! -x "${cbm_dir}/codebase-memory-mcp" ]]; then
-		echo "hub:up: missing codebase-memory-mcp binary in ${cbm_dir}" >&2
-		exit 1
-	fi
-	ln -sfn "${cbm_dir}/codebase-memory-mcp" "${cbm_bin}"
-fi
-
 qmd_prefix="${REMOTE_HOME}/.local/share/pc-hub/qmd"
 qmd_bin="${qmd_prefix}/node_modules/.bin/qmd"
 if [[ ! -x ${qmd_bin} ]] || ! "${qmd_bin}" --version 2>/dev/null | grep -Fq "2.9.0"; then
@@ -265,6 +247,24 @@ mise_floor_guard() {
 }
 mise_floor_guard mise "${REMOTE_HOME}/.config/mise/config.toml" pc:up
 # mise-floor-guard:end
+# codebase-memory-mcp is mise-managed (config.toml pins github:DeusData/codebase-memory-mcp; its postinstall links
+# ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp). Point the CLI-only ~/.local/bin entry at that stable
+# link, so a version bump plus prune cannot dangle it; a regular file left by the old tarball install is migrated.
+cbm_ver="0.12.1"
+cbm_bin="${REMOTE_HOME}/.local/bin/codebase-memory-mcp"
+cbm_stable="${REMOTE_HOME}/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"
+cbm_out=""
+if [[ -x ${cbm_bin} ]]; then
+	cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"
+fi
+if [[ ! -L ${cbm_bin} ]] || [[ ! -x ${cbm_bin} ]] || ! grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then
+	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp@${cbm_ver}" >/dev/null
+	if [[ ! -x ${cbm_stable} ]]; then
+		echo "hub:up: missing ${cbm_stable} after mise install" >&2
+		exit 1
+	fi
+	ln -sfn "${cbm_stable}" "${cbm_bin}"
+fi
 if [[ ! -x "${REMOTE_HOME}/.local/bin/agentsview" ]]; then
 	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:kenn-io/agentsview@0.48.0" >/dev/null
 	av_dir="$(mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@0.48.0")"
