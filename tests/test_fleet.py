@@ -144,7 +144,7 @@ def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str,
     table["ps -a -q --no-trunc"] = (0, "c1\nc2\nc3\nc4\n", "")
     table["inspect --format {{.Image}}"] = (0, "d1\nabc123\nabc123\nr1\n", "")
     # Exit time, not creation time, starts the container retention clock.
-    table["inspect --format {{.Id}} {{.State.FinishedAt}}"] = (
+    table["inspect --type container --format {{.Id}} {{.State.FinishedAt}}"] = (
         0,
         "c-old-full 2026-10-01T16:00:00.123456789Z\n"
         "c-fresh-full 2026-11-30T16:00:00Z\n",
@@ -789,3 +789,27 @@ def test_scheduled_build_cache_keeps_the_age_bound_only(registry, monkeypatch) -
     runner = FakeRunner({"": (0, "", "")})
     reclaim.apply_actions(actions, runner)
     assert not any("--max-used-space" in c for c in runner.calls)
+
+
+def test_container_gone_between_listing_and_inspect_keeps_the_plan(
+    registry, monkeypatch
+) -> None:
+    """Round 4: a vanished container must not abort the plan (the nightly cache prunes)."""
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    table = mac_docker_table(
+        **{
+            "inspect --type container --format {{.Id}} {{.State.FinishedAt}}": (
+                1,
+                "c-old-full 2026-10-01T16:00:00Z\n",
+                "Error: No such container: c-fresh",
+            )
+        }
+    )
+    target = core.Target(FleetHost.MAC, [], local=True)
+    actions = reclaim.plan(registry, target, FakeRunner(table), NOW, scheduled=True)
+    (containers,) = by_source(actions, ReclaimSource.DOCKER_CONTAINERS)
+    assert containers.items == ["old-probe"]
+    assert any(
+        a.source is ReclaimSource.MISE_CACHE and a.status is ReclaimStatus.PLANNED
+        for a in actions
+    )

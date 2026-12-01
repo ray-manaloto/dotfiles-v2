@@ -62,7 +62,13 @@ SCHEDULED_NOTE = (
 def _exited_before(
     target: Target, runner: Runner, ids: Sequence[str], cutoff: datetime
 ) -> dict[str, str]:
-    """Map short container IDs to full IDs for containers that finished before *cutoff*."""
+    """Map short container IDs to full IDs for containers that finished before *cutoff*.
+
+    A container removed between `ps -a` and this call makes `docker inspect` exit non-zero while
+    still printing the others; that one is simply not a candidate (never removed), and the rest
+    of the plan, including the scheduled cache prunes, goes ahead. A never-started container
+    (FinishedAt 0001-01-01) is never selected either; remove it by hand.
+    """
     if not ids:
         return {}
     rc, out, err = runner(
@@ -70,6 +76,8 @@ def _exited_before(
             [
                 *target.docker(),
                 "inspect",
+                "--type",
+                "container",
                 "--format",
                 "{{.Id}} {{.State.FinishedAt}}",
                 *ids,
@@ -77,7 +85,7 @@ def _exited_before(
         ),
         60.0,
     )
-    if rc != 0:
+    if rc != 0 and not out.strip() and "No such" not in err:
         raise RuntimeError(
             f"docker inspect on {target.host.value} failed (rc={rc}): {err.strip()[:200]}"
         )
