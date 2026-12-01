@@ -101,6 +101,8 @@ request by asserting every request's status and that the sibling record of the s
 
 ### Known gap: `bytesValue`
 
+Tracked as dotfiles-v2 #313 (linked from #285); the owner decided to track it rather than block.
+
 OTTL has no way to read or rewrite a `bytesValue` attribute or body, and `IsBytes` could not be
 proven usable in a condition on 0.166.0. A secret sent as raw bytes is therefore stored unmasked. No
 instrumentation we deploy emits bytes attributes (Claude Code, Codex and agy telemetry are strings and
