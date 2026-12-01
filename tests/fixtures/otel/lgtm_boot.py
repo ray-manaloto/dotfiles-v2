@@ -750,12 +750,17 @@ def run() -> dict:
         checks["lgtm_ready_after_rotation"] = wait_lgtm(lgtm)
         grafana = host_port(project, stack, env, 3000)
         base = f"http://127.0.0.1:{grafana}/grafana"
-        checks["rotated_admin_password_works"] = (
-            http(
+        # Grafana can lag the "ready" log line on a cold native runner; poll instead of one shot.
+        admin_code = 0
+        admin_deadline = time.time() + 120
+        while time.time() < admin_deadline:
+            admin_code = http(
                 f"{base}/api/search", auth=("admin", rotated["grafana_admin_password"])
             )[0]
-            == 200
-        )
+            if admin_code == 200:
+                break
+            time.sleep(3)
+        checks["rotated_admin_password_works"] = admin_code == 200
         checks["old_admin_password_refused"] = (
             http(f"{base}/api/search", auth=admin)[0] == 401
         )
