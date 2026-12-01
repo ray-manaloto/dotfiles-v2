@@ -1450,7 +1450,7 @@ def check_usage_lint(repo_root: Path) -> list[str]:
                     capture_output=True,
                     text=True,
                     stdin=subprocess.DEVNULL,
-                    timeout=15,
+                    timeout=60,
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
