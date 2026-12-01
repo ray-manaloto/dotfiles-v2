@@ -397,6 +397,13 @@ OLD = "b" * 40
             ["remove m", f"add o/r@{SHA}", f"add o/r@{OLD}"],
             "rolled back",
         ),
+        # re-pointing a fork fails: roll back to the fork, not the pinned repo
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{OLD}"\n',
+            [1, 0],
+            ["remove m", f"add o/r@{SHA}", f"add fork/r@{OLD}"],
+            "rolled back",
+        ),
         # already at the pin: nothing to do
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',

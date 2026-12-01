@@ -640,7 +640,7 @@ def _sync_codex(
             and refs.get(name) == f"{repo_key(base)}@{want}"
         ):
             continue
-        old = (refs or {}).get(name, "").rpartition("@")[2]
+        old_repo, _, old = (refs or {}).get(name, "").rpartition("@")
         if name in mps:
             # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
             # installed plugins, and the re-add re-points them at the pinned commit.
@@ -661,7 +661,8 @@ def _sync_codex(
         log.append(_result(f"codex marketplace add {src}", rc, out))
         if rc != 0 and name in mps:
             # Roll back to the previous source so installed plugins keep a marketplace.
-            prev = f"{base}@{old}" if old else base
+            # Roll back to the live repo (a fork stays a fork) at its previous ref.
+            prev = f"{old_repo or base}@{old}" if old else (old_repo or base)
             rc2, out2 = _run(
                 [codex, "plugin", "marketplace", "add", prev],
                 timeout=MARKETPLACE_ADD_TIMEOUT_S,
@@ -858,11 +859,12 @@ def check(
                 )
                 refs = {}
             for m, want in pinned.items():
-                if refs.get(m, "").rpartition("@")[2] != want or refs.get(
-                    m, ""
-                ).rpartition("@")[0] != repo_key(split_ref(src_of[m])[0]):
+                have_repo, _, have_ref = refs.get(m, "").rpartition("@")
+                want_repo = split_ref(src_of[m])[0]
+                if have_ref != want or have_repo != repo_key(want_repo):
                     errors.append(
-                        f"codex marketplace {m} at {refs.get(m) or 'unpinned'}, want {split_ref(src_of[m])[0]}@{want} "
+                        f"codex marketplace {m} at {have_repo or '?'}@{have_ref or 'unpinned'}, "
+                        f"want {want_repo}@{want} "
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
