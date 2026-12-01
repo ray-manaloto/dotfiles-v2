@@ -515,7 +515,7 @@ hint = "Run `gh auth logout`, then `gh auth login` so the token moves to the key
 [doctor.checks.gh-extensions]
 description = "gh-stack and gh-actions-lock are linked into gh at the mise-pinned versions"
 os = "macos"
-run = '''for t in github/gh-stack github/gh-actions-lock; do n="${t#*/}"; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; v="$(mise current "github:$t")" && [ -n "$v" ] && [ "$(readlink "$d/$n")" = "$(mise where "github:$t")/$n" ] && grep -q '^ispinned: true$' "$d/manifest.yml" && grep -qx "tag: v$v" "$d/manifest.yml" || { echo "$t is not linked and pinned at the mise-pinned version" >&2; exit 1; }; done'''
+run = '''for t in github/gh-stack github/gh-actions-lock; do n="${t#*/}"; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; v="$(mise current "github:$t")" && [ -n "$v" ] && [ "$(readlink "$d/$n")" = "$(mise where "github:$t")/$n" ] && grep -q '^ispinned: true$' "$d/manifest.yml" && grep -Fqx "tag: v$v" "$d/manifest.yml" || { echo "$t is not linked and pinned at the mise-pinned version" >&2; exit 1; }; done'''
 hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/gh/extensions/<name> and rewrites its pinned manifest."
 timeout = "30s"
 
