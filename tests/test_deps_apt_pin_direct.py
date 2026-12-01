@@ -825,7 +825,8 @@ def test_snapshot_age_compares_the_full_elapsed_time(tmp_path: Path) -> None:
 
     stamp = (datetime.now(UTC) - timedelta(days=14, hours=1)).strftime("%Y%m%dT%H%M%SZ")
     snap = AptPinSnapshot(path=SNAPSHOT_REL, current=stamp, target=None, moved=False)
-    assert _stale_snapshot(snap, 14) is not None  # 14d1h is older than 14 days
+    msg = _stale_snapshot(snap, 14)
+    assert msg is not None and "14 days 1 hours" in msg  # 14d1h is older than 14 days
     assert _stale_snapshot(snap, 15) is None
 
 

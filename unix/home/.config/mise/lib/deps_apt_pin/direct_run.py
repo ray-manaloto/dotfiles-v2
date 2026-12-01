@@ -195,6 +195,7 @@ def run_direct(
                     and any(
                         live.candidates[a].get(span.package) not in (None, span.version)
                         for a in ("amd64", "arm64")
+                        if span.arch is None or span.arch.value == a
                     )
                 }
             )

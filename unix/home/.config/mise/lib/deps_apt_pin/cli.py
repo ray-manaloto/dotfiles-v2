@@ -487,11 +487,11 @@ def _stale_snapshot(snapshot: AptPinSnapshot | None, max_days: int) -> str | Non
     except ValueError:
         return f"APT::Snapshot {snapshot.current} is not a valid UTC stamp"
     elapsed = datetime.now(UTC) - stamp
-    age = elapsed.days
+    age = f"{elapsed.days} days {elapsed.seconds // 3600} hours"
     if elapsed <= timedelta(days=max_days):
         return None
     return (
-        f"APT::Snapshot {snapshot.current} is {age} days old (> {max_days}); "
+        f"APT::Snapshot {snapshot.current} is {age} old (> {max_days}); "
         "Ubuntu security fixes are frozen until `mise run deps:apt-pin` moves it"
     )
 
