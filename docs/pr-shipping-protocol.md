@@ -180,7 +180,7 @@ ambiguous and has produced live settings without owner approval.
    Plans that landed before `plan_close.py` existed stay open: `mise run pwf:landed-audit` (read-only, one `gh pr list`) buckets every
    main-checkout `.planning/<PLAN_ID>` as `closed`, `merged-open`, `unmerged`, `unknown` or `carried-forward`. `merged-open` needs a MERGED PR
    from `wt/<slug>` or `agent/<slug>` (slug = PLAN_ID minus its date prefix) merged on or after the plan date, newest for that branch, whose merge
-   commit is on `main`; a name alone, a shared slug or an unverifiable merge is `unknown`. `--apply` (main checkout, branch `main`) runs
+   commit is on `main` and whose branch has no newer unmerged commits; a name alone, a shared slug (archived plans count) or an unverifiable merge is `unknown`, and a blocked or deferred phase is `carried-forward`. `--apply` (main checkout, branch `main`) runs
    `plan_close.py` and `set-active-plan.sh --archive <id> --yes` for `merged-open` plans only and skips a plan whose worktree still exists.
    The warn-only doctor check `landed-plan-open-phases` prints a WARN for each `merged-open` plan and skips when `gh` is offline.
 

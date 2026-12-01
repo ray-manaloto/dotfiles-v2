@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -34,7 +35,7 @@ from pathlib import Path
 
 BUCKETS = ("closed", "merged-open", "unmerged", "unknown", "carried-forward")
 DATE_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})-(.+)$")
-PR_FIELDS = "number,state,headRefName,mergeCommit,mergedAt"
+PR_FIELDS = "number,state,headRefName,mergeCommit,mergedAt,isCrossRepository"
 
 
 def _load_plan_close():
@@ -54,10 +55,11 @@ def say(message: str, *, err: bool = False) -> None:
     (sys.stderr if err else sys.stdout).write(message + "\n")
 
 
-def run(cmd: list, cwd=None, timeout: int = 60):
+def run(cmd: list, cwd=None, timeout: int = 60, env=None):
     return subprocess.run(
         cmd,
         cwd=cwd,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -140,8 +142,17 @@ def open_phases(text: str) -> tuple:
     phases = plan_close.parse_phases(text)
     if not phases or any(status is None for _, status, _ in phases):
         return False, [], False
-    todo = [(n, carried) for n, status, carried in phases if status != "complete"]
-    return True, [n for n, _ in todo], any(c for _, c in todo)
+    todo = [
+        (n, carried, status) for n, status, carried in phases if status != "complete"
+    ]
+    # A phase that is blocked or deferred (neither pending nor in_progress) was left open on
+    # purpose, so it counts as carried forward like an explicit `Carried forward:` line.
+    left_on_purpose = any(st not in ("pending", "in_progress") for _, _, st in todo)
+    return (
+        True,
+        [(n, st) for n, _, st in todo],
+        any(c for _, c, _ in todo) or left_on_purpose,
+    )
 
 
 def classify(
@@ -166,13 +177,19 @@ def classify(
     if carried:
         result.update(
             bucket="carried-forward",
-            evidence="open phase " + ", ".join(map(str, todo)) + " has Carried forward",
+            evidence="open phase "
+            + ", ".join(f"{n} ({st})" for n, st in todo)
+            + " carried forward or left open on purpose",
         )
         return result
     date, slug = split_plan_id(plan_id)
     branches = [f"wt/{slug}", f"agent/{slug}"]
     matches = sorted(
-        (p for p in prs if p.get("headRefName") in branches),
+        (
+            p
+            for p in prs
+            if p.get("headRefName") in branches and not p.get("isCrossRepository")
+        ),
         key=lambda p: p.get("number", 0),
     )
     if not matches:
@@ -218,10 +235,17 @@ def classify(
         result["evidence"] = (
             f"PR #{newest['number']} merge commit {sha[:9]} not on main"
         )
+    elif branch_state_fn(branches) == "unmerged":
+        result.update(
+            bucket="unmerged",
+            evidence=f"PR #{newest['number']} merged, but branch has newer unmerged commits",
+            pr=newest["number"],
+        )
     else:
+        phases_open = ", ".join(f"{n} ({st})" for n, st in todo)
         result.update(
             bucket="merged-open",
-            evidence=f"PR #{newest['number']} merged {sha[:9]}",
+            evidence=f"PR #{newest['number']} merged {sha[:9]}; open phase {phases_open}",
             pr=newest["number"],
             merge_sha=sha,
         )
@@ -253,13 +277,34 @@ def live_worktree_plans(main_root: Path) -> set:
     return live
 
 
+def live_worktree_slugs(main_root: Path) -> set:
+    """Slugs of `wt/<slug>` / `agent/<slug>` branches checked out in any worktree."""
+    slugs = set()
+    try:
+        out = run(
+            ["git", "-C", str(main_root), "worktree", "list", "--porcelain"], timeout=30
+        ).stdout
+    except OSError, subprocess.SubprocessError:
+        return slugs
+    for line in out.splitlines():
+        if line.startswith("branch refs/heads/"):
+            name = line[len("branch refs/heads/") :]
+            for prefix in ("wt/", "agent/"):
+                if name.startswith(prefix):
+                    slugs.add(name[len(prefix) :])
+    return slugs
+
+
 def audit(main_root: Path, prs: list) -> list:
     ids = plan_ids(main_root)
     counts: dict = {}
-    for pid in ids:
+    archive = main_root / ".planning" / ".archive"
+    archived = [p.name for p in archive.iterdir()] if archive.is_dir() else []
+    for pid in [*ids, *archived]:
         slug = split_plan_id(pid)[1]
         counts[slug] = counts.get(slug, 0) + 1
     live = live_worktree_plans(main_root)
+    live_slugs = live_worktree_slugs(main_root)
     rows = []
     for pid in ids:
         text = (main_root / ".planning" / pid / "task_plan.md").read_text(
@@ -273,14 +318,14 @@ def audit(main_root: Path, prs: list) -> list:
             on_main_fn=lambda sha: on_main(main_root, sha),
             branch_state_fn=lambda names: branch_state(main_root, names),
         )
-        row["live_worktree"] = pid in live
+        row["live_worktree"] = pid in live or split_plan_id(pid)[1] in live_slugs
         rows.append(row)
     return rows
 
 
 def apply_rows(main_root: Path, rows: list) -> list:
     """Close and archive merged-open plans only. Returns [(plan_id, outcome)]."""
-    scripts = plan_close.find_scripts(Path.home())
+    scripts = None
     results = []
     for row in rows:
         if row["bucket"] != "merged-open":
@@ -289,6 +334,8 @@ def apply_rows(main_root: Path, rows: list) -> list:
         if row["live_worktree"]:
             results.append((pid, "skipped: its worktree still exists"))
             continue
+        if scripts is None:
+            scripts = plan_close.find_scripts(Path.home())
         closer = run(
             [
                 sys.executable,
@@ -321,6 +368,11 @@ def apply_rows(main_root: Path, rows: list) -> list:
             ["sh", str(scripts / "set-active-plan.sh"), "--archive", pid, "--yes"],
             cwd=str(main_root),
             timeout=60,
+            env={
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("PLAN_ID", "PWF_PLAN_ROOT")
+            },
         )
         if archived.returncode:
             results.append(
@@ -378,6 +430,16 @@ def main(argv: list) -> int:
         help="read the PR list from this file instead of gh (tests)",
     )
     args = parser.parse_args(argv)
+    if (
+        args.prs_json
+        and args.apply
+        and os.environ.get("PLAN_AUDIT_ALLOW_PRS_JSON") != "1"
+    ):
+        say(
+            "plan_audit: --apply needs live gh evidence; --prs-json is for tests",
+            err=True,
+        )
+        return 2
     if args.warn and args.apply:
         say("plan_audit: --warn and --apply cannot be combined", err=True)
         return 2

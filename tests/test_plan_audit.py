@@ -236,7 +236,13 @@ def test_apply_closes_and_archives_merged_open_only(tmp_path: Path) -> None:
         for k, v in ids.items()
         if k != "merged"
     }
-    proc = _audit(root, prs, tmp_path, "--apply", env={"PWF_SCRIPTS_DIR": str(scripts)})
+    proc = _audit(
+        root,
+        prs,
+        tmp_path,
+        "--apply",
+        env={"PWF_SCRIPTS_DIR": str(scripts), "PLAN_AUDIT_ALLOW_PRS_JSON": "1"},
+    )
     assert proc.returncode == 0, proc.stderr + proc.stdout
     assert f"{ids['merged']}: closed and archived" in proc.stdout
     assert f"{ids['agent']}: skipped: its worktree still exists" in proc.stdout
@@ -252,7 +258,9 @@ def test_apply_closes_and_archives_merged_open_only(tmp_path: Path) -> None:
 def test_apply_refuses_off_main(tmp_path: Path) -> None:
     root, _, prs, _ = _fixture(tmp_path)
     _git(root, "checkout", "-q", "-b", "other")
-    proc = _audit(root, prs, tmp_path, "--apply")
+    proc = _audit(
+        root, prs, tmp_path, "--apply", env={"PLAN_AUDIT_ALLOW_PRS_JSON": "1"}
+    )
     assert proc.returncode == 1 and "branch main" in proc.stderr
 
 
@@ -310,3 +318,60 @@ def test_warn_mode_skips_when_gh_is_unavailable(tmp_path: Path) -> None:
         env=env,
     )
     assert proc.returncode == 0 and "skipped" in proc.stdout
+
+
+def test_apply_refuses_a_hand_supplied_pr_list(tmp_path: Path) -> None:
+    root, _, prs, _ = _fixture(tmp_path)
+    proc = _audit(root, prs, tmp_path, "--apply")
+    assert proc.returncode == 2 and "live gh evidence" in proc.stderr
+
+
+def test_review_hardening_cases(tmp_path: Path) -> None:
+    root, sha = _repo(tmp_path)
+    merged = _pr(1, "wt/reborn", "MERGED", sha, "2026-12-01T10:00:00Z")
+    _plan(
+        root, "2026-12-01-reborn", PLAN
+    )  # merged PR, but the branch has newer commits
+    _git(root, "branch", "wt/reborn")
+    _git(root, "checkout", "-q", "wt/reborn")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "after the merge")
+    _git(root, "checkout", "-q", "main")
+    _plan(root, "2026-12-01-parked", PLAN.replace("in_progress", "blocked"))
+    _plan(root, "2026-12-01-fork", PLAN)
+    _plan(root, "2026-12-01-reused", PLAN)  # an archived plan already used this slug
+    (root / ".planning/.archive/2026-11-01-reused").mkdir(parents=True)
+    forkpr = dict(_pr(2, "wt/fork", "MERGED", sha, "2026-12-01T10:00:00Z"))
+    forkpr["isCrossRepository"] = True
+    prs = [
+        merged,
+        _pr(3, "wt/parked", "MERGED", sha, "2026-12-01T10:00:00Z"),
+        forkpr,
+        _pr(4, "wt/reused", "MERGED", sha, "2026-12-01T10:00:00Z"),
+    ]
+    got = _buckets(root, prs, tmp_path)
+    assert got["2026-12-01-reborn"]["bucket"] == "unmerged"
+    assert got["2026-12-01-parked"]["bucket"] == "carried-forward"
+    assert got["2026-12-01-fork"]["bucket"] == "unknown"
+    assert got["2026-12-01-reused"]["bucket"] == "unknown"
+
+
+def test_a_branch_checked_out_in_a_worktree_marks_the_plan_live(tmp_path: Path) -> None:
+    root, sha = _repo(tmp_path)
+    _plan(root, "2026-12-01-busy", PLAN)  # the worktree never copied the plan dir
+    _git(root, "worktree", "add", "-q", "-b", "wt/busy", str(tmp_path / "busywt"))
+    prs = [_pr(5, "wt/busy", "MERGED", sha, "2026-12-01T10:00:00Z")]
+    got = _buckets(root, prs, tmp_path)["2026-12-01-busy"]
+    assert got["live_worktree"] is True
+
+
+def test_apply_reports_a_failing_close_and_exits_nonzero(tmp_path: Path) -> None:
+    root, sha = _repo(tmp_path)
+    _plan(root, "2026-12-01-boom", PLAN)
+    scripts = tmp_path / "pwf"
+    scripts.mkdir()
+    (scripts / "phase-status.sh").write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    prs = [_pr(6, "wt/boom", "MERGED", sha, "2026-12-01T10:00:00Z")]
+    env = {"PWF_SCRIPTS_DIR": str(scripts), "PLAN_AUDIT_ALLOW_PRS_JSON": "1"}
+    proc = _audit(root, prs, tmp_path, "--apply", env=env)
+    assert proc.returncode == 1 and "close failed" in proc.stdout
+    assert (root / ".planning/2026-12-01-boom/task_plan.md").exists()
