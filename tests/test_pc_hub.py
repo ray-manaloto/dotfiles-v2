@@ -1591,7 +1591,7 @@ B2_DRIFT_CASES = {
     ),
     "telemetry_network_not_internal": (
         (PC_COMPOSE_REL, "    internal: true\n", ""),
-        "network `telemetry` must be an internal bridge",
+        "network `telemetry` (driver, internal flag and ipam)",
     ),
     "prometheus_listens_wide": (
         (
@@ -1603,11 +1603,95 @@ B2_DRIFT_CASES = {
     ),
     "loki_binds_all": (
         (
-            "docker/pc-hub/lgtm/pyroscope-config.yaml",
+            "docker/pc-hub/lgtm/loki-config.yaml",
             "http_listen_address: 127.0.0.1",
             "http_listen_address: 0.0.0.0",
         ),
         "http_listen_address: 127.0.0.1",
+    ),
+    "tempo_binds_all": (
+        (
+            "docker/pc-hub/lgtm/tempo-config.yaml",
+            "grpc_listen_address: 127.0.0.1",
+            "grpc_listen_address: 0.0.0.0",
+        ),
+        "grpc_listen_address: 127.0.0.1",
+    ),
+    "lgtm_collector_health_wide": (
+        (
+            "docker/pc-hub/lgtm/otelcol-config.yaml",
+            "endpoint: 127.0.0.1:13133",
+            "endpoint: 0.0.0.0:13133",
+        ),
+        "docker/pc-hub/lgtm/otelcol-config.yaml",
+    ),
+    "lgtm_collector_extra_receiver": (
+        (
+            "docker/pc-hub/lgtm/otelcol-config.yaml",
+            "  prometheus/collector:\n",
+            "  jaeger:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:14250\n  prometheus/collector:\n",
+        ),
+        "fingerprint",
+    ),
+    "guard_exits_early": (
+        ("docker/pc-hub/lgtm/guard.sh", "exit $((fail * 64))", "exit 0"),
+        "docker/pc-hub/lgtm/guard.sh",
+    ),
+    "entrypoint_early_exec": (
+        (
+            "docker/pc-hub/lgtm/entrypoint.sh",
+            "exec /otel-lgtm/entrypoint.sh",
+            "exec /otel-lgtm/entrypoint.sh\nexec /otel-lgtm/entrypoint.sh",
+        ),
+        "docker/pc-hub/lgtm/entrypoint.sh",
+    ),
+    "gate_extra_site": (
+        (
+            "docker/pc-hub/telemetry-gate.Caddyfile",
+            "http://:3000 {",
+            "http://:9090 {\n\treverse_proxy lgtm:9090\n}\n\nhttp://:3000 {",
+        ),
+        "telemetry-gate.Caddyfile",
+    ),
+    "gate_admin_open": (
+        (
+            "docker/pc-hub/telemetry-gate.Caddyfile",
+            "admin off",
+            "admin 0.0.0.0:2019",
+        ),
+        "telemetry-gate.Caddyfile",
+    ),
+    "telemetry_network_ipam_changed": (
+        (PC_COMPOSE_REL, "- subnet: 172.29.77.0/24", "- subnet: 172.29.78.0/24"),
+        "network `telemetry`",
+    ),
+    "telemetry_edge_internal": (
+        (
+            PC_COMPOSE_REL,
+            "  telemetry-edge:\n    driver: bridge\n",
+            "  telemetry-edge:\n    driver: bridge\n    internal: true\n",
+        ),
+        "network `telemetry-edge`",
+    ),
+    "top_level_secrets": (
+        (
+            PC_COMPOSE_REL,
+            "\nvolumes:\n",
+            "\nsecrets:\n  x:\n    file: ./x\n\nvolumes:\n",
+        ),
+        "top-level `secrets:`",
+    ),
+    "grafana_matcher_only_in_comment": (
+        (
+            CADDYFILE_REL,
+            "\t@grafana path /grafana /grafana/*\n",
+            "\t@grafana path /grafana*\n\t# @grafana path /grafana /grafana/*\n",
+        ),
+        "missing exact Caddy line",
+    ),
+    "caddy_token_only_in_comment": (
+        (CADDYFILE_REL, "\t\tmethod POST\n", "\t\t# method POST\n"),
+        "method POST",
     ),
     "grafana_prefix_glob": (
         (CADDYFILE_REL, "@grafana path /grafana /grafana/*", "@grafana path /grafana*"),
@@ -1875,7 +1959,47 @@ def test_check_tailscale_exposure_fails_closed_on_funnel_and_unknown_state() -> 
         _ts_probe(serve_json="[]"),
         _ts_probe(funnel={"AllowFunnel": {"h:443": "maybe"}}),
         _ts_probe(funnel={"AllowFunnel": ["h:443"]}),
+        _ts_probe(funnel_json=""),
+        _ts_probe(serve_rc=False),
+        _ts_probe(serve_rc="0"),
         _ts_probe(serve={"Web": {}}),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}}
+                },
+                "TCP": {"22": {"TCPForward": "127.0.0.1:22"}},
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}}
+                },
+                "Foreground": {
+                    "sess": {
+                        "AllowFunnel": {"h:443": True},
+                        "Web": {
+                            "h:443": {
+                                "Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}
+                            }
+                        },
+                    }
+                },
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {
+                        "Handlers": {
+                            "/": {"Proxy": "http://127.0.0.1:8880"},
+                            "/x": {"Proxy": "http://127.0.0.1:3000"},
+                        }
+                    }
+                }
+            }
+        ),
         _ts_probe(
             serve={
                 "Web": {
@@ -1949,7 +2073,7 @@ def test_hub_up_packaging_resolves_every_staged_file(tmp_path: Path) -> None:
     # #285 D7: secrets come from Doppler through fnox on pc, never minted or written to .env by hub:up.
     assert 'ensure_hex_secret "PC_HUB_OTEL' not in up_text
     assert 'ensure_hex_secret "PC_HUB_GRAFANA' not in up_text
-    assert "proxy run --" in up_text and "config.pc.toml" in up_text
+    assert " exec --" in up_text and "config.pc.toml" in up_text
     assert "PC_HUB_OTEL_INGEST_TOKEN" in up_text
     assert "COMPOSE_PROFILES='${compose_profiles}' docker compose" in up_text
     env_clean = {
@@ -1977,8 +2101,8 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     tmp_path: Path,
 ) -> None:
     up_text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
-    fetch = up_text.split("\t\t'umask 077;", 1)[1].split("\n\t\tdone'", 1)[0]
-    script = "umask 077;" + fetch + "\ndone"
+    fetch = up_text.split("\t\t'for v in", 1)[1].split("\n\t\tdone'", 1)[0]
+    script = "for v in" + fetch + "\ndone"
     # The fetch runs before any `docker compose ... up` and only for the telemetry profile.
     compose_up = "--env-file '${state_dir}/.env' up -d --remove-orphans"
     assert up_text.count(compose_up) == 1
@@ -2007,6 +2131,7 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         "missing_token": ({k: v for k, v in names.items() if "INGEST" not in k}, 1),
         "empty_viewer": (dict(names, **{viewer: ""}), 1),
         "short_admin": (dict(names, **{admin: "x" * 31}), 1),
+        "placeholder": (dict(names, **{admin: "fnox-placeholder-" + "z" * 20}), 1),
     }
     for name, (env_values, want) in cases.items():
         secrets = tmp_path / name / "secrets"

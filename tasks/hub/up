@@ -108,6 +108,11 @@ ensure_hex_secret() {
 	fi
 }
 
+# The telemetry credentials now come from Doppler (D7); drop the superseded plaintext copies minted by older runs.
+grep -vE '^(PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD)=' "${secrets_file}" >"${secrets_file}.new" || true
+cat "${secrets_file}.new" >"${secrets_file}"
+rm -f "${secrets_file}.new"
+
 ensure_hex_secret "BESZEL_TOKEN" 24
 ensure_hex_secret "SEARXNG_SECRET" 32
 
@@ -236,7 +241,11 @@ python3 -I -B -c "${hub_remote_src}" hub-config \
 REMOTE_BINS
 
 # Telemetry B2 credentials (#285, owner decision D7) come from Doppler (project dotfiles, config pc), read on
-# pc through fnox's read-only service token and written as 0400 files in a 0700 directory. They never enter
+# pc through fnox's read-only service token and written as 0400 files in a 0700 directory. This is the ONE
+# sanctioned `fnox exec` consumer (agent rules deny it elsewhere): `fnox proxy run` hands the child
+# placeholders only, which is right for HTTP headers and wrong for writing files. The child reads the three
+# PC_HUB_* names from its environment (never argv), prints nothing, runs without `set -x`, and first unsets
+# every other inherited variable, so no other exec secret outlives its first line. They never enter
 # `.env`, compose, `docker inspect`, a command line or this Mac. An unreadable, empty or short value stops
 # hub:up here; the compose `telemetry-guard` service repeats the check (default values, unsafe characters,
 # reuse) so a direct `docker compose --profile telemetry up` fails closed too.
@@ -244,16 +253,17 @@ if [[ -n ${compose_profiles} ]]; then
 	secrets_dir="${state_dir}/telemetry-secrets"
 	# shellcheck disable=SC2016 # the script is expanded on pc, not here
 	printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secrets_dir}" \
-		'umask 077; mkdir -p "${SECRETS_DIR}"; chmod 0700 "${SECRETS_DIR}"
+		'for v in $(compgen -e); do case "${v}" in PATH|HOME|SECRETS_DIR|PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD|PC_HUB_GRAFANA_VIEWER_PASSWORD) ;; *) unset "${v}" 2>/dev/null || true ;; esac; done
+		umask 077; mkdir -p "${SECRETS_DIR}"; chmod 0700 "${SECRETS_DIR}"
 		for pair in otel_ingest_token/PC_HUB_OTEL_INGEST_TOKEN grafana_admin_password/PC_HUB_GRAFANA_ADMIN_PASSWORD grafana_viewer_password/PC_HUB_GRAFANA_VIEWER_PASSWORD; do
 			file="${pair%%/*}"; key="${pair##*/}"; value="${!key-}"
-			if ((${#value} < 32)); then echo "hub:up: refusing telemetry profile: ${key} is missing or shorter than 32 characters in Doppler config pc" >&2; exit 1; fi
+			if ((${#value} < 32)) || [[ ${value} == fnox-placeholder* ]]; then echo "hub:up: refusing telemetry profile: ${key} is missing, a proxy placeholder or shorter than 32 characters in Doppler config pc" >&2; exit 1; fi
 			# Rewrite in place: a bind-mounted file keeps its inode, so a restarted container sees the rotated value.
 			[[ ! -e "${SECRETS_DIR}/${file}" ]] || { cmp -s <(printf "%s" "${value}") "${SECRETS_DIR}/${file}" && continue; chmod 0600 "${SECRETS_DIR}/${file}"; touch "${SECRETS_DIR}/.rotated"; }
 			printf "%s" "${value}" >"${SECRETS_DIR}/${file}"
 			chmod 0400 "${SECRETS_DIR}/${file}"
 		done'
-	ssh -o BatchMode=yes "${host}" "fnox --non-interactive -c \"\$HOME/.config/fnox/config.pc.toml\" proxy run -- ${fetch_cmd}"
+	ssh -o BatchMode=yes "${host}" "fnox --non-interactive -c \"\$HOME/.config/fnox/config.pc.toml\" exec -- ${fetch_cmd}"
 	ssh -o BatchMode=yes "${host}" "printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${secrets_dir}' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env'"
 fi
 # Profile-disabled services are not orphans, so a B2 -> B1 run stops them explicitly (graceful stop;
@@ -265,7 +275,7 @@ ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES='${compose_profiles}' docker co
 # A rotated Doppler value reaches the running services only through a restart (the guard and wrapper read
 # the files at start); .rotated is set by the fetch above only when a value actually changed.
 if [[ -n ${compose_profiles} ]]; then
-	ssh -o BatchMode=yes "${host}" "if [ -e '${state_dir}/telemetry-secrets/.rotated' ]; then COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' restart lgtm otelcol && rm -f '${state_dir}/telemetry-secrets/.rotated'; fi"
+	ssh -o BatchMode=yes "${host}" "if [ -e '${state_dir}/telemetry-secrets/.rotated' ]; then COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' run --rm telemetry-guard && COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' restart lgtm otelcol && rm -f '${state_dir}/telemetry-secrets/.rotated'; fi"
 fi
 
 if [[ ${skip_systemd} != "true" ]]; then

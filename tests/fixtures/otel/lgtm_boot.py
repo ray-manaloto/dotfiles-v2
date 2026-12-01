@@ -231,7 +231,36 @@ def is_loopback(addr: str) -> bool:
     return addr.startswith("127.") or addr == "::1"
 
 
+LAUNCH_FAILURES = {125, 126, 127}
+# Every boundary claim the report must make; a silently skipped check fails the run.
+EXPECTED_CHECKS = frozenset(
+    {
+        "missing_secrets_fail_closed",
+        "short_admin_password_fails_closed",
+        "default_admin_password_fails_closed",
+        "empty_ingest_token_fails_closed",
+        "reused_secret_fails_closed",
+        "lgtm_ready",
+        "no_secret_in_docker_inspect",
+        "no_secret_in_cmdline_environ_logs_or_config",
+        "gate_published_on_loopback_only",
+        "only_grafana_and_hop_leave_loopback",
+        "backends_listen_on_loopback",
+        "lgtm_has_no_egress",
+        "telemetry_services_only_on_internal_networks",
+        "probe_positive_control_sibling",
+        "probe_positive_control_host",
+        "backends_unreachable_from_siblings_and_host",
+        "unauthenticated_push_refused",
+        "prometheus_delta_2_plus_3_is_5",
+        "old_admin_password_refused",
+        "rotated_admin_password_works",
+    }
+)
+
+
 def curl_from(network: str, image: str, url: str) -> int:
+    """HTTP status (0 = no answer). A docker or curl launch failure raises instead of reading as closed."""
     result = replay.docker(
         "run",
         "--rm",
@@ -250,14 +279,66 @@ def curl_from(network: str, image: str, url: str) -> int:
         url,
         check=False,
     )
+    if result.returncode in LAUNCH_FAILURES:
+        raise RuntimeError(f"probe container did not launch: {result.stderr[-300:]}")
     code = result.stdout.strip()
     return int(code) if code.isdigit() else 0
 
 
-def host_port(project: str, stack: Path, env: dict[str, str], port: int) -> int | None:
+def positive_control(network: str, caddy_image: str, project: str) -> bool:
+    """The same probe helper must reach a listener that is known to be open on that network."""
+    name = f"{project}_ctl_{network}"[:60]
+    started = replay.docker(
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        name,
+        "--network",
+        network,
+        caddy_image,
+        "caddy",
+        "file-server",
+        "--listen",
+        ":8099",
+        check=False,
+    )
+    try:
+        if started.returncode != 0:
+            return False
+        if network == "host":
+            target = "127.0.0.1"
+        else:
+            target = replay.docker(
+                "inspect",
+                "-f",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                name,
+                check=False,
+            ).stdout.strip()
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if curl_from(network, caddy_image, f"http://{target}:8099/") in (200, 404):
+                return True
+            time.sleep(1)
+        return False
+    finally:
+        replay.docker("rm", "-f", name, check=False)
+
+
+def host_binding(
+    project: str, stack: Path, env: dict[str, str], port: int
+) -> tuple[str, int] | None:
     res = compose(project, stack, env, "port", "telemetry-gate", str(port))
-    match = re.search(r":(\d+)\s*$", res.stdout.strip())
-    return int(match.group(1)) if res.returncode == 0 and match else None
+    match = re.fullmatch(r"(.+):(\d+)", res.stdout.strip())
+    return (
+        (match.group(1), int(match.group(2))) if res.returncode == 0 and match else None
+    )
+
+
+def host_port(project: str, stack: Path, env: dict[str, str], port: int) -> int | None:
+    binding = host_binding(project, stack, env, port)
+    return binding[1] if binding else None
 
 
 def fresh_values() -> dict[str, str]:
@@ -288,19 +369,28 @@ def run() -> dict:
         report["services"] = sorted(services)
 
         # Direct `compose up` must fail closed on each bad secret file; nothing may stay running.
-        def fails_closed(label: str, mutated: dict[str, str] | None) -> None:
+        def fails_closed(
+            label: str, mutated: dict[str, str] | None, *, guard_ran: bool = True
+        ) -> None:
             clear_dir(secret_dir) if secret_dir.exists() else None
             if mutated is not None:
                 write_secrets(secret_dir, mutated)
             res = compose(project, stack, env, "up", "-d")
             time.sleep(2)
             live = running_services(project)
-            checks[label] = res.returncode != 0 and not (
-                {"lgtm", "otelcol", "telemetry-gate"} & set(live)
+            output = res.stdout + res.stderr
+            # The refusal must come from the telemetry-guard one-shot (exit 64), not an unrelated failure.
+            guarded = not guard_ran or (
+                "telemetry-guard" in output and "exit 64" in output
+            )
+            checks[label] = (
+                res.returncode != 0
+                and guarded
+                and not ({"lgtm", "otelcol", "telemetry-gate"} & set(live))
             )
             compose(project, stack, env, "down", "-v", "--remove-orphans")
 
-        fails_closed("missing_secrets_fail_closed", None)
+        fails_closed("missing_secrets_fail_closed", None, guard_ran=False)
         fails_closed(
             "short_admin_password_fails_closed",
             {**values, "grafana_admin_password": "sh" + "ort"},
@@ -340,10 +430,48 @@ def run() -> dict:
         checks["no_secret_in_docker_inspect"] = not any(
             v in inspect_all for v in values.values()
         )
+        rendered = compose(project, stack, env, "config").stdout
+        logs_all = "".join(
+            replay.docker("logs", cid, check=False).stdout
+            + replay.docker("logs", cid, check=False).stderr
+            for cid in all_ids
+        )
 
-        grafana = host_port(project, stack, env, 3000)
-        otlp = host_port(project, stack, env, 4318)
-        assert otlp is not None and grafana is not None, "gate ports were not published"
+        def proc_blob(kind: str) -> subprocess.CompletedProcess[str]:
+            return replay.docker(
+                "exec",
+                lgtm,
+                "sh",
+                "-c",
+                f"cat /proc/[0-9]*/{kind} 2>/dev/null | tr '\\0' '\\n'",
+                check=False,
+            )
+
+        cmdlines, environs = proc_blob("cmdline"), proc_blob("environ")
+        # Documented residual: the image ignores *__FILE, so the admin password sits in the lgtm process
+        # environment; every other credential (ingest token, viewer password) must be absent from environ.
+        admin_pw = values["grafana_admin_password"]
+        env_secrets = [v for k, v in values.items() if k != "grafana_admin_password"]
+        checks["no_secret_in_cmdline_environ_logs_or_config"] = (
+            cmdlines.returncode == 0
+            and len(cmdlines.stdout) > 100
+            and len(environs.stdout) > 100
+            and not any(
+                v in blob
+                for v in values.values()
+                for blob in (cmdlines.stdout, logs_all, rendered)
+            )
+            and not any(v in environs.stdout for v in env_secrets)
+        )
+        report["admin_password_in_lgtm_environ"] = admin_pw in environs.stdout
+
+        bound = {p: host_binding(project, stack, env, p) for p in (3000, 4318)}
+        assert all(bound.values()), "gate ports were not published"
+        checks["gate_published_on_loopback_only"] = all(
+            b is not None and b[0] == "127.0.0.1" for b in bound.values()
+        )
+        grafana = bound[3000][1] if bound[3000] else 0
+        otlp = bound[4318][1] if bound[4318] else 0
         report["gate_ports"] = {"grafana": grafana, "otlp": otlp}
         base = f"http://127.0.0.1:{grafana}/grafana"
         admin = ("admin", values["grafana_admin_password"])
@@ -429,6 +557,13 @@ def run() -> dict:
 
         other = f"{project}_other"
         replay.docker("network", "create", other, check=False)
+        caddy_image = services["telemetry-gate"]["image"]
+        checks["probe_positive_control_sibling"] = positive_control(
+            other, caddy_image, project
+        )
+        checks["probe_positive_control_host"] = positive_control(
+            "host", caddy_image, project
+        )
         reached, hop_from_host = [], []
         for zone, network in (("sibling", other), ("host", "host")):
             for ip in nets.values():
@@ -440,6 +575,8 @@ def run() -> dict:
                         reached.append(f"{zone}:{ip}:{p}={code}")
         replay.docker("network", "rm", other, check=False)
         report["reachable_backends"] = reached
+        # Documented residual: on Docker Desktop the "host" is the VM, which has a route to the internal
+        # bridge, so the hop is recorded, not asserted; a native-Linux host probe belongs to the qualify slug.
         report["hop_reachable_from_host"] = hop_from_host
         checks["backends_unreachable_from_siblings_and_host"] = not reached
 
@@ -508,7 +645,8 @@ def run() -> dict:
         checks["old_viewer_password_refused"] = (
             http(f"{base}/api/search", auth=viewer)[0] == 401
         )
-        report["ok"] = all(checks.values())
+        report["missing_checks"] = sorted(EXPECTED_CHECKS - set(checks))
+        report["ok"] = all(checks.values()) and not report["missing_checks"]
         return report
     finally:
         if not report.get("ok"):

@@ -60,11 +60,17 @@ TELEMETRY_PLATFORM = "linux/amd64"
 # Mounted lgtm overrides that must keep retention and git-only dashboards (rel to docker/pc-hub).
 LGTM_FILE_REQUIRED_TOKENS = {
     "lgtm/loki-config.yaml": (
+        "http_listen_address: 127.0.0.1",
+        "grpc_listen_address: 127.0.0.1",
         "retention_enabled: true",
         "retention_period: 720h",
         "delete_request_store: filesystem",
     ),
-    "lgtm/tempo-config.yaml": ("block_retention: 720h",),
+    "lgtm/tempo-config.yaml": (
+        "http_listen_address: 127.0.0.1",
+        "grpc_listen_address: 127.0.0.1",
+        "block_retention: 720h",
+    ),
     "lgtm/grafana-dashboards.yaml": (
         "path: /otel-lgtm/dashboards-ai-harness",
         "allowUiUpdates: false",
@@ -204,10 +210,32 @@ TELEMETRY_SERVICE_SHA256 = {
     "lgtm": "6b47ee2d6e82ecacc48eae63467cecd96616647b430805c6f403bec7a0edea34",
     "telemetry-gate": "4c5f82a3db2ba17f5fde87b62f30a514c45a7c69ff3cdef8f76d6a2262f2de64",
 }
+TELEMETRY_NETWORK_SHA256 = {
+    "telemetry-edge": "4b240ec6ac12c04090f9e4304ead558dfbb02ea35dcc9edbc896c0f905de8053",
+    "telemetry": "c8dd574897257664a84b84f74169a67479d2968deee14e4fc6dc7c99e60f489a",
+}
 CADDY_TELEMETRY_BLOCK_SHA256 = {
     "handle /otel/* {": "8ccb997cc450479249ed470f11b5ee4a17b7ce28b22830d9a28af25532c571d8",
     "handle @telemetry_denied {": "570af24c28dc53e6f7f8a810f5b190ec587047bf8163e72880cc36d081e83332",
     "handle @grafana {": "7fa355cfb2f0a52449f8363c9b6ddfbbcd02f0a765f58b833484476f5718753f",
+}
+# Matcher definitions that sit outside the fingerprinted handle blocks; each must be present verbatim
+# as its own uncommented line (a superset matcher or a comment containing it does not count).
+CADDY_EXACT_LINES = (
+    "@grafana path /grafana /grafana/*",
+    "@telemetry_denied path /otel* /v1/* /otlp /otlp/* /loki /loki/* /tempo /tempo/* /prometheus /prometheus/* /pyroscope /pyroscope/* /api/v1/otlp /api/v1/otlp/*",
+    "@gf_need_ts_auth not header_regexp ts_login Tailscale-User-Login ^[^@\\s]+@[^@\\s]+$",
+)
+# sha256 (`_normalized_block`) of every reviewed boundary file under docker/pc-hub; any added listener,
+# early exit or exec fails until reviewed. The token checks above stay as readable first-line messages.
+LGTM_FILE_SHA256 = {
+    "lgtm/guard.sh": "75a8d9d0c2939bc3c8485d0e8f6c01b528f429491dc5fbed21ec8eca59d95ed3",
+    "lgtm/entrypoint.sh": "a09bfae4a7e0742510c7200a9c8025665045577d875f22311f779938dab83e47",
+    "lgtm/otelcol-config.yaml": "a5ffa10ed4b4df50aee677a050f77d1ef057db11c478265e32c63ac224501ec0",
+    "lgtm/loki-config.yaml": "30b2fd8804e1ba8cc89efed1265dddc13feac2eacea315ff65f2e5b4bb83a40a",
+    "lgtm/tempo-config.yaml": "d08c6994d4048653db49ac15e5700feaf272d88583c6ef538688d7b7ebe87f68",
+    "lgtm/pyroscope-config.yaml": "1d5cf5f3ca33e8c5c396a21afb5e69f8fa14baec8aa4bcfb050f2f6f69b8c60d",
+    "telemetry-gate.Caddyfile": "7492008c2fe7772ca4919ed16155b282ff5e544d7b96363e074236785ed0443b",
 }
 TELEMETRY_MARKERS = (
     "otelcol",
@@ -370,6 +398,33 @@ def _caddy_block(text: str, header: str) -> str | None:
     return None
 
 
+def _top_level_block(lines: list[str], key: str) -> list[str]:
+    out: list[str] = []
+    inside = False
+    for ln in lines:
+        if re.match(rf"^{key}:\s*$", ln):
+            inside = True
+            continue
+        if inside and ln and not ln.startswith((" ", "#")):
+            break
+        if inside:
+            out.append(ln)
+    return out
+
+
+def _network_block(top: list[str], name: str) -> str | None:
+    out: list[str] = []
+    inside = False
+    for ln in top:
+        if re.match(rf"^  {re.escape(name)}:\s*$", ln):
+            inside = True
+        elif inside and re.match(r"^  \S", ln):
+            break
+        if inside:
+            out.append(ln)
+    return "\n".join(out) if out else None
+
+
 def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str]:
     """Enforce the Telemetry B2 allowlist (#285); every other service must stay OTel-free."""
     violations: list[str] = []
@@ -488,16 +543,30 @@ def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str
             violations.append(
                 f"{rel}: telemetry service `{name}` missing (B2 needs both allowlisted services)"
             )
-    if not re.search(
-        r"^  telemetry:\s*\n    driver: bridge\s*\n    internal: true\s*$",
-        text,
-        re.MULTILINE,
-    ) or re.search(
-        r"^  telemetry:\s*\n(?:    .*\n)*?    internal: false", text, re.MULTILINE
-    ):
-        violations.append(
-            f"{rel}: network `telemetry` must be an internal bridge (no egress for the backend)"
-        )
+    top = _top_level_block(lines, "networks")
+    for net, want in TELEMETRY_NETWORK_SHA256.items():
+        net_block = _network_block(top, net)
+        if net_block is None or _block_sha256(net_block) != want:
+            violations.append(
+                f"{rel}: network `{net}` (driver, internal flag and ipam) is not the reviewed "
+                "TELEMETRY_NETWORK_SHA256 shape; `telemetry` must be an internal bridge"
+            )
+    for key in ("secrets", "configs"):
+        if re.search(rf"^{key}:", active_compose, re.MULTILINE):
+            violations.append(
+                f"{rel}: top-level `{key}:` is not allowed; credentials are bind-mounted 0400 files (D7)"
+            )
+    for lineno, line in enumerate(lines, 1):
+        code = line.split("#", 1)[0]
+        if re.match(
+            r"^\s+[A-Za-z0-9_]*(PASSWORD|TOKEN|SECRET)[A-Za-z0-9_]*\s*[:=]", code
+        ):
+            if "BESZEL" in code or "SEARXNG" in code:
+                continue
+            violations.append(
+                f"{rel}:{lineno}: credential-looking environment entry `{code.strip().split(':')[0]}` "
+                "is not allowed (D7: secrets are files)"
+            )
     return violations
 
 
@@ -896,10 +965,20 @@ def _check_caddyfile(caddyfile_path: Path, repo_root: Path) -> list[str]:
         "@telemetry_denied path /otel* /v1/* /otlp /otlp/* /loki /loki/* /tempo /tempo/* /prometheus /prometheus/* /pyroscope /pyroscope/* /api/v1/otlp /api/v1/otlp/*",
         "reverse_proxy 127.0.0.1:13000",
     ):
-        if required_token not in text:
+        if required_token not in active_text:
             violations.append(
                 f"{rel}: missing required Caddy directive `{required_token}`"
             )
+    active_stripped = {ln.strip() for ln in active_lines}
+    for matcher in CADDY_EXACT_LINES:
+        # A matcher must be exactly the reviewed line: a superset (`/grafana*`) or a commented copy fails.
+        if matcher not in active_stripped:
+            violations.append(f"{rel}: missing exact Caddy line `{matcher}`")
+    order = [active_text.find(h) for h in CADDY_TELEMETRY_BLOCK_SHA256]
+    if -1 in order or order != sorted(order):
+        violations.append(
+            f"{rel}: telemetry handle blocks must appear in the reviewed order {list(CADDY_TELEMETRY_BLOCK_SHA256)}"
+        )
     for upstream in ("127.0.0.1:14318", "127.0.0.1:13000"):
         # Only the pinned blocks may route to the collector or Grafana.
         if active_text.count(upstream) != 1:
@@ -975,6 +1054,14 @@ def validate_pc_hub_repo(repo_root: Path) -> PcHubValidationOutcome:
             if token not in active:
                 violations.append(
                     f"docker/pc-hub/{rel_file}: missing required `{token}`"
+                )
+        want_sha = LGTM_FILE_SHA256.get(rel_file)
+        if want_sha is not None:
+            got_sha = _block_sha256(path.read_text(encoding="utf-8"))
+            if got_sha != want_sha:
+                violations.append(
+                    f"docker/pc-hub/{rel_file}: fingerprint {got_sha} is not the reviewed "
+                    "LGTM_FILE_SHA256; review the file, then update the constant"
                 )
     violations.extend(_check_caddyfile(caddyfile, repo_root))
     violations.extend(_check_searxng_settings(searxng_cfg, repo_root))
@@ -1084,13 +1171,13 @@ def check_tailscale_exposure(
     for kind in ("serve", "funnel"):
         rc = serve.get(f"{kind}_rc")
         raw = serve.get(f"{kind}_json")
-        if rc != 0 or not isinstance(raw, str):
+        if type(rc) is not int or rc != 0 or not isinstance(raw, str):
             errors.append(
                 f"tailscale {kind} status failed (exit {rc!r}): unknown {kind} state"
             )
             continue
         try:
-            doc = json.loads(raw) if raw.strip() else {}
+            doc = json.loads(raw)
         except ValueError:
             errors.append(f"tailscale {kind} status is not JSON: unknown {kind} state")
             continue
@@ -1119,25 +1206,58 @@ def check_tailscale_exposure(
                 )
     doc = parsed.get("serve")
     if doc is not None:
-        web = doc.get("Web", {})
         proxies: list[str] = []
-        if isinstance(web, dict):
-            for site in web.values():
-                handlers = site.get("Handlers", {}) if isinstance(site, dict) else {}
-                if isinstance(handlers, dict):
-                    proxies.extend(
-                        str(h.get("Proxy", ""))
-                        for h in handlers.values()
-                        if isinstance(h, dict)
-                    )
-        if not any(
-            re.fullmatch(rf"https?://(127\.0\.0\.1|localhost):{front_door_port}/?", x)
+        _collect_serve(doc, proxies, errors)
+        front = [
+            x
             for x in proxies
-        ):
+            if re.fullmatch(
+                rf"https?://(127\.0\.0\.1|localhost):{front_door_port}/?", x
+            )
+        ]
+        if not front:
             errors.append(
                 f"tailscale serve has no handler proxying 127.0.0.1:{front_door_port} (front door missing)"
             )
+        for x in proxies:
+            if x not in front:
+                errors.append(f"tailscale serve proxies {x!r}, not the front door")
     return errors
+
+
+def _collect_serve(
+    doc: Mapping[str, Any], proxies: list[str], errors: list[str]
+) -> None:
+    """Collect every Serve proxy target (top level and Foreground sessions); flag raw TCP forwards."""
+    web = doc.get("Web", {})
+    if isinstance(web, dict):
+        for site in web.values():
+            handlers = site.get("Handlers", {}) if isinstance(site, dict) else {}
+            if isinstance(handlers, dict):
+                proxies.extend(
+                    str(h.get("Proxy", ""))
+                    for h in handlers.values()
+                    if isinstance(h, dict) and h.get("Proxy")
+                )
+    tcp = doc.get("TCP", {})
+    if isinstance(tcp, dict):
+        for port, cfg in tcp.items():
+            if isinstance(cfg, dict) and cfg.get("TCPForward"):
+                errors.append(
+                    f"tailscale serve forwards raw TCP on {port} to {cfg.get('TCPForward')!r}: unexpected exposure"
+                )
+    fg = doc.get("Foreground", {})
+    if isinstance(fg, dict):
+        for sub in fg.values():
+            if isinstance(sub, dict):
+                _collect_serve(sub, proxies, errors)
+                allow = sub.get("AllowFunnel", {})
+                if isinstance(allow, dict):
+                    for host, value in allow.items():
+                        if value is True:
+                            errors.append(
+                                f"tailscale Funnel is ON for {host} (foreground session): the hub must be tailnet-only"
+                            )
 
 
 def combine_hub_verdict(

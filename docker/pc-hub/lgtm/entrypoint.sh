@@ -1,7 +1,8 @@
 #!/bin/bash
-# pc Hub lgtm entrypoint wrapper (dotfiles-v2 #285, D7). The image ignores Grafana's *__FILE variables,
-# so this reads the Doppler-sourced secret files (mounted read-only) into the Grafana process environment
-# only: they never appear in compose, `docker inspect`, `.env` or a command line.
+# pc Hub lgtm entrypoint wrapper (dotfiles-v2 #285, D7). The image ignores Grafana's *__FILE variables
+# (proven on the pinned digest: GF_SECURITY_ADMIN_PASSWORD__FILE left the default admin/admin login working),
+# so the admin password is read from the mounted file into the lgtm process environment only. It never
+# appears in compose, `docker inspect`, `.env` or a command line; the residual is the in-container environ.
 #
 # Fails closed (exit 64) unless the admin and viewer password files exist, hold at least 32 safe characters,
 # are not a default and differ. It then rotates the admin password on an existing Grafana database (the
