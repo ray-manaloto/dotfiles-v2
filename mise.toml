@@ -143,6 +143,8 @@ hint = "Run `jouet rule test --all` and fix failing rule patterns or examples. D
 [doctor.checks.usage-lint]
 description = "All #USAGE task specifications pass `usage lint -W -q`"
 run = "python3 -I -B tasks/py/doctor_checks.py usage-lint"
+# One `usage lint` per task file, serially: scale with host load rather than the default.
+timeout = "300s"
 hint = "Run `usage lint -W -q <task-file>` and fix any warnings or syntax errors. Details: `mise run doctor:explain usage-lint`."
 
 [doctor.checks.pitchfork-config]

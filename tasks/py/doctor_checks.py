@@ -1555,7 +1555,7 @@ def check_usage_lint(repo_root: Path) -> list[str]:
                     capture_output=True,
                     text=True,
                     stdin=subprocess.DEVNULL,
-                    timeout=15,
+                    timeout=60,
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
@@ -3256,10 +3256,28 @@ def _codex_marketplace_policy_errors(
                 f"codex-marketplaces: config-common.toml must pin import item type {item} = false"
             )
     codex = reviewer.get("codex") or {}
-    for name in codex.get("marketplaces") or {}:
+    sources = codex.get("marketplaces") or {}
+    for name in sources:
         if name not in names:
             errors.append(
                 f"codex-marketplaces: reviewer-plugins codex marketplace {name} is not allowlisted"
+            )
+    # Codex hook approvals hash the whole plugin: a hook-bearing marketplace must be commit-pinned,
+    # or every upstream commit (even README-only) re-prompts "plugin contents changed".
+    for name in (policy.get("pinned") or {}).get("names") or []:
+        src = str(sources.get(name, ""))
+        pin = re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9a-f]{40}", src)
+        if not pin:
+            errors.append(
+                f"codex-marketplaces: hook-bearing marketplace {name} must be pinned as "
+                f"owner/repo@<40-hex commit> in reviewer-plugins.json (got {src or 'nothing'})"
+            )
+        elif f"https://github.com/{pin[1]}".lower() != (
+            str(allowed.get(name, "")).lower().removesuffix(".git").rstrip("/")
+        ):
+            errors.append(
+                f"codex-marketplaces: pinned marketplace {name} repo {pin[1]} != allowlisted "
+                f"{allowed.get(name) or 'nothing'}"
             )
     for pid in codex.get("plugins") or []:
         if str(pid).split("@", 1)[-1] not in names:
@@ -3270,7 +3288,9 @@ def _codex_marketplace_policy_errors(
 
 
 def _codex_live_marketplace_errors(
-    policy: Mapping[str, Any], live: Mapping[str, Any]
+    policy: Mapping[str, Any],
+    live: Mapping[str, Any],
+    reviewer: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Live ~/.codex/config.toml matches the allowlist and keeps the desktop importer off."""
     errors: list[str] = []
@@ -3313,6 +3333,27 @@ def _codex_live_marketplace_errors(
         elif name in allowed and norm(src) != norm(allowed[name]):
             errors.append(
                 f"codex-marketplaces: marketplace {name} source {src} != allowlisted {allowed[name]}"
+            )
+    sources = table(table(reviewer).get("codex")).get("marketplaces") or {}
+    live_mps = table(live.get("marketplaces"))
+    for name in (policy.get("pinned") or {}).get("names") or []:
+        want = str(sources.get(name, "")).rpartition("@")[2]
+        if not re.fullmatch(r"[0-9a-f]{40}", want):
+            continue  # the repo-scope check already reports an unpinned source
+        have = str(table(live_mps.get(name)).get("ref") or "")
+        uses = any(
+            pid.rpartition("@")[2] == name and table(spec).get("enabled") is not False
+            for pid, spec in table(live.get("plugins")).items()
+        )
+        if name not in live_mps and uses:
+            errors.append(
+                f"codex-marketplaces: enabled plugin from pinned marketplace {name} but the "
+                "marketplace is missing; run `mise run bootstrap:reviewer-plugins`"
+            )
+        elif name in live_mps and have != want:
+            errors.append(
+                f"codex-marketplaces: marketplace {name} at ref {have or 'unpinned'}, pinned {want}; "
+                "run `mise run bootstrap:reviewer-plugins`"
             )
     plugins = table(live.get("plugins"))
     for pid in sorted(plugins):
@@ -3361,7 +3402,7 @@ def check_codex_marketplaces(repo_root: Path) -> tuple[list[str], str]:
         live = tomllib.loads(config.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return [f"codex-marketplaces: cannot parse {config}: {exc}"], ""
-    errors = _codex_live_marketplace_errors(policy, live)
+    errors = _codex_live_marketplace_errors(policy, live, reviewer)
     if errors:
         return errors, ""
     names = set(policy["allowed"]) | set(policy["builtin"])
