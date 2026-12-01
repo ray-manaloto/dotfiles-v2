@@ -41,6 +41,7 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
     """Copy minimal files required by check_cpp26_core into a scratch tree."""
     for rel in (
         "unix/home/.config/mise/config.container-cpp.toml",
+        "unix/home/.config/mise/config.container.toml",
         "unix/home/.config/mise/config.ubuntu-cache.toml",
         "docker/ubuntu/Dockerfile",
         "tasks/container/up",
@@ -88,6 +89,18 @@ def test_check_cpp26_core_passes_on_repo() -> None:
             "--cap-add PERFMON",
             "--privileged",
             "must never use --privileged",
+        ),
+        (
+            "unix/home/.config/mise/config.container.toml",
+            'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";',
+            "",
+            "must keep Acquire::https::CaInfo",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";',
+            "",
+            "must keep Acquire::https::CaInfo",
         ),
         (
             "unix/home/.config/mise/config.ubuntu-cache.toml",
