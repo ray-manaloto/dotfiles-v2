@@ -47,16 +47,17 @@ def split_ref(source: str) -> tuple[str, str]:
     return (base, ref) if sep and COMMIT_REF.fullmatch(ref) else (source, "")
 
 
-def codex_marketplace_refs(home: Path) -> dict[str, str]:
-    """Live `ref` per Codex marketplace ("" when unpinned).
+def codex_marketplace_refs(home: Path) -> dict[str, str] | None:
+    """Live `ref` per Codex marketplace ("" when unpinned); None when config.toml is unreadable.
 
-    `codex plugin marketplace list --json` omits the ref, so read config.toml directly.
+    `codex plugin marketplace list --json` omits the ref, so read config.toml directly. Like the
+    codex binary, `$CODEX_HOME` wins over `home / ".codex"`.
     """
     codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     try:
         live = tomllib.loads((codex_home / "config.toml").read_text(encoding="utf-8"))
     except (OSError, ValueError):  # fmt: skip
-        return {}
+        return None
     mps = live.get("marketplaces")
     if not isinstance(mps, dict):
         return {}
@@ -614,16 +615,25 @@ def _sync_codex(
     log: list[str] = []
     refs = codex_marketplace_refs(home or Path.home())
     for name, src in _marketplaces(spec, host).items():
-        want = split_ref(src)[1]
-        if name in mps and (not want or refs.get(name) == want):
+        base, want = split_ref(src)
+        if name in mps and not want:
             continue
+        if name in mps and refs is None:
+            # Never re-point (remove + re-clone) on a config it could not read: fail closed.
+            log.append(
+                f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
+            )
+            continue
+        if name in mps and refs is not None and refs.get(name) == want:
+            continue
+        old = (refs or {}).get(name, "")
         if name in mps:
             # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
             # installed plugins, and the re-add re-points them at the pinned commit.
             rc, out = _run([codex, "plugin", "marketplace", "remove", name])
             log.append(
                 _result(
-                    f"codex marketplace remove {name} (ref {refs.get(name) or 'unpinned'} -> {want})",
+                    f"codex marketplace remove {name} (ref {old or 'unpinned'} -> {want})",
                     rc,
                     out,
                 )
@@ -635,6 +645,21 @@ def _sync_codex(
             timeout=MARKETPLACE_ADD_TIMEOUT_S,
         )
         log.append(_result(f"codex marketplace add {src}", rc, out))
+        if rc != 0 and name in mps:
+            # Roll back to the previous source so installed plugins keep a marketplace.
+            prev = f"{base}@{old}" if old else base
+            rc2, out2 = _run(
+                [codex, "plugin", "marketplace", "add", prev],
+                timeout=MARKETPLACE_ADD_TIMEOUT_S,
+            )
+            log.append(
+                f"{FAIL}codex marketplace {name}: pinned add failed; "
+                + (
+                    "rolled back to " + prev
+                    if rc2 == 0
+                    else f"rollback to {prev} failed: {out2}"
+                )
+            )
     for pid in spec.get("plugins", []):
         if pid not in installed and _applies(spec, pid, host):
             rc, out = _run([codex, "plugin", "add", pid])
@@ -806,10 +831,19 @@ def check(
             if p not in have and _applies(spec, p, host)
         ]
         if name == "codex":
-            refs = codex_marketplace_refs(home)
-            for m, src in _marketplaces(spec, host).items():
-                want = split_ref(src)[1]
-                if m in mps and want and refs.get(m) != want:
+            pinned = {
+                m: want
+                for m, src in _marketplaces(spec, host).items()
+                if m in mps and (want := split_ref(src)[1])
+            }
+            refs = codex_marketplace_refs(home) if pinned else {}
+            if refs is None:
+                errors.append(
+                    "cannot read codex config.toml to verify pinned marketplace refs"
+                )
+                refs = {}
+            for m, want in pinned.items():
+                if refs.get(m) != want:
                     errors.append(
                         f"codex marketplace {m} at ref {refs.get(m) or 'unpinned'}, want {want} "
                         "(run `mise run bootstrap:reviewer-plugins`)"

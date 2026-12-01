@@ -3225,9 +3225,11 @@ def _codex_live_marketplace_errors(
     live_mps = table(live.get("marketplaces"))
     for name in (policy.get("pinned") or {}).get("names") or []:
         want = str(sources.get(name, "")).rpartition("@")[2]
+        if not re.fullmatch(r"[0-9a-f]{40}", want):
+            continue  # the repo-scope check already reports an unpinned source
         have = str(table(live_mps.get(name)).get("ref") or "")
         uses = any(
-            pid.split("@", 1)[-1] == name and table(spec).get("enabled") is not False
+            pid.rpartition("@")[2] == name and table(spec).get("enabled") is not False
             for pid, spec in table(live.get("plugins")).items()
         )
         if name not in live_mps and uses:
