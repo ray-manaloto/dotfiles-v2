@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import os
 import shlex
 import shutil
@@ -37,7 +38,13 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         DOTFILES_GATE_SLOTS_DIR=str(slots),
         DOTFILES_GATE_LOAD=str(load),
         DOTFILES_GATE_POLL="0.1",
+        DOTFILES_GATE_PSI_CPU="1",
+        DOTFILES_GATE_PSI_MEM="1",
+        DOTFILES_GATE_MEMPRESSURE="1",
+        DOTFILES_GATE_NCPU="10",
     )
+    if str(load) == "45":  # historical: load 45 meant only s1 was eligible
+        env["DOTFILES_GATE_LANE_COUNT"] = "1"
     env.update(extra)
     return env
 
@@ -125,7 +132,7 @@ def test_gate_process_itself_holds_the_lane(tmp_path: Path) -> None:
     )  # no wrapper: the labelled pid is the gate's own pid
 
 
-@pytest.mark.parametrize(("load", "lane"), [(10, "s1"), (45, "s1"), (59.9, "s1")])
+@pytest.mark.parametrize(("load", "lane"), [(10, "s1"), (45, "s1"), (130, "s1")])
 def test_first_eligible_lane_is_s1(tmp_path: Path, load: float, lane: str) -> None:
     slots = tmp_path / "slots"
     res = gate(slots, load, "--", "sh", "-c", f"ls {slots}")
@@ -133,25 +140,20 @@ def test_first_eligible_lane_is_s1(tmp_path: Path, load: float, lane: str) -> No
 
 
 @pytest.mark.parametrize(
-    ("load", "held", "expected"),
-    [
-        (25, ["s1"], "s2"),
-        (10, ["s1", "s2"], "s3"),
-        (45, ["s1"], None),
-        (25, ["s1", "s2"], None),
-        (60, [], None),
-    ],
+    ("held", "expected"),
+    [([], "s1"), (["s1"], "s2"), (["s1", "s2"], "s3"), (["s1", "s2", "s3"], None)],
 )
-def test_lane_eligibility_by_load(
-    tmp_path: Path, load: float, held: list[str], expected: str | None
+def test_lane_admission_is_by_holder_count_even_at_load_130(
+    tmp_path: Path, held: list[str], expected: str | None
 ) -> None:
+    """The owner's complaint: a nice'd build keeps the load near 130; that must not starve a gate."""
     slots = tmp_path / "slots"
     fds = [hold_lane(slots, lane) for lane in held]
     try:
         marker = tmp_path / "ran"
         res = gate(
             slots,
-            load,
+            130,
             "--timeout",
             "1",
             "--",
@@ -168,6 +170,116 @@ def test_lane_eligibility_by_load(
     finally:
         for fd in fds:
             os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("extra", "needle"),
+    [
+        ({"DOTFILES_GATE_PSI_CPU": "95"}, "cpu pressure 95.0%"),
+        ({"DOTFILES_GATE_PSI_MEM": "30"}, "memory pressure 30.0%"),
+        ({"DOTFILES_GATE_MEMPRESSURE": "4"}, "memory pressure level 4"),
+        (
+            {"DOTFILES_GATE_LOAD_PER_CORE_MAX": "5", "DOTFILES_GATE_LOAD": "60"},
+            "load per core 6.0",
+        ),
+    ],
+)
+def test_pressure_signals_block_admission_with_a_clear_reason(
+    tmp_path: Path, extra: dict[str, str], needle: str
+) -> None:
+    slots = tmp_path / "slots"
+    marker = tmp_path / "ran"
+    res = gate(slots, 5, "--timeout", "1", "--", "touch", str(marker), **extra)
+    assert res.returncode == 75 and not marker.exists()
+    assert needle in res.stderr and "Remediation" in res.stderr
+    assert "bg:heavy" in res.stderr
+
+
+def test_load_alone_never_blocks_by_default_and_psi_below_limit_admits(
+    tmp_path: Path,
+) -> None:
+    res = gate(tmp_path / "slots", 500, "--", "true", DOTFILES_GATE_PSI_CPU="89.9")
+    assert res.returncode == 0, res.stderr
+
+
+def test_waiter_status_names_signals_and_holders_and_timeout_is_bounded(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    holder = spawn(slots, 5, "--label", "agent-x", "--", "sleep", "60")
+    wait_for(
+        lambda: busy(slots / "s1.lock") and (slots / "s1.lock").stat().st_size > 0,
+        "label",
+    )
+    fds = [hold_lane(slots, "s2"), hold_lane(slots, "s3")]
+    try:
+        res = gate(
+            slots,
+            117,
+            "--",
+            "true",
+            DOTFILES_GATE_MAX_WAIT="1",
+            DOTFILES_GATE_STATUS_EVERY="0.2",
+        )
+        assert res.returncode == 75
+        assert "all lanes busy" in res.stderr
+        assert "load 117.0 (11.7/core, advisory)" in res.stderr
+        assert "s1 held by agent-x" in res.stderr
+        assert "s2 held by unknown owner" in res.stderr
+        assert res.stderr.count("waiting ") >= 2  # more than one status line
+    finally:
+        for fd in fds:
+            os.close(fd)
+        os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait(timeout=10)
+
+
+def grant_args(
+    reason: str = "lead grant: clang build holds the load",
+) -> tuple[str, ...]:
+    return ("--grant", reason)
+
+
+def test_grant_lets_gates_run_without_a_lane_is_logged_and_expires(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    fds = [hold_lane(slots, lane) for lane in ("s1", "s2", "s3")]
+    try:
+        res = gate(slots, 5, "--timeout", "1", "--", "true")
+        assert res.returncode == 75  # saturated, no grant
+        res = gate(slots, 5, *grant_args())
+        assert res.returncode == 0 and "4h" in res.stdout
+        recs = [
+            json.loads(x)
+            for x in (slots / "bypass-grants.jsonl").read_text().splitlines()
+        ]
+        assert len(recs) == 1 and recs[0]["expires_epoch"] - time.time() > 3.9 * 3600
+        marker = tmp_path / "ran"
+        res = gate(slots, 5, "--timeout", "1", "--", "touch", str(marker))
+        assert res.returncode == 0 and marker.exists()
+        assert "WITHOUT a lane" in res.stderr
+        assert "reason=lead grant" in (slots / "bypass.log").read_text()
+        assert "BYPASS GRANT" in gate(slots, 5, "--status").stdout
+        recs[0]["expires_epoch"] = time.time() - 1  # expired
+        (slots / "bypass-grants.jsonl").write_text(json.dumps(recs[0]) + "\n")
+        assert gate(slots, 5, "--timeout", "1", "--", "true").returncode == 75
+        (slots / "bypass-grants.jsonl").write_text(
+            "not json\n{}\n"
+        )  # malformed: no bypass
+        assert gate(slots, 5, "--timeout", "1", "--", "true").returncode == 75
+        gate(slots, 5, *grant_args())
+        assert gate(slots, 5, "--revoke").returncode == 0
+        assert gate(slots, 5, "--timeout", "1", "--", "true").returncode == 75
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def test_grant_needs_a_real_reason(tmp_path: Path) -> None:
+    res = gate(tmp_path / "slots", 5, "--grant", "too short")
+    assert res.returncode == 65
+    assert not (tmp_path / "slots" / "bypass-grants.jsonl").exists()
 
 
 def test_waiter_runs_after_holder_exits(tmp_path: Path) -> None:
@@ -402,10 +514,17 @@ def test_load_rechecked_after_acquire_and_ineligible_lane_released(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mod = load_module("gate_slot")
-    loads = iter(
-        [10.0, 70.0]
-    )  # eligible for the first attempt, ineligible at the recheck, then stays high
-    monkeypatch.setattr(mod, "read_load", lambda: next(loads, 70.0))
+    reasons = iter(
+        [None, "tripped"]
+    )  # open for the first attempt, tripped at the recheck, then stays tripped
+    monkeypatch.setattr(
+        mod, "blocked_reason", lambda sig=None: next(reasons, "tripped")
+    )
+    monkeypatch.setattr(
+        mod,
+        "signals",
+        lambda: {"load": 1.0, "psi_cpu": None, "psi_mem": None, "mem_level": None},
+    )
     base = tmp_path / "slots"
     base.mkdir()
     with pytest.raises(SystemExit) as exc:

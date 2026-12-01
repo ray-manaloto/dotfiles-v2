@@ -255,10 +255,29 @@ gate still runs after their launcher dies).
 - **Lanes:** `s1.lock`, `s2.lock`, `s3.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
   checkout). The default dir is never created by the task; an explicit `DOTFILES_GATE_SLOTS_DIR` is. Never unlink or
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
-- **Admission:** try `s1` when the 1-minute load is below 60, `s2` below 30, `s3` below 20 (start thresholds, not
-  calibrated), each with `flock(LOCK_EX | LOCK_NB)`. After acquiring, the load is read again; a lane that is no longer
-  eligible is closed at once, so a waiter never holds an ineligible lane. A refusal closes the descriptor and retries
-  after `DOTFILES_GATE_POLL` seconds (default 10) with 50% jitter, until `--timeout` (exit 75, the command never runs).
+- **Admission:** the holder count is the primary limit: any free lane of the three admits a gate (`flock(LOCK_EX | LOCK_NB)`).
+  The 1-minute load average is no longer a gate: it counts runnable threads whatever their nice level or QoS, so a
+  deprioritised multi-hour compiler build kept it near 130 on the 12-core Mac and starved every gate behind absolute
+  thresholds (60/30/20) that were never normalised per core (the #320 merge waited over 20 minutes). Admission is refused
+  only while a pressure signal is over its limit: Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`, 90) and
+  memory (`DOTFILES_GATE_PSI_MEM_MAX`, 25) from `/proc/pressure`, and the macOS `kern.memorystatus_vm_pressure_level`
+  (`DOTFILES_GATE_MEMLEVEL_MAX`, 4 = critical; level 2 "warn" is routine on a busy Mac). `DOTFILES_GATE_LOAD_PER_CORE_MAX`
+  opts in to a load-per-core gate. After acquiring, the signals are read again and a tripped lane is closed at once, so a
+  waiter never holds a lane while waiting. Retry after `DOTFILES_GATE_POLL` seconds (default 10) with 50% jitter.
+- **Never wait blindly:** a waiter prints, at once and then every `DOTFILES_GATE_STATUS_EVERY` seconds (60), why it waits
+  (the tripped signal or `all lanes busy`), the signal values, and what holds each lane with its age. The wait is bounded by
+  `--timeout N`, else `DOTFILES_GATE_MAX_WAIT` (default 1800 s; `0` removes the bound): on expiry the command never runs,
+  exit 75, and the message names the holders and the remediation.
+- **Deprioritise background builds:** run long compiler builds as `mise run bg:heavy -- <cmd>` (`tasks/bg/heavy`): macOS
+  `taskpolicy -c utility` plus nice 19, Linux a `systemd-run --user --scope` with minimal CPU/IO weight or `ionice -c3` plus
+  nice 19. This keeps the scheduler favouring gates; it does not lower the load average, which is why admission ignores it.
+  Measured on the Mac host at load 117: `taskpolicy -b` (strict background QoS) did not run even `echo` within 100 s, so the
+  default is the `utility` clamp (`DOTFILES_BG_QOS=background` selects the strict one for a job that may starve).
+- **Lead bypass grant:** `mise run gate:slot --grant "<reason, 20+ chars>"` (lead only, per the owner decision on #395,
+  comment 7322440255) appends a record to `<slots dir>/bypass-grants.jsonl` valid for 4 hours. While one is unexpired every
+  `gate:slot` runs its command without a lane, says so on stderr and logs the use to `<slots dir>/bypass.log`; `--status`
+  shows the grant, `--revoke` clears them, malformed or expired records never bypass. The lead reports each grant to the owner.
+  No agent issues one for itself.
 - **Hold:** the winner marks the descriptor inheritable and `exec`s the command, so no launcher stays alive and the gate
   process itself owns the lock. The kernel frees the lane when the last process holding that open file description exits,
   including after `SIGKILL`. There is no owner token, no pid check and no reaping. Killing the launcher while gate work

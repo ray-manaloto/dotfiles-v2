@@ -56,7 +56,7 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 
 - Run each heavy gate (these three, and `pr:ship` / `pr:finish`) while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
-  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view, and the Shared gate slots section of
+  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` bypass is logged and expires after 4h), and the Shared gate slots section of
   `docs/pr-shipping-protocol.md` has the protocol. Before the lead announces the cutover, `gate:slot` exits 70 on the
   default lock dir (it is created only at cutover): hold a slot in the lead's directory by hand as the spawn prompt
   says, and never point `DOTFILES_GATE_SLOTS_DIR` at that mkdir directory.
