@@ -110,7 +110,15 @@ LGTM_REQUIRED_ENV = (
 )
 # sha256 of the reviewed docker/pc-hub/otelcol/config.yaml (allowlist tuple: config fingerprint).
 OTELCOL_CONFIG_SHA256 = (
-    "6753f479f93376430dd70aaee3e2548bb5514d1c04e5b623dd74f4005a5602f3"
+    "58a11da67d6599bbe599124f756beb8bcb578d424923d0ae73993fb20a4ab6a3"
+)
+# lgtm refuses to start (exit 64) without a >= 32 character Grafana admin password, then runs the
+# image entrypoint unchanged.
+LGTM_ENTRYPOINT = (
+    "/bin/bash",
+    "-c",
+    'if (( $${#GF_SECURITY_ADMIN_PASSWORD} < 32 )); then echo "lgtm refusing to start without a '
+    'minted Grafana admin password" >&2; exit 64; fi; exec /otel-lgtm/entrypoint.sh',
 )
 OTELCOL_ALLOWED_EXPORTERS = frozenset({"otlp_http/lgtm"})
 OTELCOL_REQUIRED_TOKENS = (
@@ -135,7 +143,7 @@ PC_HUB_SERVICES = frozenset(
 # keys, values, duplicates or hardening fails until reviewed and the constant is updated.
 TELEMETRY_SERVICE_SHA256 = {
     "otelcol": "845f3134012a1a57808a089a806e31f815ba89b0c2d169989a415d2a601aaaff",
-    "lgtm": "647379b4a3f0554e56cdfa0e81c798ab0f09a80e6b9ee764e605fe0405e6f994",
+    "lgtm": "50202f3234a59401609f6852ee5f65f8c7255a4d289e9af6e21d8689e194bf86",
 }
 CADDY_TELEMETRY_BLOCK_SHA256 = {
     "handle /otel/* {": "8ccb997cc450479249ed470f11b5ee4a17b7ce28b22830d9a28af25532c571d8",
@@ -306,7 +314,13 @@ def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str
                 f"{rel}: telemetry service `{name}` command must be {spec['command']!r} (got {command!r})"
             )
         for forbidden_key in ("network_mode", "privileged", "entrypoint", "env_file"):
-            if _block_scalar(block, forbidden_key) is not None:
+            if forbidden_key == "entrypoint" and name == "lgtm":
+                if _block_list(block, "entrypoint") != list(LGTM_ENTRYPOINT):
+                    violations.append(
+                        f"{rel}: telemetry service `lgtm` entrypoint must be the reviewed password guard"
+                    )
+                continue
+            if re.search(rf"^    {forbidden_key}:", block, re.MULTILINE):
                 violations.append(
                     f"{rel}: telemetry service `{name}` must not set `{forbidden_key}`"
                 )
@@ -431,15 +445,27 @@ def _yaml_single(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+# Compatibility map from gitleaks scanner regexes to collector masking regexes. gitleaks ends several
+# token rules with a delimiter set (backtick, quote, whitespace, `;`, escaped newline or end) tuned for
+# source files; in free-form telemetry a token followed by `,` or `)` would then escape masking. The
+# collector accepts any character outside the token alphabet as the end boundary instead.
+GITLEAKS_TOKEN_SUFFIX = "(?:[\\x60'\"\\s;]|\\\\[nr]|$)"
+COLLECTOR_TOKEN_SUFFIX = "(?:[^A-Za-z0-9_\\-]|$)"
+
+
+def _collector_regex(regex: str) -> str:
+    return regex.replace(GITLEAKS_TOKEN_SUFFIX, COLLECTOR_TOKEN_SUFFIX)
+
+
 def render_otelcol_config(repo_root: Path) -> str:
     """Render docker/pc-hub/otelcol/config.yaml from the reviewed gitleaks subset."""
     subset = json.loads((repo_root / OTELCOL_SUBSET_REL).read_text(encoding="utf-8"))
     rules = subset["rules"]
     blocked = "".join(
-        f"      # gitleaks:{rule['id']}\n      - {_yaml_single(rule['regex'])}\n"
+        f"      # gitleaks:{rule['id']}\n      - {_yaml_single(_collector_regex(rule['regex']))}\n"
         for rule in rules
     )
-    combined = "|".join(f"(?:{rule['regex']})" for rule in rules)
+    combined = "|".join(f"(?:{_collector_regex(rule['regex'])})" for rule in rules)
     rx = _ottl_string(combined)
     mask = _ottl_string(OTELCOL_MASK)
 

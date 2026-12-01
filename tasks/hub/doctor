@@ -83,8 +83,11 @@ running = {line.partition("\t")[0] for line in ps_out.splitlines()}
 if running & set(allowed):
     # B2 live surface: loopback-only publishing, authenticated ingest, identity-gated Grafana.
     for name in sorted(running & set(allowed)):
-        ports = subprocess.run(["docker", "port", name], capture_output=True, text=True, check=False).stdout
-        for mapping in ports.splitlines():
+        port_res = subprocess.run(["docker", "port", name], capture_output=True, text=True, check=False)
+        if port_res.returncode != 0:
+            errs.append(f"telemetry container {name}: docker port failed (exit {port_res.returncode})")
+            continue
+        for mapping in port_res.stdout.splitlines():
             if "-> 127.0.0.1:" not in mapping:
                 errs.append(f"telemetry container {name} publishes beyond loopback: {mapping}")
     ingest = "http://127.0.0.1:8880/otel/v1/logs"

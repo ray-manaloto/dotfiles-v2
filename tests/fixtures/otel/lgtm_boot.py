@@ -38,7 +38,8 @@ import replay
 STACK = replay.REPO_ROOT / "docker" / "pc-hub"
 
 
-def lgtm_run_args(state_dir: Path, password: str) -> tuple[str, list[str]]:
+def lgtm_run_args(state_dir: Path, password: str) -> tuple[str, list[str], list[str]]:
+    """Return (image, docker run options, entrypoint args after the image) for compose `lgtm`."""
     compose = yaml.safe_load((STACK / "compose.yaml").read_text(encoding="utf-8"))
     svc = compose["services"]["lgtm"]
 
@@ -55,7 +56,9 @@ def lgtm_run_args(state_dir: Path, password: str) -> tuple[str, list[str]]:
     args += ["-e", f"GF_SECURITY_ADMIN_PASSWORD={password}"]
     for mount in svc.get("volumes", []):
         args += ["-v", expand(mount)]
-    return svc["image"], args
+    entrypoint = [expand(str(part)) for part in svc["entrypoint"]]
+    args += ["--entrypoint", entrypoint[0]]
+    return svc["image"], args, entrypoint[1:]
 
 
 def http(url: str, *, auth: tuple[str, str] | None = None) -> tuple[int, str]:
@@ -108,12 +111,20 @@ def run() -> dict:
     tag = f"pchub-lgtm-{os.getpid()}"
     state = Path(tempfile.mkdtemp(prefix="pchub-lgtm-"))
     (state / "lgtm_data").mkdir()
-    password = secrets.token_urlsafe(18)
-    image, args = lgtm_run_args(state, password)
+    password = secrets.token_urlsafe(32)
+    image, args, tail = lgtm_run_args(state, password)
+    short_image, short_args, short_tail = lgtm_run_args(state, "short-" + "pw")
     lgtm = f"{tag}-lgtm"
     checks: dict[str, bool] = {}
     report: dict = {"image": image, "checks": checks}
     try:
+        # The compose entrypoint guard refuses an unminted password before anything starts.
+        refused = replay.docker(
+            "run", "--rm", *short_args, short_image, *short_tail, check=False
+        )
+        checks["short_password_refused_exit_64"] = (
+            refused.returncode == 64 and "refusing to start" in refused.stderr
+        )
         replay.docker("network", "create", tag)
         replay.docker(
             "run",
@@ -130,6 +141,7 @@ def run() -> dict:
             "127.0.0.1::9090",
             *args,
             image,
+            *tail,
         )
         replay.start_collector(
             tag,

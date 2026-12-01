@@ -98,6 +98,20 @@ def surfaces(variant: str) -> dict[str, str]:
     out["awsspanname"] = aws_key(variant + "spanname")
     out["awsnested"] = aws_key(variant + "nested")
     out["logpem"] = pem(variant + "logpem")
+    # Token rules whose gitleaks end boundary excluded `,` and `)` (collector compat map, #288 review).
+    out["npmcomma"] = (
+        "np" + "m_" + (variant + "npmcommaa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5")[:36]
+    )
+    out["jwtparen"] = (
+        "ey"
+        + "J"
+        + variant
+        + "hbGciOiJIUzI1NiJ9xyz"
+        + ".ey"
+        + "JzdWIiOiIxMjM0NTY3ODkw"
+        + "."
+        + "SflKxwRJSMeKKF2QT4fw"
+    )
     return out
 
 
@@ -164,7 +178,10 @@ def traces_payload(sx: dict[str, str], variant: str, now_ns: int) -> dict:
                 "attributes": [kv("token.event", s(sx["eventattr"]))],
             }
         ],
-        "status": {"code": 2, "message": "failed " + sx["statusmsg"]},
+        "status": {
+            "code": 2,
+            "message": f"failed {sx['statusmsg']} (npm {sx['npmcomma']}), retry",
+        },
     }
     link_carrier = {
         "traceId": "5b8efff798038103d269b633813fc60c",
@@ -202,7 +219,9 @@ def logs_payload(sx: dict[str, str], now_ns: int) -> dict:
 
     records = [
         rec(
-            s("tool output " + sx["logbody"] + " " + BENIGN["benign_value"]),
+            s(
+                f"tool output {sx['logbody']} {BENIGN['benign_value']} (auth {sx['jwtparen']})"
+            ),
             [
                 kv("token.log", s(sx["logattr"])),
                 kv(

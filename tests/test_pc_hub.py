@@ -2023,7 +2023,7 @@ def test_three_signal_replay_masks_every_addressable_surface() -> None:
         for k, v in report["surfaces"].items()
         if k.endswith(("linkattr", "exemplarattr"))
     } == {"dropped"}
-    assert len(report["surfaces"]) == 2 * 25
+    assert len(report["surfaces"]) == 2 * 27
 
 
 @needs_docker
