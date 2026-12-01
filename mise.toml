@@ -61,6 +61,19 @@ if [ "${usage_prune_merged:-false}" = "true" ]; then set -- "$@" --prune-merged;
 exec shipkit worktree audit "$@"
 '''
 
+[tasks."pwf:landed-audit"]
+description = "Classify every main-checkout .planning plan (closed, merged-open, unmerged, unknown, carried-forward); --apply closes and archives only merged-open plans"
+usage = '''
+flag "--json" help="Print JSON instead of a table"
+flag "--apply" help="Close and archive merged-open plans through plan_close.py and set-active-plan.sh --archive (main checkout on main only); without it, preview"
+'''
+run = '''
+set --
+if [ "${usage_json:-false}" = "true" ]; then set -- "$@" --json; fi
+if [ "${usage_apply:-false}" = "true" ]; then set -- "$@" --apply; fi
+exec python3 -I -B tasks/py/plan_audit.py "$@"
+'''
+
 [tasks."doctor:bootstrap-skills"]
 description = "Check AgentsView skill installation and fallback behavior in a scratch home"
 run = "python3 -I -B tasks/py/doctor_bootstrap_skills.py"
@@ -589,6 +602,13 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
+
+# Warn-only like main-checkout-plan-pin; skips (still passes) when gh is missing or offline.
+[doctor.checks.landed-plan-open-phases]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): a main-checkout .planning plan whose PR merged still has open phases"
+run = "python3 -I -B tasks/py/doctor_checks.py landed-plan-open-phases"
+timeout = "60s"
+hint = "Run `mise run pwf:landed-audit` from the main checkout, then `--apply` to close and archive merged-open plans. Details: `mise run doctor:explain landed-plan-open-phases`."
 
 # Warn-only like main-checkout-plan-pin.
 [doctor.checks.host-dns]

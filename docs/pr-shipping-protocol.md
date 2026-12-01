@@ -177,6 +177,12 @@ ambiguous and has produced live settings without owner approval.
    (`shipkit herdr tidy --apply --cwd`); a working agent, a plain shell and the terminal running `pr:land` are never closed. Verify the
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
+   Plans that landed before `plan_close.py` existed stay open: `mise run pwf:landed-audit` (read-only, one `gh pr list`) buckets every
+   main-checkout `.planning/<PLAN_ID>` as `closed`, `merged-open`, `unmerged`, `unknown` or `carried-forward`. `merged-open` needs a MERGED PR
+   from `wt/<slug>` or `agent/<slug>` (slug = PLAN_ID minus its date prefix) merged on or after the plan date, newest for that branch, whose merge
+   commit is on `main`; a name alone, a shared slug or an unverifiable merge is `unknown`. `--apply` (main checkout, branch `main`) runs
+   `plan_close.py` and `set-active-plan.sh --archive <id> --yes` for `merged-open` plans only and skips a plan whose worktree still exists.
+   The warn-only doctor check `landed-plan-open-phases` prints a WARN for each `merged-open` plan and skips when `gh` is offline.
 
 ## Enforcement
 
