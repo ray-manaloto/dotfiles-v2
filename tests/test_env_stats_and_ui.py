@@ -681,8 +681,9 @@ def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) 
     # The wall-clock median catches blocking latency (sleeps, I/O) that CPU time cannot
     # see, but it only means something on a quiet host. Above 0.7 load per core the
     # scheduler sets the latency, so say so loudly and rely on the CPU bound alone.
+    # CI (quiet hosted runners) always enforces it, so it is the guaranteed gate.
     load = max(load_before, os.getloadavg()[0])
-    if load > 0.7 * (os.cpu_count() or 1):
+    if not os.environ.get("CI") and load > 0.7 * (os.cpu_count() or 1):
         warnings.warn(
             f"agy-statusline wall-clock assertion skipped: load {load:.1f} on "
             f"{os.cpu_count()} cores (median was {median_ms:.1f}ms)",
