@@ -46,8 +46,8 @@ if [[ -x ${shipkit_bin} ]]; then
 	"${shipkit_bin}" worktree audit --doctor --repo "${repo_root}" </dev/null | grep '^WARNING' >&2 || true
 fi
 
-# Advisory checks (reviewer-plugins-auth, main-checkout-plan-pin, native-status-coverage, landed-plan-open-phases, host-dns, stale-workaround) always pass, so print their WARN lines once.
-for advisory in reviewer-plugins-auth main-checkout-plan-pin native-status-coverage landed-plan-open-phases host-dns stale-workaround; do
+# Advisory checks (reviewer-plugins-auth, main-checkout-plan-pin, apt-snapshot-age, native-status-coverage, landed-plan-open-phases, host-dns, stale-workaround) always pass, so print their WARN lines once.
+for advisory in reviewer-plugins-auth main-checkout-plan-pin apt-snapshot-age native-status-coverage landed-plan-open-phases host-dns stale-workaround; do
 	(cd "${repo_root}" && python3 -I -B tasks/py/doctor_checks.py "${advisory}" </dev/null) | grep '^WARN' >&2 || true
 done
 # port-ledger is advisory too and lives in `ports:check --warn-only` (WARN lines are indented).
