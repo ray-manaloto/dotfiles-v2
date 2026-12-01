@@ -164,7 +164,9 @@ class Env:
                 fd = os.open(lock, os.O_RDWR)
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    if not (lock.parent / "dirty").exists():
+                    if not any(
+                        (lock.parent / n).exists() for n in ("dirty", "dirty.claimed")
+                    ):
                         return
                 except BlockingIOError:
                     pass
@@ -393,3 +395,64 @@ def test_receipt_records_how_main_ci_was_handled(lk: Env) -> None:
     assert lk.last()["ci_gate"].startswith("verified")
     assert lk.run("run").returncode == 0
     assert lk.last()["ci_gate"].startswith("not-checked")
+
+
+def test_run_refuses_a_sha_that_is_no_longer_the_tip(lk: Env) -> None:
+    old = git(lk.root, "rev-parse", "origin/main")
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "newer")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    proc = lk.run("run", "--sha", old)
+    assert proc.returncode == 75 and "moved" in proc.stderr
+    assert not lk.calls()
+    assert not (lk.state / "dotfiles-v2/lockstep/last.json").exists()
+    assert (
+        lk.run("run", "--sha", git(lk.root, "rev-parse", "origin/main")).returncode == 0
+    )
+
+
+def test_a_land_during_the_ci_wait_regates_the_newest_sha(lk: Env) -> None:
+    (lk.fake / "ci-state").write_text("running")
+    lk.run("trigger", "--sha", "a")
+    time.sleep(0.5)
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "newer")
+    new = git(lk.root, "rev-parse", "HEAD")
+    (lk.fake / f"ci-{new}").write_text("success")
+    # pr:land marks dirty first, then the ref moves: the waiting runner must drop the old wait.
+    lk.run("trigger", "--sha", new)
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lk.idle()
+    assert lk.last()["sha"] == new and lk.last()["status"] == "ok"
+    assert sum(c.endswith("pc:sync") for c in lk.calls()) == 1
+
+
+def test_subset_and_empty_runs_never_count_as_the_last_all_target_sync(lk: Env) -> None:
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert lk.last()["status"] == "ok"
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+    assert lk.run("run", "--targets", ",").returncode == 2
+
+
+def test_malformed_hold_files_hold_pc_and_never_crash(lk: Env) -> None:
+    hold = lk.state / "dotfiles-v2/lockstep/hold"
+    hold.parent.mkdir(parents=True)
+    hold.write_text(json.dumps({"targets": None, "reason": "x"}))
+    assert lk.run("hold").stdout.count("pc") >= 1
+    hold.unlink()
+    hold.mkdir()  # unreadable as a file
+    assert "HELD" in lk.run("hold").stdout
+    assert lk.run("doctor").returncode == 0
+
+
+def test_doctor_flags_a_pending_marker_without_a_runner(lk: Env) -> None:
+    state = lk.state / "dotfiles-v2/lockstep"
+    state.mkdir(parents=True)
+    (state / "dirty").write_text("1 x")
+    assert "no runner is alive" in lk.run("doctor").stdout
+
+
+def test_a_runner_crash_is_recorded_not_silent(lk: Env) -> None:
+    proc = lk.run("trigger", "--sha", "a", DOTFILES_LOCKSTEP_CI_POLL="not-a-float")
+    assert "started in the background" in proc.stdout
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "failed" and "runner crashed" in receipt["error"]

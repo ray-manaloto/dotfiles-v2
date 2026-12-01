@@ -60,6 +60,7 @@ TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
 DEFAULT_HOLD = ("pc",)
 EX_FLOOR = 5  # the guest-mise floor guard in pc:sync, container:sync and vm:sync
 EX_LEAF_LOST = 70
+EX_MOVED = 75  # `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
 KEEP_RECEIPTS = 30
 KEEP_RUNS = 10
@@ -160,14 +161,22 @@ def held_targets() -> tuple[dict[str, str], str]:
         source = "env DOTFILES_LOCKSTEP_HOLD"
     hold_file = state_dir() / "hold"
     if hold_file.exists():
-        raw = hold_file.read_text(encoding="utf-8", errors="replace").strip()
+        try:
+            raw = hold_file.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            raw = "unreadable hold file"
         names, reason = list(DEFAULT_HOLD), raw[:200]
         try:
             obj = json.loads(raw)
         except ValueError:
             obj = None
         if isinstance(obj, dict):
-            listed = [t for t in obj.get("targets", []) if t in TARGETS]
+            targets = obj.get("targets")
+            listed = (
+                [t for t in targets if t in TARGETS]
+                if isinstance(targets, list)
+                else []
+            )
             names = listed or names
             reason = str(obj.get("reason", ""))[:200]
         for name in names:
@@ -404,7 +413,11 @@ def publish_receipt(receipt: dict) -> None:
     state = state_dir()
     write_json(state / "receipts" / f"{receipt['run_id']}.json", receipt)
     write_json(state / "last.json", receipt)
-    if receipt["status"] == "ok":
+    if (
+        receipt["status"] == "ok"
+        and receipt["ref"] == "main"
+        and set(receipt["targets"]) == set(TARGETS)
+    ):  # a subset or non-main run is never "the last all-target sync"
         write_json(state / "last-success.json", receipt)
     per_target = read_json(state / "targets.json") or {}
     for name, res in receipt["targets"].items():
@@ -447,6 +460,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     ref = args.ref
     started = time.time_ns()
     sha = git(root, "rev-parse", f"origin/{ref}")
+    if args.sha and sha and sha != args.sha:
+        # The sha main CI verified is no longer the tip (a newer land moved it while this run queued): sync
+        # nothing and let the runner gate the new tip.
+        sys.stderr.write(
+            f"sync:all: origin/{ref} moved {args.sha[:12]} -> {sha[:12]} after CI was verified; not syncing\n"
+        )
+        return EX_MOVED
+    signal.signal(
+        signal.SIGTERM, lambda *_: sys.exit(143)
+    )  # run the finally that stops the leaves
     run_id = f"{started}-{(sha or 'unknown')[:12]}"
     if not sha:
         receipt = make_receipt(
@@ -466,6 +489,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         [t for t in args.targets.split(",") if t] if args.targets else list(TARGETS)
     )
     bad = [t for t in wanted if t not in TARGETS]
+    if not wanted:
+        die("no targets selected", 2)
     if bad:
         die(f"unknown target(s) {bad}; known: {', '.join(TARGETS)}", 2)
     held, _ = held_targets()
@@ -554,13 +579,13 @@ def cmd_run(args: argparse.Namespace) -> int:
 # --- main CI gate ----------------------------------------------------------------------------------------
 
 
-def ci_state(root: Path, sha: str) -> tuple[str, str]:
+def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
     """Read-only `gh api` look at main's `ci.yml` push run for exactly `sha`.
 
     Returns (state, detail): success | red | pending (no run yet, queued or running) | cancelled | unknown
     (gh failed or answered nonsense). Only `success` lets a sync proceed; every other state fails closed.
     """
-    query = f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=push&per_page=30"
+    query = f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30"
     try:
         proc = subprocess.run(
             ["gh", "api", "-X", "GET", query],
@@ -592,7 +617,7 @@ def ci_state(root: Path, sha: str) -> tuple[str, str]:
     return "red", f"ci run {run.get('id')} concluded {conclusion}"
 
 
-def ci_wait(root: Path, ref: str, gen: str | None) -> tuple[str, str, str]:
+def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
     """Wait until origin/<ref>'s CI is green. Returns (verdict, sha, detail).
 
     verdict: go (green), superseded (a newer land marked dirty: the caller reruns for the newest sha),
@@ -605,11 +630,13 @@ def ci_wait(root: Path, ref: str, gen: str | None) -> tuple[str, str, str]:
     )
     sha, state, detail = "unknown", "unknown", ""
     while True:
-        if gen is not None and read_dirty() != gen:
+        if (
+            watch_dirty and read_dirty() is not None
+        ):  # the claimed marker is gone: anything here is newer
             return "superseded", sha, "a newer land arrived while waiting for CI"
         sha = git(root, "rev-parse", f"origin/{ref}") or "unknown"
         state, detail = (
-            ci_state(root, sha)
+            ci_state(root, sha, ref)
             if sha != "unknown"
             else ("unknown", f"cannot resolve origin/{ref}")
         )
@@ -703,13 +730,16 @@ def cmd_trigger(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_once(root: Path, ref: str, gen: str | None = None) -> None:
+def run_once(root: Path, ref: str, watch_dirty: bool = False) -> bool:
+    """One gated sync attempt. Returns True when the caller must go round again (superseded or moved)."""
     ci_gate = "bypassed (DOTFILES_LOCKSTEP_REQUIRE_CI=0): main CI was NOT checked"
+    verified_sha = ""
     if os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI", "1") != "0":
-        verdict, sha, detail = ci_wait(root, ref, gen)
+        verdict, sha, detail = ci_wait(root, ref, watch_dirty)
         ci_gate = f"verified: {detail} concluded success at {sha[:12]}"
+        verified_sha = sha
         if verdict == "superseded":
-            return  # the dirty generation changed: the runner loop reruns on the newest sha
+            return True  # a newer land is pending: the runner loop gates the newest sha
         if verdict == "skip":
             started = time.time_ns()
             sys.stderr.write(f"sync:all: WARNING skipped: {detail}\n")
@@ -726,7 +756,7 @@ def run_once(root: Path, ref: str, gen: str | None = None) -> None:
                     ci_gate=f"failed: {detail}",
                 )
             )
-            return
+            return False
     use_gate, note = gate_note(root)
     inner = [
         sys.executable,
@@ -744,6 +774,8 @@ def run_once(root: Path, ref: str, gen: str | None = None) -> None:
         "slot" if use_gate else note,
         "--ci-gate",
         ci_gate,
+        "--sha",
+        verified_sha,
     ]
     argv = inner
     if use_gate:
@@ -761,6 +793,8 @@ def run_once(root: Path, ref: str, gen: str | None = None) -> None:
     before = (read_json(state_dir() / "last.json") or {}).get("run_id")
     started = time.time_ns()
     rc = subprocess.run(argv, stdin=subprocess.DEVNULL, check=False).returncode
+    if rc == EX_MOVED:
+        return True
     after = (read_json(state_dir() / "last.json") or {}).get("run_id")
     if (
         after == before
@@ -777,18 +811,52 @@ def run_once(root: Path, ref: str, gen: str | None = None) -> None:
                 error=f"sync did not run (rc={rc})",
             )
         )
+    return False
+
+
+def claimed_path() -> Path:
+    return state_dir() / "dirty.claimed"
+
+
+def claim_dirty() -> bool:
+    """Atomically take the dirty marker. A trigger landing later recreates `dirty`: no wakeup is lost."""
+    try:
+        os.replace(dirty_path(), claimed_path())
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def cmd_runner(args: argparse.Namespace) -> int:
     fd = args.lock_fd
     root = Path(args.root)
+    if (
+        claimed_path().exists() and not dirty_path().exists()
+    ):  # a previous runner died mid-run: redo it
+        with contextlib.suppress(OSError):
+            os.replace(claimed_path(), dirty_path())
     while True:
-        while (gen := read_dirty()) is not None:
-            run_once(root, args.ref, gen)
-            if (
-                read_dirty() == gen
-            ):  # a newer trigger rewrote it: leave it for one more run
-                dirty_path().unlink(missing_ok=True)
+        while claim_dirty():
+            try:
+                again = run_once(root, args.ref, watch_dirty=True)
+            except Exception as exc:
+                again = False
+                sys.stderr.write(f"sync:all: runner error: {exc!r}\n")
+                with contextlib.suppress(Exception):
+                    started = time.time_ns()
+                    publish_receipt(
+                        make_receipt(
+                            f"{started}-error", "unknown", args.ref, "land", started, {},
+                            "none", error=f"lock-step runner crashed: {exc!r}"[:500],
+                        )
+                    )  # fmt: skip
+            if again and not dirty_path().exists():
+                tmp = state_dir() / f".dirty.{os.getpid()}"
+                tmp.write_text(f"{time.time_ns()} regate\n", encoding="utf-8")
+                os.replace(tmp, dirty_path())
+            if not again:
+                claimed_path().unlink(missing_ok=True)
+        claimed_path().unlink(missing_ok=True)
         fcntl.flock(fd, fcntl.LOCK_UN)
         if read_dirty() is None:
             return 0
@@ -801,6 +869,21 @@ def cmd_runner(args: argparse.Namespace) -> int:
 # --- status and doctor -----------------------------------------------------------------------------------
 
 
+def runner_active() -> bool:
+    lock = state_dir() / "runner.lock"
+    try:
+        fd = os.open(lock, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
 def warn_lines(root: Path) -> list[str]:
     state = state_dir()
     lines: list[str] = []
@@ -808,6 +891,10 @@ def warn_lines(root: Path) -> list[str]:
     if held:
         lines.append(
             f"HELD {sorted(held)} via {source}; clear with `mise run sync:hold --off`"
+        )
+    if (dirty_path().exists() or claimed_path().exists()) and not runner_active():
+        lines.append(
+            "a lock-step sync is pending but no runner is alive; run `mise run sync:all`"
         )
     last = read_json(state / "last.json")
     if last and last.get("status") == "failed":
@@ -839,7 +926,7 @@ def warn_lines(root: Path) -> list[str]:
         lines.append(
             f"last all-target sync ({good['sha'][:12]}) is {behind} merges behind origin/main (max {max_merges})"
         )
-    if age_h > max_hours and behind != "0":
+    if age_h > max_hours and behind not in (None, "0"):
         lines.append(
             f"last all-target sync is {age_h:.1f}h old and origin/main moved (max {max_hours:g}h)"
         )
@@ -897,6 +984,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--trigger", default="manual")
     p.add_argument("--gate", default="none")
     p.add_argument("--ci-gate", default="not-checked (manual run)")
+    p.add_argument(
+        "--sha",
+        default="",
+        help="refuse to run unless origin/<ref> is exactly this sha",
+    )
     p = add("target", cmd_target)
     p.add_argument("--name", required=True, choices=TARGETS)
     p.add_argument("--ref", default="main")
