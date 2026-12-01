@@ -45,6 +45,12 @@ Before adding a service kind or relying on a plan for one, confirm its row. The 
 `native-status-coverage` (warn-only) flags a declared kind that is outside the plan and has no probe,
 or a kind missing from this table; `SERVICE_KIND_COVERAGE` in `tasks/py/doctor_checks.py` is its source.
 
+A probe counts only when one live statement in its file calls that kind's own status command (for example
+`mise bootstrap macos launchd-agents status`): comments, quoted strings, `echo`/`printf`, heredoc bodies fed to a
+non-shell, an `apply` call and another kind's status call do not count, and backslash continuations are joined. So a
+probe must spell its status call out, not build it from a shell array. A config or doc that cannot be decoded, or a
+service table of the wrong TOML type, warns instead of being read as empty.
+
 ## pitchfork at login
 
 The pitchfork supervisor runs the daily `plugins-update` cron. (Boards are hosted only on pc, as

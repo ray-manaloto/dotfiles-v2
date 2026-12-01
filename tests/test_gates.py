@@ -4154,23 +4154,78 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
     warns, _ = doc_mod.check_native_status_coverage(tmp_path)
     assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
     pf.unlink()
-    # A marker only in a comment, or only on an `apply` line, is not a status probe.
+    # Only a live statement calling this kind's own `status` counts as a probe.
     host = tmp_path / "unix/home/.config/mise/tasks/host/services"
     for text in (
         "# mise bootstrap macos launchd-agents status\n",
         "mise bootstrap macos launchd-agents apply --yes\n",
         "mise bootstrap macos launchd-agents apply --yes\n  # status\n",
+        "mise bootstrap macos launchd-agents apply --yes # bootstrap macos launchd-agents status\n",
+        # a launchd apply plus an unrelated kind's status call must still warn
+        "mise bootstrap macos launchd-agents apply --yes\nmise bootstrap services status\n",
+        "mise bootstrap macos launchd-agents apply --yes && mise bootstrap services status\n",
+        'echo "mise bootstrap macos launchd-agents status"\n',
+        'msg="mise bootstrap macos launchd-agents status"\n',
+        "cat <<EOF\nmise bootstrap macos launchd-agents status\nEOF\n",
+        'parts=("macos launchd-agents")\nmise bootstrap "${w[@]}" status\n',
+        "mise bootstrap macos launchd-agents apply --yes --status\n",
     ):
         host.write_text(text)
         warns, _ = doc_mod.check_native_status_coverage(tmp_path)
         assert [w.split("`")[1] for w in warns] == ["launchd-agent"], text
-    host.write_text('parts=("macos launchd-agents")\nmise bootstrap "${w[@]}" status\n')
-    assert doc_mod.check_native_status_coverage(tmp_path)[0] == []
-    # A wrong TOML type warns instead of crashing.
-    (mise_dir / "config.bad.toml").write_text("[bootstrap]\nservices = 1\n")
+    for text in (
+        "mise bootstrap macos launchd-agents status --missing\n",
+        "mise -C ~ bootstrap macos \\\n  launchd-agents status\n",
+        "set -e; mise bootstrap macos launchd-agents apply --yes; mise bootstrap macos launchd-agents status\n",
+        "ssh h bash -s <<'EOF'\n\tmise bootstrap macos launchd-agents status\nEOF\n",
+    ):
+        host.write_text(text)
+        assert doc_mod.check_native_status_coverage(tmp_path)[0] == [], text
+    # The pitchfork pattern a future probe registers accepts `status` / `list --json`, never a bootstrap-only call.
+    pf_re = doc_mod.PITCHFORK_STATUS_RE
+    for text in (
+        "pitchfork status\n",
+        "pitchfork list --json\n",
+        "pitchfork list -q --json\n",
+    ):
+        assert doc_mod._probe_queries_status(text, pf_re), text
+    for text in ("pitchfork list\n", "pitchfork start x\n", "mise bootstrap status\n"):
+        assert not doc_mod._probe_queries_status(text, pf_re), text
+    # A wrong TOML type is reported as unreadable config, never read as "no kinds".
+    bad = mise_dir / "config.bad.toml"
+    for toml in (
+        "bootstrap = 1\n",
+        "[bootstrap]\nservices = 1\n",
+        "[bootstrap.macos]\nlaunchd = 1\n",
+        "[bootstrap.macos.launchd]\nagents = 1\n",
+        "[bootstrap.linux.systemd]\nunits = 'x'\n",
+    ):
+        bad.write_text(toml)
+        warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+        assert len(warns) == 1 and "config.bad.toml" in warns[0], toml
+    # Undecodable bytes warn instead of crashing, in every file the check reads.
+    bad.write_bytes(b"\xff\xfe")
     warns, _ = doc_mod.check_native_status_coverage(tmp_path)
     assert len(warns) == 1 and "config.bad.toml" in warns[0]
-    (mise_dir / "config.bad.toml").unlink()
+    bad.unlink()
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    pf.write_text("daemons = 1\n")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
+    pf.write_bytes(b"\xff\xfe")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
+    pf.unlink()
+    host.write_bytes(b"\xff\xfe")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert [w.split("`")[1] for w in warns] == ["launchd-agent"]
+    host.write_text("mise bootstrap macos launchd-agents status\n")
+    doc_file = tmp_path / "docs/mise-services.md"
+    good_doc = doc_file.read_text()
+    doc_file.write_bytes(b"\xff\xfe")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert any("cannot read docs/mise-services.md" in w for w in warns)
+    doc_file.write_text(good_doc)
     # A kind absent from the table is reported, never silently accepted.
     warns, _ = doc_mod.check_native_status_coverage(
         tmp_path, {"user-service": {"plan": True}}

@@ -5463,7 +5463,7 @@ SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
         "status": "mise bootstrap macos launchd-agents status",
         "probe": (
             "unix/home/.config/mise/tasks/host/services",
-            "macos launchd-agents",
+            r"\bbootstrap\s+macos\s+launchd-agents\s+status\b",
         ),
     },
     "launchd-daemon": {
@@ -5474,7 +5474,10 @@ SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
     "systemd-unit": {
         "plan": False,
         "status": "mise bootstrap linux systemd-units status",
-        "probe": ("tasks/pc/apply-system", "bootstrap linux systemd-units status"),
+        "probe": (
+            "tasks/pc/apply-system",
+            r"\bbootstrap\s+linux\s+systemd-units\s+status\b",
+        ),
     },
     "pitchfork": {
         "plan": False,
@@ -5482,17 +5485,28 @@ SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
         "probe": None,  # host:prune lists daemons but swallows errors, so it is not a fail-closed probe
     },
 }
+# A probe is (repo file, regex); the file must hold a live statement matching the regex, so the check is kind-specific.
+# The pitchfork pattern a future probe registers (no `bootstrap`: pitchfork is outside mise bootstrap):
+PITCHFORK_STATUS_RE = r"\bpitchfork\s+(?:status\b|list\b[^;&|]*--json\b)"
 SERVICE_COVERAGE_DOC = "docs/mise-services.md"
+
+
+def _table(parent: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """The sub-table `key` of `parent`, `{}` when absent; raises TypeError when present but not a table."""
+    value = parent.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise TypeError(f"{key} is {type(value).__name__}, not a table")
+    return value
 
 
 def _collect_mise_kinds(
     data: Mapping[str, Any], where: str, found: dict[str, list[str]]
 ) -> None:
-    """Add the service kinds one parsed mise config declares; raises on a wrong TOML type."""
-    boot = data.get("bootstrap")
-    if not isinstance(boot, dict):
-        return
-    for name, entry in (boot.get("services") or {}).items():
+    """Add the service kinds one parsed mise config declares; raises TypeError on a wrong TOML type."""
+    boot = _table(data, "bootstrap")
+    for name, entry in _table(boot, "services").items():
         user = isinstance(entry, dict) and (
             entry.get("scope") == "user" or "builtin" in entry or "command" in entry
         )
@@ -5504,21 +5518,58 @@ def _collect_mise_kinds(
         ("macos", "launchd", "daemons", "launchd-daemon"),
     )
     for first, second, third, kind in nested:
-        table = ((boot.get(first) or {}).get(second) or {}).get(third) or {}
-        if isinstance(table, dict) and table:
+        table = _table(_table(_table(boot, first), second), third)
+        if table:
             found.setdefault(kind, []).extend(f"{where}:{n}" for n in table)
 
 
-def _probe_queries_status(text: str, marker: str) -> bool:
-    """True when live (non-comment) lines hold the marker and a `bootstrap ... status` call, not only `apply`."""
-    live = [
-        line
-        for line in text.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
-    if not any(marker in line for line in live):
-        return False
-    return any("bootstrap" in line and re.search(r"\bstatus\b", line) for line in live)
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\1")
+_SHELL_WORD_RE = re.compile(r"\b(?:bash|zsh|dash|ksh|sh)\b")
+_QUOTED_RE = re.compile(r"\"[^\"]*\"|'[^']*'")
+_INLINE_COMMENT_RE = re.compile(r"(?:^|\s)#.*$")
+
+
+def _live_statements(text: str) -> list[str]:
+    """Shell statements of `text` that can run: continuations joined; comments, quoted strings, echo/printf and
+    heredoc bodies fed to a non-shell (`cat <<EOF`) dropped; a body fed to a shell (`ssh ... bash -s <<'EOF'`) is code."""
+    joined: list[str] = []
+    carry = ""
+    for raw in text.splitlines():
+        line = carry + raw
+        carry = ""
+        if line.endswith("\\"):
+            carry = line[:-1] + " "
+            continue
+        joined.append(line)
+    if carry:
+        joined.append(carry)
+    statements: list[str] = []
+    heredoc_end: str | None = None
+    heredoc_is_code = False
+    for line in joined:
+        if heredoc_end is not None:
+            if line.strip() == heredoc_end:
+                heredoc_end = None
+                continue
+            if not heredoc_is_code:
+                continue
+            line = line.lstrip("\t")
+        code = _INLINE_COMMENT_RE.sub("", line)
+        if heredoc_end is None and (match := _HEREDOC_RE.search(code)):
+            heredoc_end = match.group(2)
+            heredoc_is_code = bool(_SHELL_WORD_RE.search(code[: match.start()]))
+        code = _QUOTED_RE.sub('""', code)
+        for part in re.split(r"[;&|]+", code):
+            words = part.split()
+            if words and words[0] not in ("echo", "printf"):
+                statements.append(" ".join(words))
+    return statements
+
+
+def _probe_queries_status(text: str, pattern: str) -> bool:
+    """True when one live statement of `text` matches the kind's status-call `pattern` (an `apply` or another kind's call does not)."""
+    regex = re.compile(pattern)
+    return any(regex.search(statement) for statement in _live_statements(text))
 
 
 def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
@@ -5531,7 +5582,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
     for path in paths:
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError:
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
             found.setdefault("unreadable-config", []).append(path.name)
             continue
         where = (
@@ -5539,26 +5590,26 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
         )
         try:
             _collect_mise_kinds(data, where, found)
-        except AttributeError, TypeError:
-            # A wrong TOML type (e.g. `services = 1`) must not crash the doctor or hide the file.
+        except TypeError:
+            # A wrong TOML type (e.g. `services = 1`) is reported, never read as "no services".
             found.setdefault("unreadable-config", []).append(path.name)
     pitchfork = repo_root / "unix/home/.config/pitchfork/config.toml"
     try:
         pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
     except FileNotFoundError:
         pf_data = {}  # the optional pitchfork config may be absent
-    except OSError, tomllib.TOMLDecodeError:
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
         pf_data = {}
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     try:
-        for name, daemon in (pf_data.get("daemons") or {}).items():
+        for name, daemon in _table(pf_data, "daemons").items():
             if isinstance(daemon, dict) and (
                 daemon.get("boot_start") or daemon.get("cron")
             ):
                 found.setdefault("pitchfork", []).append(
                     f"pitchfork/config.toml:{name}"
                 )
-    except AttributeError, TypeError:
+    except TypeError:
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     return found
 
@@ -5572,12 +5623,12 @@ def check_native_status_coverage(
     declared = _declared_service_kinds(repo_root)
     try:
         doc = (repo_root / SERVICE_COVERAGE_DOC).read_text(encoding="utf-8")
-    except OSError:
+    except OSError, UnicodeDecodeError:
         doc = ""
     warnings: list[str] = []
     for bad in declared.pop("unreadable-config", []):
         warnings.append(
-            f"native-status-coverage: cannot read or parse {bad}, so its services are unchecked"
+            f"native-status-coverage: cannot read, parse or validate {bad}, so its services are unchecked"
         )
     if not doc:
         warnings.append(f"native-status-coverage: cannot read {SERVICE_COVERAGE_DOC}")
@@ -5604,7 +5655,7 @@ def check_native_status_coverage(
                 covered = _probe_queries_status(
                     (repo_root / probe[0]).read_text(encoding="utf-8"), probe[1]
                 )
-            except OSError:
+            except OSError, UnicodeDecodeError:
                 covered = False
         if not covered:
             warnings.append(
