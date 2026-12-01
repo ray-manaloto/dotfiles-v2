@@ -111,6 +111,8 @@ def flatten(value: dict[str, Any], prefix: str = "") -> dict[str, Any]:
 
 
 def enc(value: Any) -> dict:
+    if isinstance(value, bytes):
+        return {"bytesValue": base64.b64encode(value).decode()}
     if isinstance(value, bool):
         return {"boolValue": value}
     if isinstance(value, str):
@@ -359,6 +361,9 @@ def expected(signal: str, rec: dict, sec: Secrets) -> dict:
     """What the collector must store for `rec`: flattened attribute maps, every string masked."""
 
     def m(value: Any) -> Any:
+        if isinstance(value, bytes):
+            # A bytes log body is decoded as UTF-8 (invalid bytes become U+FFFD) and then masked.
+            return sec.mask(value.decode("utf-8", errors="replace"))
         if isinstance(value, str):
             return sec.mask(value)
         if isinstance(value, list):
@@ -604,6 +609,12 @@ def build_cases(variant: str) -> tuple[list[Case], Secrets]:
         {
             "body-string": lambda r, t, s: logitem(r).update(
                 body=f"tool output {s()} {PLAIN} ctl-{t}"
+            ),
+            "body-bytes": lambda r, t, s: logitem(r).update(
+                body=f"pre-{t} {s()} post-{t}".encode()
+            ),
+            "body-bytes-binary": lambda r, t, s: logitem(r).update(
+                body=b"\xff\xfe" + t.encode() + b" " + s().encode() + b"\x80\x81"
             ),
             "body-pem": lambda r, t, s: logitem(r).update(
                 body=f"pre-{t}\n{s('pem')}\npost-{t}"
