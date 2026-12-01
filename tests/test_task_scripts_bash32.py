@@ -3,7 +3,7 @@
 On macOS `/bin/bash` is 3.2, which still tracks an apostrophe inside a comment in a quoted
 heredoc nested in `$(...)` and fails `-n` with "unexpected EOF while looking for matching".
 On Linux CI `/bin/bash` is 5.x and accepts it, so this guard only bites on macOS, where the
-local `hk check --all` and `pr:ship` gates run. Red on main's `tasks/hub/doctor` (PR #357).
+local `hk check --all` and `pr:ship` gates run. It caught the PR #357 regression in `tasks/hub/doctor`.
 """
 
 from __future__ import annotations
