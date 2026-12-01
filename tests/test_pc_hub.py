@@ -2240,12 +2240,21 @@ def _docker(
     )
 
 
-def _otelcol_validate(cfg: Path, token: str) -> subprocess.CompletedProcess[str]:
+def _otelcol_validate(
+    cfg: Path, token: str | None, tmp_dir: Path
+) -> subprocess.CompletedProcess[str]:
+    """Validate a collector config; `token` is mounted as the ingest token file (None = no file)."""
+    mounts: list[str] = []
+    if token is not None:
+        token_file = tmp_dir / "otel_ingest_token"
+        token_file.unlink(missing_ok=True)
+        token_file.write_text(token, encoding="utf-8")
+        token_file.chmod(0o444)
+        mounts = ["-v", f"{token_file}:/run/secrets/otel_ingest_token:ro"]
     return _docker(
         "run",
         "--rm",
-        "-e",
-        f"PC_HUB_OTEL_INGEST_TOKEN={token}",
+        *mounts,
         "-v",
         f"{cfg}:/etc/otelcol/config.yaml:ro",
         OTELCOL_IMAGE,
@@ -2296,13 +2305,10 @@ def test_pinned_images_validate_packaged_inputs(tmp_path: Path) -> None:
         "caddyfile",
     )
     assert caddy.returncode == 0, caddy.stderr[-500:]
-    good = _otelcol_validate(stack / "otelcol" / "config.yaml", token)
+    good = _otelcol_validate(stack / "otelcol" / "config.yaml", token, tmp_path)
     assert good.returncode == 0, good.stderr[-500:]
-    missing_cred = _otelcol_validate(stack / "otelcol" / "config.yaml", "")
-    assert (
-        missing_cred.returncode != 0
-        and "no bearer token provided" in missing_cred.stderr
-    )
+    # `validate` does not read the token file: a missing or empty file fails closed at start
+    # (telemetry-guard + the lgtm_boot fixture), not at config validation.
     base = (stack / "otelcol" / "config.yaml").read_text(encoding="utf-8")
     bad_regex = tmp_path / "bad-regex.yaml"
     regex_line = "      - ghp_[0-9a-zA-Z]{36}\n"
@@ -2311,7 +2317,7 @@ def test_pinned_images_validate_packaged_inputs(tmp_path: Path) -> None:
         base.replace(regex_line, "      - ghp_[0-9a-zA-Z{36}\n", 1),
         encoding="utf-8",
     )
-    res = _otelcol_validate(bad_regex, token)
+    res = _otelcol_validate(bad_regex, token, tmp_path)
     assert res.returncode != 0 and "error parsing regexp" in res.stderr
     bad_endpoint = tmp_path / "bad-endpoint.yaml"
     bad_endpoint.write_text(
@@ -2320,7 +2326,7 @@ def test_pinned_images_validate_packaged_inputs(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    res = _otelcol_validate(bad_endpoint, token)
+    res = _otelcol_validate(bad_endpoint, token, tmp_path)
     assert res.returncode != 0 and "endpoint must be a valid URL" in res.stderr
 
 
