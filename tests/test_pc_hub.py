@@ -1302,10 +1302,10 @@ def test_vb_wrapper_rate_limits_captures(tmp_path: Path) -> None:
 def test_vb_wrapper_capture_never_delays_the_caller(tmp_path: Path) -> None:
     entry, env, log = _capture_fixture(tmp_path, "exit 1", vm=True)
     slow = Path(env["VB_TAILSCALE_BIN"])
-    # Only netcheck is slow (3s), so the background capture still lands well inside the wait.
+    # Only netcheck is slow (6s), so the background capture still lands well inside the wait.
     stub = slow.read_text(encoding="utf-8")
     assert "netcheck) printf" in stub
-    slow.write_text(stub.replace("netcheck) printf", "netcheck) sleep 3; printf"))
+    slow.write_text(stub.replace("netcheck) printf", "netcheck) sleep 6; printf"))
     t0 = time.monotonic()
     # Inside $(...): the substitution must not wait for the background netcheck.
     res = subprocess.run(
@@ -1315,7 +1315,8 @@ def test_vb_wrapper_capture_never_delays_the_caller(tmp_path: Path) -> None:
         text=True,
     )
     assert res.stdout.strip() == "rc=1"
-    assert time.monotonic() - t0 < 2.0
+    # Well under the stub sleep (no waiting) yet 4s above a normal run; the log lands inside the 10s _log_lines wait.
+    assert time.monotonic() - t0 < 4.0
     assert len(_log_lines(log)) == 1
 
 
