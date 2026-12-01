@@ -32,6 +32,7 @@ import random
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -271,10 +272,17 @@ def exec_gate(cmd: list[str], lane: str, fd: int) -> None:
     env = {k: v for k, v in os.environ.items() if k not in CONSUMED_ENV}
     env[HELD_ENV] = f"{lane}:{fd}"
     os.set_inheritable(fd, True)
+    # Python ignores these at startup and an ignored signal survives exec; the gate must see the defaults.
+    for name in ("SIGPIPE", "SIGXFSZ"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_DFL)
     try:
         os.execvpe(cmd[0], cmd, env)
     except OSError as exc:
-        die(126, f"cannot exec {cmd[0]}: {exc}")
+        die(
+            127 if isinstance(exc, FileNotFoundError) else 126,
+            f"cannot exec {cmd[0]}: {exc}",
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

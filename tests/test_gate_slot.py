@@ -568,3 +568,9 @@ def test_mise_double_dash_passes_flags_and_quoted_args_end_to_end(
     )
     assert out.read_text() == "a b|it's", res.stderr
     assert res.returncode == 3, res.stderr
+
+
+def test_gate_runs_with_default_sigpipe_not_ignored(tmp_path: Path) -> None:
+    res = gate(tmp_path / "slots", 5, "--", "sh", "-c", "yes | head -1 >/dev/null")
+    assert res.returncode == 0, res.stderr
+    assert "Broken pipe" not in res.stderr, res.stderr

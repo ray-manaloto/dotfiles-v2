@@ -199,7 +199,8 @@ gate still runs after their launcher dies).
   including after `SIGKILL`. There is no owner token, no pid check and no reaping. Killing the launcher while gate work
   is still running keeps the lane busy for exactly as long as any inheriting descendant lives.
 - **Fail closed (exit 70):** an unreadable or non-finite load, a missing or inaccessible lock dir, or any open/flock error
-  other than "busy". A command that is not found exits 127 before taking a lane.
+  other than "busy". A command that is not found exits 127 before taking a lane (a late exec failure: 127 not found, 126 not executable);
+  a usage error exits 64 and a timeout 75.
 - **Status:** `mise run gate:slot --status` takes no lane and writes nothing (it never creates the lock dir): each lane is probed with a non-blocking shared `flock`, so
   busy/free is the kernel's answer. The one-line label in the lock file (pid, who, start time, command) is advisory: a busy
   lane without one prints `held, owner unknown`, a label on a free lane is ignored, and holder pids come from `lsof` (`--status` says so when `lsof` is missing or fails). A probe holds a shared lock for microseconds, so a concurrent acquirer can see a free lane as busy once; it falls to the next lane or retries after the poll, never over-admits.
