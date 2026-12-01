@@ -90,14 +90,20 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
    `acu-trial`, docker, CDI, anything new) is runner-affecting: it is refused unless
    `--allow-runner-change` is passed, and then the task checks every `pc-x86-*` runner container for a
    `Runner.Worker` process, twice (preview and right before applying), and refuses (exit 5) while any
-   slot runs a job, `docker ps` fails, or active slot units have no matching container. A classifier
+   slot runs a job, `docker ps` or the unit inventory fails, or any single active slot unit has no matching
+   container (matched per slot, `pc-x86-<slot>-<timestamp>`). After the recheck the task stops every active
+   `gha-slot@*` unit (bounded 90 s) to close job admission and starts them again on every exit path (exit 7 if one
+   does not come back). Residual risk: `gha-slot` has no maintenance hook, so a job accepted between the final idle
+   check and the stop completing is cancelled by the stop; it never runs beside the apply. A classifier
    crash or unknown exit code also refuses (exit 6).
 4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
    `--only services,firewall`. Files do not notify services, so the task itself runs
    `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). It never restarts `gha-slot@*`,
-   `gha-fence` or the cooling units.
-5. It compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
+   (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). Restarts are queued in
+   `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
+   queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
+   succeeds. It never restarts `gha-fence` or the cooling units.
+5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
 
 ## Disk health
