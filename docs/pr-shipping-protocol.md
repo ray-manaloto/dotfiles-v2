@@ -200,9 +200,9 @@ gate still runs after their launcher dies).
   is still running keeps the lane busy for exactly as long as any inheriting descendant lives.
 - **Fail closed (exit 70):** an unreadable or non-finite load, a missing or inaccessible lock dir, or any open/flock error
   other than "busy". A command that is not found exits 127 before taking a lane.
-- **Status:** `mise run gate:slot --status` is read-only: each lane is probed with a non-blocking shared `flock`, so
+- **Status:** `mise run gate:slot --status` takes no lane and writes nothing (it never creates the lock dir): each lane is probed with a non-blocking shared `flock`, so
   busy/free is the kernel's answer. The one-line label in the lock file (pid, who, start time, command) is advisory: a busy
-  lane without one prints `held, owner unknown`, a label on a free lane is ignored, and holder pids come from `lsof`.
+  lane without one prints `held, owner unknown`, a label on a free lane is ignored, and holder pids come from `lsof` (`--status` says so when `lsof` is missing or fails). A probe holds a shared lock for microseconds, so a concurrent acquirer can see a free lane as busy once; it falls to the next lane or retries after the poll, never over-admits.
 - **Nested calls:** the outer holder exports `DOTFILES_GATE_HELD=<lane>:<fd>`. An inner `gate:slot` is admitted only when
   that fd is open on the lane's lock inode (same device and inode) and a non-blocking `flock` on it succeeds, so it
   really is the holder. An environment marker alone never admits a job; a stale marker is dropped and a lane is

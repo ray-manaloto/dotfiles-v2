@@ -9,6 +9,7 @@ import contextlib
 import fcntl
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -494,3 +495,76 @@ def test_kill_probe_is_red_on_the_old_mkdir_design() -> None:
     assert res.returncode == 1, (
         "the probe must still fail on the mkdir design it replaced"
     )
+    assert "stale lane" in res.stderr, res.stderr  # the right violation, not a crash
+
+
+def test_status_does_not_create_an_explicit_missing_dir(tmp_path: Path) -> None:
+    slots = tmp_path / "never"
+    res = gate(slots, 5, "--status")
+    assert res.returncode == 70
+    assert not slots.exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "extra"),
+    [
+        (("--timeout", "-1", "--", "true"), {}),
+        (("--timeout", "nan", "--", "true"), {}),
+        (("--cmd-string", "'unterminated"), {}),
+        (("--", "true"), {"DOTFILES_GATE_POLL": "garbage"}),
+        (("--", "true"), {"DOTFILES_GATE_POLL": "0"}),
+        (("--", "true"), {"DOTFILES_GATE_POLL": "-3"}),
+    ],
+)
+def test_bad_arguments_exit_64(
+    tmp_path: Path, args: tuple[str, ...], extra: dict[str, str]
+) -> None:
+    res = gate(tmp_path / "slots", 5, *args, **extra)
+    assert res.returncode == 64, res.stderr
+
+
+def test_status_says_when_holder_pids_are_unavailable(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    fd = hold_lane(slots, "s1")
+    try:
+        res = gate(slots, 5, "--status", PATH="/nonexistent")
+        assert res.returncode == 0, res.stderr
+        assert "holder pids unavailable" in res.stdout
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.skipif(shutil.which("mise") is None, reason="mise not installed")
+def test_mise_double_dash_passes_flags_and_quoted_args_end_to_end(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "out"
+    script = f'printf \'%s|%s\' "$1" "$2" > {out}; exit 3'
+    res = subprocess.run(
+        [
+            "mise",
+            "run",
+            "gate:slot",
+            "--timeout",
+            "5",
+            "--label",
+            "e2e",
+            "--",
+            "sh",
+            "-c",
+            script,
+            "x",
+            "a b",
+            "it's",
+        ],
+        env=env_for(tmp_path / "slots", 5, MISE_YES="1"),
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert out.read_text() == "a b|it's", res.stderr
+    assert res.returncode == 3, res.stderr

@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 LANES = (("s1", 60.0), ("s2", 30.0), ("s3", 20.0))
 HELD_ENV = "DOTFILES_GATE_HELD"
@@ -73,10 +74,10 @@ def read_load() -> float:
     return load
 
 
-def lock_dir() -> Path:
+def lock_dir(create: bool = True) -> Path:
     explicit = os.environ.get("DOTFILES_GATE_SLOTS_DIR", "")
     path = Path(explicit or DEFAULT_DIR).expanduser()
-    if explicit:
+    if explicit and create:
         try:
             path.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -179,9 +180,10 @@ def nested_fd(base: Path) -> tuple[str, int] | None:
     return lane, fd
 
 
-def holder_pids(path: Path) -> str:
+def holder_pids(path: Path) -> str | None:
+    """Holder pids from lsof; None when lsof is missing or fails (--status says so, never silent)."""
     if shutil.which("lsof") is None:
-        return ""
+        return None
     try:
         res = subprocess.run(
             ["lsof", "-t", "--", str(path)],
@@ -191,12 +193,10 @@ def holder_pids(path: Path) -> str:
             check=False,
         )
     except OSError, subprocess.SubprocessError:
-        return ""
-    return (
-        " ".join(sorted(set(res.stdout.split()), key=int))
-        if res.returncode == 0
-        else ""
-    )
+        return None
+    if res.returncode not in (0, 1):  # lsof exits 1 when nothing matches
+        return None
+    return " ".join(sorted(set(res.stdout.split()), key=int))
 
 
 def lane_state(path: Path) -> tuple[bool, str]:
@@ -231,21 +231,34 @@ def status(base: Path) -> int:
         who = clean(label, 300) if label else "held, owner unknown"
         out(
             f"{lane} (load<{cap:g}): busy {who}"
-            + (f" [open by pids {pids}]" if pids else "")
+            + (
+                " [holder pids unavailable: lsof missing or failed]"
+                if pids is None
+                else f" [open by pids {pids}]"
+                if pids
+                else ""
+            )
         )
     return 0
 
 
+class UsageParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:  # EX_USAGE (64), not argparse's 2
+        self.exit(EX_USAGE, f"gate:slot: {message}\n")
+
+
 def parse(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="gate_slot.py", add_help=True)
+    parser = UsageParser(prog="gate_slot.py", add_help=True)
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--timeout", type=float, default=None)
     parser.add_argument("--label", default="")
     parser.add_argument("--cmd-string", default="")
     parser.add_argument("cmd", nargs="*")
     args = parser.parse_args(argv)
-    if args.timeout is not None and args.timeout < 0:
-        parser.error("--timeout must not be negative")
+    if args.timeout is not None and not (
+        math.isfinite(args.timeout) and args.timeout >= 0
+    ):
+        parser.error("--timeout must be a finite number >= 0")
     if args.cmd_string:
         try:
             args.cmd = shlex.split(args.cmd_string)
@@ -266,7 +279,7 @@ def exec_gate(cmd: list[str], lane: str, fd: int) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
-    base = lock_dir()
+    base = lock_dir(create=not args.status)
     if args.status:
         return status(base)
     if not args.cmd:
@@ -284,7 +297,12 @@ def main(argv: list[str] | None = None) -> int:
             "gate:slot: ignoring a stale DOTFILES_GATE_HELD marker (no matching open lock); acquiring\n"
         )
     deadline = None if args.timeout is None else time.monotonic() + args.timeout
-    poll = float(os.environ.get("DOTFILES_GATE_POLL", "10") or "10")
+    try:
+        poll = float(os.environ.get("DOTFILES_GATE_POLL", "10") or "10")
+    except ValueError:
+        poll = -1.0
+    if not (math.isfinite(poll) and poll > 0):
+        die(EX_USAGE, "DOTFILES_GATE_POLL must be a finite number > 0")
     try:
         lane, fd = acquire(base, deadline, poll)
     except KeyboardInterrupt:

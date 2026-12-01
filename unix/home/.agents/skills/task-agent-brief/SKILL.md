@@ -54,8 +54,9 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 - Run each heavy gate (these three, and `pr:ship` / `pr:finish`) while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
   lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view, and the Shared gate slots section of
-  `docs/pr-shipping-protocol.md` has the protocol. Until the lead announces the cutover, keep using the lead's slot
-  directory by hand as the spawn prompt says.
+  `docs/pr-shipping-protocol.md` has the protocol. Before the lead announces the cutover, `gate:slot` exits 70 on the
+  default lock dir (it is created only at cutover): hold a slot in the lead's directory by hand as the spawn prompt
+  says, and never point `DOTFILES_GATE_SLOTS_DIR` at that mkdir directory.
 - `mise run gate:slot -- hk check --all`, then read its exit code.
 - `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise run gate:slot -- mise doctor project </dev/null`.
 - `MISE_YES=1 mise run gate:slot -- mise run py:test </dev/null`.

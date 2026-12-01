@@ -6,9 +6,10 @@ Both scenarios pin the load at 45 so only lane s1 is eligible, use a temp lock d
 implementation as the contender (`--timeout N -- true`, judged by its exit code).
 
 * A: SIGKILL the holder and its child (the whole process group). A contender must get in within seconds, so no stale
-  lane remains. The old mkdir design leaves `s1/` behind forever, so the contender times out (exit 75): that is the red.
+  lane remains. The mkdir design (tests/fixtures/gate-slot-mkdir-v1) leaves `s1/` behind forever after a SIGKILL
+  and the contender times out (exit 75): that is the red.
 * B: SIGKILL only the launcher while its child keeps running. The lane must stay busy (contender exits 75) until the
-  child is gone, then free.
+  child is gone, then free (the mkdir design is stuck busy forever here too).
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ def env_for(slots: Path, cmd: str, timeout: int | None) -> dict[str, str]:
     env.update(
         DOTFILES_GATE_SLOTS_DIR=str(slots),
         DOTFILES_GATE_LOAD="45",
-        DOTFILES_GATE_POLL="0.2",
+        DOTFILES_GATE_POLL="1",  # an integer: the old bash design only does integer arithmetic
         usage_cmd=cmd,
     )
     if timeout is not None:
