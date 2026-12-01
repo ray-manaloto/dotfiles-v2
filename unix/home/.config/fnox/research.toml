@@ -7,6 +7,22 @@ import = ["./config.toml", "./shared.toml"]
 
 [proxy]
 egress = "strict"
+# Keyless hosts last30days fetches with no credential (scripts/lib: github.py, reddit_listing.py,
+# reddit_arctic.py, hackernews.py, polymarket.py; YouTube via yt-dlp). Without them strict egress refuses
+# the CONNECT ("Tunnel connection failed: 403 Forbidden") and each route silently returns 0 results.
+# Accepted risk: allow_domains is a host-level CONNECT exception, so it cannot limit methods or paths;
+# a process under this profile can send data to these hosts. This profile holds no credential for any
+# of them, so it can only act anonymously there. Every other host stays refused; credentials still go
+# only to the rules below.
+allow_domains = [
+  "api.github.com",
+  "www.reddit.com",
+  "arctic-shift.photon-reddit.com",
+  "hn.algolia.com",
+  "hacker-news.firebaseio.com",
+  "gamma-api.polymarket.com",
+  "www.youtube.com",
+]
 rules = [
   { secret = "CONTEXT7_API_KEY", domain = "context7.com", header = "authorization", placeholder = "fnox-placeholder-context7-mcp" },
   { secret = "EXA_API_KEY", domain = "api.exa.ai", header = "x-api-key", placeholder = "fnox-placeholder-exa-mcp" },
