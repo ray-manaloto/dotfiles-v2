@@ -716,6 +716,7 @@ def test_review_already_recorded_is_not_recorded_twice(tmp_path):
             {
                 "plan_key": str(plan.resolve()),
                 "plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+                "outcome": "no_new_proposals",
             }
         ],
     )
@@ -726,24 +727,24 @@ def test_review_already_recorded_is_not_recorded_twice(tmp_path):
     assert "pr merge" in f.log() and "pr:land" in f.log()
 
 
-def test_owing_learn_marker_does_not_count_as_a_recorded_review(tmp_path):
+@pytest.mark.parametrize(
+    ("outcome", "already"),
+    [("owing_learn", False), (None, False), ("applied", True), ("proposed", True)],
+)
+def test_only_finished_reviews_count_as_recorded(tmp_path, outcome, already):
     f = make_fx(tmp_path)
     plan = f.wt / ".planning/PID/task_plan.md"
-    seed_ledger(
-        f,
-        "reviews.jsonl",
-        [
-            {
-                "plan_key": str(plan.resolve()),
-                "plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
-                "outcome": "owing_learn",
-            }
-        ],
-    )
+    row = {
+        "plan_key": str(plan.resolve()),
+        "plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+    }
+    if outcome is not None:
+        row["outcome"] = outcome
+    seed_ledger(f, "reviews.jsonl", [row])
     r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
-    assert "already recorded" not in r.stdout
-    assert "learn:record-review" in f.log()
+    assert ("already recorded" in r.stdout) is already
+    assert ("learn:record-review" in f.log()) is not already
 
 
 def test_edited_plan_is_a_new_review(tmp_path):
@@ -899,6 +900,7 @@ def test_recorded_review_still_creates_supplied_proposals(tmp_path):
             {
                 "plan_key": str(plan.resolve()),
                 "plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+                "outcome": "proposed",
             }
         ],
     )

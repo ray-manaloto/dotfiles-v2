@@ -670,16 +670,17 @@ def read_jsonl(path: Path) -> list:
     return rows
 
 
-# Hook-written markers that a review is still owed; they are not reviews, so they must not
-# suppress recording one (pr:land then refused: "no post-task-learn review recorded").
-NOT_A_REVIEW = frozenset({"owing_learn"})
+# Outcomes that are a finished review. Mirrors shipkit's is_done_outcome (src/lib/learn.cpp:27),
+# which pr:land uses. A hook-written owing_learn marker, or a row with no outcome, is not a review
+# and must not suppress recording one (pr:land then refused: "no post-task-learn review recorded").
+DONE_OUTCOMES = frozenset({"proposed", "no_new_proposals", "applied"})
 
 
 def review_already_recorded(plan_key: str, plan_sha: str) -> bool:
     return any(
         r.get("plan_key") == plan_key
         and r.get("plan_sha256") == plan_sha
-        and r.get("outcome") not in NOT_A_REVIEW
+        and r.get("outcome") in DONE_OUTCOMES
         for r in read_jsonl(state_dir() / "reviews.jsonl")
     )
 
