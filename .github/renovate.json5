@@ -107,6 +107,30 @@
     },
     {
       customType: "regex",
+      description: "Updates commit-pinned hook-bearing Codex marketplaces (owner/repo@<sha>) in reviewer-plugins.json; a bump re-prompts Codex hook approval once, as a reviewed diff",
+      managerFilePatterns: [
+        "/(^|/)unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
+      ],
+      datasourceTemplate: "git-refs",
+      packageNameTemplate: "https://github.com/{{{depName}}}",
+      matchStrings: [
+        '"(?<depName>microsoft/TokenEconomizer|repowise-dev/repowise)@(?<currentDigest>[a-f0-9]{40})"',
+      ],
+      currentValueTemplate: "main",
+    },
+    {
+      customType: "regex",
+      description: "Updates the commit-pinned planning-with-files Codex marketplace (default branch master)",
+      managerFilePatterns: [
+        "/(^|/)unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
+      ],
+      datasourceTemplate: "git-refs",
+      packageNameTemplate: "https://github.com/{{{depName}}}",
+      matchStrings: ['"(?<depName>OthmanAdi/planning-with-files)@(?<currentDigest>[a-f0-9]{40})"'],
+      currentValueTemplate: "master",
+    },
+    {
+      customType: "regex",
       description: "Updates the commit-pinned ray-manaloto/hk-config preset imports in hk.pkl (the preset's own manager only matches v-tag URLs)",
       managerFilePatterns: ["/(^|/)hk\\.pkl$/"],
       datasourceTemplate: "git-refs",
