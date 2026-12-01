@@ -1,0 +1,469 @@
+"""Fleet registry, drift (fleet:status) and reclaim (host:reclaim) with a fake command runner."""
+
+from __future__ import annotations
+
+import json
+from collections import namedtuple
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from dotfiles_py.generated.fleet_registry_schema import (
+    FleetHost,
+    FleetKind,
+    FleetLifecycle,
+)
+from dotfiles_py.generated.fleet_status_schema import FleetDiskLevel, FleetDrift
+from dotfiles_py.generated.host_reclaim_schema import (
+    HostReclaimResponse,
+    ReclaimSource,
+    ReclaimStatus,
+)
+from fleet import cli, core, reclaim
+
+NOW = datetime(2026, 12, 1, 22, 0, tzinfo=UTC)
+OLD = "2026-10-01 10:00:00 -0600 CST"
+NEW = "2026-11-30 10:00:00 -0600 CST"
+Usage = namedtuple("Usage", "total used free")
+
+
+def jl(*rows: dict) -> str:
+    return "\n".join(json.dumps(r) for r in rows) + "\n"
+
+
+class FakeRunner:
+    """Maps a command-line substring to (rc, stdout, stderr); records every call."""
+
+    def __init__(self, table: dict[str, tuple[int, str, str]]) -> None:
+        self.table = table
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: Sequence[str], timeout: float) -> tuple[int, str, str]:
+        del timeout
+        self.calls.append(list(argv))
+        line = " ".join(argv)
+        for key in sorted(self.table, key=len, reverse=True):
+            if key in line:
+                return self.table[key]
+        return 127, "", f"unexpected command: {line}"
+
+
+@pytest.fixture
+def registry():
+    return core.load_registry()
+
+
+def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str, str]]:
+    table = {
+        "version --format json": (0, "{}", ""),
+        "ps -a --format json": (
+            0,
+            jl(
+                {
+                    "Names": "dotfiles-v2",
+                    "State": "running",
+                    "Image": "dotfiles-v2:dev",
+                    "CreatedAt": OLD,
+                },
+                {
+                    "Names": "old-probe",
+                    "State": "exited",
+                    "Image": "abc123",
+                    "CreatedAt": OLD,
+                },
+                {
+                    "Names": "fresh-probe",
+                    "State": "exited",
+                    "Image": "abc123",
+                    "CreatedAt": NEW,
+                },
+                {
+                    "Names": "rogue",
+                    "State": "running",
+                    "Image": "rogue:1",
+                    "CreatedAt": OLD,
+                },
+            ),
+            "",
+        ),
+        "volume ls --filter dangling=true --format json": (
+            0,
+            jl({"Name": "zcode-home"}, {"Name": "dotfiles-v2-build"}),
+            "",
+        ),
+        "volume ls --format json": (
+            0,
+            jl({"Name": "dotfiles-v2-claude"}, {"Name": "zcode-home"}),
+            "",
+        ),
+        "image ls --format json": (
+            0,
+            jl(
+                {
+                    "Repository": "dotfiles-v2",
+                    "Tag": "dev",
+                    "ID": "d1",
+                    "CreatedAt": OLD,
+                },
+                {"Repository": "alpine", "Tag": "3.20", "ID": "a1", "CreatedAt": OLD},
+                {
+                    "Repository": "henrygd/beszel",
+                    "Tag": "<none>",
+                    "ID": "b1",
+                    "CreatedAt": OLD,
+                },
+                {"Repository": "fresh", "Tag": "1", "ID": "f1", "CreatedAt": NEW},
+                {"Repository": "ubuntu", "Tag": "26.10", "ID": "u1", "CreatedAt": OLD},
+                {
+                    "Repository": "<none>",
+                    "Tag": "<none>",
+                    "ID": "dang1",
+                    "CreatedAt": OLD,
+                },
+                {"Repository": "used", "Tag": "1", "ID": "abc123", "CreatedAt": OLD},
+            ),
+            "",
+        ),
+        "system df --format json": (
+            0,
+            jl({"Type": "Images", "Size": "26GB", "Reclaimable": "13GB (50%)"}),
+            "",
+        ),
+        "tart list --source local --format json": (
+            0,
+            json.dumps([{"Name": "cs-guest", "State": "stopped"}]),
+            "",
+        ),
+    }
+    table.update(extra)
+    return table
+
+
+# ------------------------------------------------------------------ registry
+
+
+def test_shipped_registry_validates_and_protects_cs_guest(registry) -> None:
+    vm = [
+        w
+        for w in registry.workloads
+        if w.kind is FleetKind.TART_VM and w.name == "cs-guest"
+    ]
+    assert vm and vm[0].lifecycle is FleetLifecycle.PROTECTED
+    r = registry.retention
+    assert (r.disk_warn_percent, r.disk_fail_percent) == (85, 95)
+
+
+def test_registry_rejects_warn_not_below_fail(tmp_path: Path) -> None:
+    raw = json.loads(core.DEFAULT_REGISTRY.read_text())
+    raw["retention"]["disk_warn_percent"] = 95
+    bad = tmp_path / "r.json"
+    bad.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="below disk_fail_percent"):
+        core.load_registry(bad)
+
+
+def test_registry_rejects_unknown_field(tmp_path: Path) -> None:
+    raw = json.loads(core.DEFAULT_REGISTRY.read_text())
+    raw["workloads"][0]["owner"] = "x"
+    bad = tmp_path / "r.json"
+    bad.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match=r"fleet_registry\.schema\.json"):
+        core.load_registry(bad)
+
+
+@pytest.mark.parametrize(
+    ("host", "kind", "name", "hit"),
+    [
+        (FleetHost.PC, FleetKind.CONTAINER, "pc-x86-glaze-20261201150104", True),
+        (FleetHost.PC, FleetKind.CONTAINER, "shipkit", False),
+        (FleetHost.MAC, FleetKind.IMAGE, "dotfiles-v2:dev", True),
+        (FleetHost.MAC, FleetKind.IMAGE, "dotfiles-v2-other:dev", False),
+        (FleetHost.MAC, FleetKind.CONTAINER, "pc-hub-caddy", False),
+        (FleetHost.PC, FleetKind.IMAGE, "henrygd/beszel-agent", True),
+    ],
+)
+def test_declared_globs_and_image_repos(registry, host, kind, name, hit) -> None:
+    assert (core.declared(registry, host, kind, name) is not None) is hit
+
+
+# ------------------------------------------------------------------ drift
+
+
+def test_observe_reports_undeclared_stopped_and_missing(registry) -> None:
+    target = core.Target(FleetHost.MAC, [], local=True)
+    obs = core.observe(
+        registry, target, FakeRunner(mac_docker_table()), with_docker=True
+    )
+    by = {(o.kind, o.name): o.drift for o in obs}
+    assert by[(FleetKind.CONTAINER, "dotfiles-v2")] is FleetDrift.OK
+    assert by[(FleetKind.CONTAINER, "rogue")] is FleetDrift.UNDECLARED
+    assert by[(FleetKind.CONTAINER, "old-probe")] is FleetDrift.STOPPED_UNDECLARED
+    assert by[(FleetKind.TART_VM, "cs-guest")] is FleetDrift.OK
+    # Declared persistent but absent: the VM and the socket proxy.
+    assert by[(FleetKind.TART_VM, "dotfiles-v2-macos")] is FleetDrift.MISSING
+    assert (
+        by[(FleetKind.CONTAINER, "mac-hub-docker-socket-proxy")] is FleetDrift.MISSING
+    )
+    # Ephemeral declarations never count as missing.
+    assert (FleetKind.IMAGE, "moby/buildkit") not in by
+    # Dangling images are reclaim's job, not drift.
+    assert not any(name.startswith("<none>") for _, name in by)
+
+
+def test_observe_without_docker_skips_docker_missing_rows(registry) -> None:
+    target = core.Target(FleetHost.PC, [], local=True)
+    obs = core.observe(registry, target, FakeRunner({}), with_docker=False)
+    assert obs == []
+
+
+# ------------------------------------------------------------------ disk
+
+
+@pytest.mark.parametrize(
+    ("used", "level"), [(84, "ok"), (85, "warn"), (94, "warn"), (95, "fail")]
+)
+def test_disk_levels(registry, used, level) -> None:
+    assert core.disk_level(used, registry.retention) is FleetDiskLevel(level)
+
+
+def test_read_disk_local_and_remote(registry) -> None:
+    local = core.Target(FleetHost.MAC, [], local=True)
+    reading = core.read_disk(
+        local, FakeRunner({}), registry.retention, usage=lambda _p: Usage(100, 96, 4)
+    )
+    assert (reading.used_percent, reading.level) == (96, FleetDiskLevel.FAIL)
+    remote = core.resolve_target(FleetHost.PC, FleetHost.MAC)
+    df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 1000 520 480 52% /\n"
+    runner = FakeRunner({"df -Pk /": (0, df, "")})
+    reading = core.read_disk(remote, runner, registry.retention)
+    assert reading.used_percent == 52 and reading.free_bytes == 480 * 1024
+    assert runner.calls[0][:5] == [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+    ]
+    assert runner.calls[0][-1] == "df -Pk /"
+    with pytest.raises(RuntimeError, match="df on pc failed"):
+        core.read_disk(
+            remote, FakeRunner({"df": (255, "", "ssh: no route")}), registry.retention
+        )
+
+
+def test_resolve_target_rules() -> None:
+    assert core.resolve_target(FleetHost.MAC, FleetHost.MAC).local
+    vm = core.resolve_target(FleetHost.VM, FleetHost.MAC)
+    assert vm.argv(["df", "-Pk", "/System/Volumes/Data"])[:3] == [
+        "tart",
+        "exec",
+        core.VM_NAME,
+    ]
+    with pytest.raises(ValueError, match="not reachable"):
+        core.resolve_target(FleetHost.VM, FleetHost.PC)
+    with pytest.raises(ValueError, match="not reachable"):
+        core.resolve_target(FleetHost.MAC, None)
+
+
+def test_detect_local_host() -> None:
+    vm = FakeRunner({"kern.hv_vmm_present": (0, "1\n", "")})
+    mac = FakeRunner({"kern.hv_vmm_present": (0, "0\n", "")})
+    assert core.detect_local_host(vm, "darwin") is FleetHost.VM
+    assert core.detect_local_host(mac, "darwin") is FleetHost.MAC
+    assert core.detect_local_host(mac, "win32") is None
+
+
+def test_render_status_disk_fail_and_drift_warn_only(registry) -> None:
+    runner = FakeRunner(mac_docker_table())
+    resp = cli.collect_status(
+        registry,
+        [FleetHost.MAC],
+        FleetHost.MAC,
+        runner,
+        usage=lambda _p: Usage(100, 96, 4),
+    )
+    lines, rc = cli.render_status(resp, "disk")
+    assert rc == 1
+    assert lines[0].startswith("FAIL  disk-pressure mac:")
+    assert (
+        "Images 13GB (50%)" in lines[0]
+        and "mise run host:reclaim --target mac" in lines[0]
+    )
+    lines, rc = cli.render_status(resp, "drift")
+    assert rc == 0 and any("rogue" in ln for ln in lines)
+    assert all(ln.startswith("WARN  fleet-drift") for ln in lines)
+
+
+def test_status_unreachable_fails_closed_but_drift_stays_warn(registry) -> None:
+    runner = FakeRunner({"df -Pk /": (255, "", "ssh: connect timed out")})
+    resp = cli.collect_status(registry, [FleetHost.PC], FleetHost.MAC, runner)
+    assert resp.targets[0].reachable is False
+    assert cli.render_status(resp, None)[1] == 1
+    assert cli.render_status(resp, "disk")[1] == 1
+    assert cli.render_status(resp, "drift")[1] == 0
+
+
+# ------------------------------------------------------------------ reclaim
+
+
+def plan_for(
+    registry, monkeypatch, *, include_volumes: bool = False, tools: bool = True
+):
+    target = core.Target(FleetHost.MAC, [], local=True)
+    runner = FakeRunner(mac_docker_table())
+    monkeypatch.setattr(
+        reclaim.shutil, "which", lambda t: f"/bin/{t}" if tools else None
+    )
+    return reclaim.plan(registry, target, runner, NOW, include_volumes=include_volumes)
+
+
+def by_source(actions, source):
+    return [a for a in actions if a.source is source]
+
+
+def test_plan_selects_only_undeclared_aged_objects(registry, monkeypatch) -> None:
+    actions = plan_for(registry, monkeypatch)
+    (containers,) = by_source(actions, ReclaimSource.DOCKER_CONTAINERS)
+    assert containers.items == ["old-probe"]
+    assert containers.argv[-2:] == ["rm", "old-probe"]
+    (unused,) = by_source(actions, ReclaimSource.DOCKER_IMAGES_UNUSED)
+    # alpine: undeclared and old. beszel: digest-only, so by ID. dotfiles-v2 and ubuntu are
+    # declared, `fresh` is young, `used` backs a container.
+    assert unused.items == ["alpine:3.20", "b1"]
+    (dangling,) = by_source(actions, ReclaimSource.DOCKER_IMAGES_DANGLING)
+    assert dangling.status is ReclaimStatus.PLANNED and dangling.items == ["dang1"]
+    assert "until=24h" in dangling.argv
+
+
+def test_build_cache_keeps_cache_mounts_and_is_bounded(registry, monkeypatch) -> None:
+    cache = by_source(plan_for(registry, monkeypatch), ReclaimSource.DOCKER_BUILD_CACHE)
+    assert len(cache) == 2
+    for action in cache:
+        assert "type!=exec.cachemount" in action.argv
+    assert "until=168h" in cache[0].argv
+    assert cache[1].argv[-2:] == ["--max-used-space", "80gb"]
+
+
+def test_volumes_report_only_unless_included(registry, monkeypatch) -> None:
+    (vol,) = by_source(plan_for(registry, monkeypatch), ReclaimSource.DOCKER_VOLUMES)
+    assert vol.status is ReclaimStatus.SKIPPED and vol.items == ["zcode-home"]
+    (vol,) = by_source(
+        plan_for(registry, monkeypatch, include_volumes=True),
+        ReclaimSource.DOCKER_VOLUMES,
+    )
+    assert vol.status is ReclaimStatus.PLANNED and vol.argv[-1] == "zcode-home"
+
+
+def test_plan_never_prunes_vms_mise_installs_or_forces_uv(
+    registry, monkeypatch
+) -> None:
+    actions = plan_for(registry, monkeypatch)
+    flat = [" ".join(a.argv) for a in actions]
+    assert not any("mise prune" in f for f in flat)
+    assert not any(
+        "--entries vms" in f or "--privileged" in f or ("--force" in f and "uv" in f)
+        for f in flat
+    )
+    (tart,) = by_source(actions, ReclaimSource.TART_CACHES)
+    assert tart.argv == ["tart", "prune", "--entries", "caches", "--older-than", "14"]
+    (uv,) = by_source(actions, ReclaimSource.UV_CACHE)
+    assert uv.argv == ["env", "UV_LOCK_TIMEOUT=60", "uv", "cache", "prune"]
+
+
+def test_plan_skips_missing_tools(registry, monkeypatch) -> None:
+    actions = plan_for(registry, monkeypatch, tools=False)
+    for source in (
+        ReclaimSource.TART_CACHES,
+        ReclaimSource.MISE_CACHE,
+        ReclaimSource.UV_CACHE,
+        ReclaimSource.NPM_CACHE,
+    ):
+        (a,) = by_source(actions, source)
+        assert a.status is ReclaimStatus.SKIPPED and a.argv == []
+
+
+def test_plan_refuses_remote_target(registry) -> None:
+    with pytest.raises(ValueError):
+        reclaim.plan(
+            registry,
+            core.resolve_target(FleetHost.PC, FleetHost.MAC),
+            FakeRunner({}),
+            NOW,
+        )
+
+
+def test_apply_records_failures_and_uv_lock_skip(registry, monkeypatch) -> None:
+    actions = plan_for(registry, monkeypatch)
+    runner = FakeRunner(
+        {
+            "rmi": (1, "", "Error: conflict: unable to remove repository reference"),
+            "uv cache prune": (2, "", "error: Timeout (60s) when waiting for lock"),
+            "": (0, "", ""),
+        }
+    )
+    done = reclaim.apply_actions(actions, runner)
+    status = {
+        a.source: a.status
+        for a in done
+        if a.source is not ReclaimSource.DOCKER_BUILD_CACHE
+    }
+    assert status[ReclaimSource.DOCKER_IMAGES_UNUSED] is ReclaimStatus.FAILED
+    assert status[ReclaimSource.UV_CACHE] is ReclaimStatus.SKIPPED
+    assert status[ReclaimSource.DOCKER_CONTAINERS] is ReclaimStatus.APPLIED
+    assert status[ReclaimSource.DOCKER_VOLUMES] is ReclaimStatus.SKIPPED
+    assert not any("volume" in c and "rm" in c for c in runner.calls)
+
+
+def test_remote_leaf_parses_report_and_fails_closed() -> None:
+    target = core.resolve_target(FleetHost.PC, FleetHost.MAC)
+    payload = {
+        "reports": [{"target": "pc", "apply": False, "actions": []}],
+        "errors": [],
+        "returns": [{"code": "RET_DRY_RUN"}],
+        "timestamp": "20261201T160000.000000000-0600",
+        "timestamp_unix_ns": 1,
+    }
+    runner = FakeRunner(
+        {"host:reclaim": (0, "noise\n" + json.dumps(payload) + "\n", "")}
+    )
+    reports, errors = cli.run_remote_leaf(
+        target, runner, apply=False, include_volumes=False
+    )
+    assert [r.target for r in reports] == [FleetHost.PC] and errors == []
+    assert (
+        runner.calls[0][-1]
+        == "/usr/local/bin/mise run host:reclaim --target host --json"
+    )
+    reports, errors = cli.run_remote_leaf(
+        target,
+        FakeRunner({"host:reclaim": (1, "", "mise: unknown task")}),
+        apply=True,
+        include_volumes=False,
+    )
+    assert reports == [] and (errors[0].message or "").endswith("mise: unknown task")
+
+
+def test_collect_reclaim_all_runs_targets_and_aggregates(registry) -> None:
+    table = mac_docker_table(
+        **{"host:reclaim": (255, "", "ssh: timeout"), "": (0, "", "")}
+    )
+    resp = cli.collect_reclaim(
+        registry,
+        list(cli.ALL_HOSTS),
+        FleetHost.MAC,
+        FakeRunner(table),
+        apply=False,
+        include_volumes=False,
+        usage=lambda _p: Usage(100, 50, 50),
+    )
+    HostReclaimResponse.model_validate(resp.model_dump(mode="json"))
+    assert [r.target for r in resp.reports] == [FleetHost.MAC]
+    assert {(e.detail or {}).get("target") for e in resp.errors} == {"pc", "vm"}
+    assert cli.render_reclaim(resp)[1] == 1
+
+
+def test_scheduled_refuses_volumes_and_remote_targets() -> None:
+    assert cli.reclaim_main(["--scheduled", "--include-volumes"]) == 2
+    assert cli.reclaim_main(["--scheduled", "--target", "all"]) == 2

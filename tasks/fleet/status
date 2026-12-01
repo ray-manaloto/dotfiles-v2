@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+#MISE description="Show declared-vs-running drift and disk pressure for the Mac host, pc and the Tart VM (fleet registry)"
+#USAGE flag "--target <target>" default="all" help="host, mac, pc, vm, or all (all probes the three targets concurrently)" {
+#USAGE   choices "host" "mac" "pc" "vm" "all"
+#USAGE }
+#USAGE flag "--host <ssh_host>" default="pc" help="SSH alias of the remote Linux host"
+#USAGE flag "--check <check>" help="Doctor mode: disk (fail at the registry's fail percent) or drift (warn-only)" {
+#USAGE   choices "disk" "drift"
+#USAGE }
+#USAGE flag "--json" help="Emit schema-validated FleetStatusResponse JSON"
+#USAGE flag "--registry <path>" help="Registry file (default: unix/home/.config/mise/assets/fleet-registry.json)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+lib_dir="${repo_root}/unix/home/.config/mise/lib"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} && -x "${common_dir}/../.venv/bin/python" ]]; then
+		venv_py="$(cd "${common_dir}/.." && pwd -P)/.venv/bin/python"
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	echo "fleet:status: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+args=(--target "${usage_target:-all}" --host "${usage_host:-pc}")
+[[ -n ${usage_check:-} ]] && args+=(--check "${usage_check}")
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ -n ${usage_registry:-} ]] && args+=(--registry "${usage_registry}")
+
+exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from fleet.cli import status_main; raise SystemExit(status_main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"

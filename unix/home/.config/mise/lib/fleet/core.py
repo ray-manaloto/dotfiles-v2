@@ -1,0 +1,407 @@
+"""Registry loading, target access, inventory collection and drift for the fleet tasks.
+
+Every probe goes through an injectable runner so tests never touch Docker, Tart or ssh.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import shlex
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import orjson
+
+from dotfiles_py.generated.fleet_registry_schema import (
+    FleetHost,
+    FleetKind,
+    FleetLifecycle,
+    FleetRegistry,
+    FleetRetention,
+    FleetWorkload,
+)
+from dotfiles_py.generated.fleet_status_schema import (
+    FleetDiskLevel,
+    FleetDiskReading,
+    FleetDrift,
+    FleetObservation,
+    FleetReclaimable,
+)
+
+DEFAULT_REGISTRY = (
+    Path(__file__).resolve().parents[2] / "assets" / "fleet-registry.json"
+)
+VM_NAME = "dotfiles-v2-macos"
+MAC_DOCKER_CONTEXT = "desktop-linux"
+MAC_DATA_PATH = "/System/Volumes/Data"
+RUNNING_STATES = frozenset({"running", "restarting", "paused"})
+
+type Runner = Callable[[Sequence[str], float], tuple[int, str, str]]
+
+
+def default_runner(argv: Sequence[str], timeout: float) -> tuple[int, str, str]:
+    """Run *argv* with stdin closed and return `(rc, stdout, stderr)`; never raises."""
+    try:
+        proc = subprocess.run(
+            list(argv),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError:
+        return 127, "", f"command not found: {argv[0]}"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timed out after {timeout:.0f}s: {shlex.join(argv)}"
+    except OSError as exc:
+        return 1, "", str(exc)
+    return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+
+def load_registry(path: Path | None = None) -> FleetRegistry:
+    """Load and validate the registry; raises ValueError with the reason on any defect."""
+    target = path or DEFAULT_REGISTRY
+    try:
+        raw = orjson.loads(target.read_bytes())
+    except (OSError, orjson.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read {target}: {exc}") from exc
+    try:
+        registry = FleetRegistry.model_validate(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"{target} does not match fleet_registry.schema.json: {exc}"
+        ) from exc
+    retention = registry.retention
+    if retention.disk_warn_percent >= retention.disk_fail_percent:
+        raise ValueError(f"{target}: disk_warn_percent must be below disk_fail_percent")
+    return registry
+
+
+class Target:
+    """How to reach one fleet host from the machine running the task."""
+
+    def __init__(self, host: FleetHost, prefix: Sequence[str], *, local: bool) -> None:
+        self.host = host
+        self.prefix = list(prefix)
+        self.local = local
+
+    def argv(self, cmd: Sequence[str]) -> list[str]:
+        """Wrap *cmd* for this target; remote commands are passed as one shell-quoted string."""
+        if self.local:
+            return list(cmd)
+        return [*self.prefix, shlex.join(cmd)]
+
+    def docker(self) -> list[str]:
+        if self.host is FleetHost.MAC:
+            return ["docker", "--context", MAC_DOCKER_CONTEXT]
+        return ["docker"]
+
+    def data_path(self) -> str:
+        return "/" if self.host is FleetHost.PC else MAC_DATA_PATH
+
+
+def detect_local_host(runner: Runner, platform: str | None = None) -> FleetHost | None:
+    """Return the fleet host this machine is, or None inside a dev container or unknown OS."""
+    plat = platform or sys.platform
+    if plat == "darwin":
+        rc, out, _ = runner(["sysctl", "-n", "kern.hv_vmm_present"], 10.0)
+        return FleetHost.VM if rc == 0 and out.strip() == "1" else FleetHost.MAC
+    if plat.startswith("linux"):
+        if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+            return None
+        return FleetHost.PC
+    return None
+
+
+def resolve_target(
+    host: FleetHost, local: FleetHost | None, ssh_host: str = "pc"
+) -> Target:
+    """Local when *host* is this machine; pc over ssh; the VM through `tart exec` from the Mac."""
+    if host is local:
+        return Target(host, [], local=True)
+    if host is FleetHost.PC:
+        return Target(
+            host,
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ssh_host],
+            local=False,
+        )
+    if host is FleetHost.VM and local is FleetHost.MAC:
+        return Target(host, ["tart", "exec", VM_NAME, "/bin/sh", "-c"], local=False)
+    raise ValueError(
+        f"{host.value} is not reachable from {local.value if local else 'this machine'}"
+    )
+
+
+def json_lines(text: str) -> list[dict[str, Any]]:
+    """Parse `--format json` output: one JSON object per line, or one JSON array."""
+    stripped = text.strip()
+    if not stripped:
+        return []
+    if stripped.startswith("["):
+        value = orjson.loads(stripped)
+        return [v for v in value if isinstance(v, dict)]
+    rows = []
+    for line in stripped.splitlines():
+        line = line.strip()
+        if line:
+            value = orjson.loads(line)
+            if isinstance(value, dict):
+                rows.append(value)
+    return rows
+
+
+def parse_docker_time(value: str) -> datetime | None:
+    """Parse Docker's `2026-12-01 15:28:02 -0600 CST` CreatedAt into an aware datetime."""
+    parts = value.split()
+    if len(parts) < 3:
+        return None
+    try:
+        return datetime.strptime(" ".join(parts[:3]), "%Y-%m-%d %H:%M:%S %z")
+    except ValueError:
+        return None
+
+
+def older_than(created: str, days: int, now: datetime) -> bool:
+    stamp = parse_docker_time(created)
+    return stamp is not None and now - stamp > timedelta(days=days)
+
+
+def image_ref(row: dict[str, Any]) -> str | None:
+    """`repo:tag` for a tagged image, None for a dangling one."""
+    repo = str(row.get("Repository", ""))
+    tag = str(row.get("Tag", ""))
+    if not repo or repo == "<none>":
+        return None
+    return repo if not tag or tag == "<none>" else f"{repo}:{tag}"
+
+
+def matches(workload: FleetWorkload, name: str) -> bool:
+    """fnmatch the workload name; image names also match on the repository alone."""
+    if fnmatch.fnmatchcase(name, workload.name):
+        return True
+    if workload.kind is FleetKind.IMAGE and ":" in name:
+        return fnmatch.fnmatchcase(name.rsplit(":", 1)[0], workload.name)
+    return False
+
+
+def declared(
+    registry: FleetRegistry, host: FleetHost, kind: FleetKind, name: str
+) -> FleetWorkload | None:
+    for workload in registry.workloads:
+        if workload.host is host and workload.kind is kind and matches(workload, name):
+            return workload
+    return None
+
+
+def disk_level(used_percent: int, retention: FleetRetention) -> FleetDiskLevel:
+    if used_percent >= retention.disk_fail_percent:
+        return FleetDiskLevel.FAIL
+    if used_percent >= retention.disk_warn_percent:
+        return FleetDiskLevel.WARN
+    return FleetDiskLevel.OK
+
+
+def _reading(
+    path: str, total: int, free: int, retention: FleetRetention
+) -> FleetDiskReading:
+    used = max(total - free, 0)
+    percent = round(100 * used / total) if total else 0
+    return FleetDiskReading(
+        path=path,
+        total_bytes=total,
+        free_bytes=free,
+        used_percent=min(percent, 100),
+        level=disk_level(percent, retention),
+    )
+
+
+def read_disk(
+    target: Target,
+    runner: Runner,
+    retention: FleetRetention,
+    usage: Callable[[str], Any] = shutil.disk_usage,
+) -> FleetDiskReading:
+    """Disk use of the target's data volume; raises RuntimeError when it cannot be read."""
+    path = target.data_path()
+    if target.local:
+        try:
+            stat = usage(path)
+        except OSError as exc:
+            raise RuntimeError(f"cannot stat {path}: {exc}") from exc
+        return _reading(path, int(stat.total), int(stat.free), retention)
+    rc, out, err = runner(target.argv(["df", "-Pk", path]), 30.0)
+    lines = out.strip().splitlines()
+    if rc != 0 or len(lines) < 2:
+        raise RuntimeError(
+            f"df on {target.host.value} failed (rc={rc}): {err.strip()[:200]}"
+        )
+    fields = lines[-1].split()
+    try:
+        total_kb, avail_kb = int(fields[1]), int(fields[3])
+    except (IndexError, ValueError) as exc:
+        raise RuntimeError(
+            f"unparsable df output on {target.host.value}: {lines[-1]!r}"
+        ) from exc
+    return _reading(path, total_kb * 1024, avail_kb * 1024, retention)
+
+
+def docker_json(
+    target: Target, runner: Runner, args: Sequence[str]
+) -> list[dict[str, Any]]:
+    """Run a `docker ... --format json` listing; raises RuntimeError on failure."""
+    rc, out, err = runner(
+        target.argv([*target.docker(), *args, "--format", "json"]), 60.0
+    )
+    if rc != 0:
+        raise RuntimeError(
+            f"docker {' '.join(args)} on {target.host.value} failed (rc={rc}): {err.strip()[:200]}"
+        )
+    try:
+        return json_lines(out)
+    except orjson.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"docker {' '.join(args)} on {target.host.value}: bad JSON"
+        ) from exc
+
+
+def docker_available(target: Target, runner: Runner) -> bool:
+    if target.host is FleetHost.VM:
+        return False
+    rc, _, _ = runner(
+        target.argv([*target.docker(), "version", "--format", "json"]), 30.0
+    )
+    return rc == 0
+
+
+def tart_vms(target: Target, runner: Runner) -> list[dict[str, Any]]:
+    """Local Tart VMs on the Mac host; [] elsewhere or without tart."""
+    if target.host is not FleetHost.MAC or not target.local:
+        return []
+    if shutil.which("tart") is None:
+        return []
+    rc, out, err = runner(
+        ["tart", "list", "--source", "local", "--format", "json"], 30.0
+    )
+    if rc != 0:
+        raise RuntimeError(f"tart list failed (rc={rc}): {err.strip()[:200]}")
+    return json_lines(out)
+
+
+def reclaimable(target: Target, runner: Runner) -> list[FleetReclaimable]:
+    rows = docker_json(target, runner, ["system", "df"])
+    return [
+        FleetReclaimable(
+            source=str(row.get("Type", "?")),
+            size=str(row.get("Size", "?")),
+            reclaimable=str(row.get("Reclaimable", "?")),
+        )
+        for row in rows
+    ]
+
+
+def _observe(
+    registry: FleetRegistry,
+    host: FleetHost,
+    kind: FleetKind,
+    name: str,
+    state: str,
+    *,
+    running: bool,
+) -> FleetObservation:
+    workload = declared(registry, host, kind, name)
+    if workload is not None:
+        drift = FleetDrift.OK
+    elif kind is FleetKind.CONTAINER and not running:
+        drift = FleetDrift.STOPPED_UNDECLARED
+    else:
+        drift = FleetDrift.UNDECLARED
+    return FleetObservation(
+        kind=kind,
+        name=name,
+        state=state,
+        drift=drift,
+        lifecycle=workload.lifecycle if workload else None,
+    )
+
+
+def observe(
+    registry: FleetRegistry, target: Target, runner: Runner, *, with_docker: bool
+) -> list[FleetObservation]:
+    """Observed workloads with drift verdicts, plus `missing` rows for absent declarations."""
+    host = target.host
+    rows: list[FleetObservation] = []
+    if with_docker:
+        for c in docker_json(target, runner, ["ps", "-a"]):
+            state = str(c.get("State", "unknown"))
+            rows.append(
+                _observe(
+                    registry,
+                    host,
+                    FleetKind.CONTAINER,
+                    str(c.get("Names", "?")),
+                    state,
+                    running=state in RUNNING_STATES,
+                )
+            )
+        for v in docker_json(target, runner, ["volume", "ls"]):
+            rows.append(
+                _observe(
+                    registry,
+                    host,
+                    FleetKind.VOLUME,
+                    str(v.get("Name", "?")),
+                    "present",
+                    running=True,
+                )
+            )
+        for i in docker_json(target, runner, ["image", "ls"]):
+            ref = image_ref(i)
+            if ref is not None:
+                rows.append(
+                    _observe(
+                        registry, host, FleetKind.IMAGE, ref, "present", running=True
+                    )
+                )
+    for vm in tart_vms(target, runner):
+        rows.append(
+            _observe(
+                registry,
+                host,
+                FleetKind.TART_VM,
+                str(vm.get("Name", "?")),
+                str(vm.get("State", "unknown")),
+                running=True,
+            )
+        )
+    seen = {(r.kind, r.name) for r in rows}
+    checked = {FleetKind.TART_VM} if not with_docker else set(FleetKind)
+    if not (host is FleetHost.MAC and target.local):
+        checked.discard(FleetKind.TART_VM)
+    for workload in registry.workloads:
+        if workload.host is not host or workload.kind not in checked:
+            continue
+        if workload.lifecycle is FleetLifecycle.EPHEMERAL:
+            continue
+        if not any(
+            kind is workload.kind and matches(workload, name) for kind, name in seen
+        ):
+            rows.append(
+                FleetObservation(
+                    kind=workload.kind,
+                    name=workload.name,
+                    state="absent",
+                    drift=FleetDrift.MISSING,
+                    lifecycle=workload.lifecycle,
+                )
+            )
+    return rows
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)

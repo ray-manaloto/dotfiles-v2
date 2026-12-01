@@ -1,0 +1,277 @@
+{
+  "$schema": "../../../../../schemas/fleet_registry.schema.json",
+  "retention": {
+    "image_unused_days": 14,
+    "container_exited_days": 7,
+    "build_cache_keep_hours": 168,
+    "build_cache_max_used_gb": 80,
+    "tart_cache_older_than_days": 14,
+    "disk_warn_percent": 85,
+    "disk_fail_percent": 95
+  },
+  "workloads": [
+    {
+      "host": "mac",
+      "kind": "tart_vm",
+      "name": "cs-guest",
+      "lifecycle": "protected",
+      "purpose": "Owner's Tart VM outside dotfiles-v2. Never touched by any automation."
+    },
+    {
+      "host": "mac",
+      "kind": "tart_vm",
+      "name": "dotfiles-v2-macos",
+      "lifecycle": "persistent",
+      "purpose": "Environment vm: the macOS guest that vm:up and vm:sync manage.",
+      "source": "tasks/vm/up"
+    },
+    {
+      "host": "mac",
+      "kind": "container",
+      "name": "dotfiles-v2",
+      "lifecycle": "persistent",
+      "purpose": "Environment mac: the Ubuntu dev container.",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-*",
+      "lifecycle": "persistent",
+      "purpose": "State volumes of the mac dev container (agent homes, build, tailscale, board).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "dotfiles-v2",
+      "lifecycle": "persistent",
+      "purpose": "Image of the mac dev container.",
+      "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "mac",
+      "kind": "container",
+      "name": "mac-hub-docker-socket-proxy",
+      "lifecycle": "persistent",
+      "purpose": "Read-only Docker socket proxy for the Beszel agent.",
+      "source": "docker/mac-agent/compose.yaml"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "tecnativa/docker-socket-proxy",
+      "lifecycle": "persistent",
+      "purpose": "Image of mac-hub-docker-socket-proxy.",
+      "source": "docker/mac-agent/compose.yaml"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "ghcr.io/jdx/mise",
+      "lifecycle": "ephemeral",
+      "purpose": "Digest-pinned first stage of the dev image build.",
+      "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "ubuntu",
+      "lifecycle": "ephemeral",
+      "purpose": "Base image of the dev image build.",
+      "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "moby/buildkit",
+      "lifecycle": "ephemeral",
+      "purpose": "Docker buildx builder.",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "dotfiles-v2",
+      "lifecycle": "persistent",
+      "purpose": "Environment pc: the Ubuntu dev container.",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-*",
+      "lifecycle": "persistent",
+      "purpose": "State volumes of the pc dev container and the C++ cert build.",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "dotfiles-v2",
+      "lifecycle": "persistent",
+      "purpose": "Image of the pc dev container and the throwaway p2996 build containers.",
+      "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "p2996-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Throwaway clang-p2996 compiler build containers.",
+      "source": "tasks/cpp"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-*",
+      "lifecycle": "persistent",
+      "purpose": "pc hub: caddy, beszel, socket proxy, valkey, searxng, telemetry guard and gate, otelcol, lgtm.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "pc-hub_*",
+      "lifecycle": "persistent",
+      "purpose": "pc hub compose volumes (caddy, searxng, valkey).",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "caddy",
+      "lifecycle": "persistent",
+      "purpose": "pc hub caddy, telemetry guard and gate.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "henrygd/beszel*",
+      "lifecycle": "persistent",
+      "purpose": "pc hub Beszel hub and agent.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "tecnativa/docker-socket-proxy",
+      "lifecycle": "persistent",
+      "purpose": "pc hub Docker socket proxy.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "valkey/valkey",
+      "lifecycle": "persistent",
+      "purpose": "pc hub valkey.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "searxng/searxng",
+      "lifecycle": "persistent",
+      "purpose": "pc hub searxng.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "otel/opentelemetry-collector-contrib",
+      "lifecycle": "persistent",
+      "purpose": "pc hub telemetry collector.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "grafana/otel-lgtm",
+      "lifecycle": "persistent",
+      "purpose": "pc hub telemetry backend.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-x86-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Just-in-time GitHub Actions runners (gha-slot@ units).",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "local/gha-runner",
+      "lifecycle": "persistent",
+      "purpose": "Image of the GitHub Actions runners.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ghcr.io/actions/actions-runner",
+      "lifecycle": "ephemeral",
+      "purpose": "Base image of local/gha-runner.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "gha-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Per-repository tool and sccache caches of the GitHub Actions runners.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "acu-trial",
+      "lifecycle": "persistent",
+      "purpose": "apt-cacher-ultra Ubuntu package cache for image builds.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "acu-trial-cache",
+      "lifecycle": "persistent",
+      "purpose": "apt-cacher-ultra cache volume.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ghcr.io/linsomniac/apt-cacher-ultra",
+      "lifecycle": "persistent",
+      "purpose": "Image of acu-trial.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "scrutiny",
+      "lifecycle": "persistent",
+      "purpose": "Disk SMART health dashboard (scrutiny.service).",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ghcr.io/analogj/scrutiny",
+      "lifecycle": "persistent",
+      "purpose": "Image of scrutiny.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ubuntu",
+      "lifecycle": "ephemeral",
+      "purpose": "Base image of the dev image build.",
+      "source": "docker/ubuntu/Dockerfile"
+    }
+  ]
+}
