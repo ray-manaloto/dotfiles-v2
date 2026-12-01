@@ -148,6 +148,11 @@ def _root_for_source(source_path: str | None) -> Path | None:
     return p.parent.parent if p.parent.name == "hooks" else p.parent
 
 
+# Codex refuses to run modified/untrusted hooks, so the probe must not execute them either
+# (a missing trustStatus, as in injected test rows, counts as runnable; `hook-trust` reports the rest).
+_RUNNABLE_TRUST = frozenset({None, "trusted", "managed"})
+
+
 def _specs_from_codex_rows(rows: Sequence[HookRow]) -> list[_Spec]:
     specs: list[_Spec] = []
     for row in rows:
@@ -167,7 +172,8 @@ def _specs_from_codex_rows(rows: Sequence[HookRow]) -> list[_Spec]:
                 root=_root_for_source(row.get("sourcePath"))
                 if row.get("pluginId")
                 else None,
-                enabled=bool(row.get("enabled", True)),
+                enabled=bool(row.get("enabled", True))
+                and row.get("trustStatus") in _RUNNABLE_TRUST,
             )
         )
     return specs
@@ -206,8 +212,10 @@ def _specs_from_claude_settings(settings: Mapping[str, Any]) -> list[_Spec]:
     return specs
 
 
-def _hook_env(spec: _Spec) -> dict[str, str]:
+def _hook_env(spec: _Spec, scratch: Path | None = None) -> dict[str, str]:
     env = dict(os.environ)
+    if scratch is not None:
+        env.setdefault("CLAUDE_PROJECT_DIR", str(scratch))
     env["MISE_AUTO_INSTALL"] = "0"
     env["MISE_NOT_FOUND_AUTO_INSTALL"] = "0"
     env["CODEX_HOOK_PROBE"] = "1"
@@ -234,6 +242,38 @@ def _expand(token: str, env: Mapping[str, str]) -> str:
     return out
 
 
+_SHELL_WORDS = frozenset(
+    {
+        "cd",
+        "exec",
+        "command",
+        "source",
+        ".",
+        "[",
+        "[[",
+        "if",
+        "for",
+        "while",
+        "case",
+        "set",
+        "export",
+        "eval",
+        "test",
+        "trap",
+        "unset",
+        "time",
+        "env",
+        "true",
+        "false",
+        ":",
+        "echo",
+        "printf",
+        "cat",
+        "exit",
+    }
+)
+
+
 def _first_token_missing(command: str, env: Mapping[str, str]) -> str | None:
     """Return the unresolved first executable token, or None when it resolves or is dynamic."""
     try:
@@ -243,6 +283,8 @@ def _first_token_missing(command: str, env: Mapping[str, str]) -> str | None:
     for tok in tokens:
         if _ENV_ASSIGN_RE.match(tok):
             continue
+        if tok in _SHELL_WORDS or tok[0] in "({!<>":
+            return None
         expanded = _expand(tok, env)
         if "$" in expanded or not expanded:
             return None
@@ -342,7 +384,7 @@ def run_one(
                 "set a command on the hook or remove the empty entry",
             ),
         )
-    env = _hook_env(spec)
+    env = _hook_env(spec, scratch)
     missing = _first_token_missing(spec.command, env)
     if missing is not None:
         return result(
@@ -355,6 +397,7 @@ def run_one(
                 binary=missing,
             ),
         )
+    scratch = Path(tempfile.mkdtemp(prefix="h-", dir=scratch))
     payload = json.dumps(build_payload(spec, scratch))
     limit = min(spec.timeout, timeout_cap)
     started = time.monotonic()
@@ -385,9 +428,10 @@ def run_one(
             ),
             ms=int((time.monotonic() - started) * 1000),
         )
+    _kill_group(proc)  # reap detached children so they cannot outlive the probe
     ms = int((time.monotonic() - started) * 1000)
     rc = proc.returncode
-    if rc == 127 or (rc != 0 and _MISSING_RE.search(stderr or "")):
+    if rc == 127 or (rc == 126 and _MISSING_RE.search(stderr or "")):
         return result(
             ProbeVerdict.FAIL,
             _err(
@@ -430,6 +474,7 @@ def probe_hooks(
     codex_rows: CodexRowsProvider | None = None,
     timeout_cap: int = MAX_TIMEOUT_CAP_SEC,
     workers: int = 8,
+    require_harnesses: bool = False,
 ) -> HookProbeResponse:
     """Probe every configured hook of the selected harnesses and return a typed response."""
     chome = codex_home or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
@@ -449,13 +494,27 @@ def probe_hooks(
         try:
             provider = codex_rows or _default_codex_rows
             specs.extend(_specs_from_codex_rows(provider(chome, Path.cwd())))
-        except (CodexRpcError, OSError, ValueError, KeyError) as exc:
+        except (
+            CodexRpcError,
+            OSError,
+            ValueError,
+            KeyError,
+            AttributeError,
+            TypeError,
+        ) as exc:
             errors.append(
                 ProbeErrorEntry(
                     code=ProbeErrorCode.ERR_RPC_FAILED,
                     message=f"codex hooks/list failed: {exc}. Fix: run `codex --version` and `mise run codex:hook-trust --check` to see the underlying failure",
                 )
             )
+    if require_harnesses and "codex" in harnesses and ProbeHarness.CODEX not in active:
+        errors.append(
+            ProbeErrorEntry(
+                code=ProbeErrorCode.ERR_CONFIG_UNREADABLE,
+                message="codex requested but its home or binary is missing. Fix: install codex or set CODEX_HOME",
+            )
+        )
     settings_path = clhome / "settings.json"
     if "claude" in harnesses and settings_path.is_file():
         active.append(ProbeHarness.CLAUDE)
@@ -473,10 +532,20 @@ def probe_hooks(
                 )
             )
 
+    if require_harnesses and "claude" in harnesses and not settings_path.is_file():
+        errors.append(
+            ProbeErrorEntry(
+                code=ProbeErrorCode.ERR_CONFIG_UNREADABLE,
+                message="claude requested but settings.json is missing. Fix: create it or pass --claude-home",
+            )
+        )
+
     results: list[HookProbeResult] = []
     with tempfile.TemporaryDirectory(prefix="hook-probe-") as tmp:
         scratch = Path(tmp)
-        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        with ThreadPoolExecutor(
+            max_workers=max(1, workers, min(len(specs), 32))
+        ) as pool:
             results = list(
                 pool.map(lambda s: run_one(s, scratch, timeout_cap=timeout_cap), specs)
             )

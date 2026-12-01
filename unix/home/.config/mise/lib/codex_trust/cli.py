@@ -140,6 +140,7 @@ def _build_app() -> cyclopts.App:
             harnesses=tuple(harness) if harness else ("codex", "claude"),
             codex_home=codex_home,
             claude_home=claude_home,
+            require_harnesses=bool(harness),
         )
         if json_out:
             _emit_json(resp)

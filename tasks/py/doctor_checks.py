@@ -3205,7 +3205,9 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [], "live Codex hook trust not verified: Codex not installed"
     venv_py = _codex_trust_python(repo_root)
     if venv_py is None:
-        return [], "live Codex hook trust not verified: missing .venv/bin/python"
+        return [
+            "codex-hook-trust: cannot verify hook trust, missing .venv/bin/python. Fix: run `uv sync` (or `mise run py-deps-fresh`) in the main checkout"
+        ], ""
     try:
         proc = _run_codex_trust_cli(
             repo_root, venv_py, ["hook-trust", "--check", "--json"], 25
@@ -3222,10 +3224,23 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [f"codex-hook-trust: invalid JSON ({exc})"], ""
     errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
     if errors:
-        errors.append(
-            "fix: run `mise run codex:hook-trust --repair`, then restart the Codex sessions it lists "
-            "(docs/codex-hook-trust.md)"
+        repairable = (
+            "PLUGIN",
+            "UNMIGRATED",
+            "ORPHAN",
+            "LEGACY",
+            "MODIFIED",
+            "UNTRUSTED",
         )
+        if any(k in e.upper() for e in errors for k in repairable):
+            errors.append(
+                "fix: run `mise run codex:hook-trust --repair` (plugin hooks only; review changed user hooks in Codex /hooks), "
+                "then restart the Codex sessions it lists (docs/codex-hook-trust.md)"
+            )
+        else:
+            errors.append(
+                "fix: inspect `mise run codex:hook-trust --check --json` (docs/codex-hook-trust.md)"
+            )
         return errors, "\n".join(warnings)
     return [], "\n".join(
         ["enabled repo-managed and plugin hook trust passed", *warnings]
@@ -3267,7 +3282,9 @@ def check_codex_hook_probe(repo_root: Path) -> tuple[list[str], str]:
         return [], "no Codex or Claude hooks on this host: nothing to probe"
     venv_py = _codex_trust_python(repo_root)
     if venv_py is None:
-        return [], "live hook runtime not probed: missing .venv/bin/python"
+        return [
+            "codex-hook-probe: cannot probe hooks, missing .venv/bin/python. Fix: run `uv sync` (or `mise run py-deps-fresh`) in the main checkout"
+        ], ""
     try:
         proc = _run_codex_trust_cli(repo_root, venv_py, ["hook-probe", "--json"], 150)
     except subprocess.TimeoutExpired:

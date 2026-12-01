@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -89,9 +90,10 @@ def record_trust_change(reason: str, *, now_ns: int | None = None) -> None:
     path = trust_changed_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"trust_changed_at_ns": ns, "reason": reason}
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".trust-", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(payload) + "\n")
+    os.replace(tmp_name, path)
 
 
 def read_trust_changed_ns() -> int | None:
@@ -114,7 +116,8 @@ def iso_local(epoch_ns: int) -> str:
 
 def _default_ps() -> str:
     proc = subprocess.run(
-        ["ps", "-axo", "pid,ppid,lstart,command"],
+        ["ps", "-axww", "-o", "pid,ppid,lstart,command"],
+        env={**os.environ, "LC_ALL": "C", "LANG": "C"},
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,

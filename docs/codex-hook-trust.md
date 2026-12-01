@@ -37,6 +37,11 @@ a sample event payload from an empty scratch cwd and checks:
   `SessionStart` and `UserPromptSubmit`, and only when it does not start with
   `{` or `[`.
 
+Hooks Codex would refuse to run (`modified` or `untrusted` trust status) are skipped,
+not executed. Configured hooks otherwise run for real with the live environment and
+`CODEX_HOOK_PROBE=1`, each in its own scratch cwd, so hooks with side effects (ledgers,
+telemetry) may write state; hooks should honor `CODEX_HOOK_PROBE`.
+
 Failures are fail-closed and name the harness, event, hook label and the fix.
 A harness whose home or binary is absent is skipped. Probes run with
 `MISE_AUTO_INSTALL=0` and `MISE_NOT_FOUND_AUTO_INSTALL=0`.

@@ -358,3 +358,64 @@ def test_repair_records_trust_change_and_lists_restart_pids(
     )
     assert again.applied is False
     assert read_trust_changed_ns() == before
+
+
+# --- review round 1 regressions ------------------------------------------------------------
+
+
+def test_probe_never_executes_untrusted_or_modified_codex_hooks(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    sentinel = tmp_path / "ran"
+    rows = [
+        {
+            "key": f"p@p:hooks/h.json:stop:0:{i}",
+            "eventName": "stop",
+            "handlerType": "command",
+            "command": f"touch {sentinel}",
+            "trustStatus": status,
+        }
+        for i, status in enumerate(("modified", "untrusted"))
+    ]
+    resp = probe_hooks(
+        harnesses=("codex",),
+        codex_home=codex_home,
+        claude_home=tmp_path / "no-claude",
+        codex_rows=lambda _h, _c: rows,
+    )
+    assert not sentinel.exists()
+    assert resp.hooks_probed == 0
+
+
+def test_probe_accepts_shell_builtin_first_tokens(tmp_path: Path) -> None:
+    hooks = {
+        **_one_hook("Stop", "cd /tmp && cat >/dev/null"),
+        **_one_hook("SessionStart", "exec true"),
+    }
+    resp = _probe_claude(tmp_path, hooks)
+    assert resp.rc == 0, [e.message for e in resp.errors]
+
+
+def test_probe_exit_one_with_not_found_text_is_nonzero_not_missing(
+    tmp_path: Path,
+) -> None:
+    resp = _probe_claude(
+        tmp_path, _one_hook("Stop", "echo 'config not found' >&2; exit 1")
+    )
+    assert resp.errors[0].code is ProbeErrorCode.ERR_NONZERO_EXIT
+
+
+def test_probe_requested_harness_missing_fails_closed(tmp_path: Path) -> None:
+    resp = probe_hooks(
+        harnesses=("claude",),
+        codex_home=tmp_path / "x",
+        claude_home=tmp_path / "absent",
+        require_harnesses=True,
+    )
+    assert resp.rc == 1
+    assert (
+        probe_hooks(
+            harnesses=("claude",), codex_home=tmp_path, claude_home=tmp_path / "absent"
+        ).rc
+        == 0
+    )
