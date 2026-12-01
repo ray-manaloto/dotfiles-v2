@@ -333,7 +333,7 @@ def test_herdr_disk_tab_setup(tmp_path: Path) -> None:
     state.write_text(json.dumps({"spaces": [space]}))
     env = {
         **os.environ,
-        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "PATH": f"{tmp_path}:{Path(sys.executable).parent}:/usr/bin:/bin:{os.environ['PATH']}",
         "STATE": str(state),
         "LOG": str(log),
         "usage_disk": "true",
