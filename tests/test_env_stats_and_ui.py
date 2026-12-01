@@ -245,6 +245,75 @@ def test_dead_codex_otel_cleanup_and_doctor_guard(tmp_path: Path, monkeypatch) -
     assert doc_mod.find_dead_codex_otel(codex_cfg) == []
 
 
+def test_herdr_disk_stats_sources() -> None:
+    """Exercise the actual collector with a partial fleet envelope and basic probes."""
+    mod = REPO_ROOT / "unix/home/.config/herdr-app/mods/disk-stats"
+    config = tomllib.loads((MISE_TASKS_DIR.parent / "config.macos.toml").read_text())
+    assert config["dotfile_groups"]["herdr-disk-stats"]["target"].endswith(
+        "/disk-stats"
+    )
+    assert json.loads((mod / "mod.json").read_text())["place"] == "none"
+    script = r"""
+import assert from "node:assert/strict";
+import { collect, discover, TARGETS } from "./data.js";
+const calls = [];
+const docker = [
+  { Type: "Volumes", Size: "800MB", Reclaimable: "64MB" },
+  { Type: "Build Cache", Size: "2GB", Reclaimable: "1GB" }
+];
+const disk = { total_bytes: 8192, free_bytes: 1024, used_percent: 96, level: "fail", path: "/" };
+let installed = false;
+const read = async path => {
+  if (!installed) throw Error("Absent");
+  if (path.endsWith(".json")) return JSON.stringify({retention:{disk_warn_percent:80,disk_fail_percent:90}});
+  return "installed";
+};
+async function exec(tool, args) {
+  calls.push([tool, ...args]);
+  assert.ok(!args.includes("--apply"));
+  if (tool === "git") return {code:0,stdout:"/repo\n"};
+  if (tool.endsWith("/mise")) {
+    assert.equal(args[3], "pc");
+    const data = args[1] === "fleet:status"
+      ? {targets:[{target:"pc", reachable:true, disk, reclaimable:[]}], errors:[{code:"ERR_DISK_PRESSURE"}]}
+      : {reports:[{target:"pc", apply:false, actions:[{source:"uv_cache",status:"planned"}]}]};
+    return {code:1,stdout:JSON.stringify(data)};
+  }
+  if (args.includes("-Pk")) return {code:0,stdout:"Filesystem blocks used free Capacity Mount\ndev 100 85 15 85% /\n"};
+  return {code:0,stdout:docker.map(x => JSON.stringify(x)).join("\n")};
+}
+const basic = await discover(exec, read, "/home/test");
+for (const target of TARGETS) {
+  const sample = await collect(exec, basic, target);
+  assert.equal(sample.mode, "basic");
+  assert.equal(sample.disk.used, 85 * 1024);
+  assert.equal(sample.disk.free, 15 * 1024);
+  assert.equal(sample.disk.level, "warn");
+  if (target !== "vm") assert.equal(sample.docker[0].source, "Build Cache");
+}
+assert.ok(calls.some(c => c[0] === "ssh" && c.includes("BatchMode=yes")));
+assert.deepEqual(calls.find(c => c[0] === "ssh" && c.includes("docker")), [
+  "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "pc", "docker", "system", "df", "--format", "json"
+]);
+assert.ok(calls.some(c => c[0] === "tart" && c.includes("/System/Volumes/Data")));
+assert.ok(calls.some(c => c[0] === "docker" && c.includes("desktop-linux")));
+installed = true;
+const fleet = await discover(exec, read, "/home/test");
+assert.equal(fleet.limits.fail, 90);
+const partial = await collect(exec, fleet, "pc");
+assert.equal(partial.mode, "fleet");
+assert.equal(partial.disk.level, "fail");
+assert.equal(partial.caches.find(c => c.name === "uv").status, "planned");
+assert.deepEqual(calls.filter(c => c[0].endsWith("/mise")).map(c => c.slice(1)), [
+  ["run","fleet:status","--target","pc","--json"], ["run","host:reclaim","--target","pc","--json"]
+]);
+const failed = await collect(async () => ({code:1, stdout:""}), basic, "pc");
+assert.equal(failed.disk, null);
+assert.equal(failed.docker, null);
+"""
+    subprocess.run(["node", "--input-type=module", "-e", script], cwd=mod, check=True)
+
+
 def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     mod_dir = (
         REPO_ROOT / "unix" / "home" / ".config" / "herdr-app" / "mods" / "env-stats"
