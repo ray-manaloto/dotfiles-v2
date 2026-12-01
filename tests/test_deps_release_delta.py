@@ -190,3 +190,51 @@ def test_shipped_asset_validates_and_pins_resolve() -> None:
     for tool in tools:
         if tool.pin is not None:
             assert collector.pinned_version(REPO_ROOT, tool), tool.id
+
+
+def test_mark_reviewed_preserves_formatting(tmp_path: Path) -> None:
+    repo = tmp_path
+    (repo / ASSET).parent.mkdir(parents=True)
+    src = (REPO_ROOT / ASSET).read_text(encoding="utf-8")
+    (repo / ASSET).write_text(src, encoding="utf-8")
+    mark_reviewed(repo, {"hk": "9.9.9"})
+    out = (repo / ASSET).read_text(encoding="utf-8")
+    assert out.count("9.9.9") == 1
+    assert out.replace("9.9.9", "2.14.0") == src
+
+
+def test_unparsable_baseline_is_an_error_not_current(tmp_path: Path) -> None:
+    resp = collect_release_delta(
+        _repo(tmp_path), from_version="oops", fixture_dir=FIXTURES, grep=_fake_grep
+    )
+    assert resp.rc == 2
+    assert resp.items[0].status is ReleaseDeltaStatus.ERROR
+
+
+def test_non_list_payload_is_an_item_error(tmp_path: Path) -> None:
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "mise.json").write_text('{"message": "rate limited"}', encoding="utf-8")
+    resp = collect_release_delta(_repo(tmp_path), fixture_dir=bad, grep=_fake_grep)
+    assert resp.items[0].status is ReleaseDeltaStatus.ERROR
+
+
+def test_backport_on_page_one_does_not_hide_newer_pages(tmp_path: Path) -> None:
+    def rel(tag: str) -> dict[str, object]:
+        return {"tag_name": tag, "body": "", "draft": False, "prerelease": False}
+
+    pages = [
+        [rel("v2026.11.10")] + [rel(f"v2026.11.{i}") for i in range(1, 50)],
+        [rel("v2026.12.0")],
+    ]
+    pages[0] = pages[0][: collector.PER_PAGE]
+
+    def fetch(_repo: str, page: int) -> list[dict[str, object]]:
+        return pages[page - 1] if page <= len(pages) else []
+
+    resp = collect_release_delta(_repo(tmp_path), fetch=fetch, grep=_fake_grep)
+    assert "v2026.12.0" in [r.tag for r in resp.items[0].releases]
+
+
+def test_negated_breaking_phrases_are_ignored() -> None:
+    assert breaking_lines("No breaking changes here\nnon-breaking tweak\n") == []

@@ -82,7 +82,22 @@ def _build_app() -> cyclopts.App:
             include_prerelease=include_prerelease,
         )
         if mark:
-            newest = {i.id: i.latest for i in resp.items if i.releases and i.latest}
+            if resp.rc != 0:
+                sys.stderr.write(
+                    "deps:release-delta: refusing --mark-reviewed: the run had errors\n"
+                )
+                return 2
+            newest = {
+                i.id: i.latest
+                for i in resp.items
+                if i.releases and i.latest and not i.truncated
+            }
+            for i in resp.items:
+                if i.truncated:
+                    sys.stderr.write(
+                        f"deps:release-delta: {i.id} truncated, not marked; "
+                        "review the gap, then edit last_reviewed by hand\n"
+                    )
             mark_reviewed(root, newest)
         if json_out:
             _emit_json(resp)

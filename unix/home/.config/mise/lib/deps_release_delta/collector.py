@@ -41,7 +41,7 @@ MAX_RELEASES = 20  # per tool, newest kept
 NOTES_LIMIT = 6000
 LINE_LIMIT = 300
 MAX_FILES = 8
-MAX_HITS = 25  # per release
+MAX_HITS = 40  # per release
 MAX_BREAKING = 30  # per release
 MIN_TOKEN_LEN = 5
 
@@ -51,7 +51,7 @@ Fetcher = Callable[[str, int], list[dict[str, Any]]]
 Grepper = Callable[[str, Sequence[str], bool], list[str]]
 
 _BREAKING_LINE = re.compile(
-    r"\bbreaking\b|^\s*[-*]\s*(?:\*\*)?(?:removed|deprecated)\b|\(\w+\)!:",
+    r"(?<!no )(?<!non-)(?<!not )\bbreaking\b|^\s*[-*]\s*(?:\*\*)?(?:removed|deprecated)\b|\(\w+\)!:",
     re.IGNORECASE,
 )
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
@@ -163,7 +163,13 @@ def _gh_fetch(repo: str, page: int) -> list[dict[str, Any]]:
     )
     if r.returncode != 0:
         raise DeltaError(f"gh api releases {repo}: {r.stderr.strip() or r.returncode}")
-    return json.loads(r.stdout)
+    return _release_list(json.loads(r.stdout), repo)
+
+
+def _release_list(payload: Any, label: str) -> list[dict[str, Any]]:
+    if not isinstance(payload, list) or not all(isinstance(x, dict) for x in payload):
+        raise DeltaError(f"{label}: expected a JSON array of release objects")
+    return payload
 
 
 def fixture_fetcher(fixture_dir: Path, tool_id: str) -> Fetcher:
@@ -173,8 +179,11 @@ def fixture_fetcher(fixture_dir: Path, tool_id: str) -> Fetcher:
         if page > 1:
             return []
         try:
-            return json.loads(
-                (fixture_dir / f"{tool_id}.json").read_text(encoding="utf-8")
+            return _release_list(
+                json.loads(
+                    (fixture_dir / f"{tool_id}.json").read_text(encoding="utf-8")
+                ),
+                f"fixture {tool_id}.json",
             )
         except (OSError, ValueError) as exc:
             raise DeltaError(f"fixture {tool_id}.json: {exc}") from exc
@@ -226,13 +235,13 @@ def build_entry(
     tag = rel["tag_name"]
     breaking = breaking_lines(body)
     hits: list[KeywordHit] = []
+    cleared: list[KeywordHit] = []
     taken: set[tuple[str, str]] = set()
     for tok in breaking_tokens(breaking):
         line = next(ln for ln in breaking if tok in ln)
-        hits.append(
-            _hit(
-                tok, HitSource.BREAKING_TOKEN, line, index.files(tok, ignore_case=False)
-            )
+        files = index.files(tok, ignore_case=False)
+        (hits if files else cleared).append(
+            _hit(tok, HitSource.BREAKING_TOKEN, line, files)
         )
         taken.add((tok, "b"))
     lines = [ln for ln in body.splitlines() if ln.strip()]
@@ -250,7 +259,9 @@ def build_entry(
         published_at=rel.get("published_at"),
         breaking=breaking,
         pr_links=pr_links(body, tool.repo),
-        keyword_hits=hits[:MAX_HITS],
+        keyword_hits=(hits + cleared)[
+            :MAX_HITS
+        ],  # used breaking keys, keywords, then cleared keys
         notes=body[:NOTES_LIMIT],
         notes_truncated=len(body) > NOTES_LIMIT,
     )
@@ -282,18 +293,24 @@ def collect_tool(
     grep: Grepper,
     include_prerelease: bool = False,
 ) -> ReleaseDeltaItem:
+    if version_tuple(baseline) is None:
+        raise DeltaError(f"baseline {baseline!r} is not a version")
     pinned = pinned_version(repo_root, tool)
     stable: list[dict[str, Any]] = []
     reached = False
     for page in range(1, MAX_PAGES + 1):
         batch = fetch(tool.repo, page)
+        newer_on_page = False
         for rel in batch:
             if _eligible(rel, tool, include_prerelease=include_prerelease):
                 stable.append(rel)
-                if not is_newer(_tag_version(rel["tag_name"], tool), baseline):
-                    reached = True
-        if reached or len(batch) < PER_PAGE:
-            reached = True  # a short page is the last page: nothing older to find
+                if is_newer(_tag_version(rel["tag_name"], tool), baseline):
+                    newer_on_page = True
+        # GitHub orders by creation date, not version: stop only after a whole
+        # page with nothing newer (or the last, short page), so a backport that
+        # sorts early cannot hide newer releases on later pages.
+        if len(batch) < PER_PAGE or (stable and not newer_on_page):
+            reached = True
             break
     versions = [(_tag_version(r["tag_name"], tool), r) for r in stable]
     latest = None
@@ -328,13 +345,23 @@ def load_tools(repo_root: Path) -> ReleaseReviewTools:
 
 
 def mark_reviewed(repo_root: Path, newest: dict[str, str]) -> None:
-    """Persist `last_reviewed` for the given tool ids, touching nothing else in the asset."""
+    """Persist `last_reviewed` for the given tool ids, byte-preserving everything else."""
     path = repo_root / ASSET
-    data = json.loads(path.read_text(encoding="utf-8"))
-    for entry in data["tools"]:
-        if entry["id"] in newest:
-            entry["last_reviewed"] = newest[entry["id"]]
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    for tool_id, version in newest.items():
+        pattern = re.compile(
+            r'("id":\s*"'
+            + re.escape(tool_id)
+            + r'"[^{}]*?"last_reviewed":\s*")[^"]*(")'
+        )
+        text, count = pattern.subn(
+            lambda m, v=version: m.group(1) + v + m.group(2), text
+        )
+        if count != 1:
+            raise DeltaError(f"asset has no last_reviewed to update for {tool_id}")
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def _error_item(tool: ReviewedTool, baseline: str, message: str) -> ReleaseDeltaItem:
@@ -409,6 +436,8 @@ def collect_release_delta(
             subprocess.SubprocessError,
             ValueError,
             KeyError,
+            TypeError,
+            AttributeError,
         ) as exc:
             items.append(_error_item(tool, baseline, str(exc)))
             errors.append(
