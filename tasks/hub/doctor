@@ -57,6 +57,7 @@ python3 - <<'PY'
 import base64
 import json
 import os
+import re
 import subprocess
 import urllib.error
 import urllib.request
@@ -156,8 +157,10 @@ for kind in ("serve", "funnel"):
 def docker_json(*args):
     res = subprocess.run(["docker", *args], capture_output=True, text=True, check=False)
     if res.returncode != 0:
-        # Only "No such object" means absent; anything else is an error the judge must not read as absent.
-        return "absent" if "No such" in res.stderr else "error"
+        # Only Docker's own "no such object/container/image" line (any case, optional "Error"/"Error response
+        # from daemon" prefix) means absent; anything else is an error the judge must not read as absent.
+        absent = re.search(r"^(?:error(?: response from daemon)?: )?no such (?:object|container|image): ", res.stderr, re.I | re.M)
+        return "absent" if absent else "error"
     try:
         return json.loads(res.stdout)
     except ValueError:
