@@ -30,6 +30,21 @@ resolve_ref() {
 	printf '%s' "${r}"
 }
 
+# packslip reads GH_TOKEN, else GITHUB_TOKEN (jdx/packslip docs/bootstrap.md); anonymous calls hit the 60/h
+# api.github.com limit on the shared egress IP. The token reaches the guest via stdin, never argv or logs.
+github_token() {
+	local t="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+	if [[ -z ${t} ]]; then
+		# lookup-ok: an empty result fails closed below
+		t="$(gh auth token 2>/dev/null)" || t=""
+	fi
+	if [[ -z ${t} ]]; then
+		echo "no GitHub token (set GH_TOKEN or run 'gh auth login'); packslip would hit the anonymous API rate limit" >&2
+		return 1
+	fi
+	printf '%s' "${t}"
+}
+
 mint_tailscale_authkey() {
 	local desc="$1" payload resp key
 	if [[ -z ${TAILSCALE_API_KEY:-} ]]; then
@@ -121,13 +136,12 @@ if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
 	fi
 fi
 
-# Remove Homebrew drift before running the native installers.
-tart exec -i "${VM_NAME}" env \
-	MISE_VER="${MISE_VER}" \
-	PACKSLIP_VER="${PACKSLIP_VER}" \
-	PACKSLIP_SHA="${PACKSLIP_SHA256_MACOS_ARM64}" \
-	PACKSLIP_PIN="${PACKSLIP_MISE_PIN}" \
-	/bin/bash -euo pipefail <<'GUEST'
+# Remove Homebrew drift before running the native installers. Line 1 of stdin is the GitHub token (read into
+# GH_TOKEN by the guest wrapper); the rest is the script.
+gh_token="$(github_token)"
+{
+	printf '%s\n' "${gh_token}"
+	cat <<'GUEST'
 if [[ -x /opt/homebrew/bin/brew ]] && /opt/homebrew/bin/brew list --versions mise >/dev/null 2>&1; then
   /opt/homebrew/bin/brew uninstall --force mise
 fi
@@ -161,7 +175,7 @@ if [[ "${have}" != "${MISE_VER}" ]]; then
   sudo install -d -o root -g wheel -m 0755 /usr/local/bin
   sudo chown root:wheel /usr/local /usr/local/bin
   sudo chmod 0755 /usr/local /usr/local/bin
-  sudo "${tmp_dir}/packslip" install github.com/jdx/mise \
+  sudo --preserve-env=GH_TOKEN "${tmp_dir}/packslip" install github.com/jdx/mise \
     --version "${MISE_VER}" \
     --pin "${PACKSLIP_PIN}" \
     --system \
@@ -169,6 +183,13 @@ if [[ "${have}" != "${MISE_VER}" ]]; then
     --force
 fi
 GUEST
+} | tart exec -i "${VM_NAME}" env \
+	MISE_VER="${MISE_VER}" \
+	PACKSLIP_VER="${PACKSLIP_VER}" \
+	PACKSLIP_SHA="${PACKSLIP_SHA256_MACOS_ARM64}" \
+	PACKSLIP_PIN="${PACKSLIP_MISE_PIN}" \
+	/bin/bash -c 'IFS= read -r GH_TOKEN || exit 1; export GH_TOKEN; exec /bin/bash -euo pipefail -s'
+unset gh_token
 
 tart exec -i "${VM_NAME}" env REPO_URL="${REPO_URL}" REF="${ref}" /bin/bash -euo pipefail <<'GUEST'
 mkdir -p "${HOME}/dev"
