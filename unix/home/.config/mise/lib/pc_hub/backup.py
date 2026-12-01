@@ -218,35 +218,36 @@ class DockerEngine:
         # The stage holds root-owned files; clear them from inside a helper, then drop the empty directory.
         image = self._inspect(self.helper, "{{.Image}}")
         if image is not None:
-            subprocess.run(
-                [
-                    "docker",
-                    "run",
-                    "--rm",
-                    "-e",
-                    "container=docker",
-                    "--network",
-                    "none",
-                    "--cap-drop",
-                    "ALL",
-                    "--cap-add",
-                    "DAC_OVERRIDE",
-                    "--cap-add",
-                    "FOWNER",
-                    "--security-opt",
-                    "no-new-privileges:true",
-                    "-v",
-                    f"{stage_dir}:/stage",
-                    "--entrypoint",
-                    "/bin/sh",
-                    image,
-                    "-c",
-                    "rm -rf /stage/* /stage/.[!.]* 2>/dev/null; true",
-                ],
-                capture_output=True,
-                check=False,
-                timeout=HELPER_TIMEOUT_S,
-            )
+            with contextlib.suppress(subprocess.SubprocessError, OSError):
+                subprocess.run(
+                    [
+                        "docker",
+                        "run",
+                        "--rm",
+                        "-e",
+                        "container=docker",
+                        "--network",
+                        "none",
+                        "--cap-drop",
+                        "ALL",
+                        "--cap-add",
+                        "DAC_OVERRIDE",
+                        "--cap-add",
+                        "FOWNER",
+                        "--security-opt",
+                        "no-new-privileges:true",
+                        "-v",
+                        f"{stage_dir}:/stage",
+                        "--entrypoint",
+                        "/bin/sh",
+                        image,
+                        "-c",
+                        "rm -rf /stage/* /stage/.[!.]* 2>/dev/null; true",
+                    ],
+                    capture_output=True,
+                    check=False,
+                    timeout=HELPER_TIMEOUT_S,
+                )
         shutil.rmtree(stage_dir, ignore_errors=True)
 
 
@@ -356,11 +357,12 @@ def restore_archive(
         if data_dir.exists():
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
             aside = state_dir / f"{DATA_DIRNAME}.pre-restore-{stamp}"
-            os.rename(data_dir, aside)
         try:
+            if aside is not None:
+                os.rename(data_dir, aside)
             os.rename(extracted, data_dir)
         except BaseException:  # includes KeyboardInterrupt and SystemExit from a signal
-            if aside is not None and not data_dir.exists():
+            if aside is not None and aside.exists() and not data_dir.exists():
                 os.rename(aside, data_dir)
             raise
         return aside
@@ -441,6 +443,9 @@ def _while_stopped[T](
             raise BackupError(
                 f"{exc}; LGTM also failed to restart: {restart_error}"
             ) from exc
+        if restart_error:
+            # An OSError or a signal cannot carry the message, so say it where an operator will see it.
+            sys.stderr.write(f"LGTM also failed to restart: {restart_error}\n")
         raise
     return result, _restart(engine, was_running)
 

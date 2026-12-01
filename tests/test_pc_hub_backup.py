@@ -366,6 +366,24 @@ def test_restart_failure_is_kept_when_the_copy_also_fails(tmp_path: Path) -> Non
         bk.restore(seed_state, archive, BrokenUnpack())
 
 
+def test_restart_failure_is_printed_when_the_copy_is_interrupted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Interrupted(FakeEngine):
+        def start_lgtm(self) -> None:
+            self.calls.append("start")
+            raise bk.BackupError("the LGTM container did not restart")
+
+        def pack(self, state_dir: Path, dest: Path) -> None:
+            raise KeyboardInterrupt
+
+    state = tmp_path / "state"
+    seed(state)
+    with pytest.raises(KeyboardInterrupt):
+        bk.backup(state, Interrupted())
+    assert "also failed to restart" in capsys.readouterr().err
+
+
 def test_prune_never_removes_the_archive_just_written(tmp_path: Path) -> None:
     backups = tmp_path / "backups"
     backups.mkdir()

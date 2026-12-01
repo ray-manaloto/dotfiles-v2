@@ -8,7 +8,7 @@
 #USAGE flag "--keep <n>" default="3" help="Archives kept after a backup (older ones and their .sha256 are removed)"
 #USAGE flag "--dry-run" help="Print the planned remote steps without touching pc"
 # The copy logic lives in lib/pc_hub/backup.py (stdlib, unit-tested, rehearsed offline by
-# tests/fixtures/otel/backup_restore.py). Credentials are NOT archived: they come from Doppler on every
+# tests/fixtures/otel/lgtm_boot.py). Credentials are NOT archived: they come from Doppler on every
 # `hub:telemetry --mode b2`, and the front collector keeps its queue in memory.
 set -euo pipefail
 
