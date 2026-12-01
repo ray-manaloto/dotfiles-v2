@@ -18,7 +18,7 @@ const ROUTES = [
     key: "qmd",
     title: "pc qmd",
     brief:
-      'The pc host indexes many collections with qmd (examples: src-select-runner, docs-gha-docs, src-vercel-board, wiki-tailscale, src-jdx-*). Write a script file (Write tool) holding `~/.local/bin/qmd collection list` (check `~/.local/bin/qmd --help` for exact subcommands), then `~/.local/bin/qmd search "<terms>" -c <collection>` for the 3-6 best-fitting collections and `~/.local/bin/qmd get <id>` for the best hits, and run it as `ssh pc bash -s < <scriptfile> </dev/null` (dcg blocks inline `ssh pc <interpreter>`). Control: search a collection for a term that must hit.',
+      'The pc host indexes many collections with qmd (examples: src-select-runner, docs-gha-docs, src-vercel-board, wiki-tailscale, src-jdx-*). Write a script file (Write tool) holding `~/.local/bin/qmd collection list` (check `~/.local/bin/qmd --help` for exact subcommands), then `~/.local/bin/qmd search "<terms>" -c <collection>` for the 3-6 best-fitting collections and `~/.local/bin/qmd get <id>` for the best hits, and run it as `ssh pc bash -s < <scriptfile>` with NO extra `</dev/null` on the ssh line (the last redirect wins and the remote bash would read EOF instead of the script); put `</dev/null` on each qmd command inside the script instead (dcg blocks inline `ssh pc <interpreter>`). Control: search a collection for a term that must hit.',
   },
   {
     key: "openwiki",
@@ -65,7 +65,16 @@ const ROUTES = [
 ];
 const ROUTE_SCHEMA = {
   type: "object",
-  required: ["route", "status", "summary", "hits", "control", "command", "remediation"],
+  required: [
+    "route",
+    "status",
+    "summary",
+    "hits",
+    "control",
+    "controlHit",
+    "command",
+    "remediation",
+  ],
   properties: {
     route: { type: "string" },
     status: { enum: ["OK", "FAILED"] },
@@ -85,6 +94,7 @@ const ROUTE_SCHEMA = {
       },
     },
     control: { type: "string" },
+    controlHit: { type: "boolean" },
     command: { type: "string" },
     remediation: { type: "string" },
   },
@@ -99,7 +109,7 @@ ${r.brief}
 Rules:
 - ${ROUTE_RULES}
 
-Return route="${r.key}", status, a short summary, up to 12 hits (url or file:line or session id, title, a verbatim quote), the control arm you ran and its result, the command you ran, and remediation ("" when OK).`;
+Return route="${r.key}", status, a short summary, up to 12 hits (url or file:line or session id, title, a verbatim quote), the control arm you ran and its result, controlHit (true only when the control query returned a real hit), the command you ran, and remediation ("" when OK).`;
 // One agent per route, all concurrent. A null agent result is FAILED, never a skip.
 const runRoutes = (question, extra, phaseName, opts) =>
   parallel(
@@ -113,7 +123,7 @@ const runRoutes = (question, extra, phaseName, opts) =>
         }),
     ),
   );
-// An OK route with no hits and no control is an unarmed zero: it is downgraded to FAILED.
+// An OK route with no hits and no successful control is an unarmed zero: it is downgraded to FAILED.
 const routeLedger = (results) =>
   ROUTES.map((r, i) => {
     const x = results[i];
@@ -129,14 +139,16 @@ const routeLedger = (results) =>
     if (
       x.status === "OK" &&
       hits.length === 0 &&
-      (String(x.control || "").trim().length < 8 ||
+      (x.controlHit !== true ||
+        String(x.control || "").trim().length < 8 ||
         /^(none|n\/a|na|skipped|not run|no control)\b/i.test(String(x.control).trim()))
     ) {
       return {
         key: r.key,
         title: r.title,
         status: "FAILED",
-        detail: "unarmed zero: no hits and no real control arm",
+        detail:
+          "unarmed zero: no hits and no control arm that returned a hit (controlHit must be true)",
         hits,
       };
     }

@@ -43,7 +43,7 @@ must hit. An empty answer without a control is a gap, not "nothing found".
 | Route | How | FAILED when |
 | --- | --- | --- |
 | local | `git grep` (rg skips hidden directories), `git log --all -S<term>`, `docs/`, `ROADMAP.md`, sibling mirrors under `~/dev/github/ray-manaloto/` | never skip; a zero needs a control grep |
-| qmd (pc) | write a script file with `~/.local/bin/qmd collection list` then `~/.local/bin/qmd search "<terms>" -c <collection>` and `~/.local/bin/qmd get <id>`; run `ssh pc bash -s < <scriptfile> </dev/null` (dcg blocks inline `ssh pc <interpreter>`) | ssh or qmd error |
+| qmd (pc) | write a script file with `~/.local/bin/qmd collection list` then `~/.local/bin/qmd search "<terms>" -c <collection>` and `~/.local/bin/qmd get <id>`; run `ssh pc bash -s < <scriptfile>` with no extra `</dev/null` on the ssh line (the last redirect wins; put `</dev/null` on each qmd command inside the script) (dcg blocks inline `ssh pc <interpreter>`) | ssh or qmd error |
 | OpenWiki | `openwiki_search`, then `openwiki_read` on the best sections | tool absent or `workspace_required` |
 | history | `agentsview session search "<terms>" --limit 20`; the `agy-history-fallback` skill (`~/.gemini/antigravity-cli`); grep `~/.codex/sessions` | any of the three could not be searched |
 | github | `gh search issues`, `gh search prs`, discussions via `gh api graphql`, `gh search code "<terms>"` (no parentheses; 403/429 is a rate limit, never a zero) | rate limit or auth error |

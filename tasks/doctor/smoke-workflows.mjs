@@ -2,8 +2,8 @@
 //   node tasks/doctor/smoke-workflows.mjs
 // agent() answers each schema with a minimal valid object (enums take their first value, arrays get one item or
 // minItems), so each script runs end to end. Asserts: the script returns, its result carries a Research checked line
-// naming all nine routes, a null route agent turns into a FAILED entry (never a skip), and no agent() call is
-// made with a prompt that lacks the route rules. This proves control flow and wiring, not research quality.
+// naming all nine routes, a null route agent turns into a FAILED entry (never a skip), and no route:* agent() call is
+// made with a prompt that lacks the route rules (checked for route:* calls only). This proves control flow and wiring, not research quality.
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,7 +79,7 @@ for (const f of readdirSync(dir)
   .filter((n) => n.endsWith(".js"))
   .sort()) {
   const name = f.replace(/\.js$/, "");
-  for (const mode of ["all-ok", "route-agent-dies", "unarmed-zero", "flagged"]) {
+  for (const mode of ["all-ok", "route-agent-dies", "unarmed-zero", "control-miss", "flagged"]) {
     const src = readFileSync(join(dir, f), "utf8").replace(/^export const meta\b/m, "const meta");
     let calls = 0;
     let nulled = 0;
@@ -87,6 +87,11 @@ for (const f of readdirSync(dir)
       calls++;
       if (typeof prompt !== "string" || !prompt.trim())
         throw new Error("agent() needs a non-empty prompt");
+      if (
+        String(opts.label).startsWith("route:") &&
+        !prompt.includes("Read-only: never edit repo files")
+      )
+        problems.push(`${f} [${mode}]: route prompt ${opts.label} lacks the shared route rules`);
       if (mode === "route-agent-dies" && opts.label === "route:qmd") {
         nulled++;
         return null;
@@ -100,6 +105,14 @@ for (const f of readdirSync(dir)
         return { ...fill(opts.schema), refuted: true };
       if (mode === "unarmed-zero" && String(opts.label).startsWith("route:"))
         return { ...fill(opts.schema), status: "OK", hits: [], control: "none" };
+      if (mode === "control-miss" && String(opts.label).startsWith("route:"))
+        return {
+          ...fill(opts.schema),
+          status: "OK",
+          hits: [],
+          control: "a real control query that returned nothing",
+          controlHit: false,
+        };
       return opts.schema ? fill(opts.schema) : "text";
     };
     const parallel = async (thunks) =>
@@ -157,7 +170,7 @@ for (const f of readdirSync(dir)
       problems.push(`${tag}: a dead route agent was not reported as FAILED`);
     if (mode === "flagged" && name === "research-sweep" && !/unreconciled/.test(text))
       problems.push(`${tag}: flagged claims were neither reconciled nor reported unreconciled`);
-    if (mode === "unarmed-zero")
+    if (mode === "unarmed-zero" || mode === "control-miss")
       for (const k of KEYS)
         if (!new RegExp(`\\b${k} FAILED`).test(checked))
           problems.push(`${tag}: unarmed zero on ${k} was not downgraded to FAILED`);

@@ -42,7 +42,7 @@ const ROUTES = [
     key: "qmd",
     title: "pc qmd",
     brief:
-      'The pc host indexes many collections with qmd (examples: src-select-runner, docs-gha-docs, src-vercel-board, wiki-tailscale, src-jdx-*). Write a script file (Write tool) holding `~/.local/bin/qmd collection list` (check `~/.local/bin/qmd --help` for exact subcommands), then `~/.local/bin/qmd search "<terms>" -c <collection>` for the 3-6 best-fitting collections and `~/.local/bin/qmd get <id>` for the best hits, and run it as `ssh pc bash -s < <scriptfile> </dev/null` (dcg blocks inline `ssh pc <interpreter>`). Control: search a collection for a term that must hit.',
+      'The pc host indexes many collections with qmd (examples: src-select-runner, docs-gha-docs, src-vercel-board, wiki-tailscale, src-jdx-*). Write a script file (Write tool) holding `~/.local/bin/qmd collection list` (check `~/.local/bin/qmd --help` for exact subcommands), then `~/.local/bin/qmd search "<terms>" -c <collection>` for the 3-6 best-fitting collections and `~/.local/bin/qmd get <id>` for the best hits, and run it as `ssh pc bash -s < <scriptfile>` with NO extra `</dev/null` on the ssh line (the last redirect wins and the remote bash would read EOF instead of the script); put `</dev/null` on each qmd command inside the script instead (dcg blocks inline `ssh pc <interpreter>`). Control: search a collection for a term that must hit.',
   },
   {
     key: "openwiki",
@@ -89,7 +89,16 @@ const ROUTES = [
 ];
 const ROUTE_SCHEMA = {
   type: "object",
-  required: ["route", "status", "summary", "hits", "control", "command", "remediation"],
+  required: [
+    "route",
+    "status",
+    "summary",
+    "hits",
+    "control",
+    "controlHit",
+    "command",
+    "remediation",
+  ],
   properties: {
     route: { type: "string" },
     status: { enum: ["OK", "FAILED"] },
@@ -109,6 +118,7 @@ const ROUTE_SCHEMA = {
       },
     },
     control: { type: "string" },
+    controlHit: { type: "boolean" },
     command: { type: "string" },
     remediation: { type: "string" },
   },
@@ -123,7 +133,7 @@ ${r.brief}
 Rules:
 - ${ROUTE_RULES}
 
-Return route="${r.key}", status, a short summary, up to 12 hits (url or file:line or session id, title, a verbatim quote), the control arm you ran and its result, the command you ran, and remediation ("" when OK).`;
+Return route="${r.key}", status, a short summary, up to 12 hits (url or file:line or session id, title, a verbatim quote), the control arm you ran and its result, controlHit (true only when the control query returned a real hit), the command you ran, and remediation ("" when OK).`;
 // One agent per route, all concurrent. A null agent result is FAILED, never a skip.
 const runRoutes = (question, extra, phaseName, opts) =>
   parallel(
@@ -137,7 +147,7 @@ const runRoutes = (question, extra, phaseName, opts) =>
         }),
     ),
   );
-// An OK route with no hits and no control is an unarmed zero: it is downgraded to FAILED.
+// An OK route with no hits and no successful control is an unarmed zero: it is downgraded to FAILED.
 const routeLedger = (results) =>
   ROUTES.map((r, i) => {
     const x = results[i];
@@ -153,14 +163,16 @@ const routeLedger = (results) =>
     if (
       x.status === "OK" &&
       hits.length === 0 &&
-      (String(x.control || "").trim().length < 8 ||
+      (x.controlHit !== true ||
+        String(x.control || "").trim().length < 8 ||
         /^(none|n\/a|na|skipped|not run|no control)\b/i.test(String(x.control).trim()))
     ) {
       return {
         key: r.key,
         title: r.title,
         status: "FAILED",
-        detail: "unarmed zero: no hits and no real control arm",
+        detail:
+          "unarmed zero: no hits and no control arm that returned a hit (controlHit must be true)",
         hits,
       };
     }
@@ -228,6 +240,18 @@ if (new Set(REQUIREMENTS.map((r) => r.id)).size !== REQUIREMENTS.length)
 const IDS = REQUIREMENTS.map((r) => r.id);
 const DECISIONS = Array.isArray(A.decisions) ? A.decisions : [];
 const GROUPS = Array.isArray(A.groups) ? A.groups : [];
+GROUPS.forEach((g) => {
+  if (
+    !g ||
+    typeof g.key !== "string" ||
+    !g.key.trim() ||
+    typeof g.title !== "string" ||
+    !Array.isArray(g.items) ||
+    !g.items.length ||
+    g.items.some((i) => typeof i !== "string")
+  )
+    throw new Error("each group needs {key, title, items: non-empty array of strings}");
+});
 const SHORTLIST = Number.isInteger(A.shortlist) ? A.shortlist : 3;
 const LIVE_RUN = A.liveRun === true;
 const RUN_DIR =
@@ -415,9 +439,13 @@ if (!LIVE_RUN)
   );
 
 phase("Synthesize");
-const verified = checked.filter(Boolean);
-if (verified.length < shortlist.length)
-  log(`${shortlist.length - verified.length} shortlisted candidates lost their verifier (null)`);
+// A pipeline wrapper with v === null means the verifier returned null: that candidate is unverified.
+const verified = checked.filter((x) => x && x.v);
+const unverified = shortlist.filter((c) => !verified.some((x) => x.c.id === c.id)).map((c) => c.id);
+if (unverified.length)
+  log(
+    `${unverified.length} shortlisted candidates lost their verifier (null): ${unverified.join(", ")}`,
+  );
 const final = await agent(
   `${CONTEXT}\n\nWrite the adopt-or-build verdict${A.runDir ? ` to ${RUN_DIR}/report.md` : ""} and return its text.
 Sections: Verdict (adopt X / fork X / build, borrowing from X, Y; one paragraph); Scorecard (candidate, commit, ${IDS.join("/")} after verification, reuse); What to take from each (file:line); What no candidate gives us (the gap we would build); What a live trial needs from the owner; Not covered (not located, not verified, not live-run); Questions for the next round; Gaps (every FAILED route).
@@ -434,13 +462,18 @@ ${JSON.stringify(
   1,
 )}
 
+Unverified (verifier returned null; their first-pass scores are NOT verified scores): ${JSON.stringify(unverified)}
 Not located: ${JSON.stringify(notFound)}
 Route ledger: ${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, detail: oneLine(l.detail), hits: l.hits.length })))}`,
   { label: "synthesize", phase: "Synthesize", model: M.synth, effort: "high" },
 );
 
 phase("Critic");
-const critic = await agent(
+const guarded = (...a) =>
+  Promise.resolve()
+    .then(() => agent(...a))
+    .catch(() => null);
+const critic = await guarded(
   criticPrompt("this adopt-or-build study", ledger, final || "(synthesis returned null)"),
   {
     label: "critic",
@@ -453,12 +486,20 @@ const critic = await agent(
 );
 
 return {
-  status: final ? (failedRoutes.length ? "degraded-routes" : "complete") : "synth-null",
+  status: final
+    ? failedRoutes.length
+      ? "degraded-routes"
+      : unverified.length
+        ? "degraded-unverified"
+        : "complete"
+    : "synth-null",
+  unverified,
   researchChecked: CHECKED,
   ledger: ledger.map((l) => ({ key: l.key, status: l.status, detail: l.detail })),
   shortlist: shortlist.map((c) => c.id),
   scored: ranked.map((x) => ({ id: x.c.id, score: x.s, reuse: x.c.reuse })),
   notFound,
-  report: final,
+  report: final && !final.includes(CHECKED) ? `${final}\n\n${CHECKED}` : final,
+  criticStatus: critic ? "ok" : "critic-null",
   critic,
 };
