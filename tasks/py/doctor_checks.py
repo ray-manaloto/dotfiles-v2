@@ -417,6 +417,9 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
     `mise lock --check` accepts any entry order, but `mise install` and `mise lock` rewrite
     multi-version tools (two `python` requests) in mise's canonical order, so a committed lock in
     another order turns into an uncommitted rewrite on every host sync.
+
+    Needs network: `MISE_OFFLINE=1 mise lock` fails (it cannot fetch the aube release list), so
+    a lookup failure or timeout fails closed. Covers `mise.lock` only (the file `mise lock --global` writes).
     """
     cfg_dir = repo_root / "unix" / "home" / ".config" / "mise"
     lock_path = cfg_dir / "mise.lock"
@@ -427,7 +430,10 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
         for sub in ("home", "data", "cache", "state"):
             (root / sub).mkdir()
         scratch = root / "cfg"
-        shutil.copytree(cfg_dir, scratch, symlinks=True)
+        try:
+            shutil.copytree(cfg_dir, scratch, symlinks=True)
+        except (OSError, shutil.Error) as exc:  # fmt: skip
+            return [f"mise-lock-fresh: cannot copy {cfg_dir} to scratch: {exc}"]
         env = {k: v for k, v in os.environ.items() if not k.startswith("MISE_")}
         env.update(
             HOME=str(root / "home"),
@@ -463,14 +469,14 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             return [
                 f"mise-lock-fresh: `mise lock --global` exited {proc.returncode}:\n{tail}"
             ]
-        fresh = (scratch / "mise.lock").read_text(encoding="utf-8")
-    committed = lock_path.read_text(encoding="utf-8")
-    if fresh == committed:
+        fresh_bytes = (scratch / "mise.lock").read_bytes()
+    committed_bytes = lock_path.read_bytes()
+    if fresh_bytes == committed_bytes:
         return []
     diff = list(
         difflib.unified_diff(
-            committed.splitlines(),
-            fresh.splitlines(),
+            committed_bytes.decode("utf-8", "replace").splitlines(),
+            fresh_bytes.decode("utf-8", "replace").splitlines(),
             "committed mise.lock",
             "fresh mise lock",
             lineterm="",

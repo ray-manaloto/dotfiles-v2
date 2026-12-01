@@ -4179,33 +4179,68 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     assert not (tmp_path / "argv.txt").exists()
 
 
-def _fake_mise_lock(tmp_path, written: str):
-    """Stand-in `mise`: `lock --global` rewrites mise.lock in its cwd with `written`."""
+_PY_3_13 = '[[tools.python]]\nversion = "3.13.18"\n'
+_PY_3_14 = '[[tools.python]]\nversion = "3.14.10"\n'
+
+
+def _fresh_repo(tmp_path, committed: str):
+    repo = tmp_path / "repo"
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text(committed, encoding="utf-8")
+    return repo
+
+
+def _fake_mise(tmp_path, body: str) -> str:
+    """Stand-in `mise` shell script; runs in the scratch config dir like the real one."""
     fake = tmp_path / "fake-mise"
-    fake.write_text(
-        f"#!/bin/sh\nprintf '%s' '{written}' > mise.lock\n", encoding="utf-8"
-    )
+    fake.write_text("#!/bin/sh\n" + body, encoding="utf-8")
     fake.chmod(0o755)
     return str(fake)
 
 
-@pytest.mark.parametrize(
-    ("written", "expect_red"),
-    [('[[tools.a]]\nversion = "1"\n', False), ('[[tools.b]]\nversion = "1"\n', True)],
-)
-def test_mise_lock_fresh_flags_a_lock_mise_would_rewrite(
-    tmp_path, written, expect_red
-) -> None:
+def test_mise_lock_fresh_accepts_identical_lock(tmp_path) -> None:
     doc_mod = _load_task_module("doctor_checks")
-    mise_dir = tmp_path / "repo" / "unix" / "home" / ".config" / "mise"
-    mise_dir.mkdir(parents=True)
-    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
-    (mise_dir / "mise.lock").write_text(
-        '[[tools.a]]\nversion = "1"\n', encoding="utf-8"
+    repo = _fresh_repo(tmp_path, _PY_3_13 + _PY_3_14)
+    fake = _fake_mise(
+        tmp_path, "cp mise.lock mise.lock.new && mv mise.lock.new mise.lock\n"
     )
-    errors = doc_mod.check_mise_lock_fresh(
-        tmp_path / "repo", _fake_mise_lock(tmp_path, written)
+    assert doc_mod.check_mise_lock_fresh(repo, fake) == []
+
+
+def test_mise_lock_fresh_flags_reordered_python_entries(tmp_path) -> None:
+    """The original bug: same entries, committed order differs from what mise writes."""
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _fresh_repo(tmp_path, _PY_3_13 + _PY_3_14)
+    canonical = tmp_path / "canonical.lock"
+    canonical.write_text(_PY_3_14 + _PY_3_13, encoding="utf-8")
+    fake = _fake_mise(tmp_path, f"cp '{canonical}' mise.lock\n")
+    errors = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert len(errors) == 1
+    assert "differs from an isolated `mise lock --global`" in errors[0]
+
+
+def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _fresh_repo(tmp_path, _PY_3_13)
+    monkeypatch.setenv("MISE_OFFLINE", "1")
+    monkeypatch.setenv("MISE_FOO", "leak")
+    seen = tmp_path / "env.txt"
+    fake = _fake_mise(
+        tmp_path,
+        f'env > "{seen}"\ncp mise.lock mise.lock.x && mv mise.lock.x mise.lock\n',
     )
-    assert bool(errors) is expect_red, errors
-    if expect_red:
-        assert "differs from an isolated `mise lock --global`" in errors[0]
+    assert doc_mod.check_mise_lock_fresh(repo, fake) == []
+    env = dict(
+        line.split("=", 1) for line in seen.read_text().splitlines() if "=" in line
+    )
+    assert "MISE_FOO" not in env and "MISE_OFFLINE" not in env
+    live_home = os.path.expanduser("~")
+    for key in ("HOME", "MISE_DATA_DIR", "MISE_CONFIG_DIR", "MISE_GLOBAL_CONFIG_FILE"):
+        assert "mise-lock-fresh-" in env[key], key
+        assert not env[key].startswith(live_home + os.sep + ".config"), key
+    failing = _fake_mise(tmp_path, "echo boom >&2\nexit 3\n")
+    errors = doc_mod.check_mise_lock_fresh(repo, failing)
+    assert errors and "exited 3" in errors[0] and "boom" in errors[0]
+    assert doc_mod.check_mise_lock_fresh(repo, str(tmp_path / "missing-mise"))
