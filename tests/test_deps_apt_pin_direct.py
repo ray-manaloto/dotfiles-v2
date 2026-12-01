@@ -725,3 +725,20 @@ def test_only_inrelease_is_ever_fetched(tmp_path: Path) -> None:
         and u.rsplit("/", 1)[1] in {"InRelease", "Release", "Release.gpg"}
     ]
     assert releases and {u.rsplit("/", 1)[1] for u in releases} == {"InRelease"}
+
+
+def test_unrelated_malformed_config_does_not_crash_the_llvm_lookup(
+    tmp_path: Path,
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    mise = repo / "unix" / "home" / ".config" / "mise"
+    (mise / "config.container-broken.toml").write_text("[bootstrap\n", encoding="utf-8")
+    resp = run_apt_pin(
+        repo,
+        indexes_dir=idx,
+        resolver=AptPinResolver.DIRECT,
+        files=["config.container-cpp.toml"],
+        group=AptPinGroupSelector.LLVM,
+    )
+    assert resp.rc == 0, _msgs(resp)
+    assert LLVM_NEW in read_cfg(repo, "config.container-cpp.toml")

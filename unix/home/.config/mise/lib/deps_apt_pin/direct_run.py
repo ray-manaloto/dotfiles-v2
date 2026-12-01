@@ -8,6 +8,7 @@ Date of the Ubuntu release files the new pins were read from.
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,7 +65,10 @@ def _find_llvm_source(root: Path):
     for cfg in sorted(
         (root / "unix" / "home" / ".config" / "mise").glob("config.container*.toml")
     ):
-        src = llvm_source(read_text_preserve_newlines(cfg))
+        try:
+            src = llvm_source(read_text_preserve_newlines(cfg))
+        except tomllib.TOMLDecodeError:
+            continue  # a malformed config is reported when it is a selected target; never crash on it here
         if src is not None:
             return src
     return None
