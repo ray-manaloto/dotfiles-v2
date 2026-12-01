@@ -23,7 +23,7 @@ description: Require multi-source research due diligence before custom implement
    - Compare running session start time and active `fnox proxy` PID against
      `fnox/config.toml` and `mcp_config.json` mtimes (stale proxies miss newer
      deterministic placeholders and require tab resume).
-   - Compare `settings.json` `permissions.deny` against `guards.toml` so
+   - Compare `settings.json` `permissions.deny` against the dcg rule named in its block message so
      blanket command denies do not block safe subcommands (`fnox proxy run`,
      `fnox check`).
    - Fix or report the exact root cause and remediation to the user before

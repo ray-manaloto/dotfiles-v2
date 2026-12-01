@@ -1,7 +1,7 @@
 """Classify `mise bootstrap plan -J` for pc:apply-system.
 
 Streamed to pc over ssh, stdlib only. Reads a plan report and decides what a system apply
-(`files`, `services`, `firewall`) may do:
+(`files`, `services`, `firewall`, `linux-systemd-units`) may do:
 
 * exit 0: nothing to apply
 * exit 10: changes, all safe to apply
@@ -59,10 +59,19 @@ RESTART_MAP = {
     "/etc/systemd/system/hw-heartbeat.timer": ("hw-heartbeat.timer",),
 }
 SYSTEM_UNIT_DIR = "/etc/systemd/system/"
-APPLIED_KINDS = {"file", "directory", "service", "user-service", "firewall"}
+APPLIED_KINDS = {
+    "file",
+    "directory",
+    "service",
+    "user-service",
+    "firewall",
+    "linux-systemd-unit",
+}
 
 
 def is_protected(kind: str, name: str) -> bool:
+    if kind == "linux-systemd-unit":
+        return name not in {"agents-secrets", "agents-secrets-timer"}
     if kind == "file":
         return name not in SAFE_FILES
     if kind == "directory":
@@ -76,10 +85,10 @@ def is_cooling(name: str) -> bool:
     return any(marker in name for marker in COOLING_MARKERS)
 
 
-def unit_file(name: str) -> str:
-    """Unit file that provides `name`; an instance maps to its template (`gha-slot@.service`)."""
+def unit_file(name: str, created: set[str]) -> str:
+    """Unit file that provides `name`; prefer a created instance file to its template (`gha-slot@.service`)."""
     base = name if "." in name.split("@")[-1] else name + ".service"
-    if "@" in base:
+    if "@" in base and SYSTEM_UNIT_DIR + base not in created:
         head, tail = base.split("@", 1)
         base = head + "@." + tail.rsplit(".", 1)[-1]
     return SYSTEM_UNIT_DIR + base
@@ -105,7 +114,7 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
         kind, name, action = r["id"]["kind"], r["id"]["name"], r["action"]
         lines.append(f"CHANGE {action} {kind}:{name}")
         if action == "unknown" and (
-            kind != "service" or unit_file(name) not in created
+            kind != "service" or unit_file(name, created) not in created
         ):
             refused = True
             lines.append(
@@ -134,15 +143,43 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
     return (10 if pending else 0), lines
 
 
+def unit_resources(report: dict) -> list[dict]:
+    """The bootstrap plan omits user units. Their native status reports desired state."""
+    systemd = report["systemd"]
+    units = systemd["units"]
+    if systemd["available"] is not True or not isinstance(units, list):
+        raise ValueError("systemd unit inventory unavailable")
+    resources = []
+    for unit in units:
+        name, desired = unit["name"], unit["desired"]
+        if not isinstance(name, str) or not name or not isinstance(desired, bool):
+            raise ValueError("invalid systemd unit status")
+        resources.append(
+            {
+                "id": {"kind": "linux-systemd-unit", "name": name},
+                "action": "noop" if desired else "update",
+            }
+        )
+    # The native apply has no name filter and acts on every configured unit.
+    if any(r["action"] == "update" for r in resources):
+        for resource in resources:
+            if resource["action"] == "noop":
+                resource["action"] = "reapply"
+    return resources
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[0] != "classify":
         sys.stderr.write(
-            "usage: pc_system_apply.py classify PLAN.json [--allow-runner-change]\n"
+            "usage: pc_system_apply.py classify PLAN.json [UNITS.json] [--allow-runner-change]\n"
         )
         return 2
     try:
         with open(argv[1], encoding="utf-8") as handle:
             plan = json.load(handle)
+        if len(argv) > 2 and argv[2] != "--allow-runner-change":
+            with open(argv[2], encoding="utf-8") as handle:
+                plan["resources"].extend(unit_resources(json.load(handle)))
         code, lines = decide(plan, "--allow-runner-change" in argv[2:])
     except (OSError, ValueError, KeyError, TypeError) as error:
         sys.stderr.write(f"pc_system_apply: unreadable plan ({type(error).__name__})\n")

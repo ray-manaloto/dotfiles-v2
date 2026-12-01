@@ -7,7 +7,9 @@ description: Require ordered /code-review:code-review (--record) followed by pos
 
 1. **Ordered 2-stage pre-ship gate (mandatory on all non-doc diffs):**
    Before running `git push`, `git merge --ff-only` into `main`/`master`,
-   `repotools pr-create`, `mise run ship`, or `gh pr create` for any change that
+   `gh pr create`, or `mise run pr:ship` (the sanctioned ship path, see
+   `docs/pr-shipping-protocol.md`; the guard also still denies the legacy
+   `repotools pr-create` and `mise run ship` entry points) for any change that
    touches non-documentation files:
    - **Stage 1 — `/code-review:code-review` (`+ code-review-commons`):**
      - Run `/code-review:code-review` over `git diff -U5 --merge-base origin/HEAD`

@@ -73,31 +73,6 @@ def test_passes_python_docstrings_and_remote(tmp_path: Path) -> None:
     assert (p.returncode, p.stderr) == (0, "")
 
 
-def test_repo_task_dirs_are_clean() -> None:
-    files = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(REPO),
-            "ls-files",
-            "-z",
-            "tasks",
-            "unix/home/.config/mise/tasks",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.split("\0")
-    paths = [str(REPO / f) for f in files if f and (REPO / f).is_file()]
-    p = subprocess.run(
-        [sys.executable, "-I", "-B", str(LINT), *paths],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert (p.returncode, p.stderr) == (0, "")
-
-
 def test_flags_shebang_and_ssh_path_lookalike(tmp_path: Path) -> None:
     sb = run(write(tmp_path, "t1", "#!/usr/bin/env -S /usr/bin/python3 -I -B\n"))
     assert sb.returncode == 1

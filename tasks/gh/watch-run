@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#MISE description="Watch one GitHub Actions run to completion (event streams for PR runs, polling otherwise; native gh run watch decides the exit status)"
+#USAGE flag "--run-id <id>" required=#true help="Numeric GitHub Actions run id"
+#USAGE flag "--repo <repo>" help="[HOST/]OWNER/REPO when the current directory is not enough"
+#USAGE flag "--mode <mode>" default="auto" help="auto (event streams when the run has an open PR, else polling), events (fail if impossible), or poll"
+#USAGE flag "--interval <seconds>" help="Native gh run watch refresh interval (default 30)"
+#USAGE flag "--probe-every <seconds>" help="Poll mode transition probe interval (default 60, minimum 15)"
+#USAGE flag "--progress-every <seconds>" help="Step-level heartbeat interval (default 300, minimum 60)"
+#USAGE flag "--no-progress" help="Native watcher only: no transition probes, no event stream, no heartbeats"
+#USAGE flag "--tail-lines <count>" help="Latest log lines per active or failed job (default 20, 0 disables)"
+#USAGE flag "--native-tail-lines <count>" help="Native watcher lines kept after completion (default 20, 0 disables)"
+#USAGE flag "--max-line-chars <count>" help="Maximum characters per emitted log line (default 300, 0 disables)"
+#USAGE flag "--all-steps" help="Show every step instead of the relevant ones"
+#USAGE flag "--no-exit-status" help="Exit 0 even when the run fails"
+#USAGE flag "--show-failed-logs" help="After a failed run, print one bounded tail of the failed logs"
+set -euo pipefail
+
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+script="${root}/unix/home/.agents/skills/gh-watch-run/scripts/watch-run.sh"
+[[ -x ${script} ]] || {
+	printf 'gh:watch-run: %s is missing or not executable\n' "${script}" >&2
+	exit 1
+}
+
+args=(--run-id "${usage_run_id:?--run-id is required}")
+[[ -n ${usage_repo:-} ]] && args+=(--repo "${usage_repo}")
+[[ -n ${usage_mode:-} ]] && args+=(--mode "${usage_mode}")
+[[ -n ${usage_interval:-} ]] && args+=(--interval "${usage_interval}")
+[[ -n ${usage_probe_every:-} ]] && args+=(--probe-every "${usage_probe_every}")
+[[ -n ${usage_progress_every:-} ]] && args+=(--progress-every "${usage_progress_every}")
+[[ -n ${usage_tail_lines:-} ]] && args+=(--tail-lines "${usage_tail_lines}")
+[[ -n ${usage_native_tail_lines:-} ]] && args+=(--native-tail-lines "${usage_native_tail_lines}")
+[[ -n ${usage_max_line_chars:-} ]] && args+=(--max-line-chars "${usage_max_line_chars}")
+for flag in no_progress all_steps no_exit_status show_failed_logs; do
+	var="usage_${flag}"
+	if [[ ${!var:-false} == "true" || ${!var:-} == "1" ]]; then
+		args+=("--${flag//_/-}")
+	fi
+done
+
+exec "${script}" "${args[@]}"

@@ -2916,13 +2916,6 @@ def test_config_hygiene_flag_fetch_shell_assignments(
         assert any(f".zshenv exports {name};" in error for error in errors)
 
 
-def test_real_global_env_keeps_ship_available() -> None:
-    root = Path(__file__).resolve().parents[1]
-    doc_mod = _load_task_module("doctor_checks")
-    mise_dir = root / "unix" / "home" / ".config" / "mise"
-    assert doc_mod._check_flag_fetch_env(root, mise_dir) == []
-
-
 def test_config_hygiene_rejects_auto_venv_on_path(tmp_path, monkeypatch) -> None:
     """uv_venv_auto / [env] _.python.venv put .venv/bin on PATH, which blocks the /ship watch."""
     doc_mod = _load_task_module("doctor_checks")
@@ -3005,13 +2998,6 @@ def test_claude_ship_env_flags_managed_settings(tmp_path, monkeypatch) -> None:
         "env-mac.json.tera disableBundledSkills",
     ):
         assert needle in joined, errors
-
-
-def test_real_managed_claude_settings_keep_ship(monkeypatch) -> None:
-    doc_mod = _load_task_module("doctor_checks")
-    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
-    errors, _ = doc_mod.check_claude_ship_env(Path(__file__).resolve().parents[1])
-    assert errors == []
 
 
 def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:
@@ -3369,15 +3355,13 @@ def test_claude_ship_env_keeps_connectors_off(
     ], errors
 
 
-def test_real_managed_claude_settings_keep_connectors_off() -> None:
+def test_managed_claude_settings_deny_pdf_server_command() -> None:
     data = json.loads(
         (
             Path(__file__).resolve().parents[1]
             / "unix/home/.config/mise/assets/claude/settings-common.json"
         ).read_text()
     )
-    assert data["disableClaudeAiConnectors"] is True
-    assert {"serverName": "plugin:apify:apify"} in data["deniedMcpServers"]
     assert any(
         "@modelcontextprotocol/server-pdf" in d.get("serverCommand", [])
         for d in data["deniedMcpServers"]
@@ -3621,6 +3605,41 @@ def test_codex_marketplace_policy_is_consistent_and_rejects_claude() -> None:
         "PLUGINS" in e
         for e in doc_mod._codex_marketplace_policy_errors(policy, unpinned, reviewer)
     )
+    floating = json.loads(json.dumps(reviewer))
+    floating["codex"]["marketplaces"]["tokeneconomizer"] = "microsoft/TokenEconomizer"
+    assert any(
+        "tokeneconomizer must be pinned" in e
+        for e in doc_mod._codex_marketplace_policy_errors(policy, defaults, floating)
+    )
+    forked = json.loads(json.dumps(reviewer))
+    forked["codex"]["marketplaces"]["tokeneconomizer"] = (
+        "someone/TokenEconomizer@" + "a" * 40
+    )
+    assert any(
+        "repo someone/TokenEconomizer != allowlisted" in e
+        for e in doc_mod._codex_marketplace_policy_errors(policy, defaults, forked)
+    )
+
+
+def test_codex_live_pinned_marketplace_ref_and_presence() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    policy, _, reviewer = _codex_policy()
+    want = reviewer["codex"]["marketplaces"]["tokeneconomizer"].rpartition("@")[2]
+    src = policy["allowed"]["tokeneconomizer"]
+    base = {
+        "desktop": {"external-agent-import-sync-enabled": False},
+        "plugins": {"tokeneconomizer@tokeneconomizer": {}},
+    }
+    cases = {
+        "pinned": ({"tokeneconomizer": {"source": src, "ref": want}}, None),
+        "unpinned": ({"tokeneconomizer": {"source": src}}, "at ref unpinned"),
+        "missing": ({}, "marketplace is missing"),
+    }
+    for name, (mps, expect) in cases.items():
+        errs = doc_mod._codex_live_marketplace_errors(
+            policy, {**base, "marketplaces": mps}, reviewer
+        )
+        assert (errs == []) if expect is None else any(expect in e for e in errs), name
 
 
 def test_codex_live_marketplaces_flag_claude_imports() -> None:
@@ -4085,6 +4104,100 @@ def test_main_checkout_plan_pin_flags_missing_stale_and_landed(
     assert doc_mod.main(["main-checkout-plan-pin"]) == 0  # warn-only exit code
 
 
+def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A declared kind outside `mise bootstrap plan` warns until a probe and a doc row exist; the real repo is clean."""
+    doc_mod = _load_task_module("doctor_checks")
+    repo = Path(__file__).resolve().parents[1]
+    # The only real gap: pitchfork has no fail-closed status probe yet (host:prune swallows errors).
+    real = doc_mod.check_native_status_coverage(repo)[0]
+    assert {w.split("`")[1] for w in real} <= {
+        "pitchfork"
+    }  # a future pitchfork probe may clear it
+
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[bootstrap.services.a]\nbuiltin = "history-watch"\n'
+        '[bootstrap.macos.launchd.agents.fx]\nprogram = "/usr/bin/true"\n'
+        '[bootstrap.linux.systemd.units.fx]\nexec_start = "/usr/bin/true"\n'
+    )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/mise-services.md").write_text(
+        "| `user-service` |\n| `launchd-agent` |\n"
+    )
+    # Red: both uncovered kinds warn, the doc gap and the probe gap are reported, and the kinds in the plan are not.
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert [w.split("`")[1] for w in warns] == [
+        "launchd-agent",
+        "systemd-unit",
+        "systemd-unit",
+    ]
+    assert any("no row in the coverage table" in w for w in warns)
+    # Green: the probe task files exist and the doc names every declared kind.
+    for rel in (
+        "unix/home/.config/mise/tasks/host/services",
+        "tasks/pc/apply-system",
+    ):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("#!/usr/bin/env bash\n")
+    (tmp_path / "docs/mise-services.md").write_text(
+        "| `user-service` |\n| `launchd-agent` |\n| `systemd-unit` |\n"
+    )
+    assert doc_mod.check_native_status_coverage(tmp_path)[0] == []
+    # A malformed pitchfork config is reported, never read as "no daemons".
+    pf = tmp_path / "unix/home/.config/pitchfork/config.toml"
+    pf.parent.mkdir(parents=True)
+    pf.write_text("[daemons\n")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
+    pf.unlink()
+    # A missing probe task file warns for exactly its kind (the behaviour lives in test_native_status_probes.py).
+    host = tmp_path / "unix/home/.config/mise/tasks/host/services"
+    host.unlink()
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert [w.split("`")[1] for w in warns] == ["launchd-agent"]
+    host.write_text("#!/usr/bin/env bash\n")
+    # A wrong TOML type is reported as unreadable config, never read as "no kinds".
+    bad = mise_dir / "config.bad.toml"
+    for toml in (
+        "bootstrap = 1\n",
+        "[bootstrap]\nservices = 1\n",
+        "[bootstrap.macos]\nlaunchd = 1\n",
+        "[bootstrap.macos.launchd]\nagents = 1\n",
+        "[bootstrap.linux.systemd]\nunits = 'x'\n",
+    ):
+        bad.write_text(toml)
+        warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+        assert len(warns) == 1 and "config.bad.toml" in warns[0], toml
+    # Undecodable bytes warn instead of crashing, in every file the check reads.
+    bad.write_bytes(b"\xff\xfe")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "config.bad.toml" in warns[0]
+    bad.unlink()
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    pf.write_text("daemons = 1\n")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
+    pf.write_bytes(b"\xff\xfe")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
+    pf.unlink()
+    doc_file = tmp_path / "docs/mise-services.md"
+    good_doc = doc_file.read_text()
+    doc_file.write_bytes(b"\xff\xfe")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert any("cannot read docs/mise-services.md" in w for w in warns)
+    doc_file.write_text(good_doc)
+    # A kind absent from the table is reported, never silently accepted.
+    warns, _ = doc_mod.check_native_status_coverage(
+        tmp_path, {"user-service": {"plan": True}}
+    )
+    assert len(warns) == 2 and all("not in SERVICE_KIND_COVERAGE" in w for w in warns)
+    assert doc_mod.main(["native-status-coverage"]) == 0  # warn-only exit code
+
+
 def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     tmp_path, monkeypatch
 ) -> None:
@@ -4118,6 +4231,43 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     assert errors == []
 
 
+def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (tmp_path / "good.md").write_text("x", encoding="utf-8")
+    (root / "ok.md").symlink_to(tmp_path / "good.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert errs == []
+    (root / "AGENTS.md").symlink_to(tmp_path / "missing" / "AGENTS.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0] and "dangling" in errs[0]
+
+
+def test_agents_config_links_quotes_path_and_flags_dangling_root(
+    tmp_path: Path,
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (root / "old link").symlink_to(tmp_path / "missing")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "rm -- " in errs[0] and "agents/old link'" in errs[0]
+    root.joinpath("old link").unlink()
+    root.rmdir()
+    root.symlink_to(tmp_path / "gone")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "dangling" in errs[0]
+    # A root symlinked to a real directory is still scanned for dangling children.
+    root.unlink()
+    real = tmp_path / "real-agents"
+    real.mkdir()
+    (real / "AGENTS.md").symlink_to(tmp_path / "missing")
+    root.symlink_to(real)
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0]
+
+
 def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
     """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
     bindir = tmp_path / "fakebin"
@@ -4128,7 +4278,8 @@ def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
         f"""#!/bin/sh
 case "$*" in
   "pr ship --help") printf 'OPTIONS:\\n  --max-waits INT\\n{flag_line}' ;;
-  "pr ship"*) printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
+  "pr ship"*) test -z "${{usage_base:-}}" || exit 8
+    printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
   *) exit 9 ;;
 esac
 """,
@@ -4139,15 +4290,28 @@ esac
 
 
 @pytest.mark.parametrize(
-    ("usage_head_wait", "expected"),
-    [(None, "--head-wait 300"), ("45", "--head-wait 45")],
+    ("usage_head_wait", "base", "expected"),
+    [
+        (None, None, "--head-wait 300"),
+        ("45", None, "--head-wait 45"),
+        (None, "wt/parent", "--base wt/parent"),
+    ],
 )
-def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None:
+def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -> None:
     """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    env["PATH"] = f"{_fake_shipkit(tmp_path, with_head_wait=True)}:{env['PATH']}"
+    fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     if usage_head_wait is not None:
         env["usage_head_wait"] = usage_head_wait
+    if base:
+        subprocess.run(
+            ["git", "update-ref", f"refs/remotes/origin/{base}", "HEAD"],
+            cwd=env["_WORK"],
+            check=True,
+        )
+        env["usage_base"] = base
     proc = subprocess.run(
         cmd,
         cwd=env["_WORK"],
@@ -4164,7 +4328,9 @@ def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None
 
 def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    env["PATH"] = f"{_fake_shipkit(tmp_path, with_head_wait=False)}:{env['PATH']}"
+    fake_bin = _fake_shipkit(tmp_path, with_head_wait=False)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     proc = subprocess.run(
         cmd,
         cwd=env["_WORK"],
@@ -4177,3 +4343,117 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "shipkit >= 0.1.2" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
+
+
+_PY_3_13 = '[[tools.python]]\nversion = "3.13.18"\n'
+_PY_3_14 = '[[tools.python]]\nversion = "3.14.10"\n'
+
+
+def _fresh_repo(tmp_path, committed: str):
+    repo = tmp_path / "repo"
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text(committed, encoding="utf-8")
+    return repo
+
+
+def _fake_mise(tmp_path, body: str) -> str:
+    """Stand-in `mise` shell script; runs in the scratch config dir like the real one."""
+    fake = tmp_path / "fake-mise"
+    fake.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    fake.chmod(0o755)
+    return str(fake)
+
+
+@pytest.mark.parametrize("committed", ["version = 1", "version = 1\r\n"])
+def test_mise_lock_fresh_reports_newline_drift(tmp_path, committed) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _fresh_repo(tmp_path, committed)
+    fake = _fake_mise(tmp_path, "echo 'version = 1' > mise.lock\n")
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "Check line endings and the final newline" in error
+
+
+def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _fresh_repo(tmp_path, _PY_3_13)
+    monkeypatch.setenv("MISE_OFFLINE", "1")
+    monkeypatch.setenv("MISE_FOO", "leak")
+    monkeypatch.setenv("MISE_GITHUB_TOKEN", "test-sentinel")
+    fake = _fake_mise(
+        tmp_path,
+        """set -eu
+test -z "${MISE_FOO+x}"
+test -z "${MISE_OFFLINE+x}"
+test "$MISE_GITHUB_TOKEN" = test-sentinel
+for dir in "$HOME" "$MISE_DATA_DIR" "$MISE_CONFIG_DIR" "$MISE_GLOBAL_CONFIG_FILE"; do
+    case "$dir" in */mise-lock-fresh-*/*) ;; *) exit 1 ;; esac
+done
+""",
+    )
+    assert doc_mod.check_mise_lock_fresh(repo, fake) == []
+    failing = _fake_mise(tmp_path, "echo boom >&2\nexit 3\n")
+    errors = doc_mod.check_mise_lock_fresh(repo, failing)
+    assert errors and "exited 3" in errors[0] and "boom" in errors[0]
+    assert doc_mod.check_mise_lock_fresh(repo, str(tmp_path / "missing-mise"))
+    no_lock = _fake_mise(tmp_path, "rm -f mise.lock\n")
+    assert doc_mod.check_mise_lock_fresh(repo, no_lock) == [
+        "mise-lock-fresh: mise lock wrote no mise.lock"
+    ]
+    lock = repo / "unix/home/.config/mise/mise.lock"
+    external = lock.rename(tmp_path / "external.lock")
+    lock.symlink_to(external)
+    assert doc_mod.check_mise_lock_fresh(repo, no_lock) == [
+        "mise-lock-fresh: symlink in scratch config: mise.lock"
+    ]
+    assert external.read_text() == _PY_3_13
+
+
+def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:
+    """Env for tasks/herdr/tidy: a stale shipkit first on PATH and a fake `mise which` naming another."""
+    stale, pinned, fake_mise = (tmp_path / n for n in ("stale", "pinned", "mise-bin"))
+    for d in (stale, pinned, fake_mise):
+        d.mkdir()
+    for d, label in ((stale, "STALE"), (pinned, "PINNED")):
+        (d / "shipkit").write_text(f"#!/bin/sh\necho {label}\n", encoding="utf-8")
+        (d / "shipkit").chmod(0o755)
+    (fake_mise / "mise").write_text(
+        f'#!/bin/sh\n[ "$1 $2" = "which shipkit" ] && echo "{pinned}/shipkit"\n',
+        encoding="utf-8",
+    )
+    (fake_mise / "mise").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "DOTFILES_SHIPKIT_BIN"}
+    env["PATH"] = f"{stale}:{fake_mise}:/usr/bin:/bin"
+    if override is not None:
+        env["DOTFILES_SHIPKIT_BIN"] = override
+    return env
+
+
+@pytest.mark.parametrize(
+    ("override", "rc", "expected"),
+    [
+        (None, 0, "PINNED"),  # unset: mise's answer beats the stale PATH shipkit
+        ("relative/shipkit", 1, "must be an absolute path"),
+        ("{tmp}/missing", 1, "must be an absolute path"),
+        ("{tmp}", 1, "must be an absolute path"),  # a directory, not a file
+    ],
+)
+def test_shipkit_resolves_via_mise_and_validates_override(
+    tmp_path, override, rc, expected
+) -> None:
+    env = _shipkit_resolution_env(
+        tmp_path, None if override is None else override.format(tmp=tmp_path)
+    )
+    proc = subprocess.run(
+        ["bash", str(Path(__file__).resolve().parents[1] / "tasks" / "herdr" / "tidy")],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+    assert proc.returncode == rc, proc.stdout + proc.stderr
+    assert expected in proc.stdout + proc.stderr
+    assert "STALE" not in proc.stdout

@@ -1,0 +1,63 @@
+{
+  "$schema": "../../../../../schemas/watched_issues.schema.json",
+  "entries": [
+    {
+      "id": "packslip-cdn-verify",
+      "upstream": { "repo": "jdx/mise", "number": 16283 },
+      "state": "open",
+      "fixed_in": null,
+      "verified_pin": null,
+      "pin": null,
+      "workarounds": [
+        {
+          "path": "unix/home/.config/mise/lib/retry-on-download-mismatch.sh",
+          "note": "retries packslip sha256 mismatch and malformed bundle on a CDN glitch; 2026.12.0 retries the 618 status but is not shown to cover the packslip verification path"
+        },
+        {
+          "path": "tests/test_retry_on_download_mismatch.py",
+          "note": "covers the retry wrapper"
+        }
+      ]
+    },
+    {
+      "id": "renovate-deb-sha512",
+      "upstream": { "repo": "renovatebot/renovate", "number": 48216 },
+      "state": "open",
+      "fixed_in": null,
+      "verified_pin": null,
+      "pin": null,
+      "workarounds": [
+        {
+          "path": ".github/renovate.json5",
+          "note": "disables the deb datasource because Ubuntu 26.10 InRelease is SHA512-only"
+        },
+        {
+          "path": "docs/dependency-updates.md",
+          "note": "documents the manual apt pin flow (deps:apt-pin)"
+        },
+        {
+          "path": "unix/home/.config/mise/config.container-cpp.toml",
+          "note": "exact apt pins maintained by hand until Renovate can read the archive"
+        }
+      ]
+    },
+    {
+      "id": "agentsview-opencode-surrogate",
+      "upstream": { "repo": "kenn-io/agentsview", "number": 3437 },
+      "fix_pr": 3450,
+      "state": "shipped_in_release",
+      "fixed_in": "v0.49.0",
+      "verified_pin": null,
+      "pin": {
+        "path": "unix/home/.config/mise/config.toml",
+        "regex": "\"github:kenn-io/agentsview\" = \\{ version = \"([^\"]+)\""
+      },
+      "workarounds": [
+        {
+          "path": "docs/agentsview-hub.md",
+          "note": "the live hub has no Mac remote entry until agentsview carries the lone-surrogate fix"
+        }
+      ]
+    }
+  ]
+}

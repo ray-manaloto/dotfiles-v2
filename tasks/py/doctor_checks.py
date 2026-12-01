@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import fnmatch
 import hashlib
 import http.client
@@ -21,7 +22,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
 from pathlib import Path
@@ -408,6 +409,112 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                             f"Unreferenced npm lock directory in locks/: {ver_dir.resolve(strict=False).relative_to(resolved_root)}"
                         )
     return errors
+
+
+def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
+    """Regenerate mise.lock with `mise lock --global` in an isolated scratch copy and require no diff.
+
+    `mise lock --check` accepts any entry order, but `mise install` and `mise lock` rewrite
+    multi-version tools (two `python` requests) in mise's canonical order, so a committed lock in
+    another order turns into an uncommitted rewrite on every host sync.
+
+    Needs network: `MISE_OFFLINE=1 mise lock` fails (it cannot fetch the aube release list), so
+    a lookup failure or timeout fails closed. Covers `mise.lock` only (the file `mise lock --global` writes).
+    """
+    cfg_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    lock_path = cfg_dir / "mise.lock"
+    if not lock_path.is_file():
+        return ["mise-lock-fresh: unix/home/.config/mise/mise.lock is missing"]
+    with tempfile.TemporaryDirectory(prefix="mise-lock-fresh-") as tmp:
+        root = Path(tmp)
+        for sub in ("home", "data", "cache", "state"):
+            (root / sub).mkdir()
+        scratch = root / "cfg"
+        try:
+            shutil.copytree(
+                cfg_dir,
+                scratch,
+                symlinks=True,
+                ignore=shutil.ignore_patterns("apple-bin"),
+            )
+            for entry in scratch.rglob("*"):
+                if entry.is_symlink():
+                    return [
+                        f"mise-lock-fresh: symlink in scratch config: {entry.relative_to(scratch)}"
+                    ]
+            committed_bytes = (scratch / "mise.lock").read_bytes()
+        except (OSError, shutil.Error) as exc:  # fmt: skip
+            return [f"mise-lock-fresh: cannot copy {cfg_dir} to scratch: {exc}"]
+        keep = {
+            "MISE_GITHUB_TOKEN",
+            "MISE_GITHUB_ENTERPRISE_TOKEN",
+            "MISE_GITLAB_TOKEN",
+        }
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k in keep or not k.startswith("MISE_")
+        }
+        env.update(
+            HOME=str(root / "home"),
+            XDG_CONFIG_HOME=str(root / "home" / ".config"),
+            XDG_DATA_HOME=str(root / "home" / ".local" / "share"),
+            XDG_CACHE_HOME=str(root / "home" / ".cache"),
+            XDG_STATE_HOME=str(root / "home" / ".local" / "state"),
+            MISE_DATA_DIR=str(root / "data"),
+            MISE_CACHE_DIR=str(root / "cache"),
+            MISE_STATE_DIR=str(root / "state"),
+            MISE_CONFIG_DIR=str(scratch),
+            MISE_GLOBAL_CONFIG_FILE=str(scratch / "config.toml"),
+            MISE_TRUSTED_CONFIG_PATHS=str(scratch),
+            MISE_YES="1",
+            MISE_AUTO_INSTALL="0",
+            MISE_NOT_FOUND_AUTO_INSTALL="0",
+        )
+        try:
+            proc = subprocess.run(
+                [mise_bin, "lock", "--global"],
+                cwd=scratch,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+            return [f"mise-lock-fresh: cannot run `mise lock --global`: {exc}"]
+        if proc.returncode != 0:
+            tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
+            return [
+                f"mise-lock-fresh: `mise lock --global` exited {proc.returncode}:\n{tail}"
+            ]
+        try:
+            fresh_bytes = (scratch / "mise.lock").read_bytes()
+        except OSError:
+            return ["mise-lock-fresh: mise lock wrote no mise.lock"]
+    if fresh_bytes == committed_bytes:
+        return []
+    diff = list(
+        difflib.unified_diff(
+            committed_bytes.decode("utf-8", "replace").splitlines(),
+            fresh_bytes.decode("utf-8", "replace").splitlines(),
+            "committed mise.lock",
+            "fresh mise lock",
+            lineterm="",
+            n=1,
+        )
+    )
+    shown = "\n".join(diff[:40]) or (
+        "Lock bytes differ despite identical displayed lines. Check line endings and the final newline."
+    )
+    more = f"\n... {len(diff) - 40} more diff lines" if len(diff) > 40 else ""
+    return [
+        "mise-lock-fresh: committed mise.lock differs from an isolated `mise lock --global` "
+        "(mise would rewrite it on the next install/sync); regenerate it with "
+        "`MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global`:\n"
+        f"{shown}{more}"
+    ]
 
 
 def _is_dotfiles_v2_mise_cutover(
@@ -1450,7 +1557,7 @@ def check_usage_lint(repo_root: Path) -> list[str]:
                     capture_output=True,
                     text=True,
                     stdin=subprocess.DEVNULL,
-                    timeout=15,
+                    timeout=60,
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
@@ -3151,10 +3258,28 @@ def _codex_marketplace_policy_errors(
                 f"codex-marketplaces: config-common.toml must pin import item type {item} = false"
             )
     codex = reviewer.get("codex") or {}
-    for name in codex.get("marketplaces") or {}:
+    sources = codex.get("marketplaces") or {}
+    for name in sources:
         if name not in names:
             errors.append(
                 f"codex-marketplaces: reviewer-plugins codex marketplace {name} is not allowlisted"
+            )
+    # Codex hook approvals hash the whole plugin: a hook-bearing marketplace must be commit-pinned,
+    # or every upstream commit (even README-only) re-prompts "plugin contents changed".
+    for name in (policy.get("pinned") or {}).get("names") or []:
+        src = str(sources.get(name, ""))
+        pin = re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9a-f]{40}", src)
+        if not pin:
+            errors.append(
+                f"codex-marketplaces: hook-bearing marketplace {name} must be pinned as "
+                f"owner/repo@<40-hex commit> in reviewer-plugins.json (got {src or 'nothing'})"
+            )
+        elif f"https://github.com/{pin[1]}".lower() != (
+            str(allowed.get(name, "")).lower().removesuffix(".git").rstrip("/")
+        ):
+            errors.append(
+                f"codex-marketplaces: pinned marketplace {name} repo {pin[1]} != allowlisted "
+                f"{allowed.get(name) or 'nothing'}"
             )
     for pid in codex.get("plugins") or []:
         if str(pid).split("@", 1)[-1] not in names:
@@ -3165,7 +3290,9 @@ def _codex_marketplace_policy_errors(
 
 
 def _codex_live_marketplace_errors(
-    policy: Mapping[str, Any], live: Mapping[str, Any]
+    policy: Mapping[str, Any],
+    live: Mapping[str, Any],
+    reviewer: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Live ~/.codex/config.toml matches the allowlist and keeps the desktop importer off."""
     errors: list[str] = []
@@ -3208,6 +3335,27 @@ def _codex_live_marketplace_errors(
         elif name in allowed and norm(src) != norm(allowed[name]):
             errors.append(
                 f"codex-marketplaces: marketplace {name} source {src} != allowlisted {allowed[name]}"
+            )
+    sources = table(table(reviewer).get("codex")).get("marketplaces") or {}
+    live_mps = table(live.get("marketplaces"))
+    for name in (policy.get("pinned") or {}).get("names") or []:
+        want = str(sources.get(name, "")).rpartition("@")[2]
+        if not re.fullmatch(r"[0-9a-f]{40}", want):
+            continue  # the repo-scope check already reports an unpinned source
+        have = str(table(live_mps.get(name)).get("ref") or "")
+        uses = any(
+            pid.rpartition("@")[2] == name and table(spec).get("enabled") is not False
+            for pid, spec in table(live.get("plugins")).items()
+        )
+        if name not in live_mps and uses:
+            errors.append(
+                f"codex-marketplaces: enabled plugin from pinned marketplace {name} but the "
+                "marketplace is missing; run `mise run bootstrap:reviewer-plugins`"
+            )
+        elif name in live_mps and have != want:
+            errors.append(
+                f"codex-marketplaces: marketplace {name} at ref {have or 'unpinned'}, pinned {want}; "
+                "run `mise run bootstrap:reviewer-plugins`"
             )
     plugins = table(live.get("plugins"))
     for pid in sorted(plugins):
@@ -3256,7 +3404,7 @@ def check_codex_marketplaces(repo_root: Path) -> tuple[list[str], str]:
         live = tomllib.loads(config.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return [f"codex-marketplaces: cannot parse {config}: {exc}"], ""
-    errors = _codex_live_marketplace_errors(policy, live)
+    errors = _codex_live_marketplace_errors(policy, live, reviewer)
     if errors:
         return errors, ""
     names = set(policy["allowed"]) | set(policy["builtin"])
@@ -4265,6 +4413,16 @@ def regenerate_inert_baseline(
     }
 
 
+SHIPKIT_TASKS = (
+    "pr/ship",
+    "pr/land",
+    "worktree/new",
+    "worktree/rm",
+    "herdr/tidy",
+    "doctor/matrix",
+)
+
+
 def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
     """The shipping protocol is enforced, not just documented (docs/pr-shipping-protocol.md)."""
     errors: list[str] = []
@@ -4317,10 +4475,34 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
                     f"({', '.join(disablers)}); it must run unconditionally on every push{drift_hint}"
                 )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
-    if not re.search(r"^DOTFILES_PR_SHIP=1 exec shipkit pr ship\b", ship, re.MULTILINE):
+    if not re.search(
+        r'^DOTFILES_PR_SHIP=1 exec "\$\{shipkit_bin\}" pr ship\b', ship, re.MULTILINE
+    ):
         errors.append(
             "ship-protocol: tasks/pr/ship does not mark its own shipkit pr ship push"
         )
+    # shipkit must resolve through mise (`mise which shipkit`), never the bare PATH: long-lived agent sessions
+    # inherit a stale PATH that can put an older shipkit first.
+    for rel in SHIPKIT_TASKS:
+        text = "\n".join(
+            line
+            for line in (repo_root / "tasks" / rel)
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        if not re.search(r"shipkit_bin=.*mise which shipkit", text):
+            errors.append(
+                f"ship-protocol: tasks/{rel} must set shipkit_bin from `mise which shipkit`"
+            )
+        if re.search(
+            r"(?:^|[;&|(`{!]|\b(?:exec|then|else|do|if|elif|while|until|env|command|xargs|time)\s)\s*(?:[A-Z_]+=\S+\s+)*shipkit\b|\$\(shipkit\b|command -v shipkit",
+            text,
+            re.MULTILINE,
+        ):
+            errors.append(
+                f"ship-protocol: tasks/{rel} runs shipkit from the bare PATH; use the mise-resolved $shipkit_bin"
+            )
     shipkit_cfg_path = repo_root / ".shipkit.toml"
     shipkit_cfg = (
         tomllib.load(shipkit_cfg_path.open("rb")) if shipkit_cfg_path.is_file() else {}
@@ -4565,6 +4747,45 @@ def check_agentsview_pc_only() -> tuple[list[str], str]:
         errors,
         "no AgentsView server runs on this Mac and clients cannot auto-start one",
     )
+
+
+def check_agents_config_links(home: Path | None = None) -> tuple[list[str], str]:
+    """No dangling symlink under ~/.config/agents (an orphan from a retired managed dotfile entry)."""
+    if home is None:
+        if (
+            os.environ.get("CI")
+            or os.environ.get("DOTFILES_DOCTOR_SCOPE", "full") == "repo"
+        ):
+            return [], "skipped (live host check; CI or DOTFILES_DOCTOR_SCOPE=repo)"
+        home = Path.home()
+    root = home / ".config" / "agents"
+    errors: list[str] = []
+
+    def classify(p: Path) -> None:
+        """Append an error when `p` is a symlink whose target is missing (or cannot be inspected)."""
+        try:
+            p.stat()
+        except FileNotFoundError, NotADirectoryError:
+            errors.append(
+                f"agents-config-links: {p} is a dangling symlink "
+                f"(target {os.readlink(p)}); the canonical file is ~/.agents/AGENTS.md. "
+                f"Remove it with `rm -- {shlex.quote(str(p))}` (owner approval)"
+            )
+        except OSError as exc:
+            errors.append(
+                f"agents-config-links: cannot inspect symlink target of {p}: {exc}"
+            )
+
+    if root.is_symlink():
+        classify(root)
+        if errors:
+            return errors, "~/.config/agents link checked"
+    if not root.is_dir():
+        return [], "~/.config/agents is absent"
+    for p in sorted(root.rglob("*")):
+        if p.is_symlink():
+            classify(p)
+    return errors, "no dangling symlinks under ~/.config/agents"
 
 
 def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
@@ -5296,6 +5517,24 @@ def _main_plan_pin(main_root: Path) -> str | None:
     return pin.strip() if isinstance(pin, str) and pin.strip() else None
 
 
+def check_stale_workaround(repo_root: Path) -> tuple[list[str], str]:
+    """Warn-only: a watched upstream fix is in a release we pin, so its workaround can be removed."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "deps_watch", repo_root / "tasks" / "py" / "deps_watch.py"
+    )
+    if spec is None or spec.loader is None:
+        return ["stale-workaround: cannot load tasks/py/deps_watch.py"], ""
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    try:
+        warns = mod.stale_entries(repo_root)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return [f"stale-workaround: cannot read watched-issues.json: {exc}"], ""
+    return [f"stale-workaround: {w}" for w in warns], "no watched workaround is stale"
+
+
 def check_main_checkout_plan_pin(
     repo_root: Path, *, now: float | None = None
 ) -> tuple[list[str], str]:
@@ -5358,6 +5597,211 @@ def check_main_checkout_plan_pin(
     ], ""
 
 
+# What `mise bootstrap plan` and the native status commands can observe, per service kind (mise 2026.11.16;
+# the plan skips launchd agents/daemons and systemd user units, and nothing in bootstrap covers pitchfork).
+# `probe` names the mise task that queries the kind's native `status` and the task file that defines it. The
+# doctor check only verifies the file exists; tests/test_native_status_probes.py and test_pc_apply_system.py run each task against a fake
+# `mise` and asserts it invokes the expected status argv, so no shell text is parsed here.
+SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
+    "service": {"plan": True, "probe": None},
+    "user-service": {"plan": True, "probe": None},
+    "launchd-agent": {
+        "plan": False,
+        "status": "mise bootstrap macos launchd-agents status",
+        "probe": {
+            "task": "host:services",
+            "path": "unix/home/.config/mise/tasks/host/services",
+        },
+    },
+    "launchd-daemon": {
+        "plan": False,
+        "status": "mise bootstrap macos launchd-daemons status",
+        "probe": None,
+    },
+    "systemd-unit": {
+        "plan": False,
+        "status": "mise bootstrap linux systemd-units status",
+        "probe": {"task": "pc:apply-system", "path": "tasks/pc/apply-system"},
+    },
+    "pitchfork": {
+        "plan": False,
+        "status": "pitchfork list --json",
+        "probe": None,  # host:prune lists daemons but swallows errors, so it is not a fail-closed probe
+    },
+}
+SERVICE_COVERAGE_DOC = "docs/mise-services.md"
+
+
+def _table(parent: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """The sub-table `key` of `parent`, `{}` when absent; raises TypeError when present but not a table."""
+    value = parent.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise TypeError(f"{key} is {type(value).__name__}, not a table")
+    return value
+
+
+def _collect_mise_kinds(
+    data: Mapping[str, Any], where: str, found: dict[str, list[str]]
+) -> None:
+    """Add the service kinds one parsed mise config declares; raises TypeError on a wrong TOML type."""
+    boot = _table(data, "bootstrap")
+    for name, entry in _table(boot, "services").items():
+        user = isinstance(entry, dict) and (
+            entry.get("scope") == "user" or "builtin" in entry or "command" in entry
+        )
+        kind = "user-service" if user else "service"
+        found.setdefault(kind, []).append(f"{where}:{name}")
+    nested = (
+        ("linux", "systemd", "units", "systemd-unit"),
+        ("macos", "launchd", "agents", "launchd-agent"),
+        ("macos", "launchd", "daemons", "launchd-daemon"),
+    )
+    for first, second, third, kind in nested:
+        table = _table(_table(_table(boot, first), second), third)
+        if table:
+            found.setdefault(kind, []).extend(f"{where}:{n}" for n in table)
+
+
+def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
+    """Service kinds declared in the managed mise configs and pitchfork config, with where."""
+    mise_dir = repo_root / "unix/home/.config/mise"
+    found: dict[str, list[str]] = {}
+    paths = sorted(mise_dir.glob("config*.toml")) + sorted(
+        mise_dir.glob("conf.d/*/mise.toml")
+    )
+    for path in paths:
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+            found.setdefault("unreadable-config", []).append(path.name)
+            continue
+        where = (
+            path.name if path.parent == mise_dir else f"{path.parent.name}/{path.name}"
+        )
+        try:
+            _collect_mise_kinds(data, where, found)
+        except TypeError:
+            # A wrong TOML type (e.g. `services = 1`) is reported, never read as "no services".
+            found.setdefault("unreadable-config", []).append(path.name)
+    pitchfork = repo_root / "unix/home/.config/pitchfork/config.toml"
+    try:
+        pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        pf_data = {}  # the optional pitchfork config may be absent
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        pf_data = {}
+        found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
+    try:
+        for name, daemon in _table(pf_data, "daemons").items():
+            if isinstance(daemon, dict) and (
+                daemon.get("boot_start") or daemon.get("cron")
+            ):
+                found.setdefault("pitchfork", []).append(
+                    f"pitchfork/config.toml:{name}"
+                )
+    except TypeError:
+        found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
+    return found
+
+
+def check_native_status_coverage(
+    repo_root: Path,
+    coverage: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[list[str], str]:
+    """Warn when a declared service kind is outside `mise bootstrap plan` and has no native status probe here."""
+    table = SERVICE_KIND_COVERAGE if coverage is None else coverage
+    declared = _declared_service_kinds(repo_root)
+    try:
+        doc = (repo_root / SERVICE_COVERAGE_DOC).read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        doc = ""
+    warnings: list[str] = []
+    for bad in declared.pop("unreadable-config", []):
+        warnings.append(
+            f"native-status-coverage: cannot read, parse or validate {bad}, so its services are unchecked"
+        )
+    if not doc:
+        warnings.append(f"native-status-coverage: cannot read {SERVICE_COVERAGE_DOC}")
+    for kind, names in sorted(declared.items()):
+        sample = ", ".join(names[:3]) + (", ..." if len(names) > 3 else "")
+        info = table.get(kind)
+        if info is None:
+            warnings.append(
+                f"native-status-coverage: service kind `{kind}` ({sample}) is not in SERVICE_KIND_COVERAGE; "
+                "check what `mise bootstrap plan` and its status command observe for it, then add it"
+            )
+            continue
+        if not re.search(rf"^\| `{re.escape(kind)}`", doc, re.MULTILINE):
+            warnings.append(
+                f"native-status-coverage: `{kind}` ({sample}) has no row in the coverage table of {SERVICE_COVERAGE_DOC}"
+            )
+        if info.get("plan"):
+            continue
+        probe = info.get("probe")
+        status = info.get("status") or "its native status command"
+        covered = bool(probe) and (repo_root / probe["path"]).is_file()
+        if not covered:
+            warnings.append(
+                f"native-status-coverage: `{kind}` ({sample}) is invisible to `mise bootstrap plan` and nothing in "
+                f"this repo queries `{status}` through a mise task; add a probe (fail closed when unreadable) "
+                f"and record it in SERVICE_KIND_COVERAGE and {SERVICE_COVERAGE_DOC}"
+            )
+    if warnings:
+        return warnings, ""
+    return (
+        [],
+        f"{len(declared)} declared service kind(s) are in the plan or have a native status probe",
+    )
+
+
+def check_landed_plan_open_phases(
+    repo_root: Path, *, runner: Callable[[list[str]], str] | None = None
+) -> tuple[list[str], str]:
+    """Warn-only: a main-checkout plan whose PR merged still has open phases.
+
+    Runs `tasks/py/plan_audit.py --warn` (one `gh pr list` for the whole repo). It skips, and so
+    stays quiet, in CI / repo scope, and when `gh` is missing or offline.
+    """
+    if _live_host_skipped():
+        return [], _skip_reason("landed plans not probed (needs gh)")
+    main_root = _main_checkout_root(repo_root)
+    script = Path(__file__).resolve().with_name("plan_audit.py")
+    cmd = [
+        sys.executable,
+        "-I",
+        "-B",
+        str(script),
+        "--warn",
+        "--main-root",
+        str(main_root),
+    ]
+    try:
+        if runner is not None:
+            out = runner(cmd)
+        else:
+            out = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                timeout=45,
+            ).stdout
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return [], "landed plans not probed (audit unavailable)"
+    warnings = [
+        line[len("WARN  ") :]
+        for line in out.splitlines()
+        if line.startswith("WARN  landed-plan-open-phases:")
+    ]
+    if warnings:
+        return warnings, ""
+    first = out.splitlines()[0] if out.strip() else "no audit output"
+    return [], first
+
+
 _CA_PROBE = (
     "import os, ssl\n"
     "c = ssl.create_default_context()\n"
@@ -5366,6 +5810,143 @@ _CA_PROBE = (
     "print(c.cert_store_stats()['x509_ca'], int(bool(d)))\n"
 )
 _PYTHON_NAME_RE = re.compile(r"python3(\.\d+)?")
+
+
+HOST_DNS_NAME = "github.com"
+HOST_DNS_TIMEOUT = 3.0
+HOST_DNS_FALLBACK = "1.1.1.1"
+MAGICDNS_IP = "100.100.100.100"
+
+
+def _dns_system_lookup(name: str, timeout: float) -> bool:
+    """Resolve through the system resolver; getaddrinfo has no timeout, so bound it with a daemon thread."""
+    import socket
+    import threading
+
+    ok: list[bool] = []
+
+    def work() -> None:
+        try:
+            socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
+            ok.append(True)
+        except OSError:
+            pass
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(timeout)
+    return bool(ok)
+
+
+def _dns_direct_lookup(server: str, name: str, timeout: float) -> bool:
+    """One UDP A query straight to `server` (bypasses the system resolver).
+
+    Destination note: this sends one query for the public name `name` (github.com) to the public
+    resolver `server` (1.1.1.1), only after the system resolver already failed. It is the comparison
+    that tells a MagicDNS stall from an uplink outage; the check is warn-only and skipped in CI.
+    True only for a response (QR set) with a matching ID, RCODE 0 and at least one answer.
+    """
+    import secrets
+    import socket
+    import struct
+
+    txid = secrets.randbits(16)
+    qname = (
+        b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.split(".")) + b"\0"
+    )
+    query = (
+        struct.pack(">HHHHHH", txid, 0x0100, 1, 0, 0, 0)
+        + qname
+        + struct.pack(">HH", 1, 1)
+    )
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(
+                (server, 53)
+            )  # the kernel then drops replies from any other source
+            sock.send(query)
+            data = sock.recv(512)
+    except OSError:
+        return False
+    if len(data) < 12:
+        return False
+    ident, flags, _qd, ancount, _ns, _ar = struct.unpack(">HHHHHH", data[:12])
+    question = query[12:]
+    return (
+        data[12 : 12 + len(question)].lower() == question.lower()
+        and ident == txid
+        and bool(flags & 0x8000)
+        and (flags & 0x000F) == 0
+        and ancount >= 1
+    )
+
+
+def _dns_system_servers() -> list[str]:
+    """Resolver IPs the OS is configured with (scutil on macOS, /etc/resolv.conf elsewhere), bounded."""
+    text = ""
+    if sys.platform == "darwin":
+        try:
+            text = subprocess.run(
+                ["scutil", "--dns"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            ).stdout
+        except OSError, subprocess.SubprocessError:
+            text = ""
+    else:
+        try:
+            text = Path("/etc/resolv.conf").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError:
+            text = ""
+    found = re.findall(r"nameserver(?:\[\d+\])?\s*:?\s*([0-9a-fA-F.:]+)", text)
+    return list(dict.fromkeys(found))
+
+
+def check_host_dns(
+    repo_root: Path,
+    *,
+    name: str = HOST_DNS_NAME,
+    timeout: float = HOST_DNS_TIMEOUT,
+) -> tuple[list[str], str]:
+    """Warn-only: the system resolver answers within `timeout`; otherwise name the likely culprit."""
+    del repo_root
+    if _live_host_skipped():
+        return [], f"host-dns skipped ({_skip_reason('live DNS probe')})"
+    if _dns_system_lookup(name, timeout):
+        return [], f"system resolver answered {name}"
+    servers = _dns_system_servers()
+    direct_ok = _dns_direct_lookup(HOST_DNS_FALLBACK, name, timeout)
+    try:
+        load = ", ".join(f"{x:.1f}" for x in os.getloadavg())
+    except OSError:
+        load = "unknown"
+    if not direct_ok:
+        verdict = (
+            f"could not reach {HOST_DNS_FALLBACK} over UDP/53 either, so the cause is not "
+            f"isolated (network down or UDP/53 blocked); resolvers {servers or 'unknown'}; "
+            f"load average {load}"
+        )
+    elif MAGICDNS_IP in servers:
+        verdict = (
+            f"MagicDNS ({MAGICDNS_IP}) is configured; the public resolver {HOST_DNS_FALLBACK} "
+            f"answered, so the local resolver path is the likely culprit (unconfirmed: scoped "
+            f"resolvers are listed too; load average {load})"
+        )
+    else:
+        verdict = (
+            f"{HOST_DNS_FALLBACK} answered directly, so the local resolver path is at fault; "
+            f"resolvers {servers or 'unknown'}; load average {load}"
+        )
+    return [
+        f"host-dns: system resolver gave no answer for {name} within {timeout:g}s; {verdict}. "
+        "Check `uptime`, then restart Tailscale if its extension is pegged"
+    ], ""
 
 
 def _path_pythons() -> list[Path]:
@@ -5780,6 +6361,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("no-project-tools")
     sub.add_parser("packslip-mise-pin")
     sub.add_parser("mise-lock-integrity")
+    sub.add_parser("mise-lock-fresh")
     p_host = sub.add_parser("host-option-a")
     p_host.add_argument("--strict-host", action="store_true")
     sub.add_parser("mise-doctor-clean")
@@ -5787,11 +6369,16 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins")
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
+    sub.add_parser("native-status-coverage")
+    sub.add_parser("landed-plan-open-phases")
+    sub.add_parser("host-dns")
+    sub.add_parser("stale-workaround")
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
+    sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
@@ -5849,6 +6436,12 @@ def main(argv: list[str] | None = None) -> int:
             "mise-lock-integrity",
             check_mise_lock_integrity(repo_root),
             "mise.lock and locks/ match config.toml across all platforms",
+        )
+    if args.cmd == "mise-lock-fresh":
+        return _report(
+            "mise-lock-fresh",
+            check_mise_lock_fresh(repo_root),
+            "isolated `mise lock --global` leaves mise.lock unchanged",
         )
     if args.cmd == "host-option-a":
         errs, msg = check_host_option_a(repo_root, strict_host=args.strict_host)
@@ -5991,13 +6584,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)
-    if args.cmd in ("reviewer-plugins-auth", "main-checkout-plan-pin"):
+    if args.cmd in (
+        "reviewer-plugins-auth",
+        "main-checkout-plan-pin",
+        "native-status-coverage",
+        "landed-plan-open-phases",
+        "host-dns",
+        "stale-workaround",
+    ):
         # Warn-only (like roadmap-drift): exit 0 so a host-auth or stale-pin note never fails doctor.
-        warn_check = (
-            check_reviewer_plugins_auth
-            if args.cmd == "reviewer-plugins-auth"
-            else check_main_checkout_plan_pin
-        )
+        warn_check = {
+            "reviewer-plugins-auth": check_reviewer_plugins_auth,
+            "main-checkout-plan-pin": check_main_checkout_plan_pin,
+            "native-status-coverage": check_native_status_coverage,
+            "landed-plan-open-phases": check_landed_plan_open_phases,
+            "host-dns": check_host_dns,
+            "stale-workaround": check_stale_workaround,
+        }[args.cmd]
         warnings, msg = warn_check(repo_root)
         for warning in warnings:
             sys.stdout.write(f"WARN  {warning}\n")
@@ -6027,6 +6630,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agentsview-pc-only":
         errs, msg = check_agentsview_pc_only()
         return _report("agentsview-pc-only", errs, msg)
+    if args.cmd == "agents-config-links":
+        errs, msg = check_agents_config_links()
+        return _report("agents-config-links", errs, msg)
     if args.cmd == "gate-baseline":
         version = args.hk_version or _pinned_hk_version(repo_root)
         if not version:

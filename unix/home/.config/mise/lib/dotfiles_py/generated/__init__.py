@@ -97,6 +97,20 @@ from .deps_audit_schema import (
     DepsAuditStatus,
     DepsAuditSummary,
 )
+from .deps_release_delta_schema import (
+    DepsReleaseDeltaModels,
+    HitSource,
+    KeywordHit,
+    ReleaseDeltaCounts,
+    ReleaseDeltaEntry,
+    ReleaseDeltaErrorCode,
+    ReleaseDeltaErrorEntry,
+    ReleaseDeltaItem,
+    ReleaseDeltaResponse,
+    ReleaseDeltaReturnCode,
+    ReleaseDeltaReturnEntry,
+    ReleaseDeltaStatus,
+)
 from .env_board_schema import (
     EnvBoardBalanceCache,
     EnvBoardBalanceReading,
@@ -178,6 +192,16 @@ from .herdr_roll_schema import (
     TerminalSnapshot,
     Timing,
 )
+from .lockstep_receipt_schema import (
+    LockstepReceipt,
+    LockstepReceiptModels,
+    LockstepRunStatus,
+    LockstepStep,
+    LockstepTargetName,
+    LockstepTargetResult,
+    LockstepTargetStatus,
+    Targets,
+)
 from .mcp_policy_schema import Decision, Harness, Kind, McpPolicy, McpPolicyEntry
 from .openai_replay_schema import ReplaySpend
 from .pc_hub_schema import (
@@ -220,6 +244,7 @@ from .port_ledger_schema import (
     PortSourceRepo,
     PortStatus,
 )
+from .release_review_tools_schema import ReleaseReviewTools, ReviewedTool, ToolPinSource
 from .responses_agent_schema import (
     CodingArtifacts,
     CodingEditArgs,
@@ -246,6 +271,14 @@ from .stage1_findings_schema import (
     Round,
     Severity,
     Stage1Findings,
+)
+from .watched_issues_schema import (
+    Pin,
+    UpstreamRef,
+    WatchedIssue,
+    WatchedIssues,
+    WatchedState,
+    Workaround,
 )
 
 __all__ = [
@@ -325,6 +358,7 @@ __all__ = [
     "DepsAuditSourceKind",
     "DepsAuditStatus",
     "DepsAuditSummary",
+    "DepsReleaseDeltaModels",
     "Disposition",
     "EnforcementTier",
     "EnvBoardBalanceCache",
@@ -386,6 +420,7 @@ __all__ = [
     "HerdrRollResponse",
     "HerdrRollReturnCode",
     "HerdrRollReturnEntry",
+    "HitSource",
     "HookSurfaceChangeKind",
     "InteractiveQuestionsHookState",
     "InventoryErrorCode",
@@ -394,6 +429,7 @@ __all__ = [
     "InventoryReturnCode",
     "InventoryReturnEntry",
     "InventoryTargetKind",
+    "KeywordHit",
     "Kind",
     "LearnErrorCode",
     "LearnErrorEntry",
@@ -403,6 +439,13 @@ __all__ = [
     "LearnReturnEntry",
     "LearnReviewRecord",
     "Line",
+    "LockstepReceipt",
+    "LockstepReceiptModels",
+    "LockstepRunStatus",
+    "LockstepStep",
+    "LockstepTargetName",
+    "LockstepTargetResult",
+    "LockstepTargetStatus",
     "McpPolicy",
     "McpPolicyEntry",
     "MinorSeverity",
@@ -423,6 +466,7 @@ __all__ = [
     "PcHubStatusResponse",
     "PcHubTarget",
     "PcHubValidationOutcome",
+    "Pin",
     "PluginUpdateResult",
     "PluginsTracked",
     "PluginsUpdateErrorCode",
@@ -448,12 +492,23 @@ __all__ = [
     "ProvenanceRef",
     "ReasonedFinding",
     "ReceiptRecord",
+    "ReleaseDeltaCounts",
+    "ReleaseDeltaEntry",
+    "ReleaseDeltaErrorCode",
+    "ReleaseDeltaErrorEntry",
+    "ReleaseDeltaItem",
+    "ReleaseDeltaResponse",
+    "ReleaseDeltaReturnCode",
+    "ReleaseDeltaReturnEntry",
+    "ReleaseDeltaStatus",
+    "ReleaseReviewTools",
     "ReplaySpend",
     "ResearchEntry",
     "Result",
     "RetentionClass",
     "ReturnEntry",
     "ReviewVerdict",
+    "ReviewedTool",
     "Role",
     "Round",
     "RunRecord",
@@ -465,7 +520,14 @@ __all__ = [
     "Stage1Findings",
     "TabSnapshot",
     "TargetInventory",
+    "Targets",
     "TerminalSnapshot",
     "Timing",
+    "ToolPinSource",
     "TrackedPlugin",
+    "UpstreamRef",
+    "WatchedIssue",
+    "WatchedIssues",
+    "WatchedState",
+    "Workaround",
 ]

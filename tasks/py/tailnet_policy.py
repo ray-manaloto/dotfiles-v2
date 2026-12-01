@@ -32,25 +32,6 @@ REQUIRED_TEST = {
     "accept": ["tag:pc-x86:443"],
     "deny": ["tag:pc-x86:22"],
 }
-# GitHub-hosted CI runners join as ephemeral `tag:ci` nodes (tailscale/github-action, OIDC) only to
-# probe and use the pc apt cache (acu-trial on tcp:3142). Never `*`: the tag may reach nothing else.
-CI_APT_CACHE_GRANT = {"src": ["tag:ci"], "dst": ["tag:pc-x86"], "ip": ["tcp:3142"]}
-CI_APT_CACHE_TEST = {
-    "src": "tag:ci",
-    "accept": ["tag:pc-x86:3142"],
-    "deny": ["tag:pc-x86:22", "tag:pc-x86:443"],
-}
-# tag:ci must be owned or Tailscale rejects the grant ("tag not found"). Insert-only: an existing
-# owner list is never rewritten.
-TAG_OWNER_TAG = "tag:ci"
-TAG_OWNER_VALUE = []
-# Extensible: append another (section, rule) here, e.g. a future client -> pc tcp:443 /otel path.
-REQUIRED_RULES = (
-    ("grants", REQUIRED_GRANT),
-    ("grants", CI_APT_CACHE_GRANT),
-    ("tests", REQUIRED_TEST),
-    ("tests", CI_APT_CACHE_TEST),
-)
 EXIT_OK, EXIT_MISSING, EXIT_ERROR = 0, 1, 2
 
 
@@ -167,8 +148,8 @@ def present(policy: dict, section: str, required: dict) -> bool:
     return isinstance(entries, list) and any(_same(e, required) for e in entries)
 
 
-def _top_level_key(text: str, key: str, opener: str = "[") -> int | None:
-    """Index just after the `opener` that opens top-level `key`'s value, or None if absent."""
+def _top_level_key(text: str, key: str) -> int | None:
+    """Index just after the `[` that opens top-level `key`'s array, or None if the key is absent."""
     events = list(_scan(text))
     needle = json.dumps(key)
     for pos, (i, _c, is_str, depth) in enumerate(events):
@@ -177,10 +158,9 @@ def _top_level_key(text: str, key: str, opener: str = "[") -> int | None:
         rest = events[pos + 1 : pos + 3]
         if not rest or rest[0][1] != ":":
             continue  # a string value that happens to equal the key name, not the key
-        if len(rest) == 2 and rest[1][1] == opener:
+        if len(rest) == 2 and rest[1][1] == "[":
             return rest[1][0] + 1
-        kind = "an array" if opener == "[" else "an object"
-        raise PolicyError(f"top-level {key!r} is not {kind}")
+        raise PolicyError(f"top-level {key!r} is not an array")
     return None
 
 
@@ -208,50 +188,17 @@ def insert(text: str, section: str, required: dict) -> str:
     return f"{text[:at]}{block}{text[at:]}"
 
 
-def has_tag_owner(policy: dict) -> bool:
-    owners = policy.get("tagOwners")
-    return isinstance(owners, dict) and TAG_OWNER_TAG in owners
-
-
-def _tag_owner_line() -> str:
-    return f"{json.dumps(TAG_OWNER_TAG)}: {json.dumps(TAG_OWNER_VALUE)},"
-
-
-def insert_tag_owner(text: str) -> str:
-    """Return text with the `tag:ci` owner added to top-level `tagOwners` (created if absent)."""
-    at = _top_level_key(text, "tagOwners", "{")
-    if at is not None:
-        block = f"\n{chr(9) * 2}{_tag_owner_line()}"
-    else:
-        opens = [i for i, c, s, d in _scan(text) if c == "{" and d == 1 and not s]
-        if not opens:
-            raise PolicyError("policy has no top-level object")
-        at = opens[0] + 1
-        block = f'\n\t"tagOwners": {{\n{chr(9) * 2}{_tag_owner_line()}\n\t}},'
-    eol = text.find("\n", at)
-    rest = text[at:] if eol < 0 else text[at:eol]
-    if rest.strip():
-        block += "\n"
-    return f"{text[:at]}{block}{text[at:]}"
-
-
 def plan(text: str) -> tuple[str, list[str]]:
     """Return (new_text, missing_sections) after adding every missing required rule."""
     policy = to_json(text)
     new, missing = text, []
-    if not has_tag_owner(policy):
-        new = insert_tag_owner(new)
-        missing.append("tagOwners")
-    for section, required in REQUIRED_RULES:
+    for section, required in (("grants", REQUIRED_GRANT), ("tests", REQUIRED_TEST)):
         if not present(policy, section, required):
             new = insert(new, section, required)
-            if section not in missing:
-                missing.append(section)
+            missing.append(section)
     if missing:
         after = to_json(new)
-        if not has_tag_owner(after):
-            raise PolicyError("internal: tagOwners rule still absent after insert")
-        for section, required in REQUIRED_RULES:
+        for section, required in (("grants", REQUIRED_GRANT), ("tests", REQUIRED_TEST)):
             if not present(after, section, required):
                 raise PolicyError(f"internal: {section} rule still absent after insert")
     return new, missing
@@ -264,9 +211,8 @@ def added_lines(old: str, new: str) -> list[str]:
     that line; it is replaced by a count so emails, hosts and IPs never reach the terminal.
     """
     ours = (
-        {_render(r, "").strip() for _s, r in REQUIRED_RULES}
+        {_render(r, "").strip() for r in (REQUIRED_GRANT, REQUIRED_TEST)}
         | {f"{json.dumps(s)}: [" for s in ("grants", "tests")}
-        | {_tag_owner_line(), '"tagOwners": {', "},"}
         | {"],"}
     )
     shown: list[str] = []
@@ -389,7 +335,7 @@ def _out(line: str) -> None:
 def run(apply: bool) -> int:
     text, etag = fetch()
     new, missing = plan(text)
-    for section in ("tagOwners", "grants", "tests"):
+    for section in ("grants", "tests"):
         _out(
             f"tailnet-policy: {section} rule {'missing' if section in missing else 'present'}"
         )

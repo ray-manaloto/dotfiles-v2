@@ -80,8 +80,9 @@ http://:{$PC_HUB_CADDY_PORT:8880} {
 	}
 
 	# Telemetry B2 OTLP/HTTP ingest (#285): exactly three signal paths, POST only, 5 MB limit.
-	# The collector (127.0.0.1:14318, `telemetry` profile) validates the Bearer ingest token;
-	# Caddy only narrows the surface so nothing else reaches it.
+	# The collector (reached through the loopback-only `telemetry-gate`, 127.0.0.1:14318) validates the Bearer
+	# ingest token; Caddy only narrows the surface so nothing else reaches it. The bare /otel path, every
+	# lookalike prefix (/otelfoo) and every other telemetry backend path is an explicit 404, never Board.
 	handle /otel/* {
 		@otel_signal {
 			method POST
@@ -103,13 +104,23 @@ http://:{$PC_HUB_CADDY_PORT:8880} {
 		}
 	}
 
-	# Grafana (otel-lgtm, `telemetry` profile) behind Tailscale identity plus Grafana's own login.
-	handle /grafana* {
-		@gf_need_ts_auth {
-			not header Tailscale-User-Login *@*
-		}
+	@telemetry_denied path /otel* /v1/* /otlp /otlp/* /loki /loki/* /tempo /tempo/* /prometheus /prometheus/* /pyroscope /pyroscope/* /api/v1/otlp /api/v1/otlp/*
+	handle @telemetry_denied {
+		respond "not found" 404
+	}
+
+	# Grafana (otel-lgtm, `telemetry` profile) behind Tailscale identity plus Grafana's own login. The matcher
+	# is exactly /grafana and /grafana/*: a lookalike such as /grafanax falls through to Board, never Grafana.
+	@grafana path /grafana /grafana/*
+	handle @grafana {
+		@gf_need_ts_auth not header_regexp ts_login Tailscale-User-Login ^[^@\s]+@[^@\s]+$
 		respond @gf_need_ts_auth "Tailscale-User-Login header required" 401
-		reverse_proxy 127.0.0.1:13000
+		reverse_proxy 127.0.0.1:13000 {
+			header_up -Tailscale-User-Login
+			header_up -Tailscale-User-Name
+			header_up -Tailscale-User-Profile-Pic
+			header_up -X-WEBAUTH-USER
+		}
 	}
 
 	# @vercel/board Web Inspector (/) and API (/api/board).

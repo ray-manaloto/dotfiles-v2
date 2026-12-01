@@ -374,3 +374,90 @@ def test_claude_rows_without_a_string_id_or_name_are_an_error(
     )
     with pytest.raises(lib.StateError):
         lib.claude_state("claude")
+
+
+SHA = "a" * 40
+OLD = "b" * 40
+
+
+@pytest.mark.parametrize(
+    ("config", "add_rcs", "expect_calls", "expect_fail"),
+    [
+        # live ref differs: remove, then add at the pin
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
+            [0],
+            ["remove m", f"add o/r@{SHA}"],
+            None,
+        ),
+        # pinned add fails after remove: roll back to the previous ref
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
+            [1, 0],
+            [
+                "remove m",
+                f"add o/r@{SHA}",
+                f"add https://github.com/o/r.git --ref {OLD}",
+            ],
+            "rolled back",
+        ),
+        # re-pointing a fork fails: roll back to the fork, not the pinned repo
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{OLD}"\n',
+            [1, 0],
+            [
+                "remove m",
+                f"add o/r@{SHA}",
+                f"add https://github.com/fork/r.git --ref {OLD}",
+            ],
+            "rolled back",
+        ),
+        # ssh registration: rollback keeps ssh
+        (
+            f'[marketplaces.m]\nsource = "git@github.com:o/r.git"\nref = "{OLD}"\n',
+            [1, 0],
+            ["remove m", f"add o/r@{SHA}", f"add git@github.com:o/r.git --ref {OLD}"],
+            "rolled back",
+        ),
+        # listed by codex but no source in config.toml: fail closed, never remove
+        (f'[marketplaces.m]\nref = "{OLD}"\n', [0], [], "left untouched"),
+        # already at the pin: nothing to do
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',
+            [0],
+            [],
+            None,
+        ),
+        # a fork at the pinned commit is still drift: re-point to the pinned repo
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{SHA}"\n',
+            [0],
+            ["remove m", f"add o/r@{SHA}"],
+            None,
+        ),
+        # unreadable config: fail closed, never remove
+        ("not toml [", [0], [], "cannot read codex config.toml"),
+    ],
+)
+def test_sync_codex_repoints_pinned_marketplace(
+    monkeypatch, tmp_path, config, add_rcs, expect_calls, expect_fail
+) -> None:
+    lib = _lib()
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex/config.toml").write_text(config, encoding="utf-8")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    calls: list[str] = []
+    rcs = iter(add_rcs)
+
+    def run(argv, timeout=180):
+        calls.append(" ".join(argv[3:]))
+        return (0 if argv[3] == "remove" else next(rcs)), "out"
+
+    monkeypatch.setattr(lib, "_run", run)
+    monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {"m": f"o/r@{SHA}"})
+    log = lib._sync_codex(
+        {"plugins": []}, {}, "codex", (set(), {"m"}, set()), home=tmp_path
+    )
+    assert calls == expect_calls
+    fails = [line for line in log if line.startswith(lib.FAIL)]
+    assert (not fails) if expect_fail is None else any(expect_fail in f for f in fails)

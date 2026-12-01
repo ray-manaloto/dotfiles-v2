@@ -24,6 +24,34 @@ listed at the end of this page.
 - **Idempotent:** a second apply of an unchanged declaration restarts nothing. Checked live on
   2026-11-28: the supervisor kept its PID across a re-apply.
 
+## Native status coverage
+
+`mise bootstrap plan` does not show every service kind, so never read a clean plan as "nothing
+drifted" for a kind outside it. Checked against mise 2026.11.16 (`mise bootstrap plan --help` and the jdx/mise docs):
+
+| Kind (declared in) | In `bootstrap plan` | Status command | Native probe in this repo |
+|---|---|---|---|
+| `service` (`[bootstrap.services.<unit>]`, system scope) | yes | `mise bootstrap services status` | none needed |
+| `user-service` (`scope = "user"`, `builtin`, `command`) | yes | `mise bootstrap services status` | none needed |
+| `launchd-agent` (`[bootstrap.macos.launchd.agents]`) | no | `mise bootstrap macos launchd-agents status` | `host:services` |
+| `launchd-daemon` (`[bootstrap.macos.launchd.daemons]`) | no | `mise bootstrap macos launchd-daemons status` | none; none declared |
+| `systemd-unit` (`[bootstrap.linux.systemd.units]`) | no | `mise bootstrap linux systemd-units status` | `pc:apply-system` (fails closed, rc 12) |
+| `pitchfork` (`boot_start`, `cron`) | no (not in `bootstrap status` either) | `pitchfork list --json` | none yet: `host:prune` lists daemons but swallows errors, so it is not fail-closed; the check warns |
+
+`systemd-unit` is `[bootstrap.linux.systemd.units]` (the help's "systemd user units"), distinct from the planned
+`user-service`. The VM applies launchd agents through `vm:up` and shares the `launchd-agents status` command.
+
+Before adding a service kind or relying on a plan for one, confirm its row. The doctor check
+`native-status-coverage` (warn-only) flags a declared kind that is outside the plan and has no probe,
+or a kind missing from this table; `SERVICE_KIND_COVERAGE` in `tasks/py/doctor_checks.py` is its source.
+
+A probe is a mise task named in `SERVICE_KIND_COVERAGE` (`host:services` for launchd agents, `pc:apply-system` for
+systemd units). The doctor check only verifies that the task file exists; it never parses shell. The guarantee that
+the task really runs the kind's native status command is behavioural: `tests/test_native_status_probes.py` and
+`tests/test_pc_apply_system.py` run each task against a fake `mise` and assert the exact `bootstrap <part> status`
+argv. A config or doc that cannot be decoded, or a service table of the wrong TOML type, warns instead of being read
+as empty.
+
 ## pitchfork at login
 
 The pitchfork supervisor runs the daily `plugins-update` cron. (Boards are hosted only on pc, as
@@ -47,6 +75,7 @@ Two details matter:
 | `/etc/systemd/system/*.service.d/10-omarchy*.conf` and similar on pc | Owned by the `omarchy-settings` package (`pacman -Qo`). |
 | `sunshine.service` on pc | A vendor-style user unit, currently inactive. |
 | `com.google.antigravity-cli-daemon` on the Mac | `agy remote-control start` creates it; `host:agy-rc-guard` heals it. |
+| The lock-step sync runner (`sync:all --trigger`, started by `pr:land`) | A transient child of one land, not a service or timer: it holds a kernel `flock` for its life, exits when nothing is dirty, and a missed run is re-triggered by the next land. Nothing is written to launchd, systemd or crontab. State and hold switch: `~/.local/state/dotfiles-v2/lockstep/` (`mise run sync:hold`). |
 | Claude session crons and cloud scheduled tasks | They run a model, so they live in Claude, not on a host. |
 
 ## beszel-agent (Mac host and VM)

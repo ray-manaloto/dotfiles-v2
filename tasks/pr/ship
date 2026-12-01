@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Ship the current wt/* branch per docs/pr-shipping-protocol.md: local gates, push, PR, event-driven wait for required CI, bot sweep, READY report"
 #USAGE flag "--title <title>" help="PR title (only used when the branch has no open PR yet)"
+#USAGE flag "--base <branch>" help="Target branch for the PR and receipt checks"
 #USAGE flag "--body-file <file>" help="PR body file (only used when the branch has no open PR yet)"
 #USAGE flag "--skip-local-gates" help="Skip hk/doctor/py:test (already run on this exact head)"
 #USAGE flag "--wait-timeout <dur>" help="Timeout for each gh event listen wait"
@@ -8,18 +9,37 @@
 #USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
 
-command -v shipkit >/dev/null 2>&1 || {
+# Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
+# DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
+shipkit_bin="${DOTFILES_SHIPKIT_BIN:-}"
+if [[ -n ${shipkit_bin} ]]; then
+	[[ ${shipkit_bin} == /* && -f ${shipkit_bin} && -x ${shipkit_bin} ]] || {
+		printf '%s\n' "DOTFILES_SHIPKIT_BIN must be an absolute path to an executable file: ${shipkit_bin}" >&2
+		exit 1
+	}
+else
+	shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
+fi
+[[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
 	exit 1
 }
 
-ship_help="$(shipkit pr ship --help </dev/null 2>/dev/null || true)"
+ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
 [[ ${ship_help} == *--head-wait* ]] || {
 	printf '%s\n' 'pr:ship requires shipkit >= 0.1.2 (--head-wait). Run mise -C ~/.config/mise install --locked.' >&2
 	exit 1
 }
 
 args=()
+base_args=()
+if [[ -n ${usage_base:-} ]]; then
+	base_args=(--base "${usage_base}")
+	args+=("${base_args[@]}")
+fi
+export DOTFILES_PR_BASE="${usage_base:-main}"
+# Nested mise tasks parse their own flags, including unrelated --base options.
+unset usage_base
 [[ -n ${usage_title:-} ]] && args+=(--title "${usage_title}")
 [[ -n ${usage_body_file:-} ]] && args+=(--body-file "${usage_body_file}")
 if [[ ${usage_skip_local_gates:-false} == "true" || ${usage_skip_local_gates:-} == "1" ]]; then
@@ -35,8 +55,8 @@ args+=(--head-wait "${usage_head_wait:-300}")
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . </dev/null || exit 1
+python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
 
 # The hk pre-push `review-receipts` step refuses a wt/* push that does not come from here
 # or lacks this head's review-report and Stage 2 receipts.
-DOTFILES_PR_SHIP=1 exec shipkit pr ship ${args[@]+"${args[@]}"}
+DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}

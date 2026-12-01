@@ -7,23 +7,40 @@
 set -euo pipefail
 
 check="${usage_check:-false}"
+rc=0
+
+# Each part runs its own `mise bootstrap <kind> status` call; tests/test_native_status_probes.py asserts the argv
+# (the native-status-coverage doctor check relies on it).
+darwin() {
+	if [[ ${check} == true ]]; then
+		mise -C ~ bootstrap services status --missing || rc=1
+		mise -C ~ bootstrap macos launchd-agents status --missing || rc=1
+	else
+		mise -C ~ bootstrap services apply --yes || rc=1
+		mise -C ~ bootstrap services status
+		mise -C ~ bootstrap macos launchd-agents apply --yes || rc=1
+		mise -C ~ bootstrap macos launchd-agents status
+	fi
+}
+
+linux() {
+	if [[ ${check} == true ]]; then
+		mise -C ~ bootstrap services status --missing || rc=1
+		mise -C ~ bootstrap linux systemd-units status --missing || rc=1
+	else
+		mise -C ~ bootstrap services apply --yes || rc=1
+		mise -C ~ bootstrap services status
+		mise -C ~ bootstrap linux systemd-units apply --yes || rc=1
+		mise -C ~ bootstrap linux systemd-units status
+	fi
+}
+
 case "$(uname -s)" in
-Darwin) parts=(services "macos launchd-agents") ;;
-Linux) parts=(services "linux systemd-units") ;;
+Darwin) darwin ;;
+Linux) linux ;;
 *)
 	echo "host:services: unsupported platform $(uname -s)" >&2
 	exit 1
 	;;
 esac
-
-rc=0
-for part in "${parts[@]}"; do
-	read -r -a words <<<"${part}"
-	if [[ ${check} == true ]]; then
-		mise -C ~ bootstrap "${words[@]}" status --missing || rc=1
-	else
-		mise -C ~ bootstrap "${words[@]}" apply --yes || rc=1
-		mise -C ~ bootstrap "${words[@]}" status
-	fi
-done
 exit "${rc}"

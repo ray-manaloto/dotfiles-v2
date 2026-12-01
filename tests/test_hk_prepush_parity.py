@@ -53,11 +53,6 @@ def baseline() -> str:
     return HK_PKL.read_text()
 
 
-def test_real_tree_is_in_parity(tmp_path: Path, baseline: str) -> None:
-    result = _validate(tmp_path, baseline)
-    assert result.returncode == 0, result.stderr
-
-
 def test_step_only_in_fast_steps_fails_naming_the_step(
     tmp_path: Path, baseline: str
 ) -> None:

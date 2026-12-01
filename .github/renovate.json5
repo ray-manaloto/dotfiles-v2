@@ -1,6 +1,11 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["github>ray-manaloto/renovate-config#v1.2.1"],
+  // group:allNonMajor bundles automergeable patch/minor updates into one daily PR ("all non-major dependencies"),
+  // so a morning run costs one CI run (two image builds) instead of one per update, and the batch is tested
+  // together before automerge. It comes first so the shared preset's hk, hk-config, mise and usage groups win.
+  // Not grouped: majors, digest/pin-only updates, lockFileMaintenance, the packageRules groups below (llvm-23,
+  // codex marketplaces), and held deps ("Keep held deps out" rule), which would otherwise gate the whole group.
+  extends: ["group:allNonMajor", "github>ray-manaloto/renovate-config#v1.2.1"],
   // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
   // the branch is green (`ignoreTests` stays unset).
@@ -107,6 +112,30 @@
     },
     {
       customType: "regex",
+      description: "Updates commit-pinned hook-bearing Codex marketplaces (owner/repo@<sha>) in reviewer-plugins.json; a bump re-prompts Codex hook approval once, as a reviewed diff",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
+      ],
+      datasourceTemplate: "git-refs",
+      packageNameTemplate: "https://github.com/{{{depName}}}",
+      matchStrings: [
+        '"(?<depName>microsoft/TokenEconomizer|repowise-dev/repowise)@(?<currentDigest>[a-f0-9]{40})"',
+      ],
+      currentValueTemplate: "main",
+    },
+    {
+      customType: "regex",
+      description: "Updates the commit-pinned planning-with-files Codex marketplace (default branch master)",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
+      ],
+      datasourceTemplate: "git-refs",
+      packageNameTemplate: "https://github.com/{{{depName}}}",
+      matchStrings: ['"(?<depName>OthmanAdi/planning-with-files)@(?<currentDigest>[a-f0-9]{40})"'],
+      currentValueTemplate: "master",
+    },
+    {
+      customType: "regex",
       description: "Updates the commit-pinned ray-manaloto/hk-config preset imports in hk.pkl (the preset's own manager only matches v-tag URLs)",
       managerFilePatterns: ["/(^|/)hk\\.pkl$/"],
       datasourceTemplate: "git-refs",
@@ -144,6 +173,34 @@
     },
   ],
   packageRules: [
+    {
+      description: "Keep held deps out of the all-non-major group: Renovate gates a group on dashboard approval if any member needs it and automerges only if every member may, so one held dep would block every daily update. tailscale and Ubuntu minors are held below; the policy repos are held by the shared preset (hk and hk-config keep the preset's own groups).",
+      matchPackageNames: [
+        "ubuntu",
+        "ray-manaloto/renovate-config",
+        "ray-manaloto/renovate-config/**",
+        "ray-manaloto/actions",
+        "ray-manaloto/actions/**",
+      ],
+      groupName: null,
+    },
+    {
+      description: "Keep held tailscale out of the all-non-major group (matched by depName, like its HOLD rule below).",
+      matchDepNames: ["tailscale"],
+      groupName: null,
+    },
+    {
+      description: "Commit-pinned hook-bearing Codex marketplaces: every bump re-prompts Codex hook approval (it hashes the whole plugin), and repowise sees ~30 commits a day, so batch them into one monthly PR that is reviewed, never automerged.",
+      matchDatasources: ["git-refs"],
+      matchDepNames: [
+        "microsoft/TokenEconomizer",
+        "repowise-dev/repowise",
+        "OthmanAdi/planning-with-files",
+      ],
+      groupName: "codex hook-bearing marketplaces",
+      schedule: ["* 0-5 1 * *"],
+      automerge: false,
+    },
     {
       description: "The preset gates its policy repos by package name (ray-manaloto/hk-config); hk.pkl here pins hk-config by commit through the git-refs datasource, whose package name is the repo URL, so gate that pin locally: it needs dashboard approval, never automerges and (owner-controlled, like the preset's ray-manaloto/** rule) has no release-age wait.",
       matchDatasources: ["git-refs"],

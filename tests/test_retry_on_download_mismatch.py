@@ -1,7 +1,7 @@
 """retry-on-download-mismatch.sh re-runs only on a download-integrity signature and stays fail-closed.
 
 GitHub's release CDN sometimes serves a 431-byte `618 jwt:expired` HTML body that mise saves as the
-archive, producing a `Checksum mismatch` against a correct lockfile (jdx/mise#16284).
+archive; mise 2026.12.0 fixed that path (jdx/mise#16283), so only the packslip signatures retry.
 """
 
 from __future__ import annotations
@@ -10,10 +10,30 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "unix/home/.config/mise/lib/retry-on-download-mismatch.sh"
-MISMATCH = "Checksum mismatch for file /opt/mise/downloads/x.tar.gz:"
-PACKSLIP = "fnox.zsh: sha256 is " + "a" * 64 + ", the packslip says " + "b" * 64
+MISMATCH = f"artifact flint.tar.gz: sha256 is {'a' * 64}, the packslip says {'b' * 64}"
+BUNDLE = "bundle is not valid JSON: JSON error: expected value at line 2 column 1"
+VERIFY = "verifying the packslip of aube@2.11.0: no accepted signer matched:"
+
+
+@pytest.mark.parametrize(
+    ("message", "fail_times", "expected_rc", "expected_calls"),
+    [
+        (f"{VERIFY}\n  {BUNDLE}", 1, 0, 2),
+        (f"{VERIFY} {BUNDLE}", 3, 7, 2),
+        (BUNDLE, 1, 7, 1),
+        (f"{VERIFY}\n  signature mismatch", 1, 7, 1),
+        (f"{VERIFY}\n  signature mismatch\n{BUNDLE}", 1, 7, 1),
+    ],
+)
+def test_packslip_bundle_retry(
+    tmp_path: Path, message: str, fail_times: int, expected_rc: int, expected_calls: int
+) -> None:
+    res, calls = _run(tmp_path, fail_times, message, attempts=2)
+    assert (res.returncode, calls) == (expected_rc, expected_calls)
 
 
 def _run(
@@ -52,8 +72,19 @@ def test_recovers_from_transient_checksum_mismatch(tmp_path: Path) -> None:
     assert calls == 3
 
 
-def test_recovers_from_transient_packslip_sha_mismatch(tmp_path: Path) -> None:
-    res, calls = _run(tmp_path, fail_times=1, message=PACKSLIP)
+def test_mise_checksum_mismatch_is_no_longer_retried(tmp_path: Path) -> None:
+    message = "Checksum mismatch for file /opt/mise/downloads/x.tar.gz:"
+    res, calls = _run(tmp_path, fail_times=99, message=message)
+    assert res.returncode == 7
+    assert calls == 1
+
+
+@pytest.mark.parametrize("source", ["the packslip", "document"])
+def test_recovers_from_transient_packslip_sha_mismatch(
+    tmp_path: Path, source: str
+) -> None:
+    message = f"artifact flint.tar.gz: sha256 is {'a' * 64}, {source} says {'b' * 64}"
+    res, calls = _run(tmp_path, fail_times=1, message=message)
     assert res.returncode == 0
     assert calls == 2
 

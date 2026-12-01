@@ -63,7 +63,7 @@ the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
   holding a lone UTF-16 surrogate fails to import, so the delta import logs
   `failed=1` and persists an empty skip cache. Every later pull re-reads
   everything (about 11 minutes for the Mac). Tracked upstream as
-  [kenn-io/agentsview#3437][i3437]; until it ships, the live hub has no Mac
+  [kenn-io/agentsview#3437][i3437]; fixed in v0.49.0 (we pin 0.48.0), so the live hub has no Mac
   entry.
 - **No log line marks a successful pull.** An attempt that gets past target
   planning logs `remote sync: host=<h> phase=targets`, every import logs
@@ -76,9 +76,10 @@ the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
 
 ## Antigravity (agy) sessions
 
-The hub holds no `antigravity-cli` sessions yet (#90), so
-`agentsview session search` misses decisions made only in agy. Until it indexes
-them, agents run the `agy-history-fallback` skill
+The hub indexes `antigravity-cli` sessions (`agentsview session list --agent
+antigravity-cli` returns them; #90 is closed), but not `brain/` artifacts or
+conversations not yet synced. When `agentsview session search` misses a
+decision made only in agy, agents run the `agy-history-fallback` skill
 ([`SKILL.md`](../unix/home/.agents/skills/agy-history-fallback/SKILL.md)), which
 searches `~/.gemini/antigravity-cli/conversations/` and `brain/` on each
 machine. `mise doctor project` runs its `--self-check` (`agy-history-fallback`).
@@ -236,9 +237,10 @@ mise run hub:embed resume    # restart both units, then check the run picked up 
 
 ## Watching upstream
 
-A read-only cloud scheduled task checks #3437 and new releases every 6 hours.
-Cloud sessions block GitHub GraphQL, so it uses `gh api` (REST), and it only gets
-API access because `kenn-io/agentsview` is attached as its source repo.
+Upstream fixes this hub waits on, #3437 included, are tracked in
+`assets/watched-issues.json`. `mise run deps:watch [--write]` queries GitHub
+(`gh api`, no LLM), and the warn-only `stale-workaround` doctor check flags a
+workaround once the pinned release carries the fix.
 
 [cfg]: https://github.com/kenn-io/agentsview/blob/v0.48.0/docs/configuration.md
 [cfg-remote]: https://github.com/kenn-io/agentsview/blob/v0.48.0/docs/configuration.md#remote-hosts
