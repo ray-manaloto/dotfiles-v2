@@ -20,7 +20,7 @@ The ledger (`owner-directives.md`, required) holds verbatim blocks. Each `## YYY
 IDs that exist in the log, carries a `> ` quote line and a `Source:` line.
 
 Runs under the mise-managed python3 (repo target): stdlib only.
-Usage: decisions_log_check.py [--root DIR]  (default: the repo root; hk passes changed files, ignored).
+Usage: decisions_log_check.py [--root DIR]  (default: the repo root; any positional argument exits 2).
 """
 
 import datetime
@@ -46,7 +46,7 @@ COLUMNS = [
 STATUSES = ("active", "superseded")
 ID_RE = re.compile(r"^D[0-9]+$")
 HOME_PATH = "/Users/"
-SEPARATOR_RE = re.compile(r"^[-: ]*-[-: ]*$")
+SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
 
 
 def _date(text: str):
@@ -63,7 +63,7 @@ def _cells(line: str) -> list[str]:
 
 
 def _refs(cell: str) -> list[str]:
-    return [] if cell in ("-", "") else [r.strip() for r in cell.split(",")]
+    return [] if cell == "-" else [r.strip() for r in cell.split(",")]
 
 
 def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
@@ -90,8 +90,6 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
                     f"{path}:{no}: {RULE}: header must be exactly {' | '.join(COLUMNS)}"
                 )
             continue
-        if SEPARATOR_RE.match("".join(cells)):
-            continue
         if not header_seen:
             errors.append(f"{path}:{no}: {RULE}: table row before the header row")
             continue
@@ -99,6 +97,8 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
             errors.append(
                 f"{path}:{no}: {RULE}: {len(cells)} cells, expected {len(COLUMNS)}"
             )
+            continue
+        if all(SEPARATOR_CELL_RE.match(c) for c in cells):
             continue
         rec = dict(zip(COLUMNS, cells, strict=True))
         rid = rec["ID"]
@@ -136,6 +136,9 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
     for rid, rec in rows.items():
         where = f"{path}:{line_of[rid]}: {RULE}: {rid}"
         for col in ("Amends", "Supersedes"):
+            if not rec[col]:
+                errors.append(f"{where} has a blank {col} (write - for none)")
+                continue
             for ref in _refs(rec[col]):
                 if ref == rid:
                     errors.append(f"{where} {col} names itself")
@@ -181,11 +184,11 @@ def check_ledger(path: Path, ids: dict[str, dict[str, str]]) -> list[str]:
         for ref in m.group(2).split(", "):
             if ref not in ids:
                 errors.append(f"{path}:{no}: {RULE}: heading names unknown {ref}")
-        if not any(b.startswith("> ") and len(b) > 2 for b in body):
+        if not any(b.startswith("> ") and b[2:].strip() for b in body):
             errors.append(
                 f"{path}:{no}: {RULE}: section has no `> ` verbatim quote line"
             )
-        if not any(b.startswith("Source: ") and len(b) > 8 for b in body):
+        if not any(b.startswith("Source: ") and b[8:].strip() for b in body):
             errors.append(f"{path}:{no}: {RULE}: section has no `Source: ` line")
     return errors
 
