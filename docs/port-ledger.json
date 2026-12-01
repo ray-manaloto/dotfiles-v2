@@ -1,0 +1,943 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "doc-drift-sweep",
+      "feature": "Doc-drift fixes (synthesis section 3)",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "n/a",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "docs-drift-sweep",
+      "notes": "Wave 0. 18 doc findings: AGENTS.md pointers, ROADMAP.md:6,134, dependency-updates.md:36,52,134-136, gemini rules, find-docs ctx7 version.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "rules-control-arm",
+      "feature": "Probes need a control arm, change-the-route, research-repos-touched rules",
+      "source": {
+        "repo": "knowledge-base",
+        "path": ".claude/rules/probes-need-a-control-arm.md, change-the-route.md, research-repo-enumeration.md",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "rules-research-bullets",
+      "notes": "Wave 0. git grep 'control arm|repos touched' is empty in dotfiles-v2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "rules-research-first-then-ask",
+      "feature": "Research routes first then ask; scriptPath rule; verbatim report persistence; retire-superseded-code clause",
+      "source": {
+        "repo": "dotfiles",
+        "path": "AGENTS.md:17-20; knowledge-base agent-report-persistence.md; kb-tool-review.js:12-20",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "rules-research-bullets",
+      "notes": "Wave 0, same PR as rules-control-arm. Rule lives only in private memory today.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "decisions-log",
+      "feature": "Decisions log with D-ids, owner quote, date, amends/supersedes, plus verbatim directive ledger",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "decisions-log.md; knowledge-base docs/direction/*-ray-directives.md; dotfiles docs/adr/0001,0003",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "decisions-log",
+      "notes": "Wave 0. D8 and D10 already cited at ROADMAP.md:99,104. D-ids unverified (critic: decision logs not read end to end).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "runner-admission-policy",
+      "feature": "Runner admission policy section (owner/bot only, ephemeral, no secrets, Environment approval)",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "decisions-log D28, D43(4), D58, D65, D174",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "runner-policy-doc",
+      "notes": "Wave 0. gha-slot exists but no doc states the admission policy.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "md-size-budget",
+      "feature": "Instruction size-budget hk step plus docs/rules-evidence split",
+      "source": {
+        "repo": "knowledge-base",
+        "path": "python/src/kb_setup/md_budget.py; .claude/rules/md-size-budgets.md",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "md-size-budget",
+      "notes": "Wave 1. Depends on Wave 0 rules landing first.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "port-ledger-followups",
+      "feature": "Port ledger decision for retire groups 2, 7, 11 (hometools, agent skills, python helpers)",
+      "source": {
+        "repo": "dotfiles",
+        "path": "handoff dotfiles-retire.md groups 2,7,11",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "port-ledger",
+      "notes": "Retire doc groups 2 (global mise tasks), 7 (agent rules and workflow skills) and 11 (python helpers) have no recorded decision; each needs a ported/superseded/dropped row.",
+      "verified": null
+    },
+    {
+      "id": "apt-pin-schedule",
+      "feature": "Scheduled apt-pin bump (Ubuntu group), daily freshness check, liveness standing issue",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "apt-bump.yml, D165, D173; legacy refresh.yml:208-248, apt_liveness.py, standing_issue.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "apt-pin-schedule",
+      "notes": "Wave 1. Only cron today is health.yml weekly; LLVM stays on Renovate.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "deps-apt-pin-skill",
+      "feature": "Skill wrapper deps-apt-pin",
+      "source": {
+        "repo": "cpp-standard",
+        "path": ".agents/skills/pins-apt-bump",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "apt-pin-schedule",
+      "notes": "Wave 1, same PR as apt-pin-schedule.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "pin-parity-registry",
+      "feature": "pin-parity registry subcommand (mise pin sites plus Ubuntu digest)",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "pin-parity.toml, pin_parity.py; cpp-standard pins/validate",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "pin-parity",
+      "notes": "Wave 1. docs/test-inventory.md promises pin-parity; only packslip-mise-pin and mise-version-parity exist.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "renovate-groups",
+      "feature": "Renovate image-build-inputs file-name group and major-following LLVM registryUrl",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "renovate.json packageRules[0], 'apt.llvm.org LLVM debs'",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "renovate-groups",
+      "notes": "Wave 1. Check shared preset renovate-config#v1.2.1 first.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "renovate-validate-step",
+      "feature": "renovate-config-validator as an hk step (and optional dryrun task)",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "cpp-core renovate-validator commit; legacy renovate_dryrun.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "renovate-validate-step",
+      "notes": "Wave 1. Command only in docs/dependency-updates.md:165.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "session-retro-skill",
+      "feature": "session-retro skill (and ticket-retro if tickets adopted)",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "unix/home/.config/agents/skills/session-retro/SKILL.md (d737d71)",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "session-retro-skill",
+      "notes": "Wave 1. post-task-learn/SKILL.md:73-74 references it (dangling); GitHub issue #97 open.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "main-guard",
+      "feature": "main guard (reference-transaction hook) plus no-commit-to-main",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "python/repo/src/repotools/main_guard.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "main-guard",
+      "notes": "Wave 1. Verify hk supports the hook name; must allow pr:land fast-forward.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "scratch-env",
+      "feature": "scratch:env isolated-home probe runner",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "scratch_env.py; mise.toml:72",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "scratch-env",
+      "notes": "Wave 1. Memory note isolate-home-in-probes motivates it.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "claude-mods-own",
+      "feature": "Own claude-mods source (side-notes, you-should-know-forward) plus dangling-symlink doctor check",
+      "source": {
+        "repo": "dotfiles",
+        "path": "unix/home/.local/share/claude-mods/*",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "claude-mods-own",
+      "notes": "Wave 1. env-mac.json.tera references mods that exist only in the sunset checkout. Retire doc group 5b.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "verify-skill",
+      "feature": "verify skill with a path-to-task surface table",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": ".claude/skills/verify/SKILL.md",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "verify-skill",
+      "notes": "Wave 1.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "macos-perms-skill",
+      "feature": "macos-agent-permissions skill",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "unix/home/.agents/skills/macos-agent-permissions",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "macos-perms-skill",
+      "notes": "Wave 1. git grep tcc_who is empty.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "codex-hook-health",
+      "feature": "Codex hook health doctor check",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "python/agents/hook_health.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "codex-hook-health",
+      "notes": "Wave 1.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "ship-body-scan",
+      "feature": "Private-pattern scan of PR title/body in pr:ship",
+      "source": {
+        "repo": "knowledge-base-v2",
+        "path": "prototype/ship.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "ship-body-scan",
+      "notes": "Wave 1. Verify first: unknown whether privacy-scan covers titles.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "adopt-or-build-workflow",
+      "feature": "adopt-or-build workflow (evaluate, skeptic, verdict adopt/fork/build) plus tool-review roster",
+      "source": {
+        "repo": "dotfiles",
+        "path": ".claude/workflows/agent-comms-adopt-or-build.js; knowledge-base kb-tool-review.js",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "adopt-or-build-workflow",
+      "notes": "Wave 2. Depends on port-ledger and rules-research-bullets. research-workflows worktree overlaps; coordinate.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "research-sweep",
+      "feature": "research-sweep skill plus research:fanout task (8 canonical routes, control arm)",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "research-sweep/SKILL.md, research_fanout.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "research-sweep",
+      "notes": "Wave 2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "research-stop-gate",
+      "feature": "Stop-time research gate hook (never blocks implementation turns)",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "codex_research_gate.py (b15db2c7, ffd83547)",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "research-stop-gate",
+      "notes": "Wave 2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "learn-promote",
+      "feature": "learn:promote (promotion half only; close-on-merge already exists)",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy_learn commit 6744dd2f",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "learn-promote",
+      "notes": "Wave 2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "session-review",
+      "feature": "session-review skill/workflow (typed requirement coverage across sessions)",
+      "source": {
+        "repo": "knowledge-base",
+        "path": "kb-session-review, session-review.js; legacy session_review.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "session-review",
+      "notes": "Wave 2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "command-audit",
+      "feature": "command-audit (on demand only, never SessionEnd)",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "command_audit.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "command-audit",
+      "notes": "Wave 2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "instructions-report",
+      "feature": "InstructionsLoaded observer plus instructions-report",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "instructions_observer.py, instructions_report.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "instructions-report",
+      "notes": "Wave 2. Check current Claude hook docs first.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "must-fail-fixtures",
+      "feature": "Must-fail fixtures for repo-owned gates",
+      "source": {
+        "repo": "cpp-standard",
+        "path": ".mise/tasks/ci-must-fail; fixtures/must-fail/expected.toml",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "must-fail-fixtures",
+      "notes": "Wave 2. tests/test_gates.py partial.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "roll-review-gate",
+      "feature": "roll:review release-note triage gate plus stale-tool session detection",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "hometools/roll/review.py; session.py:480-496",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "roll-review-gate",
+      "notes": "Wave 2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "harness-currency-watch",
+      "feature": "Tool/harness currency watcher plus scheduled docs-mirror fingerprints",
+      "source": {
+        "repo": "knowledge-base",
+        "path": "currency.toml, docs/currency/*, docs-refresh.yml; legacy refresh.yml",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "harness-currency-watch",
+      "notes": "Wave 2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "ci-gate-summary",
+      "feature": "Post-merge gate-summary job (skipped counts as failure)",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "post-merge.yml; python/gate/checklist.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "ci-gate-summary",
+      "notes": "Wave 2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "cos-rulings-contract",
+      "feature": "Chief-of-staff 'query rulings before asking' contract",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "chief-of-staff/SKILL.md",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "cos-rulings-contract",
+      "notes": "Wave 2. Depends on decisions-log.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "guard-inventory",
+      "feature": "Guard inventory with doctor reconciliation",
+      "source": {
+        "repo": "knowledge-base",
+        "path": "docs/guards/inventory.toml",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "guard-inventory",
+      "notes": "Wave 2.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "image-publish",
+      "feature": "Hash-keyed image builder, probe-before-build, attesting publisher, container:verify",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "builder.yml, publish.yml, image/verify; legacy build-publish.yml:199-216",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "image-publish",
+      "notes": "Wave 3. Needs owner decision on publishing to GHCR.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "ci-path-gate",
+      "feature": "ci path-filter plus skip-tolerant gate",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "ci.yml:352-380",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "ci-path-gate",
+      "notes": "Wave 3. Read #982/#995 first.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "harness-parity",
+      "feature": "Claude pwf and interactive-question guard parity, pr:notify, stage1 --research-file/--fan-out, gate:local DAG",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-pwf-guard.py; agy-workflow-gap Wave 1-2",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "harness-parity",
+      "notes": "Wave 3.",
+      "verified": null
+    },
+    {
+      "id": "pc-slot-lease",
+      "feature": "Slot lease for heavy runs on pc",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "slot/grant; python/agents/slot.py",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "pc-slot-lease",
+      "notes": "Wave 3. Only if concurrent builds are observed.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "post-merge-apply",
+      "feature": "post-merge dot-apply and bootstrap-tools chain",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "hk.pkl:219-254",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "post-merge-apply",
+      "notes": "Wave 3.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "gap-gate-dedup-land-order",
+      "feature": "Gate dedup and pr:land-post ordering",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-workflow-gap slug gate-dedup-and-land-order",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "gate-dedup-and-land-order",
+      "notes": "From agy-workflow-gap Wave 1 (HEAD 2fafca12); re-verify before building.",
+      "verified": null
+    },
+    {
+      "id": "gap-stage1-research-fanout",
+      "feature": "review:stage1 --research-file and --fan-out",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-workflow-gap slug review-stage1-research-and-fanout",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "review-stage1-research-and-fanout",
+      "notes": "From agy-workflow-gap Wave 1; re-verify before building.",
+      "verified": null
+    },
+    {
+      "id": "gap-receipt-shard",
+      "feature": "Per-SHA review receipts and guard predicate parity",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-workflow-gap slug receipt-shard-and-guard-parity",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "receipt-shard-and-guard-parity",
+      "notes": "From agy-workflow-gap Wave 1; re-verify before building.",
+      "verified": null
+    },
+    {
+      "id": "gap-hook-hardening",
+      "feature": "Cross-harness hook hardening (jouet PreToolUse, py39-compat, repeat-mcp-error-guard)",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-workflow-gap slug cross-harness-hook-hardening",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "cross-harness-hook-hardening",
+      "notes": "From agy-workflow-gap Wave 2; re-verify before building.",
+      "verified": null
+    },
+    {
+      "id": "gap-pr-notify",
+      "feature": "pr:notify to board plus pr:ship --no-wait",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-workflow-gap slug pr-notify-and-board-dag",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "pr-notify-and-board-dag",
+      "notes": "From agy-workflow-gap Wave 2; re-verify before building.",
+      "verified": null
+    },
+    {
+      "id": "gap-agy-rules-cleanup",
+      "feature": "AGY rules and pwf-sync cleanup",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-workflow-gap slug agy-rules-pwf-sync-cleanup",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "agy-rules-pwf-sync-cleanup",
+      "notes": "From agy-workflow-gap Wave 3; re-verify before building.",
+      "verified": null
+    },
+    {
+      "id": "gap-history-tooling",
+      "feature": "agy-history-fallback refresh for pc AgentsView indexing",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-workflow-gap slug history-tooling-refresh",
+        "sha": null
+      },
+      "status": "pending",
+      "location": null,
+      "slug": "history-tooling-refresh",
+      "notes": "From agy-workflow-gap Wave 3; re-verify before building.",
+      "verified": null
+    },
+    {
+      "id": "renovate-shared-preset",
+      "feature": "Shared Renovate preset, hk-config pin, daily zero-touch automerge",
+      "source": {
+        "repo": "dotfiles",
+        "path": "renovate.json",
+        "sha": null
+      },
+      "status": "ported",
+      "location": ".github/renovate.json5",
+      "slug": null,
+      "notes": "Synthesis section 4; extends github>ray-manaloto/renovate-config#v1.2.1.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "renovate-llvm-group",
+      "feature": "LLVM debs grouped as llvm-23 in Renovate",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "renovate.json packageRules",
+        "sha": null
+      },
+      "status": "ported",
+      "location": ".github/renovate.json5",
+      "slug": null,
+      "notes": "Only the major-following registry template remains (see renovate-groups).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "deps-apt-pin-ondemand",
+      "feature": "On-demand deps:apt-pin with --check plus hk container-apt-pins step",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "pins/validate; apt pins",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "tasks/deps/apt-pin",
+      "slug": null,
+      "notes": "Scheduling remains pending (apt-pin-schedule).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "mise-version-parity",
+      "feature": "mise-version-parity check",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "pin-parity.toml",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "tasks/py/doctor_checks.py",
+      "slug": null,
+      "notes": "mise.toml:183-186, hk.pkl:289-304. Wider pin-parity registry remains pending.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "pr-finish-closes-proposal",
+      "feature": "pr:finish with sanctioned merge, required-checks-only gating, receipts and --closes-proposal",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-workflow-gap slug pr-finish-harden-and-close",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "tasks/py/pr_finish.py",
+      "slug": null,
+      "notes": "tasks/pr/finish:9; tasks/py/pr_finish.py:366-388,703. Do not rebuild.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "shipkit-worktree-audit",
+      "feature": "shipkit integration, worktree:audit, herdr tidy, doctor worktree-stale",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "worktree tooling",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "mise.toml",
+      "slug": null,
+      "notes": "worktree:audit and doctor worktree-stale live in mise.toml.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "private-path-scan",
+      "feature": "Private-path scan on files and outgoing commits",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "privacy-scan",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "hk.pkl",
+      "slug": null,
+      "notes": "hk private-paths-outgoing and betterleaks-commits. PR title/body scan remains pending (ship-body-scan).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "stage1-research-gate",
+      "feature": "Stage 1 machine-checked eight-route Research checked array",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "agy-code-review-guard",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "docs/pr-shipping-protocol.md",
+      "slug": null,
+      "notes": "docs/pr-shipping-protocol.md:89-98.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "skill-symlink-hygiene",
+      "feature": "Skill symlink hygiene (tests and doctor skills check)",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "skills sync",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "tests/test_bootstrap_skills_guard.py",
+      "slug": null,
+      "notes": "Doctor skills check also present.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "doppler-secret-tasks",
+      "feature": "Doppler secret tasks and fnox-refs equivalent",
+      "source": {
+        "repo": "dotfiles-legacy",
+        "path": "fnox-refs",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "tasks/py/doppler_token_lint.py",
+      "slug": null,
+      "notes": "secret:set/list/delete/doctor under unix/home/.config/mise/tasks/secret.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "pc-runner-slot",
+      "feature": "pc runner launcher, fence, slot units and doctor",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "slot/grant; gha-slot",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "unix/home/.config/mise/assets/pc/gha-slot",
+      "slug": null,
+      "notes": "tasks/py/pc_stack_doctor.py:39-79,242,250. Heavy-run lease remains pending (pc-slot-lease).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "pipeline-sync-sibling",
+      "feature": "Pipeline sync outward to sibling repos",
+      "source": {
+        "repo": "knowledge-base-v2",
+        "path": "prototype sync",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "tasks/openai-review/sync-kb",
+      "slug": null,
+      "notes": "Synthesis section 4.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "board-pc-only",
+      "feature": "Board hosted only on pc (board-pc-only doctor check)",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "hub:up",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "mise.toml",
+      "slug": null,
+      "notes": "Doctor check board-pc-only.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "herdr-roll-supervisor",
+      "feature": "cpp-standard supervisor and herdr-startup/shutdown skills",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "supervisor; herdr-startup, herdr-shutdown skills",
+        "sha": null
+      },
+      "status": "superseded",
+      "location": "unix/home/.config/mise/lib/herdr_roll",
+      "slug": null,
+      "notes": "herdr-roll resume and relaunch supersede them.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "spec-ticket-skills",
+      "feature": "Spec/ticket decomposition skills (to-spec, to-tickets)",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "to-spec, to-tickets",
+        "sha": null
+      },
+      "status": "superseded",
+      "location": "unix/home/.agents/skills/task-agent-brief/SKILL.md",
+      "slug": null,
+      "notes": "Superseded by task-agent-brief plus worktree:new per the dotfiles verdict; evaluate first if revived.",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "zero-bash-rule",
+      "feature": "Zero-bash rule",
+      "source": {
+        "repo": "dotfiles",
+        "path": "zero-bash task",
+        "sha": null
+      },
+      "status": "dropped",
+      "location": null,
+      "slug": null,
+      "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "five-stage-workflow",
+      "feature": "Five-stage workflow",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "workflow stages",
+        "sha": null
+      },
+      "status": "dropped",
+      "location": null,
+      "slug": null,
+      "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "cbm-trial-pr-upgrade",
+      "feature": "Trial-PR cbm upgrade pipeline",
+      "source": {
+        "repo": "dotfiles",
+        "path": "python/cbm",
+        "sha": null
+      },
+      "status": "dropped",
+      "location": null,
+      "slug": null,
+      "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "scip-depmaps",
+      "feature": "SCIP depmaps",
+      "source": {
+        "repo": "dotfiles",
+        "path": "python/depmaps",
+        "sha": null
+      },
+      "status": "dropped",
+      "location": null,
+      "slug": null,
+      "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "jbctl",
+      "feature": "jbctl",
+      "source": {
+        "repo": "dotfiles",
+        "path": "python/jbctl",
+        "sha": null
+      },
+      "status": "dropped",
+      "location": null,
+      "slug": null,
+      "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "capability-lock",
+      "feature": "Capability lock",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "capability lock",
+        "sha": null
+      },
+      "status": "dropped",
+      "location": null,
+      "slug": null,
+      "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
+      "verified": "2026-11-30"
+    },
+    {
+      "id": "test-times",
+      "feature": "test:times",
+      "source": {
+        "repo": "dotfiles",
+        "path": "test:times task",
+        "sha": null
+      },
+      "status": "dropped",
+      "location": null,
+      "slug": null,
+      "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
+      "verified": "2026-11-30"
+    }
+  ]
+}

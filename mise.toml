@@ -579,6 +579,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
 
+# Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
+[doctor.checks.port-ledger]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): docs/port-ledger.json validates, has no duplicates, and every ported/superseded location exists"
+run = "mise run -q ports:check --warn-only"
+timeout = "60s"
+hint = "Fix docs/port-ledger.json (ported entries must point at live paths; check the ledger before building). Details: `mise run doctor:explain port-ledger`."
+
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"

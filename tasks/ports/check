@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#MISE description="Validate the prior-art port ledger (docs/port-ledger.json): schema, duplicate ids/features, and ported/superseded locations that no longer exist"
+#USAGE flag "--repo <path>" help="Repository root (default: this repository)"
+#USAGE flag "--ledger <path>" help="Ledger file (default: docs/port-ledger.json under the repository root)"
+#USAGE flag "--json" help="Emit schema-validated PortsCheckResponse JSON"
+#USAGE flag "--warn-only" help="Print findings as WARN lines but always exit 0 (used by the advisory doctor check)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
+lib_dir="${repo_root}/unix/home/.config/mise/lib"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+
+if [[ ! -x ${venv_py} ]]; then
+	echo "ports:check: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+abs_path() {
+	case "$1" in
+	/*) printf '%s' "$1" ;;
+	*) printf '%s/%s' "${caller_cwd}" "$1" ;;
+	esac
+}
+
+args=(--repo "$(abs_path "${usage_repo:-${repo_root}}")")
+[[ -n ${usage_ledger:-} ]] && args+=(--ledger "$(abs_path "${usage_ledger}")")
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ ${usage_warn_only:-false} == "true" ]] && args+=(--warn-only)
+
+exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from ports_ledger.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
