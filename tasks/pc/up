@@ -25,12 +25,9 @@ fi
 # packslip reads GH_TOKEN, else GITHUB_TOKEN (jdx/packslip docs/bootstrap.md); anonymous calls hit the 60/h
 # api.github.com limit. Line 1 of stdin is the token (read into GH_TOKEN by the remote wrapper), never argv.
 gh_token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-# lookup-ok: an empty result fails closed below
+# lookup-ok: an empty result is sent as an empty line; the install branch fails closed
 [[ -n $gh_token ]] || gh_token="$(gh auth token 2>/dev/null)" || gh_token=""
-if [[ -z $gh_token ]]; then
-	echo "no GitHub token (set GH_TOKEN or run 'gh auth login'); packslip would hit the anonymous API rate limit" >&2
-	exit 1
-fi
+# A missing token is an empty line: only the packslip install branch below fails closed.
 
 if [[ $upgrade == true ]]; then
 	ssh -n -o BatchMode=yes -- "$host" "$omarchy_upgrade"
@@ -44,6 +41,10 @@ PACKSLIP_VER="v1.11.6"
 PACKSLIP_SHA256_LINUX_X64="dcd36b2e3b129784e9b7c6d16a535564d0ff493380a8888f40d8d5009a59e887"
 PACKSLIP_MISE_PIN="ps1_nlhmwtfeufglxv5myvwvronk7a"
 if [[ ! -x /usr/local/bin/mise || $(/usr/local/bin/mise --version | awk '{print $1}') != "$MISE_VER" ]]; then
+	if [[ -z ${GH_TOKEN:-} ]]; then
+		echo "no GitHub token (set GH_TOKEN or run 'gh auth login' on the host); packslip would hit the anonymous API rate limit" >&2
+		exit 1
+	fi
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
 	curl -fsSLo "$tmp/packslip" "https://github.com/jdx/packslip/releases/download/$PACKSLIP_VER/packslip-$PACKSLIP_VER-linux-x64"

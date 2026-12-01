@@ -35,13 +35,10 @@ resolve_ref() {
 github_token() {
 	local t="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
 	if [[ -z ${t} ]]; then
-		# lookup-ok: an empty result fails closed below
+		# lookup-ok: an empty result is sent as an empty line; the install branch fails closed
 		t="$(gh auth token 2>/dev/null)" || t=""
 	fi
-	if [[ -z ${t} ]]; then
-		echo "no GitHub token (set GH_TOKEN or run 'gh auth login'); packslip would hit the anonymous API rate limit" >&2
-		return 1
-	fi
+	# A missing token is an empty line: only the guest packslip install branch fails closed.
 	printf '%s' "${t}"
 }
 
@@ -167,6 +164,10 @@ if [[ -x /usr/local/bin/mise ]]; then
   have="$(/usr/local/bin/mise --version | awk '{print $1}')"
 fi
 if [[ "${have}" != "${MISE_VER}" ]]; then
+  if [[ -z "${GH_TOKEN:-}" ]]; then
+    echo "no GitHub token (set GH_TOKEN or run 'gh auth login' on the host); packslip would hit the anonymous API rate limit" >&2
+    exit 1
+  fi
   tmp_dir="$(mktemp -d)"
   trap 'rm -rf "${tmp_dir}"' EXIT
   curl -fsSLo "${tmp_dir}/packslip" "https://github.com/jdx/packslip/releases/download/${PACKSLIP_VER}/packslip-${PACKSLIP_VER}-darwin-arm64"
