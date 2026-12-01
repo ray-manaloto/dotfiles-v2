@@ -729,7 +729,14 @@ def test_review_already_recorded_is_not_recorded_twice(tmp_path):
 
 @pytest.mark.parametrize(
     ("outcome", "already"),
-    [("owing_learn", False), (None, False), ("applied", True), ("proposed", True)],
+    [
+        ("owing_learn", False),
+        (None, False),
+        (["applied"], False),
+        ({"v": "applied"}, False),
+        ("applied", True),
+        ("proposed", True),
+    ],
 )
 def test_only_finished_reviews_count_as_recorded(tmp_path, outcome, already):
     f = make_fx(tmp_path)

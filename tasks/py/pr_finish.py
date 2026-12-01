@@ -680,6 +680,7 @@ def review_already_recorded(plan_key: str, plan_sha: str) -> bool:
     return any(
         r.get("plan_key") == plan_key
         and r.get("plan_sha256") == plan_sha
+        and isinstance(r.get("outcome"), str)
         and r.get("outcome") in DONE_OUTCOMES
         for r in read_jsonl(state_dir() / "reviews.jsonl")
     )
