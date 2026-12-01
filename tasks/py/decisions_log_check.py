@@ -52,6 +52,8 @@ SEPARATOR_RE = re.compile(r"^[-: ]*-[-: ]*$")
 
 
 def _date(text: str):
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+        return None
     try:
         return datetime.datetime.strptime(text, "%Y-%m-%d").date()
     except ValueError:
@@ -76,6 +78,7 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
     for no, line in enumerate(text.splitlines(), 1):
         if HOME_PATH in line:
             errors.append(f"{path}:{no}: {RULE}: contains a {HOME_PATH} home path")
+        line = line.lstrip()
         if not line.startswith("|"):
             continue
         cells = _cells(line)
@@ -192,12 +195,11 @@ def check_ledger(path: Path, ids: dict[str, dict[str, str]]) -> list[str]:
 def main(argv: list[str]) -> int:
     root = ROOT
     args = list(argv)
-    if "--root" in args:
-        i = args.index("--root")
-        if i + 1 >= len(args):
-            sys.stderr.write("usage: decisions_log_check.py [--root DIR]\n")
-            return 2
-        root = Path(args[i + 1]).resolve()
+    if args and (args[0] != "--root" or len(args) != 2):
+        sys.stderr.write("usage: decisions_log_check.py [--root DIR]\n")
+        return 2
+    if args:
+        root = Path(args[1]).resolve()
     log, ledger = root / LOG_REL, root / LEDGER_REL
     if not log.is_file():
         sys.stdout.write(f"{log}:1: {RULE}: missing {LOG_REL}" + "\n")

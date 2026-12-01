@@ -206,3 +206,29 @@ def test_root_without_value_is_usage_error() -> None:
     )
     assert r.returncode == 2
     assert "usage:" in r.stderr
+
+
+def test_indented_row_is_not_dropped(tmp_path: Path) -> None:
+    ledger = '## 2026-11-01 (D1)\n\n> "w"\n\nSource: t\n'
+    r = run(tmp_path, HEADER + row("D1") + "  " + row("D1"), ledger)
+    assert r.returncode == 1
+    assert "duplicate ID D1" in r.stdout
+
+
+def test_unpadded_date_is_red(tmp_path: Path) -> None:
+    ledger = '## 2026-11-01 (D1)\n\n> "w"\n\nSource: t\n'
+    r = run(tmp_path, HEADER + row(date="2026-1-5"), ledger)
+    assert r.returncode == 1
+    assert "not YYYY-MM-DD" in r.stdout
+
+
+@pytest.mark.parametrize("args", [["--rot", "x"], ["--root", "x", "extra"], ["stray"]])
+def test_unknown_arguments_are_usage_errors(args: list[str]) -> None:
+    r = subprocess.run(
+        [sys.executable, "-I", "-B", str(CHECK), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.returncode == 2
+    assert "usage:" in r.stderr
