@@ -52,3 +52,8 @@ def test_lockfile_pins_every_platform_checksum() -> None:
             for e in entries
             if key in e
         ), platform
+
+
+def test_hub_up_pins_the_same_linux_x64_asset_as_the_global_config() -> None:
+    pattern = _config()["tools"][TOOL]["platforms"]["linux-x64"]["asset_pattern"]
+    assert f"[asset_pattern={pattern}]" in (REPO / "tasks/hub/up").read_text()
