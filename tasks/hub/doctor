@@ -65,16 +65,37 @@ import urllib.request
 errs = []
 allowed = json.loads(os.environ.get("PC_HUB_TELEMETRY_ALLOWED") or "{}")
 ps_out = subprocess.check_output(["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"], text=True)
+ps_allowed = []
 for line in ps_out.splitlines():
     name, _, image = line.partition("\t")
     low = line.lower()
     if name in allowed:
-        if image != allowed[name]:
-            errs.append(f"telemetry container {name} runs unexpected image {image}")
+        ps_allowed.append(name)
         continue
     for bad in ("alloy", "otelcol", "opentelemetry", "grafana", "victoriametrics", "tempo", "loki", "codebase-memory-mcp"):
         if bad in low:
             errs.append(f"forbidden running container: {line}")
+# Docker 29 with the containerd snapshotter drops the sha256 digest from docker ps Image,
+# so judge the running images by Config.Image, in one batched inspect, compared exactly.
+if ps_allowed:
+    insp = subprocess.run(
+        ["docker", "inspect", "-f", "{{.Name}}\t{{.Config.Image}}", *ps_allowed],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if insp.returncode != 0:
+        errs.append(f"docker inspect of telemetry containers failed (exit {insp.returncode})")
+    cfg_images = {}
+    for row in insp.stdout.splitlines():
+        row_name, _, row_image = row.partition("\t")
+        cfg_images[row_name.lstrip("/")] = row_image
+    for name in ps_allowed:
+        image = cfg_images.get(name)
+        if image is None:
+            errs.append(f"telemetry container {name}: docker inspect returned no Config.Image")
+        elif image != allowed[name]:
+            errs.append(f"telemetry container {name} runs unexpected image {image}")
 
 
 def status_of(url, method="GET", headers=None, data=None):
