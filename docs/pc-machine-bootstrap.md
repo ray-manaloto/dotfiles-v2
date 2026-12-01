@@ -35,6 +35,11 @@ request also needs an allowed author and a head in this repository. Pushes
 must target main, and manual dispatches must target a branch. Other events
 and contributors use hosted CI.
 
+The JIT runner image must provide `bash` and `jq` on `PATH`: the runner invokes
+the job-start admission hook with Bash, and the hook validates the event JSON
+with `jq`. Include both in the disposable runner image and verify they are
+available before registering a runner.
+
 Before enabling the variable:
 
 1. Audit the organization runner groups, their selected repositories, workflow
@@ -46,9 +51,11 @@ Before enabling the variable:
    32 GiB RAM with zero swap. On the 24-thread, 62 GiB pc this leaves 12
    threads of CPU capacity and about 30 GiB for embedding and other host work.
    Each slot's individual CPU, memory and PID limits still apply. Budget
-   concurrent slots against the 32 GiB ceiling during the drain. If their
-   combined allocation exceeds it, keep enough slots disabled to fit. Jobs
-   can otherwise be OOM-killed inside the slice.
+   the sum of per-slot memory limits in `/etc/gha-runner/runner.json` against
+   the 32 GiB ceiling, including the new slot and every service declared
+   running in `unix/home/.config/mise/config.pc.toml`. Before applying, reduce
+   the configured per-slot limits to fit, or change the desired service state
+   for the slots to retire. An apply restores services declared running.
 3. Create the organization group `dotfiles-v2-ci`. Select only
    `ray-manaloto/dotfiles-v2`, allow public repositories and restrict workflows
    to `ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@<sha>`.
@@ -59,8 +66,10 @@ Before enabling the variable:
    `gha-slot dry-run dotfiles-v2` shows the ID, label, slice and hook.
    Each new registration reads both group endpoints and sends the verified ID
    directly to the JIT endpoint. Each container accepts one job.
-4. On an owner-authored same-repository PR, apply the `pc-runner-deny` label
-   with a fresh, idle runner. The qualification workflow requests the group
+4. Run `sudo gha-slot once dotfiles-v2` in a separate terminal. Verify the
+   named runner appears online and idle in the dedicated group's runner list.
+   On an owner-authored same-repository PR, apply the `pc-runner-deny` label.
+   The qualification workflow requests the group
    directly. Check the job's scheduling message and runner assignment. Apply
    `pc-runner-allow` to call the pinned workflow with the same group and label.
    Require the permitted job to finish on the named JIT runner. A slow queue
@@ -68,12 +77,24 @@ Before enabling the variable:
    test job before enabling production routing. Check the job-start hook log
    and verify the container's cgroup parent and kernel limits. The hook checks
    event and actor identity before checkout.
+5. After qualification, enable the slot with
+   `sudo systemctl enable --now gha-slot@dotfiles-v2.service`. Check that a
+   fresh runner is online in the group before setting `PC_GATE_RUNNER=enabled`.
 
-When updating the workflow pin, first commit the reviewed workflow, then
-update both callers and the launcher to that commit in the same PR to
-protected main. CI verifies their pins and compares the workflow blob at the
-pin to the proposed file. Update the group policy to the new pin at rollout.
-During a mismatch the launcher refuses new registrations.
+Before rotating the workflow pin, clear `PC_GATE_RUNNER` so new jobs route to
+hosted CI. Cancel queued pc runs and start fresh hosted runs. Then commit the reviewed workflow and
+update both callers and the launcher to that commit in the same PR to protected
+main. CI verifies their pins and compares the workflow blob at the pin to the
+proposed file. Update the group policy to the new pin. With routing still
+disabled, repeat the deny and allow canaries with fresh idle runners, verify
+both outcomes and the hook log, and record their run IDs. Enable `PC_GATE_RUNNER`
+only after that qualification passes. During a mismatch the launcher refuses
+new registrations.
+
+Routine mise and mise-action updates land in the checked-out composite action
+and use the usual dependency update process. Renovate separates checkout
+updates to the pinned workflow for manual review and a coordinated pin
+rotation.
 
 To return to hosted CI, clear the variable, cancel queued pc runs and start
 fresh runs. GitHub queues an offline label for up to 24 hours. It has no

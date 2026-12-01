@@ -39,7 +39,8 @@ SELF="$(realpath "$0")" # for the fresh-process dry-run of a candidate config
 DIR="$(dirname "$CONF")"
 STATE=/var/lib/gha-runner
 NET=gha-jobs NET_SUBNET=172.30.0.0/24
-DOTFILES_WORKFLOW='ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@41a7371e63f110a59e7324740fa2811cec92f963'
+DOTFILES_WORKFLOW='ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@d2eeea92f5ae048e2d60158d0e4a378c592d1b67'
+DOTFILES_HOOK=/etc/gha-runner/dotfiles-v2-admit.sh
 # The host resolves through the router and Tailscale (both blocked for jobs), so jobs use public resolvers.
 DNS_ARGS="--dns 1.1.1.1 --dns 9.9.9.9"
 
@@ -103,8 +104,7 @@ job_args() {
     -e SCCACHE_CACHE_SIZE="$SCSIZE" -e CMAKE_C_COMPILER_LAUNCHER=sccache -e CMAKE_CXX_COMPILER_LAUNCHER=sccache
   limits
   if [[ "$REPO" == dotfiles-v2 ]]; then
-    local hook=/etc/gha-runner/dotfiles-v2-admit.sh
-    printf '%s\n' --mount "type=bind,src=$hook,dst=$hook,readonly" -e "ACTIONS_RUNNER_HOOK_JOB_STARTED=$hook"
+    printf '%s\n' --mount "type=bind,src=$DOTFILES_HOOK,dst=$DOTFILES_HOOK,readonly" -e "ACTIONS_RUNNER_HOOK_JOB_STARTED=$DOTFILES_HOOK"
   fi
 }
 
@@ -268,6 +268,8 @@ once() {
   TOKEN=$(app_token) || die "cannot get the runner registration token"
   if [[ "$REPO" == dotfiles-v2 ]]; then
     # Its root mise config is tool-free. The CI workflow installs its locked global tools.
+    [[ -f "$DOTFILES_HOOK" && ! -L "$DOTFILES_HOOK" && $(stat -c '%u:%a' "$DOTFILES_HOOK") == 0:555 ]] ||
+      die "missing root-owned dotfiles-v2 admission hook"
     check_dotfiles_group
   else
     warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2

@@ -297,6 +297,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/env/doctor",
         ".github/workflows/*.yml",
         ".github/workflows/*.yaml",
+        ".github/actions/mise-setup/action.yml",
         "AGENTS.md",
         "tasks/pc/doctor",
         "unix/home/.agents/skills/mise-bootstrap-ops/SKILL.md",

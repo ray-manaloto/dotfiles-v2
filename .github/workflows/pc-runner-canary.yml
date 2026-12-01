@@ -16,7 +16,7 @@ jobs:
       ${{ github.event.label.name == 'pc-runner-allow' && github.actor_id == '1428022' &&
           github.triggering_actor == 'sortakool' && github.event.pull_request.head.repo.id == 1467938345 &&
           github.event.pull_request.user.id == 1428022 }}
-    uses: ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@41a7371e63f110a59e7324740fa2811cec92f963  # 2026-12-01 policy pin
+    uses: ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@d2eeea92f5ae048e2d60158d0e4a378c592d1b67  # 2026-12-01 policy pin
     permissions:
       contents: read
     with:

@@ -28,7 +28,7 @@ defaults:
 jobs:
   gates:
     name: Run CI gates
-    uses: ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@41a7371e63f110a59e7324740fa2811cec92f963  # 2026-12-01 policy pin
+    uses: ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@d2eeea92f5ae048e2d60158d0e4a378c592d1b67  # 2026-12-01 policy pin
     permissions:
       contents: read
     with:
@@ -43,8 +43,9 @@ jobs:
     steps:
       - name: Require a successful gate
         env:
+          WORKFLOW_RESULT: ${{ needs.gates.result }}
           GATE_RESULT: ${{ needs.gates.outputs.lint_result }}
-        run: test "${GATE_RESULT}" = success
+        run: test "${WORKFLOW_RESULT}/${GATE_RESULT}" = success/success
 
   bootstrap-convergence:
     name: Bootstrap Convergence
@@ -55,8 +56,9 @@ jobs:
     steps:
       - name: Require a successful gate
         env:
+          WORKFLOW_RESULT: ${{ needs.gates.result }}
           GATE_RESULT: ${{ needs.gates.outputs.bootstrap_result }}
-        run: test "${GATE_RESULT}" = success
+        run: test "${WORKFLOW_RESULT}/${GATE_RESULT}" = success/success
 
   image-build:
     name: Image Build (${{ matrix.platform }})
@@ -113,8 +115,9 @@ jobs:
         run: |
           workflow=.github/workflows/pc-gates.yml
           pin_in() {
-            rg --no-filename --only-matching --replace '$1' \
-              "^(?:    uses: |DOTFILES_WORKFLOW=')ray-manaloto/dotfiles-v2/\\.github/workflows/pc-gates\\.yml@([0-9a-f]{40})(?:'| +#.*)?$" "$1"
+            local ref='ray-manaloto/dotfiles-v2/[.]github/workflows/pc-gates[.]yml@'
+            sed -nE -e "s~^    uses: ${ref}([0-9a-f]{40})( +#.*)?$~\\1~p" \
+              -e "s~^DOTFILES_WORKFLOW='${ref}([0-9a-f]{40})'$~\\1~p" "$1"
           }
           pin=$(pin_in .github/workflows/ci.yml)
           [[ ${pin} =~ ^[0-9a-f]{40}$ ]]
