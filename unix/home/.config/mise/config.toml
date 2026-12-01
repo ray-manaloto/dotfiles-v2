@@ -84,7 +84,7 @@ pinact = "5.0.2"
   "macos",
   "linux/x64",
 ] }
-pitchfork = { version = "2.36.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+pitchfork = { version = "2.37.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 pkl = "0.33.1"
 pnpm = { version = "12.25.1", os = ["macos"] }
 prettier = "3.10.1"
