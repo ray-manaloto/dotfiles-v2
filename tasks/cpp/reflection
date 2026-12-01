@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+#MISE description="Compile and run a C++26 reflection program through the pinned clang-p2996 installation on this machine"
+set -euo pipefail
+
+tool="packslip:github.com/ray-manaloto/toolchains/clang-p2996"
+# Resolve the opt-in pin offline. A different clang++ on PATH cannot satisfy this check.
+export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_OFFLINE=1
+config=(mise -C "${HOME}" -E clang-p2996)
+version="$("${config[@]}" tool --requested "${tool}")"
+if [[ -z ${version} || ${version} == '[none]' ]]; then
+	echo "clang-p2996: the opt-in environment has no configured pin on this platform" >&2
+	exit 1
+fi
+if ! prefix="$("${config[@]}" where "${tool}@${version}")"; then
+	echo "clang-p2996@${version}: pinned toolchain unavailable" >&2
+	exit 1
+fi
+cxx="${prefix}/.mise-bins/clang++"
+if [[ ! -x ${cxx} ]]; then
+	echo "clang-p2996@${version}: missing executable ${cxx}" >&2
+	exit 1
+fi
+
+dir="$(mktemp -d)"
+trap 'rm -f -- "${dir}/reflection"; rmdir -- "${dir}"' EXIT
+# Leave header, SDK and runtime discovery to the packaged driver configuration.
+unset CPATH CPLUS_INCLUDE_PATH LIBRARY_PATH SDKROOT LD_LIBRARY_PATH DYLD_LIBRARY_PATH
+"${cxx}" -std=c++26 -freflection-latest -x c++ -o "${dir}/reflection" - <<'CPP'
+#include <meta>
+#include <iostream>
+
+constexpr int answer = 42;
+int main() {
+  constexpr auto reflected = ^^answer;
+  std::cout << [: reflected :] << '\n';
+}
+CPP
+actual="$("${dir}/reflection")"
+if [[ ${actual} != 42 ]]; then
+	echo "clang-p2996@${version}: reflection returned '${actual}', expected 42" >&2
+	exit 1
+fi
+echo "clang-p2996@${version}: reflection returned 42"
