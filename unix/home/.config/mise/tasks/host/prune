@@ -171,14 +171,8 @@ def _collect_tools_from_toml(cfg_path: Path, used_tools: set[str], declared_wrap
 def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
     declared_wrappers: set[str] = set()
     used_tools: set[str] = set()
-    for cfg_name in (
-        "config.toml",
-        "config.macos.toml",
-        "config.linux.toml",
-        "config.vm.toml",
-        "config.container.toml",
-    ):
-        _collect_tools_from_toml(mise_dir / cfg_name, used_tools, declared_wrappers)
+    for cfg_path in sorted(mise_dir.glob("config*.toml")):
+        _collect_tools_from_toml(cfg_path, used_tools, declared_wrappers)
     conf_d = mise_dir / "conf.d"
     if conf_d.is_dir():
         for fragment in sorted(conf_d.rglob("*.toml")):

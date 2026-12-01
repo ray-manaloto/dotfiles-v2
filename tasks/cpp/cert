@@ -1,0 +1,376 @@
+#!/usr/bin/env bash
+#MISE description="Run C++26 certification probes (and optional shipkit acceptance) in throwaway dual-arch containers without touching singleton dotfiles-v2 containers"
+#USAGE flag "--target <target>" help="Target Docker daemon: pc, mac, all, or local (default: all on macOS, pc otherwise)"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
+#USAGE flag "--build" help="Build a throwaway dotfiles-v2-cpp-cert image from the current checkout first"
+#USAGE flag "--image <ref>" help="Existing image ref to inspect and run (cannot combine with --build)"
+#USAGE flag "--container <name>" help="Run probes inside an existing running container (cannot combine with --build)"
+#USAGE flag "--only <ids>" help="Run only matching probe IDs or section prefixes (e.g. A,B1,C4,V2)"
+#USAGE flag "--shipkit <dir>" help="Run shipkit C++26 build and ctest acceptance inside the throwaway container"
+#USAGE flag "--json-out <file>" help="Write a JSON result summary file (or <file>.<target>.json when target=all)"
+#USAGE flag "--keep-image" help="Retain throwaway built image(s) after exit (reuse printed tag via --target <t> --image <ref>)"
+set -euo pipefail
+
+default_target="pc"
+[[ "$(uname -s)" == "Darwin" ]] && default_target="all"
+target="${usage_target:-${default_target}}"
+host="${usage_host:-pc}"
+do_build="${usage_build:-false}"
+image_ref="${usage_image:-}"
+container_name="${usage_container:-}"
+only="${usage_only:-}"
+shipkit_dir="${usage_shipkit:-}"
+json_out="${usage_json_out:-}"
+keep_image="${usage_keep_image:-false}"
+
+root="$(git rev-parse --show-toplevel)"
+cert_dir="${root}/docker/ubuntu/cpp-cert"
+dockerfile="${root}/docker/ubuntu/Dockerfile"
+
+case "${target}" in
+pc | mac | all | local) ;;
+*)
+	echo "cpp:cert: invalid --target '${target}' (expected pc, mac, all, or local)" >&2
+	exit 2
+	;;
+esac
+
+if [[ ${do_build} == "true" && (-n ${container_name} || -n ${image_ref}) ]]; then
+	echo "cpp:cert: --build cannot be combined with --container or --image" >&2
+	exit 2
+fi
+
+if [[ -n ${container_name} && -n ${image_ref} ]]; then
+	echo "cpp:cert: --container and --image cannot both be set" >&2
+	exit 2
+fi
+
+if [[ ${target} == "all" && -n ${container_name} ]]; then
+	echo "cpp:cert: --container cannot be combined with --target all" >&2
+	exit 2
+fi
+
+if [[ -n ${shipkit_dir} && ! -d ${shipkit_dir} ]]; then
+	echo "cpp:cert: --shipkit dir not found: ${shipkit_dir}" >&2
+	exit 2
+fi
+
+if [[ ${do_build} != "true" && -z ${image_ref} && -z ${container_name} ]]; then
+	echo "cpp:cert: specify one of --build, --image <ref>, or --container <name>" >&2
+	exit 2
+fi
+
+if [[ ${keep_image} == "true" && ${do_build} != "true" ]]; then
+	echo "cpp:cert: --keep-image requires --build" >&2
+	exit 2
+fi
+
+if [[ (${target} == "mac" || ${target} == "all") && "$(uname -s)" != "Darwin" ]]; then
+	echo "cpp:cert: --target ${target} must run on macOS" >&2
+	exit 2
+fi
+
+short_sha="$(git -C "${root}" rev-parse --short=12 HEAD 2>/dev/null || printf 'worktree')"
+
+expect_digest="$(sed -nE 's/^FROM ubuntu:26\.10@(sha256:[a-f0-9]{64}).*/\1/p' "${dockerfile}" | tail -n 1)"
+tar_xattr_flags=()
+[[ "$(uname -s)" == "Darwin" ]] && tar_xattr_flags=(--no-xattrs)
+
+resolve_apt_cache_url() {
+	local pc_host
+	pc_host="$(ssh -G "${host}" 2>/dev/null | awk '/^hostname / {print $2; exit}')"
+	[[ -n ${pc_host} ]] || return 0
+	if curl -fsS --noproxy '*' --max-time 2 "http://${pc_host}:3142/healthz" >/dev/null 2>&1; then
+		printf 'http://%s:3142' "${pc_host}"
+	fi
+}
+
+run_shipkit_in_container() {
+	local cname="$1" sk_arch="$2" sk_root="$3"
+	shift 3
+	local -a dcmd=("$@")
+	local preset="linux-${sk_arch}-gcc16-debug"
+	local clang_triplet="${sk_arch}-linux-clang23"
+
+	echo "=== shipkit acceptance (${preset} + ${clang_triplet}) ==="
+	# shellcheck disable=SC2016
+	"${dcmd[@]}" exec -i "${cname}" sh -eu -c 'rm -rf "$1/src" && mkdir -p "$1/src"' sh "${sk_root}" </dev/null || return 1
+	python3 -I -B - "${shipkit_dir}" <<'PY' | "${dcmd[@]}" exec -i "${cname}" tar -C "${sk_root}/src" -xf - || return 1
+import sys, tarfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+skip_top = {".git", "build", "out", ".rumdl_cache", "vcpkg_installed"}
+try:
+	with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tf:
+		for entry in sorted(root.iterdir(), key=lambda p: p.name):
+			if entry.name in skip_top or entry.name.startswith("build-"):
+				continue
+			tf.add(entry, arcname=entry.name, recursive=True)
+except BrokenPipeError:
+	raise SystemExit(1)
+PY
+	# shellcheck disable=SC2016
+	"${dcmd[@]}" exec -i -e "SK_PRESET=${preset}" -e "SK_CLANG_TRIPLET=${clang_triplet}" -e "SK_ROOT=${sk_root}" "${cname}" bash -euo pipefail -c '
+		export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0
+		eval "$(mise -E container,linux env -s bash)"
+		if [[ -z ${VCPKG_ROOT:-} ]]; then
+			VCPKG_ROOT="$(mise -E container,linux where github:microsoft/vcpkg-tool)"
+			export VCPKG_ROOT
+		fi
+		if mkdir -p /build/vcpkg-cache 2>/dev/null && [[ -w /build/vcpkg-cache ]]; then
+			export VCPKG_DEFAULT_BINARY_CACHE=/build/vcpkg-cache
+		else
+			export VCPKG_DEFAULT_BINARY_CACHE="${SK_ROOT}/vcpkg-cache"
+			mkdir -p "${VCPKG_DEFAULT_BINARY_CACHE}"
+		fi
+		mkdir -p "${SK_ROOT}/triplets"
+		cd "${SK_ROOT}/src"
+		cmake --workflow --preset "${SK_PRESET}"
+		varch="${SK_CLANG_TRIPLET%%-*}"
+		cat > "${SK_ROOT}/triplets/${SK_CLANG_TRIPLET}.cmake" <<EOF
+unset(ENV{CC})
+unset(ENV{CXX})
+set(VCPKG_TARGET_ARCHITECTURE ${varch})
+set(VCPKG_CRT_LINKAGE dynamic)
+set(VCPKG_LIBRARY_LINKAGE static)
+set(VCPKG_CMAKE_SYSTEM_NAME Linux)
+set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "${SK_ROOT}/src/cmake/toolchains/shipkit.cmake")
+set(VCPKG_CMAKE_CONFIGURE_OPTIONS -DSHIPKIT_COMPILER=clang23 -DSHIPKIT_SANITIZER=none -DSHIPKIT_HARDENING=none -DSHIPKIT_PORT_BUILD=ON)
+set(VCPKG_ENV_PASSTHROUGH SHIPKIT_CXX SHIPKIT_CC)
+set(VCPKG_HASH_ADDITIONAL_FILES "${SK_ROOT}/src/cmake/toolchains/shipkit.cmake")
+EOF
+		cmake -S "${SK_ROOT}/src" -B "${SK_ROOT}/build-${SK_CLANG_TRIPLET}" -G Ninja \
+			--toolchain "${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" \
+			-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="${SK_ROOT}/src/cmake/toolchains/shipkit.cmake" \
+			-DVCPKG_OVERLAY_TRIPLETS="${SK_ROOT}/triplets" \
+			-DVCPKG_TARGET_TRIPLET="${SK_CLANG_TRIPLET}" \
+			-DSHIPKIT_COMPILER=clang23 \
+			-DSHIPKIT_HARDENING=debug \
+			-DSHIPKIT_SANITIZER=none \
+			-DCMAKE_BUILD_TYPE=Debug \
+			-Dshipkit_DEVELOPER_MODE=ON \
+			-DBUILD_TESTING=ON
+		cmake --build "${SK_ROOT}/build-${SK_CLANG_TRIPLET}"
+		ctest --test-dir "${SK_ROOT}/build-${SK_CLANG_TRIPLET}" --output-on-failure --no-tests=error
+		rm -rf "${SK_ROOT}"
+	' || return 1
+}
+
+json_path_for() {
+	local base="$1" label="$2"
+	[[ -n ${base} ]] || return 0
+	if [[ ${target} == "all" ]]; then
+		printf '%s.%s.json' "${base%.json}" "${label}"
+	else
+		printf '%s' "${base}"
+	fi
+}
+
+run_one_target() (
+	local label="$1"
+	shift
+	local -a dcmd=("$@")
+	local apt_cache="" host_threads host_arch host_binfmt="ignored"
+	local run_id="${label}-${BASHPID:-$$}-${RANDOM}" target_image="${image_ref}"
+	local cname="" build_vol="" cert_tmp="" sk_root="" built_here=0 container_arch="" sk_arch="" img_base="" jout="" rc=0
+
+	if [[ ${label} == "mac" && "$(uname -s)" != "Darwin" ]]; then
+		echo "cpp:cert: mac target must run on macOS" >&2
+		exit 1
+	fi
+
+	# shellcheck disable=SC2329
+	cleanup_target() {
+		if [[ -n ${sk_root} && -n ${container_name} && -n ${cname} ]]; then
+			"${dcmd[@]}" exec "${cname}" rm -rf "${sk_root}" >/dev/null 2>&1 || true
+		fi
+		if [[ -n ${cert_tmp} && -n ${container_name} && -n ${cname} ]]; then
+			"${dcmd[@]}" exec "${cname}" rm -rf "${cert_tmp}" >/dev/null 2>&1 || true
+		fi
+		if [[ -n ${cname} && -z ${container_name} ]]; then
+			"${dcmd[@]}" rm -f "${cname}" >/dev/null 2>&1 || true
+		fi
+		if [[ -n ${build_vol} ]]; then
+			"${dcmd[@]}" volume rm -f "${build_vol}" >/dev/null 2>&1 || true
+		fi
+		if [[ ${built_here} -eq 1 && ${keep_image} != "true" && -n ${target_image} ]]; then
+			"${dcmd[@]}" image rm "${target_image}" >/dev/null 2>&1 || true
+		fi
+	}
+	trap 'trap - EXIT INT TERM; cleanup_target' EXIT
+	trap 'trap - EXIT INT TERM; cleanup_target; exit 130' INT
+	trap 'trap - EXIT INT TERM; cleanup_target; exit 143' TERM
+
+	host_threads="$("${dcmd[@]}" info -f '{{.NCPU}}')"
+	host_arch="$("${dcmd[@]}" info -f '{{.Architecture}}')"
+	if [[ ${label} == "pc" ]]; then
+		host_binfmt="$(ssh -o BatchMode=yes "${host}" 'test -e /proc/sys/fs/binfmt_misc/qemu-x86_64 && echo yes || echo no')"
+	elif [[ ${label} == "local" && "$(uname -s)" == "Linux" ]]; then
+		host_binfmt="unknown"
+		if [[ -z ${DOCKER_HOST:-} ]]; then
+			local local_ctx="${DOCKER_CONTEXT:-}" local_ep=""
+			if [[ -z ${local_ctx} ]]; then
+				local_ctx="$("${dcmd[@]}" context show 2>/dev/null)" || local_ctx="__err__"
+			fi
+			if [[ ${local_ctx} == "default" ]]; then
+				if local_ep="$("${dcmd[@]}" context inspect default --format '{{.Endpoints.docker.Host}}' 2>/dev/null)"; then
+					if [[ ${local_ep} == unix://* ]]; then
+						[[ -e /proc/sys/fs/binfmt_misc/qemu-x86_64 ]] && host_binfmt="yes" || host_binfmt="no"
+					fi
+				fi
+			fi
+		fi
+	fi
+
+	if [[ ${do_build} == "true" ]]; then
+		local build_platform="" build_builder=""
+		case "${host_arch}" in
+		x86_64 | amd64) build_platform="linux/amd64" ;;
+		aarch64 | arm64) build_platform="linux/arm64" ;;
+		*)
+			echo "cpp:cert [${label}]: unsupported Docker host architecture '${host_arch}' for --build" >&2
+			exit 1
+			;;
+		esac
+		case "${label}" in
+		mac) build_builder="desktop-linux" ;;
+		pc) build_builder="default" ;;
+		local)
+			if [[ -n ${DOCKER_HOST:-} ]]; then
+				build_builder="default"
+			else
+				build_builder="${DOCKER_CONTEXT:-$("${dcmd[@]}" context show 2>/dev/null || true)}"
+				[[ -n ${build_builder} ]] || build_builder="default"
+			fi
+			;;
+		esac
+		target_image="dotfiles-v2-cpp-cert:${short_sha}-${run_id}"
+		apt_cache="$(resolve_apt_cache_url || true)"
+		local -a bcmd=("${dcmd[@]}" buildx build --builder "${build_builder}" --platform "${build_platform}" --progress=plain --load --sbom=true --provenance=mode=max -t "${target_image}" -f "${dockerfile}")
+		[[ -n ${apt_cache} ]] && bcmd+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache}")
+		env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"
+		built_here=1
+		if [[ ${keep_image} == "true" ]]; then
+			echo "cpp:cert [${label}]: kept image ${target_image} (reuse with --target ${label} --image ${target_image})"
+		fi
+	fi
+
+	if [[ -n ${container_name} ]]; then
+		cname="${container_name}"
+		"${dcmd[@]}" container inspect "${cname}" >/dev/null
+	else
+		"${dcmd[@]}" image inspect "${target_image}" >/dev/null
+		build_vol="dotfiles-v2-cpp-cert-build-${run_id}"
+		"${dcmd[@]}" volume create "${build_vol}" >/dev/null
+		cname="dotfiles-v2-cpp-cert-${run_id}"
+		"${dcmd[@]}" run -d --rm \
+			--init \
+			--security-opt seccomp=unconfined \
+			--cap-add SYS_PTRACE \
+			--cap-add PERFMON \
+			--name "${cname}" \
+			--hostname "cpp-cert-${label}" \
+			-e container=docker \
+			-e MISE_AUTO_INSTALL=0 \
+			-e MISE_NOT_FOUND_AUTO_INSTALL=0 \
+			-v "${build_vol}:/build" \
+			"${target_image}" sleep infinity >/dev/null
+		COPYFILE_DISABLE=1 tar ${tar_xattr_flags[@]+"${tar_xattr_flags[@]}"} -C "${root}" -cf - unix/home/.config/mise |
+			"${dcmd[@]}" exec -i "${cname}" sh -eu -c 'if [ -L /home/dev/.config/mise ] && [ ! -e /home/dev/.config/mise ]; then mkdir -p /workspace && tar -C /workspace -xf -; else cat >/dev/null; fi'
+	fi
+
+	img_base="$("${dcmd[@]}" inspect -f '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "${target_image:-$cname}" 2>/dev/null || true)"
+
+	cert_tmp="$("${dcmd[@]}" exec -i "${cname}" mktemp -d /tmp/cpp-cert.XXXXXX </dev/null)"
+	COPYFILE_DISABLE=1 tar ${tar_xattr_flags[@]+"${tar_xattr_flags[@]}"} -C "${cert_dir}" -cf - . | "${dcmd[@]}" exec -i "${cname}" tar -C "${cert_tmp}" -xf -
+
+	local -a exec_env=(
+		-e MISE_AUTO_INSTALL=0
+		-e MISE_NOT_FOUND_AUTO_INSTALL=0
+		-e PYTHONDONTWRITEBYTECODE=1
+		-e "EXPECT_DIGEST=${expect_digest}"
+		-e "IMAGE_BASE=${img_base}"
+		-e "HOST_THREADS=${host_threads}"
+		-e "HOST_ARCH=${host_arch}"
+		-e "HOST_BINFMT_X86=${host_binfmt}"
+	)
+	jout="$(json_path_for "${json_out}" "${label}")"
+	local remote_json="${cert_tmp}/result.json"
+	local probe_json_out=""
+	[[ -n ${jout} ]] && probe_json_out="${remote_json}"
+
+	"${dcmd[@]}" exec "${exec_env[@]}" "${cname}" bash "${cert_tmp}/ubuntu-probes.sh" --probes "${cert_tmp}/probes" --only "${only}" --json-out "${probe_json_out}" </dev/null || rc=$?
+
+	if [[ -n ${jout} ]]; then
+		mkdir -p "$(dirname "${jout}")"
+		local jout_tmp
+		jout_tmp="$(mktemp "${jout}.XXXXXX")"
+		if "${dcmd[@]}" cp "${cname}:${remote_json}" "${jout_tmp}" >/dev/null 2>&1; then
+			mv -f "${jout_tmp}" "${jout}"
+		else
+			rm -f "${jout_tmp}"
+			echo "cpp:cert [${label}]: failed to copy JSON report from ${cname}:${remote_json} to ${jout}" >&2
+			[[ ${rc} -eq 0 ]] && rc=1
+		fi
+	fi
+
+	if [[ ${rc} -eq 0 && -n ${shipkit_dir} ]]; then
+		if ! container_arch="$("${dcmd[@]}" exec -i "${cname}" uname -m </dev/null)"; then
+			echo "cpp:cert [${label}]: failed to query container architecture for shipkit" >&2
+			rc=1
+		else
+			case "${container_arch}" in
+			x86_64 | amd64) sk_arch="x64" ;;
+			aarch64 | arm64) sk_arch="arm64" ;;
+			*)
+				echo "cpp:cert [${label}]: unsupported container architecture '${container_arch}' for shipkit" >&2
+				rc=1
+				;;
+			esac
+		fi
+		if [[ ${rc} -eq 0 ]]; then
+			sk_root="$("${dcmd[@]}" exec -i "${cname}" sh -eu -c '{ mkdir -p /build 2>/dev/null && mktemp -d /build/.cpp-cert-shipkit.XXXXXX; } || mktemp -d /tmp/.cpp-cert-shipkit.XXXXXX' </dev/null)"
+			run_shipkit_in_container "${cname}" "${sk_arch}" "${sk_root}" "${dcmd[@]}" || rc=$?
+		fi
+	fi
+
+	exit "${rc}"
+)
+
+_tmp_cert_dir=""
+
+run_all_targets() {
+	local log_pc log_mac pid_pc="" pid_mac="" rc_pc=0 rc_mac=0
+	_tmp_cert_dir="$(mktemp -d)"
+	trap 'rm -rf "${_tmp_cert_dir:-}"' EXIT
+	trap 'kill "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; wait "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; rm -rf "${_tmp_cert_dir:-}"; exit 130' INT
+	trap 'kill "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; wait "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; rm -rf "${_tmp_cert_dir:-}"; exit 143' TERM
+	log_pc="${_tmp_cert_dir}/pc.log"
+	log_mac="${_tmp_cert_dir}/mac.log"
+
+	run_one_target pc env -u DOCKER_CONTEXT "DOCKER_HOST=ssh://${host}" docker >"${log_pc}" 2>&1 &
+	pid_pc=$!
+	run_one_target mac env -u DOCKER_HOST docker --context desktop-linux >"${log_mac}" 2>&1 &
+	pid_mac=$!
+
+	wait "${pid_pc}" || rc_pc=$?
+	wait "${pid_mac}" || rc_mac=$?
+
+	printf '=== cpp:cert [pc] (rc=%d) ===\n' "${rc_pc}"
+	cat "${log_pc}"
+	printf '=== cpp:cert [mac] (rc=%d) ===\n' "${rc_mac}"
+	cat "${log_mac}"
+
+	if [[ ${rc_pc} -ne 0 || ${rc_mac} -ne 0 ]]; then
+		echo "cpp:cert: failed (pc=${rc_pc}, mac=${rc_mac})" >&2
+		return 1
+	fi
+}
+
+case "${target}" in
+pc) run_one_target pc env -u DOCKER_CONTEXT "DOCKER_HOST=ssh://${host}" docker ;;
+mac) run_one_target mac env -u DOCKER_HOST docker --context desktop-linux ;;
+local) run_one_target local env docker ;;
+all) run_all_targets ;;
+esac

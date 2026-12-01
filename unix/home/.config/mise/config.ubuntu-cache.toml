@@ -1,14 +1,39 @@
 #:schema https://mise.jdx.dev/schema/mise.json
-# Optional opt-in apt proxy layer (`DOTFILES_APT_CACHE=http://<host>:3142 mise -E ubuntu-cache bootstrap`).
+# Optional opt-in apt caching proxy layer (`DOTFILES_APT_CACHE=http://<host>:3142 mise -E ...,ubuntu-cache bootstrap`).
+# Rewrites HTTPS apt.llvm.org fetches through apt-cacher-ultra (`http://HTTPS///...`) so InRelease + .deb
+# traffic caches cleanly without TLS MITM while preserving native apt signature verification.
 
-[bootstrap.files."/etc/apt/apt.conf.d/01proxy"]
+[bootstrap.files."/etc/apt/apt.conf.d/39-apt-cache-proxy"]
+content = """
+{% set cache = env.DOTFILES_APT_CACHE | default(value="") %}
+{% if cache %}Acquire::http::Proxy "{{ cache }}";
+{% endif %}"""
 group = "root"
 mode = "0644"
 owner = "root"
 phase = "pre-packages"
 remove_empty = true
 template = true
+
+[bootstrap.files."/etc/apt/apt.conf.d/40-apt-cache-routes"]
 content = """
-{% set cache = env.DOTFILES_APT_CACHE | default(value="") %}
-{% if cache %}Acquire::http::Proxy "{{ cache }}";
-{% endif %}"""
+Acquire::https::Proxy "DIRECT";
+"""
+group = "root"
+mode = "0644"
+owner = "root"
+phase = "pre-packages"
+
+[bootstrap.apt.sources.llvm]
+components = "main"
+fingerprint = "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
+key = "https://apt.llvm.org/llvm-snapshot.gpg.key"
+suites = "llvm-toolchain-resolute-23"
+uris = "http://HTTPS///apt.llvm.org/resolute/"
+
+[bootstrap.hooks.pre-packages]
+run = """
+p="$(apt-config dump Acquire::http::Proxy | sed -n 's/^Acquire::http::Proxy "\\(.*\\)";$/\\1/p')"
+[ -n "$p" ] || { echo "ubuntu-cache: apt has no proxy; set DOTFILES_APT_CACHE=http://<cache host>:3142" >&2; exit 1; }
+echo "ubuntu-cache: apt proxy $p"
+"""

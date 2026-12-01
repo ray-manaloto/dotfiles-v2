@@ -1,0 +1,1033 @@
+#!/usr/bin/env bash
+#MISE description="In-container Ubuntu 26.10 C++26 core certification probes (A-V core)"
+#USAGE flag "--only <ids>" help="Run only these check IDs or section prefixes (e.g. A3,DB,C4)"
+#USAGE flag "--probes <dir>" help="Directory containing probe source fixtures"
+#USAGE flag "--json-out <file>" help="Optional path inside container to write JSON summary"
+# `cond && res PASS ... || res FAIL ...` is intentional: res returns 0 and increments counters.
+# shellcheck disable=SC2015
+set -uo pipefail
+
+export MISE_AUTO_INSTALL=0
+export MISE_NOT_FOUND_AUTO_INSTALL=0
+export PYTHONDONTWRITEBYTECODE=1
+
+probes="${usage_probes:-${PROBES:-}}"
+only_raw="${usage_only:-${ONLY:-}}"
+json_out="${usage_json_out:-${JSON_OUT:-}}"
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--probes)
+		[[ $# -ge 2 ]] || {
+			echo "ubuntu-probes: --probes requires a value" >&2
+			exit 2
+		}
+		probes="$2"
+		shift 2
+		;;
+	--only)
+		[[ $# -ge 2 ]] || {
+			echo "ubuntu-probes: --only requires a value" >&2
+			exit 2
+		}
+		only_raw="$2"
+		shift 2
+		;;
+	--json-out)
+		[[ $# -ge 2 ]] || {
+			echo "ubuntu-probes: --json-out requires a value" >&2
+			exit 2
+		}
+		json_out="$2"
+		shift 2
+		;;
+	*)
+		echo "ubuntu-probes: unknown argument '$1'" >&2
+		exit 2
+		;;
+	esac
+done
+
+[[ -d ${probes} ]] || {
+	echo "cert: --probes <dir> is required" >&2
+	exit 2
+}
+
+only=",${only_raw},"
+L="${CLANGXX:-clang++-23}"
+G="${GXX:-g++-16}"
+CLANGD="${CLANGD:-$(command -v clangd || true)}"
+BUILD_DIR="${BUILD_DIR:-/build}"
+EXPECT_DIGEST="${EXPECT_DIGEST:-}"
+IMAGE_BASE="${IMAGE_BASE:-}"
+HOST_BINFMT_X86="${HOST_BINFMT_X86:-no}"
+HOST_ARCH="${HOST_ARCH:-unknown}"
+ARCH="$(uname -m)"
+HOST_THREADS="${HOST_THREADS:-}"
+HK='[host kernel]'
+
+PROBE="$(mktemp -d /tmp/certify-ubuntu.XXXXXX)"
+V4_TMP=""
+# shellcheck disable=SC2329
+cleanup() {
+	rm -rf "${PROBE}"
+	[[ -n ${V4_TMP} ]] && rm -rf "${V4_TMP}"
+}
+trap cleanup EXIT
+if [[ -n ${json_out} && ${json_out} != /* ]]; then
+	json_out="${PWD}/${json_out}"
+fi
+cp -r "${probes}"/. "${PROBE}"/
+cd "${PROBE}" || exit 2
+
+pass_cnt=0
+fail_cnt=0
+na_cnt=0
+results_jsonl="${PROBE}/results.jsonl"
+: >"${results_jsonl}"
+
+want() {
+	[[ ${only} == ",," ]] && return 0
+	local IFS=, tok
+	for tok in ${only_raw}; do
+		[[ $1 == "${tok}" || $1 == "${tok}"[0-9]* ]] && return 0
+	done
+	return 1
+}
+
+res() {
+	local id="$1" st="$2" msg="$3" ev
+	ev="$(printf '%s' "${msg}" | tr '\n\t' '  ' | tr -s ' ' | cut -c1-240)"
+	printf '%-5s %-4s %s\n' "${id}" "${st}" "${ev}"
+	printf '%s\t%s\t%s\n' "${id}" "${st}" "${ev}" >>"${results_jsonl}"
+	case "${st}" in
+	PASS) pass_cnt=$((pass_cnt + 1)) ;;
+	FAIL) fail_cnt=$((fail_cnt + 1)) ;;
+	N/A) na_cnt=$((na_cnt + 1)) ;;
+	esac
+	return 0
+}
+
+ver_ge() {
+	[[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" == "$2" ]]
+}
+
+cmake_probe() {
+	local cxx="$1" tag="$2" flags="${3:-}"
+	local b="${PROBE}/cm_${tag}"
+	rm -rf "${b}"
+	timeout 300 cmake -S "${PROBE}/cmake" -B "${b}" -G Ninja \
+		-DCMAKE_CXX_COMPILER="${cxx}" -DCMAKE_CXX_FLAGS="${flags}" >"${b}.log" 2>&1 &&
+		timeout 300 cmake --build "${b}" >>"${b}.log" 2>&1 &&
+		timeout 30 "${b}/m" 2>&1
+}
+
+san_fires() {
+	local cxx="$1" san="$2" needle="$3" tag="$4" flags="${5:-}" src="${6:-${PROBE}/san.cpp}"
+	local exe="${PROBE}/s_${san}_${tag}"
+	# shellcheck disable=SC2086
+	"${cxx}" -g -std=c++26 ${flags} -fsanitize="${san}" "${src}" -o "${exe}" >"${exe}.log" 2>&1 || return 2
+	local out i n=1 san_rc=0
+	[[ ${san} == "thread" ]] && n=3
+	for ((i = 1; i <= n; i++)); do
+		san_rc=0
+		out="$(ASAN_OPTIONS=detect_leaks=0 timeout 60 "${exe}" 2>&1)" || san_rc=$?
+		[[ ${san_rc} -ne 124 && ${out} == *"${needle}"* ]] && return 0
+	done
+	return 1
+}
+
+san_set() {
+	local cxx="$1" tag="$2" flags="$3" san fired=""
+	shift 3
+	for san in "$@"; do
+		case "${san}" in
+		address) san_fires "${cxx}" address 'heap-buffer-overflow' "${tag}" "${flags}" && fired="${fired} asan" ;;
+		thread) san_fires "${cxx}" thread 'data race' "${tag}" "${flags}" && fired="${fired} tsan" ;;
+		undefined) san_fires "${cxx}" undefined 'signed integer overflow' "${tag}" "${flags}" "${PROBE}/ubsan.cpp" && fired="${fired} ubsan" ;;
+		memory) san_fires "${cxx}" memory 'use-of-uninitialized-value' "${tag}" "${flags}" "${PROBE}/msan.cpp" && fired="${fired} msan" ;;
+		esac
+	done
+	printf '%s' "${fired# }"
+}
+
+lsan_fires() {
+	local cxx="$1" tag="$2"
+	local exe="${PROBE}/lsan_${tag}" out lsan_rc=0
+	"${cxx}" -g -fsanitize=leak "${PROBE}/leak.cpp" -o "${exe}" >/dev/null 2>&1 || return 2
+	out="$(timeout 60 "${exe}" 2>&1)" || lsan_rc=$?
+	[[ ${lsan_rc} -ne 124 && ${out} == *"detected memory leaks"* ]]
+}
+
+dap_probe() {
+	local out rc=0 last=""
+	out="$(timeout 120 python3 -I -B "${PROBE}/dap_probe.py" "$1" "$2" "${PROBE}/dap.cpp" 14 2>&1)" || rc=$?
+	last="$(printf '%s\n' "${out}" | tail -n 1)"
+	if [[ ${rc} -ne 0 ]]; then
+		printf 'FAIL (rc=%d): %s\n' "${rc}" "${last:-no output}"
+		return 0
+	fi
+	printf '%s\n' "${last}"
+}
+
+PMU=""
+PMU_ALL=""
+for d in /sys/bus/event_source/devices/*; do
+	[[ -e ${d} ]] || continue
+	PMU_ALL="${PMU_ALL}${d##*/} "
+	[[ -e "${d}/events/cpu-cycles" || -e "${d}/events/cpu_cycles" ]] && PMU="${PMU}${d##*/} "
+done
+
+printf '#include <print>\nint main(){std::println("ok");}\n' >"${PROBE}/p.cpp"
+printf 'int* p;\nint main(){ p = new int[4]; p = nullptr; }\n' >"${PROBE}/leak.cpp"
+
+# --- A. Host and OS -----------------------------------------------------------
+PRETTY_NAME="unknown"
+VERSION_ID=""
+VERSION_CODENAME=""
+if [[ -r /etc/os-release ]]; then
+	# shellcheck source=/dev/null
+	. /etc/os-release
+fi
+printf 'HDR os=%s\nHDR kernel=%s\n' "${PRETTY_NAME}" "$(uname -r)"
+printf 'HDR glibc=%s\n' "$(ldd --version | head -1 | awk '{print $NF}')"
+printf 'HDR arch=%s host_arch=%s\n' "${ARCH}" "${HOST_ARCH}"
+
+if want A1; then
+	[[ ${VERSION_ID} == "26.10" && ${VERSION_CODENAME} == "stonking" ]] &&
+		res A1 PASS "${PRETTY_NAME} (${VERSION_CODENAME})" ||
+		res A1 FAIL "${PRETTY_NAME} (${VERSION_CODENAME}); want 26.10 stonking"
+fi
+
+if want A2; then
+	[[ -n ${EXPECT_DIGEST} && ${IMAGE_BASE} == "${EXPECT_DIGEST}" ]] &&
+		res A2 PASS "base ubuntu:26.10@${IMAGE_BASE:0:19}..." ||
+		res A2 FAIL "image base label '${IMAGE_BASE:-none}', Dockerfile digest '${EXPECT_DIGEST:-none}'"
+fi
+
+if want A3; then
+	a="$(dpkg --print-architecture) ${ARCH}"
+	if [[ ${ARCH} == "aarch64" ]]; then
+		[[ ${a} == "arm64 aarch64" && (${HOST_ARCH} == "aarch64" || ${HOST_ARCH} == "arm64") ]] &&
+			res A3 PASS "${a}; Docker host ${HOST_ARCH}: native" ||
+			res A3 FAIL "${a}; Docker host ${HOST_ARCH}"
+	else
+		[[ ${a} == "amd64 x86_64" && (${HOST_ARCH} == "x86_64" || ${HOST_ARCH} == "amd64") && ${HOST_BINFMT_X86} == "no" ]] &&
+			res A3 PASS "${a}; Docker host ${HOST_ARCH}; no qemu-x86_64 in host binfmt_misc: native" ||
+			res A3 FAIL "${a}; Docker host ${HOST_ARCH}; qemu-x86_64=${HOST_BINFMT_X86}"
+	fi
+fi
+
+want A4 && res A4 N/A "kernel $(uname -r), shared with host; recorded ${HK}"
+
+if want A5; then
+	g="$(ldd --version | head -1)"
+	[[ ${g} == *" 2.44" ]] && res A5 PASS "${g}" || res A5 FAIL "${g} (want 2.44)"
+fi
+
+if want A6 && [[ ${ARCH} == "aarch64" ]]; then
+	miss=""
+	extra=""
+	for f in asimd atomics crc32 aes sha2 asimddp lrcpc i8mm bf16; do
+		grep -qw "${f}" /proc/cpuinfo || miss="${miss} ${f}"
+	done
+	grep -qw sve /proc/cpuinfo && extra=" sve"
+	[[ -z ${miss} && -z ${extra} ]] &&
+		res A6 PASS "asimd atomics crc32 aes sha2 asimddp lrcpc i8mm bf16 present; no sve" ||
+		res A6 FAIL "missing:${miss:- none}; unexpected:${extra:- none}"
+elif want A6; then
+	hw="$(/lib64/ld-linux-x86-64.so.2 --help | sed -n 's/^ *\(x86-64-v[0-9]\) (supported, searched)/\1/p' | tr '\n' ' ')"
+	miss=""
+	for f in avx2 bmi2 fma adx sha_ni vaes vpclmulqdq; do
+		grep -qw "${f}" /proc/cpuinfo || miss="${miss} ${f}"
+	done
+	if [[ ${hw} == *x86-64-v3* && -z ${miss} ]]; then
+		res A6 PASS "glibc-hwcaps: ${hw% }; avx2 bmi2 fma adx sha_ni vaes vpclmulqdq present"
+	else
+		res A6 FAIL "glibc-hwcaps: ${hw:-none}; missing:${miss:- none}"
+	fi
+fi
+
+if want A7; then
+	want_fingerprint="6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
+	f="${LLVM_SOURCES_FILE:-/etc/apt/sources.list.d/mise-llvm.sources}"
+	if [[ -f ${f} ]]; then
+		ok_src=no
+		llvm_codename="$(sed -nE 's#^URIs: https://apt\.llvm\.org/(resolute|stonking)/$#\1#p' "${f}" | head -n 1)"
+		if [[ -n ${llvm_codename} ]] &&
+			[[ $(grep -c '^URIs:' "${f}") -eq 1 ]] &&
+			[[ $(grep -c '^Suites:' "${f}") -eq 1 ]] &&
+			[[ $(grep -c '^Signed-By:' "${f}") -eq 1 ]] &&
+			grep -qx "Suites: llvm-toolchain-${llvm_codename}-23" "${f}" &&
+			grep -qx 'Components: main' "${f}"; then
+			ok_src=yes
+		fi
+		src="$(grep -E '^(URIs|Suites|Components):' "${f}" | tr '\n' ' ')"
+		fingerprint="$(
+			python3 -I -B - "${f}" <<'PY' 2>/dev/null
+import base64, hashlib, sys
+lines, inkey = [], False
+with open(sys.argv[1], encoding="utf-8") as fh:
+	for raw in fh:
+		if raw.startswith("Signed-By:"):
+			inkey = True
+			raw = " " + raw[len("Signed-By:"):]
+		elif inkey and not raw.startswith((" ", "\t")):
+			break
+		if inkey:
+			s = raw.strip()
+			lines.append("" if s == "." else s)
+blocks, body, seen_blank, in_block = [], [], False, False
+for s in lines:
+	if s.startswith("-----BEGIN PGP PUBLIC KEY BLOCK"):
+		assert not in_block
+		in_block, seen_blank, body = True, False, []
+		continue
+	if not in_block:
+		continue
+	if s.startswith("-----END PGP PUBLIC KEY BLOCK"):
+		assert body
+		blocks.append(base64.b64decode("".join(body)))
+		in_block = False
+		continue
+	if not seen_blank:
+		seen_blank = (s == "")
+		continue
+	if s.startswith("="):
+		continue
+	body.append(s)
+assert not in_block and blocks
+fingerprints = []
+for data in blocks:
+	pos, end = 0, len(data)
+	assert end > 0
+	while pos < end:
+		tag = data[pos]
+		assert tag & 0x80
+		if tag & 0x40:
+			ptag = tag & 0x3F
+			assert pos + 2 <= end
+			l0 = data[pos + 1]
+			if l0 < 192:
+				hlen, plen = 2, l0
+			elif l0 < 224:
+				assert pos + 3 <= end
+				hlen, plen = 3, ((l0 - 192) << 8) + data[pos + 2] + 192
+			elif l0 == 255:
+				assert pos + 6 <= end
+				hlen, plen = 6, int.from_bytes(data[pos + 2:pos + 6], "big")
+			else:
+				raise ValueError("partial length")
+		else:
+			ptag, lt = (tag >> 2) & 0x0F, tag & 3
+			assert lt in (0, 1, 2)
+			n = {0: 1, 1: 2, 2: 4}[lt]
+			assert pos + 1 + n <= end
+			hlen, plen = 1 + n, int.from_bytes(data[pos + 1:pos + 1 + n], "big")
+		assert pos + hlen + plen <= end
+		pkt = data[pos + hlen:pos + hlen + plen]
+		pos += hlen + plen
+		if ptag == 6:
+			assert len(pkt) >= 1 and pkt[0] == 4
+			fingerprints.append(hashlib.sha1(b"\x99" + len(pkt).to_bytes(2, "big") + pkt).hexdigest().upper())
+assert len(fingerprints) == 1
+print(fingerprints[0])
+PY
+		)"
+		[[ ${ok_src} == "yes" && ${fingerprint} == "${want_fingerprint}" ]] &&
+			res A7 PASS "${src}; key ${fingerprint}" ||
+			res A7 FAIL "mise-llvm.sources (${ok_src}) '${src:-none}'; key ${fingerprint:-none}"
+	else
+		res A7 FAIL "missing /etc/apt/sources.list.d/mise-llvm.sources"
+	fi
+fi
+
+# --- B. Build tools -----------------------------------------------------------
+if want B1; then
+	miss=""
+	for t in mise cmake ninja sccache vcpkg gcovr doxygen hyperfine mold; do
+		"${t}" --version >/dev/null 2>&1 || miss="${miss} ${t}"
+	done
+	cm="$(cmake --version 2>/dev/null | head -1 | awk '{print $3}')"
+	if [[ -z ${miss} ]] && ver_ge "${cm}" 4.5; then
+		res B1 PASS "all 9 build tools active (MISE_AUTO_INSTALL=0); cmake ${cm}; mold $(mold --version | awk '{print $2}')"
+	else
+		res B1 FAIL "missing:${miss:- none}; cmake ${cm:-none} (want >= 4.5)"
+	fi
+fi
+
+if want B2; then
+	bad=""
+	for t in gcc-16 g++-16 clang clang++ lldb clangd; do
+		c="$(command -v "${t}" || true)"
+		p=""
+		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
+		[[ -n ${p} && (${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/* || (${t} == "clangd" && ${p} == /opt/llvm-23.*/bin/clangd)) ]] ||
+			bad="${bad} ${t}->${p:-missing}"
+	done
+	for t in cc c++ gcc g++; do
+		c="$(command -v "${t}" || true)"
+		[[ -n ${c} ]] || continue
+		p="$(readlink -f "${c}")"
+		[[ ${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/* ]] ||
+			bad="${bad} ${t}->${p:-unresolved}"
+	done
+	others="$(dpkg-query -W -f '${Package}\n' 'llvm-[0-9]*' 'clang-[0-9]*' 'gcc-15*' 'g++-15*' 2>/dev/null | grep -vE -- '^gcc-15-base$|-23(-|$)' | tr '\n' ' ')"
+	stray=""
+	nshim=0
+	IFS=: read -r -a pdirs <<<"${PATH}"
+	for d in "${pdirs[@]}"; do
+		[[ ${d} == */mise/shims && -d ${d} ]] || continue
+		for s in "${d}"/*; do
+			[[ -e ${s} ]] || continue
+			b="${s##*/}"
+			nshim=$((nshim + 1))
+			if mise which "${b}" >/dev/null 2>&1; then
+				continue
+			fi
+			if [[ ${b} =~ ^(python|pip|idle|pydoc)(3\.[0-9]+)(-config)?$ && -x "/opt/mise/installs/python/${BASH_REMATCH[2]}/bin/${b}" ]]; then
+				continue
+			fi
+			stray="${stray} ${b}"
+		done
+	done
+	[[ -z ${bad} && -z ${others} && -z ${stray} ]] &&
+		res B2 PASS "clean compiler links; no stray LLVM/GCC majors; all ${nshim} mise shims active" ||
+		res B2 FAIL "links:${bad:- ok}; other pkgs: ${others:-none}; stray shims:${stray:- none}"
+fi
+
+if want B3; then
+	if (
+		export SCCACHE_SERVER_UDS="${PROBE}/sccache.sock"
+		SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 sccache </dev/null &
+		server=$!
+		for _ in {1..50}; do
+			[[ -S ${SCCACHE_SERVER_UDS} ]] && break
+			kill -0 "${server}" 2>/dev/null || exit 1
+			sleep 0.1
+		done
+		stats_rc=1
+		[[ -S ${SCCACHE_SERVER_UDS} ]] && timeout -k 1 5 sccache --show-stats && stats_rc=0
+		stop_rc=1
+		for _ in 1 2; do
+			if timeout -k 1 5 sccache --stop-server; then
+				stop_rc=0
+				break
+			fi
+		done
+		for _ in {1..50}; do
+			if ! kill -0 "${server}" 2>/dev/null; then
+				wait "${server}" && ((stats_rc == 0 && stop_rc == 0))
+				exit $?
+			fi
+			sleep 0.1
+		done
+		kill -KILL "${server}" 2>/dev/null
+		exit 1
+	) >/dev/null 2>&1; then
+		res B3 PASS "sccache UDS start/stats/stop clean"
+	else
+		res B3 FAIL "sccache UDS probe failed"
+	fi
+fi
+
+if want B4; then
+	bv="$(dpkg-query -W -f '${Version}' binutils 2>/dev/null || true)"
+	mv="$(dpkg-query -W -f '${Version}' make 2>/dev/null || true)"
+	command -v ld >/dev/null && command -v make >/dev/null && [[ -n ${bv} && -n ${mv} ]] &&
+		res B4 PASS "binutils ${bv}; make ${mv}" ||
+		res B4 FAIL "binutils '${bv:-none}'; make '${mv:-none}'"
+fi
+
+# --- C. LLVM / clang 23 -------------------------------------------------------
+if ! command -v "${L}" >/dev/null 2>&1; then
+	for id in C1 C2 C3 C4 C5 C6 C7 C8 C9; do
+		want "${id}" && res "${id}" FAIL "${L} not found"
+	done
+else
+	if want C1; then
+		v="$("${L}" --version | head -1)"
+		o="$(dpkg-query -W -f '${Version}' clang-23 2>/dev/null || true)"
+		cp_alias="$(readlink -f "$(command -v clang++ || true)")"
+		[[ ${v} == *"clang version 23."* && ${o} == 1:23.* && ${cp_alias} == /usr/lib/llvm-23/* ]] &&
+			res C1 PASS "${v}; deb ${o}; clang++->${cp_alias}" ||
+			res C1 FAIL "${v}; deb '${o}'; clang++->'${cp_alias}'"
+	fi
+
+	if want C2; then
+		d="$("${L}" -### -x c++ /dev/null -o /dev/null 2>&1 | grep -oE -- '-lstdc\+\+|-lc\+\+' | head -1 || true)"
+		mj="$("${L}" -stdlib=libc++ -print-file-name=libc++.modules.json)"
+		[[ ${d} == "-lstdc++" && -f ${mj} ]] &&
+			res C2 PASS "default libstdc++; -stdlib=libc++ finds ${mj}" ||
+			res C2 FAIL "default '${d:-none}'; libc++.modules.json '${mj}'"
+	fi
+
+	if want C3; then
+		o="$("${L}" -std=c++26 -stdlib=libc++ "${PROBE}/p.cpp" -o "${PROBE}/c3" 2>&1 && "${PROBE}/c3")"
+		lib="$(readlink -f "$(ldd "${PROBE}/c3" 2>/dev/null | awk '/libc\+\+\.so/ {print $3; exit}')")"
+		pk="$(dpkg -S "${lib}" 2>/dev/null | cut -d: -f1 || true)"
+		pv="$([[ -n ${pk} ]] && dpkg-query -W -f '${Version}' "${pk}" || true)"
+		[[ ${o} == "ok" && -n ${pv} && ${pv} == "$(dpkg-query -W -f '${Version}' clang-23)" ]] &&
+			res C3 PASS "ok; ${lib} from ${pk} ${pv}" ||
+			res C3 FAIL "out '${o}'; libc++ '${lib:-none}' from ${pk:-?} ${pv:-?}"
+	fi
+
+	if want C4; then
+		a="$(cmake_probe "${L}" c4 -stdlib=libc++ || true)"
+		b="$(cmake_probe "${L}" c4b || true)"
+		u="$(cmake_probe clang++ c4u -stdlib=libc++ || true)"
+		[[ ${a} == *"import std ok"* && ${b} == *"import std ok"* && ${u} == *"import std ok"* ]] &&
+			res C4 PASS "import std ok across clang++-23 (libc++ & libstdc++) and unversioned clang++" ||
+			res C4 FAIL "libc++: ${a}; libstdc++: ${b}; alias clang++: ${u}"
+	fi
+
+	if want C5; then
+		d="$("${L}" -print-runtime-dir)"
+		[[ -d ${d} ]] || d="$("${L}" -print-resource-dir)/lib/linux"
+		miss=""
+		rts="asan tsan msan lsan ubsan_standalone dfsan hwasan memprof nsan rtsan tysan scudo_standalone gwp_asan safestack cfi fuzzer profile xray"
+		[[ ${ARCH} == "aarch64" ]] && rts="${rts/ memprof nsan/}"
+		for r in ${rts}; do
+			compgen -G "${d}/libclang_rt.${r}*${ARCH}*" >/dev/null || compgen -G "${d}/libclang_rt.${r}.a" >/dev/null || miss="${miss} ${r}"
+		done
+		[[ -z ${miss} ]] &&
+			res C5 PASS "all $(wc -w <<<"${rts}") compiler-rt runtimes present for ${ARCH}" ||
+			res C5 FAIL "missing runtimes:${miss}"
+	fi
+
+	if want C6; then
+		f="$(san_set "${L}" c6 -stdlib=libc++ address thread undefined memory)"
+		[[ ${f} == "asan tsan ubsan msan" ]] &&
+			res C6 PASS "fired: ${f} ${HK}" ||
+			res C6 FAIL "fired: ${f:-none} ${HK}"
+	fi
+
+	if want C7; then
+		miss=""
+		for t in clang-tidy-23 clang-format-23 llvm-mca-23 llvm-cov-23 llvm-profdata-23 ld.lld-23 lldb-23 lldb-dap-23 scan-build-23 llvm-bolt-23 clang clang++ clang-scan-deps clang-tidy clang-format lld ld.lld lldb lldb-dap llvm-cov llvm-profdata llvm-symbolizer llvm-mca; do
+			command -v "${t}" >/dev/null 2>&1 || miss="${miss} ${t}"
+		done
+		[[ -n ${CLANGD} && -x ${CLANGD} ]] || miss="${miss} clangd"
+		[[ -z ${miss} ]] &&
+			res C7 PASS "all LLVM-23 versioned tools, unversioned aliases, and clangd present" ||
+			res C7 FAIL "missing:${miss}"
+	fi
+
+	if want C8; then
+		out=""
+		for ld in bfd lld mold; do
+			o="$("${L}" -std=c++26 -fuse-ld="${ld}" "${PROBE}/p.cpp" -o "${PROBE}/c8_${ld}" 2>&1 && "${PROBE}/c8_${ld}" || true)"
+			out="${out} ${ld}:${o:0:20}"
+		done
+		[[ ${out} == " bfd:ok lld:ok mold:ok" ]] &&
+			res C8 PASS "bfd, lld, mold link and run" ||
+			res C8 FAIL "${out}"
+	fi
+
+	if want C9; then
+		o="$("${L}" -std=c++26 -O2 -Wl,--emit-relocs "${PROBE}/p.cpp" -o "${PROBE}/c9" 2>&1 &&
+			llvm-bolt-23 "${PROBE}/c9" -o "${PROBE}/c9.bolt" >"${PROBE}/c9.log" 2>&1 &&
+			"${PROBE}/c9.bolt" || true)"
+		[[ ${o} == "ok" ]] &&
+			res C9 PASS "llvm-bolt-23 rewrote binary and ran ok" ||
+			res C9 FAIL "${o:-$(tail -1 "${PROBE}/c9.log" 2>/dev/null || true)}"
+	fi
+fi
+
+# --- G. GCC 16 ---------------------------------------------------------------
+if ! command -v "${G}" >/dev/null 2>&1; then
+	for id in G1 G2 G4 G5 G6; do
+		want "${id}" && res "${id}" FAIL "${G} not found"
+	done
+else
+	if want G1; then
+		v="$("${G}" --version | head -1)"
+		pv="$(dpkg-query -W -f '${Version}' g++-16 2>/dev/null || true)"
+		[[ ${v} == *" 16.2."* && ${pv} == 16.2.* ]] &&
+			res G1 PASS "${v}; deb ${pv}" ||
+			res G1 FAIL "${v}; deb ${pv}"
+	fi
+
+	if want G2; then
+		r="$("${G}" -std=c++26 -freflection "${PROBE}/refl.cpp" -o "${PROBE}/g2" 2>&1 && "${PROBE}/g2" || true)"
+		m="$(cmake_probe "${G}" g2 || true)"
+		[[ ${r} == "members=2" && ${m} == *"import std ok"* ]] &&
+			res G2 PASS "members=2; import std ok" ||
+			res G2 FAIL "refl: '${r}'; cmake: '${m}'"
+	fi
+
+	if want G4; then
+		f="$(san_set "${G}" g4 '' address thread undefined)"
+		lsan_fires "${G}" g4 && f="${f} lsan"
+		[[ ${f} == "asan tsan ubsan lsan" ]] &&
+			res G4 PASS "fired: ${f} ${HK}" ||
+			res G4 FAIL "fired: ${f:-none} ${HK}"
+	fi
+
+	want G5 && res G5 N/A "rule recorded: C++ dependencies for GCC come from vcpkg with GCC triplet"
+
+	if want G6; then
+		o="$("${G}" -std=c++26 -g -fsanitize=address "${PROBE}/san.cpp" -o "${PROBE}/g6" 2>&1 && echo link-ok || true)"
+		[[ ${o} == *link-ok* ]] &&
+			res G6 PASS "-g -fsanitize=address links cleanly" ||
+			res G6 FAIL "$(printf '%s' "${o}" | tail -1)"
+	fi
+fi
+
+# --- DB. Debuggers ------------------------------------------------------------
+if want DB1; then
+	v="$(gdb --version | head -1)"
+	"${G}" -g -std=c++26 "${PROBE}/dap.cpp" -o "${PROBE}/dapg" >/dev/null 2>&1
+	o="$(timeout 120 gdb -batch -ex 'break 14' -ex run -ex 'print v' -ex 'print s' -ex kill "${PROBE}/dapg" 2>&1 || true)"
+	py="$(timeout 60 gdb -batch -ex 'python print(40+2)' 2>&1 | tail -1 || true)"
+	if [[ ${o} == *"Breakpoint 1, main"* && ${o} == *"std::vector of length 3"*"{1, 2, 3}"* && ${o} == *'"p2996"'* && ${py} == "42" ]]; then
+		res DB1 PASS "${v}; breakpoint, libstdc++ printers, python 42 ${HK}"
+	else
+		res DB1 FAIL "${v}; $(grep -m1 -E 'warning|error' <<<"${o}" || true); python '${py}' ${HK}"
+	fi
+fi
+
+if want DB2; then
+	v="$(lldb-23 --version 2>&1 | head -1)"
+	"${L}" -g -std=c++26 "${PROBE}/dap.cpp" -o "${PROBE}/dapd" >/dev/null 2>&1
+	o="$(timeout 120 lldb-23 -b -o 'b dap.cpp:14' -o run -o 'frame variable s' -o kill "${PROBE}/dapd" 2>&1 || true)"
+	py="$(timeout 60 lldb-23 -b -o 'script print(40+2)' 2>&1 | tail -1 || true)"
+	if [[ ${o} == *"stop reason = breakpoint 1.1"* && ${o} == *'"p2996"'* && ${py} == "42" ]]; then
+		res DB2 PASS "${v}; breakpoint (default launch, ASLR off), std::string, python 42 ${HK}"
+	else
+		res DB2 FAIL "${v}; $(grep -m1 -E 'error|stop reason' <<<"${o}" || true); python '${py}' ${HK}"
+	fi
+fi
+
+if want DB3; then
+	[[ -x "${PROBE}/dapd" ]] || "${L}" -g -std=c++26 "${PROBE}/dap.cpp" -o "${PROBE}/dapd" >/dev/null 2>&1
+	s="$(dap_probe /usr/lib/llvm-23/bin/lldb-dap "${PROBE}/dapd")"
+	[[ ${s} == "PASS" ]] &&
+		res DB3 PASS "lldb-dap-23 DAP breakpoint/locals/exit 0 ${HK}" ||
+		res DB3 FAIL "${s} ${HK}"
+fi
+
+# --- L / H / K. Library, Hardening & vcpkg -----------------------------------
+cxx_of() {
+	case "$1" in
+	clang23-libcxx) echo "${L} -stdlib=libc++" ;;
+	clang23-libstdcxx) echo "${L}" ;;
+	gcc16) echo "${G}" ;;
+	esac
+}
+
+if want L1; then
+	bad=""
+	for c in clang23-libcxx clang23-libstdcxx gcc16; do
+		for h in expected flat_map format mdspan print ranges; do
+			# shellcheck disable=SC2046
+			printf '#include <%s>\n' "${h}" | $(cxx_of "${c}") -std=c++26 -fsyntax-only -x c++ - >/dev/null 2>&1 || bad="${bad} ${c}:<${h}>"
+		done
+	done
+	[[ -z ${bad} ]] &&
+		res L1 PASS "all 6 C++26 headers compile across clang23-libcxx, clang23-libstdcxx, gcc16" ||
+		res L1 FAIL "failed:${bad}"
+fi
+
+if want L2; then
+	printf '#include <version>\n__cpp_lib_generator __cpp_lib_stacktrace\n' >"${PROBE}/v.cpp"
+	bad=""
+	for c in clang23-libcxx clang23-libstdcxx gcc16; do
+		# shellcheck disable=SC2046
+		o="$($(cxx_of "${c}") -std=c++26 -E -P "${PROBE}/v.cpp" 2>/dev/null | tail -1 | tr -s ' ')"
+		case "${c}" in
+		gcc16 | clang23-libstdcxx) e="202207L 202011L" ;;
+		*) e="__cpp_lib_generator __cpp_lib_stacktrace" ;;
+		esac
+		[[ ${o} == "${e}" ]] || bad="${bad} ${c}='${o}'"
+	done
+	[[ -z ${bad} ]] &&
+		res L2 PASS "__cpp_lib_generator/__cpp_lib_stacktrace table verified" ||
+		res L2 FAIL "differs:${bad}"
+fi
+
+if want L3; then
+	printf '#include <version>\n#if defined(__cpp_impl_reflection) || __has_feature(reflection)\nREFL_YES\n#else\nREFL_NO\n#endif\n' >"${PROBE}/l3.cpp"
+	gp="$("${G}" -std=c++26 -freflection -E -P "${PROBE}/l3.cpp" 2>/dev/null | tail -1)"
+	[[ ${gp} == "REFL_YES" ]] &&
+		res L3 PASS "reflection feature guard matches on GCC 16" ||
+		res L3 FAIL "gcc16='${gp:-none}'"
+fi
+
+if want L4; then
+	printf '#include <stacktrace>\n#include <print>\nint main(){ std::println("frames={}", std::stacktrace::current().size() > 0); }\n' >"${PROBE}/st.cpp"
+	a="$("${G}" -std=c++26 -g "${PROBE}/st.cpp" -o "${PROBE}/st0" >/dev/null 2>&1 && echo links || echo no-link)"
+	b="$("${G}" -std=c++26 -g "${PROBE}/st.cpp" -o "${PROBE}/st1" -lstdc++exp 2>&1 && "${PROBE}/st1" || true)"
+	[[ ${a} == "no-link" && ${b} == "frames=true" ]] &&
+		res L4 PASS "<stacktrace> requires -lstdc++exp (frames=true)" ||
+		res L4 FAIL "without=${a}; with=${b}"
+fi
+
+want H1 && res H1 N/A "project rule: libc++ defaults to NONE (H2); project presets set _LIBCPP_HARDENING_MODE"
+
+if want H2; then
+	printf '#include <vector>\nstatic_assert(_LIBCPP_HARDENING_MODE == _LIBCPP_HARDENING_MODE_NONE);\nint main(){std::vector<int> v{42}; return v[0] == 42 ? 0 : 1;}\n' >"${PROBE}/h_ctrl.cpp"
+	printf '#include <vector>\nint main(){std::vector<int> v(1); return v[5];}\n' >"${PROBE}/h_oob.cpp"
+	run_bin() {
+		"$1" >/dev/null 2>&1
+		echo $?
+	}
+	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/c++/v1/__config_site 2>/dev/null | awk '{print $3}')"
+	cbad=""
+	"${L}" -std=c++26 -stdlib=libc++ "${PROBE}/h_ctrl.cpp" -o "${PROBE}/h_none" >/dev/null 2>&1 || cbad="${cbad} h0"
+	"${L}" -std=c++26 -stdlib=libc++ -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE "${PROBE}/h_oob.cpp" -o "${PROBE}/h_ext" >/dev/null 2>&1 || cbad="${cbad} h1"
+	"${G}" -std=c++26 -D_GLIBCXX_ASSERTIONS "${PROBE}/h_oob.cpp" -o "${PROBE}/h_gcc" >/dev/null 2>&1 || cbad="${cbad} h2"
+	a="$(run_bin "${PROBE}/h_none")"
+	b="$(run_bin "${PROBE}/h_ext")"
+	c="$(run_bin "${PROBE}/h_gcc")"
+	[[ ${ARCH} == "aarch64" ]] && tr_=133 trn=SIGTRAP || tr_=132 trn=SIGILL
+	if [[ -z ${cbad} && ${def} == "2" && ${a} == "0" && ${b} == "${tr_}" && ${c} == "134" ]]; then
+		res H2 PASS "libc++ NONE(${def})=${a}; EXTENSIVE=${b}(${trn}); _GLIBCXX_ASSERTIONS=${c}(SIGABRT)"
+	else
+		res H2 FAIL "compile:${cbad:-ok}; def=${def} a=${a}(want 0) b=${b}(want ${tr_}) c=${c}(want 134)"
+	fi
+fi
+
+want K1 && res K1 N/A "triplets live in consumer repos (verified via --shipkit acceptance)"
+
+if want K2; then
+	kv_rc=0
+	kv_out="$(vcpkg version 2>&1)" || kv_rc=$?
+	kv="$(printf '%s\n' "${kv_out}" | head -1)"
+	kmiss=""
+	for pt in zip unzip pkg-config xz tar; do
+		command -v "${pt}" >/dev/null 2>&1 || kmiss="${kmiss} ${pt}"
+	done
+	[[ ${kv_rc} -eq 0 && ${kv} == "vcpkg package management program version "* && -z ${kmiss} ]] &&
+		res K2 PASS "${kv}; OS prereqs present" ||
+		res K2 FAIL "rc=${kv_rc} '${kv:-vcpkg missing}'; missing:${kmiss:- none}"
+fi
+
+# --- E. Editor ----------------------------------------------------------------
+want E1 && res E1 N/A "compile_commands.json verified by consumer project build"
+
+if want E2; then
+	cv="$([[ -n ${CLANGD} ]] && "${CLANGD}" --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+	lv="$("${L}" --version | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+	mkdir -p "${PROBE}/e2"
+	printf '#include <vector>\n#include <print>\nint main(){std::vector<int> v{1}; std::println("{}", v[0]);}\n' >"${PROBE}/e2/e.cpp"
+	python3 -I -B - "${PROBE}/e2" >"${PROBE}/e2/compile_commands.json" <<'PY'
+import json, sys
+print(json.dumps([{"directory": sys.argv[1], "file": "e.cpp", "arguments": ["clang++-23", "-std=c++26", "-c", "e.cpp"]}]))
+PY
+	o=""
+	e2_rc=1
+	if [[ -n ${CLANGD} ]]; then
+		e2_rc=0
+		o="$(cd "${PROBE}/e2" && timeout 120 "${CLANGD}" --check=e.cpp 2>&1)" || e2_rc=$?
+	fi
+	if [[ ${e2_rc} -eq 0 && -n ${cv} && ${cv%%.*} == "${lv%%.*}" && ${o} == *"All checks completed, 0 errors"* && ${o} == *"include/c++/16"* ]]; then
+		res E2 PASS "clangd ${cv} (${CLANGD}) matches LLVM ${lv%%.*} with 0 errors on libstdc++ 16"
+	else
+		res E2 FAIL "clangd '${cv:-missing}' (${CLANGD:-none}) vs clang '${lv}' (rc=${e2_rc}); check: $(tail -1 <<<"${o}")"
+	fi
+fi
+
+# --- T. Analysis --------------------------------------------------------------
+if want T1; then
+	o1="$(timeout 120 clang-tidy-23 --checks='bugprone-*' "${PROBE}/dap.cpp" -- -std=c++26 2>&1)"
+	r1=$?
+	e1="$(grep -c 'error:' <<<"${o1}" || true)"
+	timeout 60 clang-format-23 --dry-run --Werror "${PROBE}/dap.cpp" >/dev/null 2>&1
+	r2=$?
+	[[ ${r1} == "0" && ${e1} == "0" && ${r2} == "0" ]] &&
+		res T1 PASS "clang-tidy-23 and clang-format-23 pass on C++26 code" ||
+		res T1 FAIL "tidy exit ${r1} (${e1} errors); format exit ${r2}"
+fi
+
+if want T2; then
+	o="$(timeout 30 scan-build-23 --help 2>&1 | head -1 || true)"
+	[[ ${o} == "USAGE: scan-build"* ]] && res T2 PASS "${o}" || res T2 FAIL "${o:-scan-build failed}"
+fi
+
+want T3 && res T3 N/A "IWYU 0.27 deferred to Phase 3 (clang-tidy-23 covers Phase 1)"
+
+if want T4; then
+	ok=""
+	for f in realtime type; do
+		if "${L}" -std=c++26 -fsanitize="${f}" "${PROBE}/p.cpp" -o "${PROBE}/t_${f}" >/dev/null 2>&1 &&
+			[[ "$("${PROBE}/t_${f}")" == "ok" ]]; then
+			ok="${ok} ${f}"
+		fi
+	done
+	if "${L}" -fsanitize=fuzzer "${PROBE}/fuzz.cpp" -o "${PROBE}/t_fz" >/dev/null 2>&1 &&
+		"${PROBE}/t_fz" -runs=16 >"${PROBE}/t_fz.log" 2>&1 &&
+		grep -q 'Done 16 runs' "${PROBE}/t_fz.log"; then
+		ok="${ok} fuzzer"
+	fi
+	[[ ${ok} == " realtime type fuzzer" ]] &&
+		res T4 PASS "rtsan, tysan run; libFuzzer 16 runs ok" ||
+		res T4 FAIL "passed:${ok:- none}"
+fi
+
+if want T5; then
+	v="$(valgrind --version 2>&1 || true)"
+	printf '#include <cstdio>\nint main(){int* p=new int[2]; int r=p[2]; delete[] p; std::printf("%%d\\n", r>0);}\n' >"${PROBE}/inv.cpp"
+	"${G}" -g -O0 "${PROBE}/leak.cpp" -o "${PROBE}/vl" >/dev/null 2>&1
+	"${G}" -g -O0 "${PROBE}/inv.cpp" -o "${PROBE}/vi" >/dev/null 2>&1
+	"${G}" -std=c++26 -O2 "${PROBE}/p.cpp" -o "${PROBE}/vp" >/dev/null 2>&1
+	a="$(valgrind --leak-check=full "${PROBE}/vl" 2>&1 | grep -c 'definitely lost: 16 bytes' || true)"
+	b="$(valgrind "${PROBE}/vi" 2>&1 | grep -c 'Invalid read of size 4' || true)"
+	c="$(valgrind --tool=callgrind --callgrind-out-file="${PROBE}/cg.out" "${PROBE}/vp" 2>&1 | grep -c 'Collected' || true)"
+	d="$(valgrind --tool=cachegrind --cache-sim=yes --cachegrind-out-file="${PROBE}/cc.out" "${PROBE}/vp" 2>&1 | grep -c 'D1  miss rate' || true)"
+	[[ ${a} -ge 1 && ${b} -ge 1 && ${c} -ge 1 && ${d} -ge 1 ]] &&
+		res T5 PASS "${v}: memcheck leak & invalid read, callgrind, cachegrind" ||
+		res T5 FAIL "${v}: leak=${a} invalid=${b} callgrind=${c} cachegrind=${d}"
+fi
+
+if want T6; then
+	cv="$(cppcheck --version 2>&1 | head -1 || true)"
+	printf 'int main(){ int a[2] = {0,1}; return a[3]; }\n' >"${PROBE}/cppcheck_bad.cpp"
+	cppcheck --enable=warning --error-exitcode=42 "${PROBE}/p.cpp" >/dev/null 2>&1
+	clean_rc=$?
+	bad_out="$(cppcheck --enable=warning --error-exitcode=42 "${PROBE}/cppcheck_bad.cpp" 2>&1)"
+	bad_rc=$?
+	[[ -n ${cv} && ${clean_rc} == "0" && ${bad_rc} == "42" && (${bad_out} == *"out of bounds"* || ${bad_out} == *"arrayIndexOutOfBounds"*) ]] &&
+		res T6 PASS "${cv}; clean=0 bug=${bad_rc} (out-of-bounds detected)" ||
+		res T6 FAIL "${cv:-missing}; clean=${clean_rc} bug=${bad_rc}"
+fi
+
+if want T7; then
+	rm -f "${PROBE}"/xray-log.*
+	t7_rc=0
+	{
+		"${L}" -std=c++26 -fxray-instrument -fxray-instruction-threshold=1 "${PROBE}/p.cpp" -o "${PROBE}/px" >/dev/null 2>&1 &&
+			(cd "${PROBE}" && XRAY_OPTIONS="patch_premain=true xray_mode=xray-basic" ./px >/dev/null 2>&1)
+	} || t7_rc=$?
+	[[ ${t7_rc} -eq 0 ]] && compgen -G "${PROBE}/xray-log.*" >/dev/null &&
+		res T7 PASS "xray-log written (clang 23)" ||
+		res T7 FAIL "xray probe failed (rc=${t7_rc})"
+fi
+
+# --- R. Profiling -------------------------------------------------------------
+if want R2 || want R7; then
+	"${G}" -std=c++26 -O2 "${PROBE}/p.cpp" -o "${PROBE}/rp" >/dev/null 2>&1
+fi
+
+if want R1; then
+	v="$(perf --version 2>&1 || true)"
+	[[ ${v} == "perf version"* ]] &&
+		res R1 PASS "${v} (linux-perf $(dpkg-query -W -f '${Version}' linux-perf 2>/dev/null || true)) ${HK}" ||
+		res R1 FAIL "${v:-perf not found} ${HK}"
+fi
+
+if want R2 && [[ -z ${PMU// /} && ${ARCH} == "aarch64" ]]; then
+	res R2 N/A "no hardware PMU on Docker Desktop VM (${PMU_ALL% }) ${HK}"
+elif want R2 && [[ -z ${PMU// /} ]]; then
+	res R2 FAIL "no hardware PMU cpu-cycles event (${PMU_ALL% }) ${HK}"
+elif want R2; then
+	o="$(perf stat -x, -e cycles,instructions,cache-misses,branch-misses -- "${PROBE}/rp" 2>&1 >/dev/null || true)"
+	n="$(grep -cE '^[0-9]+,' <<<"${o}" || true)"
+	[[ ${n} == "4" ]] &&
+		res R2 PASS "4 PMU counters counted (CAP_PERFMON) ${HK}" ||
+		res R2 FAIL "${n} of 4 counters: $(head -1 <<<"${o}") ${HK}"
+fi
+
+if want R3; then
+	r3ev=()
+	evname=cycles
+	printf 'int main(){ volatile unsigned long s = 0; for (unsigned long i = 0; i < 400000000; ++i) s += i; return s == 1; }\n' >"${PROBE}/r3.cpp"
+	"${G}" -O1 "${PROBE}/r3.cpp" -o "${PROBE}/r3loop" >/dev/null 2>&1
+	if [[ -z ${PMU// /} ]]; then
+		r3ev=(-e cpu-clock)
+		evname="cpu-clock 0.3s loop (no hardware PMU)"
+	fi
+	perf record -q -F 999 -g ${r3ev[@]+"${r3ev[@]}"} -o "${PROBE}/r3.data" -- "${PROBE}/r3loop" >/dev/null 2>&1 || true
+	s="$(perf report -i "${PROBE}/r3.data" --stdio 2>/dev/null | grep -c '%' || true)"
+	[[ ${s} -ge 1 ]] &&
+		res R3 PASS "perf record (${evname}) + report: ${s} sample lines ${HK}" ||
+		res R3 FAIL "perf record wrote no samples ${HK}"
+fi
+
+if want R4; then
+	printf 'int dot(const int*a,const int*b,int n){int s=0;for(int i=0;i<n;++i)s+=a[i]*b[i];return s;}\n' >"${PROBE}/k.cpp"
+	[[ ${ARCH} == "aarch64" ]] && cpu=apple-m2 cf=-mcpu=apple-m2 || cpu=znver3 cf=-march=znver3
+	o="$("${L}" -O2 "${cf}" -S "${PROBE}/k.cpp" -o "${PROBE}/k.s" 2>&1 &&
+		llvm-mca-23 -mcpu="${cpu}" "${PROBE}/k.s" 2>/dev/null | grep -m1 Iterations || true)"
+	[[ ${o} == *100* ]] &&
+		res R4 PASS "llvm-mca-23 -mcpu=${cpu}: Iterations 100" ||
+		res R4 FAIL "llvm-mca-23 failed: ${o:-empty}"
+fi
+
+if want R5; then
+	(cd "${PROBE}" && "${L}" -std=c++26 -ftime-trace -c p.cpp -o p.o >/dev/null 2>&1)
+	[[ -f "${PROBE}/p.json" ]] && res R5 PASS "p.json -ftime-trace written" || res R5 FAIL "no p.json"
+fi
+
+if want R6; then
+	v="$(hyperfine --version 2>&1 | head -1 || true)"
+	[[ ${v} == hyperfine* ]] && res R6 PASS "${v}" || res R6 FAIL "${v:-hyperfine missing}"
+fi
+
+if want R7; then
+	c_ir() { valgrind --tool=callgrind --callgrind-out-file=/dev/null "${PROBE}/rp" 2>&1 | awk '/Collected/ {print $4}'; }
+	a="$(c_ir)"
+	b="$(c_ir)"
+	[[ -n ${a} && ${a} == "${b}" ]] &&
+		res R7 PASS "callgrind Ir=${a} deterministic across 2 runs" ||
+		res R7 FAIL "callgrind runs: '${a}' '${b}'"
+fi
+
+# --- U. CPU target & PGO/LTO --------------------------------------------------
+if [[ ${ARCH} == "aarch64" ]]; then
+	targets="armv8-a armv8.2-a armv8.6-a apple-m2"
+	tflags() { case "$1" in apple-m2) echo "-mcpu=apple-m2" ;; *) echo "-march=$1" ;; esac }
+else
+	targets="x86-64 x86-64-v3 x86-64-v3+tune znver3"
+	tflags() {
+		case "$1" in
+		x86-64) echo "-march=x86-64" ;;
+		x86-64-v3) echo "-march=x86-64-v3" ;;
+		x86-64-v3+tune) echo "-march=x86-64-v3 -mtune=znver3" ;;
+		znver3) echo "-march=znver3" ;;
+		esac
+	}
+fi
+
+if want U1; then
+	bad=""
+	for t in ${targets}; do
+		# shellcheck disable=SC2046
+		"${G}" -O2 $(tflags "${t}") -c -x c++ /dev/null -o /dev/null 2>/dev/null || bad="${bad} gcc:${t}"
+		# shellcheck disable=SC2046
+		"${L}" -O2 $(tflags "${t}") -c -x c++ /dev/null -o /dev/null 2>/dev/null || bad="${bad} clang:${t}"
+	done
+	[[ ${ARCH} == "aarch64" ]] && natf="-mcpu" || natf="-march"
+	nat="$("${G}" "${natf}=native" -Q --help=target 2>/dev/null | awk -v k="${natf}=" '$1 == k {print $2; exit}' || true)"
+	[[ -z ${bad} ]] &&
+		res U1 PASS "both compilers accept ${targets}; gcc ${natf}=native => ${nat:-unknown}" ||
+		res U1 FAIL "rejected:${bad}"
+fi
+
+want U2 && res U2 N/A "ISA extension diff informational only (targets verified in U1)"
+
+if want U5; then
+	ref="$("${G}" -std=c++26 -O2 "${PROBE}/bench.cpp" -o "${PROBE}/u5r" && "${PROBE}/u5r")" || ref=""
+	ok=""
+	[[ -n ${ref} ]] && out="$("${G}" -std=c++26 -O2 -flto=auto "${PROBE}/bench.cpp" -o "${PROBE}/u5a" 2>&1 && "${PROBE}/u5a")" && [[ ${out} == "${ref}" ]] && ok="${ok} gcc-lto"
+	[[ -n ${ref} ]] && out="$("${L}" -std=c++26 -O2 -flto=thin -fuse-ld=lld "${PROBE}/bench.cpp" -o "${PROBE}/u5b" 2>&1 && "${PROBE}/u5b")" && [[ ${out} == "${ref}" ]] && ok="${ok} clang-thinlto"
+	[[ -n ${ref} ]] && "${G}" -std=c++26 -O2 -fprofile-generate="${PROBE}" "${PROBE}/bench.cpp" -o "${PROBE}/u5g" >/dev/null 2>&1 &&
+		"${PROBE}/u5g" >/dev/null &&
+		out="$("${G}" -std=c++26 -O2 -fprofile-use="${PROBE}" -Werror=missing-profile "${PROBE}/bench.cpp" -o "${PROBE}/u5g" 2>&1 && "${PROBE}/u5g")" &&
+		[[ ${out} == "${ref}" ]] &&
+		ok="${ok} gcc-pgo"
+	[[ -n ${ref} ]] && "${L}" -std=c++26 -O2 -fprofile-generate "${PROBE}/bench.cpp" -o "${PROBE}/u5c" >/dev/null 2>&1 &&
+		LLVM_PROFILE_FILE="${PROBE}/u5.profraw" "${PROBE}/u5c" >/dev/null &&
+		llvm-profdata-23 merge -o "${PROBE}/u5.profdata" "${PROBE}/u5.profraw" &&
+		out="$("${L}" -std=c++26 -O2 -fprofile-use="${PROBE}/u5.profdata" "${PROBE}/bench.cpp" -o "${PROBE}/u5d" 2>&1 && "${PROBE}/u5d")" &&
+		[[ ${out} == "${ref}" ]] &&
+		ok="${ok} clang-pgo"
+	[[ ${ok} == " gcc-lto clang-thinlto gcc-pgo clang-pgo" ]] &&
+		res U5 PASS "LTO + PGO match ref output:${ok}" ||
+		res U5 FAIL "passed:${ok:- none}"
+fi
+
+# --- V. Container runtime -----------------------------------------------------
+if want V1; then
+	cm="$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || true)"
+	mm="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || true)"
+	n="$(nproc)"
+	[[ ${cm} == "max "* && ${mm} == "max" && -n ${HOST_THREADS} && ${n} == "${HOST_THREADS}" ]] &&
+		res V1 PASS "cpu.max '${cm}', memory.max ${mm}, nproc ${n} = host ${HOST_THREADS} ${HK}" ||
+		res V1 FAIL "cpu.max '${cm}', memory.max '${mm}', nproc ${n}, host ${HOST_THREADS:-unknown} ${HK}"
+fi
+
+if want V2; then
+	cb="$(awk '/^CapBnd/ {print $2}' /proc/self/status)"
+	sc="$(awk '/^Seccomp:/ {print $2}' /proc/self/status)"
+	env_c="$(printenv container 2>/dev/null || true)"
+	perf_caps="$(getcap /usr/bin/perf 2>/dev/null || true)"
+	perfmon=$(((16#${cb} >> 38) & 1))
+	ptrace=$(((16#${cb} >> 19) & 1))
+	sysadmin=$(((16#${cb} >> 21) & 1))
+	aslr=no
+	[[ "$(setarch "${ARCH}" -R cat /proc/self/personality 2>/dev/null || true)" == "00040000" ]] && aslr=yes
+	if [[ ${perfmon} == "1" && ${ptrace} == "1" && ${sysadmin} == "0" && ${sc} == "0" && ${aslr} == "yes" && ${env_c} == "docker" && ${perf_caps} == *cap_perfmon* && ${perf_caps} == *cap_sys_ptrace* && ${perf_caps} == *=ep* ]]; then
+		res V2 PASS "CapBnd=${cb} (PERFMON+SYS_PTRACE, SYS_ADMIN=0); ${perf_caps}; seccomp=0 (unconfined); ASLR-off=yes; container=docker ${HK}"
+	else
+		res V2 FAIL "CapBnd=${cb} (perfmon=${perfmon}, ptrace=${ptrace}, sys_admin=${sysadmin}); perf_caps=${perf_caps:-none}; seccomp=${sc}; aslr=${aslr}; container=${env_c} ${HK}"
+	fi
+fi
+
+if want V3; then
+	cg="$(awk -F: '$1 == 0 {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)"
+	pm=max
+	at="none set"
+	p="/sys/fs/cgroup${cg%/}"
+	while :; do
+		if [[ -r "${p}/pids.max" ]]; then
+			v="$(cat "${p}/pids.max")"
+			if [[ ${v} != "max" ]] && [[ ${pm} == "max" || ${v} -lt ${pm} ]]; then
+				pm="${v}"
+				at="${p#/sys/fs/cgroup}"
+				at="${at:-/}"
+			fi
+		fi
+		[[ ${p} == "/sys/fs/cgroup" ]] && break
+		p="${p%/*}"
+	done
+	ok=no
+	[[ ${pm} == "max" || ${pm} -ge 32768 ]] && ok=yes
+	[[ -n ${cg} ]] || ok=no
+	ev="pids.max ${pm} (${at}); nofile $(ulimit -n); /dev/shm $(df -h /dev/shm | awk 'NR==2 {print $2}')"
+	[[ ${ok} == "yes" ]] && res V3 PASS "${ev} ${HK}" || res V3 FAIL "${ev} ${HK}"
+fi
+
+if want V4; then
+	fs="$(stat -fc %T "${BUILD_DIR}" 2>/dev/null || true)"
+	if [[ -d ${BUILD_DIR} && -w ${BUILD_DIR} && ${fs} != overlay* ]]; then
+		V4_TMP="$(mktemp -d "${BUILD_DIR}/.v4_cm.XXXXXX" 2>/dev/null || true)"
+		out=""
+		m_rc=1
+		if [[ -n ${V4_TMP} && -d ${V4_TMP} ]]; then
+			if cmake -S "${PROBE}/cmake" -B "${V4_TMP}/build" -G Ninja -DCMAKE_CXX_COMPILER="${G}" >"${V4_TMP}/build.log" 2>&1 &&
+				cmake --build "${V4_TMP}/build" >>"${V4_TMP}/build.log" 2>&1; then
+				m_rc=0
+				out="$("${V4_TMP}/build/m" 2>&1)" || m_rc=$?
+			fi
+			rm -rf "${V4_TMP}"
+			V4_TMP=""
+		fi
+		[[ ${m_rc} -eq 0 && ${out} == *"import std ok"* ]] &&
+			res V4 PASS "BUILD_DIR ${BUILD_DIR} on ${fs} (non-overlayfs), writable, CMake build ok" ||
+			res V4 FAIL "BUILD_DIR ${BUILD_DIR} (${fs}) CMake probe failed (rc=${m_rc})"
+	else
+		res V4 FAIL "BUILD_DIR '${BUILD_DIR}' fs='${fs:-missing}' writable=$([[ -w ${BUILD_DIR} ]] && echo yes || echo no)"
+	fi
+fi
+
+total=$((pass_cnt + fail_cnt + na_cnt))
+printf 'SUMMARY pass=%d fail=%d na=%d total=%d\n' "${pass_cnt}" "${fail_cnt}" "${na_cnt}" "${total}"
+
+json_rc=0
+if [[ -n ${json_out} ]]; then
+	python3 -I -B - "${results_jsonl}" "${json_out}" "${pass_cnt}" "${fail_cnt}" "${na_cnt}" "${ARCH}" "${IMAGE_BASE}" <<'PY' || json_rc=$?
+import json, sys
+from pathlib import Path
+
+rows = []
+with open(sys.argv[1], encoding="utf-8", errors="replace", newline="\n") as fh:
+	for raw in fh:
+		raw = raw.removesuffix("\n")
+		if not raw:
+			continue
+		cid, st, ev = raw.split("\t", 2)
+		rows.append({"id": cid, "status": st, "evidence": ev})
+payload = {
+	"arch": sys.argv[6],
+	"base_digest": sys.argv[7],
+	"pass": int(sys.argv[3]),
+	"fail": int(sys.argv[4]),
+	"na": int(sys.argv[5]),
+	"checks": rows,
+}
+Path(sys.argv[2]).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+PY
+fi
+
+[[ ${json_rc} -eq 0 && ${total} -gt 0 && ${fail_cnt} -eq 0 ]]

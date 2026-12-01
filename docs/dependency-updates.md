@@ -102,11 +102,13 @@ re-add a rule the preset covers; change the preset instead.
 Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables below) — under
 `[bootstrap.packages]` in a `config.container*.toml` file.
 
-- LLVM packages (`clang*`, `lld*`, `llvm*`, `lldb*`, ...) resolve against
-  `apt.llvm.org` (SHA256 `InRelease`) and update today. The suite is
-  `resolute`; switch it to `stonking` when apt.llvm.org publishes it. That
-  suite is a nightly snapshot (versions like `1:24~++2026...`), so expect a PR
-  per day per pin and old pinned versions disappearing from the index.
+- LLVM 23 packages (`clang-23*`, `lld-23`, `llvm-23*`, `lldb-23`, `bolt-23`,
+  `libc++-23-dev`, `libfuzzer-23-dev`, `python3-lldb-23`, ...) resolve against
+  `apt.llvm.org` (SHA256 `InRelease`) under suite `llvm-toolchain-resolute-23`
+  (switch to `stonking` once `apt.llvm.org` publishes it) and update today as
+  one grouped `llvm-23` PR so lockstep `(= version)` dependencies bump together.
+  That suite is a daily snapshot (versions like `1:23.1.7~++2026...`), and old
+  pinned versions disappear from the index after snapshot rotation.
 - Ubuntu archive pins are skipped (`enabled: false` for the `deb` datasource) because
   the Ubuntu 26.10 archive `InRelease` is SHA512-only and the `deb` datasource
   cannot validate it yet
