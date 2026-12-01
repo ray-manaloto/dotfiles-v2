@@ -96,4 +96,4 @@ class WatchedIssues(BaseModel):
         frozen=True,
     )
     field_schema: Annotated[StrictStr, Field(alias="$schema", min_length=1)]
-    entries: Annotated[list[WatchedIssue], Field(min_length=1)]
+    entries: list[WatchedIssue]

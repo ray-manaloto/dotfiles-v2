@@ -127,3 +127,38 @@ def test_oldest_release_with(
 
     monkeypatch.setattr(dw, "_gh", fake_gh)
     assert dw._oldest_release_with("o/r", "abc") == expected
+
+
+def test_empty_registry_is_valid_and_handled(tmp_path: Path) -> None:
+    """Dropping the last entry after its workaround is removed must leave a valid registry."""
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    asset = tmp_path / dw.ASSET
+    asset.parent.mkdir(parents=True)
+    asset.write_text(json.dumps({"$schema": "x", "entries": []}))
+
+    sys.path.insert(0, str(root / "unix/home/.config/mise/lib"))
+    try:
+        from dotfiles_py.generated.watched_issues_schema import WatchedIssues
+
+        assert WatchedIssues.model_validate_json(asset.read_text()).entries == []
+    finally:
+        sys.path.remove(str(root / "unix/home/.config/mise/lib"))
+
+    assert dw.stale_entries(tmp_path) == []
+    assert dw.main(["--repo", str(tmp_path)]) == 0
+
+    spec = importlib.util.spec_from_file_location(
+        "doctor_checks", root / "tasks/py/doctor_checks.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    dc = importlib.util.module_from_spec(spec)
+    sys.modules["doctor_checks"] = dc
+    spec.loader.exec_module(dc)
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / "tasks/py/deps_watch.py").write_text(
+        (root / "tasks/py/deps_watch.py").read_text()
+    )
+    assert dc.check_stale_workaround(tmp_path)[0] == []
