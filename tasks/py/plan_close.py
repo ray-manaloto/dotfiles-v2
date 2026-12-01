@@ -15,7 +15,7 @@ Rules:
   left as it is and reported.
 - Idempotent: a closed plan is not rewritten, and the landing line is appended once.
 
-Stdlib only; keep Python 3.9 syntax so a system `python3 -I -B` can run it.
+Stdlib only; runs under the mise-managed `python3 -I -B` (repo Python syntax).
 """
 
 from __future__ import annotations
@@ -143,6 +143,8 @@ def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> list:
         run_script(scripts / "phase-status.sh", root, plan_id, str(number), "complete")
         changed = True
     progress = plan_dir / "progress.md"
+    if progress.is_symlink():
+        raise SystemExit(f"plan_close: {progress} is a symlink; not writing through it")
     existing = progress.read_text(encoding="utf-8") if progress.is_file() else ""
     if landing not in existing.splitlines():
         sep = "" if not existing or existing.endswith("\n") else "\n"
