@@ -171,6 +171,7 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
 def test_container_up_flags_and_recreate_without_privileged() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
     assert "--privileged" not in up_txt
+    assert up_txt.count("--ipc private") == 2
     for needle in (
         '--security-opt "seccomp=${seccomp_profile}"',
         "--cap-add SYS_PTRACE",
@@ -274,6 +275,8 @@ def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
         proc = subprocess.run(
             [
                 "jq",
+                "-L",
+                str(profile.parent),
                 "-e",
                 "--argjson",
                 "cuda",

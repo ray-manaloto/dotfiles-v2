@@ -1,10 +1,9 @@
-# Docker stores the profile contents in SecurityOpt, stripping whitespace.
+include "debugger-profile";
 .Privileged == false
 and ((.PidMode // "") == "" and (.UsernsMode // "") == "" and ((.IpcMode // "") | . == "" or . == "private"))
 and ((.CapAdd // [] | map(ltrimstr("CAP_")) | sort) == ["PERFMON", "SYS_PTRACE"])
 and ((.CapDrop // []) == [] and (.Devices // []) == [] and (.DeviceCgroupRules // []) == [])
-and (.SecurityOpt | length == 1)
-and ([.SecurityOpt[]? | select(startswith("seccomp=")) | ltrimstr("seccomp=") | try fromjson catch null] == $profile)
+and matches_debugger_profile($profile)
 and ((.DeviceRequests // []) |
   if $cuda then
     length == 1 and .[0].DeviceIDs == ["0"] and .[0].Count == 0

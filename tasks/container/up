@@ -166,7 +166,7 @@ needs_recreate() {
 	have_image="$("${dcmd[@]}" container inspect --format '{{.Image}}' "${name}" 2>/dev/null || true)"
 	[[ ${have_image} == "${want_image}" ]] || return 0
 	runtime_matches="$("${dcmd[@]}" container inspect --format '{{json .HostConfig}}' "${name}" |
-		jq -r --argjson cuda "${want_cuda}" --slurpfile profile "${seccomp_profile}" -f "${root}/docker/ubuntu/matches-runtime.jq")" || exit 1
+		jq -L "${root}/docker/ubuntu" -r --argjson cuda "${want_cuda}" --slurpfile profile "${seccomp_profile}" -f "${root}/docker/ubuntu/matches-runtime.jq")" || exit 1
 	have_secrets_src="$("${dcmd[@]}" container inspect --format '{{range .Mounts}}{{if eq .Destination "/run/agent-secrets"}}{{.Source}}{{end}}{{end}}' "${name}" 2>/dev/null || true)"
 	have_board_dst="$("${dcmd[@]}" container inspect --format '{{range .Mounts}}{{if eq .Destination "/home/dev/.config/board"}}{{.Destination}}{{end}}{{end}}' "${name}" 2>/dev/null || true)"
 	have_claude_dst="$("${dcmd[@]}" container inspect --format '{{range .Mounts}}{{if eq .Destination "/home/dev/.claude"}}{{.Destination}}{{end}}{{end}}' "${name}" 2>/dev/null || true)"
@@ -297,6 +297,7 @@ up_pc() {
 		remove_container_for_recreate env "DOCKER_HOST=ssh://${host}" docker || return 1
 		DOCKER_HOST="ssh://${host}" docker run -d \
 			--init \
+			--ipc private \
 			--security-opt "seccomp=${seccomp_profile}" \
 			${gpu_flags[@]+"${gpu_flags[@]}"} \
 			--cap-add SYS_PTRACE \
@@ -369,6 +370,7 @@ up_mac() {
 		remove_container_for_recreate env -u DOCKER_HOST docker --context desktop-linux || return 1
 		env -u DOCKER_HOST docker --context desktop-linux run -d \
 			--init \
+			--ipc private \
 			--security-opt "seccomp=${seccomp_profile}" \
 			--cap-add SYS_PTRACE \
 			--cap-add PERFMON \
