@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#MISE description="D20 lock-step sync: sync and verify mac, pc, both containers and the VM concurrently, with a receipt; --trigger runs it coalesced in the background"
+#USAGE flag "--ref <ref>" default="main" help="Ref every target syncs to"
+#USAGE flag "--targets <list>" help="Comma list of mac,pc,ctr-pc,ctr-mac,vm (default: all five)"
+#USAGE flag "--trigger" help="Background, coalesced, gate-slot-serialised run (what pr:land calls); returns at once"
+#USAGE flag "--status" help="Print the last receipt and the last fully successful one, then exit"
+#USAGE flag "--sha <sha>" help="With --trigger: the landed sha, recorded in the dirty marker"
+# Thin shim over tasks/py/lockstep_sync.py (docs/pr-shipping-protocol.md, "Lock-step sync"). Exit 1 when any target failed.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+py="${root}/tasks/py/lockstep_sync.py"
+if [[ ${usage_status:-false} == "true" ]]; then
+	exec python3 -I -B "${py}" status --root "${root}"
+fi
+if [[ ${usage_trigger:-false} == "true" ]]; then
+	exec python3 -I -B "${py}" trigger --root "${root}" --ref "${usage_ref:-main}" --sha "${usage_sha:-}"
+fi
+args=(--root "${root}" --ref "${usage_ref:-main}")
+[[ -n ${usage_targets:-} ]] && args+=(--targets "${usage_targets}")
+exec python3 -I -B "${py}" run "${args[@]}"

@@ -31,7 +31,7 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 FAKE_GIT = """#!/bin/bash
 # Stale view: the origin lookup fails (silently, exit 1) for the first $STALE_CALLS calls.
 case " $* " in
-*" config --get remote.origin.url "*)
+*" config --local --get remote.origin.url "*)
 	n=$(cat "$FAKE_DIR/git-calls" 2>/dev/null || echo 0)
 	echo $((n + 1)) > "$FAKE_DIR/git-calls"
 	[ "$n" -lt "${STALE_CALLS:-0}" ] && exit 1
@@ -73,7 +73,12 @@ def _exe(path: Path, body: str) -> None:
 
 
 def _run(
-    tmp_path: Path, *, stale_calls: int, bootstrap_fails: bool = False, sha: str | None
+    tmp_path: Path,
+    *,
+    stale_calls: int,
+    bootstrap_fails: bool = False,
+    sha: str | None,
+    not_a_repo: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     ws = tmp_path / "workspace"
     home = tmp_path / "home"
@@ -126,6 +131,12 @@ def _run(
         text=True,
         env=env,
     ).stdout.strip()
+    if not_a_repo:
+        # An unmounted /workspace: no .git, but a global origin that would satisfy a bare lookup.
+        shutil.rmtree(ws / ".git")
+        gcfg = tmp_path / "global.gitconfig"
+        gcfg.write_text('[remote "origin"]\n\turl = https://example.invalid/g.git\n')
+        env["GIT_CONFIG_GLOBAL"] = str(gcfg)
     _exe(bin_dir / "git", FAKE_GIT)
     _exe(bin_dir / "mise", FAKE_MISE)
     _exe(bin_dir / "sleep", FAKE_SLEEP)
@@ -196,3 +207,11 @@ def test_pc_leg_without_expected_sha_only_gates_on_origin(tmp_path: Path) -> Non
     proc, calls = _run(tmp_path, stale_calls=2, sha=None)
     assert proc.returncode == 0, proc.stderr
     assert any(" bootstrap " in f" {c} " for c in calls)
+
+
+def test_non_git_workspace_with_global_origin_is_not_ready(tmp_path: Path) -> None:
+    """An unmounted or non-git /workspace must not pass on a global remote.origin.url."""
+    proc, calls = _run(tmp_path, stale_calls=0, sha=None, not_a_repo=True)
+    assert proc.returncode != 0
+    assert "stale bind-mount view" in proc.stderr
+    assert not any(" bootstrap " in f" {c} " for c in calls)

@@ -1,0 +1,863 @@
+"""D20 lock-step sync: fan-out, fail-closed aggregation, up detection, hold switch, coalescing, doctor.
+
+Every target task is a fake `mise` on PATH that records its calls; nothing real is synced. The fake
+sync tasks wait for their siblings to start (handshake), so a sequential dispatcher fails the test.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from dotfiles_py.generated import LockstepReceipt
+
+REPO = Path(__file__).resolve().parents[1]
+LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
+
+FAKE_MISE = """#!/bin/bash
+# fake mise: `-C DIR run TASK ARGS...` or `-C DIR dot status`; records every call.
+echo "$*" >> "$FAKE_DIR/calls"
+[ "$3" = dot ] && exit 0
+task="$4"; shift 4
+if [ "$task" = gate:slot ]; then
+  printf '%s\\n' "$@" > "$FAKE_DIR/gate_argv"
+  [ -e "$FAKE_DIR/gate-refuse" ] && exit 75
+  while [ "$1" != -- ]; do shift; done; shift
+  exec "$@"
+fi
+key=""
+case "$task" in
+  pc:sync|pc:up) key=pc ;;
+  vm:sync|vm:up) key=vm ;;
+  container:sync|container:up) [ "$1" = --target ] && key="ctr-$2" ;;
+  env:doctor) exit 0 ;;
+  *) exit 0 ;;
+esac
+case "$task" in *:up) exit 0 ;; esac
+: > "$FAKE_DIR/started-$key"
+if [ -n "$FAKE_HANDSHAKE" ]; then
+  for _ in $(seq 1 200); do
+    n=$(ls "$FAKE_DIR" | grep -c '^started-')
+    [ "$n" -ge "$FAKE_HANDSHAKE" ] && break
+    sleep 0.05
+  done
+  [ "$n" -ge "$FAKE_HANDSHAKE" ] || { echo "no siblings started ($key)" >&2; exit 99; }
+fi
+while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
+if [ -e "$FAKE_DIR/advance" ] && mkdir "$FAKE_DIR/advanced" 2>/dev/null; then
+  git -C "$FAKE_ROOT" -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m landed-mid-run
+  git -C "$FAKE_ROOT" update-ref refs/remotes/origin/main HEAD
+fi
+if [ -e "$FAKE_DIR/floor-$key" ]; then rm "$FAKE_DIR/floor-$key"; exit 5; fi
+[ -e "$FAKE_DIR/rc-$key" ] && exit "$(cat "$FAKE_DIR/rc-$key")"
+exit 0
+"""
+
+
+FAKE_GH = """#!/bin/bash
+# fake gh: the ci.yml push-run lookup only. State from $FAKE_DIR/ci-<sha> or ci-state (default success).
+echo "gh $*" >> "$FAKE_DIR/gh_calls"
+sha=$(printf '%s' "$*" | sed -n 's/.*head_sha=\\([0-9a-f]*\\).*/\\1/p')
+st=$(cat "$FAKE_DIR/ci-$sha" 2>/dev/null || cat "$FAKE_DIR/ci-state" 2>/dev/null || echo success)
+run() { echo "{\\"workflow_runs\\":[{\\"id\\":5,\\"head_sha\\":\\"$sha\\",\\"status\\":\\"$1\\",\\"conclusion\\":$2}]}"; }
+case "$st" in
+  success) run completed '"success"' ;;
+  red) run completed '"failure"' ;;
+  cancelled) run completed '"cancelled"' ;;
+  running) run in_progress null ;;
+  none) echo '{"workflow_runs":[]}' ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def git(cwd: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.check_output(
+        ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
+        cwd=cwd,
+        env=env,
+        text=True,
+    ).strip()
+
+
+class Env:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.root = tmp / "root"
+        self.fake = tmp / "fake"
+        self.state = tmp / "state"
+        self.home = tmp / "home"
+        bindir = tmp / "bin"
+        for d in (self.root, self.fake, self.home, bindir):
+            d.mkdir()
+        mise = bindir / "mise"
+        mise.write_text(FAKE_MISE, encoding="utf-8")
+        mise.chmod(0o755)
+        gh = bindir / "gh"
+        gh.write_text(FAKE_GH, encoding="utf-8")
+        gh.chmod(0o755)
+        plugins = self.root / "unix/home/.config/mise/lib/reviewer_plugins.py"
+        plugins.parent.mkdir(parents=True)
+        plugins.write_text(
+            "import os, pathlib\npathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n",
+            encoding="utf-8",
+        )
+        (self.root / "docker/ubuntu").mkdir(parents=True)
+        self.set_pin("2026.12.0")
+        self.env = {
+            **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(self.home),
+            "XDG_STATE_HOME": str(self.state),
+            "FAKE_DIR": str(self.fake),
+            "FAKE_ROOT": str(self.root),
+            "DOTFILES_GATE_SLOTS_DIR": str(tmp / "no-slots"),
+            "DOTFILES_LOCKSTEP_CI_POLL": "0.1",
+            "DOTFILES_LOCKSTEP_CI_TIMEOUT": "30",
+        }
+        for var in ("DOTFILES_LOCKSTEP_HOLD", "DOTFILES_DOCTOR_SCOPE", "CI"):
+            self.env.pop(var, None)
+
+    def set_pin(self, version: str) -> None:
+        (self.root / "docker/ubuntu/Dockerfile").write_text(
+            f"FROM ghcr.io/jdx/mise:{version}@sha256:abc AS mise\n", encoding="utf-8"
+        )
+        if not (self.root / ".git").exists():
+            git(self.root, "init", "-q", "-b", "main")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", f"pin {version}")
+        git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def run(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        env = {**self.env, **extra}
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(LOCKSTEP),
+                *args,
+                "--root",
+                str(self.root),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+
+    def calls(self) -> list[str]:
+        path = self.fake / "calls"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def last(self, name: str = "last") -> dict:
+        return json.loads(
+            (self.state / "dotfiles-v2/lockstep" / f"{name}.json").read_text(
+                encoding="utf-8"
+            )
+        )
+
+    def idle(self, timeout: float = 60.0) -> None:
+        """Wait until no runner holds the lock and nothing is dirty."""
+        lock = self.state / "dotfiles-v2/lockstep/runner.lock"
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if lock.exists():
+                fd = os.open(lock, os.O_RDWR)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if not any(
+                        (lock.parent / n).exists() for n in ("dirty", "dirty.claimed")
+                    ):
+                        return
+                except BlockingIOError:
+                    pass
+                finally:
+                    os.close(fd)
+            time.sleep(0.1)
+        raise AssertionError("runner never went idle")
+
+
+@pytest.fixture
+def lk(tmp_path: Path) -> Env:
+    return Env(tmp_path)
+
+
+def test_fans_out_concurrently_and_writes_a_valid_receipt(lk: Env) -> None:
+    # pc, ctr-pc, ctr-mac and vm each wait for the other three: only a concurrent dispatcher passes.
+    proc = lk.run("run", FAKE_HANDSHAKE="4")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "ok"
+    assert {t: r["status"] for t, r in receipt["targets"].items()} == dict.fromkeys(
+        ("mac", "pc", "ctr-pc", "ctr-mac", "vm"), "ok"
+    )
+    assert receipt["sha"] == git(lk.root, "rev-parse", "origin/main")
+    assert lk.last("last-success")["run_id"] == receipt["run_id"]
+    calls = lk.calls()
+    for token in (
+        "env:doctor --target pc-host",
+        "env:doctor --target vm",
+        "dot status",
+    ):
+        assert any(token in c for c in calls), token
+    assert (lk.fake / "plugins").exists()
+    assert "=== sync:all [pc] ok" in proc.stdout  # per-target buffered output
+    assert not any(" pc:up" in c for c in calls)  # pin unchanged: no up
+
+
+def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:
+    (lk.fake / "rc-vm").write_text("3")
+    proc = lk.run("run")
+    assert proc.returncode == 1, proc.stdout
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "failed"
+    assert receipt["targets"]["vm"]["status"] == "failed"
+    assert receipt["targets"]["vm"]["rc"] == 3
+    assert receipt["targets"]["pc"]["status"] == "ok"
+    assert not any(
+        "env:doctor --target vm" in c for c in lk.calls()
+    )  # no verify after a failed sync
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+    doctor = lk.run("doctor")
+    assert doctor.returncode == 0  # warn-only
+    assert f"for sha {receipt['sha'][:12]} failed on vm" in doctor.stdout
+
+
+def test_lost_leaf_is_a_failure(lk: Env) -> None:
+    (lk.root / "unix/home/.config/mise/lib/reviewer_plugins.py").write_text(
+        "raise SystemExit(7)\n"
+    )
+    proc = lk.run("run")
+    assert proc.returncode == 1
+    assert lk.last()["targets"]["mac"]["rc"] == 7
+
+
+def test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit(lk: Env) -> None:
+    assert lk.run("run").returncode == 0
+    lk.set_pin("2026.12.1")
+    (lk.fake / "calls").unlink()
+    assert lk.run("run").returncode == 0
+    pc = [c for c in lk.calls() if c.endswith(("pc:up", "pc:sync"))]
+    assert [c.split()[-1] for c in pc] == ["pc:up", "pc:sync"]
+    assert any("container:up --target mac" in c for c in lk.calls())
+    assert lk.last()["targets"]["pc"]["up_ran"] is True
+    # Same pin again: no up. A guest below the floor exits 5: up once, then the sync is retried.
+    (lk.fake / "calls").unlink()
+    (lk.fake / "floor-vm").write_text("")
+    assert lk.run("run").returncode == 0
+    vm = [c.split()[3] for c in lk.calls() if " vm:" in c]
+    assert vm == ["vm:sync", "vm:up", "vm:sync"]
+
+
+@pytest.mark.parametrize("how", ["file", "env", "file-json"])
+def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) -> None:
+    extra: dict[str, str] = {}
+    if how == "env":
+        extra["DOTFILES_LOCKSTEP_HOLD"] = "1"
+    else:
+        hold = lk.state / "dotfiles-v2/lockstep/hold"
+        hold.parent.mkdir(parents=True)
+        hold.write_text(
+            ""
+            if how == "file"
+            else json.dumps({"targets": ["pc", "ctr-pc"], "reason": "wave-1b"})
+        )
+    proc = lk.run("run", **extra)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "partial"
+    assert receipt["targets"]["pc"]["status"] == "held"
+    assert (
+        receipt["targets"]["ctr-pc"]["status"] == "held"
+    )  # it drives docker on the pc host
+    assert all(
+        receipt["targets"][t]["status"] == "ok" for t in ("mac", "ctr-mac", "vm")
+    )
+    assert not any("pc:sync" in c or "pc:up" in c or "pc-host" in c for c in lk.calls())
+    assert "WARNING partial sync" in proc.stdout
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+    assert "HELD" in lk.run("doctor", **extra).stdout
+
+
+def test_hold_task_roundtrip(lk: Env) -> None:
+    assert "not held" in lk.run("hold").stdout
+    assert lk.run("hold", "--on", "--reason", "hub work").returncode == 0
+    assert "HELD" in lk.run("hold").stdout
+    assert lk.run("hold", "--on", "--targets", "bogus").returncode == 2
+    assert lk.run("hold", "--off").returncode == 0
+    assert "not held" in lk.run("hold").stdout
+
+
+def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
+    (lk.fake / "block").write_text("")
+    first = lk.run("trigger", "--sha", "a")
+    assert "started in the background" in first.stdout, first.stdout + first.stderr
+    deadline = time.monotonic() + 30
+    while not (lk.fake / "started-pc").exists():  # sync #1 is running and blocked
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    second = lk.run("trigger", "--sha", "b")
+    third = lk.run("trigger", "--sha", "c")
+    assert "exactly one more will run" in second.stdout
+    assert "exactly one more will run" in third.stdout
+    (lk.fake / "block").unlink()
+    lk.idle()
+    receipts = sorted((lk.state / "dotfiles-v2/lockstep/receipts").glob("*.json"))
+    assert len(receipts) == 2
+    assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 2
+    assert all(json.loads(p.read_text())["trigger"] == "land" for p in receipts)
+    assert lk.last()["gate"].startswith("ungated")
+
+
+def test_doctor_warns_when_the_last_sync_is_behind(lk: Env) -> None:
+    assert (
+        "not applicable" in lk.run("doctor").stdout
+    )  # a host that never ran sync:all stays quiet
+    assert lk.run("hold", "--off").returncode == 0  # creates the state dir
+    assert "no successful all-target" in lk.run("doctor").stdout
+    assert lk.run("run").returncode == 0
+    assert "is current" in lk.run("doctor").stdout
+    for n in range(4):
+        git(lk.root, "commit", "-q", "--allow-empty", "-m", f"merge {n}")
+        git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert "4 merges behind origin/main" in lk.run("doctor").stdout
+    assert "skipped" in lk.run("doctor", DOTFILES_DOCTOR_SCOPE="repo").stdout
+
+
+def _wait_for(path: Path, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        assert time.monotonic() < deadline, path
+        time.sleep(0.05)
+
+
+def test_red_main_ci_skips_the_sync_loudly(lk: Env) -> None:
+    (lk.fake / "ci-state").write_text("red")
+    first = lk.run("trigger", "--sha", "a")
+    assert "started in the background" in first.stdout
+    lk.idle()
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "skipped"
+    assert "main CI red at" in receipt["skipped"]
+    assert receipt["sha"] == git(lk.root, "rev-parse", "origin/main")
+    assert not any(" pc:sync" in c or "dot status" in c for c in lk.calls())
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+    assert "SKIPPED: main CI red" in lk.run("doctor").stdout
+    assert "event=push" in (lk.fake / "gh_calls").read_text()
+
+
+def test_running_ci_is_waited_for_then_synced(lk: Env) -> None:
+    (lk.fake / "ci-state").write_text("running")
+    lk.run("trigger", "--sha", "a")
+    time.sleep(1.0)
+    assert not lk.calls()  # still waiting: nothing synced while CI runs
+    (lk.fake / "ci-state").write_text("success")
+    lk.idle()
+    assert lk.last()["status"] == "ok"
+    assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 1
+
+
+def test_cancelled_ci_waits_for_the_newer_sha(lk: Env) -> None:
+    old = git(lk.root, "rev-parse", "origin/main")
+    (lk.fake / "ci-state").write_text("cancelled")  # the superseded run
+    lk.run("trigger", "--sha", "a")
+    time.sleep(0.6)
+    assert not lk.calls()  # a cancelled run is never synced
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "newer merge")
+    new = git(lk.root, "rev-parse", "HEAD")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (lk.fake / f"ci-{new}").write_text("success")
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "ok" and receipt["sha"] == new != old
+    assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 1
+
+
+def test_ci_wait_times_out_with_a_skipped_receipt(lk: Env) -> None:
+    for state, reason in (("running", "not green"), ("error", "not green")):
+        (lk.fake / "ci-state").write_text(state)
+        lk.run("trigger", "--sha", "a", DOTFILES_LOCKSTEP_CI_TIMEOUT="0.5")
+        lk.idle()
+        receipt = lk.last()
+        assert receipt["status"] == "skipped" and reason in receipt["skipped"]
+    assert not lk.calls()
+
+
+def test_receipt_records_how_main_ci_was_handled(lk: Env) -> None:
+    (lk.fake / "ci-state").write_text("red")
+    lk.run(
+        "trigger", "--sha", "a", DOTFILES_LOCKSTEP_REQUIRE_CI="0"
+    )  # bypass: red CI is not consulted
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "ok" and receipt["ci_gate"].startswith("bypassed")
+    assert not (lk.fake / "gh_calls").exists()
+    (lk.fake / "ci-state").write_text("success")
+    lk.run("trigger", "--sha", "b")
+    lk.idle()
+    assert lk.last()["ci_gate"].startswith("verified")
+    assert lk.run("run").returncode == 0
+    assert lk.last()["ci_gate"].startswith("not-checked")
+
+
+def test_run_refuses_a_sha_that_is_no_longer_the_tip(lk: Env) -> None:
+    old = git(lk.root, "rev-parse", "origin/main")
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "newer")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    proc = lk.run("run", "--sha", old)
+    assert proc.returncode == 76 and "moved" in proc.stderr
+    assert not lk.calls()
+    assert not (lk.state / "dotfiles-v2/lockstep/last.json").exists()
+    assert (
+        lk.run("run", "--sha", git(lk.root, "rev-parse", "origin/main")).returncode == 0
+    )
+
+
+def test_a_land_during_the_ci_wait_regates_the_newest_sha(lk: Env) -> None:
+    (lk.fake / "ci-state").write_text("running")
+    lk.run("trigger", "--sha", "a")
+    time.sleep(0.5)
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "newer")
+    new = git(lk.root, "rev-parse", "HEAD")
+    (lk.fake / f"ci-{new}").write_text("success")
+    # pr:land marks dirty first, then the ref moves: the waiting runner must drop the old wait.
+    lk.run("trigger", "--sha", new)
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lk.idle()
+    assert lk.last()["sha"] == new and lk.last()["status"] == "ok"
+    assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 1
+
+
+def test_subset_and_empty_runs_never_count_as_the_last_all_target_sync(lk: Env) -> None:
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert lk.last()["status"] == "ok"
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+    assert lk.run("run", "--targets", ",").returncode == 2
+
+
+def test_malformed_hold_files_hold_pc_and_never_crash(lk: Env) -> None:
+    hold = lk.state / "dotfiles-v2/lockstep/hold"
+    hold.parent.mkdir(parents=True)
+    hold.write_text(json.dumps({"targets": None, "reason": "x"}))
+    assert lk.run("hold").stdout.count("pc") >= 1
+    hold.unlink()
+    hold.mkdir()  # unreadable as a file
+    assert "HELD" in lk.run("hold").stdout
+    assert lk.run("doctor").returncode == 0
+
+
+def test_doctor_flags_a_pending_marker_without_a_runner(lk: Env) -> None:
+    state = lk.state / "dotfiles-v2/lockstep"
+    state.mkdir(parents=True)
+    (state / "dirty").write_text("1 x")
+    assert "no runner is alive" in lk.run("doctor").stdout
+
+
+def test_a_runner_crash_is_recorded_not_silent(lk: Env) -> None:
+    proc = lk.run("trigger", "--sha", "a", DOTFILES_LOCKSTEP_CI_POLL="not-a-float")
+    assert "started in the background" in proc.stdout
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "failed" and "runner crashed" in receipt["error"]
+
+
+def test_the_sync_runs_under_gate_slot_with_argv_elements(lk: Env) -> None:
+    (lk.root / "tasks/gate").mkdir(parents=True)
+    (lk.root / "tasks/gate/slot").write_text("#!/bin/sh\n")
+    lk.run("trigger", "--sha", "a")
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "ok" and receipt["gate"] == "slot"
+    argv = (lk.fake / "gate_argv").read_text().split("\n")
+    assert argv[:3] == [
+        "--label",
+        "lockstep-sync",
+        "--",
+    ]  # task args reach gate:slot as separate elements
+    assert argv[3] == sys.executable and "run" in argv and "--sha" in argv
+
+
+def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
+    (lk.root / "tasks/gate").mkdir(parents=True)
+    (lk.root / "tasks/gate/slot").write_text("#!/bin/sh\n")
+    (lk.fake / "gate-refuse").write_text("")
+    lk.run("trigger", "--sha", "a")
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "failed" and "did not run (rc=75)" in receipt["error"]
+
+
+def test_a_packslip_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
+    (lk.root / "tasks/vm").mkdir(parents=True)
+    (lk.root / "tasks/vm/up").write_text('PACKSLIP_VER="v1"\n')
+    git(lk.root, "add", "tasks/vm/up")
+    git(lk.root, "commit", "-q", "-m", "vm up")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run").returncode == 0
+    (lk.root / "tasks/vm/up").write_text('PACKSLIP_VER="v2"\n')
+    git(lk.root, "commit", "-q", "-a", "-m", "bump")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    before = len(lk.calls())
+    assert lk.run("run").returncode == 0
+    assert any("vm:up" in c for c in lk.calls()[before:])
+
+
+def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
+    """The shim must not override the python default (pc, ctr-pc) with its own."""
+    shim = (REPO / "tasks/sync/hold").read_text()
+    assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim
+
+
+def test_a_checkout_head_that_differs_from_origin_is_noted_but_never_regated(
+    lk: Env,
+) -> None:
+    verified = git(lk.root, "rev-parse", "origin/main")
+    git(
+        lk.root,
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "local only",
+    )
+    assert git(lk.root, "rev-parse", "HEAD") != verified
+    assert lk.run("run", "--sha", verified).returncode == 0
+    receipt = lk.last()
+    assert receipt["status"] == "synced-unverified"
+    assert not (
+        lk.state / "dotfiles-v2/lockstep/dirty"
+    ).exists()  # no endless resync loop
+
+
+def test_main_moving_during_the_run_is_recorded_as_synced_unverified(lk: Env) -> None:
+    verified = git(lk.root, "rev-parse", "origin/main")
+    (lk.fake / "advance").write_text("")  # a leaf lands a newer commit while it syncs
+    assert lk.run("run", "--sha", verified).returncode == 0
+    receipt = lk.last()
+    tip = git(lk.root, "rev-parse", "origin/main")
+    assert tip != verified
+    assert receipt["status"] == "synced-unverified"
+    assert receipt["sha"] == verified and receipt["synced_sha"] == tip
+    LockstepReceipt.model_validate(receipt)
+    assert (
+        lk.state / "dotfiles-v2/lockstep/dirty"
+    ).exists()  # the runner will CI-gate the newer tip
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+
+
+def test_a_non_finite_step_timeout_falls_back_to_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_under_test", LOCKSTEP)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    seen: list[float | None] = []
+
+    class FakeProc:
+        pid = 1
+
+        def wait(self, timeout: float | None = None) -> int:
+            seen.append(timeout)
+            return 0
+
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **k: FakeProc())
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STEP_TIMEOUT", "inf")
+    with (tmp_path / "log").open("w") as log:
+        assert mod.run_step(["true"], log, tmp_path) == 0
+    assert seen and seen[0] == float(mod.STEP_TIMEOUT_S)
+
+
+def _load_lockstep():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_pin", LOCKSTEP)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_recover_claim_never_overwrites_a_newer_dirty_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    mod = _load_lockstep()
+    state = mod.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    mod.claimed_path().write_text("old\n")
+    mod.recover_claim()  # nothing newer: the claimed marker is restored
+    assert mod.dirty_path().read_text() == "old\n" and not mod.claimed_path().exists()
+    mod.claimed_path().write_text("stale\n")
+    mod.dirty_path().write_text("newer\n")
+    mod.recover_claim()  # a newer trigger wrote dirty: it is left untouched
+    assert mod.dirty_path().read_text() == "newer\n"
+    assert not mod.claimed_path().exists()  # the stale claim is dropped
+
+
+def test_leaves_receive_the_verified_sha(lk: Env) -> None:
+    verified = git(lk.root, "rev-parse", "origin/main")
+    assert lk.run("run", "--sha", verified).returncode == 0
+    calls = lk.calls()
+    for task in (
+        "pc:sync",
+        "container:sync --target pc",
+        "container:sync --target mac",
+        "vm:sync",
+    ):
+        assert any(task in c and f"--sha {verified}" in c for c in calls), (task, calls)
+    before = len(calls)
+    assert lk.run("run").returncode == 0  # a manual run pins nothing
+    assert not any("--sha" in c for c in lk.calls()[before:] if "sync" in c)
+
+
+PIN_SNIPPET = r"""
+set -euo pipefail
+src=$(awk '/^if \[\[ -d "\$checkout\/.git" \]\]; then$/{p=1} p{print} /^else$/{exit}' "$PC_SYNC")
+checkout="$CHECKOUT"
+eval "${src%else}fi"
+"""
+
+
+def _pin_env(tmp_path: Path) -> tuple[Path, str, str, str]:
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "main")
+    shas = []
+    for i in range(3):
+        git(
+            origin,
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            f"c{i}",
+        )
+        shas.append(git(origin, "rev-parse", "HEAD"))
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "main", str(origin), str(clone)], check=True
+    )
+    git(clone, "reset", "-q", "--hard", shas[0])
+    return clone, shas[0], shas[1], shas[2]
+
+
+def _pc_pin(clone: Path, sha: str) -> subprocess.CompletedProcess[str]:
+    script = tmp = clone.parent / "pin.sh"
+    script.write_text(PIN_SNIPPET, encoding="utf-8")
+    env = {
+        **os.environ,
+        "PC_SYNC": str(REPO / "tasks/pc/sync"),
+        "CHECKOUT": str(clone),
+        "SYNC_SHA": sha,
+    }
+    return subprocess.run(
+        ["bash", str(tmp)], env=env, capture_output=True, text=True, check=False
+    )
+
+
+def test_pc_sync_lands_on_the_exact_sha_even_when_origin_moved_ahead(
+    tmp_path: Path,
+) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    res = _pc_pin(clone, c1)
+    assert res.returncode == 0, res.stderr
+    assert git(clone, "rev-parse", "HEAD") == c1 != c2  # origin/main is at c2
+
+
+def test_pc_sync_fails_closed_on_an_unknown_sha(tmp_path: Path) -> None:
+    clone, c0, _c1, _c2 = _pin_env(tmp_path)
+    res = _pc_pin(clone, "f" * 40)
+    assert res.returncode == 3 and "not on origin/main" in res.stderr
+    assert git(clone, "rev-parse", "HEAD") == c0
+
+
+def test_pc_sync_stays_put_when_a_prior_up_already_passed_the_pin(
+    tmp_path: Path,
+) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    git(clone, "fetch", "-q", "origin")
+    git(clone, "reset", "-q", "--hard", c2)
+    res = _pc_pin(clone, c1)  # HEAD (c2) contains the pin: no rewind, no failure
+    assert res.returncode == 0, res.stderr
+    assert git(clone, "rev-parse", "HEAD") == c2
+
+
+def test_pc_sync_refuses_a_checkout_with_unpushed_commits_past_the_pin(
+    tmp_path: Path,
+) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    git(clone, "fetch", "-q", "origin")
+    git(clone, "reset", "-q", "--hard", c2)
+    git(
+        clone,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "local",
+    )
+    local = git(clone, "rev-parse", "HEAD")
+    res = _pc_pin(
+        clone, c1
+    )  # HEAD holds a commit that is not on origin/main: never verified
+    assert res.returncode == 3 and "not an ancestor" in res.stderr
+    assert git(clone, "rev-parse", "HEAD") == local
+
+
+def _slice(path: str, start: str, end: str) -> str:
+    """The shipped script text from the first line starting `start` to the next line equal to `end`."""
+    lines = (REPO / path).read_text(encoding="utf-8").splitlines()
+    i = next(n for n, line in enumerate(lines) if line.startswith(start))
+    j = next(n for n in range(i + 1, len(lines)) if lines[n] == end)
+    return "\n".join(lines[i : j + 1]) + "\n"
+
+
+def _bash(tmp_path: Path, body: str, **env: str) -> subprocess.CompletedProcess[str]:
+    script = tmp_path / f"probe{len(list(tmp_path.glob('probe*.sh')))}.sh"
+    script.write_text("set -euo pipefail\n" + body, encoding="utf-8")
+    return subprocess.run(
+        ["bash", str(script)],
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _vm_guest(
+    tmp_path: Path, clone: Path, sha: str
+) -> subprocess.CompletedProcess[str]:
+    text = (REPO / "tasks/vm/sync").read_text(encoding="utf-8")
+    start = text.index('target="origin/${REF}"')
+    end_marker = 'checkout -q --no-overwrite-ignore -B "${REF}" "${target}"'
+    end = text.index(end_marker, start) + len(end_marker)
+    return _bash(
+        tmp_path,
+        text[start:end] + "\n",
+        co=str(clone),
+        REF="main",
+        SYNC_SHA=sha,
+        ALLOW_REWIND="false",
+    )
+
+
+def test_vm_sync_guest_pins_to_the_exact_sha(tmp_path: Path) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    assert _vm_guest(tmp_path, clone, c1).returncode == 0
+    assert git(clone, "rev-parse", "HEAD") == c1 != c2
+
+
+def test_vm_sync_guest_fails_closed_on_an_unknown_sha(tmp_path: Path) -> None:
+    clone, c0, _c1, _c2 = _pin_env(tmp_path)
+    res = _vm_guest(tmp_path, clone, "f" * 40)
+    assert res.returncode == 3 and "not on origin/main" in res.stderr
+    assert git(clone, "rev-parse", "HEAD") == c0
+
+
+def test_vm_sync_guest_stays_put_on_a_pushed_head_past_the_pin(tmp_path: Path) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    git(clone, "reset", "-q", "--hard", c2)
+    assert _vm_guest(tmp_path, clone, c1).returncode == 0
+    assert git(clone, "rev-parse", "HEAD") == c2
+
+
+def test_vm_sync_guest_refuses_unpushed_commits_past_the_pin(tmp_path: Path) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    git(clone, "reset", "-q", "--hard", c2)
+    git(
+        clone,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "local",
+    )
+    local = git(clone, "rev-parse", "HEAD")
+    res = _vm_guest(tmp_path, clone, c1)
+    assert res.returncode == 3 and "not contained" in res.stderr
+    assert git(clone, "rev-parse", "HEAD") == local
+
+
+def test_pc_sync_fresh_clone_is_pinned_or_fails_closed(tmp_path: Path) -> None:
+    clone, _c0, c1, _c2 = _pin_env(tmp_path)
+    origin = tmp_path / "origin"
+    body = (
+        _slice("tasks/pc/sync", "else", "fi")
+        .replace("else\n", "", 1)
+        .rsplit("fi\n", 1)[0]
+    )
+    fresh = tmp_path / "fresh"
+    env = {"HOME": str(tmp_path / "home"), "repo": str(origin), "checkout": str(fresh)}
+    res = _bash(tmp_path, body, SYNC_SHA=c1, **env)
+    assert res.returncode == 0, res.stderr
+    assert git(fresh, "rev-parse", "HEAD") == c1
+    other = tmp_path / "fresh2"
+    env["checkout"] = str(other)
+    res = _bash(tmp_path, body, SYNC_SHA="f" * 40, **env)
+    assert res.returncode == 3 and "not on origin/main" in res.stderr
+    del clone
+
+
+def test_container_pin_guard_accepts_origin_shas_and_refuses_others(
+    tmp_path: Path,
+) -> None:
+    clone, _c0, c1, _c2 = _pin_env(tmp_path)
+    text = (REPO / "tasks/container/sync").read_text(encoding="utf-8")
+    one = next(line for line in text.splitlines() if line.startswith("pin_target()"))
+    fns = _slice("tasks/container/sync", "pin_guard()", "}")
+    probe = fns + one + '\neval "$(pin_guard "$DIR")"\nprintf "%s" "$(pin_target)"\n'
+    ok = _bash(tmp_path, f"sha={c1}\nref=main\n" + probe, DIR=str(clone))
+    assert ok.returncode == 0 and ok.stdout.endswith(c1), ok.stderr
+    bad = _bash(tmp_path, f"sha={'f' * 40}\nref=main\n" + probe, DIR=str(clone))
+    assert bad.returncode == 3 and "refusing" in bad.stderr
+    none = _bash(tmp_path, "sha=\nref=main\n" + probe, DIR=str(clone))
+    assert none.returncode == 0 and none.stdout.endswith("origin/main")
+
+
+def test_a_malformed_sha_is_rejected_before_any_remote_call(tmp_path: Path) -> None:
+    for task, extra in (
+        ("tasks/pc/sync", {}),
+        ("tasks/container/sync", {"usage_target": "pc"}),
+    ):
+        res = subprocess.run(
+            ["bash", str(REPO / task)],
+            env={**os.environ, "usage_sha": "XYZ", "PATH": "/usr/bin:/bin", **extra},
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 64 and "invalid --sha" in res.stderr, (
+            task,
+            res.stderr,
+        )
