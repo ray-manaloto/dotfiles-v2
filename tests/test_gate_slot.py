@@ -711,7 +711,7 @@ def test_malformed_or_overlong_grant_records_never_bypass(
     fds = [hold_lane(slots, lane) for lane in ("s1", "s2", "s3")]
     try:
         (slots / "bypass-grants.jsonl").write_text(
-            (record % (time.time() + 600) if "%s" in record else record) + "\n"
+            (record.replace("%s", str(time.time() + 600))) + "\n"
         )
         assert gate(slots, 5, "--timeout", "1", "--", "true").returncode == 75
         assert gate(slots, 5, "--status").returncode == 0  # status never crashes on it
@@ -747,3 +747,22 @@ def test_bypassed_gate_advertises_no_lane_and_maps_exec_failure(tmp_path: Path) 
     not_exec.write_text("x")
     not_exec.chmod(0o644)
     assert gate(slots, 5, "--", str(not_exec)).returncode in (126, 127)
+
+
+def test_string_epoch_record_is_skipped_without_crashing_a_later_valid_grant(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    fds = [hold_lane(slots, lane) for lane in ("s1", "s2", "s3")]
+    try:
+        soon = time.time() + 600
+        (slots / "bypass-grants.jsonl").write_text(
+            f'{{"expires_epoch": "{soon}", "expires_at": "x", "reason": "string epoch, ignored"}}\n'
+            f'{{"expires_epoch": {soon}, "expires_at": "y", "reason": "a long enough reason here"}}\n'
+        )
+        res = gate(slots, 5, "--timeout", "1", "--", "true")
+        assert res.returncode == 0 and "until y" in res.stderr
+        assert gate(slots, 5, "--status").returncode == 0
+    finally:
+        for fd in fds:
+            os.close(fd)

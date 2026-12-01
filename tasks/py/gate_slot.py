@@ -211,9 +211,11 @@ def active_grant(base: Path) -> dict | None:
     for line in lines:
         try:
             rec = json.loads(line)
-            exp = float(rec["expires_epoch"])
+            exp = rec["expires_epoch"]
             if not (
-                isinstance(rec["expires_at"], str)
+                isinstance(exp, (int, float))
+                and not isinstance(exp, bool)
+                and isinstance(rec["expires_at"], str)
                 and isinstance(rec["reason"], str)
                 and math.isfinite(exp)
                 and now < exp <= now + GRANT_TTL + 60  # never longer than the 4h grant
@@ -363,7 +365,9 @@ def acquire(base: Path, deadline: float | None, poll: float) -> tuple[str, int]:
                 fd = try_lock(lane_path(base, lane))
                 if fd is None:
                     continue
-                if blocked_reason() is None:
+                sig = signals()
+                reason = blocked_reason(sig)
+                if reason is None:
                     return lane, fd
                 os.close(
                     fd
@@ -565,10 +569,10 @@ def main(argv: list[str] | None = None) -> int:
         append_line(
             base / BYPASS_LOG,
             f"{stamp(time.time())} pid={os.getpid()} who={clean(os.environ.get('PLAN_ID') or args.label or 'unknown', 80)} "
-            f"cmd={clean(os.path.basename(args.cmd[0]))} grant_expires={gnt['expires_at']} reason={clean(gnt['reason'], 120)}",
+            f"cmd={clean(os.path.basename(args.cmd[0]))} grant_expires={clean(gnt['expires_at'], 40)} reason={clean(gnt['reason'], 120)}",
         )
         sys.stderr.write(
-            f"gate:slot: running WITHOUT a lane under a lead bypass grant until {gnt['expires_at']} ({clean(gnt['reason'], 120)})\n"
+            f"gate:slot: running WITHOUT a lane under a lead bypass grant until {clean(gnt['expires_at'], 40)} ({clean(gnt['reason'], 120)})\n"
         )
         exec_gate(args.cmd, None, None)
     max_wait = (
