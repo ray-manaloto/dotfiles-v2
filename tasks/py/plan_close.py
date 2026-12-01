@@ -188,6 +188,9 @@ def main(argv: list) -> int:
         for r in plan_roots(main_root)
         if (r / ".planning" / plan_id / "task_plan.md").is_file()
         and not (r / ".planning" / plan_id).is_symlink()
+        and not (r / ".planning" / plan_id / "task_plan.md").is_symlink()
+        and not (r / ".planning" / plan_id / ".attestation").is_symlink()
+        and (r / ".planning" / plan_id).resolve().is_relative_to(r.resolve())
     ]
     if not roots:
         say(

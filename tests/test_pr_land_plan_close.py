@@ -283,3 +283,16 @@ def test_plan_close_repairs_stale_attestation_on_rerun(tmp_path):
     assert again.returncode == 0, again.stdout + again.stderr
     digest = hashlib.sha256(plan_file.read_bytes()).hexdigest()
     assert attestation.read_text(encoding="utf-8").strip() == digest
+
+
+def test_plan_close_ignores_plan_reached_through_symlinked_planning_dir(tmp_path):
+    scripts = _pwf_scripts()
+    outside = tmp_path / "outside"
+    plan_dir = _make_plan(outside, PLAN_ID, PLAN)
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / ".planning").symlink_to(outside / ".planning")
+    before = {p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()}
+    result = _run_helper(root, PLAN_ID, scripts)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert before == {p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()}
