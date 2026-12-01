@@ -1228,47 +1228,73 @@ def check_tailscale_exposure(
     return errors
 
 
+SERVE_KNOWN_KEYS = frozenset({"TCP", "Web", "AllowFunnel", "Foreground"})
+
+
+def _as_dict(value: Any, what: str, errors: list[str]) -> dict[str, Any]:
+    """Return `value` as a dict; absent/empty is {}, any other type is an unknown-state error."""
+    if value is None or value == {}:
+        return {}
+    if isinstance(value, dict):
+        return value
+    errors.append(
+        f"tailscale serve {what} is {type(value).__name__}: unknown Serve state"
+    )
+    return {}
+
+
 def _collect_serve(
     doc: Mapping[str, Any], proxies: list[str], errors: list[str]
 ) -> None:
-    """Collect every Serve proxy target (top level and Foreground sessions); flag raw TCP forwards."""
-    web = doc.get("Web", {})
-    if isinstance(web, dict):
-        for site in web.values():
-            handlers = site.get("Handlers", {}) if isinstance(site, dict) else {}
-            if isinstance(handlers, dict):
-                for mount, h in handlers.items():
-                    if not isinstance(h, dict):
-                        errors.append(
-                            f"tailscale serve handler {mount!r} is not an object: unknown Serve state"
-                        )
-                        continue
-                    extra = sorted(set(h) - {"Proxy"})
-                    if extra or not h.get("Proxy"):
-                        errors.append(
-                            f"tailscale serve handler {mount!r} exposes {extra or ['no Proxy']}: only a Proxy to the front door is allowed"
-                        )
-                    if h.get("Proxy"):
-                        proxies.append(str(h["Proxy"]))
-    tcp = doc.get("TCP", {})
-    if isinstance(tcp, dict):
-        for port, cfg in tcp.items():
-            if isinstance(cfg, dict) and cfg.get("TCPForward"):
+    """Allowlist the Serve config shape: only Proxy handlers; flag TCP forwards, Services and unknown keys."""
+    for key, value in doc.items():
+        if key not in SERVE_KNOWN_KEYS and value not in (None, {}, [], ""):
+            errors.append(
+                f"tailscale serve config has unexpected key {key!r}: unknown Serve state"
+            )
+    web = _as_dict(doc.get("Web"), "Web", errors)
+    for site in web.values():
+        handlers = _as_dict(
+            _as_dict(site, "Web site", errors).get("Handlers"), "Handlers", errors
+        )
+        for mount, h in handlers.items():
+            if not isinstance(h, dict):
                 errors.append(
-                    f"tailscale serve forwards raw TCP on {port} to {cfg.get('TCPForward')!r}: unexpected exposure"
+                    f"tailscale serve handler {mount!r} is not an object: unknown Serve state"
                 )
-    fg = doc.get("Foreground", {})
-    if isinstance(fg, dict):
-        for sub in fg.values():
-            if isinstance(sub, dict):
-                _collect_serve(sub, proxies, errors)
-                allow = sub.get("AllowFunnel", {})
-                if isinstance(allow, dict):
-                    for host, value in allow.items():
-                        if value is not False:
-                            errors.append(
-                                f"tailscale Funnel is {value!r} for {host} (foreground session): the hub must be tailnet-only"
-                            )
+                continue
+            extra = sorted(set(h) - {"Proxy"})
+            if extra or not h.get("Proxy"):
+                errors.append(
+                    f"tailscale serve handler {mount!r} exposes {extra or ['no Proxy']}: only a Proxy to the front door is allowed"
+                )
+            if h.get("Proxy"):
+                proxies.append(str(h["Proxy"]))
+    tcp = _as_dict(doc.get("TCP"), "TCP", errors)
+    for port, cfg in tcp.items():
+        if not isinstance(cfg, dict) or cfg.get("TCPForward"):
+            errors.append(
+                f"tailscale serve TCP {port} forwards raw TCP or is malformed ({cfg!r}): unexpected exposure"
+            )
+    fg = _as_dict(doc.get("Foreground"), "Foreground", errors)
+    for sub in fg.values():
+        if not isinstance(sub, dict):
+            errors.append(
+                "tailscale serve Foreground session is not an object: unknown Serve state"
+            )
+            continue
+        _collect_serve(sub, proxies, errors)
+        allow = sub.get("AllowFunnel")
+        if allow is not None and not isinstance(allow, dict):
+            errors.append(
+                "tailscale serve Foreground AllowFunnel is not an object: unknown Funnel state"
+            )
+            continue
+        for host, value in (allow or {}).items():
+            if value is not False:
+                errors.append(
+                    f"tailscale Funnel is {value!r} for {host} (foreground session): the hub must be tailnet-only"
+                )
 
 
 def combine_hub_verdict(

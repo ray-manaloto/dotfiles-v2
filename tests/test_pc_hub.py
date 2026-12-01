@@ -2044,6 +2044,15 @@ def test_check_tailscale_exposure_fails_closed_on_funnel_and_unknown_state() -> 
                 "Foreground": {"sess": {"TCP": {"22": {"TCPForward": "127.0.0.1:22"}}}}
             }
         ),
+        _ts_probe(funnel={"Services": {"svc:x": {"TCP": {"443": {"HTTPS": True}}}}}),
+        _ts_probe(serve={"Web": ["not", "a", "dict"]}),
+        _ts_probe(funnel={"Web": {"h:443": {"Handlers": "x"}}}),
+        _ts_probe(funnel={"TCP": {"22": "forward"}}),
+        _ts_probe(funnel={"Foreground": {"sess": {"AllowFunnel": ["h:443"]}}}),
+        _ts_probe(funnel={"Foreground": {"sess": "x"}}),
+        _ts_probe(
+            funnel={"Web": {"h:443": {"Handlers": {"/r": {"Redirect": "http://x"}}}}}
+        ),
     ):
         assert check_tailscale_exposure(bad), bad
     assert check_tailscale_exposure(None)
