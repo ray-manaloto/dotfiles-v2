@@ -55,8 +55,10 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 ## 4. Gates and commits
 
 - `hk check --all`, then read its exit code.
-- `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise doctor project </dev/null`.
-- `MISE_YES=1 mise run py:test </dev/null`.
+- `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise doctor project </dev/null`. Set the scope on this command line
+  only. Never `export` it: an inherited `DOTFILES_DOCTOR_SCOPE=repo` makes `py:test` fail tests that expect host
+  scope (14 false failures in #332).
+- `MISE_YES=1 mise run py:test </dev/null`, in a shell without `DOTFILES_DOCTOR_SCOPE` set.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
   footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
