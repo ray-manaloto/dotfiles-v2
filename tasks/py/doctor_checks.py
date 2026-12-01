@@ -431,7 +431,18 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             (root / sub).mkdir()
         scratch = root / "cfg"
         try:
-            shutil.copytree(cfg_dir, scratch, symlinks=True)
+            shutil.copytree(
+                cfg_dir,
+                scratch,
+                symlinks=True,
+                ignore=shutil.ignore_patterns("apple-bin"),
+            )
+            for entry in scratch.rglob("*"):
+                if entry.is_symlink():
+                    return [
+                        f"mise-lock-fresh: symlink in scratch config: {entry.relative_to(scratch)}"
+                    ]
+            committed_bytes = (scratch / "mise.lock").read_bytes()
         except (OSError, shutil.Error) as exc:  # fmt: skip
             return [f"mise-lock-fresh: cannot copy {cfg_dir} to scratch: {exc}"]
         keep = {
@@ -482,7 +493,6 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             fresh_bytes = (scratch / "mise.lock").read_bytes()
         except OSError:
             return ["mise-lock-fresh: mise lock wrote no mise.lock"]
-    committed_bytes = lock_path.read_bytes()
     if fresh_bytes == committed_bytes:
         return []
     diff = list(

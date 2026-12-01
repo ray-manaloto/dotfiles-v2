@@ -4205,20 +4205,19 @@ def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) ->
     repo = _fresh_repo(tmp_path, _PY_3_13)
     monkeypatch.setenv("MISE_OFFLINE", "1")
     monkeypatch.setenv("MISE_FOO", "leak")
-    seen = tmp_path / "env.txt"
+    monkeypatch.setenv("MISE_GITHUB_TOKEN", "test-sentinel")
     fake = _fake_mise(
         tmp_path,
-        f'env > "{seen}"\ncp mise.lock mise.lock.x && mv mise.lock.x mise.lock\n',
+        """set -eu
+test -z "${MISE_FOO+x}"
+test -z "${MISE_OFFLINE+x}"
+test "$MISE_GITHUB_TOKEN" = test-sentinel
+for dir in "$HOME" "$MISE_DATA_DIR" "$MISE_CONFIG_DIR" "$MISE_GLOBAL_CONFIG_FILE"; do
+    case "$dir" in */mise-lock-fresh-*/*) ;; *) exit 1 ;; esac
+done
+""",
     )
     assert doc_mod.check_mise_lock_fresh(repo, fake) == []
-    env = dict(
-        line.split("=", 1) for line in seen.read_text().splitlines() if "=" in line
-    )
-    assert "MISE_FOO" not in env and "MISE_OFFLINE" not in env
-    live_home = os.path.expanduser("~")
-    for key in ("HOME", "MISE_DATA_DIR", "MISE_CONFIG_DIR", "MISE_GLOBAL_CONFIG_FILE"):
-        assert "mise-lock-fresh-" in env[key], key
-        assert not env[key].startswith(live_home + os.sep + ".config"), key
     failing = _fake_mise(tmp_path, "echo boom >&2\nexit 3\n")
     errors = doc_mod.check_mise_lock_fresh(repo, failing)
     assert errors and "exited 3" in errors[0] and "boom" in errors[0]
@@ -4227,3 +4226,10 @@ def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) ->
     assert doc_mod.check_mise_lock_fresh(repo, no_lock) == [
         "mise-lock-fresh: mise lock wrote no mise.lock"
     ]
+    lock = repo / "unix/home/.config/mise/mise.lock"
+    external = lock.rename(tmp_path / "external.lock")
+    lock.symlink_to(external)
+    assert doc_mod.check_mise_lock_fresh(repo, no_lock) == [
+        "mise-lock-fresh: symlink in scratch config: mise.lock"
+    ]
+    assert external.read_text() == _PY_3_13

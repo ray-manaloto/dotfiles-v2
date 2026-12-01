@@ -84,6 +84,7 @@ jobs:
       - name: Run mise doctor project checks
         env:
           CI: 'true'
+          MISE_GITHUB_TOKEN: ${{ github.token }}
         run: mise doctor project
 
       - name: Run pytest suite
