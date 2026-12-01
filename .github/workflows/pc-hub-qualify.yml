@@ -12,6 +12,7 @@ on:
     paths:
       - docker/pc-hub/**
       - tests/fixtures/otel/**
+      - tasks/hub/backup
       - unix/home/.config/mise/lib/pc_hub/**
       - .github/workflows/pc-hub-qualify.yml
   workflow_dispatch:
@@ -66,7 +67,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/qualify"
           set +e
-          mise -C unix/home/.config/mise exec python -- python3 -I -B tests/fixtures/otel/lgtm_boot.py >"${RUNNER_TEMP}/qualify/report.json"
+          mise -C unix/home/.config/mise exec python -- python3 -I -B "${GITHUB_WORKSPACE}/tests/fixtures/otel/lgtm_boot.py" >"${RUNNER_TEMP}/qualify/report.json"
           rc=$?
           set -e
           # The report holds check names, statuses and bounded log tails only; no secret reaches it.
