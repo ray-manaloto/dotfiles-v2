@@ -40,7 +40,7 @@ fzf = "0.75.0"
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
 "github:DeusData/codebase-memory-mcp" = { version = "0.12.1", os = [
   "macos",
-], minimum_release_age = "0s", platforms = { macos-arm64 = { asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz" }, macos-x64 = { asset_pattern = "codebase-memory-mcp-darwin-amd64.tar.gz" } }, postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] && mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
+], minimum_release_age = "0s", platforms = { macos-arm64 = { asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz" } }, postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.17.2", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
 "github:agent-sh/agnix" = { version = "0.62.0", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
@@ -530,7 +530,7 @@ timeout = "30s"
 [doctor.checks.codebase-memory-mcp-hook-bin]
 description = "The codebase-memory-mcp binary the Claude and Codex hooks call is executable"
 os = "macos"
-run = '''B="$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"; [ -x "$B" ] && "$B" --version >/dev/null 2>&1'''
+run = '''B="$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"; [ -L "$B" ] && [ -x "$B" ] && "$B" --version >/dev/null 2>&1'''
 hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp. A dangling link makes every Codex SubagentStart hook exit 127."
 timeout = "15s"
 

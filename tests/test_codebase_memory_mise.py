@@ -39,7 +39,7 @@ def test_doctor_check_covers_hook_binary() -> None:
     check = _config()["doctor"]["checks"]["codebase-memory-mcp-hook-bin"]
     assert check["os"] == "macos"
     assert HOOK_PATH in check["run"]
-    assert "-x" in check["run"]
+    assert "-L" in check["run"] and "-x" in check["run"]
 
 
 def test_lockfile_pins_macos_arm64_checksum() -> None:
