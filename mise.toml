@@ -620,6 +620,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py landed-plan-open-phases"
 timeout = "60s"
 hint = "Run `mise run pwf:landed-audit` from the main checkout, then `--apply` to close and archive merged-open plans. Details: `mise run doctor:explain landed-plan-open-phases`."
 
+# Warn-only like main-checkout-plan-pin. State comes from `mise run deps:watch --write`.
+[doctor.checks.stale-workaround]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): no watched upstream fix (assets/watched-issues.json) has shipped in a release we pin, so its workaround can be removed"
+run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
+timeout = "30s"
+hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
+
 # Warn-only like main-checkout-plan-pin.
 [doctor.checks.host-dns]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the system resolver answers a stable name within 3s; on failure names the culprit (Tailscale MagicDNS 100.100.100.100) with load average"

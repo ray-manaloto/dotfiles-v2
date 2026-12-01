@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Query upstream issues/PRs this repo works around (gh api, no LLM); --write persists states"
+#USAGE flag "--write" help="Persist state and fixed_in into assets/watched-issues.json"
+#USAGE flag "--json" help="Emit JSON rows"
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/../.." && pwd -P)"
+args=(--repo "${repo_root}")
+[[ ${usage_write:-false} == "true" ]] && args+=(--write)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+exec python3 -I -B "${repo_root}/tasks/py/deps_watch.py" "${args[@]}"
