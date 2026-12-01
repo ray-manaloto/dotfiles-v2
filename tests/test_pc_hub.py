@@ -2373,6 +2373,13 @@ def test_hub_telemetry_fetch_uses_strict_fnox_profile() -> None:
     )
     profile = cfg["profiles"]["hub-telemetry"]
     assert profile["inherits"] == ["doppler-auth"]
+    # --no-defaults drops the imported age-encrypted token, so the pc token file must back doppler-auth.
+    auth = cfg["profiles"]["doppler-auth"]["secrets"]["DOPPLER_TOKEN"]
+    assert auth["provider"] == "pc_doppler_token_file"
+    assert "pc_doppler_token_file" in cfg["providers"]
+    # The unprofiled copies must not drift from the profile.
+    for name, secret in profile["secrets"].items():
+        assert cfg["secrets"][name] == secret
     assert set(profile["secrets"]) == {
         "PC_HUB_OTEL_INGEST_TOKEN",
         "PC_HUB_GRAFANA_ADMIN_PASSWORD",
