@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -32,22 +33,21 @@ def test_pin_has_fix(pinned: str | None, fixed_in: str | None, expected: bool) -
 
 
 @pytest.mark.parametrize(
-    ("state", "pin_text", "fixed_in", "warns"),
+    ("state", "pin_text", "verified", "expect"),
     [
-        ("shipped_in_release", "v = 0.48.0", "v0.49.0", 0),
-        ("shipped_in_release", "v = 0.49.1", "v0.49.0", 1),
-        (
-            "shipped_in_release",
-            "no version here",
-            "v0.49.0",
-            1,
-        ),  # pin regex stopped matching
-        ("ready_to_apply", "v = 0.49.0", "v0.49.0", 1),
-        ("open", "v = 0.48.0", None, 0),
+        ("shipped_in_release", "v = 0.48.0", None, []),
+        ("shipped_in_release", "v = 0.49.1", None, ["refresh needed"]),
+        ("shipped_in_release", "no version here", None, ["no longer matches"]),
+        ("ready_to_apply", "v = 0.49.0", "0.49.0", ["remove the workaround"]),
+        ("ready_to_apply", "v = 0.48.0", "0.49.0", ["refresh needed"]),  # downgraded
+        ("ready_to_apply", "v = 0.50.0", "0.49.0", ["refresh needed"]),  # not proven
+        ("ready_to_apply", "v = 0.49.0", None, ["refresh needed"]),
+        ("ready_to_apply", "no version here", "0.49.0", ["no longer matches"]),
+        ("open", "v = 0.48.0", None, []),
     ],
 )
 def test_stale_entries(
-    tmp_path: Path, state: str, pin_text: str, fixed_in: str | None, warns: int
+    tmp_path: Path, state: str, pin_text: str, verified: str | None, expect: list[str]
 ) -> None:
     (tmp_path / "pin.txt").write_text(pin_text)
     (tmp_path / "wa.sh").write_text("")
@@ -57,9 +57,15 @@ def test_stale_entries(
         "id": "x",
         "upstream": {"repo": "o/r", "number": 1},
         "state": state,
-        "fixed_in": fixed_in,
+        "fixed_in": "v0.49.0",
+        "verified_pin": verified,
         "pin": {"path": "pin.txt", "regex": r"v = ([0-9.]+)"},
         "workarounds": [{"path": "wa.sh", "note": "n"}],
     }
-    asset.write_text(__import__("json").dumps({"entries": [entry]}))
-    assert len(dw.stale_entries(tmp_path)) == warns
+    asset.write_text(json.dumps({"entries": [entry]}))
+    warns = dw.stale_entries(tmp_path)
+    assert len(warns) == len(expect)
+    for warn, needle in zip(warns, expect, strict=True):
+        assert needle in warn
+    if "remove the workaround" not in expect:
+        assert not any("remove the workaround" in w for w in warns)

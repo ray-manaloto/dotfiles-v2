@@ -77,6 +77,10 @@ class WatchedIssue(BaseModel):
     """
     Oldest release tag carrying the fix, written by `deps:watch --write`.
     """
+    verified_pin: StrictStr | None = None
+    """
+    Pinned version for which `deps:watch` proved, via gh compare <merge_sha>...<tag> (ahead or identical), that the pinned release contains the fix. The offline check recommends removal only while the current pin equals it.
+    """
     pin: Pin | None = None
     workarounds: Annotated[list[Workaround], Field(min_length=1)]
 

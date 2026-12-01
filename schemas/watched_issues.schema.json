@@ -77,6 +77,10 @@
           "type": ["string", "null"],
           "description": "Oldest release tag carrying the fix, written by `deps:watch --write`."
         },
+        "verified_pin": {
+          "type": ["string", "null"],
+          "description": "Pinned version for which `deps:watch` proved, via gh compare <merge_sha>...<tag> (ahead or identical), that the pinned release contains the fix. The offline check recommends removal only while the current pin equals it."
+        },
         "pin": { "oneOf": [{ "$ref": "#/$defs/Pin" }, { "type": "null" }] },
         "workarounds": {
           "type": "array",

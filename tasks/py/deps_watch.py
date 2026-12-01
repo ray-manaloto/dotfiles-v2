@@ -66,10 +66,24 @@ def stale_entries(repo_root: Path) -> list[str]:
             out.append(
                 f"{e['id']} ({ref}): fix shipped in {e.get('fixed_in')} and the entry has no pin; check the release in use, then remove the workaround or add a pin"
             )
-        if e["state"] == "ready_to_apply" or pin_has_fix(pinned, e.get("fixed_in")):
-            paths = ", ".join(w["path"] for w in e["workarounds"])
+        verified = e.get("verified_pin")
+        if e["state"] == "ready_to_apply":
+            if pinned is None:
+                pass  # unreadable pin already warned above; never recommend removal
+            elif verified is not None and pinned == verified:
+                paths = ", ".join(w["path"] for w in e["workarounds"])
+                out.append(
+                    f"{e['id']} ({ref}): pinned {pinned} was verified to contain the fix; remove the workaround in {paths}, then drop the entry"
+                )
+            else:
+                out.append(
+                    f"{e['id']} ({ref}): pin is {pinned} but the fix was verified for {verified}; refresh needed, run `mise run deps:watch --write`"
+                )
+        elif e["state"] == "shipped_in_release" and pin_has_fix(
+            pinned, e.get("fixed_in")
+        ):
             out.append(
-                f"{e['id']} ({ref}): fix shipped in {e.get('fixed_in')} and pin is {pinned}; remove the workaround in {paths}, then drop the entry"
+                f"{e['id']} ({ref}): pin {pinned} may carry the fix shipped in {e.get('fixed_in')}; refresh needed, run `mise run deps:watch --write`"
             )
     return out
 
@@ -97,21 +111,39 @@ def _oldest_release_with(repo: str, sha: str) -> str | None:
     return found
 
 
-def evaluate(repo_root: Path, e: dict[str, Any]) -> tuple[str, str | None]:
+def _pinned_contains(repo: str, sha: str, pinned: str) -> bool:
+    """Ancestry proof: the pinned release tag is ahead of (or is) the fix's merge commit."""
+    for tag in (f"v{pinned}", pinned):
+        try:
+            status = _gh(f"repos/{repo}/compare/{sha}...{tag}")["status"]
+        except RuntimeError:
+            continue  # tag spelled differently or missing
+        return status in ("ahead", "identical")
+    return False
+
+
+def evaluate(repo_root: Path, e: dict[str, Any]) -> tuple[str, str | None, str | None]:
+    """Return (state, fixed_in, verified_pin)."""
     repo, num = e["upstream"]["repo"], e["upstream"]["number"]
     issue = _gh(f"repos/{repo}/issues/{num}")
     fix_num = e.get("fix_pr") or (num if issue.get("pull_request") else None)
     if fix_num is None:
-        return ("closed_unreleased" if issue["state"] == "closed" else "open"), None
+        return (
+            ("closed_unreleased" if issue["state"] == "closed" else "open"),
+            None,
+            None,
+        )
     pr = _gh(f"repos/{repo}/pulls/{fix_num}")
     if not pr.get("merged"):
-        return "open", None
-    tag = _oldest_release_with(repo, pr["merge_commit_sha"])
+        return "open", None, None
+    sha = pr["merge_commit_sha"]
+    tag = _oldest_release_with(repo, sha)
     if tag is None:
-        return "closed_unreleased", None
-    if pin_has_fix(pinned_version(repo_root, e.get("pin")), tag):
-        return "ready_to_apply", tag
-    return "shipped_in_release", tag
+        return "closed_unreleased", None, None
+    pinned = pinned_version(repo_root, e.get("pin"))
+    if pinned is not None and _pinned_contains(repo, sha, pinned):
+        return "ready_to_apply", tag, pinned
+    return "shipped_in_release", tag, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -127,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     rows, failed = [], False
     for e in data["entries"]:
         try:
-            state, tag = evaluate(root, e)
+            state, tag, verified = evaluate(root, e)
         except (
             RuntimeError,
             OSError,
@@ -151,17 +183,18 @@ def main(argv: list[str] | None = None) -> int:
                 "was": e["state"],
                 "state": state,
                 "fixed_in": tag,
+                "verified_pin": verified,
                 "pinned": pinned,
             }
         )
-        e["state"], e["fixed_in"] = state, tag
+        e["state"], e["fixed_in"], e["verified_pin"] = state, tag, verified
     if args.json:
         sys.stdout.write(json.dumps(rows, indent=2) + "\n")
     else:
         for r in rows:
             chg = "" if r["was"] == r["state"] else f" (was {r['was']})"
             sys.stdout.write(
-                f"{r['id']:34} {r['upstream']:32} {r['state']}{chg} fixed_in={r['fixed_in']} pinned={r['pinned']}\n"
+                f"{r['id']:34} {r['upstream']:32} {r['state']}{chg} fixed_in={r['fixed_in']} pinned={r['pinned']} verified={r['verified_pin']}\n"
             )
     if args.write and not failed:
         (root / ASSET).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
