@@ -52,7 +52,15 @@ flag "--prune-merged" help="Remove merged wt/* worktrees (sibling dir, clean, PL
 '''
 run = '''
 shipkit_bin="${DOTFILES_SHIPKIT_BIN:-}"
-[ -n "$shipkit_bin" ] || shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
+if [ -n "$shipkit_bin" ]; then
+  case "$shipkit_bin" in /*) ;; *) shipkit_bin="" ;; esac
+  if [ ! -f "$shipkit_bin" ] || [ ! -x "$shipkit_bin" ]; then
+    printf '%s\n' "DOTFILES_SHIPKIT_BIN must be an absolute path to an executable file: ${DOTFILES_SHIPKIT_BIN}" >&2
+    exit 1
+  fi
+else
+  shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
+fi
 if [ ! -x "$shipkit_bin" ]; then
   printf '%s\n' 'worktree:audit requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
   exit 1

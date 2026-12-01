@@ -8,7 +8,14 @@ set -euo pipefail
 # Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
 # DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
 shipkit_bin="${DOTFILES_SHIPKIT_BIN:-}"
-[[ -n ${shipkit_bin} ]] || shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
+if [[ -n ${shipkit_bin} ]]; then
+	[[ ${shipkit_bin} == /* && -f ${shipkit_bin} && -x ${shipkit_bin} ]] || {
+		printf '%s\n' "DOTFILES_SHIPKIT_BIN must be an absolute path to an executable file: ${shipkit_bin}" >&2
+		exit 1
+	}
+else
+	shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
+fi
 [[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'worktree:new requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
 	exit 1
