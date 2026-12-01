@@ -31,14 +31,16 @@ def gh(*arguments: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def gh_json(*arguments: str) -> Any | None:
-    result = gh(*arguments)
+def gh_json(host: str, endpoint: str) -> tuple[Any | None, str]:
+    """Read one REST endpoint. Returns (data, error); error is empty on success."""
+    result = gh("api", "--hostname", host, endpoint)
     if result.returncode != 0:
-        return None
+        detail = (result.stderr.strip().splitlines() or ["no output"])[-1]
+        return None, f"{endpoint}: {detail}"
     try:
-        return json.loads(result.stdout)
+        return json.loads(result.stdout), ""
     except json.JSONDecodeError:
-        return None
+        return None, f"{endpoint}: response is not JSON"
 
 
 def split_repo(value: str) -> tuple[str, str]:
@@ -49,45 +51,78 @@ def split_repo(value: str) -> tuple[str, str]:
     return GITHUB_HOST, value
 
 
+def same_repo_pull(pull: dict[str, Any], name: str, head_sha: str) -> bool:
+    """True for an open pull request in `name` whose head is `head_sha` on that same repository."""
+    if pull.get("state") != "open":
+        return False
+    head = pull.get("head") or {}
+    if head.get("sha") != head_sha:
+        return False
+    wanted = name.lower()
+    base_repo = ((pull.get("base") or {}).get("repo") or {}).get("full_name", "")
+    head_repo = (head.get("repo") or {}).get("full_name", "")
+    return base_repo.lower() == wanted and head_repo.lower() == wanted
+
+
 def select_pull_request(
     run: dict[str, Any],
-    commit_pulls: Callable[[], list[dict[str, Any]]],
-    fetch_pull: Callable[[int], dict[str, Any] | None],
+    commit_pulls: Callable[[], tuple[list[dict[str, Any]], str]],
+    fetch_pull: Callable[[int], tuple[dict[str, Any] | None, str]],
+    name: str,
 ) -> tuple[str | None, str]:
-    """Pick the open pull request whose head is the run's head commit.
+    """Pick the open same-repository pull request whose head is the run's head commit.
 
-    Returns (html_url or None, reason).
+    Fork pull requests are skipped: event streams for them need a different token scope
+    and their runs are not in the base repository. Returns (html_url or None, reason).
     """
     head_sha = run.get("head_sha")
     if not head_sha:
         return None, "run has no head_sha"
     event = run.get("event", "")
 
+    problems: list[str] = []
     candidates: dict[int, dict[str, Any]] = {}
     for stub in run.get("pull_requests") or []:
         number = stub.get("number")
         if isinstance(number, int):
-            pull = fetch_pull(number)
+            pull, error = fetch_pull(number)
             if pull:
                 candidates[number] = pull
-    if not candidates:
-        for pull in commit_pulls():
-            number = pull.get("number")
-            if isinstance(number, int):
-                candidates[number] = pull
+            elif error:
+                problems.append(error)
 
+    def pick() -> tuple[str | None, str]:
+        for number in sorted(candidates):
+            pull = candidates[number]
+            if not same_repo_pull(pull, name, head_sha):
+                continue
+            url = pull.get("html_url")
+            if isinstance(url, str) and url:
+                return url, f"open pull request #{number} has head {head_sha[:12]}"
+        return None, ""
+
+    url, reason = pick()
+    if url:
+        return url, reason
+    # A stale or foreign stub on the run must not hide the PR that really owns the commit.
+    pulls, error = commit_pulls()
+    if error:
+        problems.append(error)
+    for pull in pulls:
+        number = pull.get("number")
+        if isinstance(number, int):
+            candidates.setdefault(number, pull)
+    url, reason = pick()
+    if url:
+        return url, reason
+    if problems:
+        return None, "could not read: " + "; ".join(problems)
     if not candidates:
         return None, f"no pull request found for {event or 'this'} run"
-    for number in sorted(candidates):
-        pull = candidates[number]
-        if pull.get("state") != "open":
-            continue
-        if (pull.get("head") or {}).get("sha") != head_sha:
-            continue
-        url = pull.get("html_url")
-        if isinstance(url, str) and url:
-            return url, f"open pull request #{number} has head {head_sha[:12]}"
-    return None, "no open pull request has the run's head commit as its head"
+    return (
+        None,
+        "no open same-repository pull request has the run's head commit as its head",
+    )
 
 
 def main() -> int:
@@ -112,20 +147,24 @@ def main() -> int:
         print(f"event streams are github.com only, not {host}", file=sys.stderr)
         return 0
 
-    run = gh_json("api", f"repos/{name}/actions/runs/{args.run_id}")
+    run, error = gh_json(host, f"repos/{name}/actions/runs/{args.run_id}")
     if not isinstance(run, dict):
-        print("run could not be read through the REST API", file=sys.stderr)
+        print(
+            f"run could not be read: {error or 'unexpected response'}", file=sys.stderr
+        )
         return 0
 
-    def commit_pulls() -> list[dict[str, Any]]:
-        value = gh_json("api", f"repos/{name}/commits/{run.get('head_sha')}/pulls")
-        return value if isinstance(value, list) else []
+    def commit_pulls() -> tuple[list[dict[str, Any]], str]:
+        value, error = gh_json(
+            host, f"repos/{name}/commits/{run.get('head_sha')}/pulls"
+        )
+        return (value if isinstance(value, list) else []), error
 
-    def fetch_pull(number: int) -> dict[str, Any] | None:
-        value = gh_json("api", f"repos/{name}/pulls/{number}")
-        return value if isinstance(value, dict) else None
+    def fetch_pull(number: int) -> tuple[dict[str, Any] | None, str]:
+        value, error = gh_json(host, f"repos/{name}/pulls/{number}")
+        return (value if isinstance(value, dict) else None), error
 
-    url, reason = select_pull_request(run, commit_pulls, fetch_pull)
+    url, reason = select_pull_request(run, commit_pulls, fetch_pull, name)
     print(reason, file=sys.stderr)
     if url:
         print(url)

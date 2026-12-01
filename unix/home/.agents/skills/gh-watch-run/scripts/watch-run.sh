@@ -222,10 +222,13 @@ progress_state="$(mktemp "${TMPDIR:-/tmp}/gh-watch-run-state.XXXXXX")"
 failed_output=""
 kill_tree() {
 	local child
+	# Stop the parent first so it cannot spawn replacements while its children are killed.
+	kill -STOP "$1" 2>/dev/null || true
 	for child in $(pgrep -P "$1" 2>/dev/null); do
 		kill_tree "${child}"
 	done
 	kill "$1" 2>/dev/null || true
+	kill -CONT "$1" 2>/dev/null || true
 }
 stop_progress() {
 	if [[ -n ${progress_pid} ]]; then
@@ -281,6 +284,9 @@ poll_loop() {
 # heartbeat timer still prints step-level detail every progress_every seconds.
 event_loop() {
 	local next_beat=$((SECONDS + progress_every)) remaining id type seen=" " status
+	# Events are not replayed, so a change between the first snapshot and the stream attaching
+	# is lost. A second, silent-unless-changed snapshot after the stream settles closes that gap.
+	local settle_at=$((SECONDS + 5))
 	{
 		snapshot
 		while true; do
@@ -290,9 +296,21 @@ event_loop() {
 				next_beat=$((SECONDS + progress_every))
 				continue
 			fi
+			if ((settle_at > 0)); then
+				if ((SECONDS >= settle_at)); then
+					settle_at=0
+					snapshot --changed-only
+					continue
+				fi
+				((settle_at - SECONDS < remaining)) && remaining=$((settle_at - SECONDS))
+			fi
 			if IFS=$'\t' read -r -t "${remaining}" id type <&3; then
 				[[ ${seen} == *" ${id} "* ]] && continue
-				((${#seen} > 4000)) && seen=" ${seen: -2000}"
+				if ((${#seen} > 4000)); then
+					# Cut at an id boundary, never mid-id.
+					seen="${seen: -2000}"
+					seen=" ${seen#* }"
+				fi
 				seen="${seen}${id} "
 				echo "event ${type#com.github.pull_request.}"
 				snapshot --changed-only

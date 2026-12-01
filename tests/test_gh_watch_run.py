@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -71,54 +72,129 @@ def run_document(job_state: str) -> dict:
 HEAD = "a" * 40
 
 
-def pull(number: int, state: str = "open", sha: str = HEAD) -> dict:
+def pull(
+    number: int,
+    state: str = "open",
+    sha: str = HEAD,
+    head_repo: str = "o/r",
+    base_repo: str = "o/r",
+) -> dict:
     return {
         "number": number,
         "state": state,
-        "head": {"sha": sha},
+        "head": {"sha": sha, "repo": {"full_name": head_repo}},
+        "base": {"repo": {"full_name": base_repo}},
         "html_url": f"https://github.com/o/r/pull/{number}",
     }
 
 
-def test_select_pr_from_run_pull_requests() -> None:
-    run = {"head_sha": HEAD, "event": "pull_request", "pull_requests": [{"number": 7}]}
-    url, _ = FIND_PR.select_pull_request(run, lambda: [], lambda n: pull(n))
-    assert url == "https://github.com/o/r/pull/7"
+def lookup(run: dict, commit_pulls=(), fetch=None, commit_error="", fetch_error=""):
+    """Run select_pull_request against canned REST answers."""
+    return FIND_PR.select_pull_request(
+        run,
+        lambda: (list(commit_pulls), commit_error),
+        lambda n: (fetch(n) if fetch else None, fetch_error),
+        "o/r",
+    )
 
 
-def test_select_pr_falls_back_to_commit_pulls() -> None:
-    run = {"head_sha": HEAD, "event": "push", "pull_requests": []}
-    url, _ = FIND_PR.select_pull_request(run, lambda: [pull(9)], lambda n: None)
-    assert url == "https://github.com/o/r/pull/9"
+STUB_RUN = {"head_sha": HEAD, "event": "pull_request", "pull_requests": [{"number": 7}]}
+NO_STUB_RUN = {"head_sha": HEAD, "event": "push", "pull_requests": []}
+SEVEN = "https://github.com/o/r/pull/7"
+NINE = "https://github.com/o/r/pull/9"
 
 
 @pytest.mark.parametrize(
-    "candidate",
-    [pull(5, state="closed"), pull(5, sha="b" * 40)],
-    ids=["closed", "head-moved"],
+    ("run", "kwargs", "url", "reason_has"),
+    [
+        (STUB_RUN, {"fetch": pull}, SEVEN, "#7"),
+        (NO_STUB_RUN, {"commit_pulls": [pull(9)]}, NINE, "#9"),
+        # A stale stub (closed) must not hide the open PR that owns the commit.
+        (
+            STUB_RUN,
+            {"fetch": lambda n: pull(n, state="closed"), "commit_pulls": [pull(9)]},
+            NINE,
+            "#9",
+        ),
+        # Fork pull requests are skipped (head repo differs from the base repo).
+        (
+            NO_STUB_RUN,
+            {"commit_pulls": [pull(9, head_repo="fork/r")]},
+            None,
+            "same-repository",
+        ),
+        (NO_STUB_RUN, {"commit_pulls": [pull(9, state="closed")]}, None, "same-repo"),
+        (NO_STUB_RUN, {"commit_pulls": [pull(9, sha="b" * 40)]}, None, "same-repo"),
+        (
+            {**NO_STUB_RUN, "event": "workflow_dispatch"},
+            {},
+            None,
+            "workflow_dispatch",
+        ),
+        # Read failures are named in the reason with their HTTP status.
+        (
+            STUB_RUN,
+            {"fetch_error": "repos/o/r/pulls/7: gh: Not Found (HTTP 404)"},
+            None,
+            "HTTP 404",
+        ),
+        (
+            NO_STUB_RUN,
+            {"commit_error": "repos/o/r/commits/x/pulls: gh: Forbidden (HTTP 403)"},
+            None,
+            "HTTP 403",
+        ),
+    ],
+    ids=[
+        "run-stub",
+        "commit-pulls",
+        "stale-stub",
+        "fork",
+        "closed",
+        "head-moved",
+        "dispatch",
+        "stub-read-failure",
+        "commit-read-failure",
+    ],
 )
-def test_select_pr_rejects_closed_or_moved_head(candidate: dict) -> None:
-    run = {"head_sha": HEAD, "event": "push", "pull_requests": []}
-    url, reason = FIND_PR.select_pull_request(run, lambda: [candidate], lambda n: None)
-    assert url is None
-    assert reason
+def test_select_pull_request(run, kwargs, url, reason_has) -> None:
+    got_url, reason = lookup(run, **kwargs)
+    assert got_url == url
+    assert reason_has in reason
 
 
-def test_select_pr_none_for_push_without_pr() -> None:
-    run = {"head_sha": HEAD, "event": "workflow_dispatch", "pull_requests": []}
-    url, reason = FIND_PR.select_pull_request(run, lambda: [], lambda n: None)
-    assert url is None
-    assert "workflow_dispatch" in reason
+@pytest.mark.parametrize(
+    ("repo", "hosts_called"), [("o/r", {"github.com"}), ("ghe.example.com/o/r", set())]
+)
+def test_find_pr_main_pins_hostname_on_every_api_call(
+    monkeypatch: pytest.MonkeyPatch, repo: str, hosts_called: set[str]
+) -> None:
+    calls: list[list[str]] = []
 
+    def fake_gh(*arguments: str):
+        calls.append(list(arguments))
+        return subprocess.CompletedProcess(arguments, 1, "", "gh: Not Found (HTTP 404)")
 
-def test_split_repo_host() -> None:
-    assert FIND_PR.split_repo("o/r") == ("github.com", "o/r")
-    assert FIND_PR.split_repo("ghe.example.com/o/r") == ("ghe.example.com", "o/r")
+    monkeypatch.setattr(FIND_PR, "gh", fake_gh)
+    monkeypatch.setattr(sys, "argv", ["find-pr.py", "--run-id", "42", "--repo", repo])
+    assert FIND_PR.main() == 0
+    assert {c[c.index("--hostname") + 1] for c in calls} == hosts_called
+    assert all(c[:2] == ["api", "--hostname"] for c in calls)
 
 
 FAKE_GH = r"""#!/usr/bin/env bash
 # Fake gh for watch-run.sh tests. FAKE_DIR holds counters and fixtures.
 d="${FAKE_DIR}"
+if [[ "$1 $2" == "api --hostname" ]]; then
+  # REST reads made by find-pr.py: gh api --hostname HOST ENDPOINT
+  case "$4" in
+    repos/o/r/actions/runs/42) cat "${d}/api-run.json" ;;
+    repos/o/r/pulls/7) cat "${d}/api-pull.json" ;;
+    repos/o/r/commits/*) echo "[]" ;;
+    *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
 case "$1 $2" in
   "event listen")
     if [[ "$3" == "--help" ]]; then exit "${FAKE_LISTEN_HELP_STATUS:-0}"; fi
@@ -141,15 +217,6 @@ case "$1 $2" in
     ;;
   "repo view")
     echo "o/r"
-    ;;
-  "api repos/o/r/actions/runs/42")
-    cat "${d}/api-run.json"
-    ;;
-  "api repos/o/r/pulls/7")
-    cat "${d}/api-pull.json"
-    ;;
-  "api repos/o/r/commits/"*)
-    echo "[]"
     ;;
   "api -H")
     echo "2026-07-23T01:05:00Z log line"
@@ -229,29 +296,39 @@ def test_event_mode_rereads_state_dedupes_events_and_stops_listener(
     assert not pid_alive(tmp_path / "fake" / "listen.pid")
 
 
-def test_poll_mode_when_run_has_no_pull_request(tmp_path: Path) -> None:
-    env = build_env(tmp_path, pull_requests=[])
-    result = run_watch(tmp_path, env, "--progress-every", "60")
+@pytest.mark.parametrize(
+    ("pull_requests", "extra_env", "extra_args", "expected"),
+    [
+        ([], {}, [], "watch mode: polling (no pull request found"),
+        (
+            [{"number": 7}],
+            {"FAKE_LISTEN_HELP_STATUS": "1"},
+            [],
+            "watch mode: polling (gh event listen is not available",
+        ),
+        (
+            [{"number": 7}],
+            {},
+            ["--mode", "poll"],
+            "watch mode: polling (--mode poll)",
+        ),
+        (
+            [{"number": 7}],
+            {},
+            ["--no-progress"],
+            "watch mode: native only (--no-progress)",
+        ),
+    ],
+    ids=["no-pr", "no-event-listen", "forced-poll", "no-progress"],
+)
+def test_mode_reason(tmp_path: Path, pull_requests, extra_env, extra_args, expected):
+    env = build_env(tmp_path, pull_requests=pull_requests, **extra_env)
+    args = extra_args or ["--progress-every", "60"]
+    result = run_watch(tmp_path, env, *args)
     assert result.returncode == 0, result.stderr
-    assert "watch mode: polling" in result.stdout
-    assert "event " not in result.stdout.replace("watch mode", "")
+    assert expected in result.stdout
+    assert not any(line.startswith("event ") for line in result.stdout.splitlines())
     assert not (tmp_path / "fake" / "listen.pid").exists()
-
-
-def test_poll_mode_forced(tmp_path: Path) -> None:
-    env = build_env(tmp_path, pull_requests=[{"number": 7}])
-    result = run_watch(tmp_path, env, "--progress-every", "60", "--mode", "poll")
-    assert result.returncode == 0, result.stderr
-    assert "watch mode: polling (--mode poll)" in result.stdout
-
-
-def test_poll_mode_when_event_listen_unavailable(tmp_path: Path) -> None:
-    env = build_env(
-        tmp_path, pull_requests=[{"number": 7}], FAKE_LISTEN_HELP_STATUS="1"
-    )
-    result = run_watch(tmp_path, env, "--progress-every", "60")
-    assert result.returncode == 0, result.stderr
-    assert "watch mode: polling (gh event listen is not available" in result.stdout
 
 
 def test_events_required_but_impossible_exits_69(tmp_path: Path) -> None:
@@ -267,11 +344,3 @@ def test_dead_event_stream_falls_back_to_polling(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "watch mode: events" in result.stdout
     assert "event stream ended; polling for transitions" in result.stdout
-
-
-def test_no_progress_is_native_only(tmp_path: Path) -> None:
-    env = build_env(tmp_path, pull_requests=[{"number": 7}])
-    result = run_watch(tmp_path, env, "--no-progress")
-    assert result.returncode == 0, result.stderr
-    assert "watch mode: native only (--no-progress)" in result.stdout
-    assert not (tmp_path / "fake" / "listen.pid").exists()

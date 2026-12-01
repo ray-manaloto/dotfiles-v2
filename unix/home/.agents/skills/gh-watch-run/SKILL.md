@@ -27,7 +27,7 @@ The first output line names the mode: `watch mode: <mode> (<reason>)`.
 
 | Mode | Chosen when | Transition detection |
 | --- | --- | --- |
-| `events` | `--mode auto` (default) and the run's head commit is the head of an open pull request on github.com and `gh event listen` exists | `gh event listen` on the PR for `check_suite.status.changed` and `head.changed`, with `--follow` |
+| `events` | `--mode auto` (default) and the run's head commit is the head of an open same-repository pull request on github.com and `gh event listen` exists | `gh event listen` on the PR for `check_suite.status.changed` and `head.changed`, with `--follow` |
 | `polling` | no open PR (push, `workflow_dispatch`, fork run, closed PR), other host, no `gh event listen`, or `--mode poll` | `run-progress.py` every `--probe-every` seconds (default 60), silent when state is unchanged |
 | `native only` | `--no-progress` | none |
 
@@ -83,7 +83,7 @@ python3 -I -B scripts/run-progress.py --run-id RUN_ID [--repo OWNER/REPO] [--tai
 
 `scripts/find-pr.py --run-id RUN_ID [--repo OWNER/REPO]` prints the open PR URL for the run, or nothing,
 and says why on stderr. `gh run view --json` has no pull-request field, so it reads the REST run
-and the PRs containing the head commit.
+and the PRs containing the head commit; fork PRs are skipped, and read failures are named in the reason.
 
 ## Auth
 
@@ -93,5 +93,5 @@ need a subscription (24 hour expiry, limited per account), and are a gh preview 
 
 ## Tests
 
-`tests/test_gh_watch_run.py` in dotfiles-v2 covers transitions, PR lookup, mode selection, event
+`tests/test_gh_watch_run.py` in dotfiles-v2 covers PR lookup (fork, stale stub, API failure, host), mode selection, event
 de-duplication, listener cleanup, and the polling fallback against a fake `gh`.
