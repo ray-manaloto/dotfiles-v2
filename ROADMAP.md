@@ -1,9 +1,9 @@
 # dotfiles-v2 Roadmap
 
-- [x] **Step 0:** Bare repo (`ray-manaloto/dotfiles-v2`), `mise 2026.11.12`,
+- [x] **Step 0:** Bare repo (`ray-manaloto/dotfiles-v2`), `mise 2026.11.12` (historical; the current pin lives in `docker/ubuntu/Dockerfile`),
   `hk-config`, `renovate-config`, clean `AGENTS.md`, `unix/home/` root.
 - [x] **Step 1:** Bare Ubuntu 26.10 container (`docker/ubuntu/Dockerfile`,
-  pinned `ca-certificates`, `curl`, `git`, `mise v2026.11.12`, non-privileged,
+  pinned `ca-certificates`, `curl`, `git`, `mise v2026.11.12` (historical, see Step 0), non-privileged,
   `-e container=docker`) + `container:up` / `container:sync` on `pc`.
 - [x] **Step 1.5:** Mac `agy` context bloat cleanup and checkpoint (redundant
   plugins disabled, duplicate plugin folder removed, 47 redundant skills cleaned
@@ -128,12 +128,12 @@
   - [ ] [#11](https://github.com/ray-manaloto/dotfiles-v2/issues/11) Host
     `@vercel/board` always-on on remote Linux host (`pc`) and adopt
     `templates/swarm` + `factory` orchestration (`PLAN_ID` / worktree slug:
-    `vercel-board-pc-orchestration`; `@vercel/board@0.56.1` now live behind
+    `vercel-board-pc-orchestration`; `@vercel/board@0.57.0` now live behind
     `pc` Caddy/Tailscale and synced across `host`/`pc`/`mac`/`vm` in
-    `806d74c`–`5d6b945`; the separate `--no-tailscale` Mac fallback check is
-    dropped in this re-scope; loopback-only `board:up --no-tailscale` has
-    existed since `board:up` was added in
-    `965ba43d7a8f31d330631591c244e1accfc627b6`). **Remaining:**
+    `806d74c`–`5d6b945`; `pc` is the sole board host (`hub:up` runs it,
+    `hub:sync-clients` points every client at it, `board:status` shows which
+    board an environment uses); the old loopback-only `board:up` fallback
+    task was removed). **Remaining:**
     `templates/swarm`/`factory` board channel conventions (`ops/kb-queue`,
     `work/*`) and tailnet ACL cleanup.
 - [ ] **Follow-up (Deep Audit, Full `mise`/`jdx` & Dependency Upgrades, Hardened Tier 1–3 Health Gates):**
@@ -230,3 +230,33 @@
     lifecycle & plugin hook trust.
   - [ ] [#28](https://github.com/ray-manaloto/dotfiles-v2/issues/28) Upstream
     tracker: Antigravity CLI (`agy`) Remote Control macOS bugs.
+- [ ] **Backlog (2026-11-30 lead tracker):** one line per slug; each runs in its
+  own `wt/<slug>` worktree with a `planning-with-files` plan. At most 3 task
+  agents run at once; the rest wait here.
+  - [ ] `codex-marketplace-pin` (PR `#322`): commit-pin hook-bearing Codex
+    marketplaces so upstream commits stop re-prompting hook approval.
+  - [ ] `load-flaky-wallclock` (PR `#326`): load-aware wall-clock gates.
+  - [ ] `host-dns-check` (PR `#325`): warn-only `host-dns` doctor check.
+  - [ ] `vm-packslip-token`: authenticated packslip GitHub calls in
+    provisioning (anonymous 60/h limit broke `vm:up`).
+  - [ ] `shipkit-resolve`: resolve `shipkit` through `mise`, not a stale `PATH`.
+  - [ ] `update-intel-watch`: zero-LLM watched-issue states plus a warn-only
+    stale-workaround check (tracks jdx/mise#16284).
+  - [ ] `stacked-pr-shipping`: stacked bases through `pr:ship` and `pr:finish`
+    (after `shipkit-resolve`; both edit the PR tasks).
+  - [ ] `test-diet`: drop unit tests that only re-prove a doctor or `hk` check
+    (keep the pc-hub OTel fixtures).
+  - [ ] `pc-systemd-units`: `pc:apply-system` applies allowlisted systemd units.
+  - [ ] `decisions-check-hardening`: validate decisions-log rows (after `#314`).
+  - [ ] Decision rows in `#314`: at most 3 concurrent task agents; pc runner
+    image builds declined (Image Build stays hosted).
+  - [ ] `mise` `2026.11.17` bump via Renovate once released (upstream fix for
+    the CDN checksum glitch, jdx/mise#16284).
+  - [ ] `llvm-23-tarball`: install LLVM 23 from the checksum-pinned official
+    release tarball (as the Dockerfile `clangd-extract` stage does) instead of
+    apt.llvm.org `-23`, whose suite keeps only the newest build so exact pins
+    expire in about a day (the daily `apt-bump` workflow is the stopgap).
+  - [ ] `last30days` research rerun (script-file form).
+  - [ ] Serial merge lane: `#304`, `#305`, `#314`, `gh-watch-run`,
+    `pin-parity`, `mise-lock-drift`, `apt-snapshot` (needs the owner's
+    `apt-bump` environment setup), `#318`, `#315`, `agentsview-0491`.

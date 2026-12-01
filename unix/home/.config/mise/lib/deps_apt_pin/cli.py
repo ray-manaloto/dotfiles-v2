@@ -559,8 +559,8 @@ def _build_app() -> cyclopts.App:
             bool, cyclopts.Parameter(name="--write-log", negative="")
         ] = False,
         resolver: Annotated[
-            AptPinResolver, cyclopts.Parameter(name="--resolver")
-        ] = AptPinResolver.DIRECT,
+            AptPinResolver | None, cyclopts.Parameter(name="--resolver")
+        ] = None,
         group: Annotated[
             AptPinGroupSelector, cyclopts.Parameter(name="--group")
         ] = AptPinGroupSelector.ALL,
@@ -596,15 +596,43 @@ def _build_app() -> cyclopts.App:
                 _emit_human(err_resp)
             return err_resp.rc
 
+        input_error: str | None = None
         if fail_on not in {"drift", "gone"}:
-            sys.stderr.write("--fail-on must be 'drift' or 'gone'\n")
-            return 2
-        if not check and (fail_on != "drift" or max_snapshot_age is not None):
-            sys.stderr.write("--fail-on and --max-snapshot-age need --check\n")
-            return 2
-        if max_snapshot_age is not None and max_snapshot_age < 0:
-            sys.stderr.write("--max-snapshot-age must be >= 0\n")
-            return 2
+            input_error = "--fail-on must be 'drift' or 'gone'"
+        elif not check and (fail_on != "drift" or max_snapshot_age is not None):
+            input_error = "--fail-on and --max-snapshot-age need --check"
+        elif max_snapshot_age is not None and max_snapshot_age < 0:
+            input_error = "--max-snapshot-age must be >= 0"
+        elif resolver == AptPinResolver.DIRECT and (docker_context or no_cache):
+            input_error = (
+                "--docker-context and --no-cache apply only to --resolver container"
+            )
+        if input_error is not None:
+            err_resp = _build_response(
+                repo_root=resolved_repo,
+                base_image=None,
+                check_only=check,
+                apt_cache_used=False,
+                files_checked=0,
+                files_modified=0,
+                items=[],
+                errors=[
+                    AptPinErrorEntry(
+                        code=AptPinErrorCode.ERR_INVALID_INPUT, message=input_error
+                    )
+                ],
+            )
+            if json_out:
+                _emit_json(err_resp)
+            else:
+                _emit_human(err_resp)
+            return err_resp.rc
+        if resolver is None:
+            resolver = (
+                AptPinResolver.CONTAINER
+                if (docker_context or no_cache)
+                else AptPinResolver.DIRECT
+            )
         resp = run_apt_pin(
             resolved_repo,
             check_only=check,

@@ -480,3 +480,24 @@ def test_stale_snapshot_fails_check_only_past_max_age(tmp_path: Path, capsys) ->
     assert cli_main([*base, "--max-snapshot-age", "14"]) == 2
     assert "ERR_SNAPSHOT_STALE" in capsys.readouterr().out
     assert cli_main([*base, "--max-snapshot-age", "100000"]) == 0
+
+
+def test_failed_pin_write_rolls_back_every_write_of_the_run(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from deps_apt_pin import rewriter
+
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    real = rewriter._atomic_write
+
+    def flaky(path, text, **kw):
+        if path.name == "config.container-cpp.toml" and text != CONFIG_CPP:
+            raise OSError("disk full")
+        return real(path, text, **kw)
+
+    monkeypatch.setattr(rewriter, "_atomic_write", flaky)
+    resp = run(repo, idx)
+    assert resp.rc != 0
+    assert snapshot_of(repo) == SNAP_OLD
+    assert read_cfg(repo, "config.container.toml") == CONFIG
+    assert read_cfg(repo, "config.container-cpp.toml") == CONFIG_CPP

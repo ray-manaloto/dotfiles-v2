@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.11.15"
+min_version = "2026.11.16"
 
 # User/global developer tools live in unix/home/.config/mise/config.toml so
 # this project config never duplicates project-scoped .agents/.claude skills.
@@ -51,14 +51,37 @@ flag "--base <ref>" help="Base ref for merge checks (default: the remote HEAD br
 flag "--prune-merged" help="Remove merged wt/* worktrees (sibling dir, clean, PLAN_ID learn-reviewed, merged into origin/main) and their branches; other merged branches are report-only (needs owner approval); cannot combine with --base"
 '''
 run = '''
-if ! command -v shipkit >/dev/null 2>&1; then
+shipkit_bin="${DOTFILES_SHIPKIT_BIN:-}"
+if [ -n "$shipkit_bin" ]; then
+  case "$shipkit_bin" in /*) ;; *) shipkit_bin="" ;; esac
+  if [ ! -f "$shipkit_bin" ] || [ ! -x "$shipkit_bin" ]; then
+    printf '%s\n' "DOTFILES_SHIPKIT_BIN must be an absolute path to an executable file: ${DOTFILES_SHIPKIT_BIN}" >&2
+    exit 1
+  fi
+else
+  shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
+fi
+if [ ! -x "$shipkit_bin" ]; then
   printf '%s\n' 'worktree:audit requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
   exit 1
 fi
 set -- --repo "${usage_repo:-.}"
 if [ -n "${usage_base:-}" ]; then set -- "$@" --base "$usage_base"; fi
 if [ "${usage_prune_merged:-false}" = "true" ]; then set -- "$@" --prune-merged; fi
-exec shipkit worktree audit "$@"
+exec "$shipkit_bin" worktree audit "$@"
+'''
+
+[tasks."pwf:landed-audit"]
+description = "Classify every main-checkout .planning plan (closed, merged-open, unmerged, unknown, carried-forward); --apply closes and archives only merged-open plans"
+usage = '''
+flag "--json" help="Print JSON instead of a table"
+flag "--apply" help="Close and archive merged-open plans through plan_close.py and set-active-plan.sh --archive (main checkout on main only); without it, preview"
+'''
+run = '''
+set --
+if [ "${usage_json:-false}" = "true" ]; then set -- "$@" --json; fi
+if [ "${usage_apply:-false}" = "true" ]; then set -- "$@" --apply; fi
+exec python3 -I -B tasks/py/plan_audit.py "$@"
 '''
 
 [tasks."doctor:bootstrap-skills"]
@@ -84,6 +107,15 @@ exec repotools privacy-scan --patterns="$PRIVATE_PATTERNS" --files="${usage_file
 description = "Replay the #116 dcg repro fixtures through the installed dcg; exit 1 while any still reproduces"
 run = "python3 -I -B tasks/py/dcg_repro.py"
 
+[tasks."decisions:check"]
+description = "Validate docs/decisions/decisions-log.md and owner-directives.md (unique D-ids, required fields, valid amends and supersedes)"
+run = "python3 -I -B tasks/py/decisions_log_check.py"
+
+[doctor.checks.decisions-log]
+description = "docs/decisions/decisions-log.md has unique D-ids, required fields and valid amends and supersedes refs"
+run = "python3 -I -B tasks/py/decisions_log_check.py"
+hint = "Fix the rows the check names in docs/decisions/decisions-log.md (see its 'How to add a ruling'). Details: `mise run doctor:explain decisions-log`."
+
 [doctor.checks.no-project-tools]
 description = "Project mise TOMLs declare zero [tools], no root mise.lock, and slim pyproject.toml"
 run = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
@@ -108,6 +140,17 @@ hint = "Ensure every schema declares Draft 2020-12, additionalProperties: false,
 description = "unix/home/.config/mise/mise.lock and locks/ match config.toml across all platforms"
 run = 'python3 -I -B tasks/py/doctor_checks.py mise-lock-integrity && MISE_OFFLINE=1 MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" mise -C unix/home/.config/mise lock --check --global'
 hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0644 lockfile permissions. Details: `mise run doctor:explain mise-lock-integrity`."
+
+[doctor.checks.mise-lock-fresh]
+description = "An isolated `mise lock --global` leaves the committed mise.lock byte-identical (entry order included)"
+run = '''
+if [ -n "${DOTFILES_LOCK_DIAGNOSTIC:-}" ]; then
+  exec 2>>"$DOTFILES_LOCK_DIAGNOSTIC"
+fi
+exec python3 -I -B tasks/py/doctor_checks.py mise-lock-fresh
+'''
+timeout = "310s"
+hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global` and commit the result; never hand-edit mise.lock. Details: `mise run doctor:explain mise-lock-fresh`."
 
 [doctor.checks.host-option-a]
 description = "Strict Option A host parity, no-legacy-symlinks, roll-ownership, and dotfiles status"
@@ -138,6 +181,8 @@ hint = "Run `jouet rule test --all` and fix failing rule patterns or examples. D
 [doctor.checks.usage-lint]
 description = "All #USAGE task specifications pass `usage lint -W -q`"
 run = "python3 -I -B tasks/py/doctor_checks.py usage-lint"
+# One `usage lint` per task file, serially: scale with host load rather than the default.
+timeout = "300s"
 hint = "Run `usage lint -W -q <task-file>` and fix any warnings or syntax errors. Details: `mise run doctor:explain usage-lint`."
 
 [doctor.checks.pitchfork-config]
@@ -169,7 +214,7 @@ run = "python3 -I -B tasks/py/doctor_checks.py roadmap-drift"
 
 [doctor.checks.worktree-stale]
 description = "Warn-only, always passes (mise hides its output; pr:land and doctor:matrix print it, or run `mise run doctor:explain worktree-stale`): branches and worktrees with commits on no remote whose last commit is older than 3 days"
-run = 'if command -v shipkit >/dev/null 2>&1; then shipkit worktree audit --doctor --stale-days 3; else echo "worktree-stale: skipped (shipkit not installed)"; fi'
+run = 'shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"; if [ -x "$shipkit_bin" ]; then "$shipkit_bin" worktree audit --doctor --stale-days 3; else echo "worktree-stale: skipped (shipkit not installed)"; fi'
 # The script gives up after 45s and reports "skipped", so this timeout never fires on a healthy host.
 timeout = "60s"
 hint = "Push or delete each branch named in the WARNING lines; `mise run worktree:audit` classifies them all."
@@ -545,6 +590,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
 hint = "Stop it with `codex app-server daemon stop` and `pkill -f 'app-server daemon pid-update-loop'`, then start guest Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
+[doctor.checks.agents-config-links]
+description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
+run = "python3 -I -B tasks/py/doctor_checks.py agents-config-links"
+timeout = "30s"
+hint = "Remove the dangling link (it points at a path that no longer exists); the canonical file is ~/.agents/AGENTS.md, managed by [dotfiles]. Details: `mise run doctor:explain agents-config-links`."
+
 [doctor.checks.agentsview-pc-only]
 description = "AgentsView is served only by the pc hub: no local `agentsview serve` or daemon on a Mac, and ~/.config/agentsview/env.sh sets AGENTSVIEW_NO_DAEMON=1 so reads never auto-start one"
 run = "python3 -I -B tasks/py/doctor_checks.py agentsview-pc-only"
@@ -586,6 +637,26 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py apt-snapshot-age"
 timeout = "30s"
 hint = "Run `mise run deps:apt-pin` (the apt-bump workflow opens the PR) to move the snapshot with the Ubuntu pins. Details: `mise run doctor:explain apt-snapshot-age`."
+# Warn-only like main-checkout-plan-pin; skips (still passes) when gh is missing or offline.
+[doctor.checks.landed-plan-open-phases]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): a main-checkout .planning plan whose PR merged still has open phases"
+run = "python3 -I -B tasks/py/doctor_checks.py landed-plan-open-phases"
+timeout = "60s"
+hint = "Run `mise run pwf:landed-audit` from the main checkout, then `--apply` to close and archive merged-open plans. Details: `mise run doctor:explain landed-plan-open-phases`."
+
+# Warn-only like main-checkout-plan-pin. State comes from `mise run deps:watch --write`.
+[doctor.checks.stale-workaround]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): no watched upstream fix (assets/watched-issues.json) has shipped in a release we pin, so its workaround can be removed"
+run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
+timeout = "30s"
+hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
+
+# Warn-only like main-checkout-plan-pin.
+[doctor.checks.host-dns]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the system resolver answers a stable name within 3s; on failure names the culprit (Tailscale MagicDNS 100.100.100.100) with load average"
+run = "python3 -I -B tasks/py/doctor_checks.py host-dns"
+timeout = "30s"
+hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscale if pegged. Details: `mise run doctor:explain host-dns`."
 
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy"

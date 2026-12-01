@@ -33,7 +33,7 @@ re-add a rule the preset covers; change the preset instead.
    pending check blocks it). `lockFileMaintenance` follows the same schedule and
    merge path.
 4. **Target sync.** Merging updates the repo only. Rolling the new pins onto the
-   Day-1 targets (`pc`, `mac`, `vm`) is `env:converge` (coming); until it lands,
+   Day-1 targets (`pc`, `mac`, `vm`) is `env:converge` (planned, not shipped: no such task exists yet); until it lands,
    `container:up` / `container:sync` and `vm:up` / `vm:sync` apply them.
 
 ## What is covered

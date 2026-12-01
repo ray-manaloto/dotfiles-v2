@@ -237,6 +237,14 @@ from .stage1_findings_schema import (
     Severity,
     Stage1Findings,
 )
+from .watched_issues_schema import (
+    Pin,
+    UpstreamRef,
+    WatchedIssue,
+    WatchedIssues,
+    WatchedState,
+    Workaround,
+)
 
 __all__ = [
     "AgentsViewOffloadOutcome",
@@ -417,6 +425,7 @@ __all__ = [
     "PcHubStatusResponse",
     "PcHubTarget",
     "PcHubValidationOutcome",
+    "Pin",
     "PluginUpdateResult",
     "PluginsTracked",
     "PluginsUpdateErrorCode",
@@ -450,4 +459,9 @@ __all__ = [
     "TerminalSnapshot",
     "Timing",
     "TrackedPlugin",
+    "UpstreamRef",
+    "WatchedIssue",
+    "WatchedIssues",
+    "WatchedState",
+    "Workaround",
 ]

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+#MISE description="Switch pc Hub between Telemetry B1 (no OTel) and B2 (otelcol + otel-lgtm) with ordered activation and rollback; never touches shared services"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux hub SSH host alias"
+#USAGE flag "--mode <mode>" required=#true help="Target mode" {
+#USAGE   choices "b1" "b2"
+#USAGE }
+#USAGE flag "--caddy-port <port>" default="8880" help="Loopback HTTP port of the Caddy front door on pc"
+#USAGE flag "--dry-run" help="Print the planned remote steps without mutating pc"
+# The activation and rollback order lives in lib/pc_hub/lifecycle.py (activate_b2 / rollback_b1).
+set -euo pipefail
+
+host="${usage_host:-pc}"
+mode="${usage_mode:?hub:telemetry: --mode b1|b2 is required}"
+caddy_port="${usage_caddy_port:-8880}"
+dry_run="${usage_dry_run:-false}"
+case "${mode}" in b1 | b2) ;; *)
+	echo "hub:telemetry: --mode must be b1 or b2" >&2
+	exit 1
+	;;
+esac
+printf '%s' "${caddy_port}" | grep -qxE '[0-9]{2,5}' || {
+	echo "hub:telemetry: --caddy-port must be a port number" >&2
+	exit 1
+}
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+lib_dir="${repo_root}/unix/home/.config/mise/lib"
+
+if [[ ${dry_run} == "true" ]]; then
+	printf 'DRY-RUN hub:telemetry host=%s mode=%s caddy_port=%s\n' "${host}" "${mode}" "${caddy_port}"
+	if [[ ${mode} == "b2" ]]; then
+		printf '  1. Read the ingest token, Grafana admin and Viewer passwords from Doppler (config pc) via fnox on %s into 0400 files; refused if any is missing, a placeholder, default or < 32 chars\n' "${host}"
+		printf '  2. docker compose up -d lgtm (otel-lgtm 0.41.2) and wait until Grafana health answers\n'
+		printf '  3. docker compose up -d otelcol telemetry-gate (otelcol-contrib 0.166.0) and wait until the ingest gate answers 401 without a token\n'
+		printf '  4. Swap the active Caddyfile to the B2 variant, restart ONLY pc-hub-caddy, and verify the active routes; any failure restores B1 automatically\n'
+	else
+		printf '  1. Swap the active Caddyfile to the B1 variant, restart ONLY pc-hub-caddy, and verify the active routes\n'
+		printf '  2. Drain the collector while lgtm is healthy (stop otelcol -t 90), then stop lgtm (-t 120); remove the four telemetry containers; lgtm_data and the secrets stay\n'
+	fi
+	printf '  Board, AgentsView, QMD, Beszel, SearXNG and Scrutiny keep their containers and PIDs (no compose up --remove-orphans, no hub:down)\n'
+	exit 0
+fi
+
+remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
+state_dir="${remote_home}/.local/state/pc-hub"
+stack_dir="${state_dir}/stack"
+
+if ! ssh -o BatchMode=yes "${host}" "test -f '${stack_dir}/compose.yaml' && test -f '${state_dir}/.env'"; then
+	echo "hub:telemetry: no staged release on ${host}; run mise run hub:up first" >&2
+	exit 1
+fi
+
+ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/lifecycle.py.new' && mv -f '${state_dir}/lifecycle.py.new' '${state_dir}/lifecycle.py'" <"${lib_dir}/pc_hub/lifecycle.py"
+remote_lifecycle() {
+	local args
+	printf -v args '%q ' "$@"
+	ssh -o BatchMode=yes "${host}" "python3 -I -B '${state_dir}/lifecycle.py' ${args}"
+}
+
+if [[ ${mode} == "b1" ]]; then
+	remote_lifecycle rollback-b1 "${state_dir}" "${caddy_port}"
+	printf 'hub:telemetry: B1 active on %s (telemetry containers removed; data and secrets kept). Verify: mise run hub:doctor --expect b1\n' "${host}"
+	exit 0
+fi
+
+# Telemetry B2 credentials (#285, owner decision D7) come from Doppler (project dotfiles, config pc), read on
+# pc through fnox's read-only service token and written as 0400 files in a 0700 directory. This is the ONE
+# sanctioned `fnox exec` consumer (agent rules deny it elsewhere): `fnox proxy run` hands the child
+# placeholders only, which is right for HTTP headers and wrong for writing files. The child reads the three
+# PC_HUB_* names from its environment (never argv), prints nothing, runs without `set -x`, and first unsets
+# every other inherited variable, so no other exec secret outlives its first line. They never enter
+# `.env`, compose, `docker inspect`, a command line or this Mac. An unreadable, empty or short value stops
+# hub:telemetry here; the compose `telemetry-guard` service repeats the check (default values, unsafe
+# characters, reuse) so a direct `docker compose --profile telemetry up` fails closed too.
+secrets_dir="${state_dir}/telemetry-secrets"
+# shellcheck disable=SC2016 # the script is expanded on pc, not here
+printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secrets_dir}" \
+	'for v in $(compgen -e); do case "${v}" in PATH|HOME|SECRETS_DIR|PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD|PC_HUB_GRAFANA_VIEWER_PASSWORD) ;; *) unset "${v}" 2>/dev/null || true ;; esac; done
+		umask 077; mkdir -p "${SECRETS_DIR}"; chmod 0700 "${SECRETS_DIR}"
+		pairs="otel_ingest_token/PC_HUB_OTEL_INGEST_TOKEN grafana_admin_password/PC_HUB_GRAFANA_ADMIN_PASSWORD grafana_viewer_password/PC_HUB_GRAFANA_VIEWER_PASSWORD"
+		for pair in ${pairs}; do
+			key="${pair##*/}"; value="${!key-}"
+			if ((${#value} < 32)) || [[ ${value} == fnox-placeholder* ]]; then echo "hub:telemetry: refusing B2: ${key} is missing, a proxy placeholder or shorter than 32 characters in Doppler config pc" >&2; exit 1; fi
+		done
+		for pair in ${pairs}; do
+			file="${pair%%/*}"; key="${pair##*/}"; value="${!key-}"
+			# Rewrite in place: a bind-mounted file keeps its inode, so a restarted container sees the rotated value.
+			[[ ! -e "${SECRETS_DIR}/${file}" ]] || { cmp -s <(printf "%s" "${value}") "${SECRETS_DIR}/${file}" && continue; chmod 0600 "${SECRETS_DIR}/${file}"; touch "${SECRETS_DIR}/.rotated"; }
+			printf "%s" "${value}" >"${SECRETS_DIR}/${file}"
+			chmod 0400 "${SECRETS_DIR}/${file}"
+		done'
+ssh -o BatchMode=yes "${host}" "fnox --non-interactive -c \"\$HOME/.config/fnox/config.pc.toml\" exec -- ${fetch_cmd}"
+# The three names point compose at the secrets directory and the non-root user; `.env` holds no credential.
+# grep -v exits 1 when every line is dropped and >=2 on a read error: the latter must never replace the file.
+ssh -o BatchMode=yes "${host}" "rc=0; grep -v -E '^(PC_HUB_SECRETS_DIR|PC_HUB_UID|PC_HUB_GID)=' '${state_dir}/.env' >'${state_dir}/.env.new.$$' || rc=\$?; [ \$rc -le 1 ] && printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${secrets_dir}' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env.new.$$' && chmod 0600 '${state_dir}/.env.new.$$' && mv -f '${state_dir}/.env.new.$$' '${state_dir}/.env'"
+
+remote_lifecycle activate-b2 "${state_dir}" "${caddy_port}"
+
+# A rotated Doppler value reaches the running services only through a restart (the guard and wrapper read
+# the files at start); .rotated is set by the fetch above only when a value actually changed.
+ssh -o BatchMode=yes "${host}" "if [ -e '${secrets_dir}/.rotated' ]; then COMPOSE_PROFILES=telemetry docker compose -f \"\$(readlink -f '${stack_dir}')/compose.yaml\" --env-file '${state_dir}/.env' run --rm telemetry-guard && COMPOSE_PROFILES=telemetry docker compose -f \"\$(readlink -f '${stack_dir}')/compose.yaml\" --env-file '${state_dir}/.env' restart lgtm otelcol && rm -f '${secrets_dir}/.rotated'; fi"
+
+printf 'hub:telemetry: B2 active on %s. Verify: mise run hub:doctor --expect b2\n' "${host}"

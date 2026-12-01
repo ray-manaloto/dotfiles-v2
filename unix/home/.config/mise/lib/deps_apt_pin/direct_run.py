@@ -252,6 +252,7 @@ def run_direct(
     elif check_only and target_id and current_id and target_id > current_id:
         note = f"archive Date {target_id} is newer than the snapshot (run without --check to move both)"
 
+    errors_before_apply = len(out.errors)
     for item in _plan_all(
         parsed_targets, live, allowed, check_only, allow_downgrade, out, apply=True
     ):
@@ -281,6 +282,37 @@ def run_direct(
             if check_only:
                 update["status"] = AptPinStatus.UNAVAILABLE
         out.items.append(item.model_copy(update=update))
+
+    if snap_written and snap_text is not None and len(out.errors) > errors_before_apply:
+        # The snapshot must stay paired with the pins it serves: undo every write of this run.
+        snap_written = False
+        out.files_modified = 0
+        note = None
+        for cfg_path, rel, raw_text, _spans in parsed_targets:
+            try:
+                if read_text_preserve_newlines(cfg_path) != raw_text:
+                    _atomic_write(cfg_path, raw_text)
+            except (AptPinConfigError, OSError) as exc:
+                out.errors.append(
+                    _err(
+                        AptPinErrorCode.ERR_IO_FAILURE, f"{rel}: rollback failed: {exc}"
+                    )
+                )
+        try:
+            _atomic_write(snap_path, snap_text)
+        except (AptPinConfigError, OSError) as exc:
+            out.errors.append(
+                _err(
+                    AptPinErrorCode.ERR_IO_FAILURE,
+                    f"{SNAPSHOT_REL}: rollback failed: {exc}",
+                )
+            )
+        out.errors.append(
+            _err(
+                AptPinErrorCode.ERR_IO_FAILURE,
+                "a pin file could not be rewritten; every write of this run was rolled back",
+            )
+        )
 
     out.snapshot = AptPinSnapshot(
         path=SNAPSHOT_REL,

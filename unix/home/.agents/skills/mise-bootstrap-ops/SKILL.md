@@ -36,10 +36,10 @@ description: >-
   linking, and source profile env scripts at line 1 of `~/.bashrc` above
   Ubuntu's interactive guard for non-login Tailscale SSH parity.
 
-## 3. Binary Verification (`packslip v1.11.5` & Digest-Pinned Docker)
+## 3. Binary Verification (`packslip` & Digest-Pinned Docker)
 
-- With `jdx/packslip` `v1.11.5` (PR `#347`, fixing `#346`'s 8 MiB `/releases`
-  response cap), copy digest-pinned `ghcr.io/jdx/mise` (mise 2026.11.15) in Docker
+- With pinned `jdx/packslip` (`PACKSLIP_VER` in `tasks/vm/up`), copy digest-pinned
+  `ghcr.io/jdx/mise` (version and digest in `docker/ubuntu/Dockerfile`) in Docker
   and run `packslip install github.com/jdx/mise --version ... --pin <pin> --system --bin-dir /usr/local/bin --force`
   on macOS.
 - `[hooks] postinstall` runs `bootstrap:skills` and `host:harden-bins` (`chmod a-w`

@@ -3,7 +3,9 @@
 Portable user-level agent conventions managed by `dotfiles-v2` across macOS
 hosts, Linux containers, and macOS VMs.
 
-- **Agent communication:** For `agy <-> agy`, send full structured payloads via
+- **Agent communication:** Claude to Claude uses `SendMessage` (target names
+  come from `ListAgents`; verify the peer is live first); the `hc send`
+  doorbell below is for `agy` tabs only. For `agy <-> agy`, send full structured payloads via
   native `send_message` (include the sender `conversationId` and request explicit
   receipt confirmation), discover live peer tabs dynamically by matching
   `--conversation <uuid>` in `hc ls --json` / `hc get <id> --json` (never
@@ -39,13 +41,16 @@ hosts, Linux containers, and macOS VMs.
   `apify`, `firecrawl`, `webclaw`); never prune locally configured MCP servers
   or plugins during sync; keep `openwiki mcp` user-wide in Claude, Codex, and
   Antigravity. When the AgentsView MCP tools are not registered, run the
-  agentsview-finding-history skill's ## CLI fallback (also run the
-  agy-history-fallback skill, #90). Preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run`
+  agentsview-finding-history skill's ## CLI fallback (the pc hub indexes
+  `antigravity-cli` sessions; run the agy-history-fallback skill only when
+  AgentsView misses something known to be agy-only, such as `brain/` artifacts).
+  Preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run`
   for Node 26 CLI TLS, and on Env 2-4 guests use
   `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:1055 NODE_USE_ENV_PROXY=1`.
   Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
   for mise configs.
-- **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `mcp-policy.json`.
+- **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `unix/home/.config/mise/assets/mcp-policy.json`
+  (`mise run doctor:explain mcp-policy`).
 - **Schemas and verification:** Declare public `$schema` / `#:schema` headers on
   supported config files. Prefer `mise doctor project` and `hk` checks/hooks
   over unit tests for upstream tools, git hooks, or config/setup verification
@@ -67,9 +72,18 @@ hosts, Linux containers, and macOS VMs.
   Last30Days, and GitHub issues/PRs/discussions/code) before proposing custom
   builds, and report every route run plus any failed route (`Research checked:`).
   Root-cause and fix (or report exact remediation for) every tool, MCP, proxy,
-  or permission failure first rather than ignoring or bypassing it. Ask the owner
-  decisions interactively (the harness question tool): recommended option first,
-  concise pros/cons.
+  or permission failure first rather than ignoring or bypassing it. Run every
+  research route first, then ask the owner decisions interactively (the harness
+  question tool, never the reverse): recommended option first, concise
+  pros/cons, and only what research cannot settle. Before any owner question,
+  search the repo's `docs/decisions/decisions-log.md` and cite the D-id instead
+  of re-asking. The canonical eight routes
+  and their `Research checked:` form are in `docs/pr-shipping-protocol.md`
+  (Stage 1); per route: `local` (`git grep` / `rg --hidden`), `history`
+  (`agentsview-finding-history` skill), `openwiki` (`openwiki_search` MCP),
+  `ctx7` (`find-docs` skill), `exa` (`exa-search` skill), `firecrawl`
+  (`firecrawl` skill), `last30days` (the `last30days:last30days` skill; `exa` and
+  `last30days` are skills, not PATH binaries), `github` (`gh`).
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
   (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
   backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.
@@ -140,4 +154,4 @@ When looking up library, framework, SDK, API, or CLI syntax/configuration, use
 the `find-docs` skill: resolve the library with the `ctx7` CLI
 (`ctx7 library <name>`) first, then run focused `ctx7 docs <id> "<topic>"` calls
 per concept rather than relying on stale memory or generic web search. The
-Context7 MCP servers are denied by `mcp-policy.json`.
+Context7 MCP servers are denied by `unix/home/.config/mise/assets/mcp-policy.json`.
