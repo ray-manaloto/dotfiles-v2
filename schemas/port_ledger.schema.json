@@ -97,6 +97,10 @@
       "additionalProperties": false,
       "required": ["version", "entries"],
       "properties": {
+        "$schema": {
+          "type": "string",
+          "description": "Schema reference header, ignored at runtime."
+        },
         "version": {
           "type": "integer",
           "const": 1

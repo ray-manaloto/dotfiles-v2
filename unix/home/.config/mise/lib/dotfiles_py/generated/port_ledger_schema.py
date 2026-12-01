@@ -107,6 +107,10 @@ class PortLedger(BaseModel):
         populate_by_name=True,
         frozen=True,
     )
+    field_schema: Annotated[StrictStr | None, Field(alias="$schema")] = None
+    """
+    Schema reference header, ignored at runtime.
+    """
     version: Literal[1]
     entries: list[PortLedgerEntry]
 
