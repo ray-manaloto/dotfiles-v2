@@ -5,7 +5,7 @@
 tailscale = { version = "1.104.7", os = ["linux"] }
 
 [bootstrap.packages]
-"apt:ca-certificates" = "20260816ubuntu0.26.10.2"
+"apt:ca-certificates" = "20261130ubuntu0.26.10.1"
 "apt:curl" = "8.20.0-2ubuntu11.1"
 "apt:git" = "1:2.55.0-1ubuntu1.1"
 "apt:libatomic1" = "16.2.0-3ubuntu1"
