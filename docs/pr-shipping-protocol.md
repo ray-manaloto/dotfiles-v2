@@ -262,7 +262,8 @@ gate still runs after their launcher dies).
   only while a pressure signal is over its limit: Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`, 90) and
   memory (`DOTFILES_GATE_PSI_MEM_MAX`, 25) from `/proc/pressure`, and the macOS `kern.memorystatus_vm_pressure_level`
   (`DOTFILES_GATE_MEMLEVEL_MAX`, 4 = critical; level 2 "warn" is routine on a busy Mac). `DOTFILES_GATE_LOAD_PER_CORE_MAX`
-  opts in to a load-per-core gate. After acquiring, the signals are read again and a tripped lane is closed at once, so a
+  opts in to a load-per-core gate (not a default: on macOS the load average also counts I/O-blocked threads, and a 250-330 load
+  was seen with total CPU use well under the 12 cores, so it never keys admission). After acquiring, the signals are read again and a tripped lane is closed at once, so a
   waiter never holds a lane while waiting. Retry after `DOTFILES_GATE_POLL` seconds (default 10) with 50% jitter.
 - **Never wait blindly:** a waiter prints, at once and then every `DOTFILES_GATE_STATUS_EVERY` seconds (60), why it waits
   (the tripped signal or `all lanes busy`), the signal values, and what holds each lane with its age. The wait is bounded by
