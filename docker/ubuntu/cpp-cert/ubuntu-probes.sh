@@ -793,11 +793,14 @@ fi
 
 if want T7; then
 	rm -f "${PROBE}"/xray-log.*
-	"${L}" -std=c++26 -fxray-instrument -fxray-instruction-threshold=1 "${PROBE}/p.cpp" -o "${PROBE}/px" >/dev/null 2>&1 &&
-		(cd "${PROBE}" && XRAY_OPTIONS="patch_premain=true xray_mode=xray-basic" ./px >/dev/null 2>&1)
-	compgen -G "${PROBE}/xray-log.*" >/dev/null &&
+	t7_rc=0
+	{
+		"${L}" -std=c++26 -fxray-instrument -fxray-instruction-threshold=1 "${PROBE}/p.cpp" -o "${PROBE}/px" >/dev/null 2>&1 &&
+			(cd "${PROBE}" && XRAY_OPTIONS="patch_premain=true xray_mode=xray-basic" ./px >/dev/null 2>&1)
+	} || t7_rc=$?
+	[[ ${t7_rc} -eq 0 ]] && compgen -G "${PROBE}/xray-log.*" >/dev/null &&
 		res T7 PASS "xray-log written (clang 23)" ||
-		res T7 FAIL "no xray-log written"
+		res T7 FAIL "xray probe failed (rc=${t7_rc})"
 fi
 
 # --- R. Profiling -------------------------------------------------------------

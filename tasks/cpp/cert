@@ -224,11 +224,32 @@ run_one_target() (
 	fi
 
 	if [[ ${do_build} == "true" ]]; then
+		local build_platform="" build_builder=""
+		case "${host_arch}" in
+		x86_64 | amd64) build_platform="linux/amd64" ;;
+		aarch64 | arm64) build_platform="linux/arm64" ;;
+		*)
+			echo "cpp:cert [${label}]: unsupported Docker host architecture '${host_arch}' for --build" >&2
+			exit 1
+			;;
+		esac
+		case "${label}" in
+		mac) build_builder="desktop-linux" ;;
+		pc) build_builder="default" ;;
+		local)
+			if [[ -n ${DOCKER_HOST:-} ]]; then
+				build_builder="default"
+			else
+				build_builder="${DOCKER_CONTEXT:-$("${dcmd[@]}" context show 2>/dev/null || true)}"
+				[[ -n ${build_builder} ]] || build_builder="default"
+			fi
+			;;
+		esac
 		target_image="dotfiles-v2-cpp-cert:${short_sha}-${run_id}"
 		apt_cache="$(resolve_apt_cache_url || true)"
-		local -a bcmd=("${dcmd[@]}" buildx build --progress=plain --load --sbom=true --provenance=mode=max -t "${target_image}" -f "${dockerfile}")
+		local -a bcmd=("${dcmd[@]}" buildx build --builder "${build_builder}" --platform "${build_platform}" --progress=plain --load --sbom=true --provenance=mode=max -t "${target_image}" -f "${dockerfile}")
 		[[ -n ${apt_cache} ]] && bcmd+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache}")
-		DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"
+		env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"
 		built_here=1
 		if [[ ${keep_image} == "true" ]]; then
 			echo "cpp:cert [${label}]: kept image ${target_image} (reuse with --target ${label} --image ${target_image})"

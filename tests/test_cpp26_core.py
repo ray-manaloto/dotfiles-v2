@@ -523,11 +523,13 @@ def _write_cert_docker_stub(
     *,
     cp_exit: int = 0,
     container_arch: str = "aarch64",
+    host_arch: str = "aarch64",
     tar_extract_exit: int = 0,
     capture_shipkit_tar: Path | None = None,
     context_name: str = "default",
     context_endpoint: str = "unix:///var/run/docker.sock",
     argv_jsonl: Path | None = None,
+    log_buildx_builder: bool = False,
 ) -> tuple[Path, Path]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(parents=True, exist_ok=True)
@@ -535,6 +537,13 @@ def _write_cert_docker_stub(
     argv_hook = ""
     if argv_jsonl is not None:
         argv_hook = f'"{sys.executable}" -I -B -c \'import json, sys; open(sys.argv[1], "a", encoding="utf-8").write(json.dumps(sys.argv[2:]) + "\\n")\' "{argv_jsonl}" "$@"'
+    builder_hook = ""
+    if log_buildx_builder:
+        builder_hook = (
+            f'if [ "${{BUILDX_BUILDER+set}}" = "set" ]; then '
+            f'printf "BUILDX_BUILDER=%s\\n" "$BUILDX_BUILDER" >> "{log}"; '
+            f'else printf "BUILDX_BUILDER=<unset>\\n" >> "{log}"; fi'
+        )
     tar_capture = (
         f'cat > "{capture_shipkit_tar}"' if capture_shipkit_tar else "cat >/dev/null"
     )
@@ -544,9 +553,11 @@ def _write_cert_docker_stub(
             [
                 "#!/bin/sh",
                 f'printf "%s\\n" "$*" >> "{log}"',
+                builder_hook,
                 argv_hook,
+                'if [ "$1" = "--context" ]; then shift 2; fi',
                 'case "$1" in',
-                '  info) if [ "$3" = "{{.NCPU}}" ]; then echo 4; else echo aarch64; fi ;;',
+                f'  info) if [ "$3" = "{{{{.NCPU}}}}" ]; then echo 4; else echo "{host_arch}"; fi ;;',
                 "  context)",
                 f'    if [ "$2" = "show" ]; then echo "{context_name}";',
                 f'    elif [ "$2" = "inspect" ]; then echo "{context_endpoint}"; fi',
@@ -1814,3 +1825,197 @@ def test_ubuntu_probes_e2_requires_zero_exit_status(tmp_path: Path) -> None:
     )
     assert proc_pass.returncode == 0, proc_pass.stdout + proc_pass.stderr
     assert "E2    PASS" in proc_pass.stdout, proc_pass.stdout
+
+
+def test_cpp_cert_build_pins_builder_and_platform_from_daemon(tmp_path: Path) -> None:
+    def _run_build(
+        *,
+        target: str,
+        host_arch: str,
+        extra_env: dict[str, str] | None = None,
+        uname_s: str = "Linux",
+    ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+        case_dir = tmp_path / f"{target}-{host_arch}-{len(list(tmp_path.iterdir()))}"
+        case_dir.mkdir(parents=True)
+        argv_jsonl = case_dir / "docker.argv.jsonl"
+        fake_bin, log = _write_cert_docker_stub(
+            case_dir,
+            host_arch=host_arch,
+            argv_jsonl=argv_jsonl,
+            log_buildx_builder=True,
+        )
+        for name, body in (
+            ("ssh", "#!/bin/sh\necho no\n"),
+            ("curl", "#!/bin/sh\nexit 1\n"),
+            (
+                "uname",
+                f'#!/bin/sh\nif [ "$1" = "-s" ]; then echo "{uname_s}"; else echo x86_64; fi\n',
+            ),
+        ):
+            p = fake_bin / name
+            p.write_text(body, encoding="utf-8")
+            p.chmod(0o755)
+        env = {
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(case_dir),
+            "BUILDX_BUILDER": "bogus-builder",
+            "usage_target": target,
+            "usage_build": "true",
+        }
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.run(
+            ["/bin/bash", str(CPP_CERT)],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc, log, argv_jsonl
+
+    # 1. pc target (x86_64) -> --builder default --platform linux/amd64 with BUILDX_BUILDER unset
+    proc_pc, log_pc, jsonl_pc = _run_build(target="pc", host_arch="x86_64")
+    assert proc_pc.returncode == 0, proc_pc.stderr
+    lines_pc = log_pc.read_text(encoding="utf-8").splitlines()
+    idx_pc = next(i for i, line in enumerate(lines_pc) if "buildx build " in line)
+    assert lines_pc[idx_pc + 1] == "BUILDX_BUILDER=<unset>"
+    bcmd_pc = next(
+        json.loads(line)
+        for line in jsonl_pc.read_text(encoding="utf-8").splitlines()
+        if "buildx" in line
+    )
+    assert (
+        "--builder" in bcmd_pc and bcmd_pc[bcmd_pc.index("--builder") + 1] == "default"
+    )
+    assert (
+        "--platform" in bcmd_pc
+        and bcmd_pc[bcmd_pc.index("--platform") + 1] == "linux/amd64"
+    )
+
+    # 2. mac target (aarch64 on Darwin) -> --builder desktop-linux --platform linux/arm64
+    proc_mac, log_mac, jsonl_mac = _run_build(
+        target="mac", host_arch="aarch64", uname_s="Darwin"
+    )
+    assert proc_mac.returncode == 0, proc_mac.stderr
+    lines_mac = log_mac.read_text(encoding="utf-8").splitlines()
+    idx_mac = next(i for i, line in enumerate(lines_mac) if "buildx build " in line)
+    assert lines_mac[idx_mac + 1] == "BUILDX_BUILDER=<unset>"
+    bcmd_mac = next(
+        json.loads(line)
+        for line in jsonl_mac.read_text(encoding="utf-8").splitlines()
+        if "buildx" in line
+    )
+    assert (
+        "--builder" in bcmd_mac
+        and bcmd_mac[bcmd_mac.index("--builder") + 1] == "desktop-linux"
+    )
+    assert (
+        "--platform" in bcmd_mac
+        and bcmd_mac[bcmd_mac.index("--platform") + 1] == "linux/arm64"
+    )
+
+    # 3. local target with DOCKER_CONTEXT=custom-ctx -> --builder custom-ctx --platform linux/amd64
+    proc_loc, _log_loc, jsonl_loc = _run_build(
+        target="local",
+        host_arch="x86_64",
+        extra_env={"DOCKER_CONTEXT": "custom-ctx"},
+    )
+    assert proc_loc.returncode == 0, proc_loc.stderr
+    bcmd_loc = next(
+        json.loads(line)
+        for line in jsonl_loc.read_text(encoding="utf-8").splitlines()
+        if "buildx" in line
+    )
+    assert (
+        "--builder" in bcmd_loc
+        and bcmd_loc[bcmd_loc.index("--builder") + 1] == "custom-ctx"
+    )
+    assert (
+        "--platform" in bcmd_loc
+        and bcmd_loc[bcmd_loc.index("--platform") + 1] == "linux/amd64"
+    )
+
+    # 4. Unsupported host architecture fails closed before invoking buildx build.
+    proc_bad, log_bad, _jsonl_bad = _run_build(target="local", host_arch="riscv64")
+    assert proc_bad.returncode == 1
+    assert "unsupported Docker host architecture 'riscv64'" in proc_bad.stderr
+    assert "buildx build" not in log_bad.read_text(encoding="utf-8")
+
+
+def test_ubuntu_probes_t7_requires_zero_exit_status(tmp_path: Path) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    (probes_dir / "p.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "python3").symlink_to(sys.executable)
+    for name, body in (
+        ("dpkg", "#!/bin/sh\necho amd64\n"),
+        (
+            "uname",
+            '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
+        ),
+        ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
+        (
+            "clang++-23",
+            "\n".join(
+                [
+                    "#!/bin/sh",
+                    'out=""',
+                    'prev=""',
+                    'for a in "$@"; do',
+                    '  if [ "$prev" = "-o" ]; then out="$a"; fi',
+                    '  prev="$a"',
+                    "done",
+                    "cat > \"$out\" <<'EOF'",
+                    "#!/bin/sh",
+                    "touch xray-log.px.test",
+                    'exit "${TEST_PX_EXIT:-1}"',
+                    "EOF",
+                    'chmod 755 "$out"',
+                    "exit 0",
+                    "",
+                ]
+            ),
+        ),
+    ):
+        p = fake_bin / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CLANGD": "/usr/bin/true",
+        "CLANGXX": "clang++-23",
+        "HOST_ARCH": "x86_64",
+        "HOST_BINFMT_X86": "no",
+    }
+
+    proc_fail = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "T7"],
+        cwd=tmp_path,
+        env={**base_env, "TEST_PX_EXIT": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_fail.returncode == 1
+    assert "T7    FAIL" in proc_fail.stdout, proc_fail.stdout
+    assert "rc=1" in proc_fail.stdout, proc_fail.stdout
+
+    proc_pass = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "T7"],
+        cwd=tmp_path,
+        env={**base_env, "TEST_PX_EXIT": "0"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_pass.returncode == 0, proc_pass.stdout + proc_pass.stderr
+    assert "T7    PASS" in proc_pass.stdout, proc_pass.stdout
