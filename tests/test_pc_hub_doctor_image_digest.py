@@ -1,16 +1,15 @@
-"""Live probe in tasks/hub/doctor judges running images by docker inspect Config.Image.
+"""Live probe in tasks/hub/doctor must ask docker ps for untruncated images.
 
-Docker 29 with the containerd snapshotter drops the sha256 digest from docker ps Image,
-so the allowlist (tag@sha256:digest) can only be compared against Config.Image.
-The probe is a python heredoc run over ssh; the test extracts the image-check segment
-and runs it with stubbed docker calls.
+Docker 29 drops the sha256 digest from the docker ps Image column unless --no-trunc is
+passed, while the allowlist holds tag@sha256:digest. The probe is a python heredoc run
+over ssh, so the test extracts the errs segment and runs it with a stubbed docker whose
+docker ps honours --no-trunc the way Docker 29 does.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,94 +26,57 @@ ALLOWED = {
 
 
 def _probe(
-    monkeypatch: pytest.MonkeyPatch,
-    ps_rows: list[tuple[str, str]],
-    inspect: dict[str, str] | None = None,
-    inspect_rc: int = 0,
-) -> list[str]:
-    """Run the errs segment of the live probe; inspect maps name -> Config.Image."""
+    monkeypatch: pytest.MonkeyPatch, actual: dict[str, str]
+) -> tuple[list[str], list[list[str]]]:
+    """Run the errs segment; actual maps name -> full image (Config.Image)."""
     src = DOCTOR.read_text()
     body = src.split("python3 - <<'PY'", 1)[1]
     header, rest = body.split("\n\nerrs = []", 1)
     segment = "errs = []" + rest.split("\n\n\ndef status_of", 1)[0]
     monkeypatch.setenv("PC_HUB_TELEMETRY_ALLOWED", json.dumps(ALLOWED))
-    ps_out = "".join(f"{n}\t{i}\n" for n, i in ps_rows)
     calls: list[list[str]] = []
 
     def check_output(cmd: list[str], **_: Any) -> str:
-        assert cmd[:2] == ["docker", "ps"]
-        return ps_out
-
-    def run(cmd: list[str], **_: Any) -> Any:
         calls.append(cmd)
-        assert cmd[:2] == ["docker", "inspect"], cmd
-        out = "".join(f"/{n}\t{i}\n" for n, i in (inspect or {}).items())
-        return SimpleNamespace(returncode=inspect_rc, stdout=out, stderr="")
+        assert cmd[:2] == ["docker", "ps"]
+        keep_digest = "--no-trunc" in cmd
+        return "".join(
+            f"{n}\t{i if keep_digest else i.partition('@')[0]}\n"
+            for n, i in actual.items()
+        )
 
     ns: dict[str, Any] = {}
     exec(header, ns)
-    ns["subprocess"] = SimpleNamespace(check_output=check_output, run=run)
+    ns["subprocess"] = type("S", (), {"check_output": staticmethod(check_output)})
     exec(segment, ns)
-    # One batched inspect call covers every running allowlisted container.
-    assert len(calls) <= 1
-    return ns["errs"]
+    return ns["errs"], calls
 
 
-def _ps_without_digest() -> list[tuple[str, str]]:
-    return [(n, ref.partition("@")[0]) for n, ref in ALLOWED.items()]
-
-
-def test_docker29_ps_drops_digest_but_config_image_matches(
+def test_docker29_pinned_images_are_green_with_no_trunc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert _probe(monkeypatch, _ps_without_digest(), dict(ALLOWED)) == []
+    errs, calls = _probe(monkeypatch, dict(ALLOWED))
+    assert errs == []
+    assert "--no-trunc" in calls[0]
 
 
-def test_config_image_with_different_digest_is_red(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    inspect = dict(ALLOWED)
-    inspect["pc-hub-lgtm"] = f"grafana/otel-lgtm:0.41.2@{OTHER}"
-    errs = _probe(monkeypatch, _ps_without_digest(), inspect)
+def test_wrong_digest_stays_red(monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = dict(ALLOWED)
+    actual["pc-hub-lgtm"] = f"grafana/otel-lgtm:0.41.2@{OTHER}"
+    errs, _ = _probe(monkeypatch, actual)
     assert len(errs) == 1 and "pc-hub-lgtm runs unexpected image" in errs[0]
 
 
-def test_config_image_without_digest_is_red(monkeypatch: pytest.MonkeyPatch) -> None:
-    inspect = dict(ALLOWED)
-    inspect["pc-hub-otelcol"] = ALLOWED["pc-hub-otelcol"].partition("@")[0]
-    errs = _probe(monkeypatch, _ps_without_digest(), inspect)
+def test_missing_digest_stays_red(monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = dict(ALLOWED)
+    actual["pc-hub-otelcol"] = ALLOWED["pc-hub-otelcol"].partition("@")[0]
+    errs, _ = _probe(monkeypatch, actual)
     assert len(errs) == 1 and "pc-hub-otelcol runs unexpected image" in errs[0]
 
 
-def test_inspect_failure_is_red(monkeypatch: pytest.MonkeyPatch) -> None:
-    errs = _probe(monkeypatch, _ps_without_digest(), {}, inspect_rc=1)
-    assert errs
-    assert all("pc-hub" in e or "inspect" in e for e in errs)
-
-
-def test_inspect_missing_a_container_is_red(monkeypatch: pytest.MonkeyPatch) -> None:
-    inspect = dict(ALLOWED)
-    del inspect["pc-hub-telemetry-gate"]
-    errs = _probe(monkeypatch, _ps_without_digest(), inspect)
-    assert any("pc-hub-telemetry-gate" in e for e in errs)
-
-
-def test_inspect_error_with_partial_stdout_stays_red(
+def test_forbidden_sweep_still_covers_ps_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    errs = _probe(monkeypatch, _ps_without_digest(), dict(ALLOWED), inspect_rc=1)
-    assert errs
-
-
-def test_forbidden_sweep_still_covers_ps_names(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rows = [*_ps_without_digest(), ("rogue", "grafana/loki:3")]
-    errs = _probe(monkeypatch, rows, dict(ALLOWED))
+    actual = {**ALLOWED, "rogue": "grafana/loki:3"}
+    errs, _ = _probe(monkeypatch, actual)
     assert any(e.startswith("forbidden running container: rogue") for e in errs)
-
-
-def test_no_allowlisted_container_running_makes_no_inspect_call(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert _probe(monkeypatch, [("beszel", "henrygd/beszel:0.1")], {}) == []
