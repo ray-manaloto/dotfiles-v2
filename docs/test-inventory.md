@@ -62,6 +62,7 @@ including parametrized cases.
 | `tests/test_env_smoke.py` | 140 | 2.57 | keep | |
 | `tests/test_dcg_hooks.py` | 70 | 2.24 | keep | runs the commands from the shipped hook JSON against fake `dcg`, so it tests behavior |
 | `tests/test_api_runner.py` | 35 | 1.50 | migrate | `config-hygiene` (fnox `api-credit` profile) |
+| `tests/test_pr_land_plan_close.py` | 9 | 2 | keep | real `pr:land` closes the landed plan's phases; helper idempotence, carried-forward and fail-closed cases (skips when planning-with-files is not installed) |
 | `tests/test_pr_land.py` | 18 | 1.43 | keep | includes the `land-post` / `land-dotfiles` re-apply and fail-closed cases (fake `mise` shim, scratch HOME, real shipkit with a `gh` stub) |
 | `tests/test_pc_hub.py` | 25 | 1.24 | migrate | done: `pc-hub-config`; migrate: `pc-hub-config`, new `stdlib-only` |
 | `tests/test_host_staging_prune.py` | 6 | 1.23 | keep | |
