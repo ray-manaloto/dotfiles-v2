@@ -6,7 +6,8 @@
 #USAGE flag "--mac-ssh <dest>" help="Optional Mac SSH destination (an ssh alias from hub:mac-pull-key) for pc agentsview [[remote_hosts]] pull sync"
 #USAGE flag "--mac-interval <duration>" default="15m" help="How often the hub pulls the Mac when --mac-ssh is set"
 #USAGE flag "--skip-systemd" help="Skip systemd --user unit installation/reload on pc"
-#USAGE flag "--dry-run" help="Validate configs and print planned remote steps without mutating pc"
+#USAGE flag "--telemetry" help="Also start the Telemetry B2 collector + otel-lgtm (`telemetry` Compose profile, #285); default stays B1"
+#USAGE flag "--dry-run" help="Validate configs, resolve every staged file, and print planned remote steps without mutating pc"
 set -euo pipefail
 
 host="${usage_host:-pc}"
@@ -20,6 +21,7 @@ printf '%s' "${mac_interval}" | grep -qxE '[1-9][0-9]*(s|m|h)' || {
 }
 skip_systemd="${usage_skip_systemd:-false}"
 dry_run="${usage_dry_run:-false}"
+telemetry="${usage_telemetry:-false}"
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 repo_root="$(cd "${script_dir}/../.." && pwd -P)"
@@ -45,11 +47,32 @@ fi
 
 "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pc_hub.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" validate --repo "${repo_root}"
 
+# Staged packaging: one list (pc_hub.config.PC_HUB_STACK_FILES), and every entry must resolve.
+stack_list="$("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from pc_hub.config import PC_HUB_STACK_FILES, missing_stack_files; missing = missing_stack_files(Path(sys.argv[2])); print("MISSING " + " ".join(missing)) if missing else print("\n".join(PC_HUB_STACK_FILES))' "${lib_dir}" "${repo_root}")"
+if [[ ${stack_list} == MISSING* ]]; then
+	echo "hub:up: staged files do not resolve under docker/pc-hub: ${stack_list#MISSING }" >&2
+	exit 1
+fi
+stack_files=()
+while IFS= read -r rel; do
+	[[ -n ${rel} ]] && stack_files+=("${rel}")
+done <<<"${stack_list}"
+compose_profiles=""
+[[ ${telemetry} == "true" ]] && compose_profiles="telemetry"
+
 if [[ ${dry_run} == "true" ]]; then
-	printf 'DRY-RUN hub:up host=%s caddy_port=%s skip_systemd=%s\n' "${host}" "${caddy_port}" "${skip_systemd}"
-	printf '  1. Stage docker/pc-hub/{compose.yaml,Caddyfile,searxng/settings.yml} to ~/.local/state/pc-hub/stack on %s\n' "${host}"
+	printf 'DRY-RUN hub:up host=%s caddy_port=%s skip_systemd=%s telemetry=%s\n' "${host}" "${caddy_port}" "${skip_systemd}" "${telemetry}"
+	printf '  1. Stage docker/pc-hub/{%s} to ~/.local/state/pc-hub/stack on %s\n' "$(
+		IFS=,
+		printf '%s' "${stack_files[*]}"
+	)" "${host}"
 	printf '  2. Ensure runtime secrets, @tobilu/qmd@2.9.0, agentsview, and CLI-only codebase-memory-mcp 0.12.1 on %s\n' "${host}"
 	printf '  3. Run docker compose up -d --remove-orphans (beszel 0.21.2, caddy 2.11.9-alpine, docker-socket-proxy POST=0, searxng, valkey)\n'
+	if [[ ${telemetry} == "true" ]]; then
+		printf '     + COMPOSE_PROFILES=telemetry: otelcol-contrib 0.166.0 (127.0.0.1:14318) and otel-lgtm 0.41.2 (127.0.0.1:13000), ingest token and Grafana admin password minted on %s; refused if either is empty, default or < 32 chars\n' "${host}"
+	else
+		printf '     B1: telemetry profile off (no OTel containers; running otelcol/lgtm are stopped)\n'
+	fi
 	printf '  4. Install/enable systemd --user units (vercel-board, agentsview-hub, qmd-hub, ollama-hub) and tailscale serve --bg http://127.0.0.1:%s\n' "${caddy_port}"
 	exit 0
 fi
@@ -64,8 +87,8 @@ fi
 state_dir="${remote_home}/.local/state/pc-hub"
 stack_dir="${state_dir}/stack"
 
-ssh -o BatchMode=yes "${host}" "mkdir -p '${stack_dir}/searxng' '${state_dir}/beszel_data' '${state_dir}/beszel_agent_data' '${remote_home}/.config/board' '${remote_home}/.config/agentsview' '${remote_home}/.local/bin' '${remote_home}/.agentsview' && chmod 0700 '${state_dir}' '${remote_home}/.config/board' '${remote_home}/.config/agentsview'"
-COPYFILE_DISABLE=1 tar -C "${repo_root}/docker/pc-hub" -cf - compose.yaml Caddyfile searxng/settings.yml | ssh -o BatchMode=yes "${host}" "tar -C '${stack_dir}' -xf - && find '${stack_dir}' -maxdepth 2 -name '._*' -type f -delete"
+ssh -o BatchMode=yes "${host}" "mkdir -p '${stack_dir}/searxng' '${stack_dir}/otelcol' '${stack_dir}/lgtm' '${state_dir}/lgtm_data' '${state_dir}/beszel_data' '${state_dir}/beszel_agent_data' '${remote_home}/.config/board' '${remote_home}/.config/agentsview' '${remote_home}/.local/bin' '${remote_home}/.agentsview' && chmod 0700 '${state_dir}' '${remote_home}/.config/board' '${remote_home}/.config/agentsview'"
+COPYFILE_DISABLE=1 tar -C "${repo_root}/docker/pc-hub" -cf - "${stack_files[@]}" | ssh -o BatchMode=yes "${host}" "tar -C '${stack_dir}' -xf - && find '${stack_dir}' -maxdepth 3 -name '._*' -type f -delete"
 
 # Mint/preserve runtime tokens and Beszel ed25519 keypair on pc (never leaves pc except explicit client sync).
 # ssh joins its arguments into one line for the remote login shell, so quote each value.
@@ -87,6 +110,9 @@ ensure_hex_secret() {
 
 ensure_hex_secret "BESZEL_TOKEN" 24
 ensure_hex_secret "SEARXNG_SECRET" 32
+# Telemetry B2 (#285): OTLP ingest bearer token and Grafana admin password never leave pc.
+ensure_hex_secret "PC_HUB_OTEL_INGEST_TOKEN" 32
+ensure_hex_secret "PC_HUB_GRAFANA_ADMIN_PASSWORD" 24
 
 key_priv="${STATE_DIR}/beszel-agent.key"
 key_pub="${STATE_DIR}/beszel-agent.pub"
@@ -126,6 +152,9 @@ beszel_pub="$(ssh -o BatchMode=yes "${host}" "awk '{print \$1\" \"\$2}' '${state
 	--beszel-user-email "${beszel_email}" \
 	--caddy-port "${caddy_port}" |
 	ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/.env'"
+# Telemetry secrets go from hub-secrets.env to .env on pc only (never through this Mac). hub:doctor
+# fails live if Grafana still accepts admin/admin.
+ssh -o BatchMode=yes "${host}" "grep -E '^(PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD)=' '${state_dir}/hub-secrets.env' >>'${state_dir}/.env'"
 
 # Install/verify CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
 hub_remote_b64="$(base64 <"${lib_dir}/pc_hub/remote.py" | tr -d '\n')"
@@ -213,7 +242,37 @@ python3 -I -B -c "${hub_remote_src}" hub-config \
 	"${MAC_SSH:-}" "${MAC_INTERVAL:-15m}"
 REMOTE_BINS
 
-ssh -o BatchMode=yes "${host}" "docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d --remove-orphans"
+# Telemetry B2 fails closed before Compose starts anything: the pc .env must carry a minted ingest
+# token and Grafana admin password (>= 32 chars, not empty, not a known default). The values are read
+# on pc only and never printed.
+if [[ -n ${compose_profiles} ]]; then
+	printf -v gate_cmd 'env ENV_FILE=%q /bin/bash -euo pipefail' "${state_dir}/.env"
+	ssh -o BatchMode=yes "${host}" "${gate_cmd}" <<'REMOTE_TELEMETRY_GATE'
+fail=0
+for key in PC_HUB_OTEL_INGEST_TOKEN PC_HUB_GRAFANA_ADMIN_PASSWORD; do
+	val="$(grep -E "^${key}=" "${ENV_FILE}" | tail -n 1 | cut -d= -f2- || true)"
+	lowered="$(printf '%s' "${val}" | tr '[:upper:]' '[:lower:]')"
+	case "${lowered}" in
+	"" | admin | password | changeme | default | secret | token)
+		echo "hub:up: refusing telemetry profile: ${key} is empty or a default value" >&2
+		fail=1
+		continue
+		;;
+	esac
+	if ((${#val} < 32)); then
+		echo "hub:up: refusing telemetry profile: ${key} is shorter than 32 characters" >&2
+		fail=1
+	fi
+done
+exit "${fail}"
+REMOTE_TELEMETRY_GATE
+fi
+# Profile-disabled services are not orphans, so a B2 -> B1 run stops them explicitly (graceful stop;
+# containers and lgtm_data stay, and `restart: unless-stopped` keeps them stopped).
+if [[ -z ${compose_profiles} ]]; then
+	ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' stop otelcol lgtm"
+fi
+ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES='${compose_profiles}' docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d --remove-orphans"
 
 if [[ ${skip_systemd} != "true" ]]; then
 	node_bin="$(ssh -o BatchMode=yes "${host}" 'command -v node || command -v /usr/bin/node')"

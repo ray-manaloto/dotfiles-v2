@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Verify pc Hub security invariants, zero OTel collectors, zero codebase-memory-mcp HTTP exposure, and Beszel/Caddy auth routing"
+#MISE description="Verify pc Hub security invariants (offline config + live pc): B1 zero OTel or the exact B2 telemetry allowlist (#285), zero codebase-memory-mcp HTTP exposure, and Beszel/Caddy auth routing"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux hub SSH host alias"
 #USAGE flag "--offline" help="Run offline committed config/Caddy/Compose invariant checks only"
-#USAGE flag "--json" help="Emit JSON output"
+#USAGE flag "--json" help="Emit JSON output (combined offline+live verdict unless --offline)"
 set -euo pipefail
 
 host="${usage_host:-pc}"
@@ -37,25 +37,81 @@ if [[ ${offline} == "true" ]]; then
 	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pc_hub.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
 fi
 
-rc=0
-"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pc_hub.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" validate --repo "${repo_root}" >/dev/null || rc=$?
+offline_json="$("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pc_hub.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" validate --repo "${repo_root}" --json || true)"
+allowed_json="$("${venv_py}" -I -B -c 'import json, sys; sys.path.insert(0, sys.argv[1]); from pc_hub.config import LIVE_TELEMETRY_CONTAINERS; print(json.dumps(LIVE_TELEMETRY_CONTAINERS))' "${lib_dir}")"
 
-# Verify live pc invariants: zero OTel containers, zero codebase-memory-mcp HTTP routes/ports, Beszel Caddy auth split.
+# Verify live pc invariants: OTel containers only as the exact B2 allowlist, zero codebase-memory-mcp
+# HTTP routes/ports, Beszel Caddy auth split. Other services (for example #282 Scrutiny) are not judged here.
+printf -v live_cmd 'env PC_HUB_TELEMETRY_ALLOWED=%q /bin/bash -euo pipefail' "${allowed_json}"
 live_check="$(
-	ssh -o BatchMode=yes -o ConnectTimeout=5 "${host}" /bin/bash -euo pipefail <<'REMOTE_DOC'
+	ssh -o BatchMode=yes -o ConnectTimeout=5 "${host}" "${live_cmd}" <<'REMOTE_DOC' || printf '{"ok": false, "errors": ["live probe over ssh failed"]}'
 python3 - <<'PY'
+import base64
 import json
+import os
 import subprocess
 import urllib.error
 import urllib.request
 
 errs = []
+allowed = json.loads(os.environ.get("PC_HUB_TELEMETRY_ALLOWED") or "{}")
 ps_out = subprocess.check_output(["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"], text=True)
 for line in ps_out.splitlines():
+    name, _, image = line.partition("\t")
     low = line.lower()
+    if name in allowed:
+        if image != allowed[name]:
+            errs.append(f"telemetry container {name} runs unexpected image {image}")
+        continue
     for bad in ("alloy", "otelcol", "opentelemetry", "grafana", "victoriametrics", "tempo", "loki", "codebase-memory-mcp"):
         if bad in low:
             errs.append(f"forbidden running container: {line}")
+
+
+def status_of(url, method="GET", headers=None, data=None):
+    req = urllib.request.Request(url, method=method, headers=headers or {}, data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except Exception as exc:
+        return f"probe failed: {exc}"
+
+
+running = {line.partition("\t")[0] for line in ps_out.splitlines()}
+if running & set(allowed):
+    # B2 live surface: loopback-only publishing, authenticated ingest, identity-gated Grafana.
+    for name in sorted(running & set(allowed)):
+        port_res = subprocess.run(["docker", "port", name], capture_output=True, text=True, check=False)
+        if port_res.returncode != 0:
+            errs.append(f"telemetry container {name}: docker port failed (exit {port_res.returncode})")
+            continue
+        for mapping in port_res.stdout.splitlines():
+            if "-> 127.0.0.1:" not in mapping:
+                errs.append(f"telemetry container {name} publishes beyond loopback: {mapping}")
+    ingest = "http://127.0.0.1:8880/otel/v1/logs"
+    body = b'{"resourceLogs":[]}'
+    json_hdr = {"Content-Type": "application/json"}
+    for label, headers in (
+        ("no token", json_hdr),
+        ("wrong token", {**json_hdr, "Authorization": "Bearer hub-doctor-wrong-token"}),
+    ):
+        got = status_of(ingest, "POST", headers, body)
+        if got != 401:
+            errs.append(f"Caddy /otel ingest with {label} expected 401, got {got}")
+    got = status_of(ingest)
+    if not isinstance(got, int) or 200 <= got < 300:
+        errs.append(f"Caddy /otel ingest must refuse GET, got {got}")
+    got = status_of("http://127.0.0.1:8880/grafana/")
+    if got != 401:
+        errs.append(f"Caddy /grafana/ without Tailscale-User-Login expected 401, got {got}")
+    if "pc-hub-lgtm" in running:
+        # An unset PC_HUB_GRAFANA_ADMIN_PASSWORD leaves the image default; it must never work.
+        default_auth = {"Authorization": "Basic " + base64.b64encode(b"admin:admin").decode()}
+        got = status_of("http://127.0.0.1:13000/grafana/api/search", headers=default_auth)
+        if got != 401:
+            errs.append(f"Grafana default admin/admin credential expected 401, got {got}")
 
 # Confirm /beszel/ rejects requests missing Tailscale-User-Login (401), while /beszel/api/beszel/agent-connect is NOT blocked by 401.
 try:
@@ -84,18 +140,31 @@ PY
 REMOTE_DOC
 )"
 
-live_ok="$(printf '%s' "${live_check}" | jq -r '.ok')"
-if [[ ${live_ok} != "true" ]]; then
-	rc=1
-fi
+combined="$(
+	"${venv_py}" -I -B -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from dotfiles_py.generated.pc_hub_schema import PcHubValidationOutcome
+from pc_hub.config import combine_hub_verdict
+offline = PcHubValidationOutcome.model_validate_json(sys.argv[2])
+try:
+    live = json.loads(sys.argv[3])
+except ValueError:
+    live = {"ok": False, "errors": ["live probe returned non-JSON output"]}
+print(json.dumps(combine_hub_verdict(offline, live)))
+' "${lib_dir}" "${offline_json}" "${live_check}"
+)"
+
+rc=0
+[[ "$(printf '%s' "${combined}" | jq -r '.ok')" == "true" ]] || rc=1
 
 if [[ ${json_out} == "true" ]]; then
-	printf '%s\n' "${live_check}"
+	printf '%s\n' "${combined}"
 else
 	if [[ ${rc} -eq 0 ]]; then
-		echo "PASS  hub:doctor (${host}: Caddy auth split, zero OTel, zero CBM HTTP exposure verified)"
+		echo "PASS  hub:doctor (offline invariants + ${host}: Caddy auth split, OTel only per #285 allowlist, zero CBM HTTP exposure)"
 	else
-		printf 'FAIL  hub:doctor: %s\n' "${live_check}" >&2
+		printf 'FAIL  hub:doctor: %s\n' "${combined}" >&2
 	fi
 fi
 exit "${rc}"
