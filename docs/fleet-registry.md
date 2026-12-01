@@ -12,28 +12,29 @@ fnmatch glob (`pc-x86-*`). For an image, the name is a repository, optionally wi
 | Lifecycle | Meaning |
 |---|---|
 | `persistent` | Should exist. Its absence is drift. |
-| `ephemeral` | Comes and goes, such as CI runners and throwaway builds. Never drift. Never reclaimed while declared. |
+| `ephemeral` | Comes and goes, such as CI runners, throwaway builds and base images. Never drift. Old, unused copies are still reclaimed. |
 | `protected` | Never touched by any automation. Its absence is drift. `cs-guest` is the only one. |
 
-Anything the registry does not declare is drift. `host:reclaim` may remove it once it is unused and
-older than the retention window.
+Anything the registry does not declare is drift. An interactive `host:reclaim --apply` may remove it,
+or an ephemeral object, once it is unused and older than the retention window. Persistent and
+protected declarations always shield.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `mise run fleet:status --target all` | Probes the Mac, pc and the VM concurrently. Reports disk use, Docker's own reclaimable sizes and drift. Exits 1 if a target is unreachable or a disk is at or above the fail threshold. Run it from the Mac. |
+| `mise run fleet:status --target all` | Probes the Mac, pc and the VM concurrently through mise's own parallel runner (`mise run -j 3 ... :::` with `--report-file`; output is grouped per target and each target's exit code is exact). Reports disk use, Docker's own reclaimable sizes and drift. Exits 1 if a target is unreachable or a disk is at or above the fail threshold. Run it from the Mac. |
 | `mise run host:reclaim` | Dry run on this host. Lists every prune command, and the objects it would remove where the tool can preview them. |
-| `mise run host:reclaim --target all --apply` | Runs the plan on the Mac. Runs `host:reclaim` on pc over ssh and in the VM through `tart exec`, then merges their reports. |
+| `mise run host:reclaim --target all --apply` | Fans out the same way: the Mac leaf runs locally, the pc leaf runs `host:reclaim` over ssh, and the VM leaf runs it through `tart exec`. |
 | `mise run host:reclaim --include-volumes --apply` | Also removes unused volumes the registry does not declare. Volumes hold state, so this flag is never scheduled. |
 
 ## Retention policy (`retention` in the registry)
 
 `host:reclaim` calls only built-in tools:
 
-- **Containers:** `docker rm` removes stopped containers the registry does not declare, once they are older than `container_exited_days`.
+- **Containers:** `docker rm` removes stopped containers not declared persistent or protected, once they are older than `container_exited_days`.
 - **Dangling images:** `docker image prune --filter until=24h`.
-- **Unused images:** `docker rmi` removes undeclared images that no container uses, once they are older than `image_unused_days`. An image pulled by digest only (tag `<none>`) is removed by ID.
+- **Unused images:** `docker rmi` removes images not declared persistent or protected that no container uses (by full image ID from `docker inspect`), once they are older than `image_unused_days`. An image pulled by digest only (tag `<none>`) is removed by ID.
 - **BuildKit cache:** `docker buildx prune` runs twice with `--filter type!=exec.cachemount`, so the apt and downloads-cas cache mounts always survive. The first run applies `--filter until=<build_cache_keep_hours>h`. The second applies the size cap `--max-used-space <build_cache_max_used_gb>gb`.
 - **Tart:** `tart prune --entries caches --older-than <tart_cache_older_than_days>`. Local VMs (`--entries vms`) are never pruned.
 - **mise:** `mise cache prune`. There is no `mise prune`: `host:prune` owns it, and a running build may use an undeclared tool.
@@ -42,13 +43,18 @@ older than the retention window.
 
 ## Schedule
 
-`host:reclaim --scheduled` applies on the local host only, never removes volumes, and exits 0 inside a
-dev container.
+`host:reclaim --scheduled` applies on the local host only and reclaims **caches only** (owner
+decision, 2026-12-01): dangling images, BuildKit, Tart caches and the mise, uv and npm caches. It
+reports, but never removes, undeclared containers, images and volumes; remove those with an
+interactive `host:reclaim --apply`. It exits 0 inside a dev container or when the checkout has no
+`.venv`, and fails when Docker is unreachable on a host the registry declares Docker workloads for.
+Every status and reclaim run is also logged as JSONL under
+`$XDG_STATE_HOME/dotfiles-v2/fleet/`.
 
 | Host | Declared in | When |
 |---|---|---|
 | Mac host and VM | `unix/home/.config/pitchfork/config.toml` (`[daemons.host-reclaim]`, cron) | Daily at 04:41 |
-| pc | `unix/home/.config/mise/config.pc.toml` (`host-reclaim` and `host-reclaim-timer` systemd user units, applied by `pc:apply-system`) | 30 min after boot, then daily |
+| pc | `unix/home/.config/mise/config.pc.toml` (`host-reclaim` and `host-reclaim-timer`, installed as `~/.config/systemd/user/dev.mise.host-reclaim.{service,timer}` by `pc:apply-system`) | 30 min after boot, then daily |
 
 ## Doctor checks (live host only, skipped under `DOTFILES_DOCTOR_SCOPE=repo`)
 

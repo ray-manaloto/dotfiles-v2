@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -58,12 +58,31 @@ def _emit(payload: dict) -> None:
     sys.stdout.write(orjson.dumps(payload).decode() + "\n")
 
 
-def _fan_out[T](hosts: Sequence[FleetHost], fn: Callable[[FleetHost], T]) -> list[T]:
-    """Run *fn* per host concurrently; results keep the host order (per-target buffering)."""
-    if len(hosts) == 1:
-        return [fn(hosts[0])]
-    with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
-        return list(pool.map(fn, hosts))
+def _per_target[T](
+    hosts: Sequence[FleetHost],
+    fn: Callable[[FleetHost], T],
+    on_error: Callable[[FleetHost, Exception], T],
+) -> list[T]:
+    """Run *fn* per host in order. `--target all` is fanned out by mise itself (`mise run -j ... :::`
+    in the task wrapper), so a process normally sees one host. An unexpected exception becomes that
+    host's error result (*on_error*), so the response envelope always survives.
+    """
+    results: list[T] = []
+    for host in hosts:
+        try:
+            results.append(fn(host))
+        except Exception as exc:
+            results.append(on_error(host, exc))
+    return results
+
+
+def _state_log(name: str) -> Path:
+    """JSONL audit sink under $XDG_STATE_HOME/dotfiles-v2/fleet/ (file sink of the dual-sink logger)."""
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(os.path.expanduser(xdg)) if xdg else Path.home() / ".local" / "state"
+    path = base / "dotfiles-v2" / "fleet" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 # ---------------------------------------------------------------- fleet:status
@@ -109,6 +128,14 @@ def collect_status(
         observations, recl = [], []
         try:
             with_docker = core.docker_available(target, runner)
+            if not with_docker and core.expects_docker(registry, host):
+                errors.append(
+                    _err(
+                        FleetErrorCode.ERR_COMMAND_FAILED,
+                        f"docker is not reachable on {host.value}, which the registry declares Docker workloads for",
+                        target=host.value,
+                    )
+                )
             observations = core.observe(
                 registry, target, runner, with_docker=with_docker
             )
@@ -137,7 +164,23 @@ def collect_status(
             errors,
         )
 
-    results = _fan_out(hosts, one)
+    def crashed(
+        host: FleetHost, exc: Exception
+    ) -> tuple[FleetTargetReport, list[FleetErrorEntry]]:
+        return (
+            FleetTargetReport(
+                target=host, reachable=False, observations=[], reclaimable=[]
+            ),
+            [
+                _err(
+                    FleetErrorCode.ERR_UNKNOWN,
+                    f"{host.value}: {exc!r}"[:300],
+                    target=host.value,
+                )
+            ],
+        )
+
+    results = _per_target(hosts, one, crashed)
     errors = [e for _, errs in results for e in errs]
     timestamp, ns = now_ns_pair()
     return FleetStatusResponse(
@@ -234,7 +277,11 @@ def status(
     registry: Path | None = None,
 ) -> int:
     """Report declared-vs-running drift and disk pressure for the fleet."""
-    configure_logging(level=logging.WARNING)
+    configure_logging(
+        jsonl_path=_state_log("fleet-status.log.jsonl"),
+        level=logging.WARNING,
+        file_level=logging.INFO,
+    )
     try:
         reg = core.load_registry(registry)
     except ValueError as exc:
@@ -269,6 +316,7 @@ def run_local_leaf(
     *,
     apply: bool,
     include_volumes: bool,
+    scheduled: bool = False,
     usage: Callable | None = None,
 ) -> tuple[HostReclaimTargetReport, list[FleetErrorEntry]]:
     errors: list[FleetErrorEntry] = []
@@ -282,7 +330,12 @@ def run_local_leaf(
         )
     try:
         actions = reclaim.plan(
-            registry, target, runner, core.utcnow(), include_volumes=include_volumes
+            registry,
+            target,
+            runner,
+            core.utcnow(),
+            include_volumes=include_volumes,
+            scheduled=scheduled,
         )
     except RuntimeError as exc:
         errors.append(
@@ -342,6 +395,7 @@ def collect_reclaim(
     *,
     apply: bool,
     include_volumes: bool,
+    scheduled: bool = False,
     ssh_host: str = "pc",
     usage: Callable | None = None,
 ) -> HostReclaimResponse:
@@ -361,6 +415,7 @@ def collect_reclaim(
                 runner,
                 apply=apply,
                 include_volumes=include_volumes,
+                scheduled=scheduled,
                 usage=usage,
             )
             return [report], errors
@@ -368,7 +423,18 @@ def collect_reclaim(
             target, runner, apply=apply, include_volumes=include_volumes
         )
 
-    results = _fan_out(hosts, one)
+    def crashed(
+        host: FleetHost, exc: Exception
+    ) -> tuple[list[HostReclaimTargetReport], list[FleetErrorEntry]]:
+        return [], [
+            _err(
+                FleetErrorCode.ERR_UNKNOWN,
+                f"{host.value}: {exc!r}"[:300],
+                target=host.value,
+            )
+        ]
+
+    results = _per_target(hosts, one, crashed)
     reports = [r for rs, _ in results for r in rs]
     errors = [e for _, es in results for e in es]
     failed = any(a.status is ReclaimStatus.FAILED for r in reports for a in r.actions)
@@ -438,7 +504,11 @@ def reclaim_cmd(
     registry: Path | None = None,
 ) -> int:
     """Reclaim disk with built-in prune tools per the fleet registry (dry run by default)."""
-    configure_logging(level=logging.WARNING)
+    configure_logging(
+        jsonl_path=_state_log("host-reclaim.log.jsonl"),
+        level=logging.WARNING,
+        file_level=logging.INFO,
+    )
     if scheduled and include_volumes:
         sys.stderr.write(
             "host:reclaim: --scheduled never removes volumes; drop --include-volumes\n"
@@ -470,6 +540,7 @@ def reclaim_cmd(
         core.default_runner,
         apply=apply or scheduled,
         include_volumes=include_volumes,
+        scheduled=scheduled,
         ssh_host=host,
     )
     get_logger("fleet.reclaim").info("host_reclaim", response=resp)

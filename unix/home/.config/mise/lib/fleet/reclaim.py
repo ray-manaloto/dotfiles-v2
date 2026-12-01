@@ -1,11 +1,13 @@
 """host:reclaim planning and execution: built-in prune tools only, dry run unless applied.
 
 Policy (from the registry `retention` block):
-- undeclared stopped containers older than `container_exited_days`: `docker rm`;
+- stopped containers not declared persistent or protected, older than `container_exited_days`: `docker rm`;
 - dangling images older than 24h: `docker image prune`;
-- undeclared images that no container uses, older than `image_unused_days`: `docker rmi`;
+- images not declared persistent or protected that no container uses, older than `image_unused_days`: `docker rmi`;
 - BuildKit records unused for `build_cache_keep_hours`, then a `build_cache_max_used_gb` cap,
   never the `exec.cachemount` records (apt, downloads-cas): `docker buildx prune`;
+- scheduled runs (`--scheduled`) reclaim caches only: the container and unused-image rules
+  above are report-only there (owner decision, 2026-12-01);
 - unused undeclared volumes: reported, removed only with `--include-volumes` (never scheduled);
 - Tart OCI/IPSW caches: `tart prune --entries caches` (never `--entries vms`, so cs-guest is safe);
 - `mise cache prune`, `uv cache prune` (lock wait capped, never `--force`), `npm cache verify`.
@@ -33,11 +35,15 @@ from fleet.core import (
     RUNNING_STATES,
     Runner,
     Target,
+    container_names,
     declared,
     docker_available,
     docker_json,
+    expects_docker,
     image_ref,
     older_than,
+    shields,
+    used_image_ids,
 )
 
 BUILD_CACHE_KEEP_TYPE = "type!=exec.cachemount"
@@ -69,20 +75,24 @@ def _docker_actions(
     now: datetime,
     *,
     include_volumes: bool,
+    scheduled: bool,
 ) -> list[ReclaimAction]:
     r = registry.retention
     host = target.host
     docker = target.docker()
     containers = docker_json(target, runner, ["ps", "-a"])
-    used_images = {str(c.get("Image", "")) for c in containers}
+    # Full image IDs from `docker inspect`: the `ps` Image column holds whatever the user typed.
+    used_images = used_image_ids(target, runner)
     actions: list[ReclaimAction] = []
 
     stale = sorted(
-        str(c.get("Names", ""))
+        container_names(c)[0]
         for c in containers
         if str(c.get("State", "")) not in RUNNING_STATES
-        and declared(registry, host, FleetKind.CONTAINER, str(c.get("Names", "")))
-        is None
+        and not any(
+            shields(declared(registry, host, FleetKind.CONTAINER, n))
+            for n in container_names(c)
+        )
         and older_than(str(c.get("CreatedAt", "")), r.container_exited_days, now)
     )
     actions.append(
@@ -90,12 +100,18 @@ def _docker_actions(
             ReclaimSource.DOCKER_CONTAINERS,
             [*docker, "rm", *stale] if stale else [],
             stale,
-            note=None if stale else "no undeclared stopped container is old enough",
-            skip=not stale,
+            note=(
+                "report only on scheduled runs; remove with an interactive `host:reclaim --apply`"
+                if scheduled and stale
+                else None
+            )
+            if stale
+            else "no undeclared stopped container is old enough",
+            skip=not stale or scheduled,
         )
     )
 
-    images = docker_json(target, runner, ["image", "ls"])
+    images = docker_json(target, runner, ["image", "ls", "--no-trunc"])
     dangling = sorted(str(i.get("ID", "")) for i in images if image_ref(i) is None)
     actions.append(
         _action(
@@ -110,9 +126,9 @@ def _docker_actions(
     unused = []
     for image in images:
         ref = image_ref(image)
-        if ref is None or ref in used_images or str(image.get("ID", "")) in used_images:
+        if ref is None or str(image.get("ID", "")) in used_images:
             continue
-        if declared(registry, host, FleetKind.IMAGE, ref) is not None:
+        if shields(declared(registry, host, FleetKind.IMAGE, ref)):
             continue
         if older_than(str(image.get("CreatedAt", "")), r.image_unused_days, now):
             # A digest-only pull (tag <none>) is removable only by ID: `rmi repo` means repo:latest.
@@ -124,8 +140,14 @@ def _docker_actions(
             ReclaimSource.DOCKER_IMAGES_UNUSED,
             [*docker, "rmi", *unused] if unused else [],
             unused,
-            note=None if unused else "no undeclared unused image is old enough",
-            skip=not unused,
+            note=(
+                "report only on scheduled runs; remove with an interactive `host:reclaim --apply`"
+                if scheduled and unused
+                else None
+            )
+            if unused
+            else "no undeclared unused image is old enough",
+            skip=not unused or scheduled,
         )
     )
 
@@ -240,8 +262,13 @@ def plan(
     now: datetime,
     *,
     include_volumes: bool = False,
+    scheduled: bool = False,
 ) -> list[ReclaimAction]:
-    """Actions for the local target. Raises RuntimeError when Docker answers but a listing fails."""
+    """Actions for the local target.
+
+    Raises RuntimeError when a listing fails, or when Docker is unreachable on a host the registry
+    declares Docker workloads for (a scheduled run must not pass while doing nothing).
+    """
     if not target.local:
         raise ValueError(
             "plan() runs on the machine it reclaims; remote targets run their own leaf"
@@ -250,15 +277,24 @@ def plan(
     if docker_available(target, runner):
         actions.extend(
             _docker_actions(
-                registry, target, runner, now, include_volumes=include_volumes
+                registry,
+                target,
+                runner,
+                now,
+                include_volumes=include_volumes,
+                scheduled=scheduled,
             )
+        )
+    elif expects_docker(registry, target.host):
+        raise RuntimeError(
+            f"docker is not reachable on {target.host.value}, which the registry declares Docker workloads for"
         )
     else:
         actions.append(
             _action(
-                ReclaimSource.DOCKER_IMAGES_DANGLING,
+                ReclaimSource.DOCKER_CONTAINERS,
                 [],
-                note="docker not reachable",
+                note="no Docker on this host",
                 skip=True,
             )
         )

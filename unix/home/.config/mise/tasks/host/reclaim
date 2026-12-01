@@ -22,8 +22,50 @@ if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
 	fi
 fi
 if [[ ! -x ${venv_py} ]]; then
+	if [[ ${usage_scheduled:-false} == "true" ]]; then
+		# A dev container or a checkout between moves: a scheduled run skips instead of failing daily.
+		echo "SKIP: host:reclaim --scheduled (no ${repo_root}/.venv; run 'mise deps uv')"
+		exit 0
+	fi
 	echo "host:reclaim: missing ${repo_root}/.venv/bin/python; run 'mise deps uv' in the dotfiles-v2 checkout" >&2
 	exit 1
+fi
+
+# `--target all`: mise itself runs one leaf per target in parallel (`mise run -j 3 ... :::`, output
+# grouped per leaf, exact per-target exit codes from its --report-file); the leaves never get `all`.
+if [[ ${usage_target:-host} == "all" ]]; then
+	if [[ ${usage_scheduled:-false} == "true" ]]; then
+		echo "host:reclaim: --scheduled runs only on the local host (--target host)" >&2
+		exit 2
+	fi
+	pass=()
+	[[ ${usage_apply:-false} == "true" ]] && pass+=(--apply)
+	[[ ${usage_include_volumes:-false} == "true" ]] && pass+=(--include-volumes)
+	[[ ${usage_json:-false} == "true" ]] && pass+=(--json)
+	[[ -n ${usage_registry:-} ]] && pass+=(--registry "${usage_registry}")
+	# shellcheck disable=SC1091 # sourced from the checkout at run time
+	. "${lib_dir}/fanout/report.sh"
+	tmp_dir="$(mktemp -d)"
+	trap 'rm -rf "${tmp_dir:-}"' EXIT
+	report="${tmp_dir}/report.json"
+	leaf=(host:reclaim --host "${usage_host:-pc}" ${pass[@]+"${pass[@]}"})
+	fanout_run "${HOME}" "${report}" 3 \
+		"${leaf[@]}" --target mac ::: "${leaf[@]}" --target pc ::: "${leaf[@]}" --target vm
+	rc=0
+	for t in mac pc vm; do
+		trc=1
+		if fanout_report_ok "${report}"; then
+			trc="$(fanout_report_rc "${report}" host:reclaim "${t}")"
+		fi
+		printf '=== host:reclaim [%s] (rc=%s) ===\n' "${t}" "${trc}"
+		[[ ${trc} -eq 0 ]] || rc=1
+	done
+	if ! fanout_report_ok "${report}"; then
+		echo "host:reclaim: missing or unparsable mise run report (mise rc=${FANOUT_RC})" >&2
+		rc=1
+	fi
+	[[ ${FANOUT_RC} -eq 0 ]] || rc=1
+	exit "${rc}"
 fi
 
 args=(--target "${usage_target:-host}" --host "${usage_host:-pc}")

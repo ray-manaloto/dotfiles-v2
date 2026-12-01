@@ -137,6 +137,10 @@ def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str,
             "",
         ),
     }
+    table["image ls --no-trunc --format json"] = table["image ls --format json"]
+    # Image use comes from `docker inspect` IDs, never the `ps` Image column ("rogue:1" is not an ID).
+    table["ps -a -q --no-trunc"] = (0, "c1\nc2\nc3\nc4\n", "")
+    table["inspect --format {{.Image}}"] = (0, "d1\nabc123\nabc123\nr1\n", "")
     table.update(extra)
     return table
 
@@ -273,6 +277,9 @@ def test_detect_local_host() -> None:
     assert core.detect_local_host(vm, "darwin") is FleetHost.VM
     assert core.detect_local_host(mac, "darwin") is FleetHost.MAC
     assert core.detect_local_host(mac, "win32") is None
+    # A failed probe never guesses the Mac role (which would enable tart prune planning).
+    broken = FakeRunner({"kern.hv_vmm_present": (1, "", "sysctl: unknown oid")})
+    assert core.detect_local_host(broken, "darwin") is None
 
 
 def test_render_status_disk_fail_and_drift_warn_only(registry) -> None:
@@ -329,9 +336,10 @@ def test_plan_selects_only_undeclared_aged_objects(registry, monkeypatch) -> Non
     assert containers.items == ["old-probe"]
     assert containers.argv[-2:] == ["rm", "old-probe"]
     (unused,) = by_source(actions, ReclaimSource.DOCKER_IMAGES_UNUSED)
-    # alpine: undeclared and old. beszel: digest-only, so by ID. dotfiles-v2 and ubuntu are
-    # declared, `fresh` is young, `used` backs a container.
-    assert unused.items == ["alpine:3.20", "b1"]
+    # alpine: undeclared and old. beszel: digest-only, so by ID. ubuntu: declared ephemeral, which
+    # does not shield an unused old tag. dotfiles-v2 is declared persistent, `fresh` is young, and
+    # `used` (ID abc123) backs a stopped container.
+    assert unused.items == ["alpine:3.20", "b1", "ubuntu:26.10"]
     (dangling,) = by_source(actions, ReclaimSource.DOCKER_IMAGES_DANGLING)
     assert dangling.status is ReclaimStatus.PLANNED and dangling.items == ["dang1"]
     assert "until=24h" in dangling.argv
@@ -467,3 +475,110 @@ def test_collect_reclaim_all_runs_targets_and_aggregates(registry) -> None:
 def test_scheduled_refuses_volumes_and_remote_targets() -> None:
     assert cli.reclaim_main(["--scheduled", "--include-volumes"]) == 2
     assert cli.reclaim_main(["--scheduled", "--target", "all"]) == 2
+
+
+# ------------------------------------------------------------------ round-1 review fixes
+
+
+def test_scheduled_reclaims_caches_only(registry, monkeypatch) -> None:
+    """Owner decision 2026-12-01: nightly runs never rm/rmi; they report undeclared objects."""
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    target = core.Target(FleetHost.MAC, [], local=True)
+    actions = reclaim.plan(
+        registry, target, FakeRunner(mac_docker_table()), NOW, scheduled=True
+    )
+    for source in (ReclaimSource.DOCKER_CONTAINERS, ReclaimSource.DOCKER_IMAGES_UNUSED):
+        (a,) = by_source(actions, source)
+        assert a.status is ReclaimStatus.SKIPPED and a.items, source
+        assert "report only on scheduled runs" in (a.note or "")
+    planned = {a.source for a in actions if a.status is ReclaimStatus.PLANNED}
+    assert planned == {
+        ReclaimSource.DOCKER_IMAGES_DANGLING,
+        ReclaimSource.DOCKER_BUILD_CACHE,
+        ReclaimSource.TART_CACHES,
+        ReclaimSource.MISE_CACHE,
+        ReclaimSource.UV_CACHE,
+        ReclaimSource.NPM_CACHE,
+    }
+    runner = FakeRunner({"": (0, "", "")})
+    reclaim.apply_actions(actions, runner)
+    assert not any(c[3:4] in (["rm"], ["rmi"]) for c in runner.calls)
+    tart_calls = [c for c in runner.calls if c[0] == "tart"]
+    assert tart_calls == [
+        ["tart", "prune", "--entries", "caches", "--older-than", "14"]
+    ]
+
+
+def test_docker_down_fails_closed_where_docker_is_declared(
+    registry, monkeypatch
+) -> None:
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    down = FakeRunner(
+        {"version --format json": (1, "", "Cannot connect to the Docker daemon")}
+    )
+    mac = core.Target(FleetHost.MAC, [], local=True)
+    with pytest.raises(RuntimeError, match="docker is not reachable on mac"):
+        reclaim.plan(registry, mac, down, NOW)
+    # The VM declares no Docker workloads: no Docker there is normal.
+    vm = core.Target(FleetHost.VM, [], local=True)
+    (skip,) = by_source(
+        reclaim.plan(registry, vm, down, NOW), ReclaimSource.DOCKER_CONTAINERS
+    )
+    assert skip.status is ReclaimStatus.SKIPPED
+    # fleet:status records the outage, so the drift check cannot report a clean host.
+    table = {
+        "version --format json": (1, "", "daemon down"),
+        "df -Pk /": (0, "x\n/dev/x 10 5 5 50% /\n", ""),
+    }
+    resp = cli.collect_status(
+        registry, [FleetHost.PC], FleetHost.MAC, FakeRunner(table)
+    )
+    assert any(
+        "docker is not reachable on pc" in (e.message or "") for e in resp.errors
+    )
+    assert cli.render_status(resp, None)[1] == 1
+
+
+def test_target_crash_becomes_error_not_traceback(registry) -> None:
+    def boom(argv, timeout):
+        raise KeyError("surprise")
+
+    resp = cli.collect_status(registry, [FleetHost.PC], FleetHost.MAC, boom)
+    assert resp.errors and resp.targets[0].reachable is False
+    resp = cli.collect_reclaim(
+        registry,
+        [FleetHost.PC],
+        FleetHost.MAC,
+        boom,
+        apply=False,
+        include_volumes=False,
+    )
+    assert resp.errors and resp.reports == []
+
+
+def test_bad_tart_json_is_a_runtime_error(registry, monkeypatch) -> None:
+    monkeypatch.setattr(core.shutil, "which", lambda t: f"/bin/{t}")
+    target = core.Target(FleetHost.MAC, [], local=True)
+    with pytest.raises(RuntimeError, match="tart list: bad JSON"):
+        core.tart_vms(target, FakeRunner({"tart list": (0, "{not json", "")}))
+
+
+def test_link_aliases_and_registry_ports(registry) -> None:
+    assert core.container_names({"Names": "dotfiles-v2,web/dotfiles-v2"}) == [
+        "dotfiles-v2"
+    ]
+    workload = registry.workloads[0].model_copy(
+        update={"kind": FleetKind.IMAGE, "name": "localhost"}
+    )
+    # `localhost:5000/foo` has no tag, so it must not match a `localhost` declaration.
+    assert not core.matches(workload, "localhost:5000/foo")
+    assert core.matches(workload, "localhost:1.0")
+
+
+def test_disk_percent_matches_df_use(registry) -> None:
+    local = core.Target(FleetHost.MAC, [], local=True)
+    # 5% reserved: total 100, used 50, available 45 -> df shows ceil(50/95) = 53%.
+    reading = core.read_disk(
+        local, FakeRunner({}), registry.retention, usage=lambda _p: Usage(100, 50, 45)
+    )
+    assert reading.used_percent == 53

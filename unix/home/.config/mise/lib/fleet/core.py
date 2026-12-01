@@ -6,6 +6,7 @@ Every probe goes through an injectable runner so tests never touch Docker, Tart 
 from __future__ import annotations
 
 import fnmatch
+import math
 import shlex
 import shutil
 import subprocess
@@ -111,7 +112,9 @@ def detect_local_host(runner: Runner, platform: str | None = None) -> FleetHost 
     plat = platform or sys.platform
     if plat == "darwin":
         rc, out, _ = runner(["sysctl", "-n", "kern.hv_vmm_present"], 10.0)
-        return FleetHost.VM if rc == 0 and out.strip() == "1" else FleetHost.MAC
+        if rc != 0:
+            return None
+        return FleetHost.VM if out.strip() == "1" else FleetHost.MAC
     if plat.startswith("linux"):
         if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
             return None
@@ -186,7 +189,8 @@ def matches(workload: FleetWorkload, name: str) -> bool:
     if fnmatch.fnmatchcase(name, workload.name):
         return True
     if workload.kind is FleetKind.IMAGE and ":" in name:
-        return fnmatch.fnmatchcase(name.rsplit(":", 1)[0], workload.name)
+        repo, tag = name.rsplit(":", 1)
+        return "/" not in tag and fnmatch.fnmatchcase(repo, workload.name)
     return False
 
 
@@ -199,6 +203,27 @@ def declared(
     return None
 
 
+def shields(workload: FleetWorkload | None) -> bool:
+    """Persistent and protected declarations shield an object from reclaim; ephemeral ones do not."""
+    return workload is not None and workload.lifecycle is not FleetLifecycle.EPHEMERAL
+
+
+def expects_docker(registry: FleetRegistry, host: FleetHost) -> bool:
+    """True when the registry declares a non-ephemeral Docker workload on *host*."""
+    return any(
+        w.host is host
+        and w.kind is not FleetKind.TART_VM
+        and w.lifecycle is not FleetLifecycle.EPHEMERAL
+        for w in registry.workloads
+    )
+
+
+def container_names(row: dict[str, Any]) -> list[str]:
+    """`Names` may list legacy link aliases (`db,web/db`); keep the real names, primary first."""
+    names = [n.strip() for n in str(row.get("Names", "")).split(",")]
+    return [n for n in names if n and "/" not in n] or ["?"]
+
+
 def disk_level(used_percent: int, retention: FleetRetention) -> FleetDiskLevel:
     if used_percent >= retention.disk_fail_percent:
         return FleetDiskLevel.FAIL
@@ -208,10 +233,11 @@ def disk_level(used_percent: int, retention: FleetRetention) -> FleetDiskLevel:
 
 
 def _reading(
-    path: str, total: int, free: int, retention: FleetRetention
+    path: str, total: int, used: int, free: int, retention: FleetRetention
 ) -> FleetDiskReading:
-    used = max(total - free, 0)
-    percent = round(100 * used / total) if total else 0
+    """Use% the way df reports it: used / (used + available), rounded up."""
+    used = max(used, 0)
+    percent = math.ceil(100 * used / (used + free)) if used + free else 0
     return FleetDiskReading(
         path=path,
         total_bytes=total,
@@ -234,7 +260,9 @@ def read_disk(
             stat = usage(path)
         except OSError as exc:
             raise RuntimeError(f"cannot stat {path}: {exc}") from exc
-        return _reading(path, int(stat.total), int(stat.free), retention)
+        return _reading(
+            path, int(stat.total), int(stat.used), int(stat.free), retention
+        )
     rc, out, err = runner(target.argv(["df", "-Pk", path]), 30.0)
     lines = out.strip().splitlines()
     if rc != 0 or len(lines) < 2:
@@ -243,12 +271,12 @@ def read_disk(
         )
     fields = lines[-1].split()
     try:
-        total_kb, avail_kb = int(fields[1]), int(fields[3])
+        total_kb, used_kb, avail_kb = int(fields[1]), int(fields[2]), int(fields[3])
     except (IndexError, ValueError) as exc:
         raise RuntimeError(
             f"unparsable df output on {target.host.value}: {lines[-1]!r}"
         ) from exc
-    return _reading(path, total_kb * 1024, avail_kb * 1024, retention)
+    return _reading(path, total_kb * 1024, used_kb * 1024, avail_kb * 1024, retention)
 
 
 def docker_json(
@@ -279,6 +307,28 @@ def docker_available(target: Target, runner: Runner) -> bool:
     return rc == 0
 
 
+def used_image_ids(target: Target, runner: Runner) -> set[str]:
+    """Full `sha256:` IDs of the images every container (any state) was created from."""
+    rc, out, err = runner(
+        target.argv([*target.docker(), "ps", "-a", "-q", "--no-trunc"]), 60.0
+    )
+    if rc != 0:
+        raise RuntimeError(
+            f"docker ps -q on {target.host.value} failed (rc={rc}): {err.strip()[:200]}"
+        )
+    ids = out.split()
+    if not ids:
+        return set()
+    rc, out, err = runner(
+        target.argv([*target.docker(), "inspect", "--format", "{{.Image}}", *ids]), 60.0
+    )
+    if rc != 0:
+        raise RuntimeError(
+            f"docker inspect on {target.host.value} failed (rc={rc}): {err.strip()[:200]}"
+        )
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
 def tart_vms(target: Target, runner: Runner) -> list[dict[str, Any]]:
     """Local Tart VMs on the Mac host; [] elsewhere or without tart."""
     if target.host is not FleetHost.MAC or not target.local:
@@ -290,7 +340,10 @@ def tart_vms(target: Target, runner: Runner) -> list[dict[str, Any]]:
     )
     if rc != 0:
         raise RuntimeError(f"tart list failed (rc={rc}): {err.strip()[:200]}")
-    return json_lines(out)
+    try:
+        return json_lines(out)
+    except orjson.JSONDecodeError as exc:
+        raise RuntimeError("tart list: bad JSON") from exc
 
 
 def reclaimable(target: Target, runner: Runner) -> list[FleetReclaimable]:
@@ -339,12 +392,17 @@ def observe(
     if with_docker:
         for c in docker_json(target, runner, ["ps", "-a"]):
             state = str(c.get("State", "unknown"))
+            names = container_names(c)
+            hit = next(
+                (n for n in names if declared(registry, host, FleetKind.CONTAINER, n)),
+                names[0],
+            )
             rows.append(
                 _observe(
                     registry,
                     host,
                     FleetKind.CONTAINER,
-                    str(c.get("Names", "?")),
+                    hit,
                     state,
                     running=state in RUNNING_STATES,
                 )

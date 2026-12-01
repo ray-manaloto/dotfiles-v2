@@ -110,7 +110,7 @@
       "kind": "image",
       "name": "dotfiles-v2",
       "lifecycle": "persistent",
-      "purpose": "Image of the pc dev container and the throwaway p2996 build containers.",
+      "purpose": "Image of the pc dev container and of the throwaway build containers.",
       "source": "docker/ubuntu/Dockerfile"
     },
     {
@@ -118,8 +118,23 @@
       "kind": "container",
       "name": "p2996-*",
       "lifecycle": "ephemeral",
-      "purpose": "Throwaway clang-p2996 compiler build containers.",
-      "source": "tasks/cpp"
+      "purpose": "Throwaway clang-p2996 compiler build containers, started by hand from dotfiles-v2:dev."
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "dotfiles-v2-cpp-cert-*",
+      "lifecycle": "ephemeral",
+      "purpose": "C++ toolchain certification run containers (one per run id).",
+      "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "dotfiles-v2-cpp-cert",
+      "lifecycle": "ephemeral",
+      "purpose": "Throwaway C++ certification images; reclaimed once unused past retention.",
+      "source": "tasks/cpp/cert"
     },
     {
       "host": "pc",
