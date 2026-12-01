@@ -3161,10 +3161,18 @@ def _codex_marketplace_policy_errors(
     # or every upstream commit (even README-only) re-prompts "plugin contents changed".
     for name in (policy.get("pinned") or {}).get("names") or []:
         src = str(sources.get(name, ""))
-        if not re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", src):
+        pin = re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9a-f]{40}", src)
+        if not pin:
             errors.append(
                 f"codex-marketplaces: hook-bearing marketplace {name} must be pinned as "
                 f"owner/repo@<40-hex commit> in reviewer-plugins.json (got {src or 'nothing'})"
+            )
+        elif f"https://github.com/{pin[1]}".lower() != (
+            str(allowed.get(name, "")).lower().removesuffix(".git").rstrip("/")
+        ):
+            errors.append(
+                f"codex-marketplaces: pinned marketplace {name} repo {pin[1]} != allowlisted "
+                f"{allowed.get(name) or 'nothing'}"
             )
     for pid in codex.get("plugins") or []:
         if str(pid).split("@", 1)[-1] not in names:

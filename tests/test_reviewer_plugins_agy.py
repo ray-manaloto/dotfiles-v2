@@ -385,20 +385,32 @@ OLD = "b" * 40
     [
         # live ref differs: remove, then add at the pin
         (
-            f'[marketplaces.m]\nref = "{OLD}"\n',
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
             [0],
             ["remove m", f"add o/r@{SHA}"],
             None,
         ),
         # pinned add fails after remove: roll back to the previous ref
         (
-            f'[marketplaces.m]\nref = "{OLD}"\n',
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
             [1, 0],
             ["remove m", f"add o/r@{SHA}", f"add o/r@{OLD}"],
             "rolled back",
         ),
         # already at the pin: nothing to do
-        (f'[marketplaces.m]\nref = "{SHA}"\n', [0], [], None),
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',
+            [0],
+            [],
+            None,
+        ),
+        # a fork at the pinned commit is still drift: re-point to the pinned repo
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{SHA}"\n',
+            [0],
+            ["remove m", f"add o/r@{SHA}"],
+            None,
+        ),
         # unreadable config: fail closed, never remove
         ("not toml [", [0], [], "cannot read codex config.toml"),
     ],

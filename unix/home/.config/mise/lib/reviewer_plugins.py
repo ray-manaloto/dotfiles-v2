@@ -47,8 +47,18 @@ def split_ref(source: str) -> tuple[str, str]:
     return (base, ref) if sep and COMMIT_REF.fullmatch(ref) else (source, "")
 
 
+def repo_key(source: str) -> str:
+    """Normalize `owner/repo`, an https or ssh GitHub URL, to `owner/repo` (lowercase, no .git)."""
+    s = source.strip().rstrip("/").lower().removesuffix(".git")
+    for prefix in ("https://github.com/", "git@github.com:"):
+        s = s.removeprefix(prefix)
+    return s
+
+
 def codex_marketplace_refs(home: Path) -> dict[str, str] | None:
-    """Live `ref` per Codex marketplace ("" when unpinned); None when config.toml is unreadable.
+    """Live `<owner/repo>@<ref>` per Codex marketplace (`@` alone when unpinned); None when
+    config.toml is unreadable. Comparing repo and ref together means a fork at the same commit
+    still counts as drift.
 
     `codex plugin marketplace list --json` omits the ref, so read config.toml directly. Like the
     codex binary, `$CODEX_HOME` wins over `home / ".codex"`.
@@ -62,7 +72,7 @@ def codex_marketplace_refs(home: Path) -> dict[str, str] | None:
     if not isinstance(mps, dict):
         return {}
     return {
-        str(name): str(spec.get("ref") or "")
+        str(name): f"{repo_key(str(spec.get('source') or ''))}@{spec.get('ref') or ''}"
         for name, spec in mps.items()
         if isinstance(spec, dict)
     }
@@ -624,9 +634,13 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
             )
             continue
-        if name in mps and refs is not None and refs.get(name) == want:
+        if (
+            name in mps
+            and refs is not None
+            and refs.get(name) == f"{repo_key(base)}@{want}"
+        ):
             continue
-        old = (refs or {}).get(name, "")
+        old = (refs or {}).get(name, "").rpartition("@")[2]
         if name in mps:
             # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
             # installed plugins, and the re-add re-points them at the pinned commit.
@@ -831,9 +845,10 @@ def check(
             if p not in have and _applies(spec, p, host)
         ]
         if name == "codex":
+            src_of = _marketplaces(spec, host)
             pinned = {
                 m: want
-                for m, src in _marketplaces(spec, host).items()
+                for m, src in src_of.items()
                 if m in mps and (want := split_ref(src)[1])
             }
             refs = codex_marketplace_refs(home) if pinned else {}
@@ -843,9 +858,11 @@ def check(
                 )
                 refs = {}
             for m, want in pinned.items():
-                if refs.get(m) != want:
+                if refs.get(m, "").rpartition("@")[2] != want or refs.get(
+                    m, ""
+                ).rpartition("@")[0] != repo_key(split_ref(src_of[m])[0]):
                     errors.append(
-                        f"codex marketplace {m} at ref {refs.get(m) or 'unpinned'}, want {want} "
+                        f"codex marketplace {m} at {refs.get(m) or 'unpinned'}, want {split_ref(src_of[m])[0]}@{want} "
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
