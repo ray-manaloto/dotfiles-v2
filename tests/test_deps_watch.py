@@ -155,7 +155,6 @@ def test_empty_registry_is_valid_and_handled(tmp_path: Path) -> None:
     assert spec is not None
     assert spec.loader is not None
     dc = importlib.util.module_from_spec(spec)
-    sys.modules["doctor_checks"] = dc
     spec.loader.exec_module(dc)
     (tmp_path / "tasks/py").mkdir(parents=True)
     (tmp_path / "tasks/py/deps_watch.py").write_text(
