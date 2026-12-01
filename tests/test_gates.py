@@ -3621,6 +3621,41 @@ def test_codex_marketplace_policy_is_consistent_and_rejects_claude() -> None:
         "PLUGINS" in e
         for e in doc_mod._codex_marketplace_policy_errors(policy, unpinned, reviewer)
     )
+    floating = json.loads(json.dumps(reviewer))
+    floating["codex"]["marketplaces"]["tokeneconomizer"] = "microsoft/TokenEconomizer"
+    assert any(
+        "tokeneconomizer must be pinned" in e
+        for e in doc_mod._codex_marketplace_policy_errors(policy, defaults, floating)
+    )
+    forked = json.loads(json.dumps(reviewer))
+    forked["codex"]["marketplaces"]["tokeneconomizer"] = (
+        "someone/TokenEconomizer@" + "a" * 40
+    )
+    assert any(
+        "repo someone/TokenEconomizer != allowlisted" in e
+        for e in doc_mod._codex_marketplace_policy_errors(policy, defaults, forked)
+    )
+
+
+def test_codex_live_pinned_marketplace_ref_and_presence() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    policy, _, reviewer = _codex_policy()
+    want = reviewer["codex"]["marketplaces"]["tokeneconomizer"].rpartition("@")[2]
+    src = policy["allowed"]["tokeneconomizer"]
+    base = {
+        "desktop": {"external-agent-import-sync-enabled": False},
+        "plugins": {"tokeneconomizer@tokeneconomizer": {}},
+    }
+    cases = {
+        "pinned": ({"tokeneconomizer": {"source": src, "ref": want}}, None),
+        "unpinned": ({"tokeneconomizer": {"source": src}}, "at ref unpinned"),
+        "missing": ({}, "marketplace is missing"),
+    }
+    for name, (mps, expect) in cases.items():
+        errs = doc_mod._codex_live_marketplace_errors(
+            policy, {**base, "marketplaces": mps}, reviewer
+        )
+        assert (errs == []) if expect is None else any(expect in e for e in errs), name
 
 
 def test_codex_live_marketplaces_flag_claude_imports() -> None:
