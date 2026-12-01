@@ -127,9 +127,9 @@ class Repo:
             "f.txt exists at the recorded head",
         )
 
-    def gate(self) -> subprocess.CompletedProcess[str]:
+    def gate(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["python3", "-I", "-B", str(HELPER), "--repo", str(self.work)],
+            ["python3", "-I", "-B", str(HELPER), "--repo", str(self.work), *args],
             capture_output=True, text=True, env=self.env, check=False,
         )  # fmt: skip
 
@@ -170,6 +170,21 @@ def test_many_fix_commits_with_empty_table_is_refused(repo: Repo) -> None:
     repo.record(head, None)
     red = repo.gate()
     assert red.returncode == 1 and "commits after its first" in red.stderr, red.stderr
+
+
+@pytest.mark.parametrize(
+    ("base", "expected"),
+    [("wt/parent", 0), ("main", 1), ("wt/missing", 2), ("wt/demo", 2)],
+)
+def test_stack_base_excludes_parent_work(repo: Repo, base: str, expected: int) -> None:
+    for i in range(5):
+        repo.commit("parent.txt", str(i))
+    repo.git("push", "-q", "origin", "HEAD:refs/heads/wt/parent")
+    head = repo.commit("f.txt", "upper")
+    repo.plan(EMPTY_TABLE)
+    repo.record(head, None)
+    result = repo.gate("--base", base)
+    assert result.returncode == expected, result.stderr
 
 
 def test_receipt_for_ancestor_after_merge_prints_rerecord_commands(

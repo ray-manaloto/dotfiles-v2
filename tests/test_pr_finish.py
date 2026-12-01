@@ -407,6 +407,37 @@ def test_failing_required_check_refuses(tmp_path):
     assert not merged(f)
 
 
+@pytest.mark.parametrize(
+    ("parent", "check", "ok"),
+    [
+        ("wt/parent", "pass", True),
+        ("wt/other", "pass", False),
+        ("wt/parent", "missing", False),
+        ("wt/parent", "skipping", False),
+    ],
+)
+def test_finish_stack_layer(tmp_path, parent, check, ok):
+    f = make_fx(tmp_path)
+    (f.wt / ".shipkit.toml").write_text('[ship]\nrequired_checks = ["CI"]\n')
+    git(f.wt, "add", ".shipkit.toml")
+    git(f.wt, "commit", "-qm", "declare CI")
+    f.sha = git(f.wt, "rev-parse", "HEAD")
+    view = json.loads((f.fx / "view.json").read_text())
+    view.update(baseRefName=parent, headRefOid=f.sha)
+    f.put("view.json", view)
+    f.put("view_merged.json", {**view, "state": "MERGED"})
+    f.put("issues.json", [])
+    f.put(
+        "checks.json", [] if check == "missing" else [{"name": "CI", "bucket": check}]
+    )
+    result = finish(f, *NO_NEW, "--base", "wt/parent")
+    assert (result.returncode == 0) == ok, result.stderr
+    assert merged(f) == ok
+    assert "mise run pr:land" not in f.log()
+    if ok:
+        assert "deferred" in result.stdout and "learn:record-review" in f.log()
+
+
 def test_requires_exactly_one_of_proposals_or_no_new(tmp_path):
     f = make_fx(tmp_path)
     r = finish(f)
