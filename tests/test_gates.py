@@ -4164,7 +4164,9 @@ esac
 def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None:
     """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    env["PATH"] = f"{_fake_shipkit(tmp_path, with_head_wait=True)}:{env['PATH']}"
+    fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     if usage_head_wait is not None:
         env["usage_head_wait"] = usage_head_wait
     proc = subprocess.run(
@@ -4183,7 +4185,9 @@ def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None
 
 def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    env["PATH"] = f"{_fake_shipkit(tmp_path, with_head_wait=False)}:{env['PATH']}"
+    fake_bin = _fake_shipkit(tmp_path, with_head_wait=False)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     proc = subprocess.run(
         cmd,
         cwd=env["_WORK"],
@@ -4196,3 +4200,52 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "shipkit >= 0.1.2" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
+
+
+def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:
+    """Env for tasks/herdr/tidy: a stale shipkit first on PATH and a fake `mise which` naming another."""
+    stale, pinned, fake_mise = (tmp_path / n for n in ("stale", "pinned", "mise-bin"))
+    for d in (stale, pinned, fake_mise):
+        d.mkdir()
+    for d, label in ((stale, "STALE"), (pinned, "PINNED")):
+        (d / "shipkit").write_text(f"#!/bin/sh\necho {label}\n", encoding="utf-8")
+        (d / "shipkit").chmod(0o755)
+    (fake_mise / "mise").write_text(
+        f'#!/bin/sh\n[ "$1 $2" = "which shipkit" ] && echo "{pinned}/shipkit"\n',
+        encoding="utf-8",
+    )
+    (fake_mise / "mise").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "DOTFILES_SHIPKIT_BIN"}
+    env["PATH"] = f"{stale}:{fake_mise}:/usr/bin:/bin"
+    if override is not None:
+        env["DOTFILES_SHIPKIT_BIN"] = override
+    return env
+
+
+@pytest.mark.parametrize(
+    ("override", "rc", "expected"),
+    [
+        (None, 0, "PINNED"),  # unset: mise's answer beats the stale PATH shipkit
+        ("relative/shipkit", 1, "must be an absolute path"),
+        ("{tmp}/missing", 1, "must be an absolute path"),
+        ("{tmp}", 1, "must be an absolute path"),  # a directory, not a file
+    ],
+)
+def test_shipkit_resolves_via_mise_and_validates_override(
+    tmp_path, override, rc, expected
+) -> None:
+    env = _shipkit_resolution_env(
+        tmp_path, None if override is None else override.format(tmp=tmp_path)
+    )
+    proc = subprocess.run(
+        ["bash", str(Path(__file__).resolve().parents[1] / "tasks" / "herdr" / "tidy")],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+    assert proc.returncode == rc, proc.stdout + proc.stderr
+    assert expected in proc.stdout + proc.stderr
+    assert "STALE" not in proc.stdout
