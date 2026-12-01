@@ -742,3 +742,64 @@ def test_unrelated_malformed_config_does_not_crash_the_llvm_lookup(
     )
     assert resp.rc == 0, _msgs(resp)
     assert LLVM_NEW in read_cfg(repo, "config.container-cpp.toml")
+
+
+def _primary_fp(keys: _Keys, who: str) -> str:
+    listing = keys._gpg("--with-colons", "--fingerprint", f"{who}@example.invalid")
+    return next(
+        ln.split(":")[9]
+        for ln in listing.stdout.decode().splitlines()
+        if ln.startswith(direct._KEY_RECORD)
+    )
+
+
+def test_llvm_key_bundle_trusts_only_the_pinned_key(
+    tmp_path: Path, keys: _Keys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEPS_APT_PIN_KEYRING_LLVM")
+    bundle = tmp_path / "bundle.asc"
+    bundle.write_bytes(
+        keys._gpg(
+            "--armor", "--export", "good@example.invalid", "wrong@example.invalid"
+        ).stdout
+    )
+    src = direct.Source(
+        "llvm",
+        "https://x/",
+        ("s",),
+        ("main",),
+        key_url=bundle.as_uri(),
+        fingerprint=_primary_fp(keys, "good"),
+    )
+    ring = direct.source_keyring(src, direct.fetch, tmp_path)
+    forged = tmp_path / "forged"
+    forged.write_text(keys.sign("Date: x\n", who="wrong"))
+    with pytest.raises(direct.AptPinIndexError, match="no valid signature"):
+        direct.verify_inrelease(forged.read_bytes(), "u", ring, tmp_path)
+    ok = tmp_path / "ok"
+    ok.write_text(keys.sign("Date: x\n", who="good"))
+    assert b"Date: x" in direct.verify_inrelease(ok.read_bytes(), "u", ring, tmp_path)
+
+
+def test_signature_by_an_expired_key_is_refused(tmp_path: Path, keys: _Keys) -> None:
+    keys._gpg(
+        "--faked-system-time",
+        "20200101T000000",
+        "--quick-generate-key",
+        "old <old@example.invalid>",
+        "ed25519",
+        "sign",
+        "1d",
+    )
+    signed = keys._gpg(
+        "--faked-system-time",
+        "20200101T120000",
+        "--local-user",
+        "old@example.invalid",
+        "--clearsign",
+        data=b"Date: x\n",
+    ).stdout
+    ring = tmp_path / "old.gpg"
+    ring.write_bytes(keys._gpg("--export", "old@example.invalid").stdout)
+    with pytest.raises(direct.AptPinIndexError, match="no valid signature"):
+        direct.verify_inrelease(signed, "u", ring, tmp_path)

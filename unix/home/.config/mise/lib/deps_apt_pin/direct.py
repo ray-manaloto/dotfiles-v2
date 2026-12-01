@@ -14,6 +14,7 @@ import hashlib
 import lzma
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -172,35 +173,78 @@ def _run_gpg(
         raise AptPinIndexError(msg) from exc
 
 
+def _primary_fingerprints(listing: str) -> set[str]:
+    """Fingerprints of primary keys only: the record right after each `pub:` line."""
+    out: set[str] = set()
+    expect = False
+    for line in listing.splitlines():
+        kind = line.split(":", 1)[0]
+        if kind == "pub":
+            expect = True
+        elif kind == "sub":
+            expect = False
+        elif line.startswith(_KEY_RECORD) and expect:
+            out.add(line.split(":")[9].upper())
+            expect = False
+    return out
+
+
 def _llvm_keyring(src: Source, get: Callable[[str], bytes], workdir: Path) -> Path:
-    """Fetch the repo's `signed-by` key over https and keep it only if its fingerprint matches."""
+    """Fetch the repo's `signed-by` key over https; keep only the key with the pinned fingerprint.
+
+    The key blob is served from the package origin, so it is never trusted whole: it is imported
+    into a scratch home and just the pinned primary key (and its subkeys) is exported as the ring.
+    """
     if not src.key_url or not src.fingerprint:
         msg = (
             f"{src.name}: no keyring: set {KEYRING_ENV_PREFIX}{src.name.upper()} or give "
             "the source a key URL and fingerprint; refused"
         )
         raise AptPinIndexError(msg)
+    pinned = src.fingerprint.upper()
     armored = get(src.key_url)
-    home = str(workdir)
+    # gpg's agent socket needs a short GNUPGHOME path, which the usual temp dir may not give
+    scratch = Path(
+        tempfile.mkdtemp(prefix="gk", dir="/tmp" if Path("/tmp").is_dir() else None)
+    )
+    try:
+        return _export_pinned_key(src, armored, pinned, str(scratch), workdir)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _export_pinned_key(
+    src: Source, armored: bytes, pinned: str, home: str, workdir: Path
+) -> Path:
     listing = _run_gpg(
         ["gpg", "--batch", "--show-keys", "--with-colons", "--fingerprint"],
         home,
         armored,
     )
-    fingerprints = {
-        line.split(":")[9].upper()
-        for line in listing.stdout.decode("utf-8", "replace").splitlines()
-        if line.startswith(_KEY_RECORD)
-    }
-    if listing.returncode != 0 or src.fingerprint.upper() not in fingerprints:
-        msg = f"{src.key_url}: the key does not carry fingerprint {src.fingerprint}; refused"
+    primaries = _primary_fingerprints(listing.stdout.decode("utf-8", "replace"))
+    if listing.returncode != 0 or pinned not in primaries:
+        msg = (
+            f"{src.key_url}: no primary key with fingerprint {src.fingerprint}; refused"
+        )
         raise AptPinIndexError(msg)
-    dearmored = _run_gpg(["gpg", "--batch", "--dearmor"], home, armored)
-    if dearmored.returncode != 0 or not dearmored.stdout:
-        msg = f"{src.key_url}: the key cannot be dearmored; refused"
+    imported = _run_gpg(["gpg", "--batch", "--no-autostart", "--import"], home, armored)
+    exported = _run_gpg(
+        [
+            "gpg",
+            "--batch",
+            "--no-autostart",
+            "--export",
+            "--export-options",
+            "export-minimal",
+            pinned,
+        ],
+        home,
+    )
+    if imported.returncode != 0 or exported.returncode != 0 or not exported.stdout:
+        msg = f"{src.key_url}: the pinned key cannot be exported; refused"
         raise AptPinIndexError(msg)
     ring = workdir / f"{src.name}.gpg"
-    ring.write_bytes(dearmored.stdout)
+    ring.write_bytes(exported.stdout)
     return ring
 
 
@@ -219,11 +263,36 @@ def source_keyring(src: Source, get: Callable[[str], bytes], workdir: Path) -> P
     return ring
 
 
+_BAD_STATUS = (
+    "BADSIG",
+    "ERRSIG",
+    "EXPSIG",
+    "EXPKEYSIG",
+    "REVKEYSIG",
+    "NO_PUBKEY",
+    "NODATA",
+)
+
+
+def _signature_ok(status: str) -> bool:
+    """True only if every signature is good: a GOODSIG and VALIDSIG, no bad/expired/revoked."""
+    kinds = [
+        ln[len("[GNUPG:] ") :].split(" ", 1)[0]
+        for ln in status.splitlines()
+        if ln.startswith("[GNUPG:] ")
+    ]
+    return (
+        "GOODSIG" in kinds
+        and "VALIDSIG" in kinds
+        and not any(k in _BAD_STATUS for k in kinds)
+    )
+
+
 def verify_inrelease(raw: bytes, url: str, keyring: Path, workdir: Path) -> bytes:
     """Return the signed text of a clearsigned `InRelease`, only if *keyring* signed it.
 
     `gpgv` (apt's own verifier) gives the verdict; `gpg --decrypt` over the same file and keyring
-    then yields the cleartext, and must report a valid signature too. Unsigned, tampered, expired
+    then yields the cleartext, and must report a valid signature too. Unsigned, tampered, expired-key, revoked-key
     and wrong-key files all raise, so nothing is parsed that was not signed.
     """
     signed = workdir / "InRelease.in"
@@ -232,8 +301,8 @@ def verify_inrelease(raw: bytes, url: str, keyring: Path, workdir: Path) -> byte
         ["gpgv", "--status-fd", "1", "--keyring", str(keyring), str(signed)],
         str(workdir),
     )
-    if done.returncode != 0 or "[GNUPG:] VALIDSIG" not in done.stdout.decode(
-        "utf-8", "replace"
+    if done.returncode != 0 or not _signature_ok(
+        done.stdout.decode("utf-8", "replace")
     ):
         detail = done.stderr.decode("utf-8", "replace").strip().splitlines()
         msg = (
@@ -255,7 +324,9 @@ def verify_inrelease(raw: bytes, url: str, keyring: Path, workdir: Path) -> byte
         ],
         str(workdir),
     )
-    if text.returncode != 0 or b"[GNUPG:] VALIDSIG" not in text.stderr:
+    if text.returncode != 0 or not _signature_ok(
+        text.stderr.decode("utf-8", "replace")
+    ):
         msg = f"{url}: the signed text could not be read back under {keyring.name}; refused"
         raise AptPinIndexError(msg)
     return text.stdout

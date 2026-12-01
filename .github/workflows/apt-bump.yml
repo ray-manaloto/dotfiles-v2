@@ -117,6 +117,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install the apt signature tools and the Ubuntu archive keyring
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg gpgv ubuntu-keyring
+          test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          gpgv --version | head -1
+
       - name: Set up mise
         uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78  # v5.3.0
         with:
