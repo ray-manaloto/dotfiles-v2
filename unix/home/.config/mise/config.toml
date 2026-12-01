@@ -33,6 +33,14 @@ fd = "10.5.2"
 fnox = { version = "1.50.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.75.0"
 "github:0xMassi/webclaw" = { version = "0.7.5", minimum_release_age = "0s" }
+# codebase-memory-mcp: macOS-only (pc installs its own linux portable tarball in tasks/hub/up, pinned in
+# lib/pc_hub/config.py, so a Linux mise install would double-install it). The agent hooks and MCP entries written by the
+# tool's own `install` command call ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp, so the postinstall keeps
+# that path a symlink to the mise-managed binary; it survives upgrades and the doctor check codebase-memory-mcp-hook-bin
+# fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
+"github:DeusData/codebase-memory-mcp" = { version = "0.12.1", os = [
+  "macos",
+], minimum_release_age = "0s", platforms = { macos-arm64 = { asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz" }, macos-x64 = { asset_pattern = "codebase-memory-mcp-darwin-amd64.tar.gz" } }, postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] && mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.17.2", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
 "github:agent-sh/agnix" = { version = "0.62.0", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
@@ -518,6 +526,13 @@ os = "macos"
 run = '''for t in github/gh-stack github/gh-actions-lock; do n="${t#*/}"; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; v="$(mise current "github:$t")" && [ -n "$v" ] && [ "$(readlink "$d/$n")" = "$(mise where "github:$t")/$n" ] && grep -q '^ispinned: true$' "$d/manifest.yml" && grep -Fqx "tag: v$v" "$d/manifest.yml" || { echo "$t is not linked and pinned at the mise-pinned version" >&2; exit 1; }; done'''
 hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/gh/extensions/<name> and rewrites its pinned manifest."
 timeout = "30s"
+
+[doctor.checks.codebase-memory-mcp-hook-bin]
+description = "The codebase-memory-mcp binary the Claude and Codex hooks call is executable"
+os = "macos"
+run = '''B="$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"; [ -x "$B" ] && "$B" --version >/dev/null 2>&1'''
+hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp. A dangling link makes every Codex SubagentStart hook exit 127."
+timeout = "15s"
 
 [doctor.checks.gh-ssh]
 description = "SSH to GitHub authenticates"

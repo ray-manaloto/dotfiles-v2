@@ -503,6 +503,20 @@ checksum_source = "mise-versions"
 url = "https://github.com/0xMassi/webclaw/releases/download/v0.7.5/webclaw-v0.7.5-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/0xMassi/webclaw/releases/assets/783434826"
 
+[[tools."github:DeusData/codebase-memory-mcp"]]
+version = "0.12.1"
+backend = "github:DeusData/codebase-memory-mcp"
+specifiers = ["0.12.1"]
+
+[tools."github:DeusData/codebase-memory-mcp".options]
+asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz"
+
+[tools."github:DeusData/codebase-memory-mcp"."platforms.macos-arm64"]
+checksum = "sha256:9bfcbe38414b47969a3e1d1c1999f5357409387c86fa3d24221b5458267660d2"
+url = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.12.1/codebase-memory-mcp-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/DeusData/codebase-memory-mcp/releases/assets/648934881"
+provenance = "github-attestations"
+
 [[tools."github:Dicklesworthstone/destructive_command_guard"]]
 version = "0.17.2"
 backend = "github:Dicklesworthstone/destructive_command_guard"
