@@ -1081,10 +1081,10 @@ allow_builds = '["better-sqlite3"]'
 repository = "github.com/langchain-ai/openwiki"
 
 [[tools."npm:renovate"]]
-version = "45.3.2"
-aube = { path = "locks/npm-renovate/45.3.2~aa673d8d", digest = "sha256:410bd72832e384a1eb0f15d2cc1e7ea534a27857009301f5aff1a4b35206fed7" }
+version = "45.6.4"
+aube = { path = "locks/npm-renovate/45.6.4~aa673d8d", digest = "sha256:438ee97c031ae38287e03df8ae3107a6b3b4f0dada83b7e24d2787476e73847b" }
 backend = "npm:renovate"
-specifiers = ["45.3.2"]
+specifiers = ["45.6.4"]
 
 [tools."npm:renovate".options]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
