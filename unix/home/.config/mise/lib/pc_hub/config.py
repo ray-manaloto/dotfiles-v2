@@ -538,14 +538,14 @@ def render_otelcol_config(repo_root: Path) -> str:
             (
                 "log",
                 [
-                    # A list body is wrapped into a map (via the record cache; OTTL map literals
-                    # cannot hold a slice) so the map handling below reaches it. Keep this first:
-                    # the cache is copied into the body at this point.
                     # A bytes body is decoded to text (invalid UTF-8 becomes U+FFFD) and then masked
                     # like a string; OTTL has no IsBytes, so bytes is every other body type ruled out.
                     # redaction/secrets has already run and skips bytes, so the mask is applied here.
                     f'set(log.body, Decode(log.body, "utf-8")) where {is_bytes}',
                     f"replace_pattern(log.body, {rx}, {mask}) where IsString(log.body)",
+                    # A list body is wrapped into a map (via the record cache; OTTL map literals
+                    # cannot hold a slice) so the map handling below reaches it. Keep this before
+                    # the map statements: the cache is copied into the body at this point.
                     'set(log.cache["items"], log.body) where IsList(log.body)',
                     "set(log.body, log.cache) where IsList(log.body)",
                     *maps("log.attributes"),

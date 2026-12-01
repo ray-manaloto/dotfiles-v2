@@ -135,6 +135,9 @@ def dec(value: dict | None) -> Any:
         return value["stringValue"]
     if "boolValue" in value:
         return value["boolValue"]
+    if "bytesValue" in value:
+        # Shown as text so a body the collector failed to decode reads as the raw token in a verdict.
+        return {"bytes": base64.b64decode(value["bytesValue"]).decode("latin-1")}
     if "kvlistValue" in value:
         return dec_attrs(value["kvlistValue"].get("values", []))
     if "arrayValue" in value:
@@ -215,7 +218,7 @@ def encode(signal: str, records: list[dict], now_ns: int) -> dict:
             lr: dict[str, Any] = {
                 "timeUnixNano": str(now_ns),
                 "severityNumber": 9,
-                "body": enc(item["body"]),
+                **({"body": enc(item["body"])} if item["body"] is not None else {}),
                 "attributes": enc_attrs(item["attrs"]),
             }
             if item["severity_text"]:
@@ -397,7 +400,9 @@ def expected(signal: str, rec: dict, sec: Secrets) -> dict:
         body = rec["item"]["body"]
         if isinstance(body, list):
             body = {"items": body}
-        item["body"] = attrs(body) if isinstance(body, dict) else m(body)
+        item["body"] = (
+            attrs(body) if isinstance(body, dict) else m("" if body is None else body)
+        )
         item["attrs"] = attrs(rec["item"]["attrs"])
     else:
         for key in ("name", "description", "unit"):
@@ -604,6 +609,10 @@ def build_cases(variant: str) -> tuple[list[Case], Secrets]:
     def logitem(r: Rec) -> dict[str, Any]:
         return r["item"]
 
+    def absent_body(r: Rec, t: str, s: Callable[..., str]) -> None:
+        logitem(r)["body"] = None
+        logitem(r)["attrs"]["tok"] = f"pre-{t} {s()}"
+
     edit_all(
         "logs",
         {
@@ -616,6 +625,8 @@ def build_cases(variant: str) -> tuple[list[Case], Secrets]:
             "body-bytes-binary": lambda r, t, s: logitem(r).update(
                 body=b"\xff\xfe" + t.encode() + b" " + s().encode() + b"\x80\x81"
             ),
+            # No body at all: the bytes elimination must leave a missing body alone (it is stored as is).
+            "body-absent": absent_body,
             "body-pem": lambda r, t, s: logitem(r).update(
                 body=f"pre-{t}\n{s('pem')}\npost-{t}"
             ),
