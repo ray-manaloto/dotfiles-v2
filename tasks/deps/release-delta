@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#MISE description="Upstream release notes newer than each tool's last reviewed version, mapped to repo files"
+#USAGE flag "--tool <id>" help="Limit to one tool id from assets/release-review-tools.json"
+#USAGE flag "--from <version>" help="Override last_reviewed for this run (read-only; incompatible with --mark-reviewed)"
+#USAGE flag "--json" help="Emit schema-validated ReleaseDeltaResponse JSON"
+#USAGE flag "--mark-reviewed" help="Persist each tool's newest release as last_reviewed in the asset"
+#USAGE flag "--fixture-dir <path>" help="Read <id>.json GitHub release arrays from this directory instead of calling gh"
+#USAGE flag "--include-prerelease" help="Include prereleases"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+lib_dir="${repo_root}/unix/home/.config/mise/lib"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+
+if [[ ! -x ${venv_py} ]]; then
+	echo "deps:release-delta: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+if [[ ${1:-} == "--help" || ${1:-} == "-h" ]]; then
+	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_release_delta.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" --help
+fi
+
+args=(--repo "${repo_root}")
+[[ -n ${usage_tool:-} ]] && args+=(--tool "${usage_tool}")
+[[ -n ${usage_from:-} ]] && args+=(--from "${usage_from}")
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ ${usage_mark_reviewed:-false} == "true" ]] && args+=(--mark-reviewed)
+[[ -n ${usage_fixture_dir:-} ]] && args+=(--fixture-dir "${usage_fixture_dir}")
+[[ ${usage_include_prerelease:-false} == "true" ]] && args+=(--include-prerelease)
+
+exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_release_delta.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"

@@ -1,0 +1,192 @@
+"""Tests for the zero-LLM `deps:release-delta` collector (no network)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from deps_release_delta import collector
+from deps_release_delta.collector import (
+    ASSET,
+    breaking_lines,
+    breaking_tokens,
+    collect_release_delta,
+    is_newer,
+    load_tools,
+    mark_reviewed,
+    pr_links,
+)
+from dotfiles_py.generated.deps_release_delta_schema import (
+    HitSource,
+    ReleaseDeltaReturnCode,
+    ReleaseDeltaStatus,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = REPO_ROOT / "tests" / "fixtures" / "release_delta"
+
+
+def _mise_body() -> str:
+    return json.loads((FIXTURES / "mise.json").read_text(encoding="utf-8"))[0]["body"]
+
+
+def _fake_grep(keyword: str, _paths: object, _ignore_case: bool) -> list[str]:
+    return {"shorthands_file": ["mise.toml"], "env._": ["a.toml", "b.toml"]}.get(
+        keyword, []
+    )
+
+
+def _repo(tmp_path: Path, last_reviewed: str = "2026.11.16") -> Path:
+    asset = tmp_path / ASSET
+    asset.parent.mkdir(parents=True)
+    asset.write_text(
+        json.dumps(
+            {
+                "$schema": "x",
+                "tools": [
+                    {
+                        "id": "mise",
+                        "repo": "jdx/mise",
+                        "last_reviewed": last_reviewed,
+                        "pin": {"file": "pin.txt", "pattern": r"^mise=(\S+)$"},
+                        "keywords": ["bootstrap"],
+                        "grep_paths": ["."],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "pin.txt").write_text("mise=2026.11.16\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_version_compare_pads_and_rejects_non_versions() -> None:
+    assert is_newer("2026.12.0", "2026.11.16")
+    assert not is_newer("2026.11.16", "2026.11.16")
+    assert is_newer("1.2.1", "1.2")
+    assert not is_newer("latest", "1.0")
+
+
+def test_breaking_section_yields_mise_removals() -> None:
+    lines = breaking_lines(_mise_body())
+    joined = "\n".join(lines)
+    assert "env.mise.*" in joined
+    assert "shorthands_file" in joined
+    assert "`values`" in joined
+    tokens = breaking_tokens(lines)
+    assert {"env.mise", "shorthands_file", "MISE_SHORTHANDS_FILE"} <= set(tokens)
+    assert "values" in tokens
+
+
+def test_breaking_lines_ignores_unrelated_sections_and_fences() -> None:
+    body = "## Added\n- new thing\n```\nbreaking in fence\n```\n## Fixed\n- ok\n"
+    assert breaking_lines(body) == []
+    assert breaking_lines("- Removed `old_key` setting\n") == [
+        "- Removed `old_key` setting"
+    ]
+
+
+def test_pr_links_dedupe_and_qualify_bare_refs() -> None:
+    body = "see https://github.com/jdx/mise/pull/12 and [#12] [#34] x/#5"
+    assert pr_links(body, "jdx/mise") == [
+        "https://github.com/jdx/mise/pull/12",
+        "https://github.com/jdx/mise/pull/34",
+    ]
+
+
+def test_collect_reports_only_stable_releases_newer_than_baseline(
+    tmp_path: Path,
+) -> None:
+    resp = collect_release_delta(_repo(tmp_path), fixture_dir=FIXTURES, grep=_fake_grep)
+    assert resp.rc == 0
+    assert resp.offline is True
+    assert resp.returns[0].code is ReleaseDeltaReturnCode.RET_DELTA
+    (item,) = resp.items
+    assert item.status is ReleaseDeltaStatus.DELTA
+    assert [r.tag for r in item.releases] == ["v2026.12.0"]  # no rc, no draft
+    assert item.latest == "2026.12.0"
+    assert item.pinned == "2026.11.16"
+    assert item.needs_bump is True
+    entry = item.releases[0]
+    assert entry.version == "2026.12.0"
+    assert entry.pr_links
+    hits = {h.keyword: h for h in entry.keyword_hits}
+    assert hits["shorthands_file"].source is HitSource.BREAKING_TOKEN
+    assert hits["shorthands_file"].repo_files == ["mise.toml"]
+    assert hits["env._"].repo_file_count == 2
+    assert hits["bootstrap"].source is HitSource.KEYWORD
+
+
+def test_collect_current_when_baseline_is_latest(tmp_path: Path) -> None:
+    resp = collect_release_delta(
+        _repo(tmp_path),
+        from_version="2026.12.0",
+        fixture_dir=FIXTURES,
+        grep=_fake_grep,
+    )
+    assert resp.returns[0].code is ReleaseDeltaReturnCode.RET_OK
+    assert resp.items[0].status is ReleaseDeltaStatus.CURRENT
+    assert resp.items[0].releases == []
+
+
+def test_include_prerelease_adds_the_rc(tmp_path: Path) -> None:
+    resp = collect_release_delta(
+        _repo(tmp_path),
+        fixture_dir=FIXTURES,
+        include_prerelease=True,
+        grep=_fake_grep,
+    )
+    assert [r.tag for r in resp.items[0].releases] == [
+        "v2026.12.0",
+        "v2026.12.1-rc.1",
+    ]
+
+
+def test_missing_fixture_marks_item_error_and_rc_2(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    resp = collect_release_delta(_repo(tmp_path), fixture_dir=empty, grep=_fake_grep)
+    assert resp.rc == 2
+    assert resp.items[0].status is ReleaseDeltaStatus.ERROR
+    assert resp.errors[0].code.value == "ERR_UPSTREAM_FETCH"
+
+
+def test_unknown_tool_id_is_invalid_input(tmp_path: Path) -> None:
+    resp = collect_release_delta(
+        _repo(tmp_path), tool_ids=["nope"], fixture_dir=FIXTURES, grep=_fake_grep
+    )
+    assert resp.rc == 2
+    assert resp.errors[0].code.value == "ERR_INVALID_INPUT"
+
+
+def test_broken_asset_is_asset_parse_error(tmp_path: Path) -> None:
+    (tmp_path / ASSET).parent.mkdir(parents=True)
+    (tmp_path / ASSET).write_text("{", encoding="utf-8")
+    resp = collect_release_delta(tmp_path, fixture_dir=FIXTURES, grep=_fake_grep)
+    assert resp.rc == 2
+    assert resp.errors[0].code.value == "ERR_ASSET_PARSE"
+
+
+def test_stale_pin_pattern_is_an_item_error(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "pin.txt").write_text("renamed\n", encoding="utf-8")
+    resp = collect_release_delta(repo, fixture_dir=FIXTURES, grep=_fake_grep)
+    assert resp.items[0].status is ReleaseDeltaStatus.ERROR
+    assert "no longer matches" in (resp.items[0].error or "")
+
+
+def test_mark_reviewed_rewrites_only_last_reviewed(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    mark_reviewed(repo, {"mise": "2026.12.0"})
+    data = json.loads((repo / ASSET).read_text(encoding="utf-8"))
+    assert data["tools"][0]["last_reviewed"] == "2026.12.0"
+    assert data["tools"][0]["keywords"] == ["bootstrap"]
+
+
+def test_shipped_asset_validates_and_pins_resolve() -> None:
+    tools = load_tools(REPO_ROOT).tools
+    assert {t.id for t in tools} >= {"mise", "hk", "claude-code", "codex"}
+    for tool in tools:
+        if tool.pin is not None:
+            assert collector.pinned_version(REPO_ROOT, tool), tool.id
