@@ -504,7 +504,7 @@ local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
 // A missing key, or a stale exclusion (the step is gone or is now wired), makes the config fail to evaluate:
 // `hk validate` and every hook error. An excluded Group must list its current members in
 // prePushExcludedMembers, so adding a member forces a decision. CI runs the whole suite (`hk check --all`,
-// .github/workflows/ci.yml), so an excluded step is still gated before merge (CI skips only private-paths,
+// .github/workflows/pc-gates.yml), so an excluded step is still gated before merge (CI skips only private-paths,
 // which pre-push replaces with private-paths-outgoing). A wired step must also run unconditionally: hk skips
 // a step carrying `profiles`, `profile_condition`, `condition` or `step_condition` (and `allow_failure`
 // makes its failure non-blocking, `cache` skips an unchanged check, `required` skips on an unset env var), so a pre-push step with any of them is refused as a silent skip.

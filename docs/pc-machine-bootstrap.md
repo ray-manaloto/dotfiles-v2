@@ -45,7 +45,10 @@ Before enabling the variable:
    `ghajobs.slice` caps the combined slot containers at 12 logical CPUs and
    32 GiB RAM with zero swap. On the 24-thread, 62 GiB pc this leaves 12
    threads of CPU capacity and about 30 GiB for embedding and other host work.
-   Each slot's individual CPU, memory and PID limits still apply.
+   Each slot's individual CPU, memory and PID limits still apply. Budget
+   concurrent slots against the 32 GiB ceiling during the drain. If their
+   combined allocation exceeds it, keep enough slots disabled to fit. Jobs
+   can otherwise be OOM-killed inside the slice.
 3. Create the organization group `dotfiles-v2-ci`. Select only
    `ray-manaloto/dotfiles-v2`, allow public repositories and restrict workflows
    to `ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@<sha>`.
@@ -66,8 +69,10 @@ Before enabling the variable:
    and verify the container's cgroup parent and kernel limits. The hook checks
    event and actor identity before checkout.
 
-When updating the workflow pin, review the workflow on the protected main
-branch and update both callers, the launcher and the group policy together.
+When updating the workflow pin, first commit the reviewed workflow, then
+update both callers and the launcher to that commit in the same PR to
+protected main. CI verifies their pins and compares the workflow blob at the
+pin to the proposed file. Update the group policy to the new pin at rollout.
 During a mismatch the launcher refuses new registrations.
 
 To return to hosted CI, clear the variable, cancel queued pc runs and start

@@ -266,9 +266,12 @@ once() {
   # before the runner is registered, so a signal at any point of the round removes what it made.
   trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
   TOKEN=$(app_token) || die "cannot get the runner registration token"
-  # A failed warm must not block the job: it still runs and fails visibly in GitHub if a tool is missing.
-  warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
-  if [[ "$REPO" == dotfiles-v2 ]]; then check_dotfiles_group; fi
+  if [[ "$REPO" == dotfiles-v2 ]]; then
+    # Its root mise config is tool-free. The CI workflow installs its locked global tools.
+    check_dotfiles_group
+  else
+    warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
+  fi
   body=$(jq -nc --arg n "$name" --arg l "$LABELS" --argjson g "$GROUP_ID" '{name:$n, runner_group_id:$g, labels:($l|split(",")), work_folder:"_work"}') || die "bad JIT registration parameters"
   resp=$(api POST "$RUNNERS/generate-jitconfig" "$body") || die "JIT registration failed"
   rid=$(jq -er '.runner.id | numbers | select(. > 0)' <<<"$resp") || die "GitHub returned no runner id"
@@ -400,7 +403,7 @@ check_runner_group() {
 
 slot_add() {
   local repo="${1:-}" name="" cpus="" mem="" scope="" group_id="" verified="" labels=() l extra
-  [ -n "$repo" ] && [ "${repo#-}" = "$repo" ] || die "usage: gha-slot slot add <repo> [--name N] [--cpus N] [--memory SIZE] [--scope org|repo] [--label L]... [--group-verified]"
+  [ -n "$repo" ] && [ "${repo#-}" = "$repo" ] || die "usage: gha-slot slot add <repo> [--name N] [--cpus N] [--memory SIZE] [--scope org|repo] [--label L]... [--group-id N | --group-verified]"
   shift
   while [ $# -gt 0 ]; do
     case "$1" in

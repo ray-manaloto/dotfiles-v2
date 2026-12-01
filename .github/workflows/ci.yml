@@ -107,6 +107,27 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify the reusable workflow pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          workflow=.github/workflows/pc-gates.yml
+          pin_in() {
+            rg --no-filename --only-matching --replace '$1' \
+              "^(?:    uses: |DOTFILES_WORKFLOW=')ray-manaloto/dotfiles-v2/\\.github/workflows/pc-gates\\.yml@([0-9a-f]{40})(?:'| +#.*)?$" "$1"
+          }
+          pin=$(pin_in .github/workflows/ci.yml)
+          [[ ${pin} =~ ^[0-9a-f]{40}$ ]]
+          for source in .github/workflows/pc-runner-canary.yml unix/home/.config/mise/assets/pc/gha-slot; do
+            other_pin=$(pin_in "${source}")
+            [[ ${other_pin} == "${pin}" ]] || { echo "Workflow pin differs in ${source}" >&2; exit 1; }
+          done
+          # A shallow Actions checkout can lack the pinned commit, including after squash merges.
+          if ! blob=$(git rev-parse --verify --quiet "${pin}:${workflow}"); then
+            blob=$(gh api "repos/ray-manaloto/dotfiles-v2/contents/${workflow}?ref=${pin}" --jq .sha)
+          fi
+          [[ $(git hash-object "${workflow}") == "${blob}" ]] || { echo 'Update the pin to the reviewed workflow content.' >&2; exit 1; }
+
       - name: Validate every compose file
         run: |
           shopt -s nullglob

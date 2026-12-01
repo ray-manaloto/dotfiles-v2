@@ -155,13 +155,13 @@ come from a separate serial rerun of the single test, not from the run above.
    - **The whole suite runs two or three times per gate.** `hk check --all`
      already runs pytest: the `check` hook uses `checkSteps`, which is
      `fastSteps` plus the `pytest` step (`hk.pkl`, `checkSteps` and
-     `hooks["check"]`). The `.github/workflows/ci.yml` job "Lint, Gates, and
-     Tests" then runs `hk check --all` and runs `mise run py:test` again.
+     `hooks["check"]`). The reusable `.github/workflows/pc-gates.yml` job
+     "Lint, Gates, and Tests" runs the suite once through `hk check --all`.
      `tasks/pr/ship` does the same: `hk check --all` and then
      `mise run -q py:test`. `git push` then runs the pre-push `pytest` step a
      third time when the pushed files match its glob. The timings above show the
      cost: about 18-27 s for the copy inside `hk check --all` and 31.6 s for
-     `py:test`. To save that time, drop the separate `py:test` call from CI and
+     `py:test`. To save that time locally, drop the separate `py:test` call from
      `pr:ship`, since `hk check --all` already covers it. The other option is to
      run `hk check --all --skip-step pytest` before `py:test`. Either change saves
      one full suite run, much more than the roughly 1 s that migration saves.
