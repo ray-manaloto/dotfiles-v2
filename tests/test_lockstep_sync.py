@@ -509,3 +509,9 @@ def test_a_packslip_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
     before = len(lk.calls())
     assert lk.run("run").returncode == 0
     assert any("vm:up" in c for c in lk.calls()[before:])
+
+
+def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
+    """The shim must not override the python default (pc, ctr-pc) with its own."""
+    shim = (REPO / "tasks/sync/hold").read_text()
+    assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim

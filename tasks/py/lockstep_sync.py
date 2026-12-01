@@ -873,10 +873,16 @@ def cmd_runner(args: argparse.Namespace) -> int:
         fcntl.flock(fd, fcntl.LOCK_UN)
         if read_dirty() is None:
             return 0
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return 0  # a newer trigger started its own runner
+        for attempt in range(
+            6
+        ):  # a doctor probe may hold the lock briefly; a real runner holds it longer
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if attempt == 5:
+                    return 0  # a newer trigger started its own runner
+                time.sleep(0.05)
 
 
 # --- status and doctor -----------------------------------------------------------------------------------
