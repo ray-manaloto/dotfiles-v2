@@ -96,7 +96,12 @@ def collect_status(
     *,
     ssh_host: str = "pc",
     usage: Callable | None = None,
+    check: CheckName | None = None,
 ) -> FleetStatusResponse:
+    """Collect per-target reports; a `disk` check reads only the disk (plus `system df` when the
+    level is not OK), and a `drift` check skips `system df`, so neither can exceed its doctor
+    timeout on an unrelated slow probe."""
+
     def one(host: FleetHost) -> tuple[FleetTargetReport, list[FleetErrorEntry]]:
         errors: list[FleetErrorEntry] = []
         try:
@@ -126,6 +131,30 @@ def collect_status(
                 errors,
             )
         observations, recl = [], []
+        if check == "disk":
+            if disk.level is not FleetDiskLevel.OK:
+                try:
+                    if core.docker_available(target, runner):
+                        recl = core.reclaimable(target, runner)
+                except RuntimeError:
+                    recl = []
+                errors.append(
+                    _err(
+                        FleetErrorCode.ERR_DISK_PRESSURE,
+                        f"{host.value} {disk.path} at {disk.used_percent}% ({disk.level.value})",
+                        target=host.value,
+                    )
+                )
+            return (
+                FleetTargetReport(
+                    target=host,
+                    reachable=True,
+                    disk=disk,
+                    observations=[],
+                    reclaimable=recl,
+                ),
+                errors,
+            )
         try:
             with_docker = core.docker_available(target, runner)
             if not with_docker and core.expects_docker(registry, host):
@@ -139,7 +168,7 @@ def collect_status(
             observations = core.observe(
                 registry, target, runner, with_docker=with_docker
             )
-            if with_docker:
+            if with_docker and check != "drift":
                 recl = core.reclaimable(target, runner)
         except RuntimeError as exc:
             errors.append(
@@ -201,11 +230,12 @@ def _gib(n: int) -> str:
 
 
 def _reclaim_hint(report: FleetTargetReport) -> str:
-    top = ", ".join(
-        f"{r.source} {r.reclaimable}"
-        for r in report.reclaimable
-        if not r.reclaimable.startswith("0B")
+    ranked = sorted(
+        (r for r in report.reclaimable if core.size_bytes(r.reclaimable) > 0),
+        key=lambda r: core.size_bytes(r.reclaimable),
+        reverse=True,
     )
+    top = ", ".join(f"{r.source} {r.reclaimable}" for r in ranked[:3])
     cmd = f"mise run host:reclaim --target {report.target.value}"
     return f"reclaimable: {top or 'none reported by docker'}; preview with `{cmd}`, then add --apply"
 
@@ -296,7 +326,9 @@ def status(
             return 0
         sys.stderr.write(f"fleet:status: {exc}\n")
         return 2
-    resp = collect_status(reg, hosts, local, core.default_runner, ssh_host=host)
+    resp = collect_status(
+        reg, hosts, local, core.default_runner, ssh_host=host, check=check
+    )
     get_logger("fleet.status").info("fleet_status", response=resp)
     lines, rc = render_status(resp, check)
     if json_out:
@@ -384,7 +416,25 @@ def run_remote_leaf(
                 target=target.host.value,
             )
         ]
-    return list(resp.reports), list(resp.errors)
+    # A valid document is not success: the leaf must exit 0 and report exactly this target and mode.
+    reports = list(resp.reports)
+    if (
+        rc != 0
+        or len(reports) != 1
+        or reports[0].target is not target.host
+        or reports[0].apply is not apply
+    ):
+        seen = [(r.target.value, r.apply) for r in reports]
+        return [], [
+            _err(
+                FleetErrorCode.ERR_COMMAND_FAILED,
+                f"host:reclaim on {target.host.value} exited {rc} with reports {seen}; "
+                f"expected one {target.host.value} report with apply={apply}",
+                target=target.host.value,
+            ),
+            *resp.errors,
+        ]
+    return reports, list(resp.errors)
 
 
 def collect_reclaim(
@@ -528,6 +578,18 @@ def reclaim_cmd(
     try:
         hosts = _hosts(target, local)
     except ValueError as exc:
+        hosts = []
+        failure = exc
+    else:
+        failure = None
+    if registry is not None and any(h is not local for h in hosts):
+        # Remote leaves apply their own installed registry; an override would silently not travel.
+        sys.stderr.write(
+            "host:reclaim: --registry applies to the local host only; drop it for remote targets\n"
+        )
+        return 2
+    if failure is not None:
+        exc = failure
         if scheduled:
             sys.stdout.write(f"SKIP: host:reclaim --scheduled ({exc})\n")
             return 0

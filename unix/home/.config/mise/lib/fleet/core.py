@@ -39,6 +39,12 @@ DEFAULT_REGISTRY = (
 )
 VM_NAME = "dotfiles-v2-macos"
 MAC_DOCKER_CONTEXT = "desktop-linux"
+# pc runs the engine on its own `default` context and builder; pinning both keeps a stray
+# DOCKER_HOST/DOCKER_CONTEXT or `docker buildx use` from steering inventory or prunes elsewhere.
+PC_DOCKER_CONTEXT = "default"
+# Provisioned by the VM and pc bootstraps; a guest or Linux box without one is not a fleet host.
+VM_MARKER = Path(".config/dotfiles-v2/vm-env.sh")
+PC_MARKER = Path(".config/dotfiles-v2/pc-env.sh")
 MAC_DATA_PATH = "/System/Volumes/Data"
 RUNNING_STATES = frozenset({"running", "restarting", "paused"})
 
@@ -99,26 +105,37 @@ class Target:
         return [*self.prefix, shlex.join(cmd)]
 
     def docker(self) -> list[str]:
-        if self.host is FleetHost.MAC:
-            return ["docker", "--context", MAC_DOCKER_CONTEXT]
-        return ["docker"]
+        return ["docker", "--context", self.builder()]
+
+    def builder(self) -> str:
+        """Docker context and BuildKit builder of this target (they share a name)."""
+        return MAC_DOCKER_CONTEXT if self.host is FleetHost.MAC else PC_DOCKER_CONTEXT
 
     def data_path(self) -> str:
         return "/" if self.host is FleetHost.PC else MAC_DATA_PATH
 
 
-def detect_local_host(runner: Runner, platform: str | None = None) -> FleetHost | None:
-    """Return the fleet host this machine is, or None inside a dev container or unknown OS."""
+def detect_local_host(
+    runner: Runner, platform: str | None = None, home: Path | None = None
+) -> FleetHost | None:
+    """Return the fleet host this machine provably is, else None (never guess).
+
+    The Mac is bare metal (`kern.hv_vmm_present` 0). The VM and pc must also carry the marker
+    their bootstrap provisions, so another macOS guest (cs-guest) or Linux box never qualifies.
+    """
     plat = platform or sys.platform
+    base = home if home is not None else Path.home()
     if plat == "darwin":
         rc, out, _ = runner(["sysctl", "-n", "kern.hv_vmm_present"], 10.0)
         if rc != 0:
             return None
-        return FleetHost.VM if out.strip() == "1" else FleetHost.MAC
+        if out.strip() != "1":
+            return FleetHost.MAC
+        return FleetHost.VM if (base / VM_MARKER).is_file() else None
     if plat.startswith("linux"):
         if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
             return None
-        return FleetHost.PC
+        return FleetHost.PC if (base / PC_MARKER).is_file() else None
     return None
 
 
@@ -175,6 +192,36 @@ def older_than(created: str, days: int, now: datetime) -> bool:
     return stamp is not None and now - stamp > timedelta(days=days)
 
 
+def parse_rfc3339(value: str) -> datetime | None:
+    """Parse Docker inspect times (`2026-10-01T16:00:00.123456789Z`); nanoseconds are cut to µs."""
+    text = value.strip().replace("Z", "+00:00")
+    if "." in text:
+        head, frac = text.split(".", 1)
+        digits = frac[: len(frac) - len(frac.lstrip("0123456789"))]
+        text = f"{head}.{digits[:6]}{frac[len(digits) :]}"
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    # Docker reports 0001-01-01 for a container that never ran.
+    return stamp if stamp.year > 1 and stamp.tzinfo is not None else None
+
+
+_UNITS = {"B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12}
+
+
+def size_bytes(text: str) -> int:
+    """Bytes in a Docker size like `25.96GB` or `13.6GB (50%)`; 0 when unparsable."""
+    head = text.split("(", 1)[0].strip().upper()
+    for unit in sorted(_UNITS, key=len, reverse=True):
+        if head.endswith(unit):
+            try:
+                return int(float(head[: -len(unit)]) * _UNITS[unit])
+            except ValueError:
+                return 0
+    return 0
+
+
 def image_ref(row: dict[str, Any]) -> str | None:
     """`repo:tag` for a tagged image, None for a dangling one."""
     repo = str(row.get("Repository", ""))
@@ -197,10 +244,14 @@ def matches(workload: FleetWorkload, name: str) -> bool:
 def declared(
     registry: FleetRegistry, host: FleetHost, kind: FleetKind, name: str
 ) -> FleetWorkload | None:
-    for workload in registry.workloads:
-        if workload.host is host and workload.kind is kind and matches(workload, name):
-            return workload
-    return None
+    """The declaration for *name*; a shielding (persistent/protected) match beats any other."""
+    hits = [
+        w
+        for w in registry.workloads
+        if w.host is host and w.kind is kind and matches(w, name)
+    ]
+    rank = {FleetLifecycle.PROTECTED: 0, FleetLifecycle.PERSISTENT: 1}
+    return min(hits, key=lambda w: rank.get(w.lifecycle, 2)) if hits else None
 
 
 def shields(workload: FleetWorkload | None) -> bool:

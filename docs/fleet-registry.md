@@ -16,8 +16,25 @@ fnmatch glob (`pc-x86-*`). For an image, the name is a repository, optionally wi
 | `protected` | Never touched by any automation. Its absence is drift. `cs-guest` is the only one. |
 
 Anything the registry does not declare is drift. An interactive `host:reclaim --apply` may remove it,
-or an ephemeral object, once it is unused and older than the retention window. Persistent and
-protected declarations always shield.
+or an ephemeral object, when the per-type rule below allows it. Persistent and protected
+declarations always shield, whatever their order in the file: when several declarations match a
+name, the shielding one wins. A declared container counts as present for drift whether it is
+running or stopped.
+
+Fixed members of a stack are declared by exact name (each pc-hub container and volume), so a
+missing one shows as drift. Globs are for families whose membership varies (`pc-x86-*`, `gha-*`).
+
+The registry covers Docker objects and Tart VMs. Native services, such as `tailscaled` in the VM,
+are covered by their own doctor checks (`docs/mise-services.md`), not by this registry.
+
+## Host identity
+
+`host:reclaim` and `fleet:status --target host` act on the local machine only when it provably is a
+fleet host: the Mac is bare metal (`kern.hv_vmm_present` is 0); the VM is a macOS guest that also
+has `~/.config/dotfiles-v2/vm-env.sh`; pc is a non-container Linux host that also has
+`~/.config/dotfiles-v2/pc-env.sh`. Both markers are written by their bootstraps. Any other machine,
+including another macOS guest such as `cs-guest`, is not a fleet host, and a scheduled run there
+skips.
 
 ## Commands
 
@@ -25,17 +42,22 @@ protected declarations always shield.
 |---|---|
 | `mise run fleet:status --target all` | Probes the Mac, pc and the VM concurrently through mise's own parallel runner (`mise run -j 3 ... :::` with `--report-file`; output is grouped per target and each target's exit code is exact). Reports disk use, Docker's own reclaimable sizes and drift. Exits 1 if a target is unreachable or a disk is at or above the fail threshold. Run it from the Mac. |
 | `mise run host:reclaim` | Dry run on this host. Lists every prune command, and the objects it would remove where the tool can preview them. |
-| `mise run host:reclaim --target all --apply` | Fans out the same way: the Mac leaf runs locally, the pc leaf runs `host:reclaim` over ssh, and the VM leaf runs it through `tart exec`. |
+| `mise run host:reclaim --target all --apply` | Fans out the same way: the Mac leaf runs locally, the pc leaf runs `host:reclaim` over ssh, and the VM leaf runs it through `tart exec`. Leaves resolve `host:reclaim` from the same mise config dir as the invoking task. A remote leaf counts as successful only when it exits 0 and returns exactly one report for its own target and mode. `--registry` is refused here and for any remote target, because each remote leaf applies its own installed registry. |
 | `mise run host:reclaim --include-volumes --apply` | Also removes unused volumes the registry does not declare. Volumes hold state, so this flag is never scheduled. |
 
 ## Retention policy (`retention` in the registry)
 
 `host:reclaim` calls only built-in tools:
 
-- **Containers:** `docker rm` removes stopped containers not declared persistent or protected, once they are older than `container_exited_days`.
-- **Dangling images:** `docker image prune --filter until=24h`.
+Every Docker and BuildKit command is pinned to the target's own context and builder
+(`desktop-linux` on the Mac, `default` on pc), so an ambient `DOCKER_HOST`, `DOCKER_CONTEXT` or
+`docker buildx use` cannot redirect inventory or prunes.
+
+- **Containers:** `docker rm <full ID>` removes stopped containers not declared persistent or protected, once they exited (`State.FinishedAt`) more than `container_exited_days` ago. Removal by ID means a same-named replacement is never the one removed.
+- **Dangling images:** `docker rmi <ID>...` removes untagged images older than 24h that no container uses. There is no daemon-wide `docker image prune`.
 - **Unused images:** `docker rmi` removes images not declared persistent or protected that no container uses (by full image ID from `docker inspect`), once they are older than `image_unused_days`. An image pulled by digest only (tag `<none>`) is removed by ID.
-- **BuildKit cache:** `docker buildx prune` runs twice with `--filter type!=exec.cachemount`, so the apt and downloads-cas cache mounts always survive. The first run applies `--filter until=<build_cache_keep_hours>h`. The second applies the size cap `--max-used-space <build_cache_max_used_gb>gb`.
+- **BuildKit cache:** `docker buildx prune` runs twice with `--filter type!=exec.cachemount`, so the apt and downloads-cas cache mounts always survive. The first run applies `--filter until=<build_cache_keep_hours>h`. The second applies the size cap `--max-used-space <build_cache_max_used_gb>gb`. The cap is a hard bound: when the cache is still over it, BuildKit removes the least recently used records, which can include records younger than the age window.
+- **Volumes:** removed only with `--include-volumes`, and only when unused and undeclared. There is no age test, which is why this needs the explicit flag.
 - **Tart:** `tart prune --entries caches --older-than <tart_cache_older_than_days>`. Local VMs (`--entries vms`) are never pruned.
 - **mise:** `mise cache prune`. There is no `mise prune`: `host:prune` owns it, and a running build may use an undeclared tool.
 - **uv:** `uv cache prune` with `UV_LOCK_TIMEOUT=60`. A busy cache is skipped until the next run. It never runs with `--force`.
@@ -44,21 +66,31 @@ protected declarations always shield.
 ## Schedule
 
 `host:reclaim --scheduled` applies on the local host only and reclaims **caches only** (owner
-decision, 2026-12-01): dangling images, BuildKit, Tart caches and the mise, uv and npm caches. It
-reports, but never removes, undeclared containers, images and volumes; remove those with an
-interactive `host:reclaim --apply`. It exits 0 inside a dev container or when the checkout has no
-`.venv`, and fails when Docker is unreachable on a host the registry declares Docker workloads for.
-Every status and reclaim run is also logged as JSONL under
+decisions, 2026-12-01): BuildKit records past the age bound, Tart caches and the mise, uv and npm
+caches. The BuildKit size cap runs only on an interactive `--apply`, because it can take recently
+used layers that the next large image build needs. It removes no
+container, image or volume of any kind, dangling images included. Its report lists the removal
+candidates an interactive `host:reclaim --apply` would take; for the full inventory and drift, run
+`fleet:status`. It exits 0 inside a dev container or on a machine that is not a fleet host (see
+Host identity). On a fleet host it fails when the checkout has no `.venv` or when Docker is
+unreachable on a host the registry declares Docker workloads for, so a broken schedule shows up as
+a failed run rather than a silent no-op. Every status and reclaim run is also logged as JSONL under
 `$XDG_STATE_HOME/dotfiles-v2/fleet/`.
 
 | Host | Declared in | When |
 |---|---|---|
 | Mac host and VM | `unix/home/.config/pitchfork/config.toml` (`[daemons.host-reclaim]`, cron) | Daily at 04:41 |
-| pc | `unix/home/.config/mise/config.pc.toml` (`host-reclaim` and `host-reclaim-timer`, installed as `~/.config/systemd/user/dev.mise.host-reclaim.{service,timer}` by `pc:apply-system`) | 30 min after boot, then daily |
+| pc | `unix/home/.config/mise/config.pc.toml` (`host-reclaim` and `host-reclaim-timer`, installed as `~/.config/systemd/user/dev.mise.host-reclaim.service` and `dev.mise.host-reclaim-timer.timer` by `pc:apply-system`) | 30 min after boot, then daily |
+
+**Activation.** The routine landing sync does not install these. After this lands, the pitchfork
+daemon is picked up by `host:services` on the Mac and the VM, and the pc units need
+`mise run pc:apply-system` (owner-approved, it touches systemd). Verify activation with
+`pitchfork list` on the Mac and VM and `systemctl --user list-timers 'dev.mise.host-reclaim*'` on
+pc, then check the next run's JSONL log.
 
 ## Doctor checks (live host only, skipped under `DOTFILES_DOCTOR_SCOPE=repo`)
 
-- **`disk-pressure`** warns at `disk_warn_percent` (85%) and fails at `disk_fail_percent` (95%). It checks the data volume: `/System/Volumes/Data` on macOS, `/` on pc. The message names Docker's reclaimable sizes and the exact `host:reclaim` command.
+- **`disk-pressure`** warns at `disk_warn_percent` (85%) and fails at `disk_fail_percent` (95%). It checks the data volume: `/System/Volumes/Data` on macOS, `/` on pc. It reads only the disk (and `docker system df` when the level is not OK), never the full workload inventory, so a slow probe cannot push it past its doctor timeout. The message names the three largest Docker reclaimable categories, largest first, and the exact `host:reclaim` command. These are Docker's own engine totals, which can include bytes the registry shields; the per-object plan from `host:reclaim` is authoritative, and the Tart and tool caches publish no size estimate.
 - **`fleet-drift`** is warn-only and always passes. It lists undeclared workloads and declared ones that are missing.
 
 ## Docker Desktop: how freed space returns to the Mac
@@ -67,6 +99,6 @@ Docker Desktop stores everything in the sparse file `Docker.raw`. Deleting image
 cache frees blocks inside the VM. Docker Desktop then returns them to macOS by itself, which can take a
 few minutes. Measure the real size with `du -h Docker.raw`; `ls` shows only the logical maximum.
 
-- To cap the file, set **Settings → Resources → Advanced → Disk usage limit** in Docker Desktop.
+- **Do not lower the Disk usage limit as a routine cap.** In Docker Desktop, reducing **Settings → Resources → Advanced → Disk usage limit** deletes the current disk image, with every container, image, volume and build cache in it. Treat it as a separate destructive operation that needs a backup and a plan to restore. Raising the limit is safe.
 - Never run the `--privileged` `docker/desktop-reclaim-space` container.
 - Files deleted inside a running container are not returned this way. Remove the container or image instead.

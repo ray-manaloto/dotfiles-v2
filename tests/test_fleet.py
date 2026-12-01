@@ -69,15 +69,17 @@ def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str,
                 },
                 {
                     "Names": "old-probe",
+                    "ID": "c-old",
                     "State": "exited",
                     "Image": "abc123",
                     "CreatedAt": OLD,
                 },
                 {
                     "Names": "fresh-probe",
+                    "ID": "c-fresh",
                     "State": "exited",
                     "Image": "abc123",
-                    "CreatedAt": NEW,
+                    "CreatedAt": OLD,
                 },
                 {
                     "Names": "rogue",
@@ -141,6 +143,13 @@ def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str,
     # Image use comes from `docker inspect` IDs, never the `ps` Image column ("rogue:1" is not an ID).
     table["ps -a -q --no-trunc"] = (0, "c1\nc2\nc3\nc4\n", "")
     table["inspect --format {{.Image}}"] = (0, "d1\nabc123\nabc123\nr1\n", "")
+    # Exit time, not creation time, starts the container retention clock.
+    table["inspect --format {{.Id}} {{.State.FinishedAt}}"] = (
+        0,
+        "c-old-full 2026-10-01T16:00:00.123456789Z\n"
+        "c-fresh-full 2026-11-30T16:00:00Z\n",
+        "",
+    )
     table.update(extra)
     return table
 
@@ -271,10 +280,13 @@ def test_resolve_target_rules() -> None:
         core.resolve_target(FleetHost.MAC, None)
 
 
-def test_detect_local_host() -> None:
+def test_detect_local_host(tmp_path: Path) -> None:
     vm = FakeRunner({"kern.hv_vmm_present": (0, "1\n", "")})
     mac = FakeRunner({"kern.hv_vmm_present": (0, "0\n", "")})
-    assert core.detect_local_host(vm, "darwin") is FleetHost.VM
+    marker = tmp_path / ".config" / "dotfiles-v2" / "vm-env.sh"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("", encoding="utf-8")
+    assert core.detect_local_host(vm, "darwin", home=tmp_path) is FleetHost.VM
     assert core.detect_local_host(mac, "darwin") is FleetHost.MAC
     assert core.detect_local_host(mac, "win32") is None
     # A failed probe never guesses the Mac role (which would enable tart prune planning).
@@ -334,7 +346,7 @@ def test_plan_selects_only_undeclared_aged_objects(registry, monkeypatch) -> Non
     actions = plan_for(registry, monkeypatch)
     (containers,) = by_source(actions, ReclaimSource.DOCKER_CONTAINERS)
     assert containers.items == ["old-probe"]
-    assert containers.argv[-2:] == ["rm", "old-probe"]
+    assert containers.argv[-2:] == ["rm", "c-old-full"]
     (unused,) = by_source(actions, ReclaimSource.DOCKER_IMAGES_UNUSED)
     # alpine: undeclared and old. beszel: digest-only, so by ID. ubuntu: declared ephemeral, which
     # does not shield an unused old tag. dotfiles-v2 is declared persistent, `fresh` is young, and
@@ -342,7 +354,6 @@ def test_plan_selects_only_undeclared_aged_objects(registry, monkeypatch) -> Non
     assert unused.items == ["alpine:3.20", "b1", "ubuntu:26.10"]
     (dangling,) = by_source(actions, ReclaimSource.DOCKER_IMAGES_DANGLING)
     assert dangling.status is ReclaimStatus.PLANNED and dangling.items == ["dang1"]
-    assert "until=24h" in dangling.argv
 
 
 def test_build_cache_keeps_cache_mounts_and_is_bounded(registry, monkeypatch) -> None:
@@ -487,13 +498,16 @@ def test_scheduled_reclaims_caches_only(registry, monkeypatch) -> None:
     actions = reclaim.plan(
         registry, target, FakeRunner(mac_docker_table()), NOW, scheduled=True
     )
-    for source in (ReclaimSource.DOCKER_CONTAINERS, ReclaimSource.DOCKER_IMAGES_UNUSED):
+    for source in (
+        ReclaimSource.DOCKER_CONTAINERS,
+        ReclaimSource.DOCKER_IMAGES_UNUSED,
+        ReclaimSource.DOCKER_IMAGES_DANGLING,
+    ):
         (a,) = by_source(actions, source)
         assert a.status is ReclaimStatus.SKIPPED and a.items, source
         assert "report only on scheduled runs" in (a.note or "")
     planned = {a.source for a in actions if a.status is ReclaimStatus.PLANNED}
     assert planned == {
-        ReclaimSource.DOCKER_IMAGES_DANGLING,
         ReclaimSource.DOCKER_BUILD_CACHE,
         ReclaimSource.TART_CACHES,
         ReclaimSource.MISE_CACHE,
@@ -582,3 +596,196 @@ def test_disk_percent_matches_df_use(registry) -> None:
         local, FakeRunner({}), registry.retention, usage=lambda _p: Usage(100, 50, 45)
     )
     assert reading.used_percent == 53
+
+
+# ------------------------------------------------------------------ EGM review fixes
+
+
+def _remote_payload(target: str, apply: bool) -> str:
+    return json.dumps(
+        {
+            "reports": [{"target": target, "apply": apply, "actions": []}],
+            "errors": [],
+            "returns": [{"code": "RET_OK" if apply else "RET_DRY_RUN"}],
+            "timestamp": "20261201T160000.000000000-0600",
+            "timestamp_unix_ns": 1,
+        }
+    )
+
+
+def test_scheduled_never_removes_images(registry, monkeypatch) -> None:
+    """Owner decision 'caches only': no image removal of any kind on a scheduled run."""
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    target = core.Target(FleetHost.MAC, [], local=True)
+    actions = reclaim.plan(
+        registry, target, FakeRunner(mac_docker_table()), NOW, scheduled=True
+    )
+    (dangling,) = by_source(actions, ReclaimSource.DOCKER_IMAGES_DANGLING)
+    assert dangling.status is ReclaimStatus.SKIPPED and dangling.items == ["dang1"]
+    assert "report only on scheduled runs" in (dangling.note or "")
+    runner = FakeRunner({"": (0, "", "")})
+    reclaim.apply_actions(actions, runner)
+    assert not any("image" in c and "prune" in c for c in runner.calls)
+    assert not any("rmi" in c for c in runner.calls)
+
+
+def test_dangling_images_removed_by_bounded_id_list(registry, monkeypatch) -> None:
+    (dangling,) = by_source(
+        plan_for(registry, monkeypatch), ReclaimSource.DOCKER_IMAGES_DANGLING
+    )
+    # A daemon-wide `image prune` is unbounded; interactive removal names each ID.
+    assert "prune" not in dangling.argv
+    assert dangling.argv[-2:] == ["rmi", "dang1"]
+
+
+def test_protection_wins_over_registry_order(registry) -> None:
+    first = registry.workloads[0].model_copy(
+        update={
+            "host": FleetHost.MAC,
+            "kind": FleetKind.CONTAINER,
+            "name": "keep-*",
+            "lifecycle": FleetLifecycle.EPHEMERAL,
+        }
+    )
+    keep = first.model_copy(
+        update={"name": "keep-me", "lifecycle": FleetLifecycle.PROTECTED}
+    )
+    reg = registry.model_copy(update={"workloads": [first, keep]})
+    found = core.declared(reg, FleetHost.MAC, FleetKind.CONTAINER, "keep-me")
+    assert found is not None and core.shields(found)
+
+
+def test_remote_leaf_rejects_nonzero_or_mismatched_reports() -> None:
+    target = core.resolve_target(FleetHost.PC, FleetHost.MAC)
+    for rc, body, apply in (
+        (1, _remote_payload("pc", False), False),  # valid JSON but the leaf failed
+        (0, _remote_payload("vm", False), False),  # report for the wrong target
+        (0, _remote_payload("pc", False), True),  # dry-run report for an apply
+    ):
+        reports, errors = cli.run_remote_leaf(
+            target,
+            FakeRunner({"host:reclaim": (rc, body + "\n", "")}),
+            apply=apply,
+            include_volumes=False,
+        )
+        assert reports == [] and errors, (rc, body, apply)
+        assert errors[0].detail and errors[0].detail.get("target") == "pc"
+
+
+def test_registry_override_is_refused_for_remote_targets(tmp_path: Path) -> None:
+    reg = tmp_path / "reg.json"
+    reg.write_text(core.DEFAULT_REGISTRY.read_text(encoding="utf-8"), encoding="utf-8")
+    assert cli.reclaim_main(["--target", "pc", "--registry", str(reg)]) == 2
+    assert cli.reclaim_main(["--target", "all", "--registry", str(reg)]) == 2
+
+
+def test_docker_endpoint_and_builder_are_pinned(registry, monkeypatch) -> None:
+    pc = core.Target(FleetHost.PC, [], local=True)
+    assert pc.docker() == ["docker", "--context", "default"]
+    for host, builder in ((FleetHost.MAC, "desktop-linux"), (FleetHost.PC, "default")):
+        assert core.Target(host, [], local=True).builder() == builder
+    for action in by_source(
+        plan_for(registry, monkeypatch), ReclaimSource.DOCKER_BUILD_CACHE
+    ):
+        i = action.argv.index("--builder")
+        assert action.argv[i + 1] == "desktop-linux"
+
+
+def test_detect_local_host_requires_provisioned_markers(tmp_path: Path) -> None:
+    vm_sysctl = FakeRunner({"kern.hv_vmm_present": (0, "1\n", "")})
+    # A macOS guest without the provisioned vm-env.sh (e.g. cs-guest) is never the managed VM.
+    assert core.detect_local_host(vm_sysctl, "darwin", home=tmp_path) is None
+    assert core.detect_local_host(FakeRunner({}), "linux", home=tmp_path) is None
+    marker_dir = tmp_path / ".config" / "dotfiles-v2"
+    marker_dir.mkdir(parents=True)
+    (marker_dir / "vm-env.sh").write_text("export MISE_ENV=vm\n", encoding="utf-8")
+    assert core.detect_local_host(vm_sysctl, "darwin", home=tmp_path) is FleetHost.VM
+    (marker_dir / "pc-env.sh").write_text(
+        "export MISE_ENV=linux,pc\n", encoding="utf-8"
+    )
+    assert (
+        core.detect_local_host(FakeRunner({}), "linux", home=tmp_path) is FleetHost.PC
+    )
+
+
+def test_disk_check_skips_the_workload_inventory(registry) -> None:
+    runner = FakeRunner(mac_docker_table())
+    resp = cli.collect_status(
+        registry,
+        [FleetHost.MAC],
+        FleetHost.MAC,
+        runner,
+        usage=lambda _p: Usage(100, 50, 50),
+        check="disk",
+    )
+    assert resp.targets[0].disk is not None
+    # Disk is OK: no listing, inventory or `system df` call can push the doctor past its timeout.
+    assert not any("ps" in c or "system" in c or "tart" in c for c in runner.calls)
+
+
+def test_reclaim_hint_ranks_the_largest_first(registry) -> None:
+    table = mac_docker_table(
+        **{
+            "system df --format json": (
+                0,
+                jl(
+                    {"Type": "Images", "Size": "26GB", "Reclaimable": "13.6GB (50%)"},
+                    {
+                        "Type": "Local Volumes",
+                        "Size": "2GB",
+                        "Reclaimable": "116.7MB (4%)",
+                    },
+                    {"Type": "Build Cache", "Size": "52GB", "Reclaimable": "25.96GB"},
+                    {"Type": "Containers", "Size": "6GB", "Reclaimable": "0B (0%)"},
+                ),
+                "",
+            )
+        }
+    )
+    resp = cli.collect_status(
+        registry,
+        [FleetHost.MAC],
+        FleetHost.MAC,
+        FakeRunner(table),
+        usage=lambda _p: Usage(100, 96, 4),
+        check="disk",
+    )
+    line = cli.render_status(resp, "disk")[0][0]
+    assert (
+        line.index("Build Cache") < line.index("Images") < line.index("Local Volumes")
+    )
+    assert "Containers" not in line
+
+
+def test_stopped_containers_age_from_exit_and_go_by_id(registry, monkeypatch) -> None:
+    (containers,) = by_source(
+        plan_for(registry, monkeypatch), ReclaimSource.DOCKER_CONTAINERS
+    )
+    # old-probe exited long ago; fresh-probe was created long ago but stopped yesterday.
+    assert containers.items == ["old-probe"]
+    assert containers.argv[-2:] == ["rm", "c-old-full"]
+
+
+def test_pc_hub_members_are_declared_exactly(registry) -> None:
+    names = {
+        w.name
+        for w in registry.workloads
+        if w.host is FleetHost.PC and w.name.startswith("pc-hub")
+    }
+    assert "pc-hub-*" not in names and "pc-hub_*" not in names
+    assert {"pc-hub-caddy", "pc-hub-beszel", "pc-hub_valkey_data"} <= names
+
+
+def test_scheduled_build_cache_keeps_the_age_bound_only(registry, monkeypatch) -> None:
+    """Owner decision 2026-12-01: the size cap never runs on a schedule (it can take recent layers)."""
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    target = core.Target(FleetHost.MAC, [], local=True)
+    actions = reclaim.plan(
+        registry, target, FakeRunner(mac_docker_table()), NOW, scheduled=True
+    )
+    age, cap = by_source(actions, ReclaimSource.DOCKER_BUILD_CACHE)
+    assert age.status is ReclaimStatus.PLANNED and "until=168h" in age.argv
+    assert cap.status is ReclaimStatus.SKIPPED and "--max-used-space" in cap.argv
+    runner = FakeRunner({"": (0, "", "")})
+    reclaim.apply_actions(actions, runner)
+    assert not any("--max-used-space" in c for c in runner.calls)

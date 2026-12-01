@@ -1,13 +1,17 @@
 """host:reclaim planning and execution: built-in prune tools only, dry run unless applied.
 
 Policy (from the registry `retention` block):
-- stopped containers not declared persistent or protected, older than `container_exited_days`: `docker rm`;
-- dangling images older than 24h: `docker image prune`;
+- stopped containers not declared persistent or protected that exited more than
+  `container_exited_days` ago (State.FinishedAt): `docker rm <full ID>`;
+- dangling images older than 24h that no container uses: `docker rmi <ID>...` (never a
+  daemon-wide `image prune`);
 - images not declared persistent or protected that no container uses, older than `image_unused_days`: `docker rmi`;
-- BuildKit records unused for `build_cache_keep_hours`, then a `build_cache_max_used_gb` cap,
-  never the `exec.cachemount` records (apt, downloads-cas): `docker buildx prune`;
-- scheduled runs (`--scheduled`) reclaim caches only: the container and unused-image rules
-  above are report-only there (owner decision, 2026-12-01);
+- BuildKit records unused for `build_cache_keep_hours`, then a `build_cache_max_used_gb` cap
+  that may also take younger records (least recently used first), never the
+  `exec.cachemount` records (apt, downloads-cas): `docker buildx prune --builder <target>`;
+- scheduled runs (`--scheduled`) reclaim caches only: every container and image rule above
+  is report-only there, and BuildKit keeps the age bound but skips the size cap (owner
+  decisions, 2026-12-01);
 - unused undeclared volumes: reported, removed only with `--include-volumes` (never scheduled);
 - Tart OCI/IPSW caches: `tart prune --entries caches` (never `--entries vms`, so cs-guest is safe);
 - `mise cache prune`, `uv cache prune` (lock wait capped, never `--force`), `npm cache verify`.
@@ -18,7 +22,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from dotfiles_py.generated.fleet_registry_schema import (
     FleetHost,
@@ -42,6 +46,7 @@ from fleet.core import (
     expects_docker,
     image_ref,
     older_than,
+    parse_rfc3339,
     shields,
     used_image_ids,
 )
@@ -49,6 +54,45 @@ from fleet.core import (
 BUILD_CACHE_KEEP_TYPE = "type!=exec.cachemount"
 UV_LOCK_TIMEOUT_S = "60"
 APPLY_TIMEOUT_S = 1800.0
+SCHEDULED_NOTE = (
+    "report only on scheduled runs; remove with an interactive `host:reclaim --apply`"
+)
+
+
+def _exited_before(
+    target: Target, runner: Runner, ids: Sequence[str], cutoff: datetime
+) -> dict[str, str]:
+    """Map short container IDs to full IDs for containers that finished before *cutoff*."""
+    if not ids:
+        return {}
+    rc, out, err = runner(
+        target.argv(
+            [
+                *target.docker(),
+                "inspect",
+                "--format",
+                "{{.Id}} {{.State.FinishedAt}}",
+                *ids,
+            ]
+        ),
+        60.0,
+    )
+    if rc != 0:
+        raise RuntimeError(
+            f"docker inspect on {target.host.value} failed (rc={rc}): {err.strip()[:200]}"
+        )
+    old: dict[str, str] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        full, finished = parts
+        stamp = parse_rfc3339(finished)
+        if stamp is not None and stamp < cutoff:
+            for short in ids:
+                if full.startswith(short) or short.startswith(full):
+                    old[short] = full
+    return old
 
 
 def _action(
@@ -85,41 +129,53 @@ def _docker_actions(
     used_images = used_image_ids(target, runner)
     actions: list[ReclaimAction] = []
 
-    stale = sorted(
-        container_names(c)[0]
+    candidates = {
+        str(c.get("ID", "")): container_names(c)[0]
         for c in containers
         if str(c.get("State", "")) not in RUNNING_STATES
+        and c.get("ID")
         and not any(
             shields(declared(registry, host, FleetKind.CONTAINER, n))
             for n in container_names(c)
         )
-        and older_than(str(c.get("CreatedAt", "")), r.container_exited_days, now)
+    }
+    # Removal goes by immutable full ID, so a same-named replacement is never the one removed.
+    exited = _exited_before(
+        target,
+        runner,
+        sorted(candidates),
+        now - timedelta(days=r.container_exited_days),
     )
+    stale = sorted(exited, key=lambda short: candidates[short])
     actions.append(
         _action(
             ReclaimSource.DOCKER_CONTAINERS,
-            [*docker, "rm", *stale] if stale else [],
-            stale,
-            note=(
-                "report only on scheduled runs; remove with an interactive `host:reclaim --apply`"
-                if scheduled and stale
-                else None
-            )
+            [*docker, "rm", *(exited[s] for s in stale)] if stale else [],
+            [candidates[s] for s in stale],
+            note=(SCHEDULED_NOTE if scheduled else None)
             if stale
-            else "no undeclared stopped container is old enough",
+            else "no undeclared stopped container exited long enough ago",
             skip=not stale or scheduled,
         )
     )
 
     images = docker_json(target, runner, ["image", "ls", "--no-trunc"])
-    dangling = sorted(str(i.get("ID", "")) for i in images if image_ref(i) is None)
+    dangling = sorted(
+        str(i.get("ID", ""))
+        for i in images
+        if image_ref(i) is None
+        and str(i.get("ID", "")) not in used_images
+        and older_than(str(i.get("CreatedAt", "")), 1, now)
+    )
     actions.append(
         _action(
             ReclaimSource.DOCKER_IMAGES_DANGLING,
-            [*docker, "image", "prune", "--force", "--filter", "until=24h"],
+            [*docker, "rmi", *dangling] if dangling else [],
             dangling,
-            note=None if dangling else "no dangling image",
-            skip=not dangling,
+            note=(SCHEDULED_NOTE if scheduled else None)
+            if dangling
+            else "no unused dangling image older than 24h",
+            skip=not dangling or scheduled,
         )
     )
 
@@ -140,11 +196,7 @@ def _docker_actions(
             ReclaimSource.DOCKER_IMAGES_UNUSED,
             [*docker, "rmi", *unused] if unused else [],
             unused,
-            note=(
-                "report only on scheduled runs; remove with an interactive `host:reclaim --apply`"
-                if scheduled and unused
-                else None
-            )
+            note=(SCHEDULED_NOTE if scheduled else None)
             if unused
             else "no undeclared unused image is old enough",
             skip=not unused or scheduled,
@@ -158,6 +210,8 @@ def _docker_actions(
                 *docker,
                 "buildx",
                 "prune",
+                "--builder",
+                target.builder(),
                 "--force",
                 "--filter",
                 BUILD_CACHE_KEEP_TYPE,
@@ -174,13 +228,21 @@ def _docker_actions(
                 *docker,
                 "buildx",
                 "prune",
+                "--builder",
+                target.builder(),
                 "--force",
                 "--filter",
                 BUILD_CACHE_KEEP_TYPE,
                 "--max-used-space",
                 f"{r.build_cache_max_used_gb}gb",
             ],
-            note="size cap; least recently used first, cache mounts are kept",
+            note=(
+                "size cap runs only on an interactive `host:reclaim --apply`; scheduled runs keep "
+                "the age bound only (owner decision, 2026-12-01)"
+                if scheduled
+                else "size cap; least recently used first, may take records younger than the age bound; cache mounts are kept"
+            ),
+            skip=scheduled,
         )
     )
 

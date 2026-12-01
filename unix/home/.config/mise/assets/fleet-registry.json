@@ -139,17 +139,113 @@
     {
       "host": "pc",
       "kind": "container",
-      "name": "pc-hub-*",
+      "name": "pc-hub-caddy",
       "lifecycle": "persistent",
-      "purpose": "pc hub: caddy, beszel, socket proxy, valkey, searxng, telemetry guard and gate, otelcol, lgtm.",
+      "purpose": "TLS front door for the hub services.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-beszel",
+      "lifecycle": "persistent",
+      "purpose": "Beszel host monitoring hub.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-beszel-agent",
+      "lifecycle": "persistent",
+      "purpose": "Beszel agent reporting pc metrics to the hub.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-docker-socket-proxy",
+      "lifecycle": "persistent",
+      "purpose": "Read-only Docker API proxy for the hub.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-valkey",
+      "lifecycle": "persistent",
+      "purpose": "Valkey cache backing SearXNG.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-searxng",
+      "lifecycle": "persistent",
+      "purpose": "SearXNG metasearch for agents.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-telemetry-guard",
+      "lifecycle": "persistent",
+      "purpose": "Telemetry profile: egress guard.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-otelcol",
+      "lifecycle": "persistent",
+      "purpose": "Telemetry profile: OpenTelemetry collector.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-lgtm",
+      "lifecycle": "persistent",
+      "purpose": "Telemetry profile: Grafana LGTM stack.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-telemetry-gate",
+      "lifecycle": "persistent",
+      "purpose": "Telemetry profile: allowlist gate.",
       "source": "docker/pc-hub/compose.yaml"
     },
     {
       "host": "pc",
       "kind": "volume",
-      "name": "pc-hub_*",
+      "name": "pc-hub_caddy_config",
       "lifecycle": "persistent",
-      "purpose": "pc hub compose volumes (caddy, searxng, valkey).",
+      "purpose": "Caddy config volume.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "pc-hub_caddy_data",
+      "lifecycle": "persistent",
+      "purpose": "Caddy certificates and state.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "pc-hub_searxng_cache",
+      "lifecycle": "persistent",
+      "purpose": "SearXNG cache volume.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "pc-hub_valkey_data",
+      "lifecycle": "persistent",
+      "purpose": "Valkey data volume.",
       "source": "docker/pc-hub/compose.yaml"
     },
     {

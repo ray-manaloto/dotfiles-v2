@@ -80,15 +80,15 @@ class FleetRetention(BaseModel):
     """
     container_exited_days: Annotated[StrictInt, Field(ge=1)]
     """
-    An undeclared stopped container is removed once it was created more than this many days ago.
+    An undeclared stopped container is removed once it exited (State.FinishedAt) more than this many days ago.
     """
     build_cache_keep_hours: Annotated[StrictInt, Field(ge=1)]
     """
-    BuildKit records used within this many hours are kept (`--filter until=<N>h`). Cache mounts (apt, downloads-cas) are always kept.
+    BuildKit records unused for longer than this many hours are pruned (`--filter until=<N>h`). Cache mounts (apt, downloads-cas) are always kept.
     """
     build_cache_max_used_gb: Annotated[StrictInt, Field(ge=1)]
     """
-    BuildKit cache size cap (`docker buildx prune --max-used-space`).
+    BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, never on a scheduled run.
     """
     tart_cache_older_than_days: Annotated[StrictInt, Field(ge=1)]
     """
