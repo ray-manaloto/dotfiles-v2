@@ -255,3 +255,31 @@ def test_plan_close_refuses_plan_without_phases(tmp_path):
     result = _run_helper(tmp_path, PLAN_ID, scripts)
     assert result.returncode != 0, result.stdout + result.stderr
     assert (plan_dir / "task_plan.md").read_text() == "# Task Plan\n\nno phases here\n"
+
+
+def test_plan_close_symlinked_progress_leaves_plan_untouched(tmp_path):
+    scripts = _pwf_scripts()
+    plan_dir = _make_plan(tmp_path, PLAN_ID, PLAN)
+    target = tmp_path / "elsewhere.md"
+    target.write_text("keep\n", encoding="utf-8")
+    (plan_dir / "progress.md").unlink()
+    (plan_dir / "progress.md").symlink_to(target)
+    before = {p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()}
+    result = _run_helper(tmp_path, PLAN_ID, scripts)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert before == {p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()}
+    assert target.read_text(encoding="utf-8") == "keep\n"
+
+
+def test_plan_close_repairs_stale_attestation_on_rerun(tmp_path):
+    scripts = _pwf_scripts()
+    plan_dir = _make_plan(tmp_path, PLAN_ID, PLAN)
+    assert _run_helper(tmp_path, PLAN_ID, scripts).returncode == 0
+    attestation = plan_dir / ".attestation"
+    attestation.write_text("0" * 64 + "\n", encoding="utf-8")
+    plan_file = plan_dir / "task_plan.md"
+    os.utime(attestation, ns=(1, 1))  # older than the plan, as after a failed attest
+    again = _run_helper(tmp_path, PLAN_ID, scripts)
+    assert again.returncode == 0, again.stdout + again.stderr
+    digest = hashlib.sha256(plan_file.read_bytes()).hexdigest()
+    assert attestation.read_text(encoding="utf-8").strip() == digest

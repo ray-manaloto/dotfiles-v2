@@ -40,7 +40,7 @@ def find_scripts(home: Path) -> Path:
     """Locate the planning-with-files scripts the way `pwf:status` does."""
     override = os.environ.get("PWF_SCRIPTS_DIR")
     if override:
-        return Path(override)
+        return Path(override).resolve()
     current = home / ".local/share/agy-pwf/current"
     try:
         rel = json.loads((current / ".agy-pwf-release.json").read_text("utf-8"))
@@ -132,6 +132,9 @@ def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> list:
     phases = parse_phases(plan_file.read_text(encoding="utf-8"))
     if not phases or any(status is None for _, status, _ in phases):
         raise SystemExit(f"plan_close: {plan_file} has no parsable phases")
+    progress = plan_dir / "progress.md"
+    if progress.is_symlink():
+        raise SystemExit(f"plan_close: {progress} is a symlink; not writing through it")
     carried = []
     changed = False
     for number, status, is_carried in phases:
@@ -142,14 +145,17 @@ def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> list:
             continue
         run_script(scripts / "phase-status.sh", root, plan_id, str(number), "complete")
         changed = True
-    progress = plan_dir / "progress.md"
-    if progress.is_symlink():
-        raise SystemExit(f"plan_close: {progress} is a symlink; not writing through it")
     existing = progress.read_text(encoding="utf-8") if progress.is_file() else ""
     if landing not in existing.splitlines():
         sep = "" if not existing or existing.endswith("\n") else "\n"
         progress.write_text(existing + sep + landing + "\n", encoding="utf-8")
-    if changed and (plan_dir / ".attestation").is_file():
+    attestation = plan_dir / ".attestation"
+    # Re-attest after a change, and also repair an attestation older than the plan
+    # (a previous run whose attest-plan.sh failed after the phases were updated).
+    stale = attestation.is_file() and (
+        attestation.stat().st_mtime_ns < plan_file.stat().st_mtime_ns
+    )
+    if (changed or stale) and attestation.is_file():
         run_script(scripts / "attest-plan.sh", root, plan_id, "--target", plan_id)
     return carried
 
