@@ -39,7 +39,6 @@ def _docker_json(stderr: str, returncode: int = 1, stdout: str = "") -> Any:
         "Error: No such object: pc-hub-lgtm\n",
         "error: no such object: pc-hub-lgtm\n",
         "Error response from daemon: No such container: pc-hub-lgtm\n",
-        "[]\nerror: no such object: pc-hub-lgtm\n",
     ],
 )
 def test_no_such_object_in_any_case_is_absent(stderr: str) -> None:
@@ -53,6 +52,8 @@ def test_no_such_object_in_any_case_is_absent(stderr: str) -> None:
         "permission denied while trying to connect to the docker API\n",
         "error: no such file or directory\n",
         "error: failed to dial: no such object: pc-hub-lgtm in registry mirror\n",
+        "permission denied\nError: No such object: pc-hub-lgtm\n",
+        "Error: No such network: pc-hub\n",
         "",
     ],
 )

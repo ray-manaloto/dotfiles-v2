@@ -157,9 +157,10 @@ for kind in ("serve", "funnel"):
 def docker_json(*args):
     res = subprocess.run(["docker", *args], capture_output=True, text=True, check=False)
     if res.returncode != 0:
-        # Only Docker's own "no such object/container/image" line (any case, optional "Error"/"Error response
-        # from daemon" prefix) means absent; anything else is an error the judge must not read as absent.
-        absent = re.search(r"^(?:error(?: response from daemon)?: )?no such (?:object|container|image): ", res.stderr, re.I | re.M)
+        # Only Docker's own single "no such object/container/image" line (any case, optional "Error" or
+        # "Error response from daemon" prefix) means absent; any other or mixed stderr is an error the judge
+        # must not read as absent.
+        absent = re.fullmatch(r"(?:error(?: response from daemon)?: )?no such (?:object|container|image): [^\r\n]*", res.stderr.strip(), re.I)
         return "absent" if absent else "error"
     try:
         return json.loads(res.stdout)
