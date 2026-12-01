@@ -4,11 +4,10 @@
     {
       "id": "packslip-cdn-verify",
       "upstream": { "repo": "jdx/mise", "number": 16283 },
-      "fix_pr": 16283,
-      "state": "shipped_in_release",
-      "fixed_in": "2026.12.0",
+      "state": "open",
+      "fixed_in": null,
       "verified_pin": null,
-      "pin": { "path": "docker/ubuntu/Dockerfile", "regex": "^FROM ghcr\\.io/jdx/mise:([0-9.]+)@" },
+      "pin": null,
       "workarounds": [
         {
           "path": "unix/home/.config/mise/lib/retry-on-download-mismatch.sh",
