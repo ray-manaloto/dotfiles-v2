@@ -12,6 +12,7 @@ import sys
 import time
 import tomllib
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -23,6 +24,7 @@ from dotfiles_py.generated.pc_hub_schema import (
 from pc_hub.cli import main as pc_hub_main
 from pc_hub.config import (
     BESZEL_VERSION,
+    CADDY_IMAGE,
     CODEBASE_MEMORY_MCP_LINUX_AMD64_SHA256,
     LGTM_IMAGE,
     LIVE_TELEMETRY_CONTAINERS,
@@ -79,6 +81,11 @@ def _seed_minimal_hub_repo(root: Path) -> None:
         "docker/pc-hub/lgtm/loki-config.yaml",
         "docker/pc-hub/lgtm/tempo-config.yaml",
         "docker/pc-hub/lgtm/grafana-dashboards.yaml",
+        "docker/pc-hub/lgtm/pyroscope-config.yaml",
+        "docker/pc-hub/lgtm/otelcol-config.yaml",
+        "docker/pc-hub/lgtm/entrypoint.sh",
+        "docker/pc-hub/lgtm/guard.sh",
+        "docker/pc-hub/telemetry-gate.Caddyfile",
         "docker/mac-agent/compose.yaml",
         "unix/home/.config/mise/config.toml",
     ):
@@ -89,7 +96,7 @@ def test_validate_pc_hub_repo_passes_on_real_repo() -> None:
     outcome = validate_pc_hub_repo(REPO_ROOT)
     assert outcome.ok is True, outcome.violations
     assert outcome.violations == []
-    assert len(outcome.checked_files) == 8
+    assert len(outcome.checked_files) == 13
     ports = default_port_map()
     assert ports.beszel == 8090
     assert ports.caddy == 8880
@@ -1472,15 +1479,16 @@ B2_DRIFT_CASES = {
     ),
     "read_only_removed": (
         (PC_COMPOSE_REL, "    read_only: true\n", ""),
-        "otelcol` block fingerprint",
+        "telemetry-guard` block fingerprint",
     ),
     "ingest_token_hardcoded": (
         (
             PC_COMPOSE_REL,
-            "${PC_HUB_OTEL_INGEST_TOKEN:-}",
-            "${PC_HUB_OTEL_INGEST_TOKEN:-fixed" + "-default}",
+            "    mem_limit: 512m\n",
+            "    mem_limit: 512m\n    environment:\n      PC_HUB_OTEL_INGEST_TOKEN: fixed"
+            + "-default\n",
         ),
-        "otelcol` block fingerprint",
+        "`PC_HUB_OTEL_INGEST_TOKEN` must not appear in compose",
     ),
     "unreviewed_service": (
         (
@@ -1506,7 +1514,7 @@ B2_DRIFT_CASES = {
             '\t\trespond @gf_need_ts_auth "Tailscale-User-Login header required" 401\n',
             "",
         ),
-        "Caddy block `handle /grafana* {` fingerprint",
+        "Caddy block `handle @grafana {` fingerprint",
     ),
     "ingest_allows_get": (
         (CADDYFILE_REL, "method POST\n", "method POST GET\n"),
@@ -1565,6 +1573,50 @@ B2_DRIFT_CASES = {
         "allowUiUpdates: false",
     ),
     "missing_service": (None, "telemetry service `lgtm` missing"),
+    "admin_password_env_returns": (
+        (
+            PC_COMPOSE_REL,
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n",
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n      GF_SECURITY_ADMIN_PASSWORD: ${PC_HUB_GRAFANA_ADMIN_PASSWORD:-}\n",
+        ),
+        "`GF_SECURITY_ADMIN_PASSWORD` must not appear in compose",
+    ),
+    "backend_published_on_host": (
+        (
+            PC_COMPOSE_REL,
+            "    mem_limit: 3g\n",
+            "    mem_limit: 3g\n    ports:\n      - 127.0.0.1:19090:9090\n",
+        ),
+        "lgtm` ports must be exactly",
+    ),
+    "telemetry_network_not_internal": (
+        (PC_COMPOSE_REL, "    internal: true\n", ""),
+        "network `telemetry` must be an internal bridge",
+    ),
+    "prometheus_listens_wide": (
+        (
+            PC_COMPOSE_REL,
+            "--web.listen-address=127.0.0.1:9090",
+            "--web.listen-address=0.0.0.0:9090",
+        ),
+        "--web.listen-address=127.0.0.1:9090",
+    ),
+    "loki_binds_all": (
+        (
+            "docker/pc-hub/lgtm/pyroscope-config.yaml",
+            "http_listen_address: 127.0.0.1",
+            "http_listen_address: 0.0.0.0",
+        ),
+        "http_listen_address: 127.0.0.1",
+    ),
+    "grafana_prefix_glob": (
+        (CADDYFILE_REL, "@grafana path /grafana /grafana/*", "@grafana path /grafana*"),
+        "@grafana path /grafana /grafana/*",
+    ),
+    "bare_otel_denial_removed": (
+        (CADDYFILE_REL, "@telemetry_denied path /otel* ", "@telemetry_denied path "),
+        "@telemetry_denied path /otel*",
+    ),
     "wrong_digest": (
         (
             PC_COMPOSE_REL,
@@ -1595,7 +1647,7 @@ B2_DRIFT_CASES = {
             "      - 127.0.0.1:14318:4318\n",
             "      - 127.0.0.1:14318:4318\n      - 127.0.0.1:14317:4317\n",
         ),
-        "otelcol` ports must be exactly",
+        "telemetry-gate` ports must be exactly",
     ),
     "wildcard_bind": (
         (PC_COMPOSE_REL, "      - 127.0.0.1:13000:3000", "      - 0.0.0.0:13000:3000"),
@@ -1604,8 +1656,8 @@ B2_DRIFT_CASES = {
     "changed_network": (
         (
             PC_COMPOSE_REL,
-            "      - telemetry-ingress\n      - telemetry\n",
-            "      - telemetry-ingress\n      - searxng-net\n",
+            "      telemetry:\n        ipv4_address: 172.29.77.11\n",
+            "      telemetry:\n        ipv4_address: 172.29.77.11\n      searxng-net:\n",
         ),
         "otelcol` networks must be exactly",
     ),
@@ -1615,7 +1667,7 @@ B2_DRIFT_CASES = {
             "    container_name: pc-hub-otelcol\n",
             "    container_name: pc-hub-otelcol\n    network_mode: host\n",
         ),
-        "must not set `network_mode`",
+        "network_mode must be",
     ),
     "profile_removed": (
         (PC_COMPOSE_REL, "    profiles: [telemetry]\n", ""),
@@ -1716,8 +1768,8 @@ def test_b1_default_profile_has_zero_otel_and_scrutiny_stays_outside_compose(
     tmp_path: Path,
 ) -> None:
     compose_text = (REPO_ROOT / PC_COMPOSE_REL).read_text(encoding="utf-8")
-    # Both telemetry services are profile-gated, so a plain `docker compose up` stays B1.
-    assert compose_text.count("    profiles: [telemetry]\n") == 2
+    # All four telemetry services are profile-gated, so a plain `docker compose up` stays B1.
+    assert compose_text.count("    profiles: [telemetry]\n") == 4
     # #282 runs Scrutiny as a systemd-managed `docker run` (assets/pc/scrutiny.service), outside this
     # Compose file, so the validator never sees it. Inside Compose it would be an unreviewed service.
     assert "scrutiny" not in compose_text
@@ -1766,6 +1818,77 @@ def test_otelcol_config_is_rendered_from_reviewed_subset() -> None:
         assert f"`{rule['id']}`" in rules_md
 
 
+def _ts_probe(
+    *, funnel: dict | None = None, serve: dict | None = None, **overrides: object
+) -> dict:
+    """A healthy `tailscale serve/funnel status --json` pair, with per-test overrides."""
+    serve_doc = serve or {
+        "TCP": {"443": {"HTTPS": True}},
+        "Web": {
+            "pc.example.ts.net:443": {
+                "Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}
+            }
+        },
+    }
+    funnel_doc = funnel if funnel is not None else {}
+    probe: dict = {
+        "serve_rc": 0,
+        "serve_json": json.dumps(serve_doc),
+        "funnel_rc": 0,
+        "funnel_json": json.dumps(funnel_doc),
+    }
+    probe.update(overrides)
+    return probe
+
+
+def test_check_tailscale_exposure_fails_closed_on_funnel_and_unknown_state() -> None:
+    from pc_hub.config import check_tailscale_exposure
+
+    assert check_tailscale_exposure(_ts_probe()) == []
+    assert (
+        check_tailscale_exposure(
+            _ts_probe(funnel={"AllowFunnel": {"pc.example.ts.net:443": False}})
+        )
+        == []
+    )
+    on = check_tailscale_exposure(
+        _ts_probe(funnel={"AllowFunnel": {"pc.example.ts.net:443": True}})
+    )
+    assert on and "Funnel is ON" in on[0]
+    # The serve JSON carries AllowFunnel too; either document turning it on fails.
+    assert check_tailscale_exposure(
+        _ts_probe(
+            serve={
+                "AllowFunnel": {"pc.example.ts.net:443": True},
+                "Web": {
+                    "pc.example.ts.net:443": {
+                        "Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}
+                    }
+                },
+            }
+        )
+    )
+    for bad in (
+        _ts_probe(funnel_rc=1),
+        _ts_probe(serve_rc=1),
+        _ts_probe(funnel_json="not json"),
+        _ts_probe(serve_json="[]"),
+        _ts_probe(funnel={"AllowFunnel": {"h:443": "maybe"}}),
+        _ts_probe(funnel={"AllowFunnel": ["h:443"]}),
+        _ts_probe(serve={"Web": {}}),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}
+                }
+            }
+        ),
+    ):
+        assert check_tailscale_exposure(bad), bad
+    assert check_tailscale_exposure(None)
+    assert check_tailscale_exposure(cast("Any", "nope"))
+
+
 def test_combined_doctor_verdict_fails_when_offline_fails_but_live_passes(
     tmp_path: Path,
 ) -> None:
@@ -1774,7 +1897,7 @@ def test_combined_doctor_verdict_fails_when_offline_fails_but_live_passes(
     _seed_minimal_hub_repo(root)
     _mutate(root, PC_COMPOSE_REL, "    profiles: [telemetry]\n", "")
     bad = validate_pc_hub_repo(root)
-    live_ok = {"ok": True, "errors": []}
+    live_ok = {"ok": True, "errors": [], "tailscale": _ts_probe()}
     live_bad = {"ok": False, "errors": ["forbidden running container: x"]}
     assert combine_hub_verdict(good, live_ok)["ok"] is True
     verdict = combine_hub_verdict(bad, live_ok)
@@ -1785,12 +1908,16 @@ def test_combined_doctor_verdict_fails_when_offline_fails_but_live_passes(
     )
     assert combine_hub_verdict(good, live_bad)["ok"] is False
     assert combine_hub_verdict(good, {})["ok"] is False
+    # A live report with no Serve/Funnel probe is an unknown state, which fails closed.
+    assert combine_hub_verdict(good, {"ok": True, "errors": []})["ok"] is False
     doctor_text = (HUB_TASKS_DIR / "doctor").read_text(encoding="utf-8")
     assert "combine_hub_verdict" in doctor_text
     assert "LIVE_TELEMETRY_CONTAINERS" in doctor_text
     assert LIVE_TELEMETRY_CONTAINERS == {
         "pc-hub-otelcol": OTELCOL_IMAGE,
         "pc-hub-lgtm": LGTM_IMAGE,
+        "pc-hub-telemetry-gate": CADDY_IMAGE,
+        "pc-hub-telemetry-guard": CADDY_IMAGE,
     }
     # Exact match, not a prefix: a suffixed reference must not pass the live allowlist.
     assert "image != allowed[name]" in doctor_text
@@ -1819,7 +1946,11 @@ def test_hub_up_packaging_resolves_every_staged_file(tmp_path: Path) -> None:
     assert "lgtm/dashboards" in missing_stack_files(root)
     up_text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
     assert 'tar -C "${repo_root}/docker/pc-hub" -cf - "${stack_files[@]}"' in up_text
-    assert 'ensure_hex_secret "PC_HUB_OTEL_INGEST_TOKEN" 32' in up_text
+    # #285 D7: secrets come from Doppler through fnox on pc, never minted or written to .env by hub:up.
+    assert 'ensure_hex_secret "PC_HUB_OTEL' not in up_text
+    assert 'ensure_hex_secret "PC_HUB_GRAFANA' not in up_text
+    assert "proxy run --" in up_text and "config.pc.toml" in up_text
+    assert "PC_HUB_OTEL_INGEST_TOKEN" in up_text
     assert "COMPOSE_PROFILES='${compose_profiles}' docker compose" in up_text
     env_clean = {
         k: v
@@ -1842,56 +1973,76 @@ def test_hub_up_packaging_resolves_every_staged_file(tmp_path: Path) -> None:
         assert "otelcol/config.yaml" in res.stdout
 
 
-def test_hub_up_telemetry_gate_refuses_empty_or_default_secrets(tmp_path: Path) -> None:
+def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
+    tmp_path: Path,
+) -> None:
     up_text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
-    gate = up_text.split("<<'REMOTE_TELEMETRY_GATE'\n", 1)[1].split(
-        "\nREMOTE_TELEMETRY_GATE\n", 1
-    )[0]
-    # The gate runs before any `docker compose ... up`, and only for the telemetry profile.
+    fetch = up_text.split("\t\t'umask 077;", 1)[1].split("\n\t\tdone'", 1)[0]
+    script = "umask 077;" + fetch + "\ndone"
+    # The fetch runs before any `docker compose ... up` and only for the telemetry profile.
     compose_up = "--env-file '${state_dir}/.env' up -d --remove-orphans"
     assert up_text.count(compose_up) == 1
-    assert up_text.index("REMOTE_TELEMETRY_GATE") < up_text.index(compose_up)
+    assert up_text.index("fnox --non-interactive") < up_text.index(compose_up)
     assert "if [[ -n ${compose_profiles} ]]; then" in up_text
-    good_token = "a1" * 32
-    good_pw = "b2" * 24
+    # The values only exist in the fnox child environment; hub:up writes paths and ids to .env, never values.
+    assert "PC_HUB_SECRETS_DIR=%s" in up_text
+    assert (
+        ">>'${state_dir}/.env'" in up_text
+        and "${value}"
+        not in up_text.split(">>'${state_dir}/.env'", 1)[0].split(
+            "PC_HUB_SECRETS_DIR", 1
+        )[-1]
+    )
+    # (env key, file name, fill, length): values are built, never literal, so no leak scanner trips.
+    spec = (
+        ("PC_HUB_OTEL_INGEST_TOKEN", "otel_ingest_token", "a1", 32),
+        ("PC_HUB_GRAFANA_ADMIN_PASSWORD", "grafana_admin_password", "b2", 24),
+        ("PC_HUB_GRAFANA_VIEWER_PASSWORD", "grafana_viewer_password", "c3", 24),
+    )
+    names = {key: fill * n for key, _f, fill, n in spec}
+    files = {key: file for key, file, _fill, _n in spec}
+    admin, viewer = spec[1][0], spec[2][0]
     cases = {
-        "good": (
-            f"PC_HUB_OTEL_INGEST_TOKEN={good_token}\nPC_HUB_GRAFANA_ADMIN_PASSWORD={good_pw}\n",
-            0,
-        ),
-        "empty_token": (
-            f"PC_HUB_OTEL_INGEST_TOKEN=\nPC_HUB_GRAFANA_ADMIN_PASSWORD={good_pw}\n",
-            1,
-        ),
-        "missing_token": (f"PC_HUB_GRAFANA_ADMIN_PASSWORD={good_pw}\n", 1),
-        "admin_password": (
-            f"PC_HUB_OTEL_INGEST_TOKEN={good_token}\nPC_HUB_GRAFANA_ADMIN_PASSWORD=Admin\n",
-            1,
-        ),
-        "short_password": (
-            f"PC_HUB_OTEL_INGEST_TOKEN={good_token}\nPC_HUB_GRAFANA_ADMIN_PASSWORD=short-pw-123\n",
-            1,
-        ),
-        "later_empty_wins": (
-            f"PC_HUB_OTEL_INGEST_TOKEN={good_token}\nPC_HUB_GRAFANA_ADMIN_PASSWORD={good_pw}\nPC_HUB_OTEL_INGEST_TOKEN=\n",
-            1,
-        ),
+        "good": (names, 0),
+        "missing_token": ({k: v for k, v in names.items() if "INGEST" not in k}, 1),
+        "empty_viewer": (dict(names, **{viewer: ""}), 1),
+        "short_admin": (dict(names, **{admin: "x" * 31}), 1),
     }
-    for name, (content, want) in cases.items():
-        env_file = tmp_path / f"{name}.env"
-        env_file.write_text(content, encoding="utf-8")
+    for name, (env_values, want) in cases.items():
+        secrets = tmp_path / name / "secrets"
         res = subprocess.run(
-            ["/bin/bash", "-euo", "pipefail", "-c", gate],
-            env={"ENV_FILE": str(env_file), "PATH": "/usr/bin:/bin"},
+            ["/bin/bash", "-euo", "pipefail", "-c", script],
+            env={"SECRETS_DIR": str(secrets), "PATH": "/usr/bin:/bin", **env_values},
             capture_output=True,
             text=True,
             check=False,
         )
         assert res.returncode == want, (name, res.stderr)
         # Refusals name the key, never the value.
-        assert good_token not in res.stderr and good_pw not in res.stderr
+        assert not any(v and v in res.stderr + res.stdout for v in names.values())
         if want:
             assert "refusing telemetry profile" in res.stderr
+        else:
+            assert oct(secrets.stat().st_mode & 0o777) == "0o700"
+            for key, file in files.items():
+                path = secrets / file
+                assert path.read_text(encoding="utf-8") == names[key]
+                assert oct(path.stat().st_mode & 0o777) == "0o400"
+    # A rotated value rewrites the same inode (bind mounts follow it) and flags a restart.
+    secrets = tmp_path / "good" / "secrets"
+    inode = (secrets / "otel_ingest_token").stat().st_ino
+    rotated = dict(names, **{spec[0][0]: "d4" * 32})
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script],
+        env={"SECRETS_DIR": str(secrets), "PATH": "/usr/bin:/bin", **rotated},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert (secrets / "otel_ingest_token").read_text(encoding="utf-8") == "d4" * 32
+    assert (secrets / "otel_ingest_token").stat().st_ino == inode
+    assert (secrets / ".rotated").exists()
 
 
 def _docker_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -2074,8 +2225,8 @@ def test_transform_error_fails_closed(
             broken,
             "-p",
             "127.0.0.1::4318",
-            "-e",
-            f"PC_HUB_OTEL_INGEST_TOKEN={replay.TOKEN}",
+            "-v",
+            f"{replay.token_file(tmp_path)}:/run/secrets/otel_ingest_token:ro",
         )
         port = replay.published_port(f"{tag}-front", 4318)
         replay.wait_ready(port, replay.TOKEN)

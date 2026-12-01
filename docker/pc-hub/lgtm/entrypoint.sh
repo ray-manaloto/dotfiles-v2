@@ -1,0 +1,89 @@
+#!/bin/bash
+# pc Hub lgtm entrypoint wrapper (dotfiles-v2 #285, D7). The image ignores Grafana's *__FILE variables,
+# so this reads the Doppler-sourced secret files (mounted read-only) into the Grafana process environment
+# only: they never appear in compose, `docker inspect`, `.env` or a command line.
+#
+# Fails closed (exit 64) unless the admin and viewer password files exist, hold at least 32 safe characters,
+# are not a default and differ. It then rotates the admin password on an existing Grafana database (the
+# env var only seeds a new one), provisions or rotates the read-only `pc-hub-viewer` login used by query
+# canaries (a background task once Grafana answers), and execs the image entrypoint.
+set -euo pipefail
+
+secrets_dir=${PC_HUB_SECRETS_MOUNT:-/run/pc-hub-secrets}
+viewer_login=pc-hub-viewer
+grafana_bin=/otel-lgtm/grafana/bin/grafana
+db=/data/grafana/data/grafana.db
+
+die() {
+	echo "lgtm refusing to start: $1" >&2
+	exit 64
+}
+
+read_secret() {
+	local file="${secrets_dir}/$1" value
+	[[ -f ${file} && -r ${file} ]] || die "secret file $1 is missing or unreadable"
+	value=$(<"${file}")
+	((${#value} >= 32)) || die "secret $1 is shorter than 32 characters"
+	[[ ${value} =~ ^[A-Za-z0-9._~+/=-]+$ ]] || die "secret $1 has characters outside [A-Za-z0-9._~+/=-]"
+	# shellcheck disable=SC2016 # a literal ${ marks an unresolved reference
+	case "${value,,}" in
+	admin* | password* | changeme* | grafana* | *'${'*) die "secret $1 is a default or an unresolved reference" ;;
+	esac
+	printf '%s' "${value}"
+}
+
+admin_password=$(read_secret grafana_admin_password)
+viewer_password=$(read_secret grafana_viewer_password)
+[[ ${admin_password} != "${viewer_password}" ]] || die "admin and viewer passwords must differ"
+
+export GF_SECURITY_ADMIN_USER=admin
+export GF_SECURITY_ADMIN_PASSWORD="${admin_password}"
+export GF_PATHS_HOME=/data/grafana GF_PATHS_DATA=/data/grafana/data
+
+if [[ -f ${db} ]]; then
+	"${grafana_bin}" cli --homepath /otel-lgtm/grafana admin reset-admin-password --password-from-stdin \
+		<<<"${admin_password}" >/dev/null || die "could not rotate the admin password on the existing database"
+fi
+
+grafana_api() { # method path [json]; credentials travel through a curl config on a pipe, never argv
+	local method=$1 path=$2 body=${3:-}
+	curl -sS -m 10 -o /tmp/grafana-api.out -w '%{http_code}' -K <(
+		printf 'user = "admin:%s"\nrequest = "%s"\nurl = "http://127.0.0.1:3000/grafana%s"\n' \
+			"${admin_password}" "${method}" "${path}"
+		printf 'header = "Content-Type: application/json"\n'
+		[[ -z ${body} ]] || printf 'data = "%s"\n' "${body//\"/\\\"}"
+	)
+}
+
+provision_viewer() {
+	local code id
+	for _ in $(seq 1 180); do
+		code=$(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/grafana/api/health 2>/dev/null) || code=000
+		[[ ${code} == 200 ]] && break
+		sleep 2
+	done
+	[[ ${code:-000} == 200 ]] || {
+		echo "lgtm: Grafana never became healthy; viewer not provisioned" >&2
+		return 1
+	}
+	code=$(grafana_api GET "/api/users/lookup?loginOrEmail=${viewer_login}") || code=000
+	if [[ ${code} == 200 ]]; then
+		id=$(sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' /tmp/grafana-api.out | head -n 1)
+		code=$(grafana_api PUT "/api/admin/users/${id}/password" "{\"password\":\"${viewer_password}\"}") || code=000
+		[[ ${code} == 200 ]] || echo "lgtm: viewer password rotation failed (${code})" >&2
+	else
+		code=$(grafana_api POST /api/admin/users \
+			"{\"name\":\"PC Hub Viewer\",\"login\":\"${viewer_login}\",\"password\":\"${viewer_password}\"}") || code=000
+		[[ ${code} == 200 ]] || {
+			echo "lgtm: viewer creation failed (${code})" >&2
+			return 1
+		}
+		id=$(sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' /tmp/grafana-api.out | head -n 1)
+	fi
+	code=$(grafana_api PATCH "/api/org/users/${id}" '{"role":"Viewer"}') || code=000
+	[[ ${code} == 200 ]] || echo "lgtm: viewer role pin failed (${code})" >&2
+	rm -f /tmp/grafana-api.out
+}
+
+(provision_viewer || true) &
+exec /otel-lgtm/entrypoint.sh
