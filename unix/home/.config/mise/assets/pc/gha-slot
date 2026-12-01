@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # gha-slot: one-job GitHub Actions runner slots in fresh containers on the PC.
-# Installed at /usr/local/sbin/gha-slot; source of truth cpp-standard docs/standard/gha-runner/gha-slot.
+# Installed at /usr/local/sbin/gha-slot from the dotfiles-v2 pc bootstrap assets.
 #
-#   gha-slot slot add <repo> [--name N] [--cpus N] [--memory SIZE] [--scope org|repo] [--label L]... [--group-verified]
+#   gha-slot slot add <repo> [--name N] [--cpus N] [--memory SIZE] [--scope org|repo] [--label L]... [--group-id N | --group-verified]
 #                                  add a slot to the config (backup first, atomic replace), then dry-run it;
 #                                  enabling it stays separate: systemctl enable --now gha-slot@<name>.service;
 #                                  removing a slot is a manual step (README: "Retire a slot")
@@ -39,6 +39,7 @@ SELF="$(realpath "$0")" # for the fresh-process dry-run of a candidate config
 DIR="$(dirname "$CONF")"
 STATE=/var/lib/gha-runner
 NET=gha-jobs NET_SUBNET=172.30.0.0/24
+DOTFILES_WORKFLOW='ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@41a7371e63f110a59e7324740fa2811cec92f963'
 # The host resolves through the router and Tailscale (both blocked for jobs), so jobs use public resolvers.
 DNS_ARGS="--dns 1.1.1.1 --dns 9.9.9.9"
 
@@ -61,6 +62,15 @@ load_slot() {
   SCOPE=$(slotval scope); SCOPE=${SCOPE:-org}
   APP=$(slotval app); APP=${APP:-main}
   LABELS=$(jq -er --arg s "$SLOT" '((.defaults.labels // []) + (.slots[$s].labels_extra // [])) | unique | join(",")' "$CONF")
+  GROUP_ID=1
+  # Read the dedicated group only from this slot. Never inherit a shared group.
+  if [[ "${REPO,,}" == dotfiles-v2 ]]; then
+    [[ "$OWNER/$REPO" == ray-manaloto/dotfiles-v2 && "$SCOPE" == org ]] || die "dotfiles-v2 requires its dedicated organization group"
+    GROUP_ID=$(jq -er --arg s "$SLOT" '.slots[$s].group_id | numbers | select(. == floor and . > 1)' "$CONF") || die "dotfiles-v2 requires --group-id for its dedicated group"
+    LABELS="$LABELS,dotfiles-v2-gates-v1"
+  elif [[ ",${LABELS,,}," == *,dotfiles-v2-gates-v1,* ]]; then
+    die "dotfiles-v2-gates-v1 is reserved for the dotfiles-v2 repository"
+  fi
   TOOLS="gha-tools-$SLOT"; SCC="gha-sccache-$SLOT"
   # Optional pinned CPU list (e.g. "0-9"): then nproc inside the job reports the real count.
   CPUSET=$(slotval cpuset)
@@ -76,7 +86,7 @@ load_slot() {
 
 limits() { # resource and security limits shared by job, warm and test containers
   # USER: docker sets HOME but not USER, and repo configs may read it (dotfiles' mise.toml uses {{ env.USER }}).
-  printf '%s\n' --cpus "$CPUS" --memory "$MEM" --memory-swap "$MEM" --pids-limit "$PIDS" --shm-size "$SHM" \
+  printf '%s\n' --cgroup-parent ghajobs.slice --cpus "$CPUS" --memory "$MEM" --memory-swap "$MEM" --pids-limit "$PIDS" --shm-size "$SHM" \
     --cap-drop ALL --security-opt no-new-privileges -u 1001:1001 -e USER=runner
   [ -n "$CPUSET" ] && printf '%s\n' --cpuset-cpus "$CPUSET"
   return 0
@@ -92,6 +102,10 @@ job_args() {
     -e CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" -e CTEST_PARALLEL_LEVEL="$JOBS" -e MAKEFLAGS="-j$JOBS" \
     -e SCCACHE_CACHE_SIZE="$SCSIZE" -e CMAKE_C_COMPILER_LAUNCHER=sccache -e CMAKE_CXX_COMPILER_LAUNCHER=sccache
   limits
+  if [[ "$REPO" == dotfiles-v2 ]]; then
+    local hook=/etc/gha-runner/dotfiles-v2-admit.sh
+    printf '%s\n' --mount "type=bind,src=$hook,dst=$hook,readonly" -e "ACTIONS_RUNNER_HOOK_JOB_STARTED=$hook"
+  fi
 }
 
 netguard() { # fail closed: no job or warm container starts unless the jobs network is fenced off
@@ -109,7 +123,16 @@ netguard() { # fail closed: no job or warm container starts unless the jobs netw
 }
 
 ensure_volumes() {
-  local v
+  local v quota period memory budget=/sys/fs/cgroup/ghajobs.slice
+  # A missing slice file can otherwise yield an unlimited implicit slice. Check the kernel's
+  # actual limits, including on manual warm/exec runs outside gha-slot@.service.
+  [[ $(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}') == 'systemd 2' ]] || die "runner budget requires Docker with systemd cgroup v2"
+  systemctl start ghajobs.slice || die "cannot activate the runner budget"
+  read -r quota period < "$budget/cpu.max" || die "cannot read the CPU quota"
+  read -r memory < "$budget/memory.max" || die "cannot read the memory budget"
+  [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ && $memory =~ ^[0-9]+$ ]] &&
+    (( period > 0 && quota > 0 && quota <= 12 * period && memory > 0 && memory <= 32 * 1024**3 )) &&
+    [[ $(<"$budget/memory.swap.max") == 0 ]] || die "runner budget exceeds 12 CPUs, 32 GiB RAM or zero swap"
   # Jobs and warm run on their own bridge (br-gha). The PC's ufw rules (/etc/ufw/after.rules, before.rules) drop
   # its new connections to LAN, tailnet, link-local and multicast ranges and to the host itself: internet only.
   docker network inspect "$NET" >/dev/null 2>&1 || docker network create --driver bridge --subnet "$NET_SUBNET" \
@@ -118,7 +141,7 @@ ensure_volumes() {
   for v in "$TOOLS" "$SCC"; do
     docker volume inspect "$v" >/dev/null 2>&1 && continue
     docker volume create "$v" >/dev/null
-    docker run --rm -e container=docker --network none -u 0 -v "$v:/v" --entrypoint sh "$IMAGE" -c 'chown 1001:1001 /v'
+    docker run --rm -e container=docker --cgroup-parent ghajobs.slice --network none -u 0 -v "$v:/v" --entrypoint sh "$IMAGE" -c 'chown 1001:1001 /v'
   done
   install -d -m 700 "$STATE"
   [ -e "$STATE/$SLOT.created" ] || date +%s > "$STATE/$SLOT.created"
@@ -165,6 +188,22 @@ api() { # method path [json]
     -H "X-GitHub-Api-Version: 2022-11-28" ${3:+-d "$3"} "$(cfg .github.api)$2" <<<"Authorization: Bearer $TOKEN"
 }
 
+# Check immediately before registration. A group id, name or label alone is
+# insufficient. The App needs read access to both policy endpoints.
+check_dotfiles_group() {
+  local path="/orgs/$OWNER/actions/runner-groups/$GROUP_ID" group repos
+  group=$(api GET "$path") || die "cannot read the dedicated runner group"
+  jq -e --argjson id "$GROUP_ID" --arg workflow "$DOTFILES_WORKFLOW" '
+    .id == $id and .name == "dotfiles-v2-ci" and .default == false and
+    .visibility == "selected" and .allows_public_repositories == true and
+    .restricted_to_workflows == true and .selected_workflows == [$workflow]
+  ' <<<"$group" >/dev/null || die "dotfiles-v2 runner group or pinned workflow policy differs"
+  repos=$(api GET "$path/repositories") || die "cannot read selected repositories"
+  jq -e '
+    .total_count == 1 and [.repositories[].id] == [1467938345]
+  ' <<<"$repos" >/dev/null || die "dotfiles-v2 must be the only selected repository"
+}
+
 # Trusted step: shallow-clone the default branch (or use a local dir) and `mise install` its tools into the
 # tools volume, writable only here. The token reaches git through GIT_CONFIG_* env, never a command line: docker
 # gets `-e NAME` with no value and copies it from its own environment, so it is not in docker's argv either.
@@ -174,6 +213,9 @@ warm() {
   if [ -n "$src" ]; then
     mounts=(-v "$(realpath "$src"):/src:ro")
     envs=(-e WARM_SRC=/src)
+  elif [[ "$REPO" == dotfiles-v2 ]]; then
+    # The checkout is public. Keep the runner-management credential on the host.
+    envs=(-e WARM_URL="https://github.com/$OWNER/$REPO.git")
   else
     [ -n "${TOKEN:-}" ] || TOKEN=$(app_token)
     local GIT_CONFIG_VALUE_0
@@ -223,12 +265,14 @@ once() {
   # loop register one more runner before systemd's SIGKILL, which left an orphan container and runner. Set
   # before the runner is registered, so a signal at any point of the round removes what it made.
   trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
-  TOKEN=$(app_token)
+  TOKEN=$(app_token) || die "cannot get the runner registration token"
   # A failed warm must not block the job: it still runs and fails visibly in GitHub if a tool is missing.
   warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
-  body=$(jq -nc --arg n "$name" --arg l "$LABELS" '{name:$n, runner_group_id:1, labels:($l|split(",")), work_folder:"_work"}')
-  resp=$(api POST "$RUNNERS/generate-jitconfig" "$body")
-  jit=$(jq -er .encoded_jit_config <<<"$resp"); rid=$(jq -er .runner.id <<<"$resp")
+  if [[ "$REPO" == dotfiles-v2 ]]; then check_dotfiles_group; fi
+  body=$(jq -nc --arg n "$name" --arg l "$LABELS" --argjson g "$GROUP_ID" '{name:$n, runner_group_id:$g, labels:($l|split(",")), work_folder:"_work"}') || die "bad JIT registration parameters"
+  resp=$(api POST "$RUNNERS/generate-jitconfig" "$body") || die "JIT registration failed"
+  rid=$(jq -er '.runner.id | numbers | select(. > 0)' <<<"$resp") || die "GitHub returned no runner id"
+  jit=$(jq -er '.encoded_jit_config | strings | select(length > 0)' <<<"$resp") || die "GitHub returned no JIT configuration"
   echo "gha-slot $SLOT: runner $name (id $rid, $SCOPE scope) waiting for one job for $OWNER/$REPO (labels [$LABELS])"
   mapfile -t args < <(job_args "$name")
   # The runner reads its single-use config from ACTIONS_RUNNER_INPUT_JITCONFIG, so the config is in no process's
@@ -260,7 +304,7 @@ dry_run() {
   load_slot "$1"
   mapfile -t args < <(job_args "pc-x86-$SLOT-DRYRUN")
   printf 'ACTIONS_RUNNER_INPUT_JITCONFIG=<single-use config> docker'; printf ' %q' "${args[@]}" -e ACTIONS_RUNNER_INPUT_JITCONFIG --entrypoint bash "$IMAGE" -c "$SEED"' exec ./run.sh'; echo
-  echo "labels: $LABELS   repo: $OWNER/$REPO   scope: $SCOPE   app: $APP   max ${MAXMIN} min"
+  echo "labels: $LABELS   repo: $OWNER/$REPO   scope: $SCOPE   group: $GROUP_ID   app: $APP   max ${MAXMIN} min"
 }
 
 # Config edits (slot add) follow one rule: take the lock first, run every check under it, then the
@@ -355,7 +399,7 @@ check_runner_group() {
 }
 
 slot_add() {
-  local repo="${1:-}" name="" cpus="" mem="" scope="" verified="" labels=() l extra
+  local repo="${1:-}" name="" cpus="" mem="" scope="" group_id="" verified="" labels=() l extra
   [ -n "$repo" ] && [ "${repo#-}" = "$repo" ] || die "usage: gha-slot slot add <repo> [--name N] [--cpus N] [--memory SIZE] [--scope org|repo] [--label L]... [--group-verified]"
   shift
   while [ $# -gt 0 ]; do
@@ -364,7 +408,7 @@ slot_add() {
     esac
     [ $# -ge 2 ] || die "option $1 needs a value"
     case "$1" in
-      --name) name="$2" ;; --cpus) cpus="$2" ;; --memory) mem="$2" ;; --scope) scope="$2" ;; --label) labels+=("$2") ;;
+      --name) name="$2" ;; --cpus) cpus="$2" ;; --memory) mem="$2" ;; --scope) scope="$2" ;; --label) labels+=("$2") ;; --group-id) group_id="$2" ;;
       *) die "unknown option $1" ;;
     esac
     shift 2
@@ -383,7 +427,16 @@ slot_add() {
   ! jq -e --arg n "$name" '.slots | has($n)' "$CONF" >/dev/null || die "slot '$name' already exists in $CONF"
   check_no_volumes "$name"
   OWNER=$(cfg .github.owner)
-  if [ "$scope" = org ]; then
+  if [[ "${repo,,}" == dotfiles-v2 ]]; then
+    [[ "$OWNER/$repo" == ray-manaloto/dotfiles-v2 && "$scope" == org && -z "$verified" && "$group_id" =~ ^[1-9][0-9]*$ && "$group_id" != 1 ]] || die "dotfiles-v2 needs its dedicated --group-id and org scope"
+    GROUP_ID=$group_id
+    APP=$(jq -r '.defaults.app // "main"' "$CONF")
+    TOKEN=$(app_token) || die "cannot verify the dedicated group"
+    check_dotfiles_group
+    TOKEN=""
+  elif [[ -n "$group_id" ]]; then
+    die "--group-id is reserved for the restricted dotfiles-v2 group"
+  elif [ "$scope" = org ]; then
     echo "gha-slot: slot $name registers org-scope runners in $OWNER's Default runner group; only repositories that group allows can use it"
     if [ -n "$verified" ]; then
       echo "gha-slot: --group-verified: the operator checked the Default runner group by hand; no GitHub check"
@@ -394,10 +447,11 @@ slot_add() {
   check_no_volumes "$name" # again, after the GitHub requests
   extra=$(printf '%s\n' "$name" "${labels[@]}" | jq -Rnc '[inputs | select(length > 0)] | unique')
   commit_conf 'if .slots | has($n) then error("slot exists") else .slots[$n] = ({repo: $r, labels_extra: $l, scope: $s}
+      + (if $g == "" then {} else {group_id: ($g | tonumber)} end)
       + (if $c == "" then {} else {cpus: ($c | tonumber)} end)
       + (if $m == "" then {} else {memory: $m} end)) end' \
     '(.slots | type == "object") and .slots[$n].repo == $r and .slots[$n].scope == $s' "$name" \
-    --arg n "$name" --arg r "$repo" --arg c "$cpus" --arg m "$mem" --arg s "$scope" --argjson l "$extra"
+    --arg n "$name" --arg r "$repo" --arg c "$cpus" --arg m "$mem" --arg s "$scope" --arg g "$group_id" --argjson l "$extra"
   echo "gha-slot: next, run the repo's CI test commands in it (gha-slot exec $name '...'), then warm, then systemctl enable --now gha-slot@$name.service"
 }
 

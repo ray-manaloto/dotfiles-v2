@@ -24,6 +24,61 @@ lives under `/run/cdi`.
 
 Drain the slots before changing `gha-slot`, as Bash reads it incrementally.
 
+## Heavy CI on pc
+
+Lint, Gates, and Tests and Bootstrap Convergence use GitHub-hosted runners by
+default. The repository variable `PC_GATE_RUNNER=enabled` opts eligible jobs
+into the `dotfiles-v2-gates-v1` label. The owner (`sortakool`, including
+subscription agents using that account) and Renovate may trigger jobs. Both
+the original actor and the actor requesting a rerun must be allowed. A pull
+request also needs an allowed author and a head in this repository. Pushes
+must target main, and manual dispatches must target a branch. Other events
+and contributors use hosted CI.
+
+Before enabling the variable:
+
+1. Audit the organization runner groups, their selected repositories, workflow
+   restrictions, public access and runner membership. Keep this repository
+   outside shared pc groups. Check fork approval is `all_external_contributors`.
+2. Apply the reviewed pc declarations during a runner maintenance window using
+   the guarded `pc:apply-system` procedure below. On a systemd cgroup v2 host,
+   `ghajobs.slice` caps the combined slot containers at 12 logical CPUs and
+   32 GiB RAM with zero swap. On the 24-thread, 62 GiB pc this leaves 12
+   threads of CPU capacity and about 30 GiB for embedding and other host work.
+   Each slot's individual CPU, memory and PID limits still apply.
+3. Create the organization group `dotfiles-v2-ci`. Select only
+   `ray-manaloto/dotfiles-v2`, allow public repositories and restrict workflows
+   to `ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@<sha>`.
+   Use the full commit SHA from the CI caller. The organization App needs
+   self-hosted runner management and access to read the group's policy and
+   selected repository. Run `gha-slot slot add dotfiles-v2 --scope org
+   --group-id <id> --cpus 4 --memory 8g` to prepare a disabled slot.
+   `gha-slot dry-run dotfiles-v2` shows the ID, label, slice and hook.
+   Each new registration reads both group endpoints and sends the verified ID
+   directly to the JIT endpoint. Each container accepts one job.
+4. On an owner-authored same-repository PR, apply the `pc-runner-deny` label
+   with a fresh, idle runner. The qualification workflow requests the group
+   directly. Check the job's scheduling message and runner assignment. Apply
+   `pc-runner-allow` to call the pinned workflow with the same group and label.
+   Require the permitted job to finish on the named JIT runner. A slow queue
+   alone cannot establish refusal. Record both run IDs and cancel any remaining
+   test job before enabling production routing. Check the job-start hook log
+   and verify the container's cgroup parent and kernel limits. The hook checks
+   event and actor identity before checkout.
+
+When updating the workflow pin, review the workflow on the protected main
+branch and update both callers, the launcher and the group policy together.
+During a mismatch the launcher refuses new registrations.
+
+To return to hosted CI, clear the variable, cancel queued pc runs and start
+fresh runs. GitHub queues an offline label for up to 24 hours. It has no
+automatic hosted fallback for an already queued job. [GitHub runner routing](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#routing-precedence-for-self-hosted-runners)
+
+Image Build uses hosted amd64 and arm64 builders. The pc slot has no Docker
+socket, and its network fence blocks host daemons. Moving amd64 image builds
+requires a separately qualified, disposable BuildKit backend whose work is
+also charged to the runner budget.
+
 ## Removing scratch files
 
 Run `mise run pc:trash '~/dev/tmp/<task>'` to soft-delete a scratch path on

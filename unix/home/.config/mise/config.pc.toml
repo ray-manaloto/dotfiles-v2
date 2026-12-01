@@ -29,6 +29,20 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+[bootstrap.files."/etc/systemd/system/ghajobs.slice"]
+os = "linux"
+source = "assets/pc/ghajobs.slice"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/etc/gha-runner/dotfiles-v2-admit.sh"]
+os = "linux"
+source = "assets/pc/dotfiles-v2-admit.sh"
+owner = "root"
+group = "root"
+mode = "0555"
+
 [bootstrap.files."/etc/systemd/system/gha-fence.service"]
 os = "linux"
 source = "assets/pc/gha-fence.service"

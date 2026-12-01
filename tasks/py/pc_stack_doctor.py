@@ -37,6 +37,8 @@ FENCE = {
 # a declaration itself still fails the doctor.
 PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/systemd/system/gha-slot@.service",
+    "file:/etc/systemd/system/ghajobs.slice",
+    "file:/etc/gha-runner/dotfiles-v2-admit.sh",
     "file:/etc/systemd/system/gha-fence.service",
     "file:/etc/gha-runner/fence.rules",
     "file:/etc/gha-runner/fence6.rules",
