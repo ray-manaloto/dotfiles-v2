@@ -4164,6 +4164,14 @@ def test_agents_config_links_quotes_path_and_flags_dangling_root(
     root.symlink_to(tmp_path / "gone")
     errs, _ = doc_mod.check_agents_config_links(tmp_path)
     assert len(errs) == 1 and "dangling" in errs[0]
+    # A root symlinked to a real directory is still scanned for dangling children.
+    root.unlink()
+    real = tmp_path / "real-agents"
+    real.mkdir()
+    (real / "AGENTS.md").symlink_to(tmp_path / "missing")
+    root.symlink_to(real)
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0]
 
 
 def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:

@@ -4671,7 +4671,8 @@ def check_agents_config_links(home: Path | None = None) -> tuple[list[str], str]
 
     if root.is_symlink():
         classify(root)
-        return errors, "~/.config/agents link checked"
+        if errors:
+            return errors, "~/.config/agents link checked"
     if not root.is_dir():
         return [], "~/.config/agents is absent"
     for p in sorted(root.rglob("*")):
