@@ -66,7 +66,7 @@ node = "26.13.1"
 "npm:openwiki" = { version = "0.9.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.3.2", trust_policy_excludes = [
+"npm:renovate" = { version = "45.6.4", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
 "npm:skills" = { version = "1.9.1", minimum_release_age = "0s" }
