@@ -110,7 +110,7 @@ LGTM_REQUIRED_ENV = (
 )
 # sha256 of the reviewed docker/pc-hub/otelcol/config.yaml (allowlist tuple: config fingerprint).
 OTELCOL_CONFIG_SHA256 = (
-    "58a11da67d6599bbe599124f756beb8bcb578d424923d0ae73993fb20a4ab6a3"
+    "42190fab12bb7e71c0f5238a854eff04d083d905a7245578eae0e53e27f7a8ba"
 )
 # lgtm refuses to start (exit 64) without a >= 32 character Grafana admin password, then runs the
 # image entrypoint unchanged.
@@ -496,7 +496,7 @@ def render_otelcol_config(repo_root: Path) -> str:
             f'replace_all_patterns(log.body, "key", {rx}, {mask}) where IsMap(log.body)',
         ]
     )
-    metric = common + texts("metric.name", "metric.description")
+    metric = common + texts("metric.name", "metric.description", "metric.unit")
     datapoint = maps("datapoint.attributes")
 
     def block(name: str, statements: list[str]) -> str:
@@ -893,10 +893,10 @@ PC_HUB_STACK_FILES = (
     "lgtm/grafana-dashboards.yaml",
     "lgtm/dashboards",
 )
-# Running containers hub:doctor accepts despite OTel markers: exact name -> required image prefix.
+# Running containers hub:doctor accepts despite OTel markers: exact name -> exact pinned image reference.
 LIVE_TELEMETRY_CONTAINERS = {
-    "pc-hub-otelcol": OTELCOL_IMAGE.split("@", 1)[0],
-    "pc-hub-lgtm": LGTM_IMAGE.split("@", 1)[0],
+    "pc-hub-otelcol": OTELCOL_IMAGE,
+    "pc-hub-lgtm": LGTM_IMAGE,
 }
 
 

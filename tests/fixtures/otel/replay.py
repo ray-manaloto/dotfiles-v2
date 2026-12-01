@@ -88,6 +88,7 @@ GH_SURFACES = (
     "dpattr",
     "metricname",
     "metricdesc",
+    "metricunit",
 )
 # Carried only by records the collector must drop (span links and exemplars are not maskable).
 DROPPED_SURFACES = ("linkattr", "exemplarattr")
@@ -277,6 +278,7 @@ def metrics_payload(
             {
                 "name": "replay.names." + sx["metricname"],
                 "description": "desc " + sx["metricdesc"],
+                "unit": "{" + sx["metricunit"] + "}",
                 "gauge": {"dataPoints": [{"timeUnixNano": str(now_ns), "asInt": "1"}]},
             }
         )

@@ -24,6 +24,7 @@ from pc_hub.cli import main as pc_hub_main
 from pc_hub.config import (
     BESZEL_VERSION,
     CODEBASE_MEMORY_MCP_LINUX_AMD64_SHA256,
+    LGTM_IMAGE,
     LIVE_TELEMETRY_CONTAINERS,
     OTELCOL_CONFIG_SHA256,
     OTELCOL_IMAGE,
@@ -1788,9 +1789,12 @@ def test_combined_doctor_verdict_fails_when_offline_fails_but_live_passes(
     assert "combine_hub_verdict" in doctor_text
     assert "LIVE_TELEMETRY_CONTAINERS" in doctor_text
     assert LIVE_TELEMETRY_CONTAINERS == {
-        "pc-hub-otelcol": "otel/opentelemetry-collector-contrib:0.166.0",
-        "pc-hub-lgtm": "grafana/otel-lgtm:0.41.2",
+        "pc-hub-otelcol": OTELCOL_IMAGE,
+        "pc-hub-lgtm": LGTM_IMAGE,
     }
+    # Exact match, not a prefix: a suffixed reference must not pass the live allowlist.
+    assert "image != allowed[name]" in doctor_text
+    assert "startswith(allowed" not in doctor_text
     # The live probe runs on pc; compile it here and pin the B2 runtime checks it must make.
     remote_src = doctor_text.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
     compile(remote_src, "hub-doctor-live", "exec")
@@ -2023,7 +2027,7 @@ def test_three_signal_replay_masks_every_addressable_surface() -> None:
         for k, v in report["surfaces"].items()
         if k.endswith(("linkattr", "exemplarattr"))
     } == {"dropped"}
-    assert len(report["surfaces"]) == 2 * 27
+    assert len(report["surfaces"]) == 2 * 28
 
 
 @needs_docker

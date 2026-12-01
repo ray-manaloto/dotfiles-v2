@@ -60,7 +60,7 @@ for line in ps_out.splitlines():
     name, _, image = line.partition("\t")
     low = line.lower()
     if name in allowed:
-        if not image.startswith(allowed[name]):
+        if image != allowed[name]:
             errs.append(f"telemetry container {name} runs unexpected image {image}")
         continue
     for bad in ("alloy", "otelcol", "opentelemetry", "grafana", "victoriametrics", "tempo", "loki", "codebase-memory-mcp"):
