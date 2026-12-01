@@ -49,27 +49,27 @@ url = "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/ag
 url_api = "https://api.github.com/repos/vercel-labs/agent-browser/releases/assets/793079824"
 
 [[tools."aqua:anthropics/anthropic-cli"]]
-version = "2.14.0"
+version = "2.14.1"
 backend = "aqua:anthropics/anthropic-cli"
-specifiers = ["2.14.0"]
+specifiers = ["2.14.1"]
 
 [tools."aqua:anthropics/anthropic-cli"."platforms.linux-arm64"]
-checksum = "sha256:fea08806588183f0db8cd01832ad2056cc743807a9d3b1608e117eb53f38741c"
+checksum = "sha256:eb72a71f634df4af1607fe1812152ae84b84c313d9191a39977bb4598a6c230f"
 checksum_source = "mise-versions"
-url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.14.0/ant_2.14.0_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/788938293"
+url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.14.1/ant_2.14.1_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/814389852"
 
 [tools."aqua:anthropics/anthropic-cli"."platforms.linux-x64"]
-checksum = "sha256:5a63b771bc9f9658e38865cede2077e0562757a4555e0cf241390d52beaedd55"
+checksum = "sha256:da9d7a75d360b7166d416ecb1518e6cc8346f0f4b6933a63ead0827f411dcff4"
 checksum_source = "mise-versions"
-url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.14.0/ant_2.14.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/788938301"
+url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.14.1/ant_2.14.1_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/814389735"
 
 [tools."aqua:anthropics/anthropic-cli"."platforms.macos-arm64"]
-checksum = "sha256:ec4ebf6ccc8d017b7feb44efec00f89975733c63371d7ed1cf0a277833e7aa6f"
+checksum = "sha256:cd5f8852d5b360a27274e030caf51a77d8ff34f23dfbc02290dbb3b6bfded95d"
 checksum_source = "mise-versions"
-url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.14.0/ant_2.14.0_macos_arm64.zip"
-url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/788938354"
+url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.14.1/ant_2.14.1_macos_arm64.zip"
+url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/814390138"
 
 [[tools."aqua:docker/buildx"]]
 version = "0.39.1"
