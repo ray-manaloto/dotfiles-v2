@@ -128,6 +128,17 @@ description = "unix/home/.config/mise/mise.lock and locks/ match config.toml acr
 run = 'python3 -I -B tasks/py/doctor_checks.py mise-lock-integrity && MISE_OFFLINE=1 MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" mise -C unix/home/.config/mise lock --check --global'
 hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0644 lockfile permissions. Details: `mise run doctor:explain mise-lock-integrity`."
 
+[doctor.checks.mise-lock-fresh]
+description = "An isolated `mise lock --global` leaves the committed mise.lock byte-identical (entry order included)"
+run = '''
+if [ -n "${DOTFILES_LOCK_DIAGNOSTIC:-}" ]; then
+  exec 2>>"$DOTFILES_LOCK_DIAGNOSTIC"
+fi
+exec python3 -I -B tasks/py/doctor_checks.py mise-lock-fresh
+'''
+timeout = "310s"
+hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global` and commit the result; never hand-edit mise.lock. Details: `mise run doctor:explain mise-lock-fresh`."
+
 [doctor.checks.host-option-a]
 description = "Strict Option A host parity, no-legacy-symlinks, roll-ownership, and dotfiles status"
 run = "python3 -I -B tasks/py/doctor_checks.py host-option-a --strict-host"

@@ -84,7 +84,16 @@ jobs:
       - name: Run mise doctor project checks
         env:
           CI: 'true'
-        run: mise doctor project
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # Doctor hides check stderr. Keep the first failure from this run, including any lock diff.
+          DOTFILES_LOCK_DIAGNOSTIC="$(mktemp)"
+          export DOTFILES_LOCK_DIAGNOSTIC
+          if mise doctor project; then
+            exit 0
+          fi
+          cat "${DOTFILES_LOCK_DIAGNOSTIC}"
+          exit 1
 
       - name: Run pytest suite
         run: mise run py:test

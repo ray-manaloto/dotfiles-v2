@@ -15,7 +15,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "unix/home/.config/mise/lib/retry-on-download-mismatch.sh"
 MISMATCH = "Checksum mismatch for file /opt/mise/downloads/x.tar.gz:"
-PACKSLIP = "fnox.zsh: sha256 is " + "a" * 64 + ", the packslip says " + "b" * 64
 BUNDLE = "bundle is not valid JSON: JSON error: expected value at line 2 column 1"
 VERIFY = "verifying the packslip of aube@2.11.0: no accepted signer matched:"
 
@@ -73,8 +72,12 @@ def test_recovers_from_transient_checksum_mismatch(tmp_path: Path) -> None:
     assert calls == 3
 
 
-def test_recovers_from_transient_packslip_sha_mismatch(tmp_path: Path) -> None:
-    res, calls = _run(tmp_path, fail_times=1, message=PACKSLIP)
+@pytest.mark.parametrize("source", ["the packslip", "document"])
+def test_recovers_from_transient_packslip_sha_mismatch(
+    tmp_path: Path, source: str
+) -> None:
+    message = f"artifact flint.tar.gz: sha256 is {'a' * 64}, {source} says {'b' * 64}"
+    res, calls = _run(tmp_path, fail_times=1, message=message)
     assert res.returncode == 0
     assert calls == 2
 
