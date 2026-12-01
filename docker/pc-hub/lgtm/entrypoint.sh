@@ -7,7 +7,8 @@
 # Fails closed (exit 64) unless the admin and viewer password files exist, hold at least 32 safe characters,
 # are not a default and differ. It then rotates the admin password on an existing Grafana database (the
 # env var only seeds a new one), provisions or rotates the read-only `pc-hub-viewer` login used by query
-# canaries (a background task once Grafana answers), and execs the image entrypoint.
+# canaries (a background task once Grafana answers) and supervises the image entrypoint, stopping the container
+# when the viewer cannot be pinned to the Viewer role without server-admin.
 set -euo pipefail
 
 secrets_dir=${PC_HUB_SECRETS_MOUNT:-/run/pc-hub-secrets}
@@ -71,7 +72,10 @@ provision_viewer() {
 	if [[ ${code} == 200 ]]; then
 		id=$(sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' /tmp/grafana-api.out | head -n 1)
 		code=$(grafana_api PUT "/api/admin/users/${id}/password" "{\"password\":\"${viewer_password}\"}") || code=000
-		[[ ${code} == 200 ]] || echo "lgtm: viewer password rotation failed (${code})" >&2
+		[[ ${code} == 200 ]] || {
+			echo "lgtm: viewer password rotation failed (${code})" >&2
+			return 1
+		}
 	else
 		code=$(grafana_api POST /api/admin/users \
 			"{\"name\":\"PC Hub Viewer\",\"login\":\"${viewer_login}\",\"password\":\"${viewer_password}\"}") || code=000
@@ -81,10 +85,70 @@ provision_viewer() {
 		}
 		id=$(sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' /tmp/grafana-api.out | head -n 1)
 	fi
+	# Enforced on every start, new or existing account: Viewer org role and no server-admin flag.
 	code=$(grafana_api PATCH "/api/org/users/${id}" '{"role":"Viewer"}') || code=000
-	[[ ${code} == 200 ]] || echo "lgtm: viewer role pin failed (${code})" >&2
+	[[ ${code} == 200 ]] || {
+		echo "lgtm: viewer role pin failed (${code})" >&2
+		return 1
+	}
+	code=$(grafana_api PUT "/api/admin/users/${id}/permissions" '{"isGrafanaAdmin":false}') || code=000
+	[[ ${code} == 200 ]] || {
+		echo "lgtm: viewer server-admin clear failed (${code})" >&2
+		return 1
+	}
 	rm -f /tmp/grafana-api.out
 }
 
-(provision_viewer || true) &
-exec /otel-lgtm/entrypoint.sh
+# The wrapper supervises the image entrypoint instead of exec-ing it: an unpinned viewer account must stop
+# the container (a signal from inside would be ignored by a PID 1 without a handler), and SIGTERM is
+# forwarded so `docker stop` stays graceful.
+stopping=0
+/otel-lgtm/entrypoint.sh &
+main=$!
+trap 'stopping=1; kill -TERM "${main}" 2>/dev/null || true' TERM INT
+provision_viewer &
+prov=$!
+# Whichever child ends first decides: a dead image entrypoint must not wait out the provisioning retries
+# (the restart policy would be delayed by minutes), and its exit status is preserved.
+while kill -0 "${prov}" 2>/dev/null && kill -0 "${main}" 2>/dev/null; do
+	sleep 1
+done
+if ! kill -0 "${main}" 2>/dev/null; then
+	prov_rc=0
+	if kill -0 "${prov}" 2>/dev/null; then
+		kill -TERM "${prov}" 2>/dev/null || true
+		wait "${prov}" 2>/dev/null || true
+	else
+		wait "${prov}" || prov_rc=$?
+	fi
+	main_rc=0
+	wait "${main}" || main_rc=$?
+	if ((stopping == 0)); then
+		if ((prov_rc != 0)); then
+			echo "lgtm: viewer account could not be pinned to Viewer and the image entrypoint exited" >&2
+			exit 64
+		fi
+		if ((main_rc == 0)); then
+			echo "lgtm: the image entrypoint exited unexpectedly" >&2
+			exit 1
+		fi
+	fi
+	exit "${main_rc}"
+fi
+prov_rc=0
+wait "${prov}" || prov_rc=$?
+if ((prov_rc != 0 && stopping == 0)); then
+	echo "lgtm: stopping because the viewer account could not be pinned to Viewer" >&2
+	kill -TERM "${main}" 2>/dev/null || true
+	wait "${main}" || true
+	exit 64
+fi
+main_rc=0
+while kill -0 "${main}" 2>/dev/null; do
+	wait "${main}" || main_rc=$?
+done
+if ((stopping == 0 && main_rc == 0)); then
+	echo "lgtm: the image entrypoint exited unexpectedly" >&2
+	exit 1
+fi
+exit "${main_rc}"
