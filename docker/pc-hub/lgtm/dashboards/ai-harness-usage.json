@@ -1,0 +1,52 @@
+{
+  "title": "AI harness usage (Claude Code, Codex)",
+  "uid": "ai-harness-usage",
+  "description": "dotfiles-v2 #285 wave 1a seed dashboard: token and cost usage by model from OTLP metrics. Metric names follow Prometheus OTLP translation of claude_code.token.usage and claude_code.cost.usage; verify names after the first live delivery (wave 1b).",
+  "schemaVersion": 39,
+  "editable": false,
+  "time": { "from": "now-24h", "to": "now" },
+  "tags": ["ai-harness", "telemetry"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Claude Code tokens by model and type",
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (model, type) (increase(claude_code_token_usage_tokens_total[$__rate_interval]))",
+          "legendFormat": "{{model}} {{type}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Claude Code cost (USD) by model",
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (model) (increase(claude_code_cost_usage_USD_total[$__rate_interval]))",
+          "legendFormat": "{{model}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "logs",
+      "title": "Recent harness events",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 18 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service_name=~\"claude-code|codex.*\"}"
+        }
+      ]
+    }
+  ]
+}

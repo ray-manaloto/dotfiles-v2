@@ -1,0 +1,11 @@
+# pc Hub telemetry (dotfiles-v2 #285): replaces grafana/otel-lgtm v0.41.2's demo dashboard provisioning
+# with dashboards provisioned from git (docker/pc-hub/lgtm/dashboards, mounted read-only).
+apiVersion: 1
+providers:
+  - name: AI harness telemetry
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /otel-lgtm/dashboards-ai-harness
+      foldersFromFilesStructure: false

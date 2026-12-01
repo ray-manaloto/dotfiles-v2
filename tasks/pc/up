@@ -4,6 +4,8 @@
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 #USAGE flag "--dry-run" help="Describe provisioning without connecting"
 #USAGE flag "--upgrade-omarchy" default="false" help="Authorize switching to the pinned Omarchy channel and a system update before provisioning"
+# pc:up installs mise and runs pc:sync (dotfiles, tools, task). It does not apply system files, services or
+# the firewall: use `mise run pc:apply-system` (preview) and `--apply` for those.
 set -euo pipefail
 
 host="${usage_host:-pc}"
@@ -26,8 +28,8 @@ fi
 ssh -o BatchMode=yes -- "$host" /bin/bash -euo pipefail <<'REMOTE'
 [[ $(uname -sm) == "Linux x86_64" ]]
 MISE_VER="2026.11.15"
-PACKSLIP_VER="v1.11.5"
-PACKSLIP_SHA256_LINUX_X64="926bdf0536385f017321ac06d046edde21d624e1a2f9871545b3b14ecfeb1364"
+PACKSLIP_VER="v1.11.6"
+PACKSLIP_SHA256_LINUX_X64="dcd36b2e3b129784e9b7c6d16a535564d0ff493380a8888f40d8d5009a59e887"
 PACKSLIP_MISE_PIN="ps1_nlhmwtfeufglxv5myvwvronk7a"
 if [[ ! -x /usr/local/bin/mise || $(/usr/local/bin/mise --version | awk '{print $1}') != "$MISE_VER" ]]; then
 	tmp=$(mktemp -d)
