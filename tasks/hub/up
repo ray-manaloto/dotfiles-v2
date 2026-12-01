@@ -253,11 +253,14 @@ mise_floor_guard mise "${REMOTE_HOME}/.config/mise/config.toml" pc:up
 # `mise prune` would otherwise dangle a link. A regular file left by the old tarball install is simply replaced.
 cbm_ver="0.12.1"
 cbm_bin="${REMOTE_HOME}/.local/bin/codebase-memory-mcp"
+cbm_ldd=""
 cbm_out=""
 if [[ -x ${cbm_bin} ]]; then
+	cbm_ldd="$(ldd "${cbm_bin}" 2>&1 || true)"
 	cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"
 fi
-if ! grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then
+# Replace a missing, dynamically linked (non-portable) or wrong-version binary.
+if [[ ! -x ${cbm_bin} ]] || ! grep -Eq "not a dynamic|statically linked" <<<"${cbm_ldd}" || ! grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then
 	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp[asset_pattern=codebase-memory-mcp-linux-amd64-portable.tar.gz]@${cbm_ver}" >/dev/null
 	cbm_dir="$(mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}")"
 	if [[ ! -x "${cbm_dir}/codebase-memory-mcp" ]]; then

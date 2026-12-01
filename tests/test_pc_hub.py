@@ -662,6 +662,7 @@ def test_hub_up_script_invariants() -> None:
         'install -m 0755 "${cbm_dir}/codebase-memory-mcp" "${cbm_bin}.new"' in up_text
     )
     assert 'ln -sfn "${cbm_dir}/codebase-memory-mcp"' not in up_text
+    assert '"not a dynamic|statically linked" <<<"${cbm_ldd}"' in up_text
     assert (
         'mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}"'
         in up_text
