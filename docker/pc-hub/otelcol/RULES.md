@@ -130,7 +130,16 @@ retained controls). The deliberate exceptions to "store everything" are:
    chose).
 2. Span links are dropped (not maskable); this is a counted loss, not a mask.
 3. Masked-key collisions are dropped or flagged (above): keeping the item would lose data silently.
-4. `bytesValue` is the one gap that stores a possible secret unmasked.
+4. Shape changes that are not masks: nested maps and lists are flattened to dotted keys, a list log
+   body is stored as `{items...}`, and a merged exemplar is replaced by the collision flag. Values are
+   preserved (never overwritten), but the attribute shape differs from the sender's.
+5. `bytesValue` is the one gap that stores a possible secret unmasked. Remediation when a sender
+   emits bytes: add an `IsBytes` drop condition once it is proven usable on the pinned collector; a
+   dedicated replay case must land with it.
+
+The collision flag `pc_hub.mask_collision` is reserved: a sender that sets an attribute with that name
+gets its own item dropped and counted. That is a self-inflicted drop only; it cannot affect other
+senders' data beyond the resource or scope the sender itself supplied.
 
 The replay also asserts the pass-through side of D3: a short lookalike (`gh` plus `p_short`) and
 ordinary values are stored unchanged.

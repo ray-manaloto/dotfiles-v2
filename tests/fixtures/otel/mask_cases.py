@@ -762,18 +762,19 @@ def build_cases(variant: str) -> tuple[list[Case], Secrets]:
         cases[-1].records[0].override = keep_both
 
     # The same shapes at the shared and sub-record levels.
-    collide_case(
-        "traces",
-        "t-collide-resource-keys",
-        lambda r, t, s: r["res"]["attrs"].update(key_pair(t, s)),
-        drop=True,
-    )
-    collide_case(
-        "traces",
-        "t-collide-scope-keys",
-        lambda r, t, s: r["scope"]["attrs"].update(key_pair(t, s)),
-        drop=True,
-    )
+    for signal, letter in (("traces", "t"), ("logs", "l"), ("metrics", "m")):
+        collide_case(
+            signal,
+            f"{letter}-collide-resource-keys",
+            lambda r, t, s: r["res"]["attrs"].update(key_pair(t, s)),
+            drop=True,
+        )
+        collide_case(
+            signal,
+            f"{letter}-collide-scope-keys",
+            lambda r, t, s: r["scope"]["attrs"].update(key_pair(t, s)),
+            drop=True,
+        )
     collide_case(
         "logs",
         "l-collide-body-keys",

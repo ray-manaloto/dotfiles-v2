@@ -2084,12 +2084,26 @@ def test_three_signal_replay_masks_every_addressable_surface() -> None:
                     assert verdicts[key] == "masked", key
     # Policy drops are counted exactly, and every request answered 200 (a drop is not a failed request).
     reasons = sorted(d.rsplit(":", 1)[1] for d in report["policy_drops"])
-    assert reasons.count("span-links") == 2 and reasons.count("key-collision") == 20, (
+    assert reasons.count("span-links") == 2 and reasons.count("key-collision") == 28, (
         reasons
     )
-    assert report["counts"]["policy_drops"] == len(reasons) == 22
+    assert report["counts"]["policy_drops"] == len(reasons) == 30
     assert set(report["statuses"].values()) == {200}
     assert report["counts"]["cases"] == 2 * len(mask_cases.build_cases("j")[0])
+    # No vacuous pass: every masking case (except the secret-free dotted/nested collision shape)
+    # expects the mask marker somewhere in its stored record.
+    for variant in ("j", "p"):
+        cases, sec = mask_cases.build_cases(variant)
+        for case in cases:
+            for exp in case.records:
+                if exp.policy != "mask" or "dotted-nested" in case.cid:
+                    continue
+                if exp.tag.endswith("sibling"):
+                    continue
+                stored = json.dumps(mask_cases.expected(exp.signal, exp.spec, sec))
+                assert mask_cases.MARKER in stored or case.cid.endswith(
+                    "collide-exemplar-keys"
+                ), case.cid
 
 
 @needs_docker
