@@ -77,6 +77,7 @@ def _seed_minimal_hub_repo(root: Path) -> None:
     for rel in (
         "docker/pc-hub/compose.yaml",
         "docker/pc-hub/Caddyfile",
+        "docker/pc-hub/Caddyfile.b1",
         "docker/pc-hub/searxng/settings.yml",
         "docker/pc-hub/otelcol/config.yaml",
         "docker/pc-hub/lgtm/loki-config.yaml",
@@ -91,13 +92,17 @@ def _seed_minimal_hub_repo(root: Path) -> None:
         "unix/home/.config/mise/config.toml",
     ):
         shutil.copy2(REPO_ROOT / rel, root / rel)
+    shutil.copytree(
+        REPO_ROOT / "docker/pc-hub/lgtm/dashboards",
+        root / "docker/pc-hub/lgtm/dashboards",
+    )
 
 
 def test_validate_pc_hub_repo_passes_on_real_repo() -> None:
     outcome = validate_pc_hub_repo(REPO_ROOT)
     assert outcome.ok is True, outcome.violations
     assert outcome.violations == []
-    assert len(outcome.checked_files) == 13
+    assert len(outcome.checked_files) == 14
     ports = default_port_map()
     assert ports.beszel == 8090
     assert ports.caddy == 8880
@@ -613,7 +618,7 @@ def test_hub_up_script_invariants() -> None:
     # All three macOS -> pc tar streams must disable AppleDouble metadata and clean stale ._*.
     assert up_text.count("COPYFILE_DISABLE=1 tar ") == 3
     # pc's login shell is zsh, where an unmatched ._* glob is an error; find never is.
-    assert "find '${stack_dir}' -maxdepth 3 -name '._*' -type f -delete" in up_text
+    assert "find '${incoming}' -name '._*' -type f -delete" in up_text
     assert (
         "find '${remote_home}/.config/systemd/user' -maxdepth 1 -name '._dev.mise.*.service' -type f -delete"
         in up_text
@@ -1641,8 +1646,8 @@ B2_DRIFT_CASES = {
     "entrypoint_early_exec": (
         (
             "docker/pc-hub/lgtm/entrypoint.sh",
-            "exec /otel-lgtm/entrypoint.sh",
-            "exec /otel-lgtm/entrypoint.sh\nexec /otel-lgtm/entrypoint.sh",
+            "/otel-lgtm/entrypoint.sh &",
+            "exec /otel-lgtm/entrypoint.sh\n/otel-lgtm/entrypoint.sh &",
         ),
         "docker/pc-hub/lgtm/entrypoint.sh",
     ),
@@ -2143,60 +2148,85 @@ def test_hub_up_packaging_resolves_every_staged_file(tmp_path: Path) -> None:
     assert missing_stack_files(REPO_ROOT) == []
     compose_text = (REPO_ROOT / PC_COMPOSE_REL).read_text(encoding="utf-8")
     for rel in PC_HUB_STACK_FILES:
-        if rel not in ("compose.yaml", "Caddyfile"):
+        if rel not in ("compose.yaml", "Caddyfile", "Caddyfile.b1"):
             assert f"./{rel}:" in compose_text, rel
     root = tmp_path / "pkg"
     _seed_minimal_hub_repo(root)
+    shutil.rmtree(root / "docker/pc-hub/lgtm/dashboards")
     assert "lgtm/dashboards" in missing_stack_files(root)
     up_text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
     assert 'tar -C "${repo_root}/docker/pc-hub" -cf - "${stack_files[@]}"' in up_text
-    # #285 D7: secrets come from Doppler through fnox on pc, never minted or written to .env by hub:up.
+    # #285 D7: secrets come from Doppler through fnox on pc (hub:telemetry), never minted or written to .env.
     assert 'ensure_hex_secret "PC_HUB_OTEL' not in up_text
     assert 'ensure_hex_secret "PC_HUB_GRAFANA' not in up_text
-    assert " exec --" in up_text and "config.pc.toml" in up_text
-    assert "PC_HUB_OTEL_INGEST_TOKEN" in up_text
+    assert "fnox" not in up_text
+    telemetry_text = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")
+    assert " exec --" in telemetry_text and "config.pc.toml" in telemetry_text
+    assert "PC_HUB_OTEL_INGEST_TOKEN" in telemetry_text
     assert "COMPOSE_PROFILES='${compose_profiles}' docker compose" in up_text
+    # A plain hub:up never flips the mode: no explicit telemetry stop, mode read from the active Caddyfile.
+    assert "stop telemetry-gate" not in up_text
+    assert 'remote_lifecycle mode "${state_dir}"' in up_text
     env_clean = {
         k: v
         for k, v in os.environ.items()
         if not k.startswith("usage_") and k != "container"
     }
     env_clean["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin"
-    for telemetry, marker in (
-        ("false", "B1: telemetry profile off"),
-        ("true", "COMPOSE_PROFILES=telemetry"),
+    res = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "up")],
+        env={**env_clean, "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Mode is preserved" in res.stdout
+    assert "otelcol/config.yaml" in res.stdout
+    assert "releases/<id>" in res.stdout
+    refused = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "up")],
+        env={**env_clean, "usage_telemetry": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert refused.returncode == 1
+    assert "hub:telemetry --mode b2" in refused.stderr
+    for mode, marker in (
+        ("b2", "restores B1 automatically"),
+        ("b1", "lgtm_data and the secrets stay"),
     ):
-        res = subprocess.run(
-            ["bash", str(HUB_TASKS_DIR / "up")],
-            env={**env_clean, "usage_dry_run": "true", "usage_telemetry": telemetry},
+        dry = subprocess.run(
+            ["bash", str(HUB_TASKS_DIR / "telemetry")],
+            env={**env_clean, "usage_dry_run": "true", "usage_mode": mode},
             capture_output=True,
             text=True,
             check=True,
         )
-        assert marker in res.stdout
-        assert "otelcol/config.yaml" in res.stdout
+        assert "DRY-RUN hub:telemetry" in dry.stdout
+        assert marker in dry.stdout
+        assert "no compose up --remove-orphans" in dry.stdout
 
 
 def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     tmp_path: Path,
 ) -> None:
-    up_text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
-    fetch = up_text.split("\t\t'for v in", 1)[1].split("\n\t\tdone'", 1)[0]
+    up_text = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")
+    fetch = up_text.split("\t'for v in", 1)[1].split("\n\t\tdone'", 1)[0]
     script = "for v in" + fetch + "\ndone"
-    # The fetch runs before any `docker compose ... up` and only for the telemetry profile.
-    compose_up = "--env-file '${state_dir}/.env' up -d --remove-orphans"
-    assert up_text.count(compose_up) == 1
-    assert up_text.index("fnox --non-interactive") < up_text.index(compose_up)
-    assert "if [[ -n ${compose_profiles} ]]; then" in up_text
-    # The values only exist in the fnox child environment; hub:up writes paths and ids to .env, never values.
-    assert "PC_HUB_SECRETS_DIR=%s" in up_text
-    assert (
-        ">>'${state_dir}/.env'" in up_text
-        and "${value}"
-        not in up_text.split(">>'${state_dir}/.env'", 1)[0].split(
-            "PC_HUB_SECRETS_DIR", 1
-        )[-1]
+    # The fetch runs before the activation, and no compose `up --remove-orphans` runs for a mode switch.
+    assert "--remove-orphans" not in up_text.replace(
+        "no compose up --remove-orphans", ""
     )
+    assert up_text.index("fnox --non-interactive") < up_text.index(
+        'remote_lifecycle activate-b2 "${state_dir}"'
+    )
+    # The values only exist in the fnox child environment; the task writes paths and ids to .env, never values.
+    assert "PC_HUB_SECRETS_DIR=%s" in up_text
+    env_writes = [
+        ln for ln in up_text.splitlines() if ".env.new" in ln and "printf" in ln
+    ]
+    assert env_writes and not any("${value}" in ln for ln in env_writes)
     # (env key, file name, fill, length): values are built, never literal, so no leak scanner trips.
     spec = (
         ("PC_HUB_OTEL_INGEST_TOKEN", "otel_ingest_token", "a1", 32),
@@ -2226,7 +2256,7 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         # Refusals name the key, never the value.
         assert not any(v and v in res.stderr + res.stdout for v in names.values())
         if want:
-            assert "refusing telemetry profile" in res.stderr
+            assert "refusing B2" in res.stderr
         else:
             assert oct(secrets.stat().st_mode & 0o777) == "0o700"
             for key, file in files.items():

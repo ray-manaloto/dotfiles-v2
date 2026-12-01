@@ -10,7 +10,7 @@ import shlex
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +36,9 @@ CODEBASE_MEMORY_MCP_LINUX_AMD64_SHA256 = (
     "8c3d0341064301e78ecc84cf7348d4e2c6562a0f57448243ea560aaa34de36c1"
 )
 
-OCCUPIED_PC_PORTS = frozenset({3142, 8080, 8081, 44589})
+# 8087: Scrutiny's tailnet-bound web UI (SCRUTINY_PORT in assets/pc/disk-health.conf); outside compose.
+OCCUPIED_PC_PORTS = frozenset({3142, 8080, 8081, 8087, 44589})
+SCRUTINY_PORT = 8087
 
 DEFAULT_PORTS: dict[str, int] = {
     "caddy": 8880,
@@ -88,7 +90,7 @@ LGTM_FILE_REQUIRED_TOKENS = {
         "--password-from-stdin",
         "read_secret grafana_admin_password",
         "read_secret grafana_viewer_password",
-        "exec /otel-lgtm/entrypoint.sh",
+        "/otel-lgtm/entrypoint.sh &",
     ),
     "lgtm/guard.sh": ("exit $((fail * 64))",),
     "telemetry-gate.Caddyfile": (
@@ -230,7 +232,8 @@ CADDY_EXACT_LINES = (
 # early exit or exec fails until reviewed. The token checks above stay as readable first-line messages.
 LGTM_FILE_SHA256 = {
     "lgtm/guard.sh": "75a8d9d0c2939bc3c8485d0e8f6c01b528f429491dc5fbed21ec8eca59d95ed3",
-    "lgtm/entrypoint.sh": "a09bfae4a7e0742510c7200a9c8025665045577d875f22311f779938dab83e47",
+    "lgtm/entrypoint.sh": "be6d72e0a8508133a93dc9db6f971e7e4c797d9edd4c5aaad4e5ff1fb09f23ce",
+    "lgtm/grafana-dashboards.yaml": "8c784adfd8daff340f45488fc04ef204d95151d6ee515606588b507a9fd250d6",
     "lgtm/otelcol-config.yaml": "a5ffa10ed4b4df50aee677a050f77d1ef057db11c478265e32c63ac224501ec0",
     "lgtm/loki-config.yaml": "30b2fd8804e1ba8cc89efed1265dddc13feac2eacea315ff65f2e5b4bb83a40a",
     "lgtm/tempo-config.yaml": "d08c6994d4048653db49ac15e5700feaf272d88583c6ef538688d7b7ebe87f68",
@@ -1104,6 +1107,79 @@ def _check_caddyfile(caddyfile_path: Path, repo_root: Path) -> list[str]:
     return violations
 
 
+B2_CADDY_REGION_START = "# Telemetry B2 OTLP/HTTP ingest"
+B2_CADDY_REGION_END = "# @vercel/board Web Inspector"
+DASHBOARD_FILES = frozenset({"ai-harness-usage.json"})
+
+
+def derive_b1_caddyfile(b2_text: str) -> str | None:
+    """B1 front door = the B2 Caddyfile minus the telemetry region (no /otel*, no /grafana*, no :14318/:13000)."""
+    lines = b2_text.splitlines(keepends=True)
+    start = next((i for i, ln in enumerate(lines) if B2_CADDY_REGION_START in ln), None)
+    end = next((i for i, ln in enumerate(lines) if B2_CADDY_REGION_END in ln), None)
+    if start is None or end is None or end <= start:
+        return None
+    return "".join(lines[:start] + lines[end:])
+
+
+def _check_caddyfile_b1(b2_path: Path, b1_path: Path, repo_root: Path) -> list[str]:
+    """Caddyfile.b1 must be exactly the B2 file without its reviewed telemetry region."""
+    rel = b1_path.relative_to(repo_root).as_posix()
+    if not b1_path.is_file():
+        return [f"{rel}: missing B1 Caddyfile (hub:telemetry needs it to roll back)"]
+    if not b2_path.is_file():
+        return []
+    derived = derive_b1_caddyfile(b2_path.read_text(encoding="utf-8"))
+    if derived is None:
+        return [
+            f"{rel}: cannot derive B1 (the B2 telemetry region markers are missing)"
+        ]
+    text = b1_path.read_text(encoding="utf-8")
+    violations: list[str] = []
+    if text != derived:
+        violations.append(
+            f"{rel}: differs from the B2 Caddyfile minus its telemetry region; regenerate it"
+        )
+    active = "\n".join(
+        ln for ln in text.splitlines() if not ln.lstrip().startswith("#")
+    )
+    for bad in ("14318", "13000", "/otel", "/grafana", "grafana", "otelcol"):
+        if bad in active:
+            violations.append(f"{rel}: B1 Caddyfile must not mention `{bad}`")
+    return violations
+
+
+def _check_dashboards_dir(path: Path, repo_root: Path) -> list[str]:
+    """Grafana provisioning input: exactly the reviewed dashboard JSON files, each a valid JSON object."""
+    rel = path.relative_to(repo_root).as_posix()
+    if not path.is_dir():
+        return [f"{rel}: missing dashboards directory"]
+    violations: list[str] = []
+    found = {p.name for p in path.rglob("*") if p.is_file()}
+    nested = [p for p in path.rglob("*") if p.is_dir()]
+    if nested:
+        violations.append(
+            f"{rel}: nested directories are not provisioned (foldersFromFilesStructure is off)"
+        )
+    for extra in sorted(found - DASHBOARD_FILES):
+        violations.append(
+            f"{rel}: unexpected file {extra} (only {sorted(DASHBOARD_FILES)} is reviewed; dashboards must not carry provider YAML)"
+        )
+    for missing in sorted(DASHBOARD_FILES - found):
+        violations.append(f"{rel}: missing dashboard {missing}")
+    for name in sorted(found & DASHBOARD_FILES):
+        try:
+            doc = json.loads((path / name).read_text(encoding="utf-8"))
+        except ValueError:
+            violations.append(f"{rel}/{name}: dashboards must be valid JSON")
+            continue
+        if not isinstance(doc, dict) or not doc.get("uid") or not doc.get("title"):
+            violations.append(
+                f"{rel}/{name}: dashboard JSON needs an object with `uid` and `title`"
+            )
+    return violations
+
+
 def _check_searxng_settings(settings_path: Path, repo_root: Path) -> list[str]:
     rel = settings_path.relative_to(repo_root).as_posix()
     if not settings_path.is_file():
@@ -1127,9 +1203,17 @@ def validate_pc_hub_repo(repo_root: Path) -> PcHubValidationOutcome:
     searxng_cfg = repo_root / "docker" / "pc-hub" / "searxng" / "settings.yml"
     mac_compose = repo_root / "docker" / "mac-agent" / "compose.yaml"
     otelcol_cfg = repo_root / "docker" / "pc-hub" / "otelcol" / "config.yaml"
+    caddyfile_b1 = repo_root / "docker" / "pc-hub" / "Caddyfile.b1"
     checked = [
         p.relative_to(repo_root).as_posix()
-        for p in (pc_compose, caddyfile, searxng_cfg, mac_compose, otelcol_cfg)
+        for p in (
+            pc_compose,
+            caddyfile,
+            caddyfile_b1,
+            searxng_cfg,
+            mac_compose,
+            otelcol_cfg,
+        )
     ]
 
     violations: list[str] = []
@@ -1165,6 +1249,12 @@ def validate_pc_hub_repo(repo_root: Path) -> PcHubValidationOutcome:
                     "LGTM_FILE_SHA256; review the file, then update the constant"
                 )
     violations.extend(_check_caddyfile(caddyfile, repo_root))
+    violations.extend(_check_caddyfile_b1(caddyfile, caddyfile_b1, repo_root))
+    violations.extend(
+        _check_dashboards_dir(
+            repo_root / "docker" / "pc-hub" / "lgtm" / "dashboards", repo_root
+        )
+    )
     violations.extend(_check_searxng_settings(searxng_cfg, repo_root))
     violations.extend(
         _check_compose_file(mac_compose, repo_root, require_beszel_hub=False)
@@ -1222,7 +1312,7 @@ def validate_pc_hub_repo(repo_root: Path) -> PcHubValidationOutcome:
     )
 
 
-# Files hub:up stages from docker/pc-hub to ~/.local/state/pc-hub/stack on pc (relative paths).
+# Files hub:up stages from docker/pc-hub to ~/.local/state/pc-hub/releases/<id> (the stack symlink) on pc (relative paths).
 PC_HUB_STACK_FILES = (
     "compose.yaml",
     "Caddyfile",
@@ -1237,6 +1327,7 @@ PC_HUB_STACK_FILES = (
     "lgtm/guard.sh",
     "lgtm/grafana-dashboards.yaml",
     "lgtm/dashboards",
+    "Caddyfile.b1",
 )
 # Running containers hub:doctor accepts despite OTel markers: exact name -> exact pinned image reference.
 LIVE_TELEMETRY_CONTAINERS = {
@@ -1398,13 +1489,286 @@ def _collect_serve(
                 )
 
 
+TELEMETRY_COMPOSE_PROJECT = "pc-hub"
+TELEMETRY_SERVICES = {
+    "pc-hub-otelcol": "otelcol",
+    "pc-hub-lgtm": "lgtm",
+    "pc-hub-telemetry-gate": "telemetry-gate",
+    "pc-hub-telemetry-guard": "telemetry-guard",
+}
+TELEMETRY_NETWORK = "pc-hub_telemetry"
+TELEMETRY_EDGE_NETWORK = "pc-hub_telemetry-edge"
+# Expected network attachments: container -> {network: static ipv4 or None}; the guard has no network at all.
+TELEMETRY_ATTACHMENTS: dict[str, dict[str, str | None]] = {
+    "pc-hub-otelcol": {TELEMETRY_NETWORK: "172.29.77.11"},
+    "pc-hub-lgtm": {TELEMETRY_NETWORK: "172.29.77.10"},
+    "pc-hub-telemetry-gate": {TELEMETRY_NETWORK: None, TELEMETRY_EDGE_NETWORK: None},
+    "pc-hub-telemetry-guard": {},
+}
+# Exact loopback publishing of the gate; a binding on any other address (either family) fails.
+TELEMETRY_GATE_BINDINGS = frozenset({("127.0.0.1", "14318"), ("127.0.0.1", "13000")})
+TELEMETRY_LOOPBACK_PORTS = ("14318", "13000")
+_WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "[::]", "*"})
+
+
+def stage_payload(repo_root: Path, stack_files: Sequence[str]) -> dict[str, Any]:
+    """What `hub:up` ships to pc beside the tarball: the exact release manifest, the pinned image references
+    and the effective-config expectations that `lifecycle.stage_release` checks on the candidate."""
+    from pc_hub.lifecycle import build_manifest
+
+    base = repo_root / "docker" / "pc-hub"
+    ports = {f"127.0.0.1:{p}:{t}" for p, t in (("14318", "4318"), ("13000", "3000"))}
+    expected = {
+        "telemetry-guard": {
+            "image": CADDY_IMAGE,
+            "platform": "linux/amd64",
+            "ports": [],
+            "networks": [],
+            "network_mode": "none",
+        },
+        "otelcol": {
+            "image": OTELCOL_IMAGE,
+            "platform": "linux/amd64",
+            "ports": [],
+            "networks": ["telemetry"],
+            "read_only_mounts": ["/etc/otelcol/config.yaml"],
+        },
+        "lgtm": {
+            "image": LGTM_IMAGE,
+            "platform": "linux/amd64",
+            "ports": [],
+            "networks": ["telemetry"],
+            "read_only_mounts": [
+                "/otel-lgtm/otelcol-config.yaml",
+                "/otel-lgtm/loki-config.yaml",
+                "/otel-lgtm/tempo-config.yaml",
+                "/otel-lgtm/pyroscope-config.yaml",
+            ],
+        },
+        "telemetry-gate": {
+            "image": CADDY_IMAGE,
+            "platform": "linux/amd64",
+            "ports": sorted(ports),
+            "networks": ["telemetry", "telemetry-edge"],
+            "read_only_mounts": ["/etc/caddy/Caddyfile"],
+        },
+    }
+    return {
+        "files": build_manifest(base, list(stack_files)),
+        "effective": expected,
+        "images": {"caddy": CADDY_IMAGE, "otelcol": OTELCOL_IMAGE},
+    }
+
+
+def expected_caddyfile_sha256(repo_root: Path, mode: str) -> str:
+    """sha256 of the committed B1 or B2 Caddyfile (raw bytes); the staged copy is byte-identical."""
+    name = "Caddyfile" if mode == "b2" else "Caddyfile.b1"
+    return hashlib.sha256(
+        (repo_root / "docker" / "pc-hub" / name).read_bytes()
+    ).hexdigest()
+
+
+def _is_tailnet_addr(host: str) -> bool:
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        import ipaddress
+
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.version == 4:
+        return ip in ipaddress.ip_network("100.64.0.0/10")
+    return ip in ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+
+def _split_listener(entry: str) -> tuple[str, str]:
+    host, _, port = entry.rpartition(":")
+    return host, port
+
+
+def check_telemetry_mode(
+    expect: str, facts: Mapping[str, Any] | None, *, caddy_sha256: str | None = None
+) -> list[str]:
+    """Judge the pc probe's `telemetry` facts against the B1 or B2 profile; fails closed on missing facts.
+
+    B2 needs exactly the healthy set: `otelcol`, `lgtm` and `telemetry-gate` running and the one-shot
+    `telemetry-guard` exited 0, each carrying the compose project/service labels, the pinned image (reference,
+    image id, repo digest, linux/amd64), no privilege, bind mounts only under the hub state dir (config
+    mounts read-only, never the Docker socket), its reviewed network attachments, and the exact loopback
+    port bindings on both address families. B1 needs the four containers absent and nothing listening on
+    the telemetry loopback ports. Either profile needs the active Caddyfile to be byte-identical to the
+    committed one. Scrutiny's tailnet :8087 must stay tailnet-bound and unpublished by compose.
+    """
+    if expect not in {"b1", "b2"}:
+        return [f"--expect must be b1 or b2, got {expect!r}"]
+    if not isinstance(facts, Mapping):
+        return [
+            "telemetry facts missing from the live probe (cannot judge the expected profile)"
+        ]
+    errors: list[str] = []
+    containers = facts.get("containers")
+    listeners = facts.get("listeners")
+    if not isinstance(containers, Mapping) or not isinstance(listeners, list):
+        return ["telemetry facts are malformed (containers/listeners missing)"]
+    state_dir = str(facts.get("state_dir") or "")
+    listen = [_split_listener(str(x)) for x in listeners]
+    loop_ports = [(h, p) for h, p in listen if p in TELEMETRY_LOOPBACK_PORTS]
+    if caddy_sha256 is not None and facts.get("caddyfile_sha256") != caddy_sha256:
+        errors.append(
+            f"active Caddyfile is not the committed {expect.upper()} file (fingerprint mismatch)"
+        )
+    if expect == "b1":
+        for name in TELEMETRY_SERVICES:
+            if name in containers:
+                errors.append(f"B1 expects {name} absent, but the container exists")
+        if loop_ports:
+            errors.append(
+                f"B1 expects no telemetry listeners, found {sorted(set(loop_ports))}"
+            )
+    else:
+        for name, service in TELEMETRY_SERVICES.items():
+            errors.extend(
+                _judge_b2_container(
+                    name, service, containers.get(name), facts, state_dir
+                )
+            )
+        want = {("127.0.0.1", p) for p in TELEMETRY_LOOPBACK_PORTS}
+        if set(loop_ports) != want:
+            errors.append(
+                f"B2 expects listeners exactly on {sorted(want)}, found {sorted(set(loop_ports))}"
+            )
+        peers = (facts.get("network_peers") or {}).get(TELEMETRY_NETWORK)
+        want_peers = sorted(
+            n for n, a in TELEMETRY_ATTACHMENTS.items() if TELEMETRY_NETWORK in a
+        )
+        if not isinstance(peers, list) or sorted(peers) != want_peers:
+            errors.append(
+                f"network {TELEMETRY_NETWORK} peers {peers!r} differ from {want_peers}"
+            )
+    for host, port in listen:
+        if port != str(SCRUTINY_PORT):
+            continue
+        if host in _WILDCARD_HOSTS or not _is_tailnet_addr(host):
+            errors.append(
+                f"Scrutiny :{SCRUTINY_PORT} listens on {host or '*'}, not a tailnet address"
+            )
+    if _compose_publishes_scrutiny_port(facts):
+        errors.append(
+            f"a compose container publishes :{SCRUTINY_PORT}, which belongs to Scrutiny"
+        )
+    return errors
+
+
+def _compose_publishes_scrutiny_port(facts: Mapping[str, Any]) -> bool:
+    for c in (facts.get("containers") or {}).values():
+        for binds in ((c or {}).get("ports") or {}).values():
+            for b in binds or []:
+                if str((b or {}).get("HostPort")) == str(SCRUTINY_PORT):
+                    return True
+    return False
+
+
+def _judge_b2_container(
+    name: str, service: str, c: Any, facts: Mapping[str, Any], state_dir: str
+) -> list[str]:
+    if not isinstance(c, Mapping):
+        return [f"B2 expects {name}, but the container is absent"]
+    errs: list[str] = []
+    one_shot = service == "telemetry-guard"
+    if one_shot:
+        if c.get("status") != "exited" or c.get("exit_code") != 0:
+            errs.append(
+                f"{name} must have exited 0 (status {c.get('status')!r}, exit {c.get('exit_code')!r})"
+            )
+    elif c.get("status") != "running" or c.get("restarting"):
+        errs.append(
+            f"{name} must be running and not restarting (status {c.get('status')!r})"
+        )
+    labels = c.get("labels") or {}
+    if labels.get("com.docker.compose.project") != TELEMETRY_COMPOSE_PROJECT:
+        errs.append(f"{name}: compose project label is not {TELEMETRY_COMPOSE_PROJECT}")
+    if labels.get("com.docker.compose.service") != service:
+        errs.append(f"{name}: compose service label is not {service}")
+    ref = LIVE_TELEMETRY_CONTAINERS[name]
+    if c.get("image") != ref:
+        errs.append(f"{name}: runs image {c.get('image')!r}, not the pinned reference")
+    img = (facts.get("images") or {}).get(ref) or {}
+    if not img or c.get("image_id") != img.get("id"):
+        errs.append(
+            f"{name}: container image id differs from the pinned reference's image"
+        )
+    digest = ref.rpartition("@")[2]
+    if digest not in {str(d).rpartition("@")[2] for d in img.get("repo_digests") or []}:
+        errs.append(f"{name}: pinned image has no repo digest {digest[:19]}...")
+    if (img.get("os"), img.get("arch")) != ("linux", "amd64"):
+        errs.append(
+            f"{name}: image platform is {img.get('os')}/{img.get('arch')}, not linux/amd64"
+        )
+    if c.get("privileged"):
+        errs.append(f"{name}: runs privileged")
+    for m in c.get("mounts") or []:
+        src, tgt = str(m.get("source") or ""), str(m.get("target") or "")
+        if "docker.sock" in src or "docker.sock" in tgt:
+            errs.append(f"{name}: mounts the Docker socket")
+        if m.get("type") == "bind":
+            if not state_dir or not (
+                src == state_dir or src.startswith(state_dir.rstrip("/") + "/")
+            ):
+                errs.append(
+                    f"{name}: bind mount source outside the hub state dir ({tgt})"
+                )
+            elif m.get("rw") and not (service == "lgtm" and tgt == "/data"):
+                errs.append(
+                    f"{name}: mount {tgt} is writable (only lgtm's /data may be)"
+                )
+    want_nets = TELEMETRY_ATTACHMENTS[name]
+    nets = c.get("networks") or {}
+    if one_shot:
+        if c.get("network_mode") != "none" or (nets and set(nets) != {"none"}):
+            errs.append(f"{name}: must run with network_mode none")
+    else:
+        if set(nets) != set(want_nets):
+            errs.append(
+                f"{name}: attached to {sorted(nets)}, expected {sorted(want_nets)}"
+            )
+        for net, ip in want_nets.items():
+            if ip is not None and (nets.get(net) or {}).get("ip") != ip:
+                errs.append(f"{name}: address on {net} is not {ip}")
+    bindings: set[tuple[str, str]] = set()
+    for binds in (c.get("ports") or {}).values():
+        for b in binds or []:
+            bindings.add(
+                (
+                    str((b or {}).get("HostIp") or ""),
+                    str((b or {}).get("HostPort") or ""),
+                )
+            )
+    want_bindings = (
+        TELEMETRY_GATE_BINDINGS if service == "telemetry-gate" else frozenset()
+    )
+    if bindings != set(want_bindings):
+        errs.append(
+            f"{name}: published ports {sorted(bindings)} differ from {sorted(want_bindings)}"
+        )
+    return errs
+
+
 def combine_hub_verdict(
-    offline: PcHubValidationOutcome, live: Mapping[str, Any]
+    offline: PcHubValidationOutcome,
+    live: Mapping[str, Any],
+    *,
+    expect: str | None = None,
+    caddy_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Combine offline invariants, the live pc probe and the Serve/Funnel parse; ok only when all pass."""
     errors = list(live.get("errors") or []) + check_tailscale_exposure(
         live.get("tailscale")
     )
+    if expect is not None:
+        errors += check_telemetry_mode(
+            expect, live.get("telemetry"), caddy_sha256=caddy_sha256
+        )
     live_ok = live.get("ok") is True and not errors
     return {
         "ok": bool(offline.ok and live_ok),

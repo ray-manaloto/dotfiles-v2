@@ -1,0 +1,417 @@
+"""Telemetry lifecycle fixtures (pc-hub-telemetry-lifecycle): staged activation, B1/B2 switch, doctor modes.
+
+Every behavioural fixture here was written red-first: the assertions fail on main (`dedeb2f`) for the
+named reason before the lifecycle slice fixes it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from pc_hub.config import OCCUPIED_PC_PORTS, validate_pc_hub_repo
+
+DOCKER_FIXTURES = os.environ.get("PC_HUB_DOCKER_FIXTURES") == "1"
+needs_docker = pytest.mark.skipif(
+    not (DOCKER_FIXTURES and shutil.which("docker")),
+    reason="set PC_HUB_DOCKER_FIXTURES=1 with a reachable Docker daemon (entrypoint needs bash 4+)",
+)
+BASH5_IMAGE = "bash:5.2"
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HUB_TASKS_DIR = REPO_ROOT / "tasks" / "hub"
+PC_HUB_DIR = REPO_ROOT / "docker" / "pc-hub"
+SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+SERVE_FRONT_DOOR = json.dumps(
+    {
+        "TCP": {"443": {"HTTPS": True}},
+        "Web": {
+            "pc.example.ts.net:443": {
+                "Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}
+            }
+        },
+    }
+)
+
+
+def _stub(path: Path, body: str) -> Path:
+    path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _seed_repo(root: Path) -> None:
+    """Copy the files `validate_pc_hub_repo` reads (mirrors tests/test_pc_hub.py::_seed_minimal_hub_repo)."""
+    for rel in (
+        "docker/pc-hub/compose.yaml",
+        "docker/pc-hub/Caddyfile",
+        "docker/pc-hub/searxng/settings.yml",
+        "docker/pc-hub/otelcol/config.yaml",
+        "docker/pc-hub/lgtm/loki-config.yaml",
+        "docker/pc-hub/lgtm/tempo-config.yaml",
+        "docker/pc-hub/lgtm/grafana-dashboards.yaml",
+        "docker/pc-hub/lgtm/pyroscope-config.yaml",
+        "docker/pc-hub/lgtm/otelcol-config.yaml",
+        "docker/pc-hub/lgtm/entrypoint.sh",
+        "docker/pc-hub/lgtm/guard.sh",
+        "docker/pc-hub/telemetry-gate.Caddyfile",
+        "docker/mac-agent/compose.yaml",
+        "unix/home/.config/mise/config.toml",
+    ):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / rel, root / rel)
+    for extra in ("docker/pc-hub/Caddyfile.b1",):
+        src = REPO_ROOT / extra
+        if src.exists():
+            shutil.copy2(src, root / extra)
+    shutil.copytree(
+        PC_HUB_DIR / "lgtm" / "dashboards", root / "docker/pc-hub/lgtm/dashboards"
+    )
+
+
+# --- blocker 3: structural validation of the lgtm overrides --------------------------------------
+
+
+def test_loki_port_change_is_caught_by_the_offline_validator(tmp_path: Path) -> None:
+    """EGM cited a Loki port edit passing at 52aec08; #323's LGTM_FILE_SHA256 already closes it."""
+    _seed_repo(tmp_path)
+    loki = tmp_path / "docker/pc-hub/lgtm/loki-config.yaml"
+    loki.write_text(
+        loki.read_text(encoding="utf-8").replace(
+            "http_listen_port: 3100", "http_listen_port: 3101"
+        ),
+        encoding="utf-8",
+    )
+    outcome = validate_pc_hub_repo(tmp_path)
+    assert outcome.ok is False
+    assert any("loki-config.yaml" in v for v in outcome.violations)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "needle"),
+    [
+        ("provider_flag", "grafana-dashboards.yaml"),
+        ("stray_yaml", "dashboards"),
+        ("stray_provider", "dashboards"),
+        ("invalid_json", "dashboards"),
+    ],
+)
+def test_grafana_provisioning_inputs_are_structurally_validated(
+    tmp_path: Path, mutation: str, needle: str
+) -> None:
+    """Red on main: the provider file and the dashboards dir had no fingerprint or structure check."""
+    _seed_repo(tmp_path)
+    lgtm = tmp_path / "docker/pc-hub/lgtm"
+    if mutation == "provider_flag":
+        prov = lgtm / "grafana-dashboards.yaml"
+        prov.write_text(
+            prov.read_text(encoding="utf-8").replace(
+                "foldersFromFilesStructure: false", "foldersFromFilesStructure: true"
+            ),
+            encoding="utf-8",
+        )
+    elif mutation == "stray_yaml":
+        (lgtm / "dashboards" / "extra.yaml").write_text("a: 1\n", encoding="utf-8")
+    elif mutation == "stray_provider":
+        (lgtm / "dashboards" / "provider.yml").write_text(
+            "apiVersion: 1\nproviders: []\n", encoding="utf-8"
+        )
+    else:
+        (lgtm / "dashboards" / "ai-harness-usage.json").write_text(
+            "{not json", encoding="utf-8"
+        )
+    outcome = validate_pc_hub_repo(tmp_path)
+    assert outcome.ok is False, "mutated Grafana provisioning input passed validation"
+    assert any(needle in v for v in outcome.violations), outcome.violations
+
+
+# --- blocker 5: Scrutiny's tailnet port --------------------------------------------------------
+
+
+def test_scrutiny_port_is_reserved_and_tied_to_disk_health_conf() -> None:
+    conf = (REPO_ROOT / "unix/home/.config/mise/assets/pc/disk-health.conf").read_text(
+        encoding="utf-8"
+    )
+    match = re.search(r"^SCRUTINY_PORT=(\d+)$", conf, re.MULTILINE)
+    assert match is not None
+    assert int(match.group(1)) in OCCUPIED_PC_PORTS
+
+
+# --- follow-up F3: legacy-secret cleanup fails closed ---------------------------------------------
+
+
+def _remote_secrets_script() -> str:
+    text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
+    match = re.search(r"<<'REMOTE_SECRETS'\n(.*?)\nREMOTE_SECRETS\n", text, re.DOTALL)
+    assert match is not None
+    return match.group(1)
+
+
+def test_legacy_secret_cleanup_fails_closed_on_a_grep_read_error(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    home = tmp_path / "home"
+    (home / ".config/board").mkdir(parents=True)
+    (home / ".config/agentsview").mkdir(parents=True)
+    state.mkdir()
+    secrets = state / "hub-secrets.env"
+    secrets.write_text(
+        "BESZEL_TOKEN=keep-this-beszel-token\n"
+        "SEARXNG_SECRET=keep-this-searxng-secret\n"
+        "PC_HUB_OTEL_INGEST_TOKEN=legacy-minted-value\n",
+        encoding="utf-8",
+    )
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    # `grep -vE` (the cleanup) hits a read error (exit 2); every other grep is the real one.
+    _stub(
+        stubs / "grep",
+        'for a in "$@"; do if [ "$a" = "-vE" ]; then exit 2; fi; done\nexec /usr/bin/grep "$@"\n',
+    )
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", _remote_secrets_script()],
+        env={
+            "PATH": f"{stubs}:{SAFE_PATH}",
+            "STATE_DIR": str(state),
+            "REMOTE_HOME": str(home),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    content = secrets.read_text(encoding="utf-8")
+    assert "BESZEL_TOKEN=keep-this-beszel-token" in content, (
+        "a grep read error truncated hub-secrets.env"
+    )
+    assert "SEARXNG_SECRET=keep-this-searxng-secret" in content
+    assert res.returncode != 0
+
+
+def test_legacy_secret_cleanup_still_drops_legacy_lines(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    home = tmp_path / "home"
+    (home / ".config/board").mkdir(parents=True)
+    (home / ".config/agentsview").mkdir(parents=True)
+    state.mkdir()
+    secrets = state / "hub-secrets.env"
+    # Only legacy lines: `grep -v` selects nothing (exit 1), which is a legitimate empty result.
+    secrets.write_text(
+        "PC_HUB_OTEL_INGEST_TOKEN=legacy-minted-value\n"
+        "PC_HUB_GRAFANA_ADMIN_PASSWORD=legacy-minted-pw\n",
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", _remote_secrets_script()],
+        env={"PATH": SAFE_PATH, "STATE_DIR": str(state), "REMOTE_HOME": str(home)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    content = secrets.read_text(encoding="utf-8")
+    assert "legacy-minted" not in content
+    assert re.search(r"^BESZEL_TOKEN=[0-9a-f]{48}$", content, re.MULTILINE)
+
+
+# --- follow-up F2: the viewer account is pinned to Viewer or the container fails -------------------
+
+
+CURL_STUB = r"""
+log="${CURL_LOG:?}"
+cfg="" ; out="" ; url=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+	case "${args[i]}" in
+	-K) cfg="${args[i + 1]}" ;;
+	-o) out="${args[i + 1]}" ;;
+	http*) url="${args[i]}" ;;
+	esac
+done
+method=GET
+if [[ -n ${cfg} ]]; then
+	content="$(cat "${cfg}")"
+	method="$(printf '%s\n' "${content}" | sed -n 's/^request = "\(.*\)"$/\1/p')"
+	url="$(printf '%s\n' "${content}" | sed -n 's/^url = "\(.*\)"$/\1/p')"
+fi
+path="${url#http://127.0.0.1:3000/grafana}"
+printf '%s %s\n' "${method}" "${path}" >>"${log}"
+code=200
+case "${method} ${path}" in
+	"PATCH /api/org/users/7") code="${PATCH_ROLE_CODE:-200}" ;;
+	"PUT /api/admin/users/7/permissions") code="${PERM_CODE:-200}" ;;
+esac
+[[ -z ${out} ]] || printf '{"id":7,"isGrafanaAdmin":true}' >"${out}"
+printf '%s' "${code}"
+"""
+
+
+def _run_entrypoint(tmp_path: Path, **extra_env: str) -> tuple[int, float, list[str]]:
+    root = tmp_path / "otel-lgtm"
+    root.mkdir()
+    _stub(root / "entrypoint.sh", "exec sleep 6\n")
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "grafana_admin_password").write_text("A" * 40, encoding="utf-8")
+    (secrets / "grafana_viewer_password").write_text("B" * 40, encoding="utf-8")
+    script = (PC_HUB_DIR / "lgtm" / "entrypoint.sh").read_text(encoding="utf-8")
+    script = script.replace("/otel-lgtm", str(root))
+    wrapper = tmp_path / "entrypoint.sh"
+    wrapper.write_text(script, encoding="utf-8")
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    _stub(stubs / "curl", CURL_STUB)
+    log = tmp_path / "curl.log"
+    env = {
+        "PATH": f"{stubs}:/usr/local/bin:/usr/bin:/bin",
+        "PC_HUB_SECRETS_MOUNT": str(secrets),
+        "CURL_LOG": str(log),
+        **extra_env,
+    }
+    # The entrypoint needs bash 4+ (`${value,,}`); macOS ships 3.2, so run it in the pinned bash image.
+    cmd = ["docker", "run", "--rm", "-v", f"{tmp_path}:{tmp_path}"]
+    for key, value in env.items():
+        cmd += ["-e", f"{key}={value}"]
+    cmd += [BASH5_IMAGE, "bash", str(wrapper)]
+    start = time.monotonic()
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+    return (
+        res.returncode,
+        time.monotonic() - start,
+        log.read_text(encoding="utf-8").splitlines() if log.exists() else [],
+    )
+
+
+@needs_docker
+def test_viewer_role_pin_failure_stops_the_container(tmp_path: Path) -> None:
+    rc, elapsed, calls = _run_entrypoint(tmp_path, PATCH_ROLE_CODE="500")
+    assert "PATCH /api/org/users/7" in calls
+    assert rc != 0 and elapsed < 5.5, (
+        "a failed Viewer role pin left the container running with an unpinned account"
+    )
+
+
+@needs_docker
+def test_viewer_server_admin_flag_is_cleared_or_the_container_stops(
+    tmp_path: Path,
+) -> None:
+    rc, elapsed, calls = _run_entrypoint(tmp_path, PERM_CODE="403")
+    assert "PUT /api/admin/users/7/permissions" in calls
+    assert rc != 0 and elapsed < 5.5
+
+
+@needs_docker
+def test_viewer_account_pinned_when_every_call_succeeds(tmp_path: Path) -> None:
+    rc, elapsed, calls = _run_entrypoint(tmp_path)
+    assert "PATCH /api/org/users/7" in calls
+    assert "PUT /api/admin/users/7/permissions" in calls
+    assert rc == 0 and elapsed >= 5.5
+
+
+# --- blocker 5: hub:doctor --expect ----------------------------------------------------------------
+
+
+def _doctor_env(
+    tmp_path: Path, live: dict[str, object], expect: str | None
+) -> dict[str, str]:
+    stubs = tmp_path / "bin"
+    stubs.mkdir(exist_ok=True)
+    live_file = tmp_path / "live.json"
+    live_file.write_text(json.dumps(live), encoding="utf-8")
+    # The stub ssh swallows the heredoc script and answers with the canned probe JSON.
+    _stub(stubs / "ssh", f'cat >/dev/null\ncat "{live_file}"\n')
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("usage_") and k != "container"
+    }
+    env["PATH"] = f"{stubs}:{Path(sys.executable).parent}:{SAFE_PATH}"
+    env["usage_json"] = "true"
+    if expect is not None:
+        env["usage_expect"] = expect
+    return env
+
+
+def _live_without_telemetry() -> dict[str, object]:
+    """A healthy B1 probe as main's doctor understood it: every check ok, nothing telemetry-shaped present."""
+    return {
+        "ok": True,
+        "errors": [],
+        "tailscale": {
+            "serve_rc": 0,
+            "serve_json": SERVE_FRONT_DOOR,
+            "funnel_rc": 0,
+            "funnel_json": "{}",
+        },
+    }
+
+
+def test_doctor_expect_b2_fails_when_the_telemetry_profile_is_missing(
+    tmp_path: Path,
+) -> None:
+    """Red on main: offline passes, the probe is healthy, no telemetry container exists, exit 0."""
+    res = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "doctor")],
+        env=_doctor_env(tmp_path, _live_without_telemetry(), "b2"),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0, res.stdout + res.stderr
+
+
+# --- blocker 5: hub:status uses the parsed Serve allowlist -----------------------------------------
+
+
+def test_status_tailscale_row_uses_the_parsed_serve_allowlist(tmp_path: Path) -> None:
+    """Red on main: a Serve proxy to :18880 contains the substring `8880`, so the row reported OK."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    # ssh runs the remote command locally with stubbed pc tools on PATH.
+    _stub(
+        stubs / "ssh", 'while [ "$#" -gt 1 ]; do shift; done\nexec /bin/bash -c "$1"\n'
+    )
+    wrong_serve = json.dumps(
+        {
+            "TCP": {"443": {"HTTPS": True}},
+            "Web": {
+                "pc.example.ts.net:443": {
+                    "Handlers": {"/": {"Proxy": "http://127.0.0.1:18880"}}
+                }
+            },
+        }
+    )
+    _stub(
+        stubs / "tailscale",
+        'if [ "$1" = status ]; then echo \'{"Self":{"DNSName":"pc.example.ts.net."}}\'; exit 0; fi\n'
+        f"if [ \"$1 $2\" = 'serve status' ]; then echo '{wrong_serve}'; exit 0; fi\n"
+        "echo '{}'\n",
+    )
+    _stub(stubs / "docker", "exit 1\n")
+    _stub(stubs / "systemctl", "exit 3\n")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("usage_") and k != "container"
+    }
+    env["PATH"] = f"{stubs}:{Path(sys.executable).parent}:{SAFE_PATH}"
+    env["usage_json"] = "true"
+    res = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "status")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    doc = json.loads(res.stdout)
+    row = next(s for s in doc["services"] if s["service"] == "tailscale-serve")
+    assert row["state"] == "FAIL", row
