@@ -114,10 +114,25 @@ while kill -0 "${prov}" 2>/dev/null && kill -0 "${main}" 2>/dev/null; do
 	sleep 1
 done
 if ! kill -0 "${main}" 2>/dev/null; then
-	kill -TERM "${prov}" 2>/dev/null || true
-	wait "${prov}" 2>/dev/null || true
+	prov_rc=0
+	if kill -0 "${prov}" 2>/dev/null; then
+		kill -TERM "${prov}" 2>/dev/null || true
+		wait "${prov}" 2>/dev/null || true
+	else
+		wait "${prov}" || prov_rc=$?
+	fi
 	main_rc=0
 	wait "${main}" || main_rc=$?
+	if ((stopping == 0)); then
+		if ((prov_rc != 0)); then
+			echo "lgtm: viewer account could not be pinned to Viewer and the image entrypoint exited" >&2
+			exit 64
+		fi
+		if ((main_rc == 0)); then
+			echo "lgtm: the image entrypoint exited unexpectedly" >&2
+			exit 1
+		fi
+	fi
 	exit "${main_rc}"
 fi
 prov_rc=0
