@@ -4223,6 +4223,15 @@ def _fake_mise(tmp_path, body: str) -> str:
     return str(fake)
 
 
+@pytest.mark.parametrize("committed", ["version = 1", "version = 1\r\n"])
+def test_mise_lock_fresh_reports_newline_drift(tmp_path, committed) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _fresh_repo(tmp_path, committed)
+    fake = _fake_mise(tmp_path, "echo 'version = 1' > mise.lock\n")
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "Check line endings and the final newline" in error
+
+
 def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) -> None:
     doc_mod = _load_task_module("doctor_checks")
     repo = _fresh_repo(tmp_path, _PY_3_13)

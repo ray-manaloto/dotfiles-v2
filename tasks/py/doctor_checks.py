@@ -505,7 +505,9 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             n=1,
         )
     )
-    shown = "\n".join(diff[:40])
+    shown = "\n".join(diff[:40]) or (
+        "Lock bytes differ despite identical displayed lines. Check line endings and the final newline."
+    )
     more = f"\n... {len(diff) - 40} more diff lines" if len(diff) > 40 else ""
     return [
         "mise-lock-fresh: committed mise.lock differs from an isolated `mise lock --global` "
