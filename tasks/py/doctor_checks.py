@@ -3517,6 +3517,7 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
         "mise-bootstrap-ops",
         "post-task-learn",
         "pwf-status",
+        "session-retro",
         "vercel-board",
     )
     for skill in required_skills:

@@ -70,8 +70,9 @@ Prefer the highest deterministic tier that enforces an invariant cleanly:
 - **No meta-tests for tooling/config**: Prefer `mise doctor project` and
   `hk check` over unit tests for upstream CLIs, git hooks, or doctor snippets.
 - **Repository governance**: Global rules, hooks, and skills are managed in
-  `dotfiles-v2`; in `knowledge-base-v2`, wiki mapping/QA rounds use `kb:retro`
-  and `session-retro` while code/ticket tasks use `post-task-learn`.
+  `dotfiles-v2`; use the `session-retro` skill at the end of a session or a wave
+  of PRs (and for `knowledge-base-v2` wiki rounds after `kb:retro`), and
+  `post-task-learn` for each code/ticket task.
 
 ## 3. Ledger & Thin Proposal Workflow
 
