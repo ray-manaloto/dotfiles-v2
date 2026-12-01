@@ -46,7 +46,8 @@ suite completes. Step-level detail therefore comes from the heartbeat in every m
 
 Every `--progress-every` seconds (default 300, minimum 60) the script prints the active job and step,
 elapsed time, the next step, resource signals, and the newest bounded log lines of active jobs.
-Failed jobs get a tail once, when they first fail, and in the final snapshot.
+The final snapshot also includes unsuccessful jobs. In a one-off snapshot, explicit
+`--job-id` arguments override `--active-only` so a completed job can be inspected by ID.
 
 Read these rules before acting on a snapshot:
 

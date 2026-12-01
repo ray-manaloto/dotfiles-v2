@@ -8,9 +8,12 @@ import json
 import re
 import subprocess
 import sys
+from collections import deque
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryFile
+from typing import IO, Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from log_text import plain_lines, shorten_line
@@ -56,7 +59,7 @@ def parse_args() -> argparse.Namespace:
         action="append",
         type=int,
         default=[],
-        help="Limit log-tail attempts to this job ID; repeat for multiple jobs.",
+        help="Inspect this job even with --active-only; repeat for multiple jobs.",
     )
     args = parser.parse_args()
     if args.run_id <= 0:
@@ -119,19 +122,64 @@ def state(item: dict[str, Any]) -> str:
     return str(conclusion or item.get("status") or "unknown")
 
 
-def newest_log_timestamp(lines: list[str]) -> datetime | None:
-    newest: datetime | None = None
-    for line in lines:
-        match = LOG_TIMESTAMP.match(line)
-        if not match:
-            continue
+def bounded_log_lines(stream: IO[str]) -> Iterator[str]:
+    # A single unterminated line must not grow to the size of the entire log.
+    limit = 1024 * 1024
+    while line := stream.readline(limit + 1):
+        if len(line) > limit:
+            raise ValueError("job log line exceeds the 1 Mi-character read limit")
+        yield line
+
+
+def read_log_tail(
+    command: list[str], line_count: int, max_line_chars: int
+) -> tuple[deque[str], datetime | None, str, str]:
+    tail: deque[str] = deque(maxlen=line_count)
+    newest = None
+    signal = ""
+    with (
+        TemporaryFile() as errors,
+        subprocess.Popen(
+            ["gh", *command],
+            stdout=subprocess.PIPE,
+            stderr=errors,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        ) as process,
+    ):
+        assert process.stdout is not None
         try:
-            timestamp = parse_time(match.group("timestamp"))
-        except ValueError:
-            continue
-        if timestamp is not None and (newest is None or timestamp > newest):
-            newest = timestamp
-    return newest
+            for line in plain_lines(bounded_log_lines(process.stdout)):
+                if not line:
+                    continue
+                rendered = shorten_line(line, max_line_chars)
+                tail.append(rendered)
+                if RESOURCE_SIGNAL.search(line):
+                    signal = rendered
+                match = LOG_TIMESTAMP.match(line)
+                if match:
+                    try:
+                        stamp = parse_time(match.group("timestamp"))
+                    except ValueError:
+                        continue
+                    if stamp is not None and (newest is None or stamp > newest):
+                        newest = stamp
+        except ValueError as error:
+            process.kill()
+            return tail, newest, signal, str(error)
+        status = process.wait()
+        if status:
+            errors.seek(0)
+            detail = errors.read(4096).decode("utf-8", errors="replace")
+            message = " ".join(filter(None, plain_lines(detail.splitlines())))
+            return (
+                tail,
+                newest,
+                signal,
+                shorten_line(message, 300) or f"gh exited {status}",
+            )
+    return tail, newest, signal, ""
 
 
 def print_log_tail(
@@ -144,33 +192,39 @@ def print_log_tail(
 ) -> None:
     job_id = int(job["databaseId"])
     print(f"  latest log lines for job {job_id} ({job['name']}):")
-    result: subprocess.CompletedProcess[str] | None = None
+    commands = []
     if repository_name:
-        # An explicit HOST/OWNER/REPO pins the API host; otherwise gh uses its default host.
         parts = (repository or "").split("/")
         host_args = ["--hostname", parts[0]] if len(parts) == 3 else []
-        result = gh(
-            "api",
-            *host_args,
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "X-GitHub-Api-Version: 2026-03-10",
-            f"repos/{repository_name}/actions/jobs/{job_id}/logs",
+        commands.append(
+            [
+                "api",
+                *host_args,
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                "X-GitHub-Api-Version: 2026-03-10",
+                f"repos/{repository_name}/actions/jobs/{job_id}/logs",
+            ]
         )
-    if result is None or result.returncode != 0:
-        command = ["run", "view", str(run_id), "--job", str(job_id), "--log"]
-        if repository:
-            command.extend(["--repo", repository])
-        result = gh(*command)
-    if result.returncode != 0:
-        print("    unavailable: GitHub has not published this job's log yet")
+    fallback = ["run", "view", str(run_id), "--job", str(job_id), "--log"]
+    if repository:
+        fallback.extend(["--repo", repository])
+    commands.append(fallback)
+    failures = []
+    for command in commands:
+        lines, newest_timestamp, signal, error = read_log_tail(
+            command, line_count, max_line_chars
+        )
+        if not error:
+            break
+        failures.append(f"gh {command[0]}: {error}")
+    else:
+        print("    unavailable: " + "; ".join(failures))
         return
-    lines = [line for line in plain_lines(result.stdout.splitlines()) if line]
     if not lines:
         print("    unavailable: GitHub returned an empty job log")
         return
-    newest_timestamp = newest_log_timestamp(lines)
     if newest_timestamp is not None:
         freshness = duration_between(newest_timestamp)
         if job.get("status") == "in_progress":
@@ -186,15 +240,10 @@ def print_log_tail(
             )
     elif job.get("status") == "in_progress":
         print("    downloaded partial log may lag live job state")
-    signals = [
-        shorten_line(line, max_line_chars)
-        for line in lines
-        if RESOURCE_SIGNAL.search(line)
-    ]
-    if signals:
-        print(f"    diagnostic resource signal: {signals[-1]}")
-    for line in lines[-line_count:]:
-        print(f"    {shorten_line(line, max_line_chars)}")
+    if signal:
+        print(f"    diagnostic resource signal: {signal}")
+    for line in lines:
+        print(f"    {line}")
 
 
 def progress_state(run: dict[str, Any]) -> dict[str, Any]:
@@ -255,13 +304,6 @@ def main() -> int:
     write_state(args.state_file, current_state)
     if args.changed_only and previous_state == current_state:
         return 0
-    previous_jobs = (previous_state or {}).get("jobs", {})
-    newly_failed = {
-        int(job_id)
-        for job_id, value in current_state["jobs"].items()
-        if value["state"] in UNSUCCESSFUL
-        and previous_jobs.get(job_id, {}).get("state") != value["state"]
-    }
     repo_command = ["repo", "view"]
     if args.repo:
         repo_command.append(args.repo)
@@ -336,10 +378,8 @@ def main() -> int:
         if requested_jobs:
             if job_id in requested_jobs:
                 selected_logs.append(job)
-        elif (
-            job.get("status") == "in_progress"
-            or (not args.active_only and job.get("conclusion") in UNSUCCESSFUL)
-            or job_id in newly_failed
+        elif job.get("status") == "in_progress" or (
+            not args.active_only and job.get("conclusion") in UNSUCCESSFUL
         ):
             selected_logs.append(job)
 

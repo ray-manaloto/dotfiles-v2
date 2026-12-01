@@ -46,7 +46,12 @@ def test_advisory_regressions(tmp_path, monkeypatch, capsys, scenario):
         )
         if scenario == "job":
             progress = load("gh_watch_progress", "run-progress.py")
-            monkeypatch.setattr(progress, "gh", lambda *args: completed(log))
+            (tmp_path / "log").write_text(log)
+            fake = tmp_path / "gh"
+            fake.write_text('#!/bin/sh\ncat "$LOG_FIXTURE"\n')
+            fake.chmod(0o755)
+            monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+            monkeypatch.setenv("LOG_FIXTURE", str(tmp_path / "log"))
             progress.print_log_tail(
                 {"databaseId": 1, "name": "test"}, 42, None, None, 5, 300
             )
@@ -104,6 +109,74 @@ def test_advisory_regressions(tmp_path, monkeypatch, capsys, scenario):
 
 def completed(stdout: str = "", stderr: str = "", returncode: int = 0):
     return subprocess.CompletedProcess(["gh"], returncode, stdout, stderr)
+
+
+@pytest.mark.parametrize(
+    "scenario", ["active", "explicit", "bel", "reason", "limit", "tail"]
+)
+def test_final_advisory_regressions(tmp_path, monkeypatch, capsys, scenario):
+    progress = load("gh_watch_progress", "run-progress.py")
+    if scenario in {"active", "explicit"}:
+        monkeypatch.setattr(
+            progress,
+            "gh",
+            lambda *args: completed(
+                json.dumps(run_document("failure")) if args[0] == "run" else "o/r"
+            ),
+        )
+        selected = []
+        monkeypatch.setattr(
+            progress,
+            "print_log_tail",
+            lambda job, *args: selected.append(job["databaseId"]),
+        )
+        args = ["run-progress", "--run-id", "42", "--active-only"]
+        if scenario == "explicit":
+            args.extend(["--job-id", "101"])
+        monkeypatch.setattr(sys, "argv", args)
+        assert progress.main() == 0
+        assert selected == ([101] if scenario == "explicit" else [])
+        return
+    if scenario == "bel":
+        controls = load("watch_controls", "log_text.py")
+        for prefix in [
+            "\x1bP",
+            "\x1bX",
+            "\x1b^",
+            "\x1b_",
+            "\x90",
+            "\x98",
+            "\x9e",
+            "\x9f",
+        ]:
+            assert list(
+                controls.plain_lines([prefix + "before\aafter", "hidden\x1b\\shown"])
+            ) == ["", "shown"]
+        return
+    source = tmp_path / "log"
+    fake = tmp_path / "gh"
+    if scenario == "reason":
+        fake.write_text('#!/bin/sh\nprintf "access denied %s\\n" "$1" >&2\nexit 1\n')
+    else:
+        source.write_text(
+            "z" * (1024 * 1024 + 1)
+            if scenario == "limit"
+            else "2026-05-02T03:04:05Z out of memory\n" + "discard\n" * 9000 + "last\n"
+        )
+        fake.write_text('#!/bin/sh\ncat "$LOG_FIXTURE"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setenv("LOG_FIXTURE", str(source))
+    progress.print_log_tail({"databaseId": 1, "name": "test"}, 42, None, "o/r", 1, 300)
+    output = capsys.readouterr().out
+    if scenario == "reason":
+        assert "access denied api" in output and "access denied run" in output
+    elif scenario == "limit":
+        assert "read limit" in output
+    else:
+        assert "diagnostic resource signal:" in output and "out of memory" in output
+        assert "newest captured line 2026-05-02" in output
+        assert "last" in output and "discard" not in output
 
 
 def run_document(job_state: str) -> dict:
