@@ -60,7 +60,7 @@ TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
 DEFAULT_HOLD = ("pc",)
 EX_FLOOR = 5  # the guest-mise floor guard in pc:sync, container:sync and vm:sync
 EX_LEAF_LOST = 70
-EX_MOVED = 75  # `run --sha`: origin/<ref> moved after its CI was verified
+EX_MOVED = 76  # (gate:slot --timeout owns 75) `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
 KEEP_RECEIPTS = 30
 KEEP_RUNS = 10
@@ -668,13 +668,9 @@ def read_dirty() -> str | None:
 
 
 def gate_note(root: Path) -> tuple[bool, str]:
-    """(use the gate slot, note). Needs the gate:slot task (PR #351) and an existing slots dir."""
+    """(use the gate slot, note): `mise run gate:slot` (PR #351) when this checkout has the task."""
     if not (root / "tasks/gate/slot").exists():
         return False, "ungated: tasks/gate/slot absent"
-    explicit = os.environ.get("DOTFILES_GATE_SLOTS_DIR", "")
-    slots = Path(explicit or "~/dev/tmp/gate-slots").expanduser()
-    if not slots.is_dir():
-        return False, f"ungated: gate slots dir {slots.name} missing"
     return True, "gate:slot"
 
 
@@ -788,7 +784,7 @@ def run_once(root: Path, ref: str, watch_dirty: bool = False) -> bool:
             "--label",
             "lockstep-sync",
             "--",
-            shlex.join(inner),
+            *inner,
         ]
     before = (read_json(state_dir() / "last.json") or {}).get("run_id")
     started = time.time_ns()

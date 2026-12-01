@@ -26,6 +26,12 @@ FAKE_MISE = """#!/bin/bash
 echo "$*" >> "$FAKE_DIR/calls"
 [ "$3" = dot ] && exit 0
 task="$4"; shift 4
+if [ "$task" = gate:slot ]; then
+  printf '%s\\n' "$@" > "$FAKE_DIR/gate_argv"
+  [ -e "$FAKE_DIR/gate-refuse" ] && exit 75
+  while [ "$1" != -- ]; do shift; done; shift
+  exec "$@"
+fi
 key=""
 case "$task" in
   pc:sync|pc:up) key=pc ;;
@@ -402,7 +408,7 @@ def test_run_refuses_a_sha_that_is_no_longer_the_tip(lk: Env) -> None:
     git(lk.root, "commit", "-q", "--allow-empty", "-m", "newer")
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     proc = lk.run("run", "--sha", old)
-    assert proc.returncode == 75 and "moved" in proc.stderr
+    assert proc.returncode == 76 and "moved" in proc.stderr
     assert not lk.calls()
     assert not (lk.state / "dotfiles-v2/lockstep/last.json").exists()
     assert (
@@ -456,3 +462,29 @@ def test_a_runner_crash_is_recorded_not_silent(lk: Env) -> None:
     lk.idle()
     receipt = lk.last()
     assert receipt["status"] == "failed" and "runner crashed" in receipt["error"]
+
+
+def test_the_sync_runs_under_gate_slot_with_argv_elements(lk: Env) -> None:
+    (lk.root / "tasks/gate").mkdir(parents=True)
+    (lk.root / "tasks/gate/slot").write_text("#!/bin/sh\n")
+    lk.run("trigger", "--sha", "a")
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "ok" and receipt["gate"] == "slot"
+    argv = (lk.fake / "gate_argv").read_text().split("\n")
+    assert argv[:3] == [
+        "--label",
+        "lockstep-sync",
+        "--",
+    ]  # task args reach gate:slot as separate elements
+    assert argv[3] == sys.executable and "run" in argv and "--sha" in argv
+
+
+def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
+    (lk.root / "tasks/gate").mkdir(parents=True)
+    (lk.root / "tasks/gate/slot").write_text("#!/bin/sh\n")
+    (lk.fake / "gate-refuse").write_text("")
+    lk.run("trigger", "--sha", "a")
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "failed" and "did not run (rc=75)" in receipt["error"]
