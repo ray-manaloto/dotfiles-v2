@@ -1,0 +1,190 @@
+"""The in-container script of `container:sync` survives a stale Docker Desktop bind-mount view.
+
+On the mac leg the host runs `git checkout -B` in the bind-mounted checkout right before
+`docker exec`. Git rewrites `.git/config` by lock+rename, and for a few seconds the container
+sees the old dentry (`ls` lists the file, `cat` says ENOENT, `git` says "not a git repository").
+`mise bootstrap --from-dir` then fails with "exists but is not a git checkout with an origin
+remote" (it runs `git -C <dir> config --get remote.origin.url`), and `host:trust` never runs.
+
+This test runs the real script text from tasks/container/sync with `/workspace` and `/home/dev`
+redirected into a temp dir. A fake `git` reproduces the stale view (the origin lookup fails for
+N calls), and a fake `mise` repeats mise's own origin check. The Docker Desktop race itself is
+not reproducible here; it was reproduced against a scratch container (see the PLAN findings).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SYNC = REPO / "tasks/container/sync"
+SCRIPT = re.compile(r"-c '\n(.*?)\n\t' bash ", re.S)
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+FAKE_GIT = """#!/bin/bash
+# Stale view: the origin lookup fails (silently, exit 1) for the first $STALE_CALLS calls.
+case " $* " in
+*" config --get remote.origin.url "*)
+	n=$(cat "$FAKE_DIR/git-calls" 2>/dev/null || echo 0)
+	echo $((n + 1)) > "$FAKE_DIR/git-calls"
+	[ "$n" -lt "${STALE_CALLS:-0}" ] && exit 1
+	;;
+esac
+exec "$REAL_GIT" "$@"
+"""
+
+FAKE_MISE = """#!/bin/bash
+echo "$*" >> "$FAKE_DIR/mise-calls"
+case " $* " in
+*" --version "*) echo "2099.1.1 linux-arm64 (2099-01-01)"; exit 0 ;;
+*" bootstrap "*)
+	[ -e "$FAKE_DIR/bootstrap-fails" ] && { echo "mise ERROR bootstrap failed" >&2; exit 1; }
+	dir=""
+	prev=""
+	for a in "$@"; do [ "$prev" = --from-dir ] && dir="$a"; prev="$a"; done
+	if ! git -C "$dir" config --get remote.origin.url >/dev/null 2>&1; then
+		echo "mise ERROR $dir exists but is not a git checkout with an origin remote" >&2
+		exit 1
+	fi
+	;;
+esac
+exit 0
+"""
+
+FAKE_SLEEP = "#!/bin/sh\nexit 0\n"
+
+
+def _script() -> str:
+    match = SCRIPT.search(SYNC.read_text(encoding="utf-8"))
+    assert match, "container:sync lost its in-container script"
+    return match.group(1)
+
+
+def _exe(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _run(
+    tmp_path: Path, *, stale_calls: int, bootstrap_fails: bool = False, sha: str | None
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    ws = tmp_path / "workspace"
+    home = tmp_path / "home"
+    fake = tmp_path / "fake"
+    bin_dir = tmp_path / "bin"
+    for d in (ws, home, fake, bin_dir):
+        d.mkdir()
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+    }
+    git = ["git", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run([*git, "init", "-q", "-b", "main", str(ws)], check=True, env=env)
+    subprocess.run(
+        [
+            *git,
+            "-C",
+            str(ws),
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/r.git",
+        ],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        [
+            *git,
+            "-C",
+            str(ws),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ],
+        check=True,
+        env=env,
+    )
+    head = subprocess.run(
+        [*git, "-C", str(ws), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout.strip()
+    _exe(bin_dir / "git", FAKE_GIT)
+    _exe(bin_dir / "mise", FAKE_MISE)
+    _exe(bin_dir / "sleep", FAKE_SLEEP)
+    if bootstrap_fails:
+        (fake / "bootstrap-fails").write_text("")
+    script = _script().replace("/workspace", str(ws)).replace("/home/dev", str(home))
+    args = ["https://example.invalid/r.git"]
+    if sha is not None:
+        args.append(head if sha == "HEAD" else sha)
+    proc = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script, "bash", *args],
+        env={
+            **env,
+            "HOME": str(home),
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_DIR": str(fake),
+            "REAL_GIT": shutil.which("git") or "git",
+            "STALE_CALLS": str(stale_calls),
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    calls = (
+        (fake / "mise-calls").read_text().splitlines()
+        if (fake / "mise-calls").exists()
+        else []
+    )
+    return proc, calls
+
+
+def test_stale_workspace_view_is_waited_out(tmp_path: Path) -> None:
+    """Origin lookup fails 3 times (stale dentry), then recovers: the sync must pass."""
+    proc, calls = _run(tmp_path, stale_calls=3, sha="HEAD")
+    assert proc.returncode == 0, proc.stderr
+    assert any(" bootstrap " in f" {c} " for c in calls)
+    assert "not a git checkout" not in proc.stderr
+
+
+def test_never_coherent_workspace_names_the_real_cause(tmp_path: Path) -> None:
+    """A view that never recovers fails fast with the bind-mount cause, before mise bootstrap."""
+    proc, calls = _run(tmp_path, stale_calls=10**6, sha="HEAD")
+    assert proc.returncode != 0
+    assert "stale bind-mount view" in proc.stderr
+    assert not any(" bootstrap " in f" {c} " for c in calls)
+
+
+def test_wrong_head_in_container_is_not_ready(tmp_path: Path) -> None:
+    """The container must see the sha the host just checked out, not an older HEAD."""
+    proc, calls = _run(tmp_path, stale_calls=0, sha="0" * 40)
+    assert proc.returncode != 0
+    assert "stale bind-mount view" in proc.stderr
+    assert not any(" bootstrap " in f" {c} " for c in calls)
+
+
+def test_trust_still_runs_when_bootstrap_fails(tmp_path: Path) -> None:
+    """Symptom 2: a failed bootstrap used to skip host:trust, so harness-trust failed later."""
+    proc, calls = _run(tmp_path, stale_calls=0, bootstrap_fails=True, sha="HEAD")
+    assert proc.returncode != 0, "the bootstrap failure must still fail the sync"
+    assert any("run -q host:trust" in c for c in calls)
