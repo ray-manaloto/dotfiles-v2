@@ -249,7 +249,7 @@ mise_floor_guard mise "${REMOTE_HOME}/.config/mise/config.toml" pc:up
 # mise-floor-guard:end
 # codebase-memory-mcp is mise-managed (config.toml pins github:DeusData/codebase-memory-mcp; its postinstall links
 # ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp). Point the CLI-only ~/.local/bin entry at that stable
-# link, so a version bump plus prune cannot dangle it; a regular file left by the old tarball install is migrated.
+# link (pc is linux-amd64: the portable asset is pinned inline because pc has no global config), so a version bump plus prune cannot dangle it; a regular file left by the old tarball install is migrated.
 cbm_ver="0.12.1"
 cbm_bin="${REMOTE_HOME}/.local/bin/codebase-memory-mcp"
 cbm_stable="${REMOTE_HOME}/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"
@@ -258,12 +258,20 @@ if [[ -x ${cbm_bin} ]]; then
 	cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"
 fi
 if [[ ! -L ${cbm_bin} ]] || [[ ! -x ${cbm_bin} ]] || ! grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then
-	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp@${cbm_ver}" >/dev/null
-	if [[ ! -x ${cbm_stable} ]]; then
-		echo "hub:up: missing ${cbm_stable} after mise install" >&2
+	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp[asset_pattern=codebase-memory-mcp-linux-amd64-portable.tar.gz]@${cbm_ver}" >/dev/null
+	# pc has no global config, so the tool postinstall (stable link) does not run on a CLI-spec install:
+	# fall back to the versioned mise install dir (same as agentsview).
+	if [[ -x ${cbm_stable} ]]; then
+		cbm_target="${cbm_stable}"
+	else
+		cbm_dir="$(mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}")"
+		cbm_target="${cbm_dir}/codebase-memory-mcp"
+	fi
+	if [[ ! -x ${cbm_target} ]]; then
+		echo "hub:up: missing codebase-memory-mcp binary at ${cbm_target}" >&2
 		exit 1
 	fi
-	ln -sfn "${cbm_stable}" "${cbm_bin}"
+	ln -sfn "${cbm_target}" "${cbm_bin}"
 fi
 if [[ ! -x "${REMOTE_HOME}/.local/bin/agentsview" ]]; then
 	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:kenn-io/agentsview@0.48.0" >/dev/null
