@@ -2,7 +2,9 @@
 
 Use `mise run container:up --target pc --cuda` to build the optional CUDA 12.9
 stage and expose GPU 0 through the NVIDIA Container Toolkit. With `--target all`,
-only pc gets CUDA. Include `--cuda` on subsequent runs to keep it enabled.
+only pc gets CUDA. Subsequent runs, including lockstep sync, preserve an
+existing container's selection. Use `--no-cuda` to return pc to the standard
+image. A new container starts with the standard image unless you pass `--cuda`.
 A change in image, GPU selection or debugger profile can recreate the development
 container. Check for active work before changing these options.
 

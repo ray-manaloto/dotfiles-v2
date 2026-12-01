@@ -182,6 +182,61 @@ def test_container_up_flags_and_recreate_without_privileged() -> None:
         assert needle in up_txt, f"missing {needle!r} in tasks/container/up"
 
 
+@pytest.mark.parametrize(
+    ("existing", "flags", "cuda", "inspect"),
+    [
+        ("", {}, False, True),
+        ("dotfiles-v2", {}, True, True),
+        ("", {"usage_cuda": "true"}, True, False),
+        ("dotfiles-v2", {"usage_no_cuda": "true"}, False, False),
+    ],
+)
+def test_pc_build_preserves_cuda_selection(
+    tmp_path: Path, existing: str, flags: dict[str, str], cuda: bool, inspect: bool
+) -> None:
+    # Stop at the build boundary, before any container or image is changed.
+    docker = tmp_path / "docker"
+    docker.write_text(
+        """#!/bin/sh
+printf '%s\\n' "$*" >>"$DOCKER_LOG"
+case "$1 $2" in
+  'container ls') printf '%s\\n' "$SELECTED_CONTAINER" ;;
+  'buildx build') exit 1 ;;
+  *) exit 2 ;;
+esac
+"""
+    )
+    ssh = tmp_path / "ssh"
+    ssh.write_text('#!/bin/sh\nprintf "/tmp/dev\\n"\n')
+    docker.chmod(0o755)
+    ssh.chmod(0o755)
+    log = tmp_path / "docker.log"
+    result = subprocess.run(
+        ["/bin/bash", str(CONTAINER_UP)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path),
+            "DOCKER_LOG": str(log),
+            "SELECTED_CONTAINER": existing,
+            "usage_allow_drift": "true",
+            **flags,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stderr
+    commands = log.read_text().splitlines()
+    assert commands[-1].startswith("buildx build ")
+    assert ("--target pc-cuda" in commands[-1]) is cuda
+    assert len(commands) == (2 if inspect else 1)
+    if inspect:
+        assert "--filter name=^/dotfiles-v2$" in commands[0]
+        assert "--filter label=io.dotfiles-v2.cuda=true" in commands[0]
+
+
 def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
     profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
     gpu = {
@@ -212,6 +267,9 @@ def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
         (True, {"SecurityOpt": ['seccomp={"defaultAction":"SCMP_ACT_ALLOW"}']}, False),
         (True, {"CapAdd": ["SYS_ADMIN", "SYS_PTRACE", "PERFMON"]}, False),
         (True, {"Privileged": True}, False),
+        (True, {"PidMode": "host"}, False),
+        (True, {"IpcMode": "host"}, False),
+        (True, {"UsernsMode": "host"}, False),
     ):
         proc = subprocess.run(
             [

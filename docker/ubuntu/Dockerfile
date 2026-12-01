@@ -153,6 +153,7 @@ RUN export HOME=/tmp/cuda-home MISE_CONFIG_DIR=/tmp MISE_TRUSTED_CONFIG_PATHS=/t
     && cp "$compiler/LICENSE" "$dest/LICENSE.nvcc" && cp "$runtime/LICENSE" "$dest/LICENSE.cudart"
 
 FROM development AS pc-cuda
+LABEL io.dotfiles-v2.cuda="true"
 COPY --from=cuda-extract --chown=0:0 /tmp/cuda-12.9 /opt/cuda-12.9
 
 FROM development AS standard

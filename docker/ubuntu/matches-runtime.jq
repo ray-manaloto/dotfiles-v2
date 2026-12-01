@@ -1,5 +1,6 @@
 # Docker stores the profile contents in SecurityOpt, stripping whitespace.
 .Privileged == false
+and ((.PidMode // "") == "" and (.UsernsMode // "") == "" and ((.IpcMode // "") | . == "" or . == "private"))
 and ((.CapAdd // [] | map(ltrimstr("CAP_")) | sort) == ["PERFMON", "SYS_PTRACE"])
 and ((.CapDrop // []) == [] and (.Devices // []) == [] and (.DeviceCgroupRules // []) == [])
 and (.SecurityOpt | length == 1)

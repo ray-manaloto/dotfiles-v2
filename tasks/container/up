@@ -8,6 +8,7 @@
 #USAGE flag "--allow-drift" help="Build even if the local tree is dirty or differs from origin/<ref> (image and /workspace may diverge)"
 #USAGE flag "--codex-state-backed-up" help="Allow replacing a legacy container after backing up or checking its Codex state"
 #USAGE flag "--cuda" help="Include the pinned CUDA 12.9 OpenMP tools and GPU 0 on pc (also with --target all)"
+#USAGE flag "--no-cuda" help="Return the pc container to the standard image without GPU access"
 set -euo pipefail
 
 target="${usage_target:-pc}"
@@ -19,8 +20,12 @@ repo_url="https://github.com/ray-manaloto/dotfiles-v2.git"
 slug_repo="ray-manaloto/dotfiles-v2"
 root="$(git rev-parse --show-toplevel)"
 seccomp_profile="${root}/docker/ubuntu/seccomp.json"
-if [[ ${target} == mac && ${usage_cuda:-false} == true ]]; then
-	echo "container:up: --cuda requires --target pc or all" >&2
+if [[ ${usage_cuda:-false} == true && ${usage_no_cuda:-false} == true ]]; then
+	echo "container:up: choose only one of --cuda and --no-cuda" >&2
+	exit 1
+fi
+if [[ ${target} == mac && (${usage_cuda:-false} == true || ${usage_no_cuda:-false} == true) ]]; then
+	echo "container:up: CUDA selection requires --target pc or all" >&2
 	exit 1
 fi
 
@@ -248,7 +253,13 @@ fi
 up_pc() {
 	local remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file meta_tmp
 	local -a pc_build=("${build_args[@]}") gpu_flags=()
-	if [[ ${usage_cuda:-false} == true ]]; then
+	local cuda="${usage_cuda:-false}" existing_cuda
+	if [[ ${cuda} == false && ${usage_no_cuda:-false} == false ]]; then
+		# Preserve the operator's selection when lockstep invokes container:up without flags.
+		existing_cuda="$(DOCKER_HOST="ssh://${host}" docker container ls -a --filter "name=^/${name}$" --filter "label=io.dotfiles-v2.cuda=true" --format '{{.Names}}')" || return 1
+		[[ ${existing_cuda} != "${name}" ]] || cuda=true
+	fi
+	if [[ ${cuda} == true ]]; then
 		pc_build+=(--target pc-cuda)
 		gpu_flags+=(--gpus 'device=0,"capabilities=compute,utility"')
 	fi
@@ -278,9 +289,9 @@ up_pc() {
 	fi
 
 	want_image="$(DOCKER_HOST="ssh://${host}" docker image inspect --format '{{.Id}}' "${tag}")"
-	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${usage_cuda:-false}" env "DOCKER_HOST=ssh://${host}" docker; then
+	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker; then
 		# Check the host driver/runtime before replacing the existing development container.
-		if [[ ${usage_cuda:-false} == true ]]; then
+		if [[ ${cuda} == true ]]; then
 			DOCKER_HOST="ssh://${host}" docker run --rm --init -e container=docker "${gpu_flags[@]}" "${tag}" nvidia-smi -L || return 1
 		fi
 		remove_container_for_recreate env "DOCKER_HOST=ssh://${host}" docker || return 1
