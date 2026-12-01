@@ -11,8 +11,8 @@
     },
     "AptPinStatus": {
       "type": "string",
-      "description": "Evaluated status of an apt package pin across target architectures.",
-      "enum": ["current", "updated", "drifted", "skewed", "error"]
+      "description": "Evaluated status of an apt package pin across target architectures. `unavailable`: the pinned version is no longer installable from the source the image uses (absent from the configured APT::Snapshot for Ubuntu pins, or from the applicable index for LLVM pins).",
+      "enum": ["current", "updated", "drifted", "skewed", "error", "unavailable"]
     },
     "AptPinAction": {
       "type": "string",
@@ -30,6 +30,8 @@
         "ERR_RESOLVE_FAILED",
         "ERR_KEY_FINGERPRINT",
         "ERR_DOWNGRADE_REFUSED",
+        "ERR_INDEX_FAILED",
+        "ERR_SNAPSHOT_STALE",
         "ERR_IO_FAILURE"
       ]
     },
@@ -179,6 +181,17 @@
         "note": {
           "type": ["string", "null"],
           "default": null
+        },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AptPinGroup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       }
     },
@@ -324,6 +337,72 @@
             "$ref": "#/$defs/AptPinReturnEntry"
           },
           "default": []
+        },
+        "resolver": {
+          "$ref": "#/$defs/AptPinResolver",
+          "default": "direct"
+        },
+        "group": {
+          "$ref": "#/$defs/AptPinGroupSelector",
+          "default": "all"
+        },
+        "installable_only": {
+          "type": "boolean",
+          "default": false
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AptPinSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "AptPinResolver": {
+      "type": "string",
+      "description": "How candidate versions are resolved: `direct` reads and checksum-verifies the Ubuntu and apt.llvm.org indexes; `container` runs apt-cache policy in throwaway containers (cross-check only, never moves the snapshot).",
+      "enum": ["direct", "container"]
+    },
+    "AptPinGroup": {
+      "type": "string",
+      "description": "Pin group: the apt.llvm.org pins or the Ubuntu archive pins (which move with the APT::Snapshot ID).",
+      "enum": ["llvm", "ubuntu"]
+    },
+    "AptPinGroupSelector": {
+      "type": "string",
+      "description": "Which pin groups a run may change.",
+      "enum": ["all", "llvm", "ubuntu"]
+    },
+    "AptPinSnapshot": {
+      "type": "object",
+      "description": "The APT::Snapshot ID that serves the Ubuntu pins' indexes (single source of truth: assets/container/apt-snapshot.conf).",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "current": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "target": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "moved": {
+          "type": "boolean",
+          "default": false
+        },
+        "note": {
+          "type": ["string", "null"],
+          "default": null
         }
       }
     }

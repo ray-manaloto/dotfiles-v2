@@ -212,6 +212,14 @@ hint = "A detached or off-main main checkout breaks pr:land. From the main check
 description = "Warn-only: no ROADMAP.md \"Remaining:\" entry names a path or file task that already exists on main"
 run = "python3 -I -B tasks/py/doctor_checks.py roadmap-drift"
 
+# Warn-only like roadmap-drift (always exits 0, so mise hides the WARN lines): `pr:land` prints them before it triggers
+# the next sync, and `mise run sync:all --status` or `mise run doctor:explain lockstep-sync` shows them.
+[doctor.checks.lockstep-sync]
+description = "Warn-only: the last all-target (D20) lock-step sync is behind origin/main by more than 3 merges or 24h, failed on a target, or a target is held; skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
+timeout = "60s"
+hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."
+
 [doctor.checks.worktree-stale]
 description = "Warn-only, always passes (mise hides its output; pr:land and doctor:matrix print it, or run `mise run doctor:explain worktree-stale`): branches and worktrees with commits on no remote whose last commit is older than 3 days"
 run = 'shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"; if [ -x "$shipkit_bin" ]; then "$shipkit_bin" worktree audit --doctor --stale-days 3; else echo "worktree-stale: skipped (shipkit not installed)"; fi'
@@ -630,6 +638,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
 
+# Warn-only: a snapshot pin freezes Ubuntu security fixes until the date moves (the daily apt-bump
+# workflow fails its --check after 14 days; this warns after 7).
+[doctor.checks.apt-snapshot-age]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): APT::Snapshot in assets/container/apt-snapshot.conf is not older than 7 days"
+run = "python3 -I -B tasks/py/doctor_checks.py apt-snapshot-age"
+timeout = "30s"
+hint = "Run `mise run deps:apt-pin` (the apt-bump workflow opens the PR) to move the snapshot with the Ubuntu pins. Details: `mise run doctor:explain apt-snapshot-age`."
 # Warn-only like main-checkout-plan-pin. Static: reads the declared configs, never runs mise or systemctl.
 [doctor.checks.native-status-coverage]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): every declared service kind outside `mise bootstrap plan` (launchd agents and daemons, systemd user units, pitchfork) has a native status probe in this repo and a row in docs/mise-services.md"

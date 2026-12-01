@@ -116,6 +116,10 @@ three pushes for one cause, stop and report to the lead.
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
 `mise run pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/pr-shipping-protocol.md`).
 
+After a land, `pr:land` starts the D20 lock-step sync of `main` to every target in the background (CI-gated, receipt under
+`~/.local/state/dotfiles-v2/lockstep/`, read with `mise run sync:all --status`; pause pc with `mise run sync:hold --on`). Do not run
+the manual sync steps yourself; see "Lock-step sync" in `docs/pr-shipping-protocol.md`.
+
 ## 9. Hard limits
 
 Keep out of committed files: secrets, private hostnames, `/Users` paths. Never print

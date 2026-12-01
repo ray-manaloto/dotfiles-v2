@@ -2977,7 +2977,8 @@ def test_claude_ship_env_flags_managed_settings(tmp_path, monkeypatch) -> None:
     assets = tmp_path / "unix/home/.config/mise/assets/claude"
     assets.mkdir(parents=True)
     (assets / "settings-common.json").write_text(
-        '{"env": {"CLAUDE_CODE_BRIEF": "1"}, "disableClaudeAiConnectors": true}'
+        '{"env": {"CLAUDE_CODE_BRIEF": "1"}, "disableClaudeAiConnectors": true,'
+        ' "enabledPlugins": {"finance@synced": false, "productivity@synced": false}}'
     )
     errors, msg = doc_mod.check_claude_ship_env(tmp_path)
     assert errors == [] and "not probed" in msg
@@ -3326,6 +3327,14 @@ def test_claude_ship_env_live_without_settings_file(tmp_path, monkeypatch) -> No
             {"permissions": {"deny": []}},
             "no managed Claude settings file sets disableClaudeAiConnectors=true",
         ),
+        (
+            {"enabledPlugins": {"finance@synced": True}},
+            "enabledPlugins turns finance@synced on",
+        ),
+        (
+            {"enabledPlugins": {"finance@synced": False}},
+            "no managed Claude settings file sets enabledPlugins false for finance@synced and productivity@synced",
+        ),
     ],
 )
 def test_claude_ship_env_keeps_connectors_off(
@@ -3343,6 +3352,11 @@ def test_claude_ship_env_keeps_connectors_off(
         json.dumps(
             {
                 "disableClaudeAiConnectors": True,
+                "enabledPlugins": {
+                    "finance@synced": False,
+                    "productivity@synced": False,
+                    "egm@egm": True,
+                },
                 "deniedMcpServers": [{"serverName": "plugin:apify:apify"}],
                 "permissions": {"deny": ["mcp__clion__*"]},
             }
@@ -3353,6 +3367,67 @@ def test_claude_ship_env_keeps_connectors_off(
     assert errors == [
         "claude-ship-env: unix/home/.config/mise/assets/claude/y.json.tera turns claude.ai connectors on"
     ], errors
+
+
+def test_claude_ship_env_reads_connector_plugins_in_templates(
+    tmp_path, monkeypatch
+) -> None:
+    """A .json.tera fragment counts for (and against) the connector-plugin rule, like the JSON ones."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    assets = tmp_path / "unix/home/.config/mise/assets/claude"
+    assets.mkdir(parents=True)
+    (assets / "x.json").write_text('{"disableClaudeAiConnectors": true}')
+    (assets / "y.json.tera").write_text(
+        '{"enabledPlugins": {"finance@synced": false, "productivity@synced": false}}'
+    )
+    errors, _ = doc_mod.check_claude_ship_env(tmp_path)
+    assert errors == [], errors
+    (assets / "y.json.tera").write_text(
+        '{"enabledPlugins": {"finance@synced": true, "productivity@synced": false}}'
+    )
+    errors, _ = doc_mod.check_claude_ship_env(tmp_path)
+    assert any(
+        "y.json.tera enabledPlugins turns finance@synced on" in e for e in errors
+    ), errors
+
+
+def test_managed_claude_settings_turn_off_connector_plugins() -> None:
+    """The real fragment keeps the synced finance/productivity plugins (and their connector MCPs) off."""
+    data = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
+        ).read_text()
+    )
+    assert data["enabledPlugins"] == {
+        "finance@synced": False,
+        "productivity@synced": False,
+    }
+
+
+def test_claude_ship_env_live_requires_connector_plugins_off(
+    tmp_path, monkeypatch
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.delenv("CI", raising=False)  # the live check is skipped under CI
+    live = {
+        "disableClaudeAiConnectors": True,
+        "enabledPlugins": {"finance@synced": False},
+    }
+    (home / ".claude/settings.json").write_text(json.dumps(live))
+    errors, _ = doc_mod.check_claude_ship_env(tmp_path)
+    assert any(
+        "~/.claude/settings.json does not set enabledPlugins false" in e for e in errors
+    ), errors
+    live["enabledPlugins"]["productivity@synced"] = False
+    (home / ".claude/settings.json").write_text(json.dumps(live))
+    errors, _ = doc_mod.check_claude_ship_env(tmp_path)
+    assert not any("enabledPlugins" in e for e in errors), errors
 
 
 def test_managed_claude_settings_deny_pdf_server_command() -> None:
