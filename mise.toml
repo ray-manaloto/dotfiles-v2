@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.11.16"
+min_version = "2026.12.0"
 
 # User/global developer tools live in unix/home/.config/mise/config.toml so
 # this project config never duplicates project-scoped .agents/.claude skills.
@@ -629,6 +629,13 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
+
+# Warn-only like main-checkout-plan-pin. Static: reads the declared configs, never runs mise or systemctl.
+[doctor.checks.native-status-coverage]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): every declared service kind outside `mise bootstrap plan` (launchd agents and daemons, systemd user units, pitchfork) has a native status probe in this repo and a row in docs/mise-services.md"
+run = "python3 -I -B tasks/py/doctor_checks.py native-status-coverage"
+timeout = "30s"
+hint = "Add a fail-closed native status probe for the kind (see docs/mise-services.md, Native status coverage) and register it in SERVICE_KIND_COVERAGE in tasks/py/doctor_checks.py. Details: `mise run doctor:explain native-status-coverage`."
 
 # Warn-only like main-checkout-plan-pin; skips (still passes) when gh is missing or offline.
 [doctor.checks.landed-plan-open-phases]

@@ -241,7 +241,7 @@
     provisioning (anonymous 60/h limit broke `vm:up`).
   - [ ] `shipkit-resolve`: resolve `shipkit` through `mise`, not a stale `PATH`.
   - [ ] `update-intel-watch`: zero-LLM watched-issue states plus a warn-only
-    stale-workaround check (tracks jdx/mise#16284).
+    stale-workaround check (tracks packslip-cdn-verify, jdx/mise#16283).
   - [ ] `stacked-pr-shipping`: stacked bases through `pr:ship` and `pr:finish`
     (after `shipkit-resolve`; both edit the PR tasks).
   - [ ] `test-diet`: drop unit tests that only re-prove a doctor or `hk` check
@@ -250,8 +250,10 @@
   - [ ] `decisions-check-hardening`: validate decisions-log rows (after `#314`).
   - [ ] Decision rows in `#314`: at most 3 concurrent task agents; pc runner
     image builds declined (Image Build stays hosted).
-  - [ ] `mise` `2026.11.17` bump via Renovate once released (upstream fix for
-    the CDN checksum glitch, jdx/mise#16284).
+  - [x] `mise` bump: shipped as `2026.12.0` (not `2026.11.17`) in the
+    `wt/mise-2026-12-0` PR, with the upstream CDN checksum fix
+    (jdx/mise#16283); the retry wrapper stays for packslip verification
+failures only (watched issue `packslip-cdn-verify`).
   - [ ] `last30days` research rerun (script-file form).
   - [ ] Serial merge lane: `#304`, `#305`, `#314`, `gh-watch-run`,
     `pin-parity`, `mise-lock-drift`, `apt-snapshot` (needs the owner's

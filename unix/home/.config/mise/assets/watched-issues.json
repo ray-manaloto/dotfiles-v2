@@ -2,17 +2,16 @@
   "$schema": "../../../../../schemas/watched_issues.schema.json",
   "entries": [
     {
-      "id": "mise-http-618",
-      "upstream": { "repo": "jdx/mise", "number": 16284 },
-      "fix_pr": 16283,
-      "state": "closed_unreleased",
+      "id": "packslip-cdn-verify",
+      "upstream": { "repo": "jdx/mise", "number": 16283 },
+      "state": "open",
       "fixed_in": null,
       "verified_pin": null,
-      "pin": { "path": "docker/ubuntu/Dockerfile", "regex": "^FROM ghcr\\.io/jdx/mise:([0-9.]+)@" },
+      "pin": null,
       "workarounds": [
         {
           "path": "unix/home/.config/mise/lib/retry-on-download-mismatch.sh",
-          "note": "retries downloads that GitHub answers with status 618 (jwt-expired checksum glitch)"
+          "note": "retries packslip sha256 mismatch and malformed bundle on a CDN glitch; 2026.12.0 retries the 618 status but is not shown to cover the packslip verification path"
         },
         {
           "path": "tests/test_retry_on_download_mismatch.py",
