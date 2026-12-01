@@ -3,7 +3,7 @@
 #MISE description="Fast-forward the remote checkout (clean, never backwards), bootstrap dotfiles/tools/task for linux,pc, and refresh Python dependencies"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 #USAGE flag "--dry-run" help="Describe synchronization without connecting"
-# Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 75 another
+# Exit codes: 3 refused by the clean-tree or monotonic guard, 5 guest mise older than the min_version floor, 4 target offline, 75 another
 # pc:sync holds the target's lock; anything else is the remote command's own failure.
 # Bootstrap runs `--only dotfiles,tools,task`: the `files`, `services` and `firewall` parts (gha-slot
 # script and units, ufw rules, hw-watch units, which can restart the live runner) belong to
@@ -62,7 +62,7 @@ fi
 # Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
 mise_floor_guard() {
   local need have
-  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2)"
+  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2 || true)"
   have="$("$1" --version | awk "{print \$1}")"
   if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
     echo "guest mise ${have} < ${need}: run mise run $3 first" >&2

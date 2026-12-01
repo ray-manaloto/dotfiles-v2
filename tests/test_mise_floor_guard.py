@@ -16,6 +16,20 @@ SCRIPTS = [
     ("tasks/container/sync", "container:up"),
     ("tasks/hub/up", "pc:up"),
 ]
+# The shipped invocation line per script: the config path read and the remedy named.
+CALLS = {
+    "tasks/pc/sync": 'mise_floor_guard /usr/local/bin/mise "$checkout/unix/home/.config/mise/config.toml" pc:up',
+    "tasks/vm/sync": 'mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up',
+    "tasks/container/sync": "mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml container:up",
+    "tasks/hub/up": 'mise_floor_guard mise "${REMOTE_HOME}/.config/mise/config.toml" pc:up',
+}
+# The first guest mise use that the guard must precede.
+FIRST_MISE = {
+    "tasks/pc/sync": 'target="$checkout/',
+    "tasks/vm/sync": 'if [[ -e "${HOME}/.config/mise"',
+    "tasks/container/sync": "if [ -e /home/dev/.config/mise ]",
+    "tasks/hub/up": 'if [[ ! -x "${REMOTE_HOME}/.local/bin/agentsview" ]]',
+}
 BLOCK = re.compile(r"# mise-floor-guard:begin\n(.*?)# mise-floor-guard:end", re.S)
 
 
@@ -65,3 +79,31 @@ def test_old_guest_fails_fast_with_remedy(
 def test_current_guest_passes(tmp_path: Path, rel: str, remedy: str, have: str) -> None:
     res = _run(tmp_path, rel, have, "2026.12.0", remedy)
     assert (res.returncode, res.stdout.strip()) == (0, "passed")
+
+
+@pytest.mark.parametrize(("rel", "remedy"), SCRIPTS)
+def test_missing_config_does_not_exit_silently(
+    tmp_path: Path, rel: str, remedy: str
+) -> None:
+    fake = tmp_path / "mise"
+    fake.write_text(
+        '#!/bin/sh\necho "2026.11.16 linux-x64 (2026-01-01)"\n', encoding="utf-8"
+    )
+    fake.chmod(0o755)
+    script = f'{_function(rel)}\nmise_floor_guard "{fake}" "{tmp_path}/absent.toml" {remedy}\necho passed\n'
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (res.returncode, res.stdout.strip()) == (0, "passed")
+
+
+@pytest.mark.parametrize(("rel", "remedy"), SCRIPTS)
+def test_shipped_call_site(rel: str, remedy: str) -> None:
+    text = (ROOT / rel).read_text(encoding="utf-8")
+    assert CALLS[rel] in text
+    assert text.index(CALLS[rel]) < text.index(FIRST_MISE[rel])
+    assert text.count("mise-floor-guard:begin") == 1
+    assert remedy in CALLS[rel]

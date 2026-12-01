@@ -257,7 +257,7 @@ ln -sfn "${qmd_bin}" "${REMOTE_HOME}/.local/bin/qmd"
 # Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
 mise_floor_guard() {
   local need have
-  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2)"
+  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2 || true)"
   have="$("$1" --version | awk "{print \$1}")"
   if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
     echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
