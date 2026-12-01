@@ -305,6 +305,15 @@ def test_grant_needs_a_real_reason(tmp_path: Path) -> None:
     assert not (tmp_path / "slots" / "bypass-grants.jsonl").exists()
 
 
+def test_damaged_latest_record_cancels_older_grant(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    with (slots / "bypass-grants.jsonl").open("a") as ledger:
+        ledger.write('{"revoked_at":')
+    result = gate(slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_PSI_CPU="99")
+    assert result.returncode == 75 and not (slots / "bypass.log").exists()
+
+
 def test_waiter_runs_after_holder_exits(tmp_path: Path) -> None:
     slots = tmp_path / "slots"
     holder = spawn(slots, 45, "--", "sleep", "1")

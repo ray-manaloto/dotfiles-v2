@@ -265,35 +265,28 @@ def blocked_reason(
 
 
 def active_grant(base: Path) -> dict | None:
-    """The newest unexpired lead grant. Malformed lines are ignored (the safe direction: no bypass)."""
+    """Only a complete, valid final ledger entry may authorize CPU relief."""
     try:
-        lines = (base / GRANT_FILE).read_text().splitlines()
-    except OSError:
+        lines = (base / GRANT_FILE).read_bytes().splitlines(keepends=True)
+        if not lines or not lines[-1].endswith(b"\n"):
+            return None
+        rec = json.loads(lines[-1])
+        if not isinstance(rec, dict) or "revoked_at" in rec:
+            return None
+        exp = rec["expires_epoch"]
+        issued = datetime.strptime(rec["granted_at"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        if (
+            type(exp) in (int, float)
+            and math.isfinite(exp)
+            and issued <= time.time() < exp
+            and int(exp) - issued <= GRANT_TTL
+            and rec["expires_at"] == stamp(exp)
+            and isinstance(rec["reason"], str)
+            and len(rec["reason"].strip()) >= MIN_REASON
+        ):
+            return rec
+    except (ValueError, KeyError, TypeError, OverflowError, OSError):
         return None
-    now = time.time()
-    for line in reversed(lines):
-        try:
-            rec = json.loads(line)
-            if not isinstance(rec, dict):
-                continue
-            if "revoked_at" in rec:
-                return None
-            exp = rec["expires_epoch"]
-            issued = datetime.strptime(
-                rec["granted_at"], "%Y-%m-%dT%H:%M:%S%z"
-            ).timestamp()
-            if (
-                type(exp) in (int, float)
-                and math.isfinite(exp)
-                and issued <= now < exp
-                and int(exp) - issued <= GRANT_TTL
-                and rec["expires_at"] == stamp(exp)
-                and isinstance(rec["reason"], str)
-                and len(rec["reason"].strip()) >= MIN_REASON
-            ):
-                return rec
-        except (ValueError, KeyError, TypeError, OverflowError, OSError):
-            continue
     return None
 
 
