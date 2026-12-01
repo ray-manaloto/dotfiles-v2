@@ -286,9 +286,12 @@ def classify(
         )
     elif not sha:
         result["evidence"] = f"PR #{newest['number']} merged but has no merge commit"
-    elif date and not merged_at:
-        result["evidence"] = f"PR #{newest['number']} merged but has no merge date"
-    elif date and merged_at < date:
+    elif not date or not merged_at:
+        result["evidence"] = (
+            f"PR #{newest['number']} cannot be tied to the plan: "
+            "no plan date or no merge date"
+        )
+    elif merged_at < date:
         result["evidence"] = (
             f"PR #{newest['number']} merged {merged_at}, before the plan date {date}"
         )

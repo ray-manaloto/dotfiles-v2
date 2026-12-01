@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -322,7 +323,10 @@ def test_doctor_check_warns_only_for_merged_open(tmp_path: Path, monkeypatch) ->
 def test_warn_mode_skips_when_gh_is_unavailable(tmp_path: Path) -> None:
     root, _ = _repo(tmp_path)
     env = {k: v for k, v in os.environ.items() if k != "PLAN_ID"}
-    env["PATH"] = str(tmp_path / "empty")
+    bin_dir = tmp_path / "gitonly"
+    bin_dir.mkdir()
+    (bin_dir / "git").symlink_to(shutil.which("git") or "git")
+    env["PATH"] = str(bin_dir)
     proc = subprocess.run(
         [sys.executable, "-I", "-B", str(SCRIPT), "--warn", "--main-root", str(root)],
         capture_output=True,
@@ -331,7 +335,7 @@ def test_warn_mode_skips_when_gh_is_unavailable(tmp_path: Path) -> None:
         stdin=subprocess.DEVNULL,
         env=env,
     )
-    assert proc.returncode == 0 and "skipped" in proc.stdout
+    assert proc.returncode == 0 and "skipped (gh is not installed)" in proc.stdout
 
 
 def test_apply_refuses_a_hand_supplied_pr_list(tmp_path: Path) -> None:
@@ -460,3 +464,18 @@ def test_landed_marker_pr_outside_the_list_is_looked_up_and_guarded() -> None:
     assert classify(pid, landed, [], lambda _n: None) == "closed"
     assert classify("outside", landed, [pr], None) == "closed"
     assert classify(pid, landed, [{**pr, "mergedAt": ""}], None) == "closed"
+
+
+def test_undated_plan_never_classifies_as_merged_open() -> None:
+    mod = load_module("plan_audit")
+    sha = "b" * 40
+    pr = _pr(8, "wt/legacy", "MERGED", sha, "2026-12-01T10:00:00Z")
+    row = mod.classify(
+        "legacy",
+        PLAN,
+        [pr],
+        {"legacy": 1},
+        on_main_fn=lambda _sha: True,
+        branch_state_fn=lambda _names: "merged",
+    )
+    assert row["bucket"] == "unknown" and "cannot be tied" in row["evidence"]
