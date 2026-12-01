@@ -20,6 +20,8 @@ ollama = "0.40.18"
 # Runner and host services ported from cpp-standard (6eec09e).
 # Apply a firewall change only with the runner slots drained. Files do not
 # notify services, so routine bootstrap cannot restart active slots or the fence.
+# pc:sync never applies these parts; use `mise run pc:apply-system` (preview) and `--apply`
+# (refuses runner or ufw changes without --allow-runner-change and idle slots).
 [bootstrap.files."/etc/systemd/system/gha-slot@.service"]
 os = "linux"
 source = "assets/pc/gha-slot@.service"
@@ -215,8 +217,8 @@ enabled = true
 # Disk health for the only drive, the NVMe /dev/nvme0 (docs/pc-machine-bootstrap.md, "Disk health").
 # smartd alerts on media-error and error-log increases, critical warnings and temperature. Scrutiny keeps the
 # SMART history and listens on the tailnet address only. The upstream btrfs-scrub@.timer runs a monthly scrub of /
-# (instance "-" is the escaped path "/"). Files do not notify services: after changing smartd.conf or scrutiny.service,
-# run `systemctl reload smartd` or `systemctl restart scrutiny` on pc.
+# (instance "-" is the escaped path "/"). Files do not notify services: `pc:apply-system --apply` reload-or-restarts
+# smartd or scrutiny itself when it was active and its file changed.
 [bootstrap.files."/etc/disk-health.conf"]
 os = "linux"
 source = "assets/pc/disk-health.conf"

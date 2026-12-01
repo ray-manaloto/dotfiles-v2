@@ -6,7 +6,8 @@
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 75 another
 # pc:sync holds the target's lock; anything else is the remote command's own failure.
 # Bootstrap runs `--only dotfiles,tools,task`: the `files`, `services` and `firewall` parts (gha-slot
-# script and units, ufw rules, hw-watch units, which can restart the live runner) belong to `pc:up`.
+# script and units, ufw rules, hw-watch units, which can restart the live runner) belong to
+# `pc:apply-system` (guarded preview/apply; `pc:up` does not apply them either).
 set -euo pipefail
 
 host="${usage_host:-pc}"
