@@ -43,17 +43,17 @@ bootstrap_phase2() {
 		# ENOENT and git says "not a git repository". mise bootstrap --from-dir then fails with a
 		# misleading "not a git checkout with an origin remote". Wait for the view to match the host.
 		workspace_ready() {
-		  local i head
+		  local i cur_head
 		  for i in $(seq 1 60); do
 		    if git -C /workspace config --local --get remote.origin.url >/dev/null 2>&1 \
-		      && head="$(git -C /workspace rev-parse --verify HEAD 2>/dev/null)" && [ -n "${head}" ]; then
-		      if [ -z "$1" ] || [ "${head}" = "$1" ]; then
+		      && cur_head="$(git -C /workspace rev-parse --verify HEAD 2>/dev/null)" && [ -n "${cur_head}" ]; then
+		      if [ -z "$1" ] || [ "${cur_head}" = "$1" ]; then
 		        return 0
 		      fi
 		    fi
 		    sleep 0.5
 		  done
-		  echo "container:sync: /workspace is a stale bind-mount view (no origin remote, or HEAD != ${1:-any}) after 30s; rerun container:sync, or check ownership/safe.directory if it persists" >&2
+		  echo "container:sync: /workspace is a stale bind-mount view (no origin remote, or HEAD != ${1:-any}) after ~30s; rerun container:sync, or check ownership/safe.directory if it persists" >&2
 		  return 1
 		}
 		workspace_ready "${2:-}"
@@ -82,7 +82,7 @@ bootstrap_phase2() {
 			--force-dotfiles --yes || bootstrap_rc=$?
 		if [ "${bootstrap_rc}" -ne 0 ]; then
 			# A failed bootstrap must not also leave the guest untrusted (harness-trust); keep its rc.
-			mise -E container,linux -C "${HOME}" run -q host:trust </dev/null || true
+			mise -E container,linux -C "${HOME}" run -q host:trust </dev/null || echo "container:sync: WARN host:trust failed after the failed bootstrap (task may be unlinked); run it by hand" >&2
 			exit "${bootstrap_rc}"
 		fi
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply

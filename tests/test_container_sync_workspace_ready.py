@@ -137,6 +137,7 @@ def _run(
         gcfg = tmp_path / "global.gitconfig"
         gcfg.write_text('[remote "origin"]\n\turl = https://example.invalid/g.git\n')
         env["GIT_CONFIG_GLOBAL"] = str(gcfg)
+        env["GIT_CEILING_DIRECTORIES"] = str(tmp_path.parent)
     _exe(bin_dir / "git", FAKE_GIT)
     _exe(bin_dir / "mise", FAKE_MISE)
     _exe(bin_dir / "sleep", FAKE_SLEEP)
@@ -176,6 +177,9 @@ def test_stale_workspace_view_is_waited_out(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert any(" bootstrap " in f" {c} " for c in calls)
     assert "not a git checkout" not in proc.stderr
+    assert int((tmp_path / "fake" / "git-calls").read_text()) > 3, (
+        "staleness not simulated"
+    )
 
 
 def test_never_coherent_workspace_names_the_real_cause(tmp_path: Path) -> None:
