@@ -35,16 +35,14 @@ def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit",)) -> list[str]:
     then re-reads the real global config from inside the throwaway HOME, where it is not trusted
     ("Config files in ~/.config/mise/config.macos.toml are not trusted"). Resolve them once with
     the real environment, before any test changes HOME.
+
+    Always ask `mise which` (the pin), never trust the first match on PATH: a shell started in a
+    worktree that still pins an older release exports that release's real bin dir first, and the
+    stale binary would hide the pinned one (shipkit 0.1.1 vs 0.1.2 failed 12 test_gates cases).
     """
     dirs: list[str] = []
     for tool in tools:
-        found = shutil.which(tool)
-        # Only a shim needs replacing; a real binary already works from PATH as it is.
-        if (
-            not found
-            or f"{os.sep}shims{os.sep}" not in found
-            or not shutil.which("mise")
-        ):
+        if not shutil.which("mise"):
             continue
         try:
             found = subprocess.run(
@@ -54,6 +52,7 @@ def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit",)) -> list[str]:
                 timeout=10,
                 check=True,
                 stdin=subprocess.DEVNULL,
+                cwd=REPO_ROOT,
             ).stdout.strip()
         except OSError, subprocess.SubprocessError:
             continue
@@ -65,6 +64,16 @@ def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit",)) -> list[str]:
 
 
 _REAL_TOOL_DIRS = _real_tool_dirs()
+# tasks/pr/* resolve shipkit via `mise which`, which cannot work from the throwaway HOME or beside a fake `mise`;
+# DOTFILES_SHIPKIT_BIN is their explicit override.
+_REAL_SHIPKIT = next(
+    (
+        str(Path(d) / "shipkit")
+        for d in _REAL_TOOL_DIRS
+        if (Path(d) / "shipkit").is_file()
+    ),
+    shutil.which("shipkit"),
+)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -72,6 +81,13 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "real_home: keep the real HOME (read-only use only; the test must not write under it)",
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_doctor_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    # DOTFILES_DOCTOR_SCOPE=repo belongs on the `mise doctor project` command line only. Inherited from a shell
+    # that exported it, it flips host-scope assertions and failed 14 tests (#332). Tests that need it set it.
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +119,8 @@ def _isolated_home(
         monkeypatch.setenv(
             "PATH", os.pathsep.join([*_REAL_TOOL_DIRS, os.environ.get("PATH", "")])
         )
+    if _REAL_SHIPKIT:
+        monkeypatch.setenv("DOTFILES_SHIPKIT_BIN", _REAL_SHIPKIT)
     trusted = os.environ.get("MISE_TRUSTED_CONFIG_PATHS", "")
     monkeypatch.setenv(
         "MISE_TRUSTED_CONFIG_PATHS",

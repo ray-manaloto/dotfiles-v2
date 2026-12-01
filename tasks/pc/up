@@ -4,6 +4,8 @@
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 #USAGE flag "--dry-run" help="Describe provisioning without connecting"
 #USAGE flag "--upgrade-omarchy" default="false" help="Authorize switching to the pinned Omarchy channel and a system update before provisioning"
+# pc:up installs mise and runs pc:sync (dotfiles, tools, task). It does not apply system files, services or
+# the firewall: use `mise run pc:apply-system` (preview) and `--apply` for those.
 set -euo pipefail
 
 host="${usage_host:-pc}"
@@ -20,23 +22,38 @@ if [[ ${usage_dry_run:-false} == true ]]; then
 	exit 0
 fi
 
+# packslip reads GH_TOKEN, else GITHUB_TOKEN (jdx/packslip docs/bootstrap.md); anonymous calls hit the 60/h
+# api.github.com limit. Line 1 of stdin is the token (read into GH_TOKEN by the remote wrapper), never argv.
+gh_token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+# lookup-ok: an empty result is sent as an empty line; the install branch fails closed
+[[ -n $gh_token ]] || gh_token="$(gh auth token 2>/dev/null)" || gh_token=""
+# A missing token is an empty line: only the packslip install branch below fails closed.
+
 if [[ $upgrade == true ]]; then
 	ssh -n -o BatchMode=yes -- "$host" "$omarchy_upgrade"
 fi
-ssh -o BatchMode=yes -- "$host" /bin/bash -euo pipefail <<'REMOTE'
+{
+	printf '%s\n' "$gh_token"
+	cat <<'REMOTE'
 [[ $(uname -sm) == "Linux x86_64" ]]
-MISE_VER="2026.11.15"
+MISE_VER="2026.11.16"
 PACKSLIP_VER="v1.11.6"
 PACKSLIP_SHA256_LINUX_X64="dcd36b2e3b129784e9b7c6d16a535564d0ff493380a8888f40d8d5009a59e887"
 PACKSLIP_MISE_PIN="ps1_nlhmwtfeufglxv5myvwvronk7a"
 if [[ ! -x /usr/local/bin/mise || $(/usr/local/bin/mise --version | awk '{print $1}') != "$MISE_VER" ]]; then
+	if [[ -z ${GH_TOKEN:-} ]]; then
+		echo "no GitHub token (set GH_TOKEN or run 'gh auth login' on the host); packslip would hit the anonymous API rate limit" >&2
+		exit 1
+	fi
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
 	curl -fsSLo "$tmp/packslip" "https://github.com/jdx/packslip/releases/download/$PACKSLIP_VER/packslip-$PACKSLIP_VER-linux-x64"
 	printf '%s  %s\n' "$PACKSLIP_SHA256_LINUX_X64" "$tmp/packslip" | sha256sum -c -
 	chmod 0755 "$tmp/packslip"
-	sudo -n "$tmp/packslip" install github.com/jdx/mise --version "$MISE_VER" \
+	sudo -n --preserve-env=GH_TOKEN "$tmp/packslip" install github.com/jdx/mise --version "$MISE_VER" \
 		--pin "$PACKSLIP_MISE_PIN" --system --bin-dir /usr/local/bin --force
 fi
 REMOTE
+} | ssh -o BatchMode=yes -- "$host" "/bin/bash -c 'IFS= read -r GH_TOKEN || exit 1; export GH_TOKEN; exec /bin/bash -euo pipefail -s'"
+unset gh_token
 exec mise run pc:sync --host "$host"

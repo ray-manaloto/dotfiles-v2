@@ -1,0 +1,351 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Preview or apply pc's system files, services and firewall (mise bootstrap --only files,services,firewall,linux-systemd-units) from the clean checkout, never restarting runner slots"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
+#USAGE flag "--dry-run" help="Describe the task without connecting"
+#USAGE flag "--apply" help="Apply after the preview; without it the task only previews"
+#USAGE flag "--allow-runner-change" help="Permit gha-slot, gha-fence, ufw or firewall content to change (refused while any slot runs a job or is unmatched; active slot units are stopped for the apply and started again, never restarted by the task otherwise)"
+# pc:sync applies only `dotfiles,tools,task`; pc:up only installs mise and runs pc:sync. This is the one
+# path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
+# (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
+# Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 5 a runner slot is busy
+# or its state unknown, 6 refused by the classifier (runner content without --allow-runner-change, or an
+# unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
+# pc:sync/pc:apply-system holds the lock. Restarts: mise files do not notify services, so after the apply the
+# task runs `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
+# (smartd, scrutiny, hw-watch and hw-heartbeat timers). Runner units and cooling units are never restarted.
+set -euo pipefail
+
+host="${usage_host:-pc}"
+mode=preview
+[[ ${usage_apply:-false} == true ]] && mode=apply
+allow="${usage_allow_runner_change:-false}"
+ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
+if [[ ${usage_dry_run:-false} == true ]]; then
+	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall,linux-systemd-units, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) mise bootstrap --only files then services,firewall and changed systemd user units (linux,pc) and reload-or-restart only the changed non-runner units; fail if any gha-slot ActiveEnterTimestamp moved"
+	exit 0
+fi
+taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+helper_b64=$(base64 <"$taskdir/../py/pc_system_apply.py" | tr -d '\n')
+if ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
+	echo "pc:apply-system: ${host} is offline (ssh connect failed); nothing applied" >&2
+	exit 4
+fi
+ssh "${ssh_opts[@]}" -- "$host" /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" <<'REMOTE'
+mode=${1:?}
+allow=${2:?}
+helper_b64=${3:?}
+lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2"
+mkdir -p "$lock_dir"
+exec 9>"$lock_dir/pc-sync.lock"
+if ! flock -n 9; then
+	echo "pc:apply-system: another sync holds $lock_dir/pc-sync.lock" >&2
+	exit 75
+fi
+case ":$PATH:" in
+*:/usr/local/bin:*) ;;
+*) export PATH="/usr/local/bin:$PATH" ;;
+esac
+export MISE_SYSTEM_CONFIG_DIR=/nonexistent
+checkout="$HOME/dev/dotfiles-v2"
+config="$HOME/.config/mise"
+target="$checkout/unix/home/.config/mise"
+[[ -d "$checkout/.git" ]] || {
+	echo "pc:apply-system: no checkout at $checkout (run pc:sync first)" >&2
+	exit 3
+}
+git -c core.hooksPath=/dev/null -C "$checkout" fetch -q origin main </dev/null
+dirty=$(git -C "$checkout" status --porcelain --untracked-files=normal </dev/null)
+if [[ -n $dirty ]]; then
+	echo "pc:apply-system: refusing, $checkout has uncommitted changes" >&2
+	exit 3
+fi
+branch=$(git -C "$checkout" symbolic-ref --short -q HEAD </dev/null || true)
+if [[ $branch != main ]]; then
+	echo "pc:apply-system: refusing, $checkout is on '${branch:-detached HEAD}', not main" >&2
+	exit 3
+fi
+if ! git -C "$checkout" merge-base --is-ancestor HEAD origin/main </dev/null; then
+	echo "pc:apply-system: refusing, $checkout HEAD $(git -C "$checkout" rev-parse --short HEAD) is not an ancestor of origin/main" >&2
+	exit 3
+fi
+if [[ ! -L $config || ! $config -ef $target ]]; then
+	echo "pc:apply-system: refusing, $config is not linked to $target (run pc:sync first)" >&2
+	exit 3
+fi
+echo "pc:apply-system: checkout $(git -C "$checkout" rev-parse --short HEAD) (origin/main $(git -C "$checkout" rev-parse --short origin/main)), mode $mode"
+export MISE_ENV=linux,pc MISE_YES=1 MISE_LOCKED=1 MISE_AUTO_INSTALL=0
+export MISE_TRUSTED_CONFIG_PATHS="$checkout:$config"
+cd "$HOME"
+helper="$lock_dir/pc_system_apply.py"
+printf '%s' "$helper_b64" | base64 -d >"$helper"
+plan_json="$lock_dir/apply-system.plan.json"
+units_json="$lock_dir/apply-system.units.json"
+classify_flags=()
+[[ $allow == true ]] && classify_flags+=(--allow-runner-change)
+
+plan() {
+	# `plan -J` prints the report even when a resource is unknown; the classifier refuses what it cannot read.
+	mise bootstrap plan -J </dev/null >"$plan_json" 2>"$lock_dir/apply-system.plan.err" || true
+	if ! mise bootstrap linux systemd-units status --json </dev/null >"$units_json"; then
+		echo "pc:apply-system: could not read systemd user unit status" >&2
+		rc=12
+		return
+	fi
+	rc=0
+	# local-python-ok: this heredoc runs on pc over ssh, where the stdlib /usr/bin/python3 is the interpreter
+	"${PC_APPLY_PYTHON:-/usr/bin/python3}" -I -B "$helper" classify "$plan_json" "$units_json" ${classify_flags[@]+"${classify_flags[@]}"} >"$lock_dir/apply-system.decision" || rc=$?
+	cat "$lock_dir/apply-system.decision"
+}
+slot_units() { systemctl list-units --plain --no-legend --all 'gha-slot@*' | awk '{print $1}' | grep -E '^gha-slot@.+\.service$' || true; }
+slot_stamps() {
+	local u
+	for u in $(slot_units); do printf '%s %s\n' "$u" "$(systemctl show "$u" -p ActiveEnterTimestampMonotonic --value)"; done
+}
+active_slot_units() {
+	local listing
+	listing=$(systemctl list-units --plain --no-legend --all 'gha-slot@*' </dev/null) || return 1
+	awk '$3 == "active" || $3 == "activating" || $3 == "reloading" || $3 == "deactivating" {print $1}' <<<"$listing" | grep -E '^gha-slot@.+\.service$' || true
+}
+slots_busy=0
+slots_hard=0
+checked_units=()
+check_slots() {
+	local names c rc name u inv_ok=1 matched
+	local -a containers=() units=()
+	slots_busy=0
+	slots_hard=0
+	if ! names=$(docker ps --format '{{.Names}}' </dev/null); then
+		echo "slot check: docker ps failed, treated as busy"
+		slots_busy=1
+		slots_hard=1
+		inv_ok=0
+	fi
+	if ! units=($(active_slot_units)); then
+		echo "slot check: systemctl inventory failed, treated as busy"
+		slots_busy=1
+		slots_hard=1
+		inv_ok=0
+	fi
+	((inv_ok)) || return 0
+	checked_units=(${units[@]+"${units[@]}"})
+	while read -r c; do
+		[[ -n $c ]] || continue
+		containers+=("$c")
+		rc=0
+		docker exec "$c" pgrep -f Runner.Worker >/dev/null 2>&1 </dev/null || rc=$?
+		case $rc in
+		0) echo "slot $c: BUSY (job running)" && slots_busy=1 && slots_hard=1 ;;
+		1) echo "slot $c: idle" ;;
+		*) echo "slot $c: state unknown (docker exec rc $rc), treated as busy" && slots_busy=1 && slots_hard=1 ;;
+		esac
+	done < <(grep -E '^pc-x86-.*-[0-9]{14}$' <<<"$names" || true)
+	# Every active slot unit must own a runner container (pc-x86-<slot>-<14 digits>), or its state is unknown.
+	for u in ${units[@]+"${units[@]}"}; do
+		name=${u#gha-slot@}
+		name=${name%.service}
+		matched=0
+		for c in ${containers[@]+"${containers[@]}"}; do
+			c=${c#pc-x86-}
+			c=${c%-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]}
+			[[ $c == "$name" ]] && matched=1
+		done
+		if ((!matched)); then
+			echo "slot $u: active but no runner container matched, treated as busy"
+			slots_busy=1
+		fi
+	done
+}
+
+# A slot between rounds (warm step, the 10 s restart gap) has no job container yet: retry before refusing.
+check_slots_settled() {
+	local i
+	for i in 1 2 3 4 5 6; do
+		check_slots
+		((slots_busy && !slots_hard)) || return 0
+		((i == 6)) || sleep "${PC_APPLY_SLOT_RETRY_SLEEP:-10}"
+	done
+}
+
+# Admission control. gha-slot has no maintenance hook (its loop registers a JIT runner and takes the next
+# job at GitHub), so the only mechanism that closes admission is stopping the slot unit. Active slots are
+# stopped (bounded) after the idle check and started again on every exit path.
+drained=()
+drain_slots() {
+	local live u
+	if ! live=$(active_slot_units); then
+		echo "pc:apply-system: slot inventory failed at drain time" >&2
+		return 1
+	fi
+	if [[ $(printf '%s\n' "$live" | sort) != "$(printf '%s\n' ${checked_units[@]+"${checked_units[@]}"} | sort)" ]]; then
+		echo "pc:apply-system: the active slot set changed since the idle check" >&2
+		return 1
+	fi
+	[[ -n $live ]] || return 0
+	# shellcheck disable=SC2206
+	drained=($live)
+	echo "drain: stopping ${drained[*]} (no job can start while the units are stopped)"
+	if ! timeout 90 sudo -n systemctl stop "${drained[@]}" </dev/null; then
+		echo "pc:apply-system: could not stop the slot units within 90 s" >&2
+		return 1
+	fi
+}
+restore_slots() {
+	local u left=() bad=0
+	for u in ${drained[@]+"${drained[@]}"}; do
+		if timeout 90 sudo -n systemctl start "$u" </dev/null; then
+			echo "drain: started $u"
+		else
+			echo "pc:apply-system: could not start $u again; start it by hand" >&2
+			left+=("$u")
+			bad=1
+		fi
+	done
+	drained=(${left[@]+"${left[@]}"})
+	return $bad
+}
+on_exit() {
+	local rc=$?
+	trap - EXIT
+	if ((${#drained[@]})); then restore_slots || { ((rc)) || rc=7; }; fi
+	exit "$rc"
+}
+trap on_exit EXIT
+
+pending_file="$lock_dir/apply-system.pending-restarts"
+drop_pending() {
+	local rc=0
+	grep -vxF -- "$1" "$pending_file" >"$pending_file.new" || rc=$?
+	((rc <= 1)) || return "$rc"
+	mv -f "$pending_file.new" "$pending_file"
+}
+pending() { [[ -s $pending_file ]] && cat "$pending_file" || true; }
+
+echo "--- mise bootstrap plan (declared vs on disk) ---"
+rc=0
+plan
+decision=$rc
+echo "--- mise bootstrap --only files,services,firewall,linux-systemd-units --dry-run ---"
+mise bootstrap --only files,services,firewall,linux-systemd-units --dry-run </dev/null 2>&1 | grep -E '^(would |mise bootstrap:|mise WARN)' || true
+if ((decision == 12)); then
+	echo "pc:apply-system: the plan could not be read; see $lock_dir/apply-system.plan.err" >&2
+	exit 6
+fi
+case $decision in
+0 | 10 | 11) ;;
+*)
+	echo "pc:apply-system: the classifier failed (rc $decision); nothing applied" >&2
+	exit 6
+	;;
+esac
+if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
+	echo "--- runner slots ---"
+	check_slots_settled
+fi
+if ((decision == 11)); then
+	echo "pc:apply-system: refused (see REFUSE lines above)" >&2
+	exit 6
+fi
+if ((decision == 0)) && [[ -z $(pending) ]]; then
+	echo "pc:apply-system: nothing to apply"
+	exit 0
+fi
+if [[ -n $(pending) ]]; then
+	echo "pending restarts from an earlier run: $(pending | tr '\n' ' ')"
+fi
+if [[ $mode != apply ]]; then
+	echo "pc:apply-system: preview only; rerun with --apply to apply the changes above"
+	exit 0
+fi
+if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
+	echo "--- runner slots (recheck right before applying) ---"
+	check_slots_settled
+	if ((slots_busy)); then
+		echo "pc:apply-system: refusing, a runner slot is busy or its state is unknown; wait for the jobs to finish" >&2
+		exit 5
+	fi
+	# Idle is only a snapshot: close admission by stopping the active slot units, held until the apply ends.
+	if ! drain_slots; then
+		exit 5
+	fi
+fi
+
+restarts=$(sed -n 's/^RESTART //p' "$lock_dir/apply-system.decision")
+# Queue restarts durably before touching files: if the files stage fails, a rerun sees a clean plan and
+# would otherwise lose them. An entry is dropped only when its restart succeeds.
+queued=$( { pending; for u in $restarts; do if systemctl is-active --quiet "$u" </dev/null; then echo "$u"; fi; done; } | sort -u)
+if [[ -n $queued ]]; then
+	printf '%s\n' "$queued" >"$pending_file.new"
+	mv -f "$pending_file.new" "$pending_file"
+fi
+slots_before=$(slot_stamps)
+
+apply_rc=0
+files_ok=1
+mise bootstrap --only files --yes </dev/null || {
+	apply_rc=$?
+	files_ok=0
+}
+if ((files_ok)); then
+	sudo -n systemctl daemon-reload </dev/null || apply_rc=$?
+	mise bootstrap --only services,firewall --yes </dev/null || apply_rc=$?
+	if grep -q '^CHANGE [^ ]* linux-systemd-unit:' "$lock_dir/apply-system.decision"; then
+		mise bootstrap --only linux-systemd-units --yes </dev/null || apply_rc=$?
+	fi
+	# After a failed files stage a unit may be half written, so nothing is restarted onto it (the entries
+	# stay queued in $pending_file for the next successful files stage).
+	for u in $(pending); do
+		if [[ ! $u =~ ^[A-Za-z0-9@_.:-]+\.(service|timer)$ || $u == -* ]]; then
+			echo "pc:apply-system: dropping invalid queued unit name" >&2
+			drop_pending "$u"
+			continue
+		fi
+		state=$(systemctl show -p LoadState --value "$u" </dev/null 2>/dev/null || true)
+		if [[ $state == not-found ]]; then
+			echo "restart: $u no longer exists, dropped from the queue"
+			drop_pending "$u"
+			continue
+		fi
+		if ! systemctl is-active --quiet "$u" </dev/null && ! systemctl is-failed --quiet "$u" </dev/null; then
+			echo "restart: $u is stopped, not starting it; dropped from the queue"
+			drop_pending "$u"
+			continue
+		fi
+		echo "restart: $u (active before, its file changed)"
+		if sudo -n systemctl reload-or-restart -- "$u" </dev/null; then
+			drop_pending "$u"
+		else
+			apply_rc=$?
+			echo "pc:apply-system: restart of $u failed; kept queued in $pending_file" >&2
+		fi
+	done
+fi
+
+if ((${#drained[@]})); then
+	if ! restore_slots; then
+		echo "pc:apply-system: a drained gha-slot unit did not start again" >&2
+		exit 7
+	fi
+	slots_after=$slots_before
+else
+	slots_after=$(slot_stamps)
+fi
+if [[ $slots_before != "$slots_after" ]]; then
+	echo "pc:apply-system: a gha-slot unit changed ActiveEnterTimestamp during the apply" >&2
+	diff <(printf '%s\n' "$slots_before") <(printf '%s\n' "$slots_after") >&2 || true
+	exit 7
+fi
+if ((apply_rc != 0)); then
+	echo "pc:apply-system: a bootstrap stage failed or a restart is pending (rc $apply_rc); queued restarts are retried by the next --apply" >&2
+	exit 9
+fi
+echo "gha-slot units kept their state: $(grep -c . <<<"$slots_after") slot(s)"
+rc=0
+plan >/dev/null
+if ((rc != 0)); then
+	echo "pc:apply-system: drift remains after apply:" >&2
+	cat "$lock_dir/apply-system.decision" >&2
+	exit 8
+fi
+echo "pc:apply-system: applied; plan is clean"
+REMOTE

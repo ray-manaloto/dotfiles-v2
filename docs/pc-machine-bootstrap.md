@@ -70,6 +70,44 @@ on a rebuild. These files carry host-specific notification details. Without
 them, hardware watch still logs sensor readings to the journal, but phone
 and desktop alerts and the weekly heartbeat are unavailable.
 
+## Applying system files
+
+`pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
+Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
+`linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
+`mise run pc:doctor` reports it as `pc resources differ` with the command to run.
+
+`mise run pc:apply-system` is the guarded path (`--host` selects another alias):
+
+1. It takes the `pc-sync.lock` flock, requires a clean checkout on `main` whose HEAD is contained in
+   `origin/main`, requires `~/.config/mise` linked to that checkout, and exits 4 when pc is offline.
+   It never advances the checkout; run `pc:sync` first to pick up a merged change.
+2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
+   user-unit drift from `mise bootstrap linux systemd-units status --json` and the
+   `--only files,services,firewall,linux-systemd-units --dry-run` output. Without `--apply` it stops here.
+3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch
+   and hw-heartbeat units, the agents-secrets service and timer, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
+   service or firewall resource (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
+   `acu-trial`, docker, CDI, anything new) is runner-affecting: it is refused unless
+   `--allow-runner-change` is passed, and then the task checks every `pc-x86-*` runner container for a
+   `Runner.Worker` process, twice (preview and right before applying), and refuses (exit 5) while any
+   slot runs a job, `docker ps` or the unit inventory fails, or any single active slot unit has no matching
+   container (matched per slot, `pc-x86-<slot>-<timestamp>`). After the recheck the task stops every active
+   `gha-slot@*` unit (bounded 90 s) to close job admission and starts them again on every exit path (exit 7 if one
+   does not come back). Residual risk: `gha-slot` has no maintenance hook, so a job accepted between the final idle
+   check and the stop completing is cancelled by the stop; it never runs beside the apply. A classifier
+   crash or unknown exit code also refuses (exit 6).
+4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
+   `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
+   This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
+   `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
+   (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). Restarts are queued in
+   `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
+   queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
+   succeeds. It never restarts `gha-fence` or the cooling units.
+5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
+   moved) and re-plans, failing with exit 8 when drift remains.
+
 ## Disk health
 
 pc's only drive is a Sabrent Rocket 4.0 1TB NVMe (`/dev/nvme0`, btrfs on `/dev/mapper/root`). Its
@@ -109,5 +147,5 @@ If `media_errors` grows (the `nvme-media-errors` line of `pc:doctor` fails, `hw-
    needs a second look before accepting it: only then raise `NVME_MEDIA_ERRORS_BASELINE`
    in `disk-health.conf` in a reviewed change.
 
-After changing `smartd.conf` or `scrutiny.service`, run `sudo systemctl reload smartd` or
-`sudo systemctl restart scrutiny` on pc, as file changes do not restart services.
+`mise run pc:apply-system --apply` deploys these files and reload-or-restarts `smartd` or `scrutiny`
+when it was already active and its file changed (see "Applying system files").

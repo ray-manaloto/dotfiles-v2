@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import sys
 import time
 import tomllib
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -23,11 +25,20 @@ from dotfiles_py.generated.pc_hub_schema import (
 from pc_hub.cli import main as pc_hub_main
 from pc_hub.config import (
     BESZEL_VERSION,
+    CADDY_IMAGE,
     CODEBASE_MEMORY_MCP_LINUX_AMD64_SHA256,
+    LGTM_IMAGE,
+    LIVE_TELEMETRY_CONTAINERS,
+    OTELCOL_CONFIG_SHA256,
+    OTELCOL_IMAGE,
+    PC_HUB_STACK_FILES,
     QMD_VERSION,
+    combine_hub_verdict,
     default_port_map,
+    missing_stack_files,
     offload_agentsview_local,
     render_beszel_agent_env,
+    render_otelcol_config,
     render_pc_hub_env_file,
     render_systemd_units,
     validate_pc_hub_repo,
@@ -59,23 +70,39 @@ VB_WRAPPER = (
 
 def _seed_minimal_hub_repo(root: Path) -> None:
     (root / "docker" / "pc-hub" / "searxng").mkdir(parents=True)
+    (root / "docker" / "pc-hub" / "otelcol").mkdir(parents=True)
+    (root / "docker" / "pc-hub" / "lgtm").mkdir(parents=True)
     (root / "docker" / "mac-agent").mkdir(parents=True)
     (root / "unix" / "home" / ".config" / "mise").mkdir(parents=True)
     for rel in (
         "docker/pc-hub/compose.yaml",
         "docker/pc-hub/Caddyfile",
+        "docker/pc-hub/Caddyfile.b1",
         "docker/pc-hub/searxng/settings.yml",
+        "docker/pc-hub/otelcol/config.yaml",
+        "docker/pc-hub/lgtm/loki-config.yaml",
+        "docker/pc-hub/lgtm/tempo-config.yaml",
+        "docker/pc-hub/lgtm/grafana-dashboards.yaml",
+        "docker/pc-hub/lgtm/pyroscope-config.yaml",
+        "docker/pc-hub/lgtm/otelcol-config.yaml",
+        "docker/pc-hub/lgtm/entrypoint.sh",
+        "docker/pc-hub/lgtm/guard.sh",
+        "docker/pc-hub/telemetry-gate.Caddyfile",
         "docker/mac-agent/compose.yaml",
         "unix/home/.config/mise/config.toml",
     ):
         shutil.copy2(REPO_ROOT / rel, root / rel)
+    shutil.copytree(
+        REPO_ROOT / "docker/pc-hub/lgtm/dashboards",
+        root / "docker/pc-hub/lgtm/dashboards",
+    )
 
 
 def test_validate_pc_hub_repo_passes_on_real_repo() -> None:
     outcome = validate_pc_hub_repo(REPO_ROOT)
     assert outcome.ok is True, outcome.violations
     assert outcome.violations == []
-    assert len(outcome.checked_files) == 4
+    assert len(outcome.checked_files) == 14
     ports = default_port_map()
     assert ports.beszel == 8090
     assert ports.caddy == 8880
@@ -591,7 +618,7 @@ def test_hub_up_script_invariants() -> None:
     # All three macOS -> pc tar streams must disable AppleDouble metadata and clean stale ._*.
     assert up_text.count("COPYFILE_DISABLE=1 tar ") == 3
     # pc's login shell is zsh, where an unmatched ._* glob is an error; find never is.
-    assert "find '${stack_dir}' -maxdepth 2 -name '._*' -type f -delete" in up_text
+    assert "find '${incoming}' -name '._*' -type f -delete" in up_text
     assert (
         "find '${remote_home}/.config/systemd/user' -maxdepth 1 -name '._dev.mise.*.service' -type f -delete"
         in up_text
@@ -1280,10 +1307,10 @@ def test_vb_wrapper_rate_limits_captures(tmp_path: Path) -> None:
 def test_vb_wrapper_capture_never_delays_the_caller(tmp_path: Path) -> None:
     entry, env, log = _capture_fixture(tmp_path, "exit 1", vm=True)
     slow = Path(env["VB_TAILSCALE_BIN"])
-    # Only netcheck is slow (3s), so the background capture still lands well inside the wait.
+    # Only netcheck is slow (6s), so the background capture still lands well inside the wait.
     stub = slow.read_text(encoding="utf-8")
     assert "netcheck) printf" in stub
-    slow.write_text(stub.replace("netcheck) printf", "netcheck) sleep 3; printf"))
+    slow.write_text(stub.replace("netcheck) printf", "netcheck) sleep 6; printf"))
     t0 = time.monotonic()
     # Inside $(...): the substitution must not wait for the background netcheck.
     res = subprocess.run(
@@ -1293,7 +1320,8 @@ def test_vb_wrapper_capture_never_delays_the_caller(tmp_path: Path) -> None:
         text=True,
     )
     assert res.stdout.strip() == "rc=1"
-    assert time.monotonic() - t0 < 2.0
+    # Well under the stub sleep (no waiting) yet 4s above a normal run; the log lands inside the 10s _log_lines wait.
+    assert time.monotonic() - t0 < 4.0
     assert len(_log_lines(log)) == 1
 
 
@@ -1391,3 +1419,1134 @@ def test_vb_wrapper_rejects_unsafe_capture_tags(tmp_path: Path) -> None:
         assert sorted(
             p.name for p in log.parent.iterdir() if p.name.startswith(".last")
         ) == [".last-capture-invalid-tag"], bad
+
+
+# --- Telemetry B2 (#285 wave 1a): B1/B2 allowlist, drift, packaging, pinned validation, replay ---
+
+PC_COMPOSE_REL = "docker/pc-hub/compose.yaml"
+OTELCOL_CFG_REL = "docker/pc-hub/otelcol/config.yaml"
+CADDYFILE_REL = "docker/pc-hub/Caddyfile"
+MAC_COMPOSE_REL = "docker/mac-agent/compose.yaml"
+DOCKER_FIXTURES = os.environ.get("PC_HUB_DOCKER_FIXTURES") == "1"
+needs_docker = pytest.mark.skipif(
+    not (DOCKER_FIXTURES and shutil.which("docker")),
+    reason="set PC_HUB_DOCKER_FIXTURES=1 with a reachable Docker daemon to run pinned-image fixtures",
+)
+
+
+def _mutate(root: Path, rel: str, old: str, new: str) -> None:
+    path = root / rel
+    text = path.read_text(encoding="utf-8")
+    assert old in text, f"fixture anchor missing in {rel}: {old!r}"
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def _remove_service(root: Path, name: str) -> None:
+    path = root / PC_COMPOSE_REL
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    out: list[str] = []
+    skipping = False
+    for line in lines:
+        if line.rstrip("\n") == f"  {name}:":
+            skipping = True
+            continue
+        # A sibling service ("  name:") or a top-level key ends the removed block.
+        if skipping and line.strip() and not line.startswith("   "):
+            skipping = False
+        if not skipping:
+            out.append(line)
+    path.write_text("".join(out), encoding="utf-8")
+
+
+CADDY_OTEL_PATHS = "path /otel/v1/logs /otel/v1/metrics /otel/v1/traces"
+B2_DRIFT_CASES = {
+    "duplicate_anonymous_env": (
+        (
+            PC_COMPOSE_REL,
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n",
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n      GF_AUTH_ANONYMOUS_ENABLED: 'true'\n",
+        ),
+        "lgtm` block fingerprint",
+    ),
+    "grafana_auth_proxy": (
+        (
+            PC_COMPOSE_REL,
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n",
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n      GF_AUTH_PROXY_ENABLED: 'true'\n",
+        ),
+        "lgtm` block fingerprint",
+    ),
+    "cap_add": (
+        (
+            PC_COMPOSE_REL,
+            "    mem_limit: 3g\n",
+            "    mem_limit: 3g\n    cap_add: [SYS_ADMIN]\n",
+        ),
+        "lgtm` block fingerprint",
+    ),
+    "read_only_removed": (
+        (PC_COMPOSE_REL, "    read_only: true\n", ""),
+        "telemetry-guard` block fingerprint",
+    ),
+    "ingest_token_hardcoded": (
+        (
+            PC_COMPOSE_REL,
+            "    mem_limit: 512m\n",
+            "    mem_limit: 512m\n    environment:\n      PC_HUB_OTEL_INGEST_TOKEN: fixed"
+            + "-default\n",
+        ),
+        "`PC_HUB_OTEL_INGEST_TOKEN` must not appear in compose",
+    ),
+    "unreviewed_service": (
+        (
+            PC_COMPOSE_REL,
+            "\nnetworks:\n",
+            "\n  metrics:\n    image: prom/prometheus:v3.0.0@sha256:"
+            + "b" * 64
+            + "\n\nnetworks:\n",
+        ),
+        "service `metrics` is not in the reviewed pc-hub service set",
+    ),
+    "flow_list_wildcard_port": (
+        (
+            PC_COMPOSE_REL,
+            "    ports:\n      - 127.0.0.1:8888:8080\n",
+            "    ports: ['0.0.0.0:8888:8080']\n",
+        ),
+        "ports must be block items bound to 127.0.0.1",
+    ),
+    "grafana_gate_removed": (
+        (
+            CADDYFILE_REL,
+            '\t\trespond @gf_need_ts_auth "Tailscale-User-Login header required" 401\n',
+            "",
+        ),
+        "Caddy block `handle @grafana {` fingerprint",
+    ),
+    "ingest_allows_get": (
+        (CADDYFILE_REL, "method POST\n", "method POST GET\n"),
+        "Caddy block `handle /otel/* {` fingerprint",
+    ),
+    "identity_strip_removed": (
+        (CADDYFILE_REL, "\t\t\t\theader_up -Tailscale-User-Name\n", ""),
+        "Caddy block `handle /otel/* {` fingerprint",
+    ),
+    "extra_collector_route": (
+        (
+            CADDYFILE_REL,
+            "\t# Telemetry B2",
+            "\thandle /otel2/* {\n\t\treverse_proxy 127.0.0.1:14318\n\t}\n\n\t# Telemetry B2",
+        ),
+        "upstream `127.0.0.1:14318` must appear exactly once",
+    ),
+    "ingest_path_appended": (
+        (CADDYFILE_REL, CADDY_OTEL_PATHS + "\n", CADDY_OTEL_PATHS + " /otel/*\n"),
+        "Caddy block `handle /otel/* {` fingerprint",
+    ),
+    "platform_unpinned": (
+        (PC_COMPOSE_REL, "    platform: linux/amd64\n", ""),
+        "must pin `platform: linux/amd64`",
+    ),
+    "anonymous_commented_out": (
+        (
+            PC_COMPOSE_REL,
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'",
+            "      # GF_AUTH_ANONYMOUS_ENABLED: 'false'",
+        ),
+        "GF_AUTH_ANONYMOUS_ENABLED: 'false'",
+    ),
+    "loki_retention_removed": (
+        (
+            "docker/pc-hub/lgtm/loki-config.yaml",
+            "  retention_period: 720h",
+            "  retention_period: 0s",
+        ),
+        "retention_period: 720h",
+    ),
+    "tempo_retention_removed": (
+        (
+            "docker/pc-hub/lgtm/tempo-config.yaml",
+            "block_retention: 720h",
+            "block_retention: 0s",
+        ),
+        "block_retention: 720h",
+    ),
+    "dashboards_editable_in_ui": (
+        (
+            "docker/pc-hub/lgtm/grafana-dashboards.yaml",
+            "allowUiUpdates: false",
+            "allowUiUpdates: true",
+        ),
+        "allowUiUpdates: false",
+    ),
+    "missing_service": (None, "telemetry service `lgtm` missing"),
+    "admin_password_env_returns": (
+        (
+            PC_COMPOSE_REL,
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n",
+            "      GF_AUTH_ANONYMOUS_ENABLED: 'false'\n      GF_SECURITY_ADMIN_PASSWORD: ${PC_HUB_GRAFANA_ADMIN_PASSWORD:-}\n",
+        ),
+        "`GF_SECURITY_ADMIN_PASSWORD` must not appear in compose",
+    ),
+    "backend_published_on_host": (
+        (
+            PC_COMPOSE_REL,
+            "    mem_limit: 3g\n",
+            "    mem_limit: 3g\n    ports:\n      - 127.0.0.1:19090:9090\n",
+        ),
+        "lgtm` ports must be exactly",
+    ),
+    "telemetry_network_not_internal": (
+        (PC_COMPOSE_REL, "    internal: true\n", ""),
+        "network `telemetry` (driver, internal flag and ipam)",
+    ),
+    "prometheus_listens_wide": (
+        (
+            PC_COMPOSE_REL,
+            "--web.listen-address=127.0.0.1:9090",
+            "--web.listen-address=0.0.0.0:9090",
+        ),
+        "--web.listen-address=127.0.0.1:9090",
+    ),
+    "loki_binds_all": (
+        (
+            "docker/pc-hub/lgtm/loki-config.yaml",
+            "http_listen_address: 127.0.0.1",
+            "http_listen_address: 0.0.0.0",
+        ),
+        "http_listen_address: 127.0.0.1",
+    ),
+    "tempo_binds_all": (
+        (
+            "docker/pc-hub/lgtm/tempo-config.yaml",
+            "grpc_listen_address: 127.0.0.1",
+            "grpc_listen_address: 0.0.0.0",
+        ),
+        "grpc_listen_address: 127.0.0.1",
+    ),
+    "lgtm_collector_health_wide": (
+        (
+            "docker/pc-hub/lgtm/otelcol-config.yaml",
+            "endpoint: 127.0.0.1:13133",
+            "endpoint: 0.0.0.0:13133",
+        ),
+        "docker/pc-hub/lgtm/otelcol-config.yaml",
+    ),
+    "lgtm_collector_extra_receiver": (
+        (
+            "docker/pc-hub/lgtm/otelcol-config.yaml",
+            "  prometheus/collector:\n",
+            "  jaeger:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:14250\n  prometheus/collector:\n",
+        ),
+        "fingerprint",
+    ),
+    "guard_exits_early": (
+        ("docker/pc-hub/lgtm/guard.sh", "exit $((fail * 64))", "exit 0"),
+        "docker/pc-hub/lgtm/guard.sh",
+    ),
+    "entrypoint_early_exec": (
+        (
+            "docker/pc-hub/lgtm/entrypoint.sh",
+            "/otel-lgtm/entrypoint.sh &",
+            "exec /otel-lgtm/entrypoint.sh\n/otel-lgtm/entrypoint.sh &",
+        ),
+        "docker/pc-hub/lgtm/entrypoint.sh",
+    ),
+    "gate_extra_site": (
+        (
+            "docker/pc-hub/telemetry-gate.Caddyfile",
+            "http://:3000 {",
+            "http://:9090 {\n\treverse_proxy lgtm:9090\n}\n\nhttp://:3000 {",
+        ),
+        "telemetry-gate.Caddyfile",
+    ),
+    "gate_admin_open": (
+        (
+            "docker/pc-hub/telemetry-gate.Caddyfile",
+            "admin off",
+            "admin 0.0.0.0:2019",
+        ),
+        "telemetry-gate.Caddyfile",
+    ),
+    "telemetry_network_ipam_changed": (
+        (PC_COMPOSE_REL, "- subnet: 172.29.77.0/24", "- subnet: 172.29.78.0/24"),
+        "network `telemetry`",
+    ),
+    "telemetry_edge_internal": (
+        (
+            PC_COMPOSE_REL,
+            "  telemetry-edge:\n    driver: bridge\n",
+            "  telemetry-edge:\n    driver: bridge\n    internal: true\n",
+        ),
+        "network `telemetry-edge`",
+    ),
+    "top_level_secrets": (
+        (
+            PC_COMPOSE_REL,
+            "\nvolumes:\n",
+            "\nsecrets:\n  x:\n    file: ./x\n\nvolumes:\n",
+        ),
+        "top-level `secrets:`",
+    ),
+    "grafana_matcher_only_in_comment": (
+        (
+            CADDYFILE_REL,
+            "\t@grafana path /grafana /grafana/*\n",
+            "\t@grafana path /grafana*\n\t# @grafana path /grafana /grafana/*\n",
+        ),
+        "missing exact Caddy line",
+    ),
+    "caddy_token_only_in_comment": (
+        (CADDYFILE_REL, "\t\tmethod POST\n", "\t\t# method POST\n"),
+        "method POST",
+    ),
+    "grafana_prefix_glob": (
+        (CADDYFILE_REL, "@grafana path /grafana /grafana/*", "@grafana path /grafana*"),
+        "@grafana path /grafana /grafana/*",
+    ),
+    "bare_otel_denial_removed": (
+        (CADDYFILE_REL, "@telemetry_denied path /otel* ", "@telemetry_denied path "),
+        "@telemetry_denied path /otel*",
+    ),
+    "wrong_digest": (
+        (
+            PC_COMPOSE_REL,
+            "otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18",
+            "otel/opentelemetry-collector-contrib:0.166.0@sha256:3e19",
+        ),
+        "image must be exactly",
+    ),
+    "tag_only_image": (
+        (
+            PC_COMPOSE_REL,
+            "image: grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e",
+            "image: grafana/otel-lgtm:0.41.2",
+        ),
+        "image must be exactly",
+    ),
+    "wrong_project": (
+        (PC_COMPOSE_REL, "name: pc-hub\n", "name: other-hub\n"),
+        "Compose project must be `name: pc-hub`",
+    ),
+    "untrusted_config": (
+        (OTELCOL_CFG_REL, "limit_mib: 400", "limit_mib: 401"),
+        "config fingerprint",
+    ),
+    "new_open_port": (
+        (
+            PC_COMPOSE_REL,
+            "      - 127.0.0.1:14318:4318\n",
+            "      - 127.0.0.1:14318:4318\n      - 127.0.0.1:14317:4317\n",
+        ),
+        "telemetry-gate` ports must be exactly",
+    ),
+    "wildcard_bind": (
+        (PC_COMPOSE_REL, "      - 127.0.0.1:13000:3000", "      - 0.0.0.0:13000:3000"),
+        "must stay on 127.0.0.1",
+    ),
+    "changed_network": (
+        (
+            PC_COMPOSE_REL,
+            "      telemetry:\n        ipv4_address: 172.29.77.11\n",
+            "      telemetry:\n        ipv4_address: 172.29.77.11\n      searxng-net:\n",
+        ),
+        "otelcol` networks must be exactly",
+    ),
+    "host_network": (
+        (
+            PC_COMPOSE_REL,
+            "    container_name: pc-hub-otelcol\n",
+            "    container_name: pc-hub-otelcol\n    network_mode: host\n",
+        ),
+        "network_mode must be",
+    ),
+    "profile_removed": (
+        (PC_COMPOSE_REL, "    profiles: [telemetry]\n", ""),
+        "must be gated by `profiles: [telemetry]`",
+    ),
+    "command_override": (
+        (
+            PC_COMPOSE_REL,
+            "command: [--config=/etc/otelcol/config.yaml]",
+            "command: [--config=/tmp/other.yaml]",
+        ),
+        "command must be",
+    ),
+    "anonymous_grafana": (
+        (
+            PC_COMPOSE_REL,
+            "GF_AUTH_ANONYMOUS_ENABLED: 'false'",
+            "GF_AUTH_ANONYMOUS_ENABLED: 'true'",
+        ),
+        "GF_AUTH_ANONYMOUS_ENABLED: 'false'",
+    ),
+    "backend_egress": (
+        (
+            PC_COMPOSE_REL,
+            "    driver: bridge\n    internal: true\n",
+            "    driver: bridge\n",
+        ),
+        "internal bridge",
+    ),
+    "extra_unmasked_sink": (
+        (
+            OTELCOL_CFG_REL,
+            "exporters:\n  otlp_http/lgtm:\n",
+            "exporters:\n  debug/raw:\n    verbosity: detailed\n  otlp_http/lgtm:\n",
+        ),
+        "exporters must be exactly",
+    ),
+    "masking_skipped": (
+        (
+            OTELCOL_CFG_REL,
+            "processors: [memory_limiter, redaction/secrets, transform/secrets, filter/unmaskable, batch]",
+            "processors: [memory_limiter, batch]",
+        ),
+        "must start with memory_limiter, redaction/secrets, transform/secrets, filter/unmaskable",
+    ),
+    "otel_in_other_service": (
+        (
+            PC_COMPOSE_REL,
+            "    image: valkey/valkey:8.1.4-alpine",
+            "    labels: [grafana/alloy]\n    image: valkey/valkey:8.1.4-alpine",
+        ),
+        "service `valkey`",
+    ),
+    "mac_compose_otel": (
+        (
+            MAC_COMPOSE_REL,
+            "services:\n",
+            "services:\n  otelcol:\n    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f\n",
+        ),
+        "docker/mac-agent/compose.yaml: forbidden Tier-0 B1",
+    ),
+    "beszel_auth_regression": (
+        (
+            PC_COMPOSE_REL,
+            "TRUSTED_AUTH_HEADER: Tailscale-User-Login",
+            "TRUSTED_AUTH_HEADER: X-Other",
+        ),
+        "TRUSTED_AUTH_HEADER",
+    ),
+    "otel_route_widened": (
+        (
+            CADDYFILE_REL,
+            "path /otel/v1/logs /otel/v1/metrics /otel/v1/traces",
+            "path /otel/*",
+        ),
+        "path /otel/v1/logs",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(B2_DRIFT_CASES))
+def test_b2_allowlist_drift_fixtures_fail(tmp_path: Path, case: str) -> None:
+    root = tmp_path / case
+    _seed_minimal_hub_repo(root)
+    assert validate_pc_hub_repo(root).ok is True
+    mutation, expected = B2_DRIFT_CASES[case]
+    if mutation is None:
+        _remove_service(root, "lgtm")
+    else:
+        _mutate(root, *mutation)
+    out = validate_pc_hub_repo(root)
+    assert out.ok is False, case
+    joined = "\n".join(out.violations)
+    assert expected in joined, joined
+
+
+def test_b1_default_profile_has_zero_otel_and_scrutiny_stays_outside_compose(
+    tmp_path: Path,
+) -> None:
+    compose_text = (REPO_ROOT / PC_COMPOSE_REL).read_text(encoding="utf-8")
+    # All four telemetry services are profile-gated, so a plain `docker compose up` stays B1.
+    assert compose_text.count("    profiles: [telemetry]\n") == 4
+    # #282 runs Scrutiny as a systemd-managed `docker run` (assets/pc/scrutiny.service), outside this
+    # Compose file, so the validator never sees it. Inside Compose it would be an unreviewed service.
+    assert "scrutiny" not in compose_text
+    root = tmp_path / "scrutiny"
+    _seed_minimal_hub_repo(root)
+    _mutate(
+        root,
+        PC_COMPOSE_REL,
+        "\nnetworks:\n",
+        "\n  scrutiny:\n    image: ghcr.io/analogj/scrutiny:v0.8.1-omnibus@sha256:"
+        + "a" * 64
+        + "\n\nnetworks:\n",
+    )
+    out = validate_pc_hub_repo(root)
+    assert [
+        v for v in out.violations if "service `scrutiny` is not in the reviewed" in v
+    ]
+    assert not [v for v in out.violations if "OTel" in v], out.violations
+
+
+def test_otelcol_config_is_rendered_from_reviewed_subset() -> None:
+    import yaml
+
+    rendered = render_otelcol_config(REPO_ROOT)
+    committed = (REPO_ROOT / OTELCOL_CFG_REL).read_text(encoding="utf-8")
+    # The committed file is the render after `hk fix -S ryl-format`, so compare the YAML documents.
+    assert yaml.safe_load(rendered) == yaml.safe_load(committed), (
+        "regenerate docker/pc-hub/otelcol/config.yaml with render_otelcol_config(), then hk fix -S ryl-format"
+    )
+    import hashlib
+
+    assert hashlib.sha256(committed.encode()).hexdigest() == OTELCOL_CONFIG_SHA256
+    subset = json.loads(
+        (REPO_ROOT / "docker/pc-hub/otelcol/gitleaks-subset.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert subset["commit"] == "83d9cd684c87d95d656c1458ef04895a7f1cbd8e"
+    assert subset["version"] == "v8.30.1"
+    notice = (REPO_ROOT / "docker/pc-hub/otelcol/NOTICE").read_text(encoding="utf-8")
+    assert "MIT License" in notice and subset["commit"] in notice
+    rules_md = (REPO_ROOT / "docker/pc-hub/otelcol/RULES.md").read_text(
+        encoding="utf-8"
+    )
+    for rule in subset["rules"]:
+        assert f"`{rule['id']}`" in rules_md
+
+
+def _ts_probe(
+    *, funnel: dict | None = None, serve: dict | None = None, **overrides: object
+) -> dict:
+    """A healthy `tailscale serve/funnel status --json` pair, with per-test overrides."""
+    serve_doc = serve or {
+        "TCP": {"443": {"HTTPS": True}},
+        "Web": {
+            "pc.example.ts.net:443": {
+                "Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}
+            }
+        },
+    }
+    funnel_doc = funnel if funnel is not None else {}
+    probe: dict = {
+        "serve_rc": 0,
+        "serve_json": json.dumps(serve_doc),
+        "funnel_rc": 0,
+        "funnel_json": json.dumps(funnel_doc),
+    }
+    probe.update(overrides)
+    return probe
+
+
+def test_check_tailscale_exposure_fails_closed_on_funnel_and_unknown_state() -> None:
+    from pc_hub.config import check_tailscale_exposure
+
+    assert check_tailscale_exposure(_ts_probe()) == []
+    assert (
+        check_tailscale_exposure(
+            _ts_probe(funnel={"AllowFunnel": {"pc.example.ts.net:443": False}})
+        )
+        == []
+    )
+    on = check_tailscale_exposure(
+        _ts_probe(funnel={"AllowFunnel": {"pc.example.ts.net:443": True}})
+    )
+    assert on and "Funnel is ON" in on[0]
+    # The serve JSON carries AllowFunnel too; either document turning it on fails.
+    assert check_tailscale_exposure(
+        _ts_probe(
+            serve={
+                "AllowFunnel": {"pc.example.ts.net:443": True},
+                "Web": {
+                    "pc.example.ts.net:443": {
+                        "Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}
+                    }
+                },
+            }
+        )
+    )
+    for bad in (
+        _ts_probe(funnel_rc=1),
+        _ts_probe(serve_rc=1),
+        _ts_probe(funnel_json="not json"),
+        _ts_probe(serve_json="[]"),
+        _ts_probe(funnel={"AllowFunnel": {"h:443": "maybe"}}),
+        _ts_probe(funnel={"AllowFunnel": ["h:443"]}),
+        _ts_probe(funnel_json=""),
+        _ts_probe(serve_rc=False),
+        _ts_probe(serve_rc="0"),
+        _ts_probe(serve={"Web": {}}),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}}
+                },
+                "TCP": {"22": {"TCPForward": "127.0.0.1:22"}},
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}}
+                },
+                "Foreground": {
+                    "sess": {
+                        "AllowFunnel": {"h:443": True},
+                        "Web": {
+                            "h:443": {
+                                "Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}
+                            }
+                        },
+                    }
+                },
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {
+                        "Handlers": {
+                            "/": {"Proxy": "http://127.0.0.1:8880"},
+                            "/x": {"Proxy": "http://127.0.0.1:3000"},
+                        }
+                    }
+                }
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}
+                }
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {
+                        "Handlers": {
+                            "/": {"Proxy": "http://127.0.0.1:8880"},
+                            "/f": {"Path": "/etc"},
+                        }
+                    }
+                }
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {
+                        "Handlers": {
+                            "/": {"Proxy": "http://127.0.0.1:8880"},
+                            "/t": {"Text": "hello"},
+                        }
+                    }
+                }
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}}
+                },
+                "Foreground": {"sess": {"AllowFunnel": {"h:443": "yes"}}},
+            }
+        ),
+        _ts_probe(
+            funnel={
+                "Foreground": {"sess": {"TCP": {"22": {"TCPForward": "127.0.0.1:22"}}}}
+            }
+        ),
+        _ts_probe(funnel={"Services": {"svc:x": {"TCP": {"443": {"HTTPS": True}}}}}),
+        _ts_probe(serve={"Web": ["not", "a", "dict"]}),
+        _ts_probe(funnel={"Web": {"h:443": {"Handlers": "x"}}}),
+        _ts_probe(funnel={"TCP": {"22": "forward"}}),
+        _ts_probe(funnel={"Foreground": {"sess": {"AllowFunnel": ["h:443"]}}}),
+        _ts_probe(funnel={"Foreground": {"sess": "x"}}),
+        _ts_probe(
+            funnel={"Web": {"h:443": {"Handlers": {"/r": {"Redirect": "http://x"}}}}}
+        ),
+    ):
+        assert check_tailscale_exposure(bad), bad
+    assert check_tailscale_exposure(None)
+    assert check_tailscale_exposure(cast("Any", "nope"))
+
+
+def test_otelcol_coverage_matrix_names_every_replay_field_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RULES.md lists a replay case for each masked field, and the config uses explicit contexts."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tests" / "fixtures" / "otel"))
+
+    mask_cases = importlib.import_module("mask_cases")
+    rules_md = (REPO_ROOT / "docker/pc-hub/otelcol/RULES.md").read_text(
+        encoding="utf-8"
+    )
+    cases, _ = mask_cases.build_cases("j")
+    field_ids = [c.cid for c in cases if "collide" not in c.cid and c.cid != "t-links"]
+    assert len(field_ids) >= 40
+    # A case id appears in the matrix as `<suffix>` (shared fields: signal letter dropped) or in full.
+    missing = [
+        cid
+        for cid in field_ids
+        if f"`{cid}`" not in rules_md and f"`{cid[2:]}`" not in rules_md
+    ]
+    assert missing == [], missing
+    committed = (REPO_ROOT / OTELCOL_CFG_REL).read_text(encoding="utf-8")
+    import yaml
+
+    doc = yaml.safe_load(committed)
+    for key, contexts in (
+        ("trace_statements", {"resource", "scope", "span", "spanevent"}),
+        ("log_statements", {"resource", "scope", "log"}),
+        ("metric_statements", {"resource", "scope", "metric", "datapoint", "exemplar"}),
+    ):
+        blocks = doc["processors"]["transform/secrets"][key]
+        assert {b["context"] for b in blocks} == contexts, key
+
+
+def test_combined_doctor_verdict_fails_when_offline_fails_but_live_passes(
+    tmp_path: Path,
+) -> None:
+    good = validate_pc_hub_repo(REPO_ROOT)
+    root = tmp_path / "bad"
+    _seed_minimal_hub_repo(root)
+    _mutate(root, PC_COMPOSE_REL, "    profiles: [telemetry]\n", "")
+    bad = validate_pc_hub_repo(root)
+    live_ok = {"ok": True, "errors": [], "tailscale": _ts_probe()}
+    live_bad = {"ok": False, "errors": ["forbidden running container: x"]}
+    assert combine_hub_verdict(good, live_ok)["ok"] is True
+    verdict = combine_hub_verdict(bad, live_ok)
+    assert (
+        verdict["ok"] is False
+        and verdict["live"]["ok"] is True
+        and verdict["offline"]["violations"]
+    )
+    assert combine_hub_verdict(good, live_bad)["ok"] is False
+    assert combine_hub_verdict(good, {})["ok"] is False
+    # A live report with no Serve/Funnel probe is an unknown state, which fails closed.
+    assert combine_hub_verdict(good, {"ok": True, "errors": []})["ok"] is False
+    doctor_text = (HUB_TASKS_DIR / "doctor").read_text(encoding="utf-8")
+    assert "combine_hub_verdict" in doctor_text
+    assert "LIVE_TELEMETRY_CONTAINERS" in doctor_text
+    assert LIVE_TELEMETRY_CONTAINERS == {
+        "pc-hub-otelcol": OTELCOL_IMAGE,
+        "pc-hub-lgtm": LGTM_IMAGE,
+        "pc-hub-telemetry-gate": CADDY_IMAGE,
+        "pc-hub-telemetry-guard": CADDY_IMAGE,
+    }
+    # Exact match, not a prefix: a suffixed reference must not pass the live allowlist.
+    assert "image != allowed[name]" in doctor_text
+    assert "startswith(allowed" not in doctor_text
+    # The live probe runs on pc; compile it here and pin the B2 runtime checks it must make.
+    remote_src = doctor_text.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    compile(remote_src, "hub-doctor-live", "exec")
+    for probe in (
+        "publishes beyond loopback",
+        "ingest with {label} expected 401",
+        "must refuse GET",
+        "/grafana/ without Tailscale-User-Login expected 401",
+        "default admin/admin credential expected 401",
+    ):
+        assert probe in remote_src
+
+
+def test_hub_up_packaging_resolves_every_staged_file(tmp_path: Path) -> None:
+    assert missing_stack_files(REPO_ROOT) == []
+    compose_text = (REPO_ROOT / PC_COMPOSE_REL).read_text(encoding="utf-8")
+    for rel in PC_HUB_STACK_FILES:
+        if rel not in ("compose.yaml", "Caddyfile", "Caddyfile.b1"):
+            assert f"./{rel}:" in compose_text, rel
+    root = tmp_path / "pkg"
+    _seed_minimal_hub_repo(root)
+    shutil.rmtree(root / "docker/pc-hub/lgtm/dashboards")
+    assert "lgtm/dashboards" in missing_stack_files(root)
+    up_text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
+    assert 'tar -C "${repo_root}/docker/pc-hub" -cf - "${stack_files[@]}"' in up_text
+    # #285 D7: secrets come from Doppler through fnox on pc (hub:telemetry), never minted or written to .env.
+    assert 'ensure_hex_secret "PC_HUB_OTEL' not in up_text
+    assert 'ensure_hex_secret "PC_HUB_GRAFANA' not in up_text
+    assert "fnox" not in up_text
+    telemetry_text = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")
+    assert " exec --" in telemetry_text and "config.pc.toml" in telemetry_text
+    assert "PC_HUB_OTEL_INGEST_TOKEN" in telemetry_text
+    assert "COMPOSE_PROFILES='${" not in up_text  # no profile variable drives hub:up
+    # A plain hub:up never flips the mode: no explicit telemetry stop, mode read from the active Caddyfile.
+    assert "stop telemetry-gate" not in up_text
+    assert 'remote_lifecycle mode "${state_dir}"' in up_text
+    env_clean = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("usage_") and k != "container"
+    }
+    env_clean["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin"
+    res = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "up")],
+        env={**env_clean, "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Mode is preserved" in res.stdout
+    assert "otelcol/config.yaml" in res.stdout
+    assert "releases/<id>" in res.stdout
+    refused = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "up")],
+        env={**env_clean, "usage_telemetry": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert refused.returncode == 1
+    assert "hub:telemetry --mode b2" in refused.stderr
+    for mode, marker in (
+        ("b2", "restores B1 automatically"),
+        ("b1", "lgtm_data and the secrets stay"),
+    ):
+        dry = subprocess.run(
+            ["bash", str(HUB_TASKS_DIR / "telemetry")],
+            env={**env_clean, "usage_dry_run": "true", "usage_mode": mode},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "DRY-RUN hub:telemetry" in dry.stdout
+        assert marker in dry.stdout
+        assert "no compose up --remove-orphans" in dry.stdout
+
+
+def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
+    tmp_path: Path,
+) -> None:
+    up_text = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")
+    fetch = up_text.split("\t'for v in", 1)[1].split("\n\t\tdone'", 1)[0]
+    script = "for v in" + fetch + "\ndone"
+    # The fetch runs before the activation, and no compose `up --remove-orphans` runs for a mode switch.
+    assert "--remove-orphans" not in up_text.replace(
+        "no compose up --remove-orphans", ""
+    )
+    assert up_text.index("fnox --non-interactive") < up_text.index(
+        'remote_lifecycle activate-b2 "${state_dir}"'
+    )
+    # The values only exist in the fnox child environment; the task writes paths and ids to .env, never values.
+    assert "PC_HUB_SECRETS_DIR=%s" in up_text
+    env_writes = [
+        ln for ln in up_text.splitlines() if ".env.new" in ln and "printf" in ln
+    ]
+    assert env_writes and not any("${value}" in ln for ln in env_writes)
+    # (env key, file name, fill, length): values are built, never literal, so no leak scanner trips.
+    spec = (
+        ("PC_HUB_OTEL_INGEST_TOKEN", "otel_ingest_token", "a1", 32),
+        ("PC_HUB_GRAFANA_ADMIN_PASSWORD", "grafana_admin_password", "b2", 24),
+        ("PC_HUB_GRAFANA_VIEWER_PASSWORD", "grafana_viewer_password", "c3", 24),
+    )
+    names = {key: fill * n for key, _f, fill, n in spec}
+    files = {key: file for key, file, _fill, _n in spec}
+    admin, viewer = spec[1][0], spec[2][0]
+    cases = {
+        "good": (names, 0),
+        "missing_token": ({k: v for k, v in names.items() if "INGEST" not in k}, 1),
+        "empty_viewer": (dict(names, **{viewer: ""}), 1),
+        "short_admin": (dict(names, **{admin: "x" * 31}), 1),
+        "placeholder": (dict(names, **{admin: "fnox-placeholder-" + "z" * 20}), 1),
+    }
+    for name, (env_values, want) in cases.items():
+        secrets = tmp_path / name / "secrets"
+        res = subprocess.run(
+            ["/bin/bash", "-euo", "pipefail", "-c", script],
+            env={"SECRETS_DIR": str(secrets), "PATH": "/usr/bin:/bin", **env_values},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == want, (name, res.stderr)
+        # Refusals name the key, never the value.
+        assert not any(v and v in res.stderr + res.stdout for v in names.values())
+        if want:
+            assert "refusing B2" in res.stderr
+        else:
+            assert oct(secrets.stat().st_mode & 0o777) == "0o700"
+            for key, file in files.items():
+                path = secrets / file
+                assert path.read_text(encoding="utf-8") == names[key]
+                assert oct(path.stat().st_mode & 0o777) == "0o400"
+    # A rotated value rewrites the same inode (bind mounts follow it) and flags a restart.
+    secrets = tmp_path / "good" / "secrets"
+    inode = (secrets / "otel_ingest_token").stat().st_ino
+    rotated = dict(names, **{spec[0][0]: "d4" * 32})
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script],
+        env={"SECRETS_DIR": str(secrets), "PATH": "/usr/bin:/bin", **rotated},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert (secrets / "otel_ingest_token").read_text(encoding="utf-8") == "d4" * 32
+    assert (secrets / "otel_ingest_token").stat().st_ino == inode
+    assert (secrets / ".rotated").exists()
+
+
+def _docker_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """conftest isolates HOME; point the Docker CLI back at the real config (contexts, plugins)."""
+    import pwd
+
+    env = {**os.environ, **(extra or {})}
+    real_cfg = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".docker"
+    if "DOCKER_CONFIG" not in env and real_cfg.is_dir():
+        env["DOCKER_CONFIG"] = str(real_cfg)
+    return env
+
+
+def _docker(
+    *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["docker", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_docker_env(env),
+        timeout=600,
+    )
+
+
+def _otelcol_validate(
+    cfg: Path, token: str | None, tmp_dir: Path
+) -> subprocess.CompletedProcess[str]:
+    """Validate a collector config; `token` is mounted as the ingest token file (None = no file)."""
+    mounts: list[str] = []
+    if token is not None:
+        token_file = tmp_dir / "otel_ingest_token"
+        token_file.unlink(missing_ok=True)
+        token_file.write_text(token, encoding="utf-8")
+        token_file.chmod(0o444)
+        mounts = ["-v", f"{token_file}:/run/secrets/otel_ingest_token:ro"]
+    return _docker(
+        "run",
+        "--rm",
+        *mounts,
+        "-v",
+        f"{cfg}:/etc/otelcol/config.yaml:ro",
+        OTELCOL_IMAGE,
+        "validate",
+        "--config=/etc/otelcol/config.yaml",
+    )
+
+
+@needs_docker
+def test_pinned_images_validate_packaged_inputs(tmp_path: Path) -> None:
+    token = "fixture" + "-ingest-" + "token"
+    stack = REPO_ROOT / "docker" / "pc-hub"
+    for profile, expected in (("", {"otelcol", "lgtm"}), ("telemetry", set())):
+        res = _docker(
+            "compose",
+            "-f",
+            str(stack / "compose.yaml"),
+            "config",
+            "--services",
+            env={
+                "COMPOSE_PROFILES": profile,
+                "PC_HUB_GRAFANA_ADMIN_PASSWORD": "fixture" + "-pw",
+                "PC_HUB_OTEL_INGEST_TOKEN": "fixture" + "-token",
+            },
+        )
+        assert res.returncode == 0, res.stderr
+        services = set(res.stdout.split())
+        assert (services & {"otelcol", "lgtm"}) == ({"otelcol", "lgtm"} - expected)
+    # CI parity: repo-wide `docker compose config --quiet` runs with no pc secrets set.
+    no_env = _docker("compose", "-f", str(stack / "compose.yaml"), "config", "--quiet")
+    assert no_env.returncode == 0, no_env.stderr
+    caddy_img = next(
+        line.split("image:", 1)[1].strip()
+        for line in (stack / "compose.yaml").read_text(encoding="utf-8").splitlines()
+        if "image: caddy:" in line
+    )
+    caddy = _docker(
+        "run",
+        "--rm",
+        "-v",
+        f"{stack / 'Caddyfile'}:/etc/caddy/Caddyfile:ro",
+        caddy_img,
+        "caddy",
+        "validate",
+        "--config",
+        "/etc/caddy/Caddyfile",
+        "--adapter",
+        "caddyfile",
+    )
+    assert caddy.returncode == 0, caddy.stderr[-500:]
+    good = _otelcol_validate(stack / "otelcol" / "config.yaml", token, tmp_path)
+    assert good.returncode == 0, good.stderr[-500:]
+    # `validate` does not read the token file: a missing or empty file fails closed at start
+    # (telemetry-guard + the lgtm_boot fixture), not at config validation.
+    base = (stack / "otelcol" / "config.yaml").read_text(encoding="utf-8")
+    bad_regex = tmp_path / "bad-regex.yaml"
+    regex_line = "      - ghp_[0-9a-zA-Z]{36}\n"
+    assert regex_line in base
+    bad_regex.write_text(
+        base.replace(regex_line, "      - ghp_[0-9a-zA-Z{36}\n", 1),
+        encoding="utf-8",
+    )
+    res = _otelcol_validate(bad_regex, token, tmp_path)
+    assert res.returncode != 0 and "error parsing regexp" in res.stderr
+    bad_endpoint = tmp_path / "bad-endpoint.yaml"
+    bad_endpoint.write_text(
+        base.replace(
+            "endpoint: http://lgtm:4318", 'endpoint: "http://lgtm:4318:bad"', 1
+        ),
+        encoding="utf-8",
+    )
+    res = _otelcol_validate(bad_endpoint, token, tmp_path)
+    assert res.returncode != 0 and "endpoint must be a valid URL" in res.stderr
+
+
+@needs_docker
+def test_three_signal_replay_masks_every_addressable_surface() -> None:
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(REPO_ROOT / "tests" / "fixtures" / "otel" / "replay.py"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+        env=_docker_env(),
+    )
+    report = json.loads(res.stdout)
+    assert all(report["checks"].values()), report["checks"]
+    assert report["ok"] is True and res.returncode == 0
+    assert report["unexpected"] == [], report["unexpected"]
+    # Every case, per field and per ingress variant (json `j`, protobuf `p`), has an explicit verdict:
+    # the masked value and the retained controls are present, or the record was dropped on purpose.
+    verdicts = report["fields"]
+    bad = {
+        k: v for k, v in verdicts.items() if v not in ("masked", "retained", "dropped")
+    }
+    assert bad == {}, {k: report["details"].get(k) for k in bad}
+    sys.path.insert(0, str(REPO_ROOT / "tests" / "fixtures" / "otel"))
+    mask_cases = importlib.import_module("mask_cases")
+
+    for variant in ("j", "p"):
+        cases, _ = mask_cases.build_cases(variant)
+        for case in cases:
+            for exp in case.records:
+                key = f"{variant}.{case.cid}" + (
+                    ""
+                    if exp.tag == f"{variant}-{case.cid}"
+                    else "#" + exp.tag.rsplit("-", 1)[-1]
+                )
+                want = "dropped" if exp.policy == "drop" else None
+                assert key in verdicts, key
+                if want:
+                    assert verdicts[key] == want, key
+                elif exp.tag.endswith("sibling"):
+                    assert verdicts[key] == "retained", key
+                else:
+                    assert verdicts[key] == "masked", key
+    # Policy drops are counted exactly, and every request answered 200 (a drop is not a failed request).
+    reasons = sorted(d.rsplit(":", 1)[1] for d in report["policy_drops"])
+    assert reasons.count("span-links") == 2 and reasons.count("key-collision") == 28, (
+        reasons
+    )
+    assert report["counts"]["policy_drops"] == len(reasons) == 30
+    assert set(report["statuses"].values()) == {200}
+    assert report["counts"]["cases"] == 2 * len(mask_cases.build_cases("j")[0])
+    # No vacuous pass: every masking case (except the secret-free dotted/nested collision shape)
+    # expects the mask marker somewhere in its stored record.
+    for variant in ("j", "p"):
+        cases, sec = mask_cases.build_cases(variant)
+        for case in cases:
+            for exp in case.records:
+                if exp.policy != "mask" or "dotted-nested" in case.cid:
+                    continue
+                if exp.tag.endswith("sibling"):
+                    continue
+                stored = json.dumps(mask_cases.expected(exp.signal, exp.spec, sec))
+                assert mask_cases.MARKER in stored or case.cid.endswith(
+                    "collide-exemplar-keys"
+                ), case.cid
+
+
+@needs_docker
+def test_transform_error_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tests" / "fixtures" / "otel"))
+
+    replay = importlib.import_module("replay")
+
+    broken = tmp_path / "broken.yaml"
+    base = (REPO_ROOT / OTELCOL_CFG_REL).read_text(encoding="utf-8")
+    anchor = "      - context: log\n        statements:\n"
+    assert anchor in base
+    # An OTTL map literal cannot hold a slice: this statement errors at runtime on list bodies.
+    broken.write_text(
+        base.replace(
+            anchor,
+            anchor
+            + "          - 'set(log.body, {\"items\": log.body}) where IsList(log.body)'\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    tag = f"pchub-terr-{os.getpid()}"
+    env = _docker_env()
+    if env.get("DOCKER_CONFIG"):
+        monkeypatch.setenv("DOCKER_CONFIG", env["DOCKER_CONFIG"])
+    try:
+        replay.docker("network", "create", tag)
+        replay.start_collector(
+            tag,
+            "sink",
+            replay.FIXTURES / "sink-config.yaml",
+            "--network-alias",
+            "lgtm",
+            "--tmpfs",
+            "/out",
+        )
+        replay.start_collector(
+            tag,
+            "front",
+            broken,
+            "-p",
+            "127.0.0.1::4318",
+            "-v",
+            f"{replay.token_file(tmp_path)}:/run/secrets/otel_ingest_token:ro",
+        )
+        port = replay.published_port(f"{tag}-front", 4318)
+        replay.wait_ready(port, replay.TOKEN)
+        payload = replay.logs_payload(replay.surfaces("t"), time.time_ns())
+        status = replay.post(port, "/v1/logs", json.dumps(payload).encode())
+        logs = replay.docker("logs", f"{tag}-front", check=False)
+        diagnostics = logs.stdout + logs.stderr
+    finally:
+        replay.docker("rm", "-f", f"{tag}-front", f"{tag}-sink", check=False)
+        replay.docker("network", "rm", tag, check=False)
+    # error_mode: propagate refuses the whole request (distinct from 400/401/413) ...
+    assert status == 503
+    assert "failed processing logs" in diagnostics
+    # ... and the diagnostic names the statement, never the payload values.
+    assert not any(
+        replay.probe(raw) in diagnostics for raw in replay.surfaces("t").values()
+    )
+
+
+@needs_docker
+def test_lgtm_boots_with_committed_settings() -> None:
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(REPO_ROOT / "tests" / "fixtures" / "otel" / "lgtm_boot.py"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+        env=_docker_env(),
+    )
+    report = json.loads(res.stdout)
+    assert report["ok"] is True, report
+    assert (
+        report["prometheus_value"] == 5
+        and report["prometheus_value_after_restart"] == 5
+    )

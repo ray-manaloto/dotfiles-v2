@@ -11,7 +11,8 @@ services:
     environment:
       PC_HUB_CADDY_PORT: ${PC_HUB_CADDY_PORT:-8880}
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Active front-door Caddyfile (B1 or B2), swapped by hub:telemetry; `admin off` means a restart reloads it.
+      - ${PC_HUB_STATE_DIR:-./state}/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -118,9 +119,169 @@ services:
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
       - searxng_cache:/var/cache/searxng
 
+  # Telemetry B2 (dotfiles-v2 #285). Opt-in: the `telemetry` profile keeps B1 (zero OTel) the default;
+  # B2 runs only with COMPOSE_PROFILES=telemetry. Allowlist enforced by lib/pc_hub/config.py.
+  #
+  # Boundary (owner decision D7, #285 wave 1b): credentials are files from Doppler (fetched on pc through fnox
+  # into ${PC_HUB_SECRETS_DIR}, 0400), never env, dotenv or command arguments. otelcol and lgtm sit only on the
+  # `telemetry` network, which is internal (no egress) with a fixed subnet; their only inbound path is
+  # `telemetry-gate`, which alone publishes loopback ports. Inside lgtm every backend (Loki, Tempo, Prometheus,
+  # Pyroscope, the collector health check) listens on 127.0.0.1; the one non-loopback listeners are Grafana
+  # (login required) and the OTLP hop that only the front collector uses.
+  telemetry-guard:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: pc-hub-telemetry-guard
+    profiles: [telemetry]
+    platform: linux/amd64
+    restart: 'no'
+    network_mode: none
+    user: ${PC_HUB_UID:-1000}:${PC_HUB_GID:-1000}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: [/bin/sh, /usr/local/bin/guard.sh]
+    command: [/run/pc-hub-secrets/otel_ingest_token, /run/pc-hub-secrets/grafana_admin_password, /run/pc-hub-secrets/grafana_viewer_password]
+    volumes:
+      - ./lgtm/guard.sh:/usr/local/bin/guard.sh:ro
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token
+        target: /run/pc-hub-secrets/otel_ingest_token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/grafana_admin_password
+        target: /run/pc-hub-secrets/grafana_admin_password
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/grafana_viewer_password
+        target: /run/pc-hub-secrets/grafana_viewer_password
+        read_only: true
+        bind:
+          create_host_path: false
+
+  otelcol:
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    container_name: pc-hub-otelcol
+    profiles: [telemetry]
+    platform: linux/amd64
+    restart: unless-stopped
+    user: ${PC_HUB_UID:-1000}:${PC_HUB_GID:-1000}
+    command: [--config=/etc/otelcol/config.yaml]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    networks:
+      telemetry:
+        ipv4_address: 172.29.77.11
+    depends_on:
+      telemetry-guard:
+        condition: service_completed_successfully
+      lgtm:
+        condition: service_started
+    volumes:
+      - ./otelcol/config.yaml:/etc/otelcol/config.yaml:ro
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token
+        target: /run/secrets/otel_ingest_token
+        read_only: true
+        bind:
+          create_host_path: false
+
+  lgtm:
+    image: grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e
+    container_name: pc-hub-lgtm
+    # The reviewed wrapper reads the admin and viewer password files, refuses to start (exit 64) on a missing,
+    # short, default or reused value, rotates an existing Grafana database, pins the viewer account to the Viewer role,
+    # and supervises the image entrypoint (stopping the container if the pin fails). The image ignores Grafana *__FILE variables, hence the wrapper.
+    entrypoint: [/bin/bash, /usr/local/bin/pc-hub-lgtm-entrypoint.sh]
+    profiles: [telemetry]
+    platform: linux/amd64
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    mem_limit: 3g
+    networks:
+      telemetry:
+        ipv4_address: 172.29.77.10
+    depends_on:
+      telemetry-guard:
+        condition: service_completed_successfully
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_AUTH_DISABLE_LOGIN_FORM: 'false'
+      GF_SERVER_ROOT_URL: https://${PC_HUB_TS_HOST:-pc-hub.invalid}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: 'true'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_NEWS_NEWS_FEED_ENABLED: 'false'
+      GF_PLUGINS_PREINSTALL_DISABLED: 'true'
+      PC_HUB_LGTM_HOP_ADDR: 172.29.77.10
+      PROMETHEUS_EXTRA_ARGS: --web.listen-address=127.0.0.1:9090 --storage.tsdb.retention.time=30d --storage.tsdb.retention.size=8GB
+    volumes:
+      - ${PC_HUB_STATE_DIR:-./state}/lgtm_data:/data
+      - ./lgtm/entrypoint.sh:/usr/local/bin/pc-hub-lgtm-entrypoint.sh:ro
+      - ./lgtm/otelcol-config.yaml:/otel-lgtm/otelcol-config.yaml:ro
+      - ./lgtm/pyroscope-config.yaml:/otel-lgtm/pyroscope-config.yaml:ro
+      - ./lgtm/loki-config.yaml:/otel-lgtm/loki-config.yaml:ro
+      - ./lgtm/tempo-config.yaml:/otel-lgtm/tempo-config.yaml:ro
+      - ./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro
+      - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/grafana_admin_password
+        target: /run/pc-hub-secrets/grafana_admin_password
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/grafana_viewer_password
+        target: /run/pc-hub-secrets/grafana_viewer_password
+        read_only: true
+        bind:
+          create_host_path: false
+
+  # The only telemetry service on a routable network and the only publisher of host ports (loopback only).
+  # It forwards Caddy's /otel hop to the front collector and /grafana to Grafana across the internal network.
+  telemetry-gate:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: pc-hub-telemetry-gate
+    profiles: [telemetry]
+    platform: linux/amd64
+    restart: unless-stopped
+    command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    tmpfs: [/data, /config]
+    networks:
+      - telemetry
+      - telemetry-edge
+    ports:
+      - 127.0.0.1:14318:4318
+      - 127.0.0.1:13000:3000
+    depends_on:
+      otelcol:
+        condition: service_started
+      lgtm:
+        condition: service_started
+    volumes:
+      - ./telemetry-gate.Caddyfile:/etc/caddy/Caddyfile:ro
+
 networks:
   searxng-net:
     driver: bridge
+  telemetry-edge:
+    driver: bridge
+  telemetry:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.77.0/24
 
 volumes:
   caddy_data:

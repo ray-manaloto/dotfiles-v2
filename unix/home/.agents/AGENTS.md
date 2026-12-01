@@ -75,7 +75,9 @@ hosts, Linux containers, and macOS VMs.
   or permission failure first rather than ignoring or bypassing it. Run every
   research route first, then ask the owner decisions interactively (the harness
   question tool, never the reverse): recommended option first, concise
-  pros/cons, and only what research cannot settle. The canonical eight routes
+  pros/cons, and only what research cannot settle. Before any owner question,
+  search the repo's `docs/decisions/decisions-log.md` and cite the D-id instead
+  of re-asking. The canonical eight routes
   and their `Research checked:` form are in `docs/pr-shipping-protocol.md`
   (Stage 1); per route: `local` (`git grep` / `rg --hidden`), `history`
   (`agentsview-finding-history` skill), `openwiki` (`openwiki_search` MCP),

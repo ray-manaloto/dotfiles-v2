@@ -1,0 +1,27 @@
+# Offline replay sink (dotfiles-v2 #285 wave 1a): stands in for grafana/otel-lgtm at `lgtm:4318`
+# and writes everything the pc Hub collector exports to /out/sink.jsonl. Test-only; never deployed.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  file:
+    path: /out/sink.jsonl
+    flush_interval: 200ms
+
+service:
+  telemetry:
+    logs:
+      level: warn
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [file]
+    metrics:
+      receivers: [otlp]
+      exporters: [file]
+    logs:
+      receivers: [otlp]
+      exporters: [file]

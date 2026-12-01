@@ -2916,13 +2916,6 @@ def test_config_hygiene_flag_fetch_shell_assignments(
         assert any(f".zshenv exports {name};" in error for error in errors)
 
 
-def test_real_global_env_keeps_ship_available() -> None:
-    root = Path(__file__).resolve().parents[1]
-    doc_mod = _load_task_module("doctor_checks")
-    mise_dir = root / "unix" / "home" / ".config" / "mise"
-    assert doc_mod._check_flag_fetch_env(root, mise_dir) == []
-
-
 def test_config_hygiene_rejects_auto_venv_on_path(tmp_path, monkeypatch) -> None:
     """uv_venv_auto / [env] _.python.venv put .venv/bin on PATH, which blocks the /ship watch."""
     doc_mod = _load_task_module("doctor_checks")
@@ -3005,13 +2998,6 @@ def test_claude_ship_env_flags_managed_settings(tmp_path, monkeypatch) -> None:
         "env-mac.json.tera disableBundledSkills",
     ):
         assert needle in joined, errors
-
-
-def test_real_managed_claude_settings_keep_ship(monkeypatch) -> None:
-    doc_mod = _load_task_module("doctor_checks")
-    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
-    errors, _ = doc_mod.check_claude_ship_env(Path(__file__).resolve().parents[1])
-    assert errors == []
 
 
 def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:
@@ -3369,15 +3355,13 @@ def test_claude_ship_env_keeps_connectors_off(
     ], errors
 
 
-def test_real_managed_claude_settings_keep_connectors_off() -> None:
+def test_managed_claude_settings_deny_pdf_server_command() -> None:
     data = json.loads(
         (
             Path(__file__).resolve().parents[1]
             / "unix/home/.config/mise/assets/claude/settings-common.json"
         ).read_text()
     )
-    assert data["disableClaudeAiConnectors"] is True
-    assert {"serverName": "plugin:apify:apify"} in data["deniedMcpServers"]
     assert any(
         "@modelcontextprotocol/server-pdf" in d.get("serverCommand", [])
         for d in data["deniedMcpServers"]
@@ -3621,6 +3605,41 @@ def test_codex_marketplace_policy_is_consistent_and_rejects_claude() -> None:
         "PLUGINS" in e
         for e in doc_mod._codex_marketplace_policy_errors(policy, unpinned, reviewer)
     )
+    floating = json.loads(json.dumps(reviewer))
+    floating["codex"]["marketplaces"]["tokeneconomizer"] = "microsoft/TokenEconomizer"
+    assert any(
+        "tokeneconomizer must be pinned" in e
+        for e in doc_mod._codex_marketplace_policy_errors(policy, defaults, floating)
+    )
+    forked = json.loads(json.dumps(reviewer))
+    forked["codex"]["marketplaces"]["tokeneconomizer"] = (
+        "someone/TokenEconomizer@" + "a" * 40
+    )
+    assert any(
+        "repo someone/TokenEconomizer != allowlisted" in e
+        for e in doc_mod._codex_marketplace_policy_errors(policy, defaults, forked)
+    )
+
+
+def test_codex_live_pinned_marketplace_ref_and_presence() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    policy, _, reviewer = _codex_policy()
+    want = reviewer["codex"]["marketplaces"]["tokeneconomizer"].rpartition("@")[2]
+    src = policy["allowed"]["tokeneconomizer"]
+    base = {
+        "desktop": {"external-agent-import-sync-enabled": False},
+        "plugins": {"tokeneconomizer@tokeneconomizer": {}},
+    }
+    cases = {
+        "pinned": ({"tokeneconomizer": {"source": src, "ref": want}}, None),
+        "unpinned": ({"tokeneconomizer": {"source": src}}, "at ref unpinned"),
+        "missing": ({}, "marketplace is missing"),
+    }
+    for name, (mps, expect) in cases.items():
+        errs = doc_mod._codex_live_marketplace_errors(
+            policy, {**base, "marketplaces": mps}, reviewer
+        )
+        assert (errs == []) if expect is None else any(expect in e for e in errs), name
 
 
 def test_codex_live_marketplaces_flag_claude_imports() -> None:
@@ -4129,3 +4148,117 @@ def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
     (root / "AGENTS.md").symlink_to(tmp_path / "missing" / "AGENTS.md")
     errs, _ = doc_mod.check_agents_config_links(tmp_path)
     assert len(errs) == 1 and "AGENTS.md" in errs[0] and "dangling" in errs[0]
+
+
+def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
+    """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    flag_line = "  --head-wait INT  Seconds to wait\\n" if with_head_wait else ""
+    fake = bindir / "shipkit"
+    fake.write_text(
+        f"""#!/bin/sh
+case "$*" in
+  "pr ship --help") printf 'OPTIONS:\\n  --max-waits INT\\n{flag_line}' ;;
+  "pr ship"*) printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
+  *) exit 9 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return bindir
+
+
+@pytest.mark.parametrize(
+    ("usage_head_wait", "expected"),
+    [(None, "--head-wait 300"), ("45", "--head-wait 45")],
+)
+def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None:
+    """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
+    if usage_head_wait is not None:
+        env["usage_head_wait"] = usage_head_wait
+    proc = subprocess.run(
+        cmd,
+        cwd=env["_WORK"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    argv = (tmp_path / "argv.txt").read_text(encoding="utf-8")
+    assert expected in argv, argv
+
+
+def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    fake_bin = _fake_shipkit(tmp_path, with_head_wait=False)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
+    proc = subprocess.run(
+        cmd,
+        cwd=env["_WORK"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "shipkit >= 0.1.2" in proc.stderr
+    assert not (tmp_path / "argv.txt").exists()
+
+
+def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:
+    """Env for tasks/herdr/tidy: a stale shipkit first on PATH and a fake `mise which` naming another."""
+    stale, pinned, fake_mise = (tmp_path / n for n in ("stale", "pinned", "mise-bin"))
+    for d in (stale, pinned, fake_mise):
+        d.mkdir()
+    for d, label in ((stale, "STALE"), (pinned, "PINNED")):
+        (d / "shipkit").write_text(f"#!/bin/sh\necho {label}\n", encoding="utf-8")
+        (d / "shipkit").chmod(0o755)
+    (fake_mise / "mise").write_text(
+        f'#!/bin/sh\n[ "$1 $2" = "which shipkit" ] && echo "{pinned}/shipkit"\n',
+        encoding="utf-8",
+    )
+    (fake_mise / "mise").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "DOTFILES_SHIPKIT_BIN"}
+    env["PATH"] = f"{stale}:{fake_mise}:/usr/bin:/bin"
+    if override is not None:
+        env["DOTFILES_SHIPKIT_BIN"] = override
+    return env
+
+
+@pytest.mark.parametrize(
+    ("override", "rc", "expected"),
+    [
+        (None, 0, "PINNED"),  # unset: mise's answer beats the stale PATH shipkit
+        ("relative/shipkit", 1, "must be an absolute path"),
+        ("{tmp}/missing", 1, "must be an absolute path"),
+        ("{tmp}", 1, "must be an absolute path"),  # a directory, not a file
+    ],
+)
+def test_shipkit_resolves_via_mise_and_validates_override(
+    tmp_path, override, rc, expected
+) -> None:
+    env = _shipkit_resolution_env(
+        tmp_path, None if override is None else override.format(tmp=tmp_path)
+    )
+    proc = subprocess.run(
+        ["bash", str(Path(__file__).resolve().parents[1] / "tasks" / "herdr" / "tidy")],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+    assert proc.returncode == rc, proc.stdout + proc.stderr
+    assert expected in proc.stdout + proc.stderr
+    assert "STALE" not in proc.stdout

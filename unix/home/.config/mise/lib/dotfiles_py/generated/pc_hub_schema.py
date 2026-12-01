@@ -147,6 +147,14 @@ class PcHubPortMap(BaseModel):
     agentsview_hub: Annotated[StrictInt, Field(ge=1024, le=65535)]
     qmd: Annotated[StrictInt, Field(ge=1024, le=65535)]
     ollama: Annotated[StrictInt, Field(ge=1024, le=65535)]
+    otel_collector: Annotated[StrictInt, Field(ge=1024, le=65535)]
+    """
+    Telemetry B2 (#285) OTLP/HTTP collector loopback port (telemetry profile).
+    """
+    grafana: Annotated[StrictInt, Field(ge=1024, le=65535)]
+    """
+    Telemetry B2 (#285) otel-lgtm Grafana loopback port (telemetry profile).
+    """
 
 
 class PcHubValidationOutcome(BaseModel):

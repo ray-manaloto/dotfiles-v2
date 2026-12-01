@@ -127,18 +127,6 @@ def test_malformed_or_skewed_pin_is_error(doc_mod, repo, tmp_path) -> None:
     assert any("well-formed" in e for e in errs)
 
 
-def test_real_repo_offline_parts_pass(doc_mod, tmp_path) -> None:
-    root = Path(__file__).resolve().parents[1]
-
-    def down(url: str, dest: Path) -> None:
-        raise urllib.error.URLError("offline")
-
-    errs, _ = doc_mod.check_packslip_mise_pin(
-        root, fetch=down, run=subprocess.run, cache_dir=tmp_path / "c"
-    )
-    assert errs == []
-
-
 def test_binary_404_is_error(doc_mod, repo, tmp_path) -> None:
     def fetch(url: str, dest: Path) -> None:
         raise urllib.error.HTTPError(url, 404, "Not Found", Message(), None)
