@@ -4,7 +4,10 @@
 #USAGE flag "--skip-learn-check" help="Land without a recorded post-task-learn review (prints a warning)"
 set -euo pipefail
 
-command -v shipkit >/dev/null 2>&1 || {
+# Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
+# DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
+shipkit_bin="${DOTFILES_SHIPKIT_BIN:-$(mise which shipkit </dev/null 2>/dev/null)}"
+[[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'pr:land requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
 	exit 1
 }
@@ -18,7 +21,7 @@ fi
 # The main checkout, found before shipkit removes this worktree.
 main_root="$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)"
 
-shipkit pr land ${args[@]+"${args[@]}"}
+"${shipkit_bin}" pr land ${args[@]+"${args[@]}"}
 (cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
 	echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
 

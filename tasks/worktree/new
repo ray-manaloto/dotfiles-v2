@@ -5,7 +5,10 @@
 #USAGE flag "--issue <issue>" help="GitHub issue number to link with this worktree and PLAN_ID"
 set -euo pipefail
 
-command -v shipkit >/dev/null 2>&1 || {
+# Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
+# DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
+shipkit_bin="${DOTFILES_SHIPKIT_BIN:-$(mise which shipkit </dev/null 2>/dev/null)}"
+[[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'worktree:new requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
 	exit 1
 }
@@ -13,4 +16,4 @@ command -v shipkit >/dev/null 2>&1 || {
 args=(--base "${usage_base:-HEAD}")
 [[ -n ${usage_issue:-} ]] && args+=(--issue "${usage_issue}")
 
-exec shipkit worktree new "${args[@]}" -- "${usage_slug:-}"
+exec "${shipkit_bin}" worktree new "${args[@]}" -- "${usage_slug:-}"

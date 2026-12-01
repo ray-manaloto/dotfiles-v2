@@ -8,12 +8,15 @@
 #USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
 
-command -v shipkit >/dev/null 2>&1 || {
+# Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
+# DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
+shipkit_bin="${DOTFILES_SHIPKIT_BIN:-$(mise which shipkit </dev/null 2>/dev/null)}"
+[[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
 	exit 1
 }
 
-ship_help="$(shipkit pr ship --help </dev/null 2>/dev/null || true)"
+ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
 [[ ${ship_help} == *--head-wait* ]] || {
 	printf '%s\n' 'pr:ship requires shipkit >= 0.1.2 (--head-wait). Run mise -C ~/.config/mise install --locked.' >&2
 	exit 1
@@ -39,4 +42,4 @@ python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . </dev/null || exit 1
 
 # The hk pre-push `review-receipts` step refuses a wt/* push that does not come from here
 # or lacks this head's review-report and Stage 2 receipts.
-DOTFILES_PR_SHIP=1 exec shipkit pr ship ${args[@]+"${args[@]}"}
+DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}

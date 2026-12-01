@@ -4,7 +4,10 @@
 #USAGE flag "--keep <names>" help="Comma-separated tab names never to close"
 set -euo pipefail
 
-command -v shipkit >/dev/null 2>&1 || {
+# Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
+# DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
+shipkit_bin="${DOTFILES_SHIPKIT_BIN:-$(mise which shipkit </dev/null 2>/dev/null)}"
+[[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'herdr:tidy requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
 	exit 1
 }
@@ -15,4 +18,4 @@ if [[ ${usage_apply:-false} == "true" || ${usage_apply:-} == "1" ]]; then
 fi
 [[ -n ${usage_keep:-} ]] && args+=(--keep "${usage_keep}")
 
-exec shipkit herdr tidy ${args[@]+"${args[@]}"}
+exec "${shipkit_bin}" herdr tidy ${args[@]+"${args[@]}"}

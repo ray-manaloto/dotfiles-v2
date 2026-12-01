@@ -4145,7 +4145,9 @@ esac
 def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None:
     """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    env["PATH"] = f"{_fake_shipkit(tmp_path, with_head_wait=True)}:{env['PATH']}"
+    fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     if usage_head_wait is not None:
         env["usage_head_wait"] = usage_head_wait
     proc = subprocess.run(
@@ -4164,7 +4166,9 @@ def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None
 
 def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    env["PATH"] = f"{_fake_shipkit(tmp_path, with_head_wait=False)}:{env['PATH']}"
+    fake_bin = _fake_shipkit(tmp_path, with_head_wait=False)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     proc = subprocess.run(
         cmd,
         cwd=env["_WORK"],
