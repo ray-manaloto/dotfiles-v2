@@ -35,6 +35,11 @@ fzf = "0.75.0"
 "github:0xMassi/webclaw" = { version = "0.7.5", minimum_release_age = "0s" }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.17.2", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
 "github:agent-sh/agnix" = { version = "0.62.0", minimum_release_age = "0s" }
+# gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
+# manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and Renovate bumps
+# the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
+"github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
+"github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:kenn-io/agentsview" = { version = "0.48.0", minimum_release_age = "0s" }
 "github:microsoft/vcpkg-tool" = { version = "2026-10-29", additional_asset_patterns = [
   "vcpkg-standalone-bundle.tar.gz",
@@ -185,6 +190,7 @@ exclude = ["*"]
 "~/.agents/skills/mise-bootstrap-ops" = { source = "mise-bootstrap-ops", mode = "symlink", main_checkout = true }
 "~/.agents/skills/post-task-learn" = { source = "post-task-learn", mode = "symlink", main_checkout = true }
 "~/.agents/skills/pwf-status" = { source = "pwf-status", mode = "symlink", main_checkout = true }
+"~/.agents/skills/stacked-prs" = { source = "stacked-prs", mode = "symlink", main_checkout = true }
 "~/.agents/skills/task-agent-brief" = { source = "task-agent-brief", mode = "symlink", main_checkout = true }
 "~/.agents/skills/toolchain-update-review" = { source = "toolchain-update-review", mode = "symlink", main_checkout = true }
 "~/.agents/skills/vercel-board" = { source = "vercel-board", mode = "symlink", main_checkout = true }
@@ -504,6 +510,13 @@ description = "gh keeps its token in the keyring, not in hosts.yml"
 os = "macos"
 run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ ! -e ~/.config/gh/hosts.yml ] || ! grep -q oauth_token ~/.config/gh/hosts.yml'
 hint = "Run `gh auth logout`, then `gh auth login` so the token moves to the keyring."
+
+[doctor.checks.gh-extensions]
+description = "gh-stack and gh-actions-lock are linked into gh at the mise-pinned versions"
+os = "macos"
+run = '''for t in github/gh-stack github/gh-actions-lock; do n="${t#*/}"; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; v="$(mise current "github:$t")" && [ -n "$v" ] && [ "$(readlink "$d/$n")" = "$(mise where "github:$t")/$n" ] && grep -q '^ispinned: true$' "$d/manifest.yml" && gh extension list | awk -F'\t' -v r="$t" -v v="v$v" '$2 == r && $3 == v { f = 1 } END { exit !f }' || { echo "$t is not linked and pinned at the mise-pinned version" >&2; exit 1; }; done'''
+hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/gh/extensions/<name> and rewrites its pinned manifest."
+timeout = "30s"
 
 [doctor.checks.gh-ssh]
 description = "SSH to GitHub authenticates"
