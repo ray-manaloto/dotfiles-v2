@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import fnmatch
 import hashlib
 import http.client
@@ -21,7 +22,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
 from pathlib import Path
@@ -408,6 +409,112 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                             f"Unreferenced npm lock directory in locks/: {ver_dir.resolve(strict=False).relative_to(resolved_root)}"
                         )
     return errors
+
+
+def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
+    """Regenerate mise.lock with `mise lock --global` in an isolated scratch copy and require no diff.
+
+    `mise lock --check` accepts any entry order, but `mise install` and `mise lock` rewrite
+    multi-version tools (two `python` requests) in mise's canonical order, so a committed lock in
+    another order turns into an uncommitted rewrite on every host sync.
+
+    Needs network: `MISE_OFFLINE=1 mise lock` fails (it cannot fetch the aube release list), so
+    a lookup failure or timeout fails closed. Covers `mise.lock` only (the file `mise lock --global` writes).
+    """
+    cfg_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    lock_path = cfg_dir / "mise.lock"
+    if not lock_path.is_file():
+        return ["mise-lock-fresh: unix/home/.config/mise/mise.lock is missing"]
+    with tempfile.TemporaryDirectory(prefix="mise-lock-fresh-") as tmp:
+        root = Path(tmp)
+        for sub in ("home", "data", "cache", "state"):
+            (root / sub).mkdir()
+        scratch = root / "cfg"
+        try:
+            shutil.copytree(
+                cfg_dir,
+                scratch,
+                symlinks=True,
+                ignore=shutil.ignore_patterns("apple-bin"),
+            )
+            for entry in scratch.rglob("*"):
+                if entry.is_symlink():
+                    return [
+                        f"mise-lock-fresh: symlink in scratch config: {entry.relative_to(scratch)}"
+                    ]
+            committed_bytes = (scratch / "mise.lock").read_bytes()
+        except (OSError, shutil.Error) as exc:  # fmt: skip
+            return [f"mise-lock-fresh: cannot copy {cfg_dir} to scratch: {exc}"]
+        keep = {
+            "MISE_GITHUB_TOKEN",
+            "MISE_GITHUB_ENTERPRISE_TOKEN",
+            "MISE_GITLAB_TOKEN",
+        }
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k in keep or not k.startswith("MISE_")
+        }
+        env.update(
+            HOME=str(root / "home"),
+            XDG_CONFIG_HOME=str(root / "home" / ".config"),
+            XDG_DATA_HOME=str(root / "home" / ".local" / "share"),
+            XDG_CACHE_HOME=str(root / "home" / ".cache"),
+            XDG_STATE_HOME=str(root / "home" / ".local" / "state"),
+            MISE_DATA_DIR=str(root / "data"),
+            MISE_CACHE_DIR=str(root / "cache"),
+            MISE_STATE_DIR=str(root / "state"),
+            MISE_CONFIG_DIR=str(scratch),
+            MISE_GLOBAL_CONFIG_FILE=str(scratch / "config.toml"),
+            MISE_TRUSTED_CONFIG_PATHS=str(scratch),
+            MISE_YES="1",
+            MISE_AUTO_INSTALL="0",
+            MISE_NOT_FOUND_AUTO_INSTALL="0",
+        )
+        try:
+            proc = subprocess.run(
+                [mise_bin, "lock", "--global"],
+                cwd=scratch,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+            return [f"mise-lock-fresh: cannot run `mise lock --global`: {exc}"]
+        if proc.returncode != 0:
+            tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
+            return [
+                f"mise-lock-fresh: `mise lock --global` exited {proc.returncode}:\n{tail}"
+            ]
+        try:
+            fresh_bytes = (scratch / "mise.lock").read_bytes()
+        except OSError:
+            return ["mise-lock-fresh: mise lock wrote no mise.lock"]
+    if fresh_bytes == committed_bytes:
+        return []
+    diff = list(
+        difflib.unified_diff(
+            committed_bytes.decode("utf-8", "replace").splitlines(),
+            fresh_bytes.decode("utf-8", "replace").splitlines(),
+            "committed mise.lock",
+            "fresh mise lock",
+            lineterm="",
+            n=1,
+        )
+    )
+    shown = "\n".join(diff[:40]) or (
+        "Lock bytes differ despite identical displayed lines. Check line endings and the final newline."
+    )
+    more = f"\n... {len(diff) - 40} more diff lines" if len(diff) > 40 else ""
+    return [
+        "mise-lock-fresh: committed mise.lock differs from an isolated `mise lock --global` "
+        "(mise would rewrite it on the next install/sync); regenerate it with "
+        "`MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global`:\n"
+        f"{shown}{more}"
+    ]
 
 
 def _is_dotfiles_v2_mise_cutover(
@@ -4642,6 +4749,45 @@ def check_agentsview_pc_only() -> tuple[list[str], str]:
     )
 
 
+def check_agents_config_links(home: Path | None = None) -> tuple[list[str], str]:
+    """No dangling symlink under ~/.config/agents (an orphan from a retired managed dotfile entry)."""
+    if home is None:
+        if (
+            os.environ.get("CI")
+            or os.environ.get("DOTFILES_DOCTOR_SCOPE", "full") == "repo"
+        ):
+            return [], "skipped (live host check; CI or DOTFILES_DOCTOR_SCOPE=repo)"
+        home = Path.home()
+    root = home / ".config" / "agents"
+    errors: list[str] = []
+
+    def classify(p: Path) -> None:
+        """Append an error when `p` is a symlink whose target is missing (or cannot be inspected)."""
+        try:
+            p.stat()
+        except FileNotFoundError, NotADirectoryError:
+            errors.append(
+                f"agents-config-links: {p} is a dangling symlink "
+                f"(target {os.readlink(p)}); the canonical file is ~/.agents/AGENTS.md. "
+                f"Remove it with `rm -- {shlex.quote(str(p))}` (owner approval)"
+            )
+        except OSError as exc:
+            errors.append(
+                f"agents-config-links: cannot inspect symlink target of {p}: {exc}"
+            )
+
+    if root.is_symlink():
+        classify(root)
+        if errors:
+            return errors, "~/.config/agents link checked"
+    if not root.is_dir():
+        return [], "~/.config/agents is absent"
+    for p in sorted(root.rglob("*")):
+        if p.is_symlink():
+            classify(p)
+    return errors, "no dangling symlinks under ~/.config/agents"
+
+
 def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     """Managed Claude settings (repo) and the live host keep /ship, /steward and feature-flag fetching, and keep claude.ai connectors off."""
     errors: list[str] = []
@@ -5451,6 +5597,52 @@ def check_main_checkout_plan_pin(
     ], ""
 
 
+def check_landed_plan_open_phases(
+    repo_root: Path, *, runner: Callable[[list[str]], str] | None = None
+) -> tuple[list[str], str]:
+    """Warn-only: a main-checkout plan whose PR merged still has open phases.
+
+    Runs `tasks/py/plan_audit.py --warn` (one `gh pr list` for the whole repo). It skips, and so
+    stays quiet, in CI / repo scope, and when `gh` is missing or offline.
+    """
+    if _live_host_skipped():
+        return [], _skip_reason("landed plans not probed (needs gh)")
+    main_root = _main_checkout_root(repo_root)
+    script = Path(__file__).resolve().with_name("plan_audit.py")
+    cmd = [
+        sys.executable,
+        "-I",
+        "-B",
+        str(script),
+        "--warn",
+        "--main-root",
+        str(main_root),
+    ]
+    try:
+        if runner is not None:
+            out = runner(cmd)
+        else:
+            out = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                timeout=45,
+            ).stdout
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return [], "landed plans not probed (audit unavailable)"
+    warnings = [
+        line[len("WARN  ") :]
+        for line in out.splitlines()
+        if line.startswith("WARN  landed-plan-open-phases:")
+    ]
+    if warnings:
+        return warnings, ""
+    first = out.splitlines()[0] if out.strip() else "no audit output"
+    return [], first
+
+
 _CA_PROBE = (
     "import os, ssl\n"
     "c = ssl.create_default_context()\n"
@@ -6010,6 +6202,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("no-project-tools")
     sub.add_parser("packslip-mise-pin")
     sub.add_parser("mise-lock-integrity")
+    sub.add_parser("mise-lock-fresh")
     p_host = sub.add_parser("host-option-a")
     p_host.add_argument("--strict-host", action="store_true")
     sub.add_parser("mise-doctor-clean")
@@ -6017,6 +6210,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins")
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
+    sub.add_parser("landed-plan-open-phases")
     sub.add_parser("host-dns")
     sub.add_parser("stale-workaround")
     sub.add_parser("mcp-policy")
@@ -6024,6 +6218,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-model-routing")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
+    sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
@@ -6081,6 +6276,12 @@ def main(argv: list[str] | None = None) -> int:
             "mise-lock-integrity",
             check_mise_lock_integrity(repo_root),
             "mise.lock and locks/ match config.toml across all platforms",
+        )
+    if args.cmd == "mise-lock-fresh":
+        return _report(
+            "mise-lock-fresh",
+            check_mise_lock_fresh(repo_root),
+            "isolated `mise lock --global` leaves mise.lock unchanged",
         )
     if args.cmd == "host-option-a":
         errs, msg = check_host_option_a(repo_root, strict_host=args.strict_host)
@@ -6226,6 +6427,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd in (
         "reviewer-plugins-auth",
         "main-checkout-plan-pin",
+        "landed-plan-open-phases",
         "host-dns",
         "stale-workaround",
     ):
@@ -6233,6 +6435,7 @@ def main(argv: list[str] | None = None) -> int:
         warn_check = {
             "reviewer-plugins-auth": check_reviewer_plugins_auth,
             "main-checkout-plan-pin": check_main_checkout_plan_pin,
+            "landed-plan-open-phases": check_landed_plan_open_phases,
             "host-dns": check_host_dns,
             "stale-workaround": check_stale_workaround,
         }[args.cmd]
@@ -6265,6 +6468,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agentsview-pc-only":
         errs, msg = check_agentsview_pc_only()
         return _report("agentsview-pc-only", errs, msg)
+    if args.cmd == "agents-config-links":
+        errs, msg = check_agents_config_links()
+        return _report("agents-config-links", errs, msg)
     if args.cmd == "gate-baseline":
         version = args.hk_version or _pinned_hk_version(repo_root)
         if not version:

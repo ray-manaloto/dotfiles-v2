@@ -4137,6 +4137,43 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     assert errors == []
 
 
+def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (tmp_path / "good.md").write_text("x", encoding="utf-8")
+    (root / "ok.md").symlink_to(tmp_path / "good.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert errs == []
+    (root / "AGENTS.md").symlink_to(tmp_path / "missing" / "AGENTS.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0] and "dangling" in errs[0]
+
+
+def test_agents_config_links_quotes_path_and_flags_dangling_root(
+    tmp_path: Path,
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (root / "old link").symlink_to(tmp_path / "missing")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "rm -- " in errs[0] and "agents/old link'" in errs[0]
+    root.joinpath("old link").unlink()
+    root.rmdir()
+    root.symlink_to(tmp_path / "gone")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "dangling" in errs[0]
+    # A root symlinked to a real directory is still scanned for dangling children.
+    root.unlink()
+    real = tmp_path / "real-agents"
+    real.mkdir()
+    (real / "AGENTS.md").symlink_to(tmp_path / "missing")
+    root.symlink_to(real)
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0]
+
+
 def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
     """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
     bindir = tmp_path / "fakebin"
@@ -4147,7 +4184,8 @@ def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
         f"""#!/bin/sh
 case "$*" in
   "pr ship --help") printf 'OPTIONS:\\n  --max-waits INT\\n{flag_line}' ;;
-  "pr ship"*) printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
+  "pr ship"*) test -z "${{usage_base:-}}" || exit 8
+    printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
   *) exit 9 ;;
 esac
 """,
@@ -4158,10 +4196,14 @@ esac
 
 
 @pytest.mark.parametrize(
-    ("usage_head_wait", "expected"),
-    [(None, "--head-wait 300"), ("45", "--head-wait 45")],
+    ("usage_head_wait", "base", "expected"),
+    [
+        (None, None, "--head-wait 300"),
+        ("45", None, "--head-wait 45"),
+        (None, "wt/parent", "--base wt/parent"),
+    ],
 )
-def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None:
+def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -> None:
     """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
     cmd, env = _pr_ship_sandbox(tmp_path, "")
     fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
@@ -4169,6 +4211,13 @@ def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None
     env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     if usage_head_wait is not None:
         env["usage_head_wait"] = usage_head_wait
+    if base:
+        subprocess.run(
+            ["git", "update-ref", f"refs/remotes/origin/{base}", "HEAD"],
+            cwd=env["_WORK"],
+            check=True,
+        )
+        env["usage_base"] = base
     proc = subprocess.run(
         cmd,
         cwd=env["_WORK"],
@@ -4200,6 +4249,71 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "shipkit >= 0.1.2" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
+
+
+_PY_3_13 = '[[tools.python]]\nversion = "3.13.18"\n'
+_PY_3_14 = '[[tools.python]]\nversion = "3.14.10"\n'
+
+
+def _fresh_repo(tmp_path, committed: str):
+    repo = tmp_path / "repo"
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text(committed, encoding="utf-8")
+    return repo
+
+
+def _fake_mise(tmp_path, body: str) -> str:
+    """Stand-in `mise` shell script; runs in the scratch config dir like the real one."""
+    fake = tmp_path / "fake-mise"
+    fake.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    fake.chmod(0o755)
+    return str(fake)
+
+
+@pytest.mark.parametrize("committed", ["version = 1", "version = 1\r\n"])
+def test_mise_lock_fresh_reports_newline_drift(tmp_path, committed) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _fresh_repo(tmp_path, committed)
+    fake = _fake_mise(tmp_path, "echo 'version = 1' > mise.lock\n")
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "Check line endings and the final newline" in error
+
+
+def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _fresh_repo(tmp_path, _PY_3_13)
+    monkeypatch.setenv("MISE_OFFLINE", "1")
+    monkeypatch.setenv("MISE_FOO", "leak")
+    monkeypatch.setenv("MISE_GITHUB_TOKEN", "test-sentinel")
+    fake = _fake_mise(
+        tmp_path,
+        """set -eu
+test -z "${MISE_FOO+x}"
+test -z "${MISE_OFFLINE+x}"
+test "$MISE_GITHUB_TOKEN" = test-sentinel
+for dir in "$HOME" "$MISE_DATA_DIR" "$MISE_CONFIG_DIR" "$MISE_GLOBAL_CONFIG_FILE"; do
+    case "$dir" in */mise-lock-fresh-*/*) ;; *) exit 1 ;; esac
+done
+""",
+    )
+    assert doc_mod.check_mise_lock_fresh(repo, fake) == []
+    failing = _fake_mise(tmp_path, "echo boom >&2\nexit 3\n")
+    errors = doc_mod.check_mise_lock_fresh(repo, failing)
+    assert errors and "exited 3" in errors[0] and "boom" in errors[0]
+    assert doc_mod.check_mise_lock_fresh(repo, str(tmp_path / "missing-mise"))
+    no_lock = _fake_mise(tmp_path, "rm -f mise.lock\n")
+    assert doc_mod.check_mise_lock_fresh(repo, no_lock) == [
+        "mise-lock-fresh: mise lock wrote no mise.lock"
+    ]
+    lock = repo / "unix/home/.config/mise/mise.lock"
+    external = lock.rename(tmp_path / "external.lock")
+    lock.symlink_to(external)
+    assert doc_mod.check_mise_lock_fresh(repo, no_lock) == [
+        "mise-lock-fresh: symlink in scratch config: mise.lock"
+    ]
+    assert external.read_text() == _PY_3_13
 
 
 def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:

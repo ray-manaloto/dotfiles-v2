@@ -29,6 +29,7 @@ _REPO_VARS = (
     "GIT_INDEX_FILE",
     "GIT_COMMON_DIR",
     "GIT_PREFIX",
+    "DOTFILES_DOCTOR_SCOPE",
 )
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in _REPO_VARS}
 
