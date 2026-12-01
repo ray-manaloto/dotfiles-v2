@@ -2007,6 +2007,43 @@ def test_check_tailscale_exposure_fails_closed_on_funnel_and_unknown_state() -> 
                 }
             }
         ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {
+                        "Handlers": {
+                            "/": {"Proxy": "http://127.0.0.1:8880"},
+                            "/f": {"Path": "/etc"},
+                        }
+                    }
+                }
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {
+                        "Handlers": {
+                            "/": {"Proxy": "http://127.0.0.1:8880"},
+                            "/t": {"Text": "hello"},
+                        }
+                    }
+                }
+            }
+        ),
+        _ts_probe(
+            serve={
+                "Web": {
+                    "h:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}}
+                },
+                "Foreground": {"sess": {"AllowFunnel": {"h:443": "yes"}}},
+            }
+        ),
+        _ts_probe(
+            funnel={
+                "Foreground": {"sess": {"TCP": {"22": {"TCPForward": "127.0.0.1:22"}}}}
+            }
+        ),
     ):
         assert check_tailscale_exposure(bad), bad
     assert check_tailscale_exposure(None)

@@ -1204,6 +1204,9 @@ def check_tailscale_exposure(
                 errors.append(
                     f"tailscale AllowFunnel[{host!r}] is {value!r}: unknown Funnel state"
                 )
+    funnel_doc = parsed.get("funnel")
+    if funnel_doc is not None:
+        _collect_serve(funnel_doc, [], errors)
     doc = parsed.get("serve")
     if doc is not None:
         proxies: list[str] = []
@@ -1234,11 +1237,19 @@ def _collect_serve(
         for site in web.values():
             handlers = site.get("Handlers", {}) if isinstance(site, dict) else {}
             if isinstance(handlers, dict):
-                proxies.extend(
-                    str(h.get("Proxy", ""))
-                    for h in handlers.values()
-                    if isinstance(h, dict) and h.get("Proxy")
-                )
+                for mount, h in handlers.items():
+                    if not isinstance(h, dict):
+                        errors.append(
+                            f"tailscale serve handler {mount!r} is not an object: unknown Serve state"
+                        )
+                        continue
+                    extra = sorted(set(h) - {"Proxy"})
+                    if extra or not h.get("Proxy"):
+                        errors.append(
+                            f"tailscale serve handler {mount!r} exposes {extra or ['no Proxy']}: only a Proxy to the front door is allowed"
+                        )
+                    if h.get("Proxy"):
+                        proxies.append(str(h["Proxy"]))
     tcp = doc.get("TCP", {})
     if isinstance(tcp, dict):
         for port, cfg in tcp.items():
@@ -1254,9 +1265,9 @@ def _collect_serve(
                 allow = sub.get("AllowFunnel", {})
                 if isinstance(allow, dict):
                     for host, value in allow.items():
-                        if value is True:
+                        if value is not False:
                             errors.append(
-                                f"tailscale Funnel is ON for {host} (foreground session): the hub must be tailnet-only"
+                                f"tailscale Funnel is {value!r} for {host} (foreground session): the hub must be tailnet-only"
                             )
 
 
