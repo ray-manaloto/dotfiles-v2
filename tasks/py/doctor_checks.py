@@ -5485,6 +5485,42 @@ SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
 SERVICE_COVERAGE_DOC = "docs/mise-services.md"
 
 
+def _collect_mise_kinds(
+    data: Mapping[str, Any], where: str, found: dict[str, list[str]]
+) -> None:
+    """Add the service kinds one parsed mise config declares; raises on a wrong TOML type."""
+    boot = data.get("bootstrap")
+    if not isinstance(boot, dict):
+        return
+    for name, entry in (boot.get("services") or {}).items():
+        user = isinstance(entry, dict) and (
+            entry.get("scope") == "user" or "builtin" in entry or "command" in entry
+        )
+        kind = "user-service" if user else "service"
+        found.setdefault(kind, []).append(f"{where}:{name}")
+    nested = (
+        ("linux", "systemd", "units", "systemd-unit"),
+        ("macos", "launchd", "agents", "launchd-agent"),
+        ("macos", "launchd", "daemons", "launchd-daemon"),
+    )
+    for first, second, third, kind in nested:
+        table = ((boot.get(first) or {}).get(second) or {}).get(third) or {}
+        if isinstance(table, dict) and table:
+            found.setdefault(kind, []).extend(f"{where}:{n}" for n in table)
+
+
+def _probe_queries_status(text: str, marker: str) -> bool:
+    """True when live (non-comment) lines hold the marker and a `bootstrap ... status` call, not only `apply`."""
+    live = [
+        line
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not any(marker in line for line in live):
+        return False
+    return any("bootstrap" in line and re.search(r"\bstatus\b", line) for line in live)
+
+
 def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
     """Service kinds declared in the managed mise configs and pitchfork config, with where."""
     mise_dir = repo_root / "unix/home/.config/mise"
@@ -5498,27 +5534,14 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
         except OSError, tomllib.TOMLDecodeError:
             found.setdefault("unreadable-config", []).append(path.name)
             continue
-        boot = data.get("bootstrap")
-        if not isinstance(boot, dict):
-            continue
         where = (
             path.name if path.parent == mise_dir else f"{path.parent.name}/{path.name}"
         )
-        for name, entry in (boot.get("services") or {}).items():
-            user = isinstance(entry, dict) and (
-                entry.get("scope") == "user" or "builtin" in entry or "command" in entry
-            )
-            kind = "user-service" if user else "service"
-            found.setdefault(kind, []).append(f"{where}:{name}")
-        nested = (
-            ("linux", "systemd", "units", "systemd-unit"),
-            ("macos", "launchd", "agents", "launchd-agent"),
-            ("macos", "launchd", "daemons", "launchd-daemon"),
-        )
-        for first, second, third, kind in nested:
-            table = ((boot.get(first) or {}).get(second) or {}).get(third) or {}
-            if isinstance(table, dict) and table:
-                found.setdefault(kind, []).extend(f"{where}:{n}" for n in table)
+        try:
+            _collect_mise_kinds(data, where, found)
+        except AttributeError, TypeError:
+            # A wrong TOML type (e.g. `services = 1`) must not crash the doctor or hide the file.
+            found.setdefault("unreadable-config", []).append(path.name)
     pitchfork = repo_root / "unix/home/.config/pitchfork/config.toml"
     try:
         pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
@@ -5527,11 +5550,16 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
     except OSError, tomllib.TOMLDecodeError:
         pf_data = {}
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
-    for name, daemon in (pf_data.get("daemons") or {}).items():
-        if isinstance(daemon, dict) and (
-            daemon.get("boot_start") or daemon.get("cron")
-        ):
-            found.setdefault("pitchfork", []).append(f"pitchfork/config.toml:{name}")
+    try:
+        for name, daemon in (pf_data.get("daemons") or {}).items():
+            if isinstance(daemon, dict) and (
+                daemon.get("boot_start") or daemon.get("cron")
+            ):
+                found.setdefault("pitchfork", []).append(
+                    f"pitchfork/config.toml:{name}"
+                )
+    except AttributeError, TypeError:
+        found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     return found
 
 
@@ -5573,7 +5601,9 @@ def check_native_status_coverage(
         covered = False
         if probe:
             try:
-                covered = probe[1] in (repo_root / probe[0]).read_text(encoding="utf-8")
+                covered = _probe_queries_status(
+                    (repo_root / probe[0]).read_text(encoding="utf-8"), probe[1]
+                )
             except OSError:
                 covered = False
         if not covered:

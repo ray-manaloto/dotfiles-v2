@@ -4154,6 +4154,23 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
     warns, _ = doc_mod.check_native_status_coverage(tmp_path)
     assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
     pf.unlink()
+    # A marker only in a comment, or only on an `apply` line, is not a status probe.
+    host = tmp_path / "unix/home/.config/mise/tasks/host/services"
+    for text in (
+        "# mise bootstrap macos launchd-agents status\n",
+        "mise bootstrap macos launchd-agents apply --yes\n",
+        "mise bootstrap macos launchd-agents apply --yes\n  # status\n",
+    ):
+        host.write_text(text)
+        warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+        assert [w.split("`")[1] for w in warns] == ["launchd-agent"], text
+    host.write_text('parts=("macos launchd-agents")\nmise bootstrap "${w[@]}" status\n')
+    assert doc_mod.check_native_status_coverage(tmp_path)[0] == []
+    # A wrong TOML type warns instead of crashing.
+    (mise_dir / "config.bad.toml").write_text("[bootstrap]\nservices = 1\n")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "config.bad.toml" in warns[0]
+    (mise_dir / "config.bad.toml").unlink()
     # A kind absent from the table is reported, never silently accepted.
     warns, _ = doc_mod.check_native_status_coverage(
         tmp_path, {"user-service": {"plan": True}}
