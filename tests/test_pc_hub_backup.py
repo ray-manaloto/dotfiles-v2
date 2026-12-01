@@ -438,3 +438,54 @@ def test_docker_engine_helper_is_hardened_and_cleaned_up(
     for flag in ("--read-only", "--network", "none", "--cap-drop", "ALL"):
         assert flag in run
     assert any(a[:3] == ["docker", "rm", "-f"] for a in seen)  # no orphaned helper
+
+
+def _load_boot_fixture():
+    import importlib.util
+
+    fixture_dir = REPO_ROOT / "tests" / "fixtures" / "otel"
+    sys.path.insert(0, str(fixture_dir))
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "lgtm_boot_under_test", fixture_dir / "lgtm_boot.py"
+        )
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(fixture_dir))
+    return module
+
+
+def test_boot_fixture_teardown_removes_a_container_that_compose_down_missed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed `up` can finish creating a fixed-name container after `compose down` listed the project.
+
+    The next `up` then fails on a name conflict instead of the guard's refusal (seen on the native amd64 runner).
+    """
+    boot = _load_boot_fixture()
+    leftover = ["abc123", "def456"]
+    removed: list[str] = []
+    downs: list[tuple[str, ...]] = []
+
+    def fake_compose(project, stack, env, *args):
+        downs.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def fake_docker(*args, check=True):
+        if args[0] == "ps":
+            return subprocess.CompletedProcess(args, 0, "\n".join(leftover), "")
+        if args[0] == "rm":
+            removed.extend(args[2:])
+            leftover.clear()
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(boot, "compose", fake_compose)
+    monkeypatch.setattr(boot.replay, "docker", fake_docker)
+    monkeypatch.setattr(boot.time, "sleep", lambda _s: None)
+
+    boot.teardown("pchubtest", Path("/nonexistent"), {})
+
+    assert removed == ["abc123", "def456"]
+    assert downs and downs[0][0] == "down"

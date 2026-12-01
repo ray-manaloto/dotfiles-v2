@@ -172,6 +172,29 @@ def clear_dir(directory: Path) -> None:
         )
 
 
+def teardown(project: str, stack: Path, env: dict[str, str]) -> None:
+    """`compose down`, then force-remove any container of the project that a failed `up` left half-created.
+
+    The services use fixed container_name values, so one container that a failing `up` finished creating after
+    `down` listed the project would collide with the next `up` (the native runner hit this; Docker Desktop's
+    slower daemon did not).
+    """
+    compose(project, stack, env, "down", "-v", "--remove-orphans")
+    for _ in range(5):
+        left = replay.docker(
+            "ps",
+            "-aq",
+            "--filter",
+            f"label=com.docker.compose.project={project}",
+            check=False,
+        ).stdout.split()
+        if not left:
+            return
+        replay.docker("rm", "-f", *left, check=False)
+        time.sleep(1)
+    compose(project, stack, env, "down", "-v", "--remove-orphans")
+
+
 def running_services(project: str) -> list[str]:
     return replay.docker(
         "ps",
@@ -450,7 +473,7 @@ def run() -> dict:
                     "live": sorted(live),
                     "output_tail": output[-1500:],
                 }
-            compose(project, stack, env, "down", "-v", "--remove-orphans")
+            teardown(project, stack, env)
 
         fails_closed("missing_secrets_fail_closed", None, guard_ran=False)
         fails_closed(
