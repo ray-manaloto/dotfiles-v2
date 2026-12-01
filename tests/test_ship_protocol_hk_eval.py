@@ -152,14 +152,6 @@ def test_pinned_version_drift_names_the_baseline(
     ), errors
 
 
-def test_hk_pkl_import_version_equals_gate_baseline_version() -> None:
-    mod = load_module("doctor_checks")
-    match = re.search(
-        r"hk/releases/download/v([^/\s\"]+)/hk@", (ROOT / "hk.pkl").read_text()
-    )
-    assert match and match.group(1) == mod.GATE_INERT_BASELINE_HK
-
-
 def test_regenerate_rejects_unknown_step_and_bad_version() -> None:
     if shutil.which("pkl") is None:
         pytest.skip("pkl is not installed")

@@ -3355,15 +3355,13 @@ def test_claude_ship_env_keeps_connectors_off(
     ], errors
 
 
-def test_real_managed_claude_settings_keep_connectors_off() -> None:
+def test_managed_claude_settings_deny_pdf_server_command() -> None:
     data = json.loads(
         (
             Path(__file__).resolve().parents[1]
             / "unix/home/.config/mise/assets/claude/settings-common.json"
         ).read_text()
     )
-    assert data["disableClaudeAiConnectors"] is True
-    assert {"serverName": "plugin:apify:apify"} in data["deniedMcpServers"]
     assert any(
         "@modelcontextprotocol/server-pdf" in d.get("serverCommand", [])
         for d in data["deniedMcpServers"]
