@@ -373,6 +373,14 @@ def cumulative_points(lines: list[dict], name: str) -> list[dict]:
     return points
 
 
+def token_file(directory: Path) -> Path:
+    """Write the synthetic ingest token the way pc delivers it: a read-only file, no trailing newline."""
+    path = directory / "otel_ingest_token"
+    path.write_text(TOKEN, encoding="utf-8")
+    path.chmod(0o444)
+    return path
+
+
 def start_collector(tag: str, role: str, config: Path, *extra: str) -> None:
     docker(
         "run",
@@ -419,8 +427,8 @@ def run(config: Path = CONFIG) -> dict:
             "front",
             "-p",
             "127.0.0.1::4318",
-            "-e",
-            f"PC_HUB_OTEL_INGEST_TOKEN={TOKEN}",
+            "-v",
+            f"{token_file(work)}:/run/secrets/otel_ingest_token:ro",
         )
         start_collector(
             tag,

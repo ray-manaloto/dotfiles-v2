@@ -69,7 +69,7 @@ if [[ ${dry_run} == "true" ]]; then
 	printf '  2. Ensure runtime secrets, @tobilu/qmd@2.9.0, agentsview, and CLI-only codebase-memory-mcp 0.12.1 on %s\n' "${host}"
 	printf '  3. Run docker compose up -d --remove-orphans (beszel 0.21.2, caddy 2.11.9-alpine, docker-socket-proxy POST=0, searxng, valkey)\n'
 	if [[ ${telemetry} == "true" ]]; then
-		printf '     + COMPOSE_PROFILES=telemetry: otelcol-contrib 0.166.0 (127.0.0.1:14318) and otel-lgtm 0.41.2 (127.0.0.1:13000), ingest token and Grafana admin password minted on %s; refused if either is empty, default or < 32 chars\n' "${host}"
+		printf '     + COMPOSE_PROFILES=telemetry: otelcol-contrib 0.166.0 (127.0.0.1:14318) and otel-lgtm 0.41.2 (127.0.0.1:13000), ingest token, Grafana admin and Viewer passwords read from Doppler (config pc) via fnox on %s; refused if any is missing, a placeholder, default or < 32 chars\n' "${host}"
 	else
 		printf '     B1: telemetry profile off (no OTel containers; running otelcol/lgtm are stopped)\n'
 	fi
@@ -108,11 +108,13 @@ ensure_hex_secret() {
 	fi
 }
 
+# The telemetry credentials now come from Doppler (D7); drop the superseded plaintext copies minted by older runs.
+grep -vE '^(PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD)=' "${secrets_file}" >"${secrets_file}.new" || true
+cat "${secrets_file}.new" >"${secrets_file}"
+rm -f "${secrets_file}.new"
+
 ensure_hex_secret "BESZEL_TOKEN" 24
 ensure_hex_secret "SEARXNG_SECRET" 32
-# Telemetry B2 (#285): OTLP ingest bearer token and Grafana admin password never leave pc.
-ensure_hex_secret "PC_HUB_OTEL_INGEST_TOKEN" 32
-ensure_hex_secret "PC_HUB_GRAFANA_ADMIN_PASSWORD" 24
 
 key_priv="${STATE_DIR}/beszel-agent.key"
 key_pub="${STATE_DIR}/beszel-agent.pub"
@@ -152,10 +154,6 @@ beszel_pub="$(ssh -o BatchMode=yes "${host}" "awk '{print \$1\" \"\$2}' '${state
 	--beszel-user-email "${beszel_email}" \
 	--caddy-port "${caddy_port}" |
 	ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/.env'"
-# Telemetry secrets go from hub-secrets.env to .env on pc only (never through this Mac). hub:doctor
-# fails live if Grafana still accepts admin/admin.
-ssh -o BatchMode=yes "${host}" "grep -E '^(PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD)=' '${state_dir}/hub-secrets.env' >>'${state_dir}/.env'"
-
 # Install/verify CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
 hub_remote_b64="$(base64 <"${lib_dir}/pc_hub/remote.py" | tr -d '\n')"
 # The Mac pull is the only path that moves Mac sessions to the hub (AGENTSVIEW_NO_DAEMON=1 on the Mac),
@@ -242,37 +240,43 @@ python3 -I -B -c "${hub_remote_src}" hub-config \
 	"${MAC_SSH:-}" "${MAC_INTERVAL:-15m}"
 REMOTE_BINS
 
-# Telemetry B2 fails closed before Compose starts anything: the pc .env must carry a minted ingest
-# token and Grafana admin password (>= 32 chars, not empty, not a known default). The values are read
-# on pc only and never printed.
+# Telemetry B2 credentials (#285, owner decision D7) come from Doppler (project dotfiles, config pc), read on
+# pc through fnox's read-only service token and written as 0400 files in a 0700 directory. This is the ONE
+# sanctioned `fnox exec` consumer (agent rules deny it elsewhere): `fnox proxy run` hands the child
+# placeholders only, which is right for HTTP headers and wrong for writing files. The child reads the three
+# PC_HUB_* names from its environment (never argv), prints nothing, runs without `set -x`, and first unsets
+# every other inherited variable, so no other exec secret outlives its first line. They never enter
+# `.env`, compose, `docker inspect`, a command line or this Mac. An unreadable, empty or short value stops
+# hub:up here; the compose `telemetry-guard` service repeats the check (default values, unsafe characters,
+# reuse) so a direct `docker compose --profile telemetry up` fails closed too.
 if [[ -n ${compose_profiles} ]]; then
-	printf -v gate_cmd 'env ENV_FILE=%q /bin/bash -euo pipefail' "${state_dir}/.env"
-	ssh -o BatchMode=yes "${host}" "${gate_cmd}" <<'REMOTE_TELEMETRY_GATE'
-fail=0
-for key in PC_HUB_OTEL_INGEST_TOKEN PC_HUB_GRAFANA_ADMIN_PASSWORD; do
-	val="$(grep -E "^${key}=" "${ENV_FILE}" | tail -n 1 | cut -d= -f2- || true)"
-	lowered="$(printf '%s' "${val}" | tr '[:upper:]' '[:lower:]')"
-	case "${lowered}" in
-	"" | admin | password | changeme | default | secret | token)
-		echo "hub:up: refusing telemetry profile: ${key} is empty or a default value" >&2
-		fail=1
-		continue
-		;;
-	esac
-	if ((${#val} < 32)); then
-		echo "hub:up: refusing telemetry profile: ${key} is shorter than 32 characters" >&2
-		fail=1
-	fi
-done
-exit "${fail}"
-REMOTE_TELEMETRY_GATE
+	secrets_dir="${state_dir}/telemetry-secrets"
+	# shellcheck disable=SC2016 # the script is expanded on pc, not here
+	printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secrets_dir}" \
+		'for v in $(compgen -e); do case "${v}" in PATH|HOME|SECRETS_DIR|PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD|PC_HUB_GRAFANA_VIEWER_PASSWORD) ;; *) unset "${v}" 2>/dev/null || true ;; esac; done
+		umask 077; mkdir -p "${SECRETS_DIR}"; chmod 0700 "${SECRETS_DIR}"
+		for pair in otel_ingest_token/PC_HUB_OTEL_INGEST_TOKEN grafana_admin_password/PC_HUB_GRAFANA_ADMIN_PASSWORD grafana_viewer_password/PC_HUB_GRAFANA_VIEWER_PASSWORD; do
+			file="${pair%%/*}"; key="${pair##*/}"; value="${!key-}"
+			if ((${#value} < 32)) || [[ ${value} == fnox-placeholder* ]]; then echo "hub:up: refusing telemetry profile: ${key} is missing, a proxy placeholder or shorter than 32 characters in Doppler config pc" >&2; exit 1; fi
+			# Rewrite in place: a bind-mounted file keeps its inode, so a restarted container sees the rotated value.
+			[[ ! -e "${SECRETS_DIR}/${file}" ]] || { cmp -s <(printf "%s" "${value}") "${SECRETS_DIR}/${file}" && continue; chmod 0600 "${SECRETS_DIR}/${file}"; touch "${SECRETS_DIR}/.rotated"; }
+			printf "%s" "${value}" >"${SECRETS_DIR}/${file}"
+			chmod 0400 "${SECRETS_DIR}/${file}"
+		done'
+	ssh -o BatchMode=yes "${host}" "fnox --non-interactive -c \"\$HOME/.config/fnox/config.pc.toml\" exec -- ${fetch_cmd}"
+	ssh -o BatchMode=yes "${host}" "printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${secrets_dir}' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env'"
 fi
 # Profile-disabled services are not orphans, so a B2 -> B1 run stops them explicitly (graceful stop;
 # containers and lgtm_data stay, and `restart: unless-stopped` keeps them stopped).
 if [[ -z ${compose_profiles} ]]; then
-	ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' stop otelcol lgtm"
+	ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' stop telemetry-gate otelcol lgtm"
 fi
 ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES='${compose_profiles}' docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d --remove-orphans"
+# A rotated Doppler value reaches the running services only through a restart (the guard and wrapper read
+# the files at start); .rotated is set by the fetch above only when a value actually changed.
+if [[ -n ${compose_profiles} ]]; then
+	ssh -o BatchMode=yes "${host}" "if [ -e '${state_dir}/telemetry-secrets/.rotated' ]; then COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' run --rm telemetry-guard && COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' restart lgtm otelcol && rm -f '${state_dir}/telemetry-secrets/.rotated'; fi"
+fi
 
 if [[ ${skip_systemd} != "true" ]]; then
 	node_bin="$(ssh -o BatchMode=yes "${host}" 'command -v node || command -v /usr/bin/node')"
