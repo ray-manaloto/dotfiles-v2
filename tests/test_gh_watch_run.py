@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -33,6 +34,72 @@ def load(name: str, filename: str) -> ModuleType:
 
 
 FIND_PR = load("gh_watch_run_find_pr", "find-pr.py")
+
+
+@pytest.mark.parametrize("scenario", ["native", "job", "enterprise", "github", "setup"])
+def test_advisory_regressions(tmp_path, monkeypatch, capsys, scenario):
+    if scenario in {"native", "job"}:
+        log = (
+            "2026-99-02T03:04:05Z malformed\n"
+            "2026-05-02T03:04:05Z \x1b]title;hidden\x07visible"
+            "\x1b]hidden\x1b\\ end\n"
+        )
+        if scenario == "job":
+            progress = load("gh_watch_progress", "run-progress.py")
+            monkeypatch.setattr(progress, "gh", lambda *args: completed(log))
+            progress.print_log_tail(
+                {"databaseId": 1, "name": "test"}, 42, None, None, 5, 300
+            )
+            output = capsys.readouterr().out
+            assert "newest captured line 2026-05-02" in output
+        else:
+            transcript = tmp_path / "log"
+            transcript.write_text(log)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(SCRIPTS / "bounded-tail.py"),
+                    "--file",
+                    str(transcript),
+                    "--lines",
+                    "5",
+                    "--label",
+                    "fixture",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            output = result.stdout
+        assert (
+            "visible end" in output and "hidden" not in output and "\x1b" not in output
+        )
+    elif scenario in {"enterprise", "github"}:
+        host = "ghe.example.com" if scenario == "enterprise" else "github.com"
+        calls = []
+
+        def fake_gh(*args):
+            calls.append(args)
+            return completed(f"https://{host}/o/r" if args[0] == "repo" else "{}")
+
+        monkeypatch.setattr(FIND_PR, "gh", fake_gh)
+        monkeypatch.setattr(sys, "argv", ["find-pr.py", "--run-id", "42"])
+        assert FIND_PR.main() == 0
+        expected = [("repo", "view", "--json", "url", "--jq", ".url")]
+        if scenario == "github":
+            expected.append(("api", "--hostname", host, "repos/o/r/actions/runs/42"))
+        assert calls == expected
+    else:
+        env = build_env(tmp_path, pull_requests=[])
+        allocator = tmp_path / "bin" / "mktemp"
+        allocator.write_text("#!/bin/sh\nexit 1\n")
+        allocator.chmod(0o755)
+        result = run_watch(tmp_path, env, "--mode", "poll")
+        assert result.returncode == 73
+        assert "local setup failed" in result.stderr
+        assert not (tmp_path / "fake" / "views").exists()
 
 
 def completed(stdout: str = "", stderr: str = "", returncode: int = 0):
@@ -216,7 +283,7 @@ case "$1 $2" in
     if ((n >= 2)); then cat "${d}/run-failed.json"; else cat "${d}/run-active.json"; fi
     ;;
   "repo view")
-    echo "o/r"
+    echo "https://github.com/o/r"
     ;;
   "api -H")
     echo "2026-07-23T01:05:00Z log line"
@@ -340,11 +407,13 @@ def test_events_required_but_impossible_exits_69(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("conclusion", ["timed_out", "cancelled", "action_required"])
 def test_poll_heartbeat_and_terminal_logs(tmp_path: Path, conclusion: str) -> None:
-    env = build_env(tmp_path, pull_requests=[])
+    real_sleep = shutil.which("sleep")
+    assert real_sleep is not None
+    env = build_env(tmp_path, pull_requests=[], REAL_SLEEP=real_sleep)
     sleep = tmp_path / "bin" / "sleep"
     sleep.write_text(
         '#!/bin/sh\nif [ "$1" -gt 3 ]; then echo "$1" > "$FAKE_DIR/delay"; fi\n'
-        'exec /bin/sleep "$1"\n'
+        'exec "$REAL_SLEEP" "$1"\n'
     )
     sleep.chmod(0o755)
     job = run_document("failure")

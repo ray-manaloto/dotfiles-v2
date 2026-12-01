@@ -4,19 +4,12 @@
 from __future__ import annotations
 
 import argparse
-import re
+import sys
 from collections import deque
 from pathlib import Path
 
-ANSI_ESCAPE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-
-
-def shorten_line(line: str, max_chars: int) -> str:
-    if max_chars == 0 or len(line) <= max_chars:
-        return line
-    if max_chars == 1:
-        return "…"
-    return f"{line[: max_chars - 1]}…"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from log_text import plain_lines, shorten_line
 
 
 def main() -> int:
@@ -34,8 +27,7 @@ def main() -> int:
     latest: deque[str] = deque(maxlen=args.lines)
     if args.lines and args.file.is_file():
         with args.file.open(errors="replace") as transcript:
-            for raw_line in transcript:
-                line = ANSI_ESCAPE.sub("", raw_line).rstrip()
+            for line in plain_lines(transcript):
                 if line:
                     latest.append(shorten_line(line, args.max_line_chars))
 

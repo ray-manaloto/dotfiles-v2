@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-ANSI_ESCAPE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from log_text import plain_lines, shorten_line
+
 LOG_TIMESTAMP = re.compile(r"^(?P<timestamp>\d{4}-\d{2}-\d{2}T\S+?Z)(?:\s|$)")
 ZERO_TIME = "0001-01-01T00:00:00Z"
 UNSUCCESSFUL = {
@@ -117,31 +119,16 @@ def state(item: dict[str, Any]) -> str:
     return str(conclusion or item.get("status") or "unknown")
 
 
-def shorten_line(line: str, max_chars: int) -> str:
-    if max_chars == 0 or len(line) <= max_chars:
-        return line
-    if max_chars == 1:
-        return "…"
-    return f"{line[: max_chars - 1]}…"
-
-
-def clean_tail(text: str, line_count: int, max_line_chars: int) -> list[str]:
-    lines = [ANSI_ESCAPE.sub("", line).rstrip() for line in text.splitlines()]
-    lines = [line for line in lines if line]
-    return (
-        [shorten_line(line, max_line_chars) for line in lines[-line_count:]]
-        if line_count
-        else []
-    )
-
-
-def newest_log_timestamp(text: str) -> datetime | None:
+def newest_log_timestamp(lines: list[str]) -> datetime | None:
     newest: datetime | None = None
-    for raw_line in text.splitlines():
-        match = LOG_TIMESTAMP.match(ANSI_ESCAPE.sub("", raw_line))
+    for line in lines:
+        match = LOG_TIMESTAMP.match(line)
         if not match:
             continue
-        timestamp = parse_time(match.group("timestamp"))
+        try:
+            timestamp = parse_time(match.group("timestamp"))
+        except ValueError:
+            continue
         if timestamp is not None and (newest is None or timestamp > newest):
             newest = timestamp
     return newest
@@ -179,11 +166,11 @@ def print_log_tail(
     if result.returncode != 0:
         print("    unavailable: GitHub has not published this job's log yet")
         return
-    lines = clean_tail(result.stdout, line_count, max_line_chars)
+    lines = [line for line in plain_lines(result.stdout.splitlines()) if line]
     if not lines:
         print("    unavailable: GitHub returned an empty job log")
         return
-    newest_timestamp = newest_log_timestamp(result.stdout)
+    newest_timestamp = newest_log_timestamp(lines)
     if newest_timestamp is not None:
         freshness = duration_between(newest_timestamp)
         if job.get("status") == "in_progress":
@@ -200,14 +187,14 @@ def print_log_tail(
     elif job.get("status") == "in_progress":
         print("    downloaded partial log may lag live job state")
     signals = [
-        shorten_line(ANSI_ESCAPE.sub("", line).rstrip(), max_line_chars)
-        for line in result.stdout.splitlines()
-        if RESOURCE_SIGNAL.search(ANSI_ESCAPE.sub("", line))
+        shorten_line(line, max_line_chars)
+        for line in lines
+        if RESOURCE_SIGNAL.search(line)
     ]
     if signals:
         print(f"    diagnostic resource signal: {signals[-1]}")
-    for line in lines:
-        print(f"    {line}")
+    for line in lines[-line_count:]:
+        print(f"    {shorten_line(line, max_line_chars)}")
 
 
 def progress_state(run: dict[str, Any]) -> dict[str, Any]:

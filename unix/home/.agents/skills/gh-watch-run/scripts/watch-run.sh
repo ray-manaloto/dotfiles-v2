@@ -217,9 +217,7 @@ progress_args=(
 [[ -n ${repository} ]] && progress_args+=(--repo "${repository}")
 
 progress_pid=""
-watch_output="$(mktemp "${TMPDIR:-/tmp}/gh-watch-run.XXXXXX")"
-progress_state="$(mktemp "${TMPDIR:-/tmp}/gh-watch-run-state.XXXXXX")"
-failed_output=""
+work_dir=""
 kill_tree() {
 	local child
 	# Stop the parent first so it cannot spawn replacements while its children are killed.
@@ -239,19 +237,15 @@ stop_progress() {
 		wait "${progress_pid}" 2>/dev/null || true
 		trap 'handle_signal 130' INT
 		trap 'handle_signal 143' TERM
-		trap - HUP
+		trap 'handle_signal 129' HUP
 	fi
 }
 cleanup() {
 	stop_progress
-	if [[ -n ${watch_output:-} ]]; then
-		rm -f "${watch_output}"
-	fi
-	if [[ -n ${progress_state:-} ]]; then
-		rm -f "${progress_state}"
-	fi
-	if [[ -n ${failed_output:-} ]]; then
-		rm -f "${failed_output}"
+	if [[ -n ${work_dir} ]]; then
+		rm -f "${work_dir}/watch" "${work_dir}/state" "${work_dir}/failed" "${work_dir}/pr"
+		rm -f "${work_dir}/state.tmp"
+		rmdir "${work_dir}"
 	fi
 }
 handle_signal() {
@@ -262,6 +256,14 @@ handle_signal() {
 trap cleanup EXIT
 trap 'handle_signal 130' INT
 trap 'handle_signal 143' TERM
+trap 'handle_signal 129' HUP
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/gh-watch-run.XXXXXX")" || {
+	echo "error: local setup failed: could not create watcher temporary directory" >&2
+	exit 73
+}
+watch_output="${work_dir}/watch"
+progress_state="${work_dir}/state"
+failed_output="${work_dir}/failed"
 
 snapshot() {
 	"${py[@]}" "${progress_script}" "${progress_args[@]}" --active-only \
@@ -348,7 +350,7 @@ elif ! gh event listen --help >/dev/null 2>&1; then
 else
 	find_pr_args=(--run-id "${run_id}")
 	[[ -n ${repository} ]] && find_pr_args+=(--repo "${repository}")
-	find_pr_reason="$(mktemp "${TMPDIR:-/tmp}/gh-watch-run-pr.XXXXXX")"
+	find_pr_reason="${work_dir}/pr"
 	pr_url="$("${py[@]}" "${find_pr_script}" "${find_pr_args[@]}" 2>"${find_pr_reason}" || true)"
 	mode_reason="$(head -n 1 "${find_pr_reason}")"
 	rm -f "${find_pr_reason}"
@@ -401,7 +403,6 @@ fi
 if [[ ${watch_status} -ne 0 && ${show_failed_logs} == "true" ]]; then
 	view_args=(run view "${run_id}" --log-failed)
 	[[ -n ${repository} ]] && view_args+=(--repo "${repository}")
-	failed_output="$(mktemp "${TMPDIR:-/tmp}/gh-watch-run-failed.XXXXXX")"
 	gh "${view_args[@]}" >"${failed_output}" 2>&1 || true
 	"${py[@]}" "${tail_script}" \
 		--file "${failed_output}" \

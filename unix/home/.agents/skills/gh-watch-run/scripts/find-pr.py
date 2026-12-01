@@ -18,6 +18,7 @@ import json
 import subprocess
 import sys
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 GITHUB_HOST = "github.com"
 
@@ -136,13 +137,20 @@ def main() -> int:
     if args.repo:
         host, name = split_repo(args.repo)
     else:
-        result = gh(
-            "repo", "view", "--json", "nameWithOwner,url", "--jq", ".nameWithOwner"
-        )
+        result = gh("repo", "view", "--json", "url", "--jq", ".url")
         if result.returncode != 0:
             print("repository could not be resolved", file=sys.stderr)
             return 0
-        host, name = GITHUB_HOST, result.stdout.strip()
+        try:
+            url = urlsplit(result.stdout.strip())
+            host = url.hostname or ""
+        except ValueError:
+            print("invalid repository URL", file=sys.stderr)
+            return 0
+        name = url.path.strip("/")
+        if not host or len(name.split("/")) != 2 or "//" in name:
+            print("invalid repository URL", file=sys.stderr)
+            return 0
     if host != GITHUB_HOST:
         print(f"event streams are github.com only, not {host}", file=sys.stderr)
         return 0
