@@ -460,6 +460,27 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
   }
+  // Live host (skipped in CI / DOTFILES_DOCTOR_SCOPE=repo): when anything that feeds Codex hooks changes, re-check
+  // hook trust and run every configured hook with sample payloads; stale-session pids print as "restart these Codex sessions".
+  ["codex-hooks-live"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/assets/reviewer-plugins.json",
+        "unix/home/.config/mise/assets/plugins-tracked.json",
+        "unix/home/.config/mise/assets/hooks/**",
+        "unix/home/.config/mise/assets/codex/**",
+        "unix/home/.config/mise/assets/claude/**",
+        "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/mise.lock",
+        "unix/home/.codex/**",
+        "unix/home/.claude/**",
+        "unix/home/.claude.json",
+        "unix/home/.config/mise/lib/codex_trust/**",
+        "unix/home/.config/mise/tasks/codex/*",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py codex-hook-guard"
+  }
   ["mcp-policy"] = new Step {
     glob =
       List(
@@ -509,6 +530,8 @@ local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
 // a step carrying `profiles`, `profile_condition`, `condition` or `step_condition` (and `allow_failure`
 // makes its failure non-blocking, `cache` skips an unchanged check, `required` skips on an unset env var), so a pre-push step with any of them is refused as a silent skip.
 local const prePushExcluded: Mapping<String, String> = new {
+  ["codex-hooks-live"] =
+    "live-host probe: pre-commit and post-merge run it when hook inputs change; pre-push must depend only on the branch (CI skips it)"
   ["betterleaks"] =
     "pre-push scans the pushed commits instead, via betterleaks-commits (push_leak_scan.py reads every pushed ref)"
   ["private-paths"] = "pre-push scans the outgoing commits instead, via private-paths-outgoing"
@@ -772,6 +795,10 @@ hooks {
       }
       ["codex-hook-trust"] {
         check = "python3 -I -B tasks/py/doctor_checks.py codex-hook-trust"
+      }
+      // Live: every configured Codex/Claude hook still starts, exits 0 and honors its JSON contract.
+      ["codex-hook-probe"] {
+        check = "python3 -I -B tasks/py/doctor_checks.py codex-hook-probe"
       }
     }
   }

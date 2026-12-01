@@ -990,6 +990,7 @@ SCOPE_AWARE_DOCTOR_CHECKS = (
     "host-hygiene",
     "herdr-app-bundle",
     "codex-hook-trust",
+    "codex-hook-probe",
     "mise-binary-integrity",
     "agy-rc-health",
     "skills-6harness-parity",

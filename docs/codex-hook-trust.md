@@ -1,0 +1,73 @@
+# Codex hook trust, live probe and stale sessions
+
+Codex hooks fail in three distinct ways. Each has its own check, and the
+doctor, `hk` and the git hooks all run the same code as the mise tasks.
+
+| Failure | Check | Task |
+| --- | --- | --- |
+| Trust hash drift (modified, untrusted, unmigrated hooks) | doctor `codex-hook-trust` | `mise run codex:hook-trust --check` |
+| A hook no longer runs (missing binary, exit 1, non-JSON, timeout) | doctor `codex-hook-probe` | `mise run codex:hook-probe` |
+| A running session still holds the old trust | WARN in `codex-hook-trust` | `mise run codex:hook-trust --stale-sessions` |
+
+## Trust model
+
+Codex hashes the plugin bundle on every hook run and compares it with the trust
+it loaded when the process started. After a pin bump or `--repair`, sessions that
+started earlier fail their hooks until restarted.
+
+- `codex:hook-trust --check` is read-only. Its exit code is the verdict, and the
+  doctor reports exactly that verdict (no code filtering, so the two cannot
+  disagree). A non-zero exit with no listed error becomes its own error.
+- A legacy `.hook-trust` baseline that differs from the bundle blocks only while
+  a sibling hook of the same plugin still lacks `trusted_content_hash`. Once every
+  sibling is migrated it is benign.
+- Orphaned `[hooks.state]` entries are advisory findings (WARN, no error).
+- `--repair` re-trusts plugin hooks, prunes orphans and prunes benign legacy
+  baselines, then prints the restart list. Run it on the live host only.
+
+## Live probe
+
+`codex:hook-probe` covers every Codex hook (from the `hooks/list` RPC, including
+plugin hooks) and every hook in `~/.claude/settings.json`. For each hook it sends
+a sample event payload from an empty scratch cwd and checks:
+
+- the first command token resolves (static check plus runtime rc 127);
+- exit code 0 and completion within the declared timeout (capped at 120s);
+- the stdout JSON contract for the event. Plain text is accepted only for
+  `SessionStart` and `UserPromptSubmit`, and only when it does not start with
+  `{` or `[`.
+
+Failures are fail-closed and name the harness, event, hook label and the fix.
+A harness whose home or binary is absent is skipped. Probes run with
+`MISE_AUTO_INSTALL=0` and `MISE_NOT_FOUND_AUTO_INSTALL=0`.
+
+## Stale sessions
+
+`--repair` and `plugin-update --apply` write
+`$XDG_STATE_HOME/codex-trust/trust-changed-at.json` (default
+`~/.local/state`). `codex:hook-trust --stale-sessions` (read-only) compares it
+with `ps` start times of running Codex TUI, `exec` and `app-server` processes and
+prints `restart these Codex sessions: <pids>`. The doctor shows the same list as
+a WARN. Restart the listed sessions after a trust change.
+
+## Wiring
+
+- doctor: `codex-hook-trust`, `codex-hook-probe` (both skipped under CI or
+  `DOTFILES_DOCTOR_SCOPE=repo`).
+- hk: step `codex-hooks-live` (pre-commit, runs `codex-hook-guard` when reviewer
+  plugins, plugin pins, hook fragments, harness configs or mise tool pins
+  change); `post-merge` runs `codex-hook-trust` and `codex-hook-probe`. The step
+  is excluded from pre-push because it reads the live host.
+- `codex-hook-guard` runs trust plus probe and prints the restart list.
+
+## Known blocker: hk 2.15.0
+
+The `hk-config` preset amends hk 2.14.0's `Config.pkl`, and the doctor keeps the
+hk import, `[tools].hk` and `GATE_INERT_BASELINE_HK` on one version. Bumping hk
+needs a new `hk-config` release and SHA pin first.
+
+## Owner apply steps (live host)
+
+1. `mise run codex:hook-trust --repair`
+2. `mise run codex:hook-trust --stale-sessions`, then restart the listed sessions.
+3. `mise doctor project` and confirm `codex-hook-trust` and `codex-hook-probe` pass.

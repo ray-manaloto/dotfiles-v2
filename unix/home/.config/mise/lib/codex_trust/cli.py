@@ -14,8 +14,10 @@ import orjson
 from cyclopts.exceptions import CycloptsError
 from pydantic import BaseModel
 
+from codex_trust.probe import probe_hooks
 from codex_trust.trust import (
     inspect_hook_trust,
+    list_stale_sessions,
     repair_hook_trust,
     update_plugin,
 )
@@ -49,6 +51,20 @@ def _configure_logging(*, json_mode: bool, mutating: bool = False) -> None:
     )
 
 
+def _write_restart_list(resp: BaseModel) -> None:
+    """Print the stale Codex sessions that must be restarted, one per line."""
+    stale = getattr(resp, "stale_sessions", None) or []
+    if not stale:
+        return
+    sys.stdout.write(
+        f"restart these Codex sessions: {' '.join(str(s.pid) for s in stale)}\n"
+    )
+    for sess in stale:
+        sys.stdout.write(
+            f"  - pid {sess.pid} ({sess.kind.value}, started {sess.started_at}): {sess.command}\n"
+        )
+
+
 def _build_app() -> cyclopts.App:
     app = cyclopts.App(
         name="codex-trust",
@@ -63,6 +79,9 @@ def _build_app() -> cyclopts.App:
         repair: Annotated[
             bool, cyclopts.Parameter(name="--repair", negative="")
         ] = False,
+        stale_sessions: Annotated[
+            bool, cyclopts.Parameter(name="--stale-sessions", negative="")
+        ] = False,
         json_out: Annotated[
             bool, cyclopts.Parameter(name="--json", negative="")
         ] = False,
@@ -71,14 +90,15 @@ def _build_app() -> cyclopts.App:
             Path | None, cyclopts.Parameter(name="--codex-home")
         ] = None,
     ) -> int:
-        """Inspect Codex hooks visible from one cwd, or repair plugin hook trust."""
+        """Inspect Codex hooks visible from one cwd, repair plugin hook trust, or list stale sessions."""
         _ = check
         _configure_logging(json_mode=json_out, mutating=repair)
-        resp = (
-            repair_hook_trust(cwd=cwd, codex_home=codex_home)
-            if repair
-            else inspect_hook_trust(cwd=cwd, codex_home=codex_home)
-        )
+        if stale_sessions:
+            resp = list_stale_sessions(cwd=cwd, codex_home=codex_home)
+        elif repair:
+            resp = repair_hook_trust(cwd=cwd, codex_home=codex_home)
+        else:
+            resp = inspect_hook_trust(cwd=cwd, codex_home=codex_home)
         if json_out:
             _emit_json(resp)
         else:
@@ -95,6 +115,42 @@ def _build_app() -> cyclopts.App:
                 )
             for err in resp.errors:
                 sys.stderr.write(f"ERROR {err.code.value}: {err.message or ''}\n")
+            _write_restart_list(resp)
+        return resp.rc
+
+    @app.command(name="hook-probe")
+    def hook_probe_cmd(
+        *,
+        harness: Annotated[
+            list[str] | None, cyclopts.Parameter(name="--harness")
+        ] = None,
+        json_out: Annotated[
+            bool, cyclopts.Parameter(name="--json", negative="")
+        ] = False,
+        codex_home: Annotated[
+            Path | None, cyclopts.Parameter(name="--codex-home")
+        ] = None,
+        claude_home: Annotated[
+            Path | None, cyclopts.Parameter(name="--claude-home")
+        ] = None,
+    ) -> int:
+        """Run every configured Codex and Claude hook with sample payloads and check its contract."""
+        _configure_logging(json_mode=json_out)
+        resp = probe_hooks(
+            harnesses=tuple(harness) if harness else ("codex", "claude"),
+            codex_home=codex_home,
+            claude_home=claude_home,
+        )
+        if json_out:
+            _emit_json(resp)
+        else:
+            status_lbl = "OK" if resp.rc == 0 else "FAIL"
+            sys.stdout.write(
+                f"{status_lbl}  codex:hook-probe: harnesses={','.join(h.value for h in resp.harnesses) or '-'} "
+                f"probed={resp.hooks_probed} errors={len(resp.errors)}\n"
+            )
+            for err in resp.errors:
+                sys.stderr.write(f"ERROR {err.code.value}: {err.message}\n")
         return resp.rc
 
     @app.command(name="plugin-update")
@@ -137,6 +193,7 @@ def _build_app() -> cyclopts.App:
                 sys.stdout.write(resp.hook_surface_diff + "\n")
             for err in resp.errors:
                 sys.stderr.write(f"ERROR {err.code.value}: {err.message or ''}\n")
+            _write_restart_list(resp)
         return resp.rc
 
     return app

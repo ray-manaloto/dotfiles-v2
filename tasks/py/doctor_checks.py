@@ -3116,31 +3116,81 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
-def check_codex_hook_trust(
-    repo_root: Path, *, strict_host: bool = False
-) -> tuple[list[str], str]:
+def _codex_trust_python(repo_root: Path) -> Path | None:
+    """Return the locked venv python used to run the codex_trust CLI, or None."""
+    venv_py = repo_root / ".venv" / "bin" / "python"
+    if not venv_py.is_file():
+        venv_py = _main_checkout_root(repo_root) / ".venv" / "bin" / "python"
+    return venv_py if venv_py.is_file() else None
+
+
+def _run_codex_trust_cli(
+    repo_root: Path, venv_py: Path, cli_args: list[str], timeout: int
+) -> subprocess.CompletedProcess[str]:
+    lib_dir = repo_root / "unix" / "home" / ".config" / "mise" / "lib"
+    return subprocess.run(
+        [
+            str(venv_py),
+            "-I",
+            "-B",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); from codex_trust.cli import main; raise SystemExit(main(sys.argv[2:]))",
+            str(lib_dir),
+            *cli_args,
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def codex_hook_trust_verdict(
+    rc: int, data: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Derive the doctor verdict from `codex:hook-trust --check --json`.
+
+    The CLI exit code is authoritative: a non-zero rc is always a failure, so the
+    doctor can never report "passed" while `mise run codex:hook-trust --check` fails.
+    Returns `(errors, warnings)`.
+    """
+    findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
+    warnings = [
+        f"WARNING codex-hook-trust {f.get('status')}: {f.get('key')} ({f.get('issue')})"
+        for f in findings
+        if f.get("advisory")
+    ]
+    stale = [x for x in data.get("stale_sessions") or [] if isinstance(x, dict)]
+    if stale:
+        pids = " ".join(str(x.get("pid")) for x in stale)
+        warnings.append(
+            f"WARNING codex-hook-trust stale-sessions: restart these Codex sessions: {pids} "
+            "(started before the last trust change; they still hold the old trust)"
+        )
+    errors: list[str] = []
+    for err in data.get("errors") or []:
+        if isinstance(err, dict):
+            errors.append(
+                f"codex-hook-trust error: {err.get('code')}: {err.get('message')}"
+            )
+    for f in findings:
+        if not f.get("advisory"):
+            errors.append(
+                f"codex-hook-trust {f.get('status')}: {f.get('key')} ({f.get('issue')})"
+            )
+    if rc != 0 and not errors:
+        errors.append(
+            f"codex-hook-trust: `codex:hook-trust --check` exited {rc} without a listed error "
+            "(run `mise run codex:hook-trust --check --json`)"
+        )
+    return errors, warnings
+
+
+def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
     """Verify Codex hook-trust task availability and live trust state."""
-    trust_task = (
-        repo_root
-        / "unix"
-        / "home"
-        / ".config"
-        / "mise"
-        / "tasks"
-        / "codex"
-        / "hook-trust"
-    )
-    update_task = (
-        repo_root
-        / "unix"
-        / "home"
-        / ".config"
-        / "mise"
-        / "tasks"
-        / "codex"
-        / "plugin-update"
-    )
-    for p in (trust_task, update_task):
+    base = repo_root / "unix" / "home" / ".config" / "mise" / "tasks" / "codex"
+    for p in (base / "hook-trust", base / "plugin-update", base / "hook-probe"):
         if not p.is_file() or not os.access(p, os.X_OK):
             return [
                 f"codex-hook-trust: missing executable task {p.relative_to(repo_root)}"
@@ -3153,30 +3203,12 @@ def check_codex_hook_trust(
         return [], "live Codex hook trust not verified: no config.toml"
     if not shutil.which("codex"):
         return [], "live Codex hook trust not verified: Codex not installed"
-    venv_py = repo_root / ".venv" / "bin" / "python"
-    if not venv_py.is_file():
-        venv_py = _main_checkout_root(repo_root) / ".venv" / "bin" / "python"
-    if not venv_py.is_file():
+    venv_py = _codex_trust_python(repo_root)
+    if venv_py is None:
         return [], "live Codex hook trust not verified: missing .venv/bin/python"
-    lib_dir = repo_root / "unix" / "home" / ".config" / "mise" / "lib"
     try:
-        proc = subprocess.run(
-            [
-                str(venv_py),
-                "-I",
-                "-B",
-                "-c",
-                "import sys; sys.path.insert(0, sys.argv[1]); from codex_trust.cli import main; raise SystemExit(main(sys.argv[2:]))",
-                str(lib_dir),
-                "hook-trust",
-                "--check",
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=25,
-            check=False,
+        proc = _run_codex_trust_cli(
+            repo_root, venv_py, ["hook-trust", "--check", "--json"], 25
         )
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return [f"codex-hook-trust: failed executing hook-trust --check: {exc}"], ""
@@ -3188,44 +3220,84 @@ def check_codex_hook_trust(
         data = json.loads(proc.stdout.strip().splitlines()[-1])
     except json.JSONDecodeError as exc:
         return [f"codex-hook-trust: invalid JSON ({exc})"], ""
-    findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
-    blocking = [
-        f for f in findings if f.get("status") != "orphaned" and not f.get("advisory")
-    ]
-    orphaned = [f for f in findings if f.get("status") == "orphaned"]
-    warnings = [
-        f"WARNING codex-hook-trust {f.get('status')}: {f.get('key')} ({f.get('issue')})"
-        for f in findings
-        if f.get("advisory")
-    ]
-    errors: list[str] = []
-    for err in data.get("errors") or []:
-        if isinstance(err, dict):
-            code = str(err.get("code") or "")
-            if (
-                code in {"ERR_ORPHANED_STATE", "ERR_LEGACY_BASELINE_DRIFT"}
-                and not strict_host
-            ):
-                continue
-            errors.append(f"codex-hook-trust error: {code}: {err.get('message')}")
-    for b in blocking:
-        errors.append(
-            f"codex-hook-trust {b.get('status')}: {b.get('key')} ({b.get('issue')})"
-        )
-    if strict_host:
-        for o in orphaned:
-            errors.append(
-                f"codex-hook-trust orphaned: {o.get('key')} (run `mise run codex:hook-trust --repair`)"
-            )
+    errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
     if errors:
-        return errors, "\n".join(warnings)
-    summary = "enabled repo-managed and plugin hook trust passed"
-    if orphaned:
-        summary = (
-            f"0 modified/unmigrated ({len(orphaned)} orphaned entries; "
-            "run `mise run codex:hook-trust --repair` to prune)"
+        errors.append(
+            "fix: run `mise run codex:hook-trust --repair`, then restart the Codex sessions it lists "
+            "(docs/codex-hook-trust.md)"
         )
-    return [], "\n".join([summary, *warnings])
+        return errors, "\n".join(warnings)
+    return [], "\n".join(
+        ["enabled repo-managed and plugin hook trust passed", *warnings]
+    )
+
+
+def check_codex_hook_guard(repo_root: Path) -> tuple[list[str], str]:
+    """hk guard: Codex hook trust and the live hook probe, plus the restart list for stale sessions."""
+    trust_errs, trust_msg = check_codex_hook_trust(repo_root)
+    probe_errs, probe_msg = check_codex_hook_probe(repo_root)
+    msgs = [m for m in (trust_msg, probe_msg) if m]
+    return [*trust_errs, *probe_errs], "\n".join(msgs)
+
+
+def check_codex_hook_probe(repo_root: Path) -> tuple[list[str], str]:
+    """Run every configured Codex and Claude hook with sample payloads (live host only)."""
+    task = (
+        repo_root
+        / "unix"
+        / "home"
+        / ".config"
+        / "mise"
+        / "tasks"
+        / "codex"
+        / "hook-probe"
+    )
+    if not task.is_file() or not os.access(task, os.X_OK):
+        return [
+            f"codex-hook-probe: missing executable task {task.relative_to(repo_root)}"
+        ], ""
+    if _live_host_skipped():
+        return [], _skip_reason("live hook runtime not probed")
+    home = Path.home()
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+    claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    has_codex = codex_home.is_dir() and shutil.which("codex") is not None
+    has_claude = (claude_home / "settings.json").is_file()
+    if not has_codex and not has_claude:
+        return [], "no Codex or Claude hooks on this host: nothing to probe"
+    venv_py = _codex_trust_python(repo_root)
+    if venv_py is None:
+        return [], "live hook runtime not probed: missing .venv/bin/python"
+    try:
+        proc = _run_codex_trust_cli(repo_root, venv_py, ["hook-probe", "--json"], 150)
+    except subprocess.TimeoutExpired:
+        return [
+            "codex-hook-probe: the probe itself timed out after 150s "
+            "(run `mise run codex:hook-probe --json` to see which hook hangs)"
+        ], ""
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        return [f"codex-hook-probe: failed executing hook-probe: {exc}"], ""
+    if not proc.stdout.strip():
+        return [
+            f"codex-hook-probe: empty output (rc={proc.returncode}): {proc.stderr.strip()}"
+        ], ""
+    try:
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except json.JSONDecodeError as exc:
+        return [f"codex-hook-probe: invalid JSON ({exc})"], ""
+    errors = [
+        f"codex-hook-probe {e.get('code')}: {e.get('message')}"
+        for e in data.get("errors") or []
+        if isinstance(e, dict)
+    ]
+    if proc.returncode != 0 and not errors:
+        errors.append(
+            f"codex-hook-probe: hook-probe exited {proc.returncode} without a listed error"
+        )
+    if errors:
+        return errors, ""
+    harnesses = ",".join(data.get("harnesses") or []) or "-"
+    return [], f"{data.get('hooks_probed', 0)} hook(s) passed on {harnesses}"
 
 
 def _codex_marketplace_policy_errors(
@@ -6411,8 +6483,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("herdr-app-bundle")
     sub.add_parser("codex-managed-config")
     sub.add_parser("codex-marketplaces")
-    p_trust = sub.add_parser("codex-hook-trust")
-    p_trust.add_argument("--strict-host", action="store_true")
+    sub.add_parser("codex-hook-trust")
+    sub.add_parser("codex-hook-probe")
+    sub.add_parser("codex-hook-guard")
     sub.add_parser("mise-binary-integrity")
     sub.add_parser("plugin-drift")
     sub.add_parser("foreign-agent-hooks")
@@ -6565,10 +6638,18 @@ def main(argv: list[str] | None = None) -> int:
         errs, msg = check_codex_marketplaces(repo_root)
         return _report("codex-marketplaces", errs, msg)
     if args.cmd == "codex-hook-trust":
-        errs, msg = check_codex_hook_trust(repo_root, strict_host=args.strict_host)
+        errs, msg = check_codex_hook_trust(repo_root)
         if errs and msg:
             sys.stderr.write(msg + "\n")
         return _report("codex-hook-trust", errs, msg)
+    if args.cmd == "codex-hook-guard":
+        errs, msg = check_codex_hook_guard(repo_root)
+        if errs and msg:
+            sys.stderr.write(msg + "\n")
+        return _report("codex-hook-guard", errs, msg)
+    if args.cmd == "codex-hook-probe":
+        errs, msg = check_codex_hook_probe(repo_root)
+        return _report("codex-hook-probe", errs, msg)
     if args.cmd == "plugin-drift":
         _errs, msg = check_plugin_drift(repo_root)
         return _report("plugin-drift", [], msg)

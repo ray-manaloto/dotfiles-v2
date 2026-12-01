@@ -23,6 +23,14 @@ from codex_trust.rpc import (
     resolve_codex_binary,
     semver_ge,
 )
+from codex_trust.sessions import (
+    PsRunner,
+    find_stale_sessions,
+    iso_local,
+    read_trust_changed_ns,
+    record_trust_change,
+    restart_message,
+)
 from dotfiles_py.generated.codex_trust_schema import (
     CodexHookFinding,
     CodexHookStatus,
@@ -392,6 +400,7 @@ def inspect_hook_trust(
     cwd: Path | None = None,
     codex_home: Path | None = None,
     client: Any = None,
+    ps_runner: PsRunner | None = None,
 ) -> CodexTrustResponse:
     """Audit enabled user hooks and plugin trust via native `hooks/list` RPC."""
     return _run_hook_trust(
@@ -399,6 +408,7 @@ def inspect_hook_trust(
         cwd=cwd or Path.cwd(),
         codex_home=codex_home,
         client=client,
+        ps_runner=ps_runner,
     )
 
 
@@ -407,6 +417,7 @@ def repair_hook_trust(
     cwd: Path | None = None,
     codex_home: Path | None = None,
     client: Any = None,
+    ps_runner: PsRunner | None = None,
 ) -> CodexTrustResponse:
     """Repair modified/untrusted/unmigrated plugin hook states and prune orphaned entries."""
     return _run_hook_trust(
@@ -414,6 +425,69 @@ def repair_hook_trust(
         cwd=cwd or Path.cwd(),
         codex_home=codex_home,
         client=client,
+        ps_runner=ps_runner,
+    )
+
+
+def list_stale_sessions(
+    *,
+    cwd: Path | None = None,
+    codex_home: Path | None = None,
+    ps_runner: PsRunner | None = None,
+) -> CodexTrustResponse:
+    """Read-only: list running Codex processes that started before the last trust change."""
+    ts, ns = now_ns_pair()
+    resolved_home = (codex_home or default_codex_home()).resolve(strict=False)
+    resolved_cwd = (cwd or Path.cwd()).resolve(strict=False)
+    resp = CodexTrustResponse(
+        command=CodexTrustCommand.HOOK_TRUST,
+        rc=0,
+        codex_home=str(resolved_home),
+        cwd=str(resolved_cwd),
+        applied=False,
+        timestamp=ts,
+        timestamp_unix_ns=ns,
+        errors=[],
+        returns=[
+            CodexTrustReturnEntry(
+                code=CodexTrustReturnCode.RET_NO_CHANGES,
+                message="No running Codex session predates the last trust change.",
+            )
+        ],
+    )
+    return _with_restart_list(resp, changed=False, reason="", ps_runner=ps_runner)
+
+
+def _with_restart_list(
+    resp: CodexTrustResponse,
+    *,
+    changed: bool,
+    reason: str,
+    ps_runner: PsRunner | None,
+) -> CodexTrustResponse:
+    """Record a trust change when *changed*, then attach stale sessions and the restart return."""
+    if changed:
+        try:
+            record_trust_change(reason)
+        except OSError as exc:
+            _LOG.warning("could not record trust change time: %s", exc)
+    changed_ns = read_trust_changed_ns()
+    stale = find_stale_sessions(changed_ns, ps_runner=ps_runner)
+    returns = list(resp.returns)
+    if stale:
+        returns = [r for r in returns if r.code != CodexTrustReturnCode.RET_NO_CHANGES]
+        returns.append(
+            CodexTrustReturnEntry(
+                code=CodexTrustReturnCode.RET_RESTART_SESSIONS,
+                message=restart_message(stale),
+            )
+        )
+    return resp.model_copy(
+        update={
+            "stale_sessions": stale,
+            "trust_changed_at": iso_local(changed_ns) if changed_ns else None,
+            "returns": returns,
+        }
     )
 
 
@@ -459,6 +533,7 @@ def _run_hook_trust(
     cwd: Path,
     codex_home: Path | None,
     client: Any,
+    ps_runner: PsRunner | None = None,
 ) -> CodexTrustResponse:
     ts, ns = now_ns_pair()
     resolved_home = (codex_home or default_codex_home()).resolve(strict=False)
@@ -535,7 +610,8 @@ def _run_hook_trust(
     seen_keys: set[str] = set()
     live_plugin_keys: set[str] = set()
     upserts: dict[str, tuple[str, str | None]] = {}
-    legacy_paths_to_clean: list[Path] = []
+    legacy_paths_to_clean: list[tuple[Path, str]] = []
+    unmigrated_plugins: set[str] = set()
 
     for row in live_hooks:
         if not isinstance(row, dict):
@@ -602,6 +678,8 @@ def _run_hook_trust(
             needs_repair = True
         elif trust_status == "trusted" and c_hash is None:
             unmigrated_keys.append(key)
+            if plugin_id:
+                unmigrated_plugins.add(plugin_id)
             findings.append(
                 CodexHookFinding(
                     key=key,
@@ -626,7 +704,7 @@ def _run_hook_trust(
                 except OSError:
                     baseline = ""
                 if baseline and baseline != expected_bundle:
-                    legacy_paths_to_clean.append(leg)
+                    legacy_paths_to_clean.append((leg, plugin_id))
 
         if needs_repair and current_hash:
             upserts[key] = (_decl_hash_from_current(current_hash), expected_bundle)
@@ -644,6 +722,7 @@ def _run_hook_trust(
                 plugin_id=pid,
                 status=CodexHookStatus.ORPHANED,
                 issue="stale plugin [hooks.state] entry no longer discovered by hooks/list",
+                advisory=True,
                 trusted_hash=str(s_dict["trusted_hash"])
                 if s_dict.get("trusted_hash")
                 else None,
@@ -655,7 +734,12 @@ def _run_hook_trust(
             )
         )
 
-    legacy_drift_paths = sorted(set(legacy_paths_to_clean))
+    legacy_drift_paths = sorted({p for p, _ in legacy_paths_to_clean})
+    # Drift is blocking only while a sibling hook of that plugin still lacks a modern
+    # trusted_content_hash; with every sibling migrated the legacy baseline is inert.
+    blocking_legacy_paths = sorted(
+        {p for p, pid in legacy_paths_to_clean if pid in unmigrated_plugins}
+    )
     for leg_path in legacy_drift_paths:
         if repair:
             leg_path.unlink(missing_ok=True)
@@ -679,18 +763,11 @@ def _run_hook_trust(
                 message=f"{len(unmigrated_keys)} plugin hook state entry(s) lack trusted_content_hash.",
             )
         )
-    if orphaned_keys:
-        errors.append(
-            CodexTrustErrorEntry(
-                code=CodexTrustErrorCode.ERR_ORPHANED_STATE,
-                message=f"{len(orphaned_keys)} orphaned plugin hook state entry(s) present.",
-            )
-        )
-    if legacy_drift_paths and not repair:
+    if blocking_legacy_paths and not repair:
         errors.append(
             CodexTrustErrorEntry(
                 code=CodexTrustErrorCode.ERR_LEGACY_BASELINE_DRIFT,
-                message=f"{len(legacy_drift_paths)} legacy .hook-trust baseline file(s) drift from current bundle hash.",
+                message=f"{len(blocking_legacy_paths)} legacy .hook-trust baseline file(s) drift from the current bundle hash while sibling hooks lack trusted_content_hash; run `mise run codex:hook-trust --repair`.",
             )
         )
 
@@ -762,7 +839,8 @@ def _run_hook_trust(
         ]
 
     rc = int(bool(errors) and not applied)
-    return CodexTrustResponse(
+    trust_changed = applied and bool(repaired_keys or pruned_orphans)
+    resp = CodexTrustResponse(
         command=CodexTrustCommand.HOOK_TRUST,
         rc=rc,
         codex_version=codex_ver,
@@ -779,6 +857,12 @@ def _run_hook_trust(
         timestamp_unix_ns=ns,
         errors=errors,
         returns=returns,
+    )
+    return _with_restart_list(
+        resp,
+        changed=trust_changed,
+        reason="hook-trust --repair",
+        ps_runner=ps_runner,
     )
 
 
@@ -1244,6 +1328,7 @@ def update_plugin(
     client_factory: Callable[[Path], Any] | None = None,
     stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
     sync_pwf_fn: Callable[[], bool] | None = None,
+    ps_runner: PsRunner | None = None,
 ) -> CodexTrustResponse:
     """Safely stage, diff-gate hook surface, additively install, and trust a pinned Codex plugin."""
     ts, ns = now_ns_pair()
@@ -1641,7 +1726,7 @@ def update_plugin(
             ),
             key=_version_sort_key,
         )
-        return CodexTrustResponse(
+        updated = CodexTrustResponse(
             command=CodexTrustCommand.PLUGIN_UPDATE,
             rc=0,
             codex_version=codex_ver,
@@ -1670,6 +1755,12 @@ def update_plugin(
                     message=f"Updated {plugin_id} to {new_version} ({new_sha[:12]}) cleanly.",
                 )
             ],
+        )
+        return _with_restart_list(
+            updated,
+            changed=True,
+            reason=f"plugin-update {plugin_id}",
+            ps_runner=ps_runner,
         )
 
 
