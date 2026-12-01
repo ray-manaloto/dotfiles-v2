@@ -107,6 +107,30 @@
     },
     {
       customType: "regex",
+      description: "Updates commit-pinned hook-bearing Codex marketplaces (owner/repo@<sha>) in reviewer-plugins.json; a bump re-prompts Codex hook approval once, as a reviewed diff",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
+      ],
+      datasourceTemplate: "git-refs",
+      packageNameTemplate: "https://github.com/{{{depName}}}",
+      matchStrings: [
+        '"(?<depName>microsoft/TokenEconomizer|repowise-dev/repowise)@(?<currentDigest>[a-f0-9]{40})"',
+      ],
+      currentValueTemplate: "main",
+    },
+    {
+      customType: "regex",
+      description: "Updates the commit-pinned planning-with-files Codex marketplace (default branch master)",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
+      ],
+      datasourceTemplate: "git-refs",
+      packageNameTemplate: "https://github.com/{{{depName}}}",
+      matchStrings: ['"(?<depName>OthmanAdi/planning-with-files)@(?<currentDigest>[a-f0-9]{40})"'],
+      currentValueTemplate: "master",
+    },
+    {
+      customType: "regex",
       description: "Updates the commit-pinned ray-manaloto/hk-config preset imports in hk.pkl (the preset's own manager only matches v-tag URLs)",
       managerFilePatterns: ["/(^|/)hk\\.pkl$/"],
       datasourceTemplate: "git-refs",
@@ -144,6 +168,18 @@
     },
   ],
   packageRules: [
+    {
+      description: "Commit-pinned hook-bearing Codex marketplaces: every bump re-prompts Codex hook approval (it hashes the whole plugin), and repowise sees ~30 commits a day, so batch them into one monthly PR that is reviewed, never automerged.",
+      matchDatasources: ["git-refs"],
+      matchDepNames: [
+        "microsoft/TokenEconomizer",
+        "repowise-dev/repowise",
+        "OthmanAdi/planning-with-files",
+      ],
+      groupName: "codex hook-bearing marketplaces",
+      schedule: ["* 0-5 1 * *"],
+      automerge: false,
+    },
     {
       description: "The preset gates its policy repos by package name (ray-manaloto/hk-config); hk.pkl here pins hk-config by commit through the git-refs datasource, whose package name is the repo URL, so gate that pin locally: it needs dashboard approval, never automerges and (owner-controlled, like the preset's ray-manaloto/** rule) has no release-age wait.",
       matchDatasources: ["git-refs"],
