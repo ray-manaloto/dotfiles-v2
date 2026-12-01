@@ -69,7 +69,7 @@ if [[ ${dry_run} == "true" ]]; then
 	printf '  2. Ensure runtime secrets, @tobilu/qmd@2.9.0, agentsview, and CLI-only codebase-memory-mcp 0.12.1 on %s\n' "${host}"
 	printf '  3. Run docker compose up -d --remove-orphans (beszel 0.21.2, caddy 2.11.9-alpine, docker-socket-proxy POST=0, searxng, valkey)\n'
 	if [[ ${telemetry} == "true" ]]; then
-		printf '     + COMPOSE_PROFILES=telemetry: otelcol-contrib 0.166.0 (127.0.0.1:14318) and otel-lgtm 0.41.2 (127.0.0.1:13000), ingest token and Grafana admin password minted on %s; refused if either is empty, default or < 32 chars\n' "${host}"
+		printf '     + COMPOSE_PROFILES=telemetry: otelcol-contrib 0.166.0 (127.0.0.1:14318) and otel-lgtm 0.41.2 (127.0.0.1:13000), ingest token, Grafana admin and Viewer passwords read from Doppler (config pc) via fnox on %s; refused if any is missing, a placeholder, default or < 32 chars\n' "${host}"
 	else
 		printf '     B1: telemetry profile off (no OTel containers; running otelcol/lgtm are stopped)\n'
 	fi
