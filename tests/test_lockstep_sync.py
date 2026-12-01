@@ -51,6 +51,10 @@ if [ -n "$FAKE_HANDSHAKE" ]; then
   [ "$n" -ge "$FAKE_HANDSHAKE" ] || { echo "no siblings started ($key)" >&2; exit 99; }
 fi
 while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
+if [ -e "$FAKE_DIR/advance" ] && mkdir "$FAKE_DIR/advanced" 2>/dev/null; then
+  git -C "$FAKE_ROOT" -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m landed-mid-run
+  git -C "$FAKE_ROOT" update-ref refs/remotes/origin/main HEAD
+fi
 if [ -e "$FAKE_DIR/floor-$key" ]; then rm "$FAKE_DIR/floor-$key"; exit 5; fi
 [ -e "$FAKE_DIR/rc-$key" ] && exit "$(cat "$FAKE_DIR/rc-$key")"
 exit 0
@@ -114,6 +118,7 @@ class Env:
             "HOME": str(self.home),
             "XDG_STATE_HOME": str(self.state),
             "FAKE_DIR": str(self.fake),
+            "FAKE_ROOT": str(self.root),
             "DOTFILES_GATE_SLOTS_DIR": str(tmp / "no-slots"),
             "DOTFILES_LOCKSTEP_CI_POLL": "0.1",
             "DOTFILES_LOCKSTEP_CI_TIMEOUT": "30",
@@ -515,3 +520,19 @@ def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
     """The shim must not override the python default (pc, ctr-pc) with its own."""
     shim = (REPO / "tasks/sync/hold").read_text()
     assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim
+
+
+def test_main_moving_during_the_run_is_recorded_as_synced_unverified(lk: Env) -> None:
+    verified = git(lk.root, "rev-parse", "origin/main")
+    (lk.fake / "advance").write_text("")  # a leaf lands a newer commit while it syncs
+    assert lk.run("run", "--sha", verified).returncode == 0
+    receipt = lk.last()
+    tip = git(lk.root, "rev-parse", "origin/main")
+    assert tip != verified
+    assert receipt["status"] == "synced-unverified"
+    assert receipt["sha"] == verified and receipt["synced_sha"] == tip
+    LockstepReceipt.model_validate(receipt)
+    assert (
+        lk.state / "dotfiles-v2/lockstep/dirty"
+    ).exists()  # the runner will CI-gate the newer tip
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()

@@ -17,7 +17,7 @@
     "LockstepRunStatus": {
       "type": "string",
       "description": "Outcome of a run: ok (all targets synced), partial (some target held), failed (a target failed), skipped (main CI was not green, nothing synced).",
-      "enum": ["ok", "partial", "failed", "skipped"]
+      "enum": ["ok", "partial", "failed", "skipped", "synced-unverified"]
     },
     "LockstepStep": {
       "type": "object",
@@ -102,6 +102,10 @@
             "ctr-mac": { "$ref": "#/$defs/LockstepTargetResult" },
             "vm": { "$ref": "#/$defs/LockstepTargetResult" }
           }
+        },
+        "synced_sha": {
+          "type": "string",
+          "description": "Set with status synced-unverified: the newer origin/<ref> tip the targets may actually have synced to, which main CI has not verified."
         },
         "skipped": {
           "type": "string",

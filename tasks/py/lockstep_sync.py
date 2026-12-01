@@ -384,6 +384,7 @@ def make_receipt(
     error: str = "",
     skipped: str = "",
     ci_gate: str = "not-checked (manual run)",
+    synced_sha: str = "",
 ) -> dict:
     states = [r["status"] for r in results.values()]
     if skipped:
@@ -394,6 +395,8 @@ def make_receipt(
         status = "partial"
     else:
         status = "ok"
+    if synced_sha and status in {"ok", "partial"}:
+        status = "synced-unverified"  # never record an unverified tip as verified
     receipt = {
         "version": RECEIPT_VERSION,
         "run_id": run_id,
@@ -413,6 +416,8 @@ def make_receipt(
         receipt["error"] = error
     if skipped:
         receipt["skipped"] = skipped
+    if synced_sha:
+        receipt["synced_sha"] = synced_sha
     return receipt
 
 
@@ -456,6 +461,11 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
     out.write(
         f"sync:all: {receipt['status'].upper()} sha={receipt['sha'][:12]} run={receipt['run_id']}\n"
     )
+    if receipt["status"] == "synced-unverified":
+        out.write(
+            f"sync:all: WARNING main moved to {receipt['synced_sha'][:12]} during the run; targets may run it "
+            "unverified; the runner CI-gates and re-syncs that tip\n"
+        )
     if receipt["status"] == "partial":
         out.write(
             "sync:all: WARNING partial sync: held target(s) not synced; clear with `mise run sync:hold --off`\n"
@@ -568,6 +578,18 @@ def cmd_run(args: argparse.Namespace) -> int:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(proc.pid, signal.SIGTERM)
     ordered = {name: results[name] for name in wanted if name in results}
+    # The leaves track `origin/<ref>`, not the verified sha: if main moved while they ran (or the main checkout
+    # the mac target syncs from is no longer at it), the targets may run an unverified tip. Say so, and let the
+    # runner regate that tip. Remote HEADs are not probed (follow-up: pin the leaves to the sha).
+    synced_sha = ""
+    if args.sha:
+        tips = [git(root, "rev-parse", f"origin/{ref}"), git(root, "rev-parse", "HEAD")]
+        newer = [t for t in tips if t and t != sha]
+        if newer:
+            synced_sha = newer[0]
+            tmp = state_dir() / f".dirty.{os.getpid()}"
+            tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
+            os.replace(tmp, dirty_path())
     receipt = make_receipt(
         run_id,
         sha,
@@ -577,6 +599,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         ordered,
         args.gate,
         ci_gate=args.ci_gate,
+        synced_sha=synced_sha,
     )
     publish_receipt(receipt)
     print_summary(receipt, run_dir)

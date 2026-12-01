@@ -45,6 +45,7 @@ class LockstepRunStatus(StrEnum):
     PARTIAL = "partial"
     FAILED = "failed"
     SKIPPED = "skipped"
+    SYNCED_UNVERIFIED = "synced-unverified"
 
 
 class LockstepStep(BaseModel):
@@ -157,6 +158,10 @@ class LockstepReceipt(BaseModel):
     targets: Targets
     """
     Per-target results, keyed by target name; a target outside the run is absent.
+    """
+    synced_sha: StrictStr | None = None
+    """
+    Set with status synced-unverified: the newer origin/<ref> tip the targets may actually have synced to, which main CI has not verified.
     """
     skipped: StrictStr | None = None
     """
