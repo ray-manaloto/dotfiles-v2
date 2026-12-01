@@ -133,7 +133,7 @@
     `806d74c`–`5d6b945`; `pc` is the sole board host (`hub:up` runs it,
     `hub:sync-clients` points every client at it, `board:status` shows which
     board an environment uses); the old loopback-only `board:up` fallback
-    fallback task was removed). **Remaining:**
+    task was removed). **Remaining:**
     `templates/swarm`/`factory` board channel conventions (`ops/kb-queue`,
     `work/*`) and tailnet ACL cleanup.
 - [ ] **Follow-up (Deep Audit, Full `mise`/`jdx` & Dependency Upgrades, Hardened Tier 1–3 Health Gates):**

@@ -131,9 +131,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 - **Ubuntu archive (`stonking`)**: Renovate skips Ubuntu archive lookups while
   [renovatebot/renovate#48216](https://github.com/renovatebot/renovate/pull/48216)
   (SHA512 `InRelease` support) is open. Until `#48216` ships in the Renovate
-  release in use, **`mise run deps:apt-pin`** (run on demand today, and intended
-  manual today; a scheduled workflow is tracked in worktree slug
-  `apt-pin-schedule`) is the bump path.
+  release in use, **`mise run deps:apt-pin`** (manual today; a scheduled workflow is
+  planned under the not-yet-created worktree slug `apt-pin-schedule`) is the bump path.
   Once `#48216` ships, remove the Ubuntu-disabled `packageRules` entry in
   [`.github/renovate.json5`](../.github/renovate.json5) so Renovate bumps
   Ubuntu archive pins automatically too.
