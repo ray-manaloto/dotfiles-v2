@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pc_hub.config import (
     BESZEL_VERSION,
-    CODEBASE_MEMORY_MCP_LINUX_AMD64_SHA256,
     CODEBASE_MEMORY_MCP_VERSION,
     DEFAULT_PORTS,
     FORBIDDEN_OTEL_IMAGES,
@@ -21,7 +20,6 @@ from pc_hub.config import (
 
 __all__ = [
     "BESZEL_VERSION",
-    "CODEBASE_MEMORY_MCP_LINUX_AMD64_SHA256",
     "CODEBASE_MEMORY_MCP_VERSION",
     "DEFAULT_PORTS",
     "FORBIDDEN_OTEL_IMAGES",
