@@ -130,7 +130,13 @@ hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0
 
 [doctor.checks.mise-lock-fresh]
 description = "An isolated `mise lock --global` leaves the committed mise.lock byte-identical (entry order included)"
-run = "python3 -I -B tasks/py/doctor_checks.py mise-lock-fresh"
+run = '''
+if [ -n "${DOTFILES_LOCK_DIAGNOSTIC:-}" ]; then
+  exec 2>>"$DOTFILES_LOCK_DIAGNOSTIC"
+fi
+exec python3 -I -B tasks/py/doctor_checks.py mise-lock-fresh
+'''
+timeout = "310s"
 hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global` and commit the result; never hand-edit mise.lock. Details: `mise run doctor:explain mise-lock-fresh`."
 
 [doctor.checks.host-option-a]
