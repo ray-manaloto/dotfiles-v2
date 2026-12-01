@@ -3877,11 +3877,31 @@ def _claude_settings_ship_errors(label: str, data: object) -> list[str]:
     return errors
 
 
+# Synced plugins whose bundled connector MCP servers (slack, notion, gmail, ...) the owner keeps off
+# in every Claude Code session; they are for Claude Desktop work. `disableClaudeAiConnectors` does
+# not cover plugin-bundled servers, so `enabledPlugins` must turn them off (owner, 2026-12-01).
+_CONNECTOR_PLUGINS = ("finance@synced", "productivity@synced")
+
+
+def _connector_plugins_off(data: object) -> bool:
+    plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
+    return isinstance(plugins, dict) and all(
+        plugins.get(name) is False for name in _CONNECTOR_PLUGINS
+    )
+
+
 def _claude_settings_mcp_errors(label: str, data: object) -> list[str]:
     """Owner rule: claude.ai connectors stay off unless a concrete need is shown."""
     if not isinstance(data, dict):
         return []
     errors: list[str] = []
+    plugins = data.get("enabledPlugins")
+    if isinstance(plugins, dict):
+        for name in _CONNECTOR_PLUGINS:
+            if plugins.get(name) is True:
+                errors.append(
+                    f"claude-ship-env: {label} enabledPlugins turns {name} on; its connector MCP servers stay off in Claude Code"
+                )
     if data.get("disableClaudeAiConnectors") is False:
         errors.append(
             f"claude-ship-env: {label} disableClaudeAiConnectors=false turns claude.ai connectors on"
@@ -4862,6 +4882,7 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
         }
     )
     connectors_off = False
+    plugins_off = False
     for path in managed:
         rel = path.relative_to(repo_root).as_posix()
         text = path.read_text(encoding="utf-8")
@@ -4874,6 +4895,7 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
                     isinstance(data, dict)
                     and data.get("disableClaudeAiConnectors") is True
                 )
+                plugins_off |= _connector_plugins_off(data)
             except ValueError as exc:
                 errors.append(f"claude-ship-env: {rel}: invalid JSON: {exc}")
         else:  # templates (.json.tera) are not JSON until rendered: match the same three settings textually
@@ -4890,11 +4912,26 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
                 errors.append(
                     f"claude-ship-env: {rel} disableBundledSkills removes /ship and /steward"
                 )
+            for name in _CONNECTOR_PLUGINS:
+                if re.search(rf'"{re.escape(name)}"\s*:\s*true', text):
+                    errors.append(
+                        f"claude-ship-env: {rel} enabledPlugins turns {name} on; its connector MCP servers stay off in Claude Code"
+                    )
+            plugins_off |= all(
+                re.search(rf'"{re.escape(name)}"\s*:\s*false', text)
+                for name in _CONNECTOR_PLUGINS
+            )
             if re.search(r'"disableClaudeAiConnectors"\s*:\s*false', text):
                 errors.append(f"claude-ship-env: {rel} turns claude.ai connectors on")
     if managed and not connectors_off:
         errors.append(
             "claude-ship-env: no managed Claude settings file sets disableClaudeAiConnectors=true; claude.ai connectors stay off unless needed"
+        )
+    if managed and not plugins_off:
+        errors.append(
+            "claude-ship-env: no managed Claude settings file sets enabledPlugins false for "
+            + " and ".join(_CONNECTOR_PLUGINS)
+            + "; their connector MCP servers stay off in Claude Code"
         )
     if errors or _live_host_skipped():
         return errors, (
@@ -4916,6 +4953,12 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
             ):
                 errors.append(
                     "claude-ship-env: ~/.claude/settings.json does not set disableClaudeAiConnectors=true; run `mise dot apply`"
+                )
+            if not _connector_plugins_off(live):
+                errors.append(
+                    "claude-ship-env: ~/.claude/settings.json does not set enabledPlugins false for "
+                    + " and ".join(_CONNECTOR_PLUGINS)
+                    + "; run `mise dot apply`"
                 )
         except (OSError, ValueError) as exc:
             errors.append(
