@@ -53,8 +53,10 @@
     },
     {
       customType: "regex",
-      description: "Updates the mise version pinned in jdx/mise-action steps",
-      managerFilePatterns: ["/^\\.github\\/workflows\\/[^/]+\\.ya?ml$/"],
+      description: "Updates the mise version pinned in jdx/mise-action steps, including the checked-out local setup action",
+      managerFilePatterns: [
+        "/^\\.github\\/(?:workflows\\/[^/]+\\.ya?ml|actions\\/[^/]+\\/action\\.yml)$/",
+      ],
       datasourceTemplate: "github-releases",
       depNameTemplate: "mise",
       packageNameTemplate: "jdx/mise",
@@ -173,6 +175,21 @@
     },
   ],
   packageRules: [
+    {
+      description: "The two runner-policy callers must rotate together with the launcher and the organization group.",
+      matchManagers: ["github-actions"],
+      matchPackageNames: ["ray-manaloto/dotfiles-v2"],
+      matchFileNames: [".github/workflows/ci.yml", ".github/workflows/pc-runner-canary.yml"],
+      enabled: false,
+    },
+    {
+      description: "Manual actions/checkout rotation only in pc-gates: its reviewed blob must be repinned in both callers and launcher, which existing CI verifies. Other workflows keep unattended updates.",
+      matchPackageNames: ["actions/checkout"],
+      matchFileNames: [".github/workflows/pc-gates.yml"],
+      groupName: "pc-gates checkout pin policy",
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
     {
       description: "Keep held deps out of the all-non-major group: Renovate gates a group on dashboard approval if any member needs it and automerges only if every member may, so one held dep would block every daily update. tailscale and Ubuntu minors are held below; the policy repos are held by the shared preset (hk and hk-config keep the preset's own groups).",
       matchPackageNames: [

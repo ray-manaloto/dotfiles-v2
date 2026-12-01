@@ -2239,7 +2239,11 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
 
     workflows_dir = repo_root / ".github" / "workflows"
     if workflows_dir.is_dir():
-        for wf in sorted(workflows_dir.glob("*.y*ml")):
+        workflow_files = sorted(workflows_dir.glob("*.y*ml"))
+        mise_setup = repo_root / ".github" / "actions" / "mise-setup" / "action.yml"
+        if mise_setup.is_file():
+            workflow_files.append(mise_setup)
+        for wf in workflow_files:
             lines = wf.read_text(encoding="utf-8").splitlines()
             for idx, line in enumerate(lines):
                 if "jdx/mise-action@" not in line:

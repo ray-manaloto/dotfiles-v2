@@ -254,6 +254,7 @@ def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         ".github/workflows/ci.yml",
         ".github/workflows/health.yml",
         ".github/workflows/pc-gates.yml",
+        ".github/actions/mise-setup/action.yml",
     ):
         wf_path = repo_root / wf_rel
         if wf_path.is_file():
