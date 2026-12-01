@@ -51,7 +51,7 @@ def test_usage_and_dry_run(task: str, offline_env: dict[str, str]) -> None:
 @pytest.mark.parametrize("opt_in", [False, True])
 def test_upgrade_requires_opt_in(opt_in: bool, offline_env: dict[str, str]) -> None:
     offline_env["usage_upgrade_omarchy"] = "true"
-    offline_env["GH_TOKEN"] = "fixture-token"  # pc:up fails closed without a token
+    offline_env["GH_TOKEN"] = "fixture-token"  # the install branch needs a token line
     args = [TASKS / "up", "--host", "fixture"]
     if opt_in:
         args.append("--upgrade-omarchy")
