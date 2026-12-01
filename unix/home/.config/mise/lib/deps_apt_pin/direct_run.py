@@ -292,6 +292,17 @@ def run_direct(
         snap_written = False
         out.files_modified = 0
         note = None
+        out.items = [
+            i.model_copy(
+                update={
+                    "status": AptPinStatus.ERROR,
+                    "note": "rolled back; nothing was written",
+                }
+            )
+            if i.status == AptPinStatus.UPDATED
+            else i
+            for i in out.items
+        ]
         for cfg_path, rel, raw_text, _spans in parsed_targets:
             try:
                 if read_text_preserve_newlines(cfg_path) != raw_text:

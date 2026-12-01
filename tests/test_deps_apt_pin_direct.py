@@ -593,6 +593,7 @@ def test_failed_pin_write_rolls_back_every_write_of_the_run(
     assert snapshot_of(repo) == SNAP_OLD
     assert read_cfg(repo, "config.container.toml") == CONFIG
     assert read_cfg(repo, "config.container-cpp.toml") == CONFIG_CPP
+    assert all(i.status.value != "updated" for i in resp.items)
 
 
 @pytest.mark.parametrize("group", ["ubuntu", "llvm"])
