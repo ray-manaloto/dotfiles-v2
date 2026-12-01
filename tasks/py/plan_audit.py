@@ -198,6 +198,7 @@ def classify(
                     and not p.get("isCrossRepository")
                     and p.get("headRefName") in (f"wt/{slug}", f"agent/{slug}")
                     and ((p.get("mergeCommit") or {}).get("oid") or "").startswith(sha)
+                    and (p.get("mergedAt") or "")[:10] >= split_plan_id(plan_id)[0]
                 ),
                 None,
             )
@@ -568,7 +569,7 @@ def main(argv: list) -> int:
                 if r["bucket"] in ("merged-open", "closed-unarchived")
                 and not r["live_worktree"]
             )
-            say(f"preview only: --apply would close and archive {todo} plan(s)")
+            say(f"preview only: --apply would act on {todo} plan(s)")
     failed = [
         o
         for _, o in results
