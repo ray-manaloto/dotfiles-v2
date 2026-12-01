@@ -7,6 +7,7 @@ sequential implementation fails the handshake instead of passing by accident.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -16,7 +17,9 @@ from pathlib import Path
 
 import pytest
 
-SYNC = Path(__file__).resolve().parents[1] / "tasks/container/sync"
+REPO = Path(__file__).resolve().parents[1]
+SYNC = REPO / "tasks/container/sync"
+FANOUT_LIB = REPO / "unix/home/.config/mise/lib/fanout/report.sh"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("mise") is None or shutil.which("jq") is None,
@@ -56,8 +59,11 @@ exit 0
 """
 
 FAKE_UNAME = """#!/bin/bash
-[ -e "$FAKE_DIR/not-darwin" ] && { echo Linux; exit 0; }
-exec /usr/bin/uname "$@"
+if [ "$1" = -s ]; then
+	[ -e "$FAKE_DIR/not-darwin" ] && echo Linux || echo Darwin
+	exit 0
+fi
+exec /usr/bin/env uname "$@"
 """
 
 STUB_SYNC_CLIENTS = """#!/usr/bin/env bash
@@ -97,6 +103,9 @@ class Rig:
         (proj / "mise.toml").write_text("")
         _exe(proj / "mise-tasks/container/sync", SYNC.read_text())
         _exe(proj / "mise-tasks/hub/sync-clients", STUB_SYNC_CLIENTS)
+        lib = proj / "unix/home/.config/mise/lib/fanout/report.sh"
+        lib.parent.mkdir(parents=True)
+        lib.write_text(FANOUT_LIB.read_text())
         _git("init", "-q", "-b", "main", cwd=proj)
         # mac leaf fetches/checks out inside $HOME/dev/containers/dotfiles-v2
         origin = tmp / "origin.git"
@@ -216,8 +225,8 @@ def test_all_runs_both_targets_concurrently_with_native_grouped_output(
         if "--target mac" in ln and "stdout-mac" in ln
     ]
     assert pc_idx and mac_idx
-    assert "=== container:sync [pc] (rc=0) ===" in out
-    assert "=== container:sync [mac] (rc=0) ===" in out
+    assert "=== container:sync [pc] (rc=0) ===" in out.splitlines()
+    assert "=== container:sync [mac] (rc=0) ===" in out.splitlines()
     # no recursion: exactly one exec per target, with the forwarded ref
     assert len((rig.dir / "exec-pc").read_text().splitlines()) == 1
     assert len((rig.dir / "exec-mac").read_text().splitlines()) == 1
@@ -246,8 +255,8 @@ def test_one_failing_target_still_runs_the_other_and_exits_nonzero(rig: Rig) -> 
     r = rig.run()
     assert r.returncode == 1, _combined(r)
     out = _combined(r)
-    assert "=== container:sync [pc] (rc=7) ===" in out
-    assert "=== container:sync [mac] (rc=0) ===" in out
+    assert "=== container:sync [pc] (rc=7) ===" in out.splitlines()
+    assert "=== container:sync [mac] (rc=0) ===" in out.splitlines()
     assert "container:sync: failed (pc=7, mac=0)" in r.stderr
     assert (rig.dir / "exec-mac").exists()
 
@@ -258,8 +267,8 @@ def test_two_failing_siblings_report_each_code(rig: Rig) -> None:
     r = rig.run()
     assert r.returncode == 1
     out = _combined(r)
-    assert "=== container:sync [pc] (rc=7) ===" in out
-    assert "=== container:sync [mac] (rc=3) ===" in out
+    assert "=== container:sync [pc] (rc=7) ===" in out.splitlines()
+    assert "=== container:sync [mac] (rc=3) ===" in out.splitlines()
     assert "container:sync: failed (pc=7, mac=3)" in r.stderr
 
 
@@ -271,8 +280,8 @@ def test_unavailable_target_fails_closed_while_sibling_runs(rig: Rig) -> None:
     r = rig.run()
     assert r.returncode == 1, _combined(r)
     out = _combined(r)
-    assert "=== container:sync [pc] (rc=0) ===" in out
-    assert "=== container:sync [mac] (rc=1) ===" in out
+    assert "=== container:sync [pc] (rc=0) ===" in out.splitlines()
+    assert "=== container:sync [mac] (rc=1) ===" in out.splitlines()
     assert "must run on macOS" in out
 
 
@@ -293,7 +302,7 @@ def test_missing_report_fails_closed(rig: Rig, tmp_path: Path) -> None:
     r = rig.run()
     assert r.returncode == 1, _combined(r)
     assert "missing or unparsable mise run report" in r.stderr
-    assert "=== container:sync [pc] (rc=1) ===" in r.stdout
+    assert "=== container:sync [pc] (rc=1) ===" in r.stdout.splitlines()
 
 
 def test_unparsable_report_fails_closed(rig: Rig, tmp_path: Path) -> None:
@@ -301,28 +310,33 @@ def test_unparsable_report_fails_closed(rig: Rig, tmp_path: Path) -> None:
     r = rig.run()
     assert r.returncode == 1, _combined(r)
     assert "missing or unparsable mise run report" in r.stderr
-    assert "=== container:sync [mac] (rc=1) ===" in r.stdout
+    assert "=== container:sync [mac] (rc=1) ===" in r.stdout.splitlines()
 
 
 def test_sigint_stops_both_children_and_exits_nonzero(rig: Rig) -> None:
     (rig.dir / "hang").write_text("")
     p = rig.popen()
-    deadline = time.time() + 30
-    while time.time() < deadline and not all(
-        (rig.dir / f"hanging-{t}").exists() for t in ("pc", "mac")
-    ):
-        time.sleep(0.1)
-    assert all((rig.dir / f"hanging-{t}").exists() for t in ("pc", "mac")), (
-        "children never started"
-    )
-    os.killpg(p.pid, signal.SIGINT)
-    out, _ = p.communicate(timeout=60)
-    assert p.returncode not in (0, None), out
-    time.sleep(0.5)
-    for t in ("pc", "mac"):
-        pid = int((rig.dir / f"pid-{t}").read_text())
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+    try:
+        deadline = time.time() + 30
+        while time.time() < deadline and not all(
+            (rig.dir / f"hanging-{t}").exists() for t in ("pc", "mac")
+        ):
+            time.sleep(0.1)
+        assert all((rig.dir / f"hanging-{t}").exists() for t in ("pc", "mac")), (
+            "children never started"
+        )
+        os.killpg(p.pid, signal.SIGINT)
+        out, _ = p.communicate(timeout=60)
+        assert p.returncode not in (0, None), out
+        assert "failed (pc=1, mac=1)" in out, out
+        time.sleep(0.5)
+        for t in ("pc", "mac"):
+            pid = int((rig.dir / f"pid-{t}").read_text())
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
 
 
 def test_single_target_is_unchanged_and_never_dispatches(rig: Rig) -> None:
@@ -360,3 +374,12 @@ def test_host_and_ref_are_forwarded_to_the_leaves(rig: Rig) -> None:
     ssh_log = (rig.dir / "ssh").read_text()
     assert "pcbox" in ssh_log
     assert "origin 'main'" in ssh_log
+
+
+def test_mise_rc_nonzero_with_clean_report_still_fails_and_says_why(
+    rig: Rig, tmp_path: Path
+) -> None:
+    _mise_clobbering_report(tmp_path, "exit 5")
+    r = rig.run()
+    assert r.returncode == 1, _combined(r)
+    assert "exited 5 although both leaves report passed" in r.stderr
