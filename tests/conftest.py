@@ -65,6 +65,16 @@ def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit",)) -> list[str]:
 
 
 _REAL_TOOL_DIRS = _real_tool_dirs()
+# tasks/pr/* resolve shipkit via `mise which`, which cannot work from the throwaway HOME or beside a fake `mise`;
+# DOTFILES_SHIPKIT_BIN is their explicit override.
+_REAL_SHIPKIT = next(
+    (
+        str(Path(d) / "shipkit")
+        for d in _REAL_TOOL_DIRS
+        if (Path(d) / "shipkit").is_file()
+    ),
+    shutil.which("shipkit"),
+)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -103,6 +113,8 @@ def _isolated_home(
         monkeypatch.setenv(
             "PATH", os.pathsep.join([*_REAL_TOOL_DIRS, os.environ.get("PATH", "")])
         )
+    if _REAL_SHIPKIT:
+        monkeypatch.setenv("DOTFILES_SHIPKIT_BIN", _REAL_SHIPKIT)
     trusted = os.environ.get("MISE_TRUSTED_CONFIG_PATHS", "")
     monkeypatch.setenv(
         "MISE_TRUSTED_CONFIG_PATHS",
