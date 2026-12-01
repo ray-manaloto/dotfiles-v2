@@ -5395,7 +5395,13 @@ def _dns_system_lookup(name: str, timeout: float) -> bool:
 
 
 def _dns_direct_lookup(server: str, name: str, timeout: float) -> bool:
-    """One UDP A query straight to `server` (bypasses the system resolver); True on any NOERROR answer."""
+    """One UDP A query straight to `server` (bypasses the system resolver).
+
+    Destination note: this sends one query for the public name `name` (github.com) to the public
+    resolver `server` (1.1.1.1), only after the system resolver already failed. It is the comparison
+    that tells a MagicDNS stall from an uplink outage; the check is warn-only and skipped in CI.
+    True only for a response (QR set) with a matching ID, RCODE 0 and at least one answer.
+    """
     import socket
     import struct
 
@@ -5414,7 +5420,15 @@ def _dns_direct_lookup(server: str, name: str, timeout: float) -> bool:
             data, _ = sock.recvfrom(512)
     except OSError:
         return False
-    return len(data) >= 12 and data[:2] == query[:2] and (data[3] & 0x0F) == 0
+    if len(data) < 12:
+        return False
+    ident, flags, _qd, ancount, _ns, _ar = struct.unpack(">HHHHHH", data[:12])
+    return (
+        ident == 0x4D44
+        and bool(flags & 0x8000)
+        and (flags & 0x000F) == 0
+        and ancount >= 1
+    )
 
 
 def _dns_system_servers() -> list[str]:
