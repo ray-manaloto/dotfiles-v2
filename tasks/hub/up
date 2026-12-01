@@ -206,7 +206,7 @@ release_id="$(printf '%s' "${stage_out}" | jq -er '.release')"
 
 # Only now (candidate accepted, mode known, B2 lines present) does the rendered file replace the live one.
 ssh -o BatchMode=yes "${host}" "mv -f '${state_dir}/.env.new.${run_id}' '${state_dir}/.env'"
-# Link/verify the mise-managed CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
+# Install (mise, copied) the CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
 hub_remote_b64="$(base64 <"${lib_dir}/pc_hub/remote.py" | tr -d '\n')"
 # The Mac pull is the only path that moves Mac sessions to the hub (AGENTSVIEW_NO_DAEMON=1 on the Mac),
 # so without --mac-ssh wire it from the default hub:mac-pull-key alias, but only when the hub has no Mac
