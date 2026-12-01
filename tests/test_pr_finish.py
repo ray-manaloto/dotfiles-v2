@@ -148,6 +148,7 @@ case "$*" in
       echo $(( $(cat "$FX/unknown") - 1 )) > "$FX/unknown"; cat "$FX/view_unknown.json"
     else cat "$FX/view.json"; fi ;;
   "pr checks"*) cat "$FX/checks.json" ;;
+  "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
   "api"*workflows/openai-pr-review.yml/runs*) cat "$FX/runs.json" ;;
@@ -418,7 +419,8 @@ def test_failing_required_check_refuses(tmp_path):
 )
 def test_finish_stack_layer(tmp_path, parent, check, ok):
     f = make_fx(tmp_path)
-    (f.wt / ".shipkit.toml").write_text('[ship]\nrequired_checks = ["CI"]\n')
+    (f.fx / "main-shipkit.toml").write_text('[ship]\nrequired_checks = ["CI"]\n')
+    (f.wt / ".shipkit.toml").write_text('[ship]\nrequired_checks = ["Other"]\n')
     git(f.wt, "add", ".shipkit.toml")
     git(f.wt, "commit", "-qm", "declare CI")
     f.sha = git(f.wt, "rev-parse", "HEAD")

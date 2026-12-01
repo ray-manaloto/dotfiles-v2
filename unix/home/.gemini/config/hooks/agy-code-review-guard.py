@@ -1981,15 +1981,28 @@ def _stack_push_process() -> bool:
     The push option used by gh-stack is a regular git config value, so its
     presence alone cannot distinguish a stack operation from a plain git push.
     """
-    # Use the account's installed extension. A push caller can choose HOME
-    # and XDG_DATA_HOME, so neither can identify the trusted executable here.
-    data = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/share"
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    default_data = home / ".local/share"
+    data = Path(os.environ.get("XDG_DATA_HOME") or default_data)
     extension = data / "gh/extensions/gh-stack/gh-stack"
     if not extension.is_file():
         return False
     pid = os.getppid()
     child_is_git = False
     try:
+        if data != default_data:
+            # A caller can choose XDG_DATA_HOME. Authenticate that executable
+            # against the account's installed mise lock, outside the PR tree.
+            # The system Python running this hook predates tomllib.
+            lock = (home / ".config/mise/mise.lock").read_text(encoding="utf-8")
+            hashes = re.findall(
+                r'^\[tools\."github:github/gh-stack"\."platforms\.[^"\n]+"\]\s*\n'
+                r'checksum = "sha256:([0-9a-f]{64})"$',
+                lock,
+                re.MULTILINE,
+            )
+            if not data.is_absolute() or _sha256_file(extension) not in hashes:
+                return False
         for _ in range(32):
             if pid <= 1:
                 return False

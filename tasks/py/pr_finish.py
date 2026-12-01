@@ -350,7 +350,7 @@ def pr_view(args, repo: str) -> dict:
     )
 
 
-def check_pr(args, view: dict, repo: str, root: Path) -> tuple:
+def check_pr(args, view: dict, repo: str) -> tuple:
     """Verify the PR. Returns (already_merged, view); the view is re-read while mergeable is UNKNOWN."""
     head = view.get("headRefOid", "")
     if head != args.sha:
@@ -380,10 +380,18 @@ def check_pr(args, view: dict, repo: str, root: Path) -> tuple:
     if upper:
         # Stack parents normally have no ruleset. Require the same named CI jobs
         # as pr:ship; GitHub also enforces any protection on the target branch.
+        config = run(
+            [
+                "gh",
+                "api",
+                "-H",
+                "Accept: application/vnd.github.raw+json",
+                f"repos/{repo}/contents/.shipkit.toml?ref=main",
+            ]
+        )
         try:
-            with (root / ".shipkit.toml").open("rb") as config:
-                required = tomllib.load(config)["ship"]["required_checks"]
-        except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
+            required = tomllib.loads(config)["ship"]["required_checks"]
+        except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
             raise Fail(f"cannot read configured stack checks: {exc}") from exc
         if (
             not isinstance(required, list)
@@ -855,7 +863,7 @@ def finish(args) -> int:
         if not args.dry_run:
             raise Fail(msg)
         say("WARNING (a real run would refuse): " + msg)
-    merged, view = check_pr(args, view, repo["name"], Path(root))
+    merged, view = check_pr(args, view, repo["name"])
     openai_note = ""
     if not merged:
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
