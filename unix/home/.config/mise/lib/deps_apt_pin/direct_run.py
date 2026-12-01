@@ -160,6 +160,7 @@ def run_direct(
                     + ", ".join(sorted(held & pkg_filter)),
                 )
             )
+            allowed = set()  # a refused request changes nothing
         allowed -= held
 
     # Ubuntu pins are judged against the snapshot that serves them (what the image installs from).

@@ -147,8 +147,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `--allow-downgrade`), and rewrites only the pin versions. Trust is TLS plus
   the `InRelease` checksums; the clearsigned `InRelease` signature is not
   verified here (apt itself verifies it at image build time). Ubuntu pins move
-  only on an unfiltered run, together with the snapshot, so `--package` and
-  `--file` refuse to bump them. `--fail-on gone`, `--group` and
+  only on an unfiltered run, together with the snapshot, so `--package` refuses to bump
+  them and `--file` skips them. `--fail-on gone`, `--group` and
   `--max-snapshot-age` need the direct resolver (the age check needs `--check`). A group with any
   refusal changes nothing, and an unreadable source refuses only its own group.
   `--group llvm|ubuntu` limits a run to one group; `--indexes <dir>` reads
