@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Pause switch for the lock-step sync: hold pc:sync (and any listed target) during live pc work; everything else keeps syncing"
+#USAGE flag "--on" help="Set the hold (writes the hold file)"
+#USAGE flag "--off" help="Clear the hold"
+#USAGE flag "--targets <list>" default="pc" help="Comma list of targets to hold with --on (mac,pc,ctr-pc,ctr-mac,vm)"
+#USAGE flag "--reason <text>" default="" help="Why, shown in the receipt and the doctor warning"
+# No flag shows the current state. A bare `touch <state>/hold` (or DOTFILES_LOCKSTEP_HOLD=1) also holds pc.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+args=(--root "${root}" --targets "${usage_targets:-pc}" --reason "${usage_reason:-}")
+[[ ${usage_on:-false} == "true" ]] && args+=(--on)
+[[ ${usage_off:-false} == "true" ]] && args+=(--off)
+exec python3 -I -B "${root}/tasks/py/lockstep_sync.py" hold "${args[@]}"
