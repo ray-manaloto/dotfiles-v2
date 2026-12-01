@@ -663,6 +663,9 @@ def test_hub_up_script_invariants() -> None:
     )
     assert 'ln -sfn "${cbm_dir}/codebase-memory-mcp"' not in up_text
     assert '"not a dynamic|statically linked" <<<"${cbm_ldd}"' in up_text
+    assert 'cbm_ldd="$(ldd "${cbm_bin}" 2>&1 || true)"' in up_text
+    assert 'cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"' in up_text
+    assert 'grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then' in up_text
     assert (
         'mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}"'
         in up_text
