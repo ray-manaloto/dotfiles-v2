@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from deps_release_delta import collector
 from deps_release_delta.collector import (
     ASSET,
@@ -18,6 +20,7 @@ from deps_release_delta.collector import (
 )
 from dotfiles_py.generated.deps_release_delta_schema import (
     HitSource,
+    ReleaseDeltaResponse,
     ReleaseDeltaReturnCode,
     ReleaseDeltaStatus,
 )
@@ -244,3 +247,48 @@ def test_negated_heading_does_not_open_a_breaking_section() -> None:
     body = "## No breaking changes\n- fixed foo\n- added `bar_baz`\n## Other\n- x\n"
     assert breaking_lines(body) == []
     assert breaking_lines("a no-breaking fix\nnon breaking thing\n") == []
+
+
+def test_mark_reviewed_cli_guards(tmp_path: Path) -> None:
+    from deps_release_delta.cli import main
+
+    repo = _repo(tmp_path)
+    fx = str(FIXTURES)
+    assert main(["--repo", str(repo), "--mark-reviewed", "--fixture-dir", fx]) == 2
+    assert main(["--repo", str(repo), "--mark-reviewed", "--include-prerelease"]) == 2
+    assert main(["--repo", str(repo), "--through", "1.0.0"]) == 2
+
+
+def test_through_marks_only_the_named_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deps_release_delta import cli
+
+    repo = _repo(tmp_path)
+    real = cli.collect_release_delta
+
+    def fixture_collect(
+        root: Path,
+        *,
+        tool_ids: list[str] | None = None,
+        from_version: str | None = None,
+        fixture_dir: Path | None = None,
+        include_prerelease: bool = False,
+    ) -> ReleaseDeltaResponse:
+        return real(
+            root,
+            tool_ids=tool_ids,
+            from_version=from_version,
+            fixture_dir=FIXTURES,
+            include_prerelease=include_prerelease,
+            grep=_fake_grep,
+        )
+
+    monkeypatch.setattr(cli, "collect_release_delta", fixture_collect)
+    asset = repo / "unix/home/.config/mise/assets/release-review-tools.json"
+    before = asset.read_text(encoding="utf-8")
+    base = ["--repo", str(repo), "--tool", "mise", "--mark-reviewed"]
+    assert cli.main([*base, "--through", "9.9.9"]) == 2
+    assert asset.read_text(encoding="utf-8") == before
+    assert cli.main([*base, "--through", "2026.12.0"]) == 0
+    assert '"last_reviewed": "2026.12.0"' in asset.read_text(encoding="utf-8")

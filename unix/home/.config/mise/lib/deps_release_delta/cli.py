@@ -67,6 +67,7 @@ def _build_app() -> cyclopts.App:
         fixture_dir: Annotated[
             Path | None, cyclopts.Parameter(name="--fixture-dir")
         ] = None,
+        through: Annotated[str | None, cyclopts.Parameter(name="--through")] = None,
         include_prerelease: Annotated[
             bool, cyclopts.Parameter(name="--include-prerelease", negative="")
         ] = False,
@@ -75,6 +76,17 @@ def _build_app() -> cyclopts.App:
         if mark and from_version:
             sys.stderr.write(
                 "deps:release-delta: --mark-reviewed cannot combine with --from\n"
+            )
+            return 2
+        if through and not (mark and tool):
+            sys.stderr.write(
+                "deps:release-delta: --through needs --mark-reviewed and --tool\n"
+            )
+            return 2
+        if mark and (include_prerelease or fixture_dir):
+            sys.stderr.write(
+                "deps:release-delta: --mark-reviewed cannot combine with "
+                "--include-prerelease or --fixture-dir\n"
             )
             return 2
         root = (repo or Path.cwd()).resolve()
@@ -96,6 +108,17 @@ def _build_app() -> cyclopts.App:
                 for i in resp.items
                 if i.releases and i.latest and not i.truncated
             }
+            if through:
+                # Mark only the version the reviewer read, never a release that
+                # landed after the sweep started.
+                for i in resp.items:
+                    if not any(r.version == through for r in i.releases):
+                        sys.stderr.write(
+                            f"deps:release-delta: {through} is not in the "
+                            f"{i.id} delta; nothing marked\n"
+                        )
+                        return 2
+                    newest[i.id] = through
             for i in resp.items:
                 if i.truncated:
                     sys.stderr.write(
@@ -104,7 +127,7 @@ def _build_app() -> cyclopts.App:
                     )
             try:
                 mark_reviewed(root, newest)
-            except DeltaError as exc:
+            except (DeltaError, OSError) as exc:
                 sys.stderr.write(f"deps:release-delta: {exc}\n")
                 return 2
         if json_out:
