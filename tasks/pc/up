@@ -22,9 +22,6 @@ if [[ ${usage_dry_run:-false} == true ]]; then
 	exit 0
 fi
 
-if [[ $upgrade == true ]]; then
-	ssh -n -o BatchMode=yes -- "$host" "$omarchy_upgrade"
-fi
 # packslip reads GH_TOKEN, else GITHUB_TOKEN (jdx/packslip docs/bootstrap.md); anonymous calls hit the 60/h
 # api.github.com limit. Line 1 of stdin is the token (read into GH_TOKEN by the remote wrapper), never argv.
 gh_token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
@@ -33,6 +30,10 @@ gh_token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
 if [[ -z $gh_token ]]; then
 	echo "no GitHub token (set GH_TOKEN or run 'gh auth login'); packslip would hit the anonymous API rate limit" >&2
 	exit 1
+fi
+
+if [[ $upgrade == true ]]; then
+	ssh -n -o BatchMode=yes -- "$host" "$omarchy_upgrade"
 fi
 {
 	printf '%s\n' "$gh_token"

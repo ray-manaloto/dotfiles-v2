@@ -93,6 +93,7 @@ if [[ ! -s "${keys}/claude-oauth-token" ]]; then
 fi
 
 ref="$(resolve_ref)"
+gh_token="$(github_token)"
 
 if ! tart list --quiet | grep -Fxq "${VM_NAME}"; then
 	echo "Cloning ${BASE_IMAGE} -> ${VM_NAME}"
@@ -138,7 +139,6 @@ fi
 
 # Remove Homebrew drift before running the native installers. Line 1 of stdin is the GitHub token (read into
 # GH_TOKEN by the guest wrapper); the rest is the script.
-gh_token="$(github_token)"
 {
 	printf '%s\n' "${gh_token}"
 	cat <<'GUEST'
