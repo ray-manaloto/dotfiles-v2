@@ -149,7 +149,7 @@ def _root_for_source(source_path: str | None) -> Path | None:
 
 
 # Codex refuses to run modified/untrusted hooks, so the probe must not execute them either
-# (a missing trustStatus, as in injected test rows, counts as runnable; `hook-trust` reports the rest).
+# (a missing trustStatus is not runnable either; `hook-trust` reports the rest).
 _RUNNABLE_TRUST = frozenset({"trusted", "managed"})
 
 
