@@ -7,7 +7,7 @@
 #USAGE flag "--apply" help="Run the planned prune commands (default: dry-run preview)"
 #USAGE flag "--scheduled" help="Scheduled run: apply on this host only, never volumes; a dev container skips with exit 0"
 #USAGE flag "--include-volumes" help="Also remove unused volumes the registry does not declare (never with --scheduled)"
-#USAGE flag "--json" help="Emit schema-validated HostReclaimResponse JSON"
+#USAGE flag "--json" help="Emit schema-validated HostReclaimResponse JSON (one target; not with --target all)"
 #USAGE flag "--registry <path>" help="Registry file (default: ~/.config/mise/assets/fleet-registry.json)"
 set -euo pipefail
 
@@ -38,6 +38,10 @@ if [[ ${usage_target:-host} == "all" ]]; then
 		echo "host:reclaim: --scheduled runs only on the local host (--target host)" >&2
 		exit 2
 	fi
+	if [[ ${usage_json:-false} == "true" ]]; then
+		echo "host:reclaim: --json needs one target (host, mac, pc or vm); run one leaf per target for JSON" >&2
+		exit 2
+	fi
 	pass=()
 	[[ ${usage_apply:-false} == "true" ]] && pass+=(--apply)
 	[[ ${usage_include_volumes:-false} == "true" ]] && pass+=(--include-volumes)
@@ -57,11 +61,11 @@ if [[ ${usage_target:-host} == "all" ]]; then
 		if fanout_report_ok "${report}"; then
 			trc="$(fanout_report_rc "${report}" host:reclaim "${t}")"
 		fi
-		printf '=== host:reclaim [%s] (rc=%s) ===\n' "${t}" "${trc}"
+		printf '=== host:reclaim [%s] (rc=%s) ===\n' "${t}" "${trc}" >&2
 		[[ ${trc} -eq 0 ]] || rc=1
 	done
 	if ! fanout_report_ok "${report}"; then
-		echo "host:reclaim: missing or unparsable mise run report (mise rc=${FANOUT_RC})" >&2
+		echo "host:reclaim: missing or unparsable mise run report from 'mise -C ${HOME} run' (mise rc=${FANOUT_RC})" >&2
 		rc=1
 	fi
 	[[ ${FANOUT_RC} -eq 0 ]] || rc=1

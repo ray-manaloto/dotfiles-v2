@@ -7,7 +7,7 @@
 #USAGE flag "--check <check>" help="Doctor mode: disk (fail at the registry's fail percent) or drift (warn-only)" {
 #USAGE   choices "disk" "drift"
 #USAGE }
-#USAGE flag "--json" help="Emit schema-validated FleetStatusResponse JSON"
+#USAGE flag "--json" help="Emit schema-validated FleetStatusResponse JSON (one target; not with --target all)"
 #USAGE flag "--registry <path>" help="Registry file (default: unix/home/.config/mise/assets/fleet-registry.json)"
 set -euo pipefail
 
@@ -29,6 +29,10 @@ fi
 # `--target all`: mise itself runs one leaf per target in parallel (`mise run -j 3 ... :::`, output
 # grouped per leaf, exact per-target exit codes from its --report-file); the leaves never get `all`.
 if [[ ${usage_target:-all} == "all" ]]; then
+	if [[ ${usage_json:-false} == "true" ]]; then
+		echo "fleet:status: --json needs one target (host, mac, pc or vm); run one leaf per target for JSON" >&2
+		exit 2
+	fi
 	pass=()
 	[[ -n ${usage_check:-} ]] && pass+=(--check "${usage_check}")
 	[[ ${usage_json:-false} == "true" ]] && pass+=(--json)
@@ -47,11 +51,11 @@ if [[ ${usage_target:-all} == "all" ]]; then
 		if fanout_report_ok "${report}"; then
 			trc="$(fanout_report_rc "${report}" fleet:status "${t}")"
 		fi
-		printf '=== fleet:status [%s] (rc=%s) ===\n' "${t}" "${trc}"
+		printf '=== fleet:status [%s] (rc=%s) ===\n' "${t}" "${trc}" >&2
 		[[ ${trc} -eq 0 ]] || rc=1
 	done
 	if ! fanout_report_ok "${report}"; then
-		echo "fleet:status: missing or unparsable mise run report (mise rc=${FANOUT_RC})" >&2
+		echo "fleet:status: missing or unparsable mise run report from 'mise -C ${repo_root} run' (mise rc=${FANOUT_RC})" >&2
 		rc=1
 	fi
 	[[ ${FANOUT_RC} -eq 0 ]] || rc=1
