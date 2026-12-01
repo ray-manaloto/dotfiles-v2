@@ -54,8 +54,10 @@ Before enabling the variable:
    the sum of per-slot memory limits in `/etc/gha-runner/runner.json` against
    the 32 GiB ceiling, including the new slot and every service declared
    running in `unix/home/.config/mise/config.pc.toml`. Before applying, reduce
-   the configured per-slot limits to fit, or change the desired service state
-   for the slots to retire. An apply restores services declared running.
+   the configured per-slot limits to fit. To retire a slot, set its desired
+   state to stopped and disabled in the managed configuration, drain its work
+   and stop it before the guarded apply. The apply restores slots that were
+   active at the start of its drain.
 3. Create the organization group `dotfiles-v2-ci`. Select only
    `ray-manaloto/dotfiles-v2`, allow public repositories and restrict workflows
    to `ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@<sha>`.
@@ -85,8 +87,11 @@ Before rotating the workflow pin, clear `PC_GATE_RUNNER` so new jobs route to
 hosted CI. Cancel queued pc runs and start fresh hosted runs. Then commit the reviewed workflow and
 update both callers and the launcher to that commit in the same PR to protected
 main. CI verifies their pins and compares the workflow blob at the pin to the
-proposed file. Update the group policy to the new pin. With routing still
-disabled, repeat the deny and allow canaries with fresh idle runners, verify
+proposed file. Once merged, drain the slots and use the guarded
+`pc:apply-system` procedure below to install the reviewed launcher on pc.
+Verify its `DOTFILES_WORKFLOW` matches the caller, then update the group
+policy to the new pin. With routing still disabled, run the deny and allow
+canaries against a runner newly registered by that launcher, verify
 both outcomes and the hook log, and record their run IDs. Enable `PC_GATE_RUNNER`
 only after that qualification passes. During a mismatch the launcher refuses
 new registrations.

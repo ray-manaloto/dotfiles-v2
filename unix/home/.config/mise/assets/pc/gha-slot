@@ -62,13 +62,19 @@ load_slot() {
   MAXAGE=$(slotval cache_max_age_days); MAXAGE=${MAXAGE:-7}
   SCOPE=$(slotval scope); SCOPE=${SCOPE:-org}
   APP=$(slotval app); APP=${APP:-main}
-  LABELS=$(jq -er --arg s "$SLOT" '((.defaults.labels // []) + (.slots[$s].labels_extra // [])) | unique | join(",")' "$CONF")
+  LABELS=$(jq -er --arg s "$SLOT" --arg r "$REPO" '
+    ((.defaults.labels // []) + (.slots[$s].labels_extra // [])) as $labels
+    | if ($r | ascii_downcase) == "dotfiles-v2" then
+        ($labels | map(select(ascii_downcase != "dotfiles-v2-gates-v1")) | unique + ["dotfiles-v2-gates-v1"])
+      else $labels | unique
+      end
+    | join(",")
+  ' "$CONF") || die "cannot compute runner labels"
   GROUP_ID=1
   # Read the dedicated group only from this slot. Never inherit a shared group.
   if [[ "${REPO,,}" == dotfiles-v2 ]]; then
     [[ "$OWNER/$REPO" == ray-manaloto/dotfiles-v2 && "$SCOPE" == org ]] || die "dotfiles-v2 requires its dedicated organization group"
     GROUP_ID=$(jq -er --arg s "$SLOT" '.slots[$s].group_id | numbers | select(. == floor and . > 1)' "$CONF") || die "dotfiles-v2 requires --group-id for its dedicated group"
-    LABELS="$LABELS,dotfiles-v2-gates-v1"
   elif [[ ",${LABELS,,}," == *,dotfiles-v2-gates-v1,* ]]; then
     die "dotfiles-v2-gates-v1 is reserved for the dotfiles-v2 repository"
   fi
@@ -120,6 +126,17 @@ netguard() { # fail closed: no job or warm container starts unless the jobs netw
     || die "ufw's 6 br-gha drops are missing from DOCKER-USER (see ufw-gha-jobs.rules); refusing to start jobs"
   iptables -S ufw-before-input 2>/dev/null | grep -q -- '-i br-gha .*-j DROP' \
     || die "ufw's br-gha host-input drop is missing (see ufw-gha-jobs.rules); refusing to start jobs"
+}
+
+check_service_fence() { # mirror gha-slot@.service's ExecStartPre checks; direct once must fail closed too
+  /usr/bin/systemctl is-active --quiet gha-fence.service \
+    || die "gha-fence.service is not active; refusing to register a runner"
+  /usr/bin/iptables -t mangle -C INPUT -i br-gha -m conntrack --ctstate NEW -j DROP 2>/dev/null \
+    || die "IPv4 br-gha host-input fence is missing; refusing to register a runner"
+  /usr/bin/iptables -t mangle -C FORWARD -i br-gha -o tailscale0 -j DROP 2>/dev/null \
+    || die "IPv4 br-gha tailnet fence is missing; refusing to register a runner"
+  /usr/bin/ip6tables -t mangle -C INPUT -i br-gha ! -p ipv6-icmp -m conntrack --ctstate NEW -j DROP 2>/dev/null \
+    || die "IPv6 br-gha host-input fence is missing; refusing to register a runner"
 }
 
 ensure_volumes() {
@@ -242,6 +259,7 @@ warm() {
 
 once() {
   load_slot "$1"
+  check_service_fence
   maybe_wipe
   ensure_volumes
   local name body resp jit rid cid rc=0
@@ -274,6 +292,7 @@ once() {
   else
     warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
   fi
+  check_service_fence
   body=$(jq -nc --arg n "$name" --arg l "$LABELS" --argjson g "$GROUP_ID" '{name:$n, runner_group_id:$g, labels:($l|split(",")), work_folder:"_work"}') || die "bad JIT registration parameters"
   resp=$(api POST "$RUNNERS/generate-jitconfig" "$body") || die "JIT registration failed"
   rid=$(jq -er '.runner.id | numbers | select(. > 0)' <<<"$resp") || die "GitHub returned no runner id"

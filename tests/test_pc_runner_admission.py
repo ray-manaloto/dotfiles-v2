@@ -17,8 +17,24 @@ RENOVATE = {"login": "renovate[bot]", "id": 29139614}
 OUTSIDER = {"login": "external", "id": 999}
 
 
+@pytest.fixture(scope="session")
+def hook_environment() -> dict[str, str]:
+    # A mise shim needs HOME and USER to resolve the pinned jq.
+    env = {
+        key: os.environ[key] for key in ("PATH", "HOME", "USER") if key in os.environ
+    }
+    try:
+        subprocess.run(
+            ["jq", "-ne", "true"], env=env, check=True, stdout=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        pytest.fail(f"Admission-hook tests require a working jq: {exc}", pytrace=False)
+    return env
+
+
 def admitted(
     tmp_path: Path,
+    hook_environment: dict[str, str],
     event: str = "pull_request",
     *,
     actor: dict = OWNER,
@@ -47,7 +63,7 @@ def admitted(
     result = subprocess.run(
         ["bash", str(HOOK)],
         env={
-            "PATH": os.environ["PATH"],
+            **hook_environment,
             "GITHUB_REPOSITORY": "ray-manaloto/dotfiles-v2",
             "GITHUB_REPOSITORY_ID": str(REPO),
             "GITHUB_ACTOR": actor["login"],
@@ -63,12 +79,22 @@ def admitted(
 
 
 @pytest.mark.parametrize("event", ["push", "pull_request", "workflow_dispatch"])
-def test_owner_event_is_admitted(tmp_path: Path, event: str) -> None:
-    assert admitted(tmp_path, event)
+def test_owner_event_is_admitted(
+    tmp_path: Path, hook_environment: dict[str, str], event: str
+) -> None:
+    assert admitted(tmp_path, hook_environment, event)
 
 
-def test_same_repo_renovate_is_admitted(tmp_path: Path) -> None:
-    assert admitted(tmp_path, actor=RENOVATE, trigger="renovate[bot]", author=RENOVATE)
+def test_same_repo_renovate_is_admitted(
+    tmp_path: Path, hook_environment: dict[str, str]
+) -> None:
+    assert admitted(
+        tmp_path,
+        hook_environment,
+        actor=RENOVATE,
+        trigger="renovate[bot]",
+        author=RENOVATE,
+    )
 
 
 @pytest.mark.parametrize(
@@ -94,5 +120,7 @@ def test_same_repo_renovate_is_admitted(tmp_path: Path) -> None:
         {"raw": "{}"},
     ],
 )
-def test_job_refused(tmp_path: Path, overrides: dict) -> None:
-    assert not admitted(tmp_path, **overrides)
+def test_job_refused(
+    tmp_path: Path, hook_environment: dict[str, str], overrides: dict
+) -> None:
+    assert not admitted(tmp_path, hook_environment, **overrides)
