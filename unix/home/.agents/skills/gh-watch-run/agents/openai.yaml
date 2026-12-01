@@ -1,0 +1,4 @@
+interface:
+  display_name: GH Watch Run
+  short_description: Watch Actions with exact progress and log tails
+  default_prompt: Use $gh-watch-run (mise run gh:watch-run) to monitor a GitHub Actions run with exact job and step progress, elapsed times, and bounded latest log tails until it finishes.
