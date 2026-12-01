@@ -81,8 +81,12 @@ LGTM_FILE_REQUIRED_TOKENS = {
     "lgtm/pyroscope-config.yaml": (
         "http_listen_address: 127.0.0.1",
         "grpc_listen_address: 127.0.0.1",
+        "retention_period: 720h",
     ),
+    # #323 advisory F1: the hop authenticates, so a host that routes to the bridge cannot skip masking.
     "lgtm/otelcol-config.yaml": (
+        "authenticator: bearertokenauth/hop",
+        "filename: /run/pc-hub-secrets/otel_ingest_token",
         "endpoint: ${env:PC_HUB_LGTM_HOP_ADDR}:4318",
         "endpoint: 127.0.0.1:13133",
     ),
@@ -149,6 +153,7 @@ TELEMETRY_ALLOWLIST: dict[str, dict[str, Any]] = {
             "./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro",
             "./lgtm/loki-config.yaml:/otel-lgtm/loki-config.yaml:ro",
             "./lgtm/tempo-config.yaml:/otel-lgtm/tempo-config.yaml:ro",
+            f"bind:{_SECRETS}/otel_ingest_token->/run/pc-hub-secrets/otel_ingest_token",
             f"bind:{_SECRETS}/grafana_admin_password->/run/pc-hub-secrets/grafana_admin_password",
             f"bind:{_SECRETS}/grafana_viewer_password->/run/pc-hub-secrets/grafana_viewer_password",
         ),
@@ -173,6 +178,15 @@ LGTM_REQUIRED_ENV = (
     "PC_HUB_LGTM_HOP_ADDR: 172.29.77.10",
     "--web.listen-address=127.0.0.1:9090",
     "--storage.tsdb.retention.time=30d",
+    # Disk cap (#285 wave 1b blocker 7): Prometheus is bounded by size as well as time.
+    "--storage.tsdb.retention.size=8GB",
+)
+# Every telemetry service rotates its container log (json-file, bounded size and count): an unbounded
+# json-file log is the one store no retention setting covers.
+TELEMETRY_LOG_CAP_TOKENS = (
+    "driver: json-file",
+    "max-size: 10m",
+    "max-file: '3'",
 )
 # Credential names that must never appear as compose environment or interpolation (D7: Doppler files only).
 COMPOSE_FORBIDDEN_SECRET_TOKENS = (
@@ -183,7 +197,7 @@ COMPOSE_FORBIDDEN_SECRET_TOKENS = (
 )
 # sha256 of the reviewed docker/pc-hub/otelcol/config.yaml (allowlist tuple: config fingerprint).
 OTELCOL_CONFIG_SHA256 = (
-    "3f41aa16d08c19e59dc85080c1fbf3e0d95e360a20c11288621646572d88a4c9"
+    "3e9abdd09a00ac41eaba05186cb75e8376978c6a8a1ec87cb500b67bebad0117"
 )
 OTELCOL_ALLOWED_EXPORTERS = frozenset({"otlp_http/lgtm"})
 OTELCOL_REQUIRED_TOKENS = (
@@ -194,7 +208,7 @@ OTELCOL_REQUIRED_TOKENS = (
     "- 'Len(span.links) > 0'",
     "context: exemplar",
     "allow_all_keys: true",
-    "endpoint: http://lgtm:4318",
+    "endpoint: http://lgtm:4318\n    auth:\n      authenticator: bearertokenauth/ingest",
     "max_request_body_size: 5242880",
 )
 OTELCOL_FORBIDDEN_TOKENS = ("grpc:", "debug", "fileexporter", "file/", "hmac_key")
@@ -207,10 +221,10 @@ PC_HUB_SERVICES = frozenset(
 # `_normalized_block` (comments and blank lines dropped, trailing space stripped). Any change to
 # keys, values, duplicates or hardening fails until reviewed and the constant is updated.
 TELEMETRY_SERVICE_SHA256 = {
-    "telemetry-guard": "1182f18d0696334c5845e9ff6df55bf6f0e4c09f1832f6567e7a770b912cbf17",
-    "otelcol": "530f18d79fea429ef58949d85d706c50bfb2c3e68cbf13235379dfb3df07bae3",
-    "lgtm": "6b47ee2d6e82ecacc48eae63467cecd96616647b430805c6f403bec7a0edea34",
-    "telemetry-gate": "4c5f82a3db2ba17f5fde87b62f30a514c45a7c69ff3cdef8f76d6a2262f2de64",
+    "telemetry-guard": "1aca89f1614378608635701a4efe20a938ee35cae41a59e77cc7f05b88f2f04d",
+    "otelcol": "182bd5be91644ffc4926af52001e817cccde4fb00e3bdbdea1a6284f13ca3ca4",
+    "lgtm": "4f78c40b06229ac01970a74c6cc0fbaf4178e83dd39de7111cd2b1fe1a5f354a",
+    "telemetry-gate": "3cd640a06f00f972acb39275fbf6a43f46f68f26eee6653dd19cfa5fba8b6861",
 }
 TELEMETRY_NETWORK_SHA256 = {
     "telemetry-edge": "4b240ec6ac12c04090f9e4304ead558dfbb02ea35dcc9edbc896c0f905de8053",
@@ -234,10 +248,10 @@ LGTM_FILE_SHA256 = {
     "lgtm/guard.sh": "75a8d9d0c2939bc3c8485d0e8f6c01b528f429491dc5fbed21ec8eca59d95ed3",
     "lgtm/entrypoint.sh": "56f8316dff064d018f3ea22c1b6f1fea9fa97129cc70e0458e20564f7857121e",
     "lgtm/grafana-dashboards.yaml": "8c784adfd8daff340f45488fc04ef204d95151d6ee515606588b507a9fd250d6",
-    "lgtm/otelcol-config.yaml": "a5ffa10ed4b4df50aee677a050f77d1ef057db11c478265e32c63ac224501ec0",
+    "lgtm/otelcol-config.yaml": "7233edba74e3ccbe3d635c0bf2dc9de3dd1131d682c04aa01af5970ee1b9619d",
     "lgtm/loki-config.yaml": "30b2fd8804e1ba8cc89efed1265dddc13feac2eacea315ff65f2e5b4bb83a40a",
     "lgtm/tempo-config.yaml": "d08c6994d4048653db49ac15e5700feaf272d88583c6ef538688d7b7ebe87f68",
-    "lgtm/pyroscope-config.yaml": "1d5cf5f3ca33e8c5c396a21afb5e69f8fa14baec8aa4bcfb050f2f6f69b8c60d",
+    "lgtm/pyroscope-config.yaml": "f5ac9befe233bdc828d1394e7fcedb03dede8afaeb49174064da77408012a9d9",
     "telemetry-gate.Caddyfile": "7492008c2fe7772ca4919ed16155b282ff5e544d7b96363e074236785ed0443b",
 }
 TELEMETRY_MARKERS = (
@@ -511,6 +525,20 @@ def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str
         if _block_scalar(block, "platform") != TELEMETRY_PLATFORM:
             violations.append(
                 f"{rel}: telemetry service `{name}` must pin `platform: {TELEMETRY_PLATFORM}`"
+            )
+        active_service = "\n".join(
+            ln for ln in block.splitlines() if not ln.lstrip().startswith("#")
+        )
+        if (
+            not all(
+                f"\n        {t}" in active_service or f"\n      {t}" in active_service
+                for t in TELEMETRY_LOG_CAP_TOKENS
+            )
+            or "\n    logging:\n" not in active_service
+        ):
+            violations.append(
+                f"{rel}: telemetry service `{name}` must rotate container logs "
+                f"({', '.join(TELEMETRY_LOG_CAP_TOKENS)} under `logging:`)"
             )
         if name == "lgtm":
             active_block = "\n".join(
@@ -892,6 +920,8 @@ processors:
 exporters:
   otlp_http/lgtm:
     endpoint: http://lgtm:4318
+    auth:
+      authenticator: bearertokenauth/ingest
     compression: gzip
     timeout: 10s
     retry_on_failure:

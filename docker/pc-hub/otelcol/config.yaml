@@ -236,6 +236,8 @@ processors:
 exporters:
   otlp_http/lgtm:
     endpoint: http://lgtm:4318
+    auth:
+      authenticator: bearertokenauth/ingest
     compression: gzip
     timeout: 10s
     retry_on_failure:

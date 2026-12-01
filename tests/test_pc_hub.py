@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -1571,6 +1572,42 @@ B2_DRIFT_CASES = {
         ),
         "block_retention: 720h",
     ),
+    # Disk caps (#285 wave 1b blocker 7): each store is bounded in time and size, and container logs rotate.
+    "lgtm_log_cap_removed": (
+        (
+            PC_COMPOSE_REL,
+            "    container_name: pc-hub-lgtm\n    logging:\n      driver: json-file\n"
+            "      options:\n        max-size: 10m\n        max-file: '3'\n",
+            "    container_name: pc-hub-lgtm\n",
+        ),
+        "telemetry service `lgtm` must rotate container logs",
+    ),
+    "otelcol_log_cap_unbounded": (
+        (
+            PC_COMPOSE_REL,
+            "    container_name: pc-hub-otelcol\n    logging:\n      driver: json-file\n"
+            "      options:\n        max-size: 10m\n",
+            "    container_name: pc-hub-otelcol\n    logging:\n      driver: json-file\n"
+            "      options:\n",
+        ),
+        "telemetry service `otelcol` must rotate container logs",
+    ),
+    "prometheus_size_cap_removed": (
+        (
+            PC_COMPOSE_REL,
+            " --storage.tsdb.retention.size=8GB",
+            "",
+        ),
+        "--storage.tsdb.retention.size=8GB",
+    ),
+    "pyroscope_retention_removed": (
+        (
+            "docker/pc-hub/lgtm/pyroscope-config.yaml",
+            "  retention_period: 720h",
+            "  retention_period: 0",
+        ),
+        "retention_period: 720h",
+    ),
     "dashboards_editable_in_ui": (
         (
             "docker/pc-hub/lgtm/grafana-dashboards.yaml",
@@ -2550,3 +2587,20 @@ def test_lgtm_boots_with_committed_settings() -> None:
         report["prometheus_value"] == 5
         and report["prometheus_value_after_restart"] == 5
     )
+    assert report["prometheus_value_after_restore"] == 5
+    assert report["hop_probe_status"]["host_with_token"] == 200
+    assert report["hop_probe_status"]["host_no_token"] in (401, 403)
+
+
+def test_qualify_workflow_is_separate_pinned_and_runs_the_boot_fixture() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "pc-hub-qualify.yml").read_text(
+        encoding="utf-8"
+    )
+    uses = re.findall(r"^\s+uses:\s*(\S+)", workflow, re.MULTILINE)
+    assert uses, "the workflow must use actions"
+    assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses), uses
+    assert "tests/fixtures/otel/lgtm_boot.py" in workflow
+    assert "runs-on: ubuntu-24.04" in workflow  # GitHub-hosted, native amd64
+    assert (
+        "permissions: {}" in workflow
+    )  # top level denies; the job grants contents: read only

@@ -1,0 +1,224 @@
+"""LGTM state backup and restore (pc-hub-telemetry-qualify): unit fixtures without Docker.
+
+The scratch-compose-project rehearsal of the real Docker engine is a leg of `tests/fixtures/otel/lgtm_boot.py`
+(run with PC_HUB_DOCKER_FIXTURES=1 through `test_lgtm_boots_with_committed_settings`).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from pc_hub import backup as bk
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakeEngine:
+    """Host-side stand-in for DockerEngine: python tarfile instead of the helper container."""
+
+    def __init__(self, running: bool = True, fail: str | None = None) -> None:
+        self.running = running
+        self.fail = fail
+        self.calls: list[str] = []
+
+    def lgtm_running(self) -> bool:
+        self.calls.append("inspect")
+        return self.running
+
+    def stop_lgtm(self) -> None:
+        self.calls.append("stop")
+        if self.fail == "stop":
+            raise bk.BackupError(
+                "could not stop the LGTM container; nothing was copied"
+            )
+        self.running = False
+
+    def start_lgtm(self) -> None:
+        self.calls.append("start")
+        self.running = True
+
+    def pack(self, state_dir: Path, dest: Path) -> None:
+        self.calls.append("pack")
+        with tarfile.open(dest, "w:gz") as tar:
+            tar.add(state_dir / "lgtm_data", arcname="lgtm_data")
+
+    def unpack(self, state_dir: Path, archive: Path, stage: str) -> None:
+        self.calls.append("unpack")
+        (state_dir / stage).mkdir(mode=0o700)
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(state_dir / stage, filter="data")
+
+    def remove_stage(self, state_dir: Path, stage: str) -> None:
+        shutil.rmtree(state_dir / stage, ignore_errors=True)
+
+
+def seed(state: Path) -> Path:
+    data = state / "lgtm_data"
+    (data / "prometheus").mkdir(parents=True)
+    (data / "loki").mkdir()
+    (data / "prometheus" / "chunk").write_bytes(b"\x00\x01metrics" * 100)
+    (data / "loki" / "idx").write_text("logs", encoding="utf-8")
+    return data
+
+
+def test_backup_stops_copies_restarts_and_round_trips(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    docker = FakeEngine()
+    out = bk.backup(state, docker, now=1_000_000_000)
+    assert out["stopped_lgtm"] is True and docker.running is True
+    verbs = docker.calls
+    assert verbs == [
+        "inspect",
+        "stop",
+        "pack",
+        "start",
+    ]  # cold copy: stopped before the tar, started after
+    archive = state / "backups" / str(out["archive"])
+    assert bk.verify_archive(archive) == out["sha256"]
+
+    (state / "lgtm_data" / "loki" / "idx").write_text("CORRUPT", encoding="utf-8")
+    shutil.rmtree(state / "lgtm_data" / "prometheus")
+    res = bk.restore(state, archive, docker, now=1_000_000_001)
+    assert (state / "lgtm_data" / "loki" / "idx").read_text(encoding="utf-8") == "logs"
+    assert (
+        state / "lgtm_data" / "prometheus" / "chunk"
+    ).read_bytes() == b"\x00\x01metrics" * 100
+    kept = state / str(res["previous_kept_as"])
+    assert (kept / "loki" / "idx").read_text(encoding="utf-8") == "CORRUPT"
+
+
+def test_backup_restarts_lgtm_when_the_copy_fails(tmp_path: Path) -> None:
+    state = tmp_path / "state"  # no lgtm_data: the archive step raises after the stop
+    state.mkdir()
+    docker = FakeEngine()
+    with pytest.raises(bk.BackupError):
+        bk.backup(state, docker)
+    assert docker.running is True
+
+
+def test_backup_never_copies_when_the_stop_fails(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    with pytest.raises(bk.BackupError, match="nothing was copied"):
+        bk.backup(state, FakeEngine(fail="stop"))
+    assert list((state / "backups").iterdir()) == []
+
+
+def test_tampered_archive_is_refused_before_the_container_is_touched(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    out = bk.backup(state, FakeEngine(running=False), now=1_000_000_000)
+    archive = state / "backups" / str(out["archive"])
+    archive.write_bytes(archive.read_bytes() + b"x")
+    docker = FakeEngine()
+    with pytest.raises(bk.BackupError, match="digest"):
+        bk.restore(state, archive, docker)
+    assert docker.calls == []
+
+
+def test_archive_member_outside_lgtm_data_is_refused(tmp_path: Path) -> None:
+    archive = tmp_path / "lgtm_data-20261201T000000Z.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        info = tarfile.TarInfo("../escape")
+        info.size = 1
+        tar.addfile(info, io.BytesIO(b"x"))
+    digest = bk._sha256(archive)
+    archive.with_name(archive.name + ".sha256").write_text(
+        f"{digest}  x\n", encoding="utf-8"
+    )
+    with pytest.raises(bk.BackupError, match="outside"):
+        bk.verify_archive(archive)
+
+
+def test_in_tree_symlink_round_trips(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    data = seed(state)
+    (data / "latest").symlink_to("loki/idx")
+    out = bk.backup(state, FakeEngine(running=False), now=1_000_000_000)
+    assert bk.verify_archive(state / "backups" / str(out["archive"]))
+
+
+def test_symlink_out_of_tree_is_refused(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    data = seed(state)
+    (data / "link").symlink_to("/etc/passwd")
+    with pytest.raises(bk.BackupError, match="link"):
+        bk.backup(state, FakeEngine(running=False))
+
+
+def test_failed_swap_keeps_the_live_directory(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    out = bk.backup(state, FakeEngine(running=False), now=1_000_000_000)
+    archive = state / "backups" / str(out["archive"])
+    # An unreadable archive body with a matching digest must fail extraction, not the live data.
+    archive.write_bytes(b"not a tarball")
+    archive.with_name(archive.name + ".sha256").write_text(
+        f"{bk._sha256(archive)}  x\n", encoding="utf-8"
+    )
+    with pytest.raises((bk.BackupError, tarfile.TarError)):
+        bk.restore(state, archive, FakeEngine(running=False))
+    assert (state / "lgtm_data" / "loki" / "idx").read_text(encoding="utf-8") == "logs"
+
+
+def test_prune_keeps_the_newest(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    docker = FakeEngine(running=False)
+    for stamp in (1_000_000_000, 1_000_000_100, 1_000_000_200, 1_000_000_300):
+        bk.backup(state, docker, keep=2, now=stamp)
+    names = sorted(p.name for p in (state / "backups").iterdir())
+    assert len([n for n in names if n.endswith(".tar.gz")]) == 2
+    assert len([n for n in names if n.endswith(".sha256")]) == 2
+
+
+def test_cli_reports_json_and_nonzero_on_error(tmp_path: Path) -> None:
+    script = REPO_ROOT / "unix/home/.config/mise/lib/pc_hub/backup.py"
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(script),
+            "verify",
+            str(tmp_path / "nope.tar.gz"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert json.loads(res.stdout)["ok"] is False
+
+
+def test_backup_task_dry_run_and_argument_checks() -> None:
+    task = REPO_ROOT / "tasks" / "hub" / "backup"
+    env = {"PATH": "/usr/bin:/bin", "usage_host": "pc"}
+    dry = subprocess.run(
+        [str(task)],
+        env={**env, "usage_action": "backup", "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry.returncode == 0 and "DRY-RUN hub:backup" in dry.stdout
+    assert "docker stop -t 120 pc-hub-lgtm" in dry.stdout
+    bad = subprocess.run(
+        [str(task)],
+        env={**env, "usage_action": "restore", "usage_archive": "../../etc/passwd"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode == 1 and "--archive" in bad.stderr
