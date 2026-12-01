@@ -208,8 +208,11 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   verified sha as `run --sha`; `run` exits 76 without syncing when `origin/main` has moved since.
 - **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`): `last.json`, `last-success.json`
   (a full `ok` sync of all five targets on `main` only), `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`)
-  and per-run logs. Status `synced-unverified` means `main` moved while the targets synced (the runner then re-syncs the new tip), or the main checkout is not at the verified sha (receipt note only, no re-sync); either way they may run a tip main CI
-  has not verified; the sha is in `synced_sha` and the runner CI-gates and re-syncs it. Read it with
+  and per-run logs. `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
+  each: the leaf checks out exactly that commit (it must be an ancestor of `origin/<ref>`, else the leaf fails closed), even
+  when `origin` has moved on; without `--sha` they track the branch tip as before. Status `synced-unverified` is the
+  defensive path: the main checkout the `mac` target syncs from is not at the verified sha (`synced_sha` names it; receipt
+  note only). A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
   `mise run sync:all --status`.
 - **Pause switch:** `mise run sync:hold --on [--targets pc,ctr-pc] [--reason ...]` (default `pc` and `ctr-pc`, which drives
   docker on the `pc` host) holds those targets while the rest proceeds; the receipt is `partial` and `HELD` is reported.
@@ -218,9 +221,8 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main`, when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
   stays silent on a host that never ran `sync:all`.
-- **Known limits (follow-up):** the leaves track `origin/main`, not the verified sha (`container:sync --ref` takes a
-  branch), so the post-run check above is what keeps the record honest; remote target HEADs are not probed; a manual
-  `sync:all` takes neither the runner lock nor a gate slot.
+- **Known limits (follow-up):** remote target HEADs are not probed (the pinned leaf is trusted, `synced_sha` is run-level); a manual
+  `sync:all` pins nothing and takes neither the runner lock nor a gate slot.
 
 ## Stacked pull requests
 

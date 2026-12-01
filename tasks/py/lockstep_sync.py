@@ -226,8 +226,11 @@ def cmd_hold(args: argparse.Namespace) -> int:
 # --- one target ------------------------------------------------------------------------------------------
 
 
-def target_plan(name: str, root: Path, ref: str) -> dict[str, Any]:
+def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any]:
     mise = ["mise", "-C", str(root), "run"]
+    pin = (
+        ["--sha", sha] if sha else []
+    )  # leaves check out exactly the CI-verified commit
     plugins = root / "unix/home/.config/mise/lib/reviewer_plugins.py"
     plans: dict[str, dict[str, Any]] = {
         "mac": {
@@ -243,7 +246,7 @@ def target_plan(name: str, root: Path, ref: str) -> dict[str, Any]:
         },
         "pc": {
             "up": ["pc:up"],
-            "sync": [("pc:sync", [*mise, "pc:sync"])],
+            "sync": [("pc:sync", [*mise, "pc:sync", *pin])],
             "doctor": "pc-host",
         },
         "ctr-pc": {
@@ -251,7 +254,7 @@ def target_plan(name: str, root: Path, ref: str) -> dict[str, Any]:
             "sync": [
                 (
                     "container:sync",
-                    [*mise, "container:sync", "--target", "pc", "--ref", ref],
+                    [*mise, "container:sync", "--target", "pc", "--ref", ref, *pin],
                 )
             ],
             "doctor": "pc-ctr",
@@ -261,14 +264,14 @@ def target_plan(name: str, root: Path, ref: str) -> dict[str, Any]:
             "sync": [
                 (
                     "container:sync",
-                    [*mise, "container:sync", "--target", "mac", "--ref", ref],
+                    [*mise, "container:sync", "--target", "mac", "--ref", ref, *pin],
                 )
             ],
             "doctor": "mac-ctr",
         },
         "vm": {
             "up": ["vm:up", "--ref", ref],
-            "sync": [("vm:sync", [*mise, "vm:sync", "--ref", ref])],
+            "sync": [("vm:sync", [*mise, "vm:sync", "--ref", ref, *pin])],
             "doctor": "vm",
         },
     }
@@ -325,7 +328,7 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
 def cmd_target(args: argparse.Namespace) -> int:
     root = Path(args.root)
     run_dir = Path(args.run_dir)
-    plan = target_plan(args.name, root, args.ref)
+    plan = target_plan(args.name, root, args.ref, args.sha)
     log_path = run_dir / f"{args.name}.log"
     started = time.time_ns()
     steps: list[dict] = []
@@ -553,6 +556,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     str(run_dir),
                     "--pin",
                     pin,
+                    "--sha",
+                    args.sha,
                     *(["--needs-up"] if needs_up else []),
                 ],
                 stdin=subprocess.DEVNULL,
@@ -582,21 +587,19 @@ def cmd_run(args: argparse.Namespace) -> int:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(proc.pid, signal.SIGTERM)
     ordered = {name: results[name] for name in wanted if name in results}
-    # The leaves track `origin/<ref>`, not the verified sha: if main moved while they ran (or the main checkout
-    # the mac target syncs from is no longer at it), the targets may run an unverified tip. Say so, and let the
-    # runner regate that tip. Remote HEADs are not probed (follow-up: pin the leaves to the sha).
+    # The leaves are pinned to the verified sha (`--sha`), so the targets run it even when `origin/<ref>` moved on.
+    # Defensive check: the mac target syncs from the main checkout, which can differ from the verified sha. Remote
+    # HEADs are not probed. A moved origin tip only re-dirties the marker, so the runner CI-gates and syncs it next.
     synced_sha = ""
     if args.sha:
-        tips = [git(root, "rev-parse", f"origin/{ref}"), git(root, "rev-parse", "HEAD")]
-        newer = [t for t in tips if t and t != sha]
-        if newer:
-            synced_sha = newer[0]
-            # Regate only a genuine origin move: the runner CI-gates the newer sha, so it terminates. A checkout
-            # HEAD that merely differs from origin never converges by re-syncing, so it is a receipt-only note.
-            if tips[0] and tips[0] != sha:
-                tmp = state_dir() / f".dirty.{os.getpid()}"
-                tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
-                os.replace(tmp, dirty_path())
+        origin_tip = git(root, "rev-parse", f"origin/{ref}")
+        head_tip = git(root, "rev-parse", "HEAD")
+        if head_tip and head_tip != sha:
+            synced_sha = head_tip  # receipt-only note: a HEAD that differs never converges by re-syncing
+        if origin_tip and origin_tip != sha:
+            tmp = state_dir() / f".dirty.{os.getpid()}"
+            tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
+            os.replace(tmp, dirty_path())
     receipt = make_receipt(
         run_id,
         sha,
@@ -870,16 +873,20 @@ def claim_dirty() -> bool:
     return True
 
 
+def recover_claim() -> None:
+    """A previous runner died mid-run: redo its claimed marker, never overwriting a newer trigger's `dirty`."""
+    if claimed_path().exists() and not dirty_path().exists():
+        with contextlib.suppress(OSError):
+            os.link(
+                claimed_path(), dirty_path()
+            )  # fails when `dirty` appeared meanwhile
+            claimed_path().unlink(missing_ok=True)
+
+
 def cmd_runner(args: argparse.Namespace) -> int:
     fd = args.lock_fd
     root = Path(args.root)
-    if (
-        claimed_path().exists() and not dirty_path().exists()
-    ):  # a previous runner died mid-run: redo it
-        # os.link fails when a newer trigger already wrote `dirty`, so recovery never overwrites it.
-        with contextlib.suppress(OSError):
-            os.link(claimed_path(), dirty_path())
-            claimed_path().unlink(missing_ok=True)
+    recover_claim()
     while True:
         while claim_dirty():
             try:
@@ -1051,6 +1058,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ref", default="main")
     p.add_argument("--run-dir", required=True)
     p.add_argument("--pin", default="")
+    p.add_argument("--sha", default="")
     p.add_argument("--needs-up", action="store_true")
     p = add("trigger", cmd_trigger)
     p.add_argument("--ref", default="main")

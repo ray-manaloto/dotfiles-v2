@@ -317,7 +317,7 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
     lk.idle()
     receipts = sorted((lk.state / "dotfiles-v2/lockstep/receipts").glob("*.json"))
     assert len(receipts) == 2
-    assert sum(c.endswith("pc:sync") for c in lk.calls()) == 2
+    assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 2
     assert all(json.loads(p.read_text())["trigger"] == "land" for p in receipts)
     assert lk.last()["gate"].startswith("ungated")
 
@@ -368,7 +368,7 @@ def test_running_ci_is_waited_for_then_synced(lk: Env) -> None:
     (lk.fake / "ci-state").write_text("success")
     lk.idle()
     assert lk.last()["status"] == "ok"
-    assert sum(c.endswith("pc:sync") for c in lk.calls()) == 1
+    assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 1
 
 
 def test_cancelled_ci_waits_for_the_newer_sha(lk: Env) -> None:
@@ -384,7 +384,7 @@ def test_cancelled_ci_waits_for_the_newer_sha(lk: Env) -> None:
     lk.idle()
     receipt = lk.last()
     assert receipt["status"] == "ok" and receipt["sha"] == new != old
-    assert sum(c.endswith("pc:sync") for c in lk.calls()) == 1
+    assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 1
 
 
 def test_ci_wait_times_out_with_a_skipped_receipt(lk: Env) -> None:
@@ -439,7 +439,7 @@ def test_a_land_during_the_ci_wait_regates_the_newest_sha(lk: Env) -> None:
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     lk.idle()
     assert lk.last()["sha"] == new and lk.last()["status"] == "ok"
-    assert sum(c.endswith("pc:sync") for c in lk.calls()) == 1
+    assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 1
 
 
 def test_subset_and_empty_runs_never_count_as_the_last_all_target_sync(lk: Env) -> None:
@@ -583,3 +583,110 @@ def test_a_non_finite_step_timeout_falls_back_to_the_default(
     with (tmp_path / "log").open("w") as log:
         assert mod.run_step(["true"], log, tmp_path) == 0
     assert seen and seen[0] == float(mod.STEP_TIMEOUT_S)
+
+
+def _load_lockstep():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_pin", LOCKSTEP)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_recover_claim_never_overwrites_a_newer_dirty_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    mod = _load_lockstep()
+    state = mod.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    mod.claimed_path().write_text("old\n")
+    mod.recover_claim()  # nothing newer: the claimed marker is restored
+    assert mod.dirty_path().read_text() == "old\n" and not mod.claimed_path().exists()
+    mod.claimed_path().write_text("stale\n")
+    mod.dirty_path().write_text("newer\n")
+    mod.recover_claim()  # a newer trigger wrote dirty: it is left untouched
+    assert mod.dirty_path().read_text() == "newer\n"
+
+
+def test_leaves_receive_the_verified_sha(lk: Env) -> None:
+    verified = git(lk.root, "rev-parse", "origin/main")
+    assert lk.run("run", "--sha", verified).returncode == 0
+    calls = lk.calls()
+    for task in (
+        "pc:sync",
+        "container:sync --target pc",
+        "container:sync --target mac",
+        "vm:sync",
+    ):
+        assert any(task in c and f"--sha {verified}" in c for c in calls), (task, calls)
+    before = len(calls)
+    assert lk.run("run").returncode == 0  # a manual run pins nothing
+    assert not any("--sha" in c for c in lk.calls()[before:] if "sync" in c)
+
+
+PIN_SNIPPET = r"""
+set -euo pipefail
+src=$(awk '/^if \[\[ -d "\$checkout\/.git" \]\]; then$/{p=1} p{print} /^else$/{exit}' "$PC_SYNC")
+checkout="$CHECKOUT"
+eval "${src%else}fi"
+"""
+
+
+def _pin_env(tmp_path: Path) -> tuple[Path, str, str, str]:
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "main")
+    shas = []
+    for i in range(3):
+        git(
+            origin,
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            f"c{i}",
+        )
+        shas.append(git(origin, "rev-parse", "HEAD"))
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "main", str(origin), str(clone)], check=True
+    )
+    git(clone, "reset", "-q", "--hard", shas[0])
+    return clone, shas[0], shas[1], shas[2]
+
+
+def _pc_pin(clone: Path, sha: str) -> subprocess.CompletedProcess[str]:
+    script = tmp = clone.parent / "pin.sh"
+    script.write_text(PIN_SNIPPET, encoding="utf-8")
+    env = {
+        **os.environ,
+        "PC_SYNC": str(REPO / "tasks/pc/sync"),
+        "CHECKOUT": str(clone),
+        "SYNC_SHA": sha,
+    }
+    return subprocess.run(
+        ["bash", str(tmp)], env=env, capture_output=True, text=True, check=False
+    )
+
+
+def test_pc_sync_lands_on_the_exact_sha_even_when_origin_moved_ahead(
+    tmp_path: Path,
+) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    res = _pc_pin(clone, c1)
+    assert res.returncode == 0, res.stderr
+    assert git(clone, "rev-parse", "HEAD") == c1 != c2  # origin/main is at c2
+
+
+def test_pc_sync_fails_closed_on_an_unknown_sha(tmp_path: Path) -> None:
+    clone, c0, _c1, _c2 = _pin_env(tmp_path)
+    res = _pc_pin(clone, "f" * 40)
+    assert res.returncode == 3 and "not on origin/main" in res.stderr
+    assert git(clone, "rev-parse", "HEAD") == c0
