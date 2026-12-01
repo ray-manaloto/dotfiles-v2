@@ -5461,20 +5461,25 @@ def check_host_dns(
         load = ", ".join(f"{x:.1f}" for x in os.getloadavg())
     except OSError:
         load = "unknown"
-    if MAGICDNS_IP in servers:
-        culprit = (
-            f"Tailscale MagicDNS ({MAGICDNS_IP}) is a configured resolver and timed out; "
-            f"load average {load}; a saturated tailscaled/network extension is the likely cause"
+    if not direct_ok:
+        verdict = (
+            f"could not reach {HOST_DNS_FALLBACK} over UDP/53 either, so the cause is not "
+            f"isolated (network down or UDP/53 blocked); resolvers {servers or 'unknown'}; "
+            f"load average {load}"
+        )
+    elif MAGICDNS_IP in servers:
+        verdict = (
+            f"{HOST_DNS_FALLBACK} answered directly, so the local resolver path is at fault; "
+            f"Tailscale MagicDNS ({MAGICDNS_IP}) is a configured resolver and the likely "
+            f"culprit (load average {load}; a saturated tailscaled/network extension can stall it)"
         )
     else:
-        culprit = f"system resolvers {servers or 'unknown'}; load average {load}"
-    verdict = (
-        f"{HOST_DNS_FALLBACK} answered directly, so the upstream is fine and the local resolver path is at fault"
-        if direct_ok
-        else f"{HOST_DNS_FALLBACK} also failed, so the network itself looks down"
-    )
+        verdict = (
+            f"{HOST_DNS_FALLBACK} answered directly, so the local resolver path is at fault; "
+            f"resolvers {servers or 'unknown'}; load average {load}"
+        )
     return [
-        f"host-dns: system resolver did not answer {name} within {timeout:g}s; {verdict}; {culprit}. "
+        f"host-dns: system resolver gave no answer for {name} within {timeout:g}s; {verdict}. "
         "Check `uptime`, then restart Tailscale if its extension is pegged"
     ], ""
 

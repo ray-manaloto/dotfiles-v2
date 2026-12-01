@@ -579,7 +579,7 @@ run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
 
-# Warn-only like main-checkout-plan-pin. Added after the 2026-11-30 MagicDNS timeout under load ~190.
+# Warn-only like main-checkout-plan-pin.
 [doctor.checks.host-dns]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the system resolver answers a stable name within 3s; on failure names the culprit (Tailscale MagicDNS 100.100.100.100) with load average"
 run = "python3 -I -B tasks/py/doctor_checks.py host-dns"
