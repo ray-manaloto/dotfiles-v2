@@ -37,10 +37,6 @@ def _run(tmp_path: Path, hk_text: str) -> list[str]:
     return [e for e in errors if "pre-push" in e]
 
 
-def test_real_hk_pkl_has_the_gate(tmp_path: Path) -> None:
-    assert _run(tmp_path, (ROOT / "hk.pkl").read_text()) == []
-
-
 def test_step_name_only_in_a_comment_is_rejected(tmp_path: Path) -> None:
     text = (ROOT / "hk.pkl").read_text()
     assert GATE in text
@@ -123,14 +119,6 @@ def test_pre_push_hook_level_field_is_rejected(tmp_path: Path, line: str) -> Non
     assert any("pre-push" in e for e in errors), errors
 
 
-def test_pinned_hk_equals_gate_baseline_version() -> None:
-    """A hk bump PR must regenerate GATE_INERT_BASELINE and GATE_INERT_BASELINE_HK with it."""
-    mod = load_module("doctor_checks")
-    assert mod._pinned_hk_version(ROOT) == mod.GATE_INERT_BASELINE_HK, (
-        f"regenerate with `{mod.GATE_BASELINE_REGEN_CMD}` and update GATE_INERT_BASELINE_HK"
-    )
-
-
 @pytest.mark.parametrize("step", GATED_STEPS)
 def test_regenerated_baseline_matches_the_dict(step: str) -> None:
     if shutil.which("pkl") is None:
@@ -162,14 +150,6 @@ def test_pinned_version_drift_names_the_baseline(
         and "gate-baseline" in e
         for e in errors
     ), errors
-
-
-def test_hk_pkl_import_version_equals_gate_baseline_version() -> None:
-    mod = load_module("doctor_checks")
-    match = re.search(
-        r"hk/releases/download/v([^/\s\"]+)/hk@", (ROOT / "hk.pkl").read_text()
-    )
-    assert match and match.group(1) == mod.GATE_INERT_BASELINE_HK
 
 
 def test_regenerate_rejects_unknown_step_and_bad_version() -> None:

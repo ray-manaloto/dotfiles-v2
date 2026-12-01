@@ -48,6 +48,10 @@ CLOUDFLARE_ACCOUNT_ID = { provider = "doppler_dotfiles_dev_personal", value = "C
 # Explicit env = "exec" secrets for LaunchAgent / host tasks.
 AGENTSVIEW_RECALL_PROXY_KEY = { provider = "doppler_dotfiles_dev_personal", value = "AGENTSVIEW_RECALL_PROXY_KEY", env = "exec", if_missing = "warn" }
 PC_HOST = { provider = "doppler_dotfiles_dev_personal", value = "PC_HOST", env = "exec", if_missing = "warn" }
+# Telemetry B2 client credentials (#285, D7): dev_personal holds references into config `pc` for the ingest
+# token and the read-only Grafana Viewer password only. The Grafana admin password never leaves config `pc`.
+PC_HUB_OTEL_INGEST_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_OTEL_INGEST_TOKEN", env = "exec", if_missing = "warn" }
+PC_HUB_GRAFANA_VIEWER_PASSWORD = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_GRAFANA_VIEWER_PASSWORD", env = "exec", if_missing = "warn" }
 PC_LAN_HOST = { provider = "doppler_dotfiles_dev_personal", value = "PC_LAN_HOST", env = "exec", if_missing = "warn" }
 
 # Shared DOPPLER_TOKEN auth profile inherited by scoped profiles when invoked with `--no-defaults`.

@@ -1,4 +1,4 @@
-FROM ghcr.io/jdx/mise:2026.11.15@sha256:ef583bc6f3a78e5b07902ffcd3920592163fd2e93a704b4e3ed6bc8753bc8948 AS mise
+FROM ghcr.io/jdx/mise:2026.12.0@sha256:ba22384217d0fd1272aa780aa2b227fb5d08478b1cdf3e9bc4a6558cd4fc3263 AS mise
 
 # Pre-extract clangd + LLVM resource headers from the pinned LLVM release tarball until
 # apt.llvm.org opens a Ubuntu 26.10 (stonking) suite without resolute libabsl skew.

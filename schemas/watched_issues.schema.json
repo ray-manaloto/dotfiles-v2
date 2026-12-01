@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/watched_issues.schema.json",
+  "title": "WatchedIssues",
+  "description": "Upstream issues and pull requests this repo works around, tracked by `deps:watch` (no LLM) and flagged by the warn-only `stale-workaround` doctor check.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "entries"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "entries": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/WatchedIssue" }
+    }
+  },
+  "$defs": {
+    "WatchedState": {
+      "type": "string",
+      "description": "open: no merged fix. closed_unreleased: fix merged or issue closed, no release carries it. shipped_in_release: a release carries the fix but the pin is older (or there is no pin to compare). ready_to_apply: the pinned release already carries the fix, so the workaround can go.",
+      "enum": ["open", "closed_unreleased", "shipped_in_release", "ready_to_apply"]
+    },
+    "UpstreamRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "number"],
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "Upstream GitHub owner/repo."
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Issue or pull request number."
+        }
+      }
+    },
+    "Pin": {
+      "type": "object",
+      "description": "Where this repo pins the upstream release: the first capture group of `regex` (multiline) in `path` is the pinned version.",
+      "additionalProperties": false,
+      "required": ["path", "regex"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "regex": { "type": "string", "minLength": 1 }
+      }
+    },
+    "Workaround": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "note"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repo-relative file holding the workaround."
+        },
+        "note": { "type": "string", "minLength": 1 }
+      }
+    },
+    "WatchedIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "upstream", "state", "workarounds"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "upstream": { "$ref": "#/$defs/UpstreamRef" },
+        "fix_pr": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "Pull request in the same repo that fixes `upstream` when `upstream` is an issue; omit when `upstream` is itself the pull request."
+        },
+        "state": { "$ref": "#/$defs/WatchedState" },
+        "fixed_in": {
+          "type": ["string", "null"],
+          "description": "Oldest release tag carrying the fix, written by `deps:watch --write`."
+        },
+        "verified_pin": {
+          "type": ["string", "null"],
+          "description": "Pinned version for which `deps:watch` proved, via gh compare <merge_sha>...<tag> (ahead or identical), that the pinned release contains the fix. The offline check recommends removal only while the current pin equals it."
+        },
+        "pin": { "oneOf": [{ "$ref": "#/$defs/Pin" }, { "type": "null" }] },
+        "workarounds": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Workaround" }
+        }
+      }
+    }
+  }
+}

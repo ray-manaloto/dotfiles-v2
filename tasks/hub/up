@@ -6,7 +6,7 @@
 #USAGE flag "--mac-ssh <dest>" help="Optional Mac SSH destination (an ssh alias from hub:mac-pull-key) for pc agentsview [[remote_hosts]] pull sync"
 #USAGE flag "--mac-interval <duration>" default="15m" help="How often the hub pulls the Mac when --mac-ssh is set"
 #USAGE flag "--skip-systemd" help="Skip systemd --user unit installation/reload on pc"
-#USAGE flag "--telemetry" help="Also start the Telemetry B2 collector + otel-lgtm (`telemetry` Compose profile, #285); default stays B1"
+#USAGE flag "--telemetry" help="Removed: switch Telemetry B2 with `mise run hub:telemetry --mode b2` (hub:up keeps whichever mode is active)"
 #USAGE flag "--dry-run" help="Validate configs, resolve every staged file, and print planned remote steps without mutating pc"
 set -euo pipefail
 
@@ -57,22 +57,23 @@ stack_files=()
 while IFS= read -r rel; do
 	[[ -n ${rel} ]] && stack_files+=("${rel}")
 done <<<"${stack_list}"
-compose_profiles=""
-[[ ${telemetry} == "true" ]] && compose_profiles="telemetry"
+if [[ ${telemetry} == "true" ]]; then
+	echo "hub:up: --telemetry was removed; hub:up keeps the active mode. Switch with: mise run hub:telemetry --mode b2" >&2
+	exit 1
+fi
+# hub:up reconciles ONLY these shared services, by name and with no compose profile, in both modes: telemetry
+# definitions deploy only through the ordered lifecycle path (hub:telemetry: lgtm, otelcol, then Caddy).
+core_services="caddy beszel docker-socket-proxy beszel-agent valkey searxng"
 
 if [[ ${dry_run} == "true" ]]; then
-	printf 'DRY-RUN hub:up host=%s caddy_port=%s skip_systemd=%s telemetry=%s\n' "${host}" "${caddy_port}" "${skip_systemd}" "${telemetry}"
-	printf '  1. Stage docker/pc-hub/{%s} to ~/.local/state/pc-hub/stack on %s\n' "$(
+	printf 'DRY-RUN hub:up host=%s caddy_port=%s skip_systemd=%s\n' "${host}" "${caddy_port}" "${skip_systemd}"
+	printf '  1. Ensure runtime secrets, @tobilu/qmd@2.9.0, agentsview, and CLI-only codebase-memory-mcp 0.12.1 on %s\n' "${host}"
+	printf '  2. Stage docker/pc-hub/{%s} into ~/.local/state/pc-hub/releases/<id> on %s (exact manifest incl. dashboards; extra files, overrides and stray files rejected), validate it with the pinned docker compose config, caddy validate and otelcol validate under deploy.lock, then switch the stack symlink; any rejection leaves the running stack, routes and secrets untouched\n' "$(
 		IFS=,
 		printf '%s' "${stack_files[*]}"
 	)" "${host}"
-	printf '  2. Ensure runtime secrets, @tobilu/qmd@2.9.0, agentsview, and CLI-only codebase-memory-mcp 0.12.1 on %s\n' "${host}"
-	printf '  3. Run docker compose up -d --remove-orphans (beszel 0.21.2, caddy 2.11.9-alpine, docker-socket-proxy POST=0, searxng, valkey)\n'
-	if [[ ${telemetry} == "true" ]]; then
-		printf '     + COMPOSE_PROFILES=telemetry: otelcol-contrib 0.166.0 (127.0.0.1:14318) and otel-lgtm 0.41.2 (127.0.0.1:13000), ingest token and Grafana admin password minted on %s; refused if either is empty, default or < 32 chars\n' "${host}"
-	else
-		printf '     B1: telemetry profile off (no OTel containers; running otelcol/lgtm are stopped)\n'
-	fi
+	printf '  3. Run docker compose up -d with the explicit service names (caddy beszel docker-socket-proxy beszel-agent valkey searxng) and no profile in either mode; a failed up restores the previous release; Caddy restarts only if its active Caddyfile bytes changed\n'
+	printf '     Mode is preserved: B1 stays B1 and B2 stays B2 (no telemetry service is named, so none is created, recreated or stopped here; telemetry changes deploy only via hub:telemetry; a drift warning is printed in B2)\n'
 	printf '  4. Install/enable systemd --user units (vercel-board, agentsview-hub, qmd-hub, ollama-hub) and tailscale serve --bg http://127.0.0.1:%s\n' "${caddy_port}"
 	exit 0
 fi
@@ -85,10 +86,18 @@ if [[ -z ${ts_host} ]]; then
 fi
 
 state_dir="${remote_home}/.local/state/pc-hub"
-stack_dir="${state_dir}/stack"
+run_id="$$-$(date +%s)"
 
-ssh -o BatchMode=yes "${host}" "mkdir -p '${stack_dir}/searxng' '${stack_dir}/otelcol' '${stack_dir}/lgtm' '${state_dir}/lgtm_data' '${state_dir}/beszel_data' '${state_dir}/beszel_agent_data' '${remote_home}/.config/board' '${remote_home}/.config/agentsview' '${remote_home}/.local/bin' '${remote_home}/.agentsview' && chmod 0700 '${state_dir}' '${remote_home}/.config/board' '${remote_home}/.config/agentsview'"
-COPYFILE_DISABLE=1 tar -C "${repo_root}/docker/pc-hub" -cf - "${stack_files[@]}" | ssh -o BatchMode=yes "${host}" "tar -C '${stack_dir}' -xf - && find '${stack_dir}' -maxdepth 3 -name '._*' -type f -delete"
+ssh -o BatchMode=yes "${host}" "mkdir -p '${state_dir}/releases' '${state_dir}/caddy' '${state_dir}/lgtm_data' '${state_dir}/beszel_data' '${state_dir}/beszel_agent_data' '${remote_home}/.config/board' '${remote_home}/.config/agentsview' '${remote_home}/.local/bin' '${remote_home}/.agentsview' && chmod 0700 '${state_dir}' '${remote_home}/.config/board' '${remote_home}/.config/agentsview'"
+
+# The release lifecycle module (stdlib-only) lives beside the state so every later step runs the reviewed copy
+# from this checkout; releases are staged and validated by it, never extracted straight over the live stack.
+ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/lifecycle.py.new' && mv -f '${state_dir}/lifecycle.py.new' '${state_dir}/lifecycle.py'" <"${lib_dir}/pc_hub/lifecycle.py"
+remote_lifecycle() {
+	local args
+	printf -v args '%q ' "$@"
+	ssh -o BatchMode=yes "${host}" "python3 -I -B '${state_dir}/lifecycle.py' ${args}"
+}
 
 # Mint/preserve runtime tokens and Beszel ed25519 keypair on pc (never leaves pc except explicit client sync).
 # ssh joins its arguments into one line for the remote login shell, so quote each value.
@@ -101,18 +110,37 @@ chmod 0600 "${secrets_file}"
 
 ensure_hex_secret() {
 	local key="$1" bytes="$2" val
-	val="$(grep -E "^${key}=" "${secrets_file}" | head -n 1 | cut -d= -f2- || true)"
+	local rc=0
+	val="$(grep -E "^${key}=" "${secrets_file}" | head -n 1 | cut -d= -f2-)" || rc=$?
+	# grep exits 1 when the key is absent (mint it); a read error must not mint a duplicate secret.
+	if ((rc > 1)); then
+		echo "hub:up: could not read ${secrets_file} (exit ${rc})" >&2
+		exit 1
+	fi
 	if [[ -z ${val} ]]; then
 		val="$(python3 -c 'import secrets, sys; print(secrets.token_hex(int(sys.argv[1])))' "${bytes}")"
 		printf '%s=%s\n' "${key}" "${val}" >>"${secrets_file}"
 	fi
 }
 
+# The telemetry credentials now come from Doppler (D7); drop the superseded plaintext copies minted by older runs.
+# grep -v exits 1 when every line is dropped (a legitimate empty result) and >=2 on a read error: fail closed.
+grep_rc=0
+rm -f "${secrets_file}.new"
+grep -vE '^(PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD)=' "${secrets_file}" >"${secrets_file}.new" || grep_rc=$?
+if ((grep_rc > 1)); then
+	rm -f "${secrets_file}.new"
+	echo "hub:up: legacy secret cleanup could not read ${secrets_file} (grep exit ${grep_rc})" >&2
+	exit 1
+fi
+[[ -f "${secrets_file}.new" ]] || {
+	echo "hub:up: legacy secret cleanup produced no ${secrets_file}.new; ${secrets_file} left untouched" >&2
+	exit 1
+}
+mv -f "${secrets_file}.new" "${secrets_file}"
+
 ensure_hex_secret "BESZEL_TOKEN" 24
 ensure_hex_secret "SEARXNG_SECRET" 32
-# Telemetry B2 (#285): OTLP ingest bearer token and Grafana admin password never leave pc.
-ensure_hex_secret "PC_HUB_OTEL_INGEST_TOKEN" 32
-ensure_hex_secret "PC_HUB_GRAFANA_ADMIN_PASSWORD" 24
 
 key_priv="${STATE_DIR}/beszel-agent.key"
 key_pub="${STATE_DIR}/beszel-agent.pub"
@@ -151,12 +179,34 @@ beszel_pub="$(ssh -o BatchMode=yes "${host}" "awk '{print \$1\" \"\$2}' '${state
 	--searxng-secret "${searxng_secret}" \
 	--beszel-user-email "${beszel_email}" \
 	--caddy-port "${caddy_port}" |
-	ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/.env'"
-# Telemetry secrets go from hub-secrets.env to .env on pc only (never through this Mac). hub:doctor
-# fails live if Grafana still accepts admin/admin.
-ssh -o BatchMode=yes "${host}" "grep -E '^(PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD)=' '${state_dir}/hub-secrets.env' >>'${state_dir}/.env'"
+	ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/.env.new.${run_id}'"
 
-# Install/verify CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
+# Preserve the active mode: the Caddyfile that is live decides it, so a plain hub:up never flips B1 <-> B2.
+mode="$(remote_lifecycle mode "${state_dir}" | jq -er '.mode')"
+if [[ ${mode} == "b2" ]]; then
+	ssh -o BatchMode=yes "${host}" "printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${state_dir}/telemetry-secrets' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env.new.${run_id}'"
+fi
+
+# Stage the candidate release: exact manifest (path, bytes, mode, sha256; dashboards included), extracted into an
+# incoming directory, verified, and validated with the pinned compose/caddy/otelcol binaries under deploy.lock.
+# Nothing is switched yet: a rejection leaves the running stack, routes, secrets and services as they were.
+payload="$("${venv_py}" -I -B -c 'import json, sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from pc_hub.config import PC_HUB_STACK_FILES, stage_payload; print(json.dumps(stage_payload(Path(sys.argv[2]), PC_HUB_STACK_FILES)))' "${lib_dir}" "${repo_root}")"
+images_json="$(printf '%s' "${payload}" | jq -c '.images')"
+incoming="${state_dir}/releases/.incoming-${run_id}"
+ssh -o BatchMode=yes "${host}" "rm -rf '${incoming}' && mkdir -p '${incoming}'"
+COPYFILE_DISABLE=1 tar -C "${repo_root}/docker/pc-hub" -cf - "${stack_files[@]}" | ssh -o BatchMode=yes "${host}" "tar -C '${incoming}' -xf - && find '${incoming}' -name '._*' -type f -delete"
+stage_rc=0
+stage_out="$(printf '%s' "${payload}" | jq -c '{files, effective}' | remote_lifecycle stage "${state_dir}" "${incoming}" "${images_json}" "${state_dir}/.env.new.${run_id}")" || stage_rc=$?
+if ((stage_rc != 0)); then
+	ssh -o BatchMode=yes "${host}" "rm -rf '${incoming}' '${state_dir}/.env.new.${run_id}'" || true
+	echo "hub:up: candidate release rejected; the running stack, routes and live env file are unchanged:$(printf '%s' "${stage_out}" | jq -r '.error // "stage failed"' 2>/dev/null || printf 'stage failed')" >&2
+	exit 1
+fi
+release_id="$(printf '%s' "${stage_out}" | jq -er '.release')"
+
+# Only now (candidate accepted, mode known, B2 lines present) does the rendered file replace the live one.
+ssh -o BatchMode=yes "${host}" "mv -f '${state_dir}/.env.new.${run_id}' '${state_dir}/.env'"
+# Install (mise, copied) the CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
 hub_remote_b64="$(base64 <"${lib_dir}/pc_hub/remote.py" | tr -d '\n')"
 # The Mac pull is the only path that moves Mac sessions to the hub (AGENTSVIEW_NO_DAEMON=1 on the Mac),
 # so without --mac-ssh wire it from the default hub:mac-pull-key alias, but only when the hub has no Mac
@@ -176,25 +226,6 @@ if [[ -z ${mac_ssh} ]]; then
 fi
 printf -v bins_cmd 'env REMOTE_HOME=%q MAC_SSH=%q MAC_INTERVAL=%q HUB_REMOTE_B64=%q /bin/bash -euo pipefail' "${remote_home}" "${mac_ssh}" "${mac_interval}" "${hub_remote_b64}"
 ssh -o BatchMode=yes "${host}" "${bins_cmd}" <<'REMOTE_BINS'
-cbm_ver="0.12.1"
-cbm_sha="8c3d0341064301e78ecc84cf7348d4e2c6562a0f57448243ea560aaa34de36c1"
-cbm_bin="${REMOTE_HOME}/.local/bin/codebase-memory-mcp"
-cbm_ldd=""
-cbm_out=""
-if [[ -x ${cbm_bin} ]]; then
-	cbm_ldd="$(ldd "${cbm_bin}" 2>&1 || true)"
-	cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"
-fi
-if [[ ! -x ${cbm_bin} ]] || ! grep -Eq "not a dynamic|statically linked" <<<"${cbm_ldd}" || ! grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then
-	tmp_dir="$(mktemp -d)"
-	trap 'rm -rf "${tmp_dir}"' EXIT
-	curl -fsSLo "${tmp_dir}/cbm.tar.gz" "https://github.com/DeusData/codebase-memory-mcp/releases/download/v${cbm_ver}/codebase-memory-mcp-linux-amd64-portable.tar.gz"
-	printf '%s  %s\n' "${cbm_sha}" "${tmp_dir}/cbm.tar.gz" | sha256sum -c - >/dev/null
-	tar -C "${tmp_dir}" -xzf "${tmp_dir}/cbm.tar.gz"
-	found_bin="$(find "${tmp_dir}" -type f -name codebase-memory-mcp | head -n 1)"
-	install -m 0755 "${found_bin}" "${cbm_bin}"
-fi
-
 qmd_prefix="${REMOTE_HOME}/.local/share/pc-hub/qmd"
 qmd_bin="${qmd_prefix}/node_modules/.bin/qmd"
 if [[ ! -x ${qmd_bin} ]] || ! "${qmd_bin}" --version 2>/dev/null | grep -Fq "2.9.0"; then
@@ -203,6 +234,43 @@ if [[ ! -x ${qmd_bin} ]] || ! "${qmd_bin}" --version 2>/dev/null | grep -Fq "2.9
 fi
 ln -sfn "${qmd_bin}" "${REMOTE_HOME}/.local/bin/qmd"
 
+# mise-floor-guard:begin
+# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
+mise_floor_guard() {
+  local need have
+  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2 || true)"
+  have="$("$1" --version | awk "{print \$1}")"
+  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
+    echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
+    exit 5
+  fi
+}
+mise_floor_guard mise "${REMOTE_HOME}/.config/mise/config.toml" pc:up
+# mise-floor-guard:end
+# codebase-memory-mcp is mise-installed (pc is linux-amd64 with no global mise config, so the portable asset is pinned
+# inline; mise verifies the GitHub release attestation, replacing the old hand-pinned sha256). The CLI-only
+# ~/.local/bin entry is a COPY of the binary, not a link: with no config tracking the install, a later
+# `mise prune` would otherwise dangle a link. A regular file left by the old tarball install is simply replaced.
+cbm_ver="0.12.1"
+cbm_bin="${REMOTE_HOME}/.local/bin/codebase-memory-mcp"
+cbm_ldd=""
+cbm_out=""
+if [[ -x ${cbm_bin} ]]; then
+	cbm_ldd="$(ldd "${cbm_bin}" 2>&1 || true)"
+	cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"
+fi
+# Replace a missing, dynamically linked (non-portable) or wrong-version binary.
+if [[ ! -x ${cbm_bin} ]] || ! grep -Eq "not a dynamic|statically linked" <<<"${cbm_ldd}" || ! grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then
+	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp[asset_pattern=codebase-memory-mcp-linux-amd64-portable.tar.gz]@${cbm_ver}" >/dev/null
+	cbm_dir="$(mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}")"
+	if [[ ! -x "${cbm_dir}/codebase-memory-mcp" ]]; then
+		echo "hub:up: missing codebase-memory-mcp binary in ${cbm_dir}" >&2
+		exit 1
+	fi
+	mkdir -p "${REMOTE_HOME}/.local/bin"
+	install -m 0755 "${cbm_dir}/codebase-memory-mcp" "${cbm_bin}.new"
+	mv -f "${cbm_bin}.new" "${cbm_bin}"
+fi
 if [[ ! -x "${REMOTE_HOME}/.local/bin/agentsview" ]]; then
 	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:kenn-io/agentsview@0.48.0" >/dev/null
 	av_dir="$(mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@0.48.0")"
@@ -242,37 +310,44 @@ python3 -I -B -c "${hub_remote_src}" hub-config \
 	"${MAC_SSH:-}" "${MAC_INTERVAL:-15m}"
 REMOTE_BINS
 
-# Telemetry B2 fails closed before Compose starts anything: the pc .env must carry a minted ingest
-# token and Grafana admin password (>= 32 chars, not empty, not a known default). The values are read
-# on pc only and never printed.
-if [[ -n ${compose_profiles} ]]; then
-	printf -v gate_cmd 'env ENV_FILE=%q /bin/bash -euo pipefail' "${state_dir}/.env"
-	ssh -o BatchMode=yes "${host}" "${gate_cmd}" <<'REMOTE_TELEMETRY_GATE'
-fail=0
-for key in PC_HUB_OTEL_INGEST_TOKEN PC_HUB_GRAFANA_ADMIN_PASSWORD; do
-	val="$(grep -E "^${key}=" "${ENV_FILE}" | tail -n 1 | cut -d= -f2- || true)"
-	lowered="$(printf '%s' "${val}" | tr '[:upper:]' '[:lower:]')"
-	case "${lowered}" in
-	"" | admin | password | changeme | default | secret | token)
-		echo "hub:up: refusing telemetry profile: ${key} is empty or a default value" >&2
-		fail=1
-		continue
-		;;
-	esac
-	if ((${#val} < 32)); then
-		echo "hub:up: refusing telemetry profile: ${key} is shorter than 32 characters" >&2
-		fail=1
+# Switch to the validated release (atomic symlink swap; a legacy plain `stack` directory is migrated), then bring
+# the shared services up by explicit name with no profile: telemetry containers are never created, recreated or
+# stopped here in either mode (hub:telemetry owns that, with the ordered drain), and there is no --remove-orphans.
+# A
+# failed `up` points `stack` back at the previous release so the old configuration stays the declared one.
+switch_out="$(remote_lifecycle switch "${state_dir}" "${release_id}")"
+previous_release="$(printf '%s' "${switch_out}" | jq -r '.previous // empty' | sed 's|.*/||')"
+up_rc=0
+# Compose is pointed at the resolved release directory (not the `stack` symlink) so every mounted file's source
+# path changes with the release and compose recreates the services that mount changed files.
+release_dir="${state_dir}/releases/${release_id}"
+ssh -o BatchMode=yes "${host}" "flock -w 600 '${state_dir}/deploy.lock' docker compose -f '${release_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d ${core_services}" || up_rc=$?
+if ((up_rc != 0)); then
+	restored="no previous release to restore"
+	if [[ -n ${previous_release} ]]; then
+		restored="could not restore release ${previous_release}"
+		if remote_lifecycle switch "${state_dir}" "${previous_release}" >/dev/null; then
+			# Converge the containers back onto the previous release too (a failed `up` can leave a mix).
+			if ssh -o BatchMode=yes "${host}" "flock -w 600 '${state_dir}/deploy.lock' docker compose -f '${state_dir}/releases/${previous_release}/compose.yaml' --env-file '${state_dir}/.env' up -d ${core_services}"; then
+				restored="previous release ${previous_release} restored and re-applied"
+			else
+				restored="stack points at ${previous_release} but re-applying it failed; run hub:up again"
+			fi
+		fi
 	fi
-done
-exit "${fail}"
-REMOTE_TELEMETRY_GATE
+	echo "hub:up: docker compose up failed (exit ${up_rc}); ${restored}" >&2
+	exit 1
 fi
-# Profile-disabled services are not orphans, so a B2 -> B1 run stops them explicitly (graceful stop;
-# containers and lgtm_data stay, and `restart: unless-stopped` keeps them stopped).
-if [[ -z ${compose_profiles} ]]; then
-	ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' stop otelcol lgtm"
+# B2 drift warning (warn only): a running telemetry container whose compose config hash differs from the active
+# release means its definition changed on disk but was not deployed; the ordered path is hub:telemetry --mode b2.
+if [[ ${mode} == "b2" ]]; then
+	drift="$(ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES=telemetry docker compose -f '${release_dir}/compose.yaml' --env-file '${state_dir}/.env' config --hash='otelcol,lgtm,telemetry-gate' 2>/dev/null | while read -r svc hash; do cur=\$(docker inspect -f '{{index .Config.Labels \"com.docker.compose.config-hash\"}}' \"pc-hub-\${svc}\" 2>/dev/null || true); [ \"\${cur}\" = \"\${hash}\" ] || printf '%s ' \"\${svc}\"; done" || true)"
+	if [[ -n ${drift} ]]; then
+		echo "hub:up: WARNING: running telemetry services differ from the active release (${drift}); hub:up does not touch them. Deploy with: mise run hub:telemetry --mode b2" >&2
+	fi
 fi
-ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES='${compose_profiles}' docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d --remove-orphans"
+# Caddy has `admin off`, so a changed active Caddyfile needs a targeted restart of Caddy only (and a route check).
+remote_lifecycle refresh-caddy "${state_dir}" "${mode}" "${caddy_port}" >/dev/null
 
 if [[ ${skip_systemd} != "true" ]]; then
 	node_bin="$(ssh -o BatchMode=yes "${host}" 'command -v node || command -v /usr/bin/node')"

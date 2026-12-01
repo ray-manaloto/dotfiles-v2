@@ -129,17 +129,23 @@ if not cbm_path:
     cbm_path = cand.stdout.strip()
 rows.append({"service": "codebase-memory-mcp", "state": "OK" if cbm_path else "FAIL", "bind_target": "cli-only", "exposed_http": False, "detail": cbm_path or "missing"})
 
-ts_srv = subprocess.run(["tailscale", "serve", "status", "--json"], capture_output=True, text=True, check=False)
-has_8880 = "8880" in ts_srv.stdout
-rows.append({"service": "tailscale-serve", "state": "OK" if ts_srv.returncode == 0 and has_8880 else "FAIL", "bind_target": f"https://{ts_host}" if ts_host else "tailscale", "exposed_http": True, "detail": "8880 configured" if has_8880 else "missing 8880"})
+# Raw Serve/Funnel JSON goes back to the Mac, where pc_hub.config.check_tailscale_exposure parses it (a
+# substring check on "8880" cannot tell `:18880`, a second handler or Funnel on from the front door).
+ts = {}
+for kind in ("serve", "funnel"):
+    res = subprocess.run(["tailscale", kind, "status", "--json"], capture_output=True, text=True, check=False)
+    ts[f"{kind}_rc"] = res.returncode
+    ts[f"{kind}_json"] = res.stdout
+rows.append({"service": "tailscale-serve", "state": "FAIL", "bind_target": f"https://{ts_host}" if ts_host else "tailscale", "exposed_http": True, "detail": "not judged"})
 
-print(json.dumps({"ts_host": ts_host, "rows": rows}))
+print(json.dumps({"ts_host": ts_host, "rows": rows, "tailscale": ts}))
 PY
 REMOTE_PROBE
 )"
 
 ts_host="$(printf '%s' "${probe_json}" | jq -r '.ts_host // empty')"
-rows_json="$(printf '%s' "${probe_json}" | jq -c '.rows')"
+ts_errors="$(printf '%s' "${probe_json}" | jq -c '.tailscale // null' | "${venv_py}" -I -B -c 'import json, sys; sys.path.insert(0, sys.argv[1]); from pc_hub.config import check_tailscale_exposure; print(json.dumps(check_tailscale_exposure(json.load(sys.stdin))))' "${lib_dir}")"
+rows_json="$(printf '%s' "${probe_json}" | jq -c --argjson errs "${ts_errors}" '.rows | map(if .service == "tailscale-serve" then (if ($errs | length) == 0 then .state = "OK" | .detail = "Serve proxies only the Caddy front door; Funnel off" else .state = "FAIL" | .detail = ($errs | join("; ")) end) else . end)')"
 
 out_json="$("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pc_hub.cli import main; raise SystemExit(main(sys.argv[2:]))' \
 	"${lib_dir}" build-status \

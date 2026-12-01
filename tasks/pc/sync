@@ -3,7 +3,8 @@
 #MISE description="Fast-forward the remote checkout (clean, never backwards), bootstrap dotfiles/tools/task for linux,pc, and refresh Python dependencies"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 #USAGE flag "--dry-run" help="Describe synchronization without connecting"
-# Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 75 another
+#USAGE flag "--sha <sha>" help="Pin to this commit (40 hex, must be on origin/main) instead of the origin/main tip"
+# Exit codes: 3 refused by the clean-tree or monotonic guard, 5 guest mise older than the min_version floor, 4 target offline, 75 another
 # pc:sync holds the target's lock; anything else is the remote command's own failure.
 # Bootstrap runs `--only dotfiles,tools,task`: the `files`, `services` and `firewall` parts (gha-slot
 # script and units, ufw rules, hw-watch units, which can restart the live runner) belong to
@@ -16,12 +17,17 @@ if [[ ${usage_dry_run:-false} == true ]]; then
 	echo "pc:sync dry-run ($host): lock, require a clean checkout, fast-forward origin/main only (never backwards), migrate legacy config, mise bootstrap --only dotfiles,tools,task --force-dotfiles (linux,pc), mise deps uv in checkout"
 	exit 0
 fi
+sha="${usage_sha:-}"
+if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
+	echo "pc:sync: invalid --sha '${sha}' (want 40 lowercase hex)" >&2
+	exit 64
+fi
 # Classify an unreachable target apart from a failing remote command (ssh also exits 255 for those).
 if ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
 	echo "pc:sync: ${host} is offline (ssh connect failed); not synced" >&2
 	exit 4
 fi
-ssh "${ssh_opts[@]}" -- "$host" /bin/bash -euo pipefail <<'REMOTE'
+ssh "${ssh_opts[@]}" -- "$host" env "SYNC_SHA=${sha}" /bin/bash -euo pipefail <<'REMOTE'
 # One sync per target: the lock fd stays open for the whole script and dies with it.
 lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2"
 mkdir -p "$lock_dir"
@@ -48,16 +54,51 @@ if [[ -d "$checkout/.git" ]]; then
 		echo "pc:sync: refusing, $checkout is on '${branch:-detached HEAD}', not main (git switch main first)" >&2
 		exit 3
 	fi
-	# Never move the checkout backwards or sideways: HEAD must already be contained in origin/main.
-	if ! git -C "$checkout" merge-base --is-ancestor HEAD origin/main </dev/null; then
-		echo "pc:sync: refusing, $checkout HEAD $(git -C "$checkout" rev-parse --short HEAD) is not an ancestor of origin/main" >&2
+	# --sha pins the sync to a CI-verified commit: it must be on origin/main, and absent means fail closed.
+	target=origin/main
+	if [[ -n ${SYNC_SHA:-} ]]; then
+		if ! git -C "$checkout" merge-base --is-ancestor "$SYNC_SHA" origin/main </dev/null; then
+			echo "pc:sync: refusing, ${SYNC_SHA} is not on origin/main (unknown or not fetched)" >&2
+			exit 3
+		fi
+		# A preceding pc:up may already sit past the pin on the same lineage: stay put, never rewind.
+		if git -C "$checkout" merge-base --is-ancestor "$SYNC_SHA" HEAD </dev/null \
+			&& git -C "$checkout" merge-base --is-ancestor HEAD origin/main </dev/null; then
+			target=$(git -C "$checkout" rev-parse HEAD </dev/null)
+		else
+			target=$SYNC_SHA
+		fi
+	fi
+	# Never move the checkout backwards or sideways: HEAD must already be contained in the target.
+	if ! git -C "$checkout" merge-base --is-ancestor HEAD "$target" </dev/null; then
+		echo "pc:sync: refusing, $checkout HEAD $(git -C "$checkout" rev-parse --short HEAD) is not an ancestor of $target" >&2
 		exit 3
 	fi
-	git -c core.hooksPath=/dev/null -C "$checkout" merge --ff-only --no-overwrite-ignore origin/main </dev/null
+	git -c core.hooksPath=/dev/null -C "$checkout" merge --ff-only --no-overwrite-ignore "$target" </dev/null
 else
 	mkdir -p "$HOME/dev"
 	git clone "$repo" "$checkout" </dev/null
+	if [[ -n ${SYNC_SHA:-} ]]; then
+		if ! git -C "$checkout" merge-base --is-ancestor "$SYNC_SHA" origin/main </dev/null; then
+			echo "pc:sync: refusing, ${SYNC_SHA} is not on origin/main (unknown or not fetched)" >&2
+			exit 3
+		fi
+		git -C "$checkout" checkout -q -B main "$SYNC_SHA" </dev/null
+	fi
 fi
+# mise-floor-guard:begin
+# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
+mise_floor_guard() {
+  local need have
+  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2 || true)"
+  have="$("$1" --version | awk "{print \$1}")"
+  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
+    echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
+    exit 5
+  fi
+}
+mise_floor_guard /usr/local/bin/mise "$checkout/unix/home/.config/mise/config.toml" pc:up
+# mise-floor-guard:end
 target="$checkout/unix/home/.config/mise"
 [[ -f "$target/config.pc.toml" && -x /usr/local/bin/mise ]]
 install -d -m 0700 "$HOME/.config/fnox"

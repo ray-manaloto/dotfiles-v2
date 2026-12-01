@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/lockstep_receipt.schema.json",
+  "title": "LockstepReceiptModels",
+  "description": "Receipt written by tasks/py/lockstep_sync.py after each all-target (D20) lock-step sync run.",
+  "$defs": {
+    "LockstepTargetName": {
+      "type": "string",
+      "description": "A lock-step sync target.",
+      "enum": ["mac", "pc", "ctr-pc", "ctr-mac", "vm"]
+    },
+    "LockstepTargetStatus": {
+      "type": "string",
+      "description": "Outcome of one target: ok, failed, or held by the pause switch.",
+      "enum": ["ok", "failed", "held"]
+    },
+    "LockstepRunStatus": {
+      "type": "string",
+      "description": "Outcome of a run: ok (all targets synced), partial (some target held), failed (a target failed), skipped (main CI was not green, nothing synced).",
+      "enum": ["ok", "partial", "failed", "skipped", "synced-unverified"]
+    },
+    "LockstepStep": {
+      "type": "object",
+      "description": "One command a target ran.",
+      "additionalProperties": false,
+      "required": ["name", "rc", "seconds"],
+      "properties": {
+        "name": { "type": "string" },
+        "rc": { "type": "integer" },
+        "seconds": { "type": "number", "minimum": 0 }
+      }
+    },
+    "LockstepTargetResult": {
+      "type": "object",
+      "description": "Per-target result.",
+      "additionalProperties": false,
+      "required": ["status", "rc", "pin", "started", "finished"],
+      "properties": {
+        "status": { "$ref": "#/$defs/LockstepTargetStatus" },
+        "rc": {
+          "type": ["integer", "null"],
+          "description": "First non-zero step rc, 0 on success, null when held."
+        },
+        "pin": {
+          "type": "string",
+          "description": "Mise pin fingerprint the target was synced at."
+        },
+        "started": { "type": "string", "pattern": "^[0-9]{8}T[0-9]{6}\\.[0-9]{9}[+-][0-9]{4}$" },
+        "started_unix_ns": { "type": "integer", "minimum": 0 },
+        "finished": { "type": "string", "pattern": "^[0-9]{8}T[0-9]{6}\\.[0-9]{9}[+-][0-9]{4}$" },
+        "finished_unix_ns": { "type": "integer", "minimum": 0 },
+        "up_ran": { "type": "boolean" },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/LockstepStep" } },
+        "log": { "type": "string" },
+        "reason": { "type": "string", "description": "Why the target was held." },
+        "error": { "type": "string" }
+      }
+    },
+    "LockstepReceipt": {
+      "type": "object",
+      "description": "One lock-step sync run.",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "run_id",
+        "sha",
+        "ref",
+        "trigger",
+        "gate",
+        "ci_gate",
+        "status",
+        "started",
+        "started_unix_ns",
+        "finished",
+        "finished_unix_ns",
+        "targets"
+      ],
+      "properties": {
+        "version": { "type": "integer", "const": 1 },
+        "run_id": { "type": "string" },
+        "sha": { "type": "string", "description": "origin/<ref> sha the targets synced to." },
+        "ref": { "type": "string" },
+        "trigger": { "type": "string", "description": "land or manual." },
+        "gate": { "type": "string", "description": "slot, or why the run was ungated." },
+        "ci_gate": {
+          "type": "string",
+          "description": "Main CI verdict that allowed the run: verified, bypassed, failed, or not-checked (manual run)."
+        },
+        "status": { "$ref": "#/$defs/LockstepRunStatus" },
+        "started": { "type": "string", "pattern": "^[0-9]{8}T[0-9]{6}\\.[0-9]{9}[+-][0-9]{4}$" },
+        "started_unix_ns": { "type": "integer", "minimum": 0 },
+        "finished": { "type": "string", "pattern": "^[0-9]{8}T[0-9]{6}\\.[0-9]{9}[+-][0-9]{4}$" },
+        "finished_unix_ns": { "type": "integer", "minimum": 0 },
+        "targets": {
+          "type": "object",
+          "description": "Per-target results, keyed by target name; a target outside the run is absent.",
+          "additionalProperties": false,
+          "properties": {
+            "mac": { "$ref": "#/$defs/LockstepTargetResult" },
+            "pc": { "$ref": "#/$defs/LockstepTargetResult" },
+            "ctr-pc": { "$ref": "#/$defs/LockstepTargetResult" },
+            "ctr-mac": { "$ref": "#/$defs/LockstepTargetResult" },
+            "vm": { "$ref": "#/$defs/LockstepTargetResult" }
+          }
+        },
+        "synced_sha": {
+          "type": "string",
+          "description": "Set with status synced-unverified: the newer origin/<ref> tip the targets may actually have synced to, which main CI has not verified."
+        },
+        "skipped": {
+          "type": "string",
+          "description": "Why nothing was synced (for example main CI red at the sha)."
+        },
+        "error": {
+          "type": "string",
+          "description": "Dispatcher-level failure (unresolvable ref, sync never ran)."
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/LockstepReceipt"
+}

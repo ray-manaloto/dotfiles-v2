@@ -7,7 +7,7 @@ set -euo pipefail
 VM_NAME="dotfiles-v2-macos"
 TS_HOSTNAME="dotfiles-v2-vm"
 BASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9"
-MISE_VER="2026.11.15"
+MISE_VER="2026.12.0"
 PACKSLIP_VER="v1.11.6"
 PACKSLIP_SHA256_MACOS_ARM64="180c90d84f03824e6b0d08d043bb61a2caceba9b2194d00f2b4c65749bfa7e2d"
 PACKSLIP_MISE_PIN="ps1_nlhmwtfeufglxv5myvwvronk7a"
@@ -28,6 +28,18 @@ resolve_ref() {
 		exit 1
 	fi
 	printf '%s' "${r}"
+}
+
+# packslip reads GH_TOKEN, else GITHUB_TOKEN (jdx/packslip docs/bootstrap.md); anonymous calls hit the 60/h
+# api.github.com limit on the shared egress IP. The token reaches the guest via stdin, never argv or logs.
+github_token() {
+	local t="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+	if [[ -z ${t} ]]; then
+		# lookup-ok: an empty result is sent as an empty line; the install branch fails closed
+		t="$(gh auth token 2>/dev/null)" || t=""
+	fi
+	# A missing token is an empty line: only the guest packslip install branch fails closed.
+	printf '%s' "${t}"
 }
 
 mint_tailscale_authkey() {
@@ -78,6 +90,7 @@ if [[ ! -s "${keys}/claude-oauth-token" ]]; then
 fi
 
 ref="$(resolve_ref)"
+gh_token="$(github_token)"
 
 if ! tart list --quiet | grep -Fxq "${VM_NAME}"; then
 	echo "Cloning ${BASE_IMAGE} -> ${VM_NAME}"
@@ -121,13 +134,11 @@ if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
 	fi
 fi
 
-# Remove Homebrew drift before running the native installers.
-tart exec -i "${VM_NAME}" env \
-	MISE_VER="${MISE_VER}" \
-	PACKSLIP_VER="${PACKSLIP_VER}" \
-	PACKSLIP_SHA="${PACKSLIP_SHA256_MACOS_ARM64}" \
-	PACKSLIP_PIN="${PACKSLIP_MISE_PIN}" \
-	/bin/bash -euo pipefail <<'GUEST'
+# Remove Homebrew drift before running the native installers. Line 1 of stdin is the GitHub token (read into
+# GH_TOKEN by the guest wrapper); the rest is the script.
+{
+	printf '%s\n' "${gh_token}"
+	cat <<'GUEST'
 if [[ -x /opt/homebrew/bin/brew ]] && /opt/homebrew/bin/brew list --versions mise >/dev/null 2>&1; then
   /opt/homebrew/bin/brew uninstall --force mise
 fi
@@ -153,6 +164,10 @@ if [[ -x /usr/local/bin/mise ]]; then
   have="$(/usr/local/bin/mise --version | awk '{print $1}')"
 fi
 if [[ "${have}" != "${MISE_VER}" ]]; then
+  if [[ -z "${GH_TOKEN:-}" ]]; then
+    echo "no GitHub token (set GH_TOKEN or run 'gh auth login' on the host); packslip would hit the anonymous API rate limit" >&2
+    exit 1
+  fi
   tmp_dir="$(mktemp -d)"
   trap 'rm -rf "${tmp_dir}"' EXIT
   curl -fsSLo "${tmp_dir}/packslip" "https://github.com/jdx/packslip/releases/download/${PACKSLIP_VER}/packslip-${PACKSLIP_VER}-darwin-arm64"
@@ -161,7 +176,7 @@ if [[ "${have}" != "${MISE_VER}" ]]; then
   sudo install -d -o root -g wheel -m 0755 /usr/local/bin
   sudo chown root:wheel /usr/local /usr/local/bin
   sudo chmod 0755 /usr/local /usr/local/bin
-  sudo "${tmp_dir}/packslip" install github.com/jdx/mise \
+  sudo --preserve-env=GH_TOKEN "${tmp_dir}/packslip" install github.com/jdx/mise \
     --version "${MISE_VER}" \
     --pin "${PACKSLIP_PIN}" \
     --system \
@@ -169,6 +184,13 @@ if [[ "${have}" != "${MISE_VER}" ]]; then
     --force
 fi
 GUEST
+} | tart exec -i "${VM_NAME}" env \
+	MISE_VER="${MISE_VER}" \
+	PACKSLIP_VER="${PACKSLIP_VER}" \
+	PACKSLIP_SHA="${PACKSLIP_SHA256_MACOS_ARM64}" \
+	PACKSLIP_PIN="${PACKSLIP_MISE_PIN}" \
+	/bin/bash -c 'IFS= read -r GH_TOKEN || exit 1; export GH_TOKEN; exec /bin/bash -euo pipefail -s'
+unset gh_token
 
 tart exec -i "${VM_NAME}" env REPO_URL="${REPO_URL}" REF="${ref}" /bin/bash -euo pipefail <<'GUEST'
 mkdir -p "${HOME}/dev"
