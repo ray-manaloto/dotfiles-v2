@@ -8,10 +8,12 @@ each key. Judgment (ranking, adoption) belongs to the `toolchain-update-review` 
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import re
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -301,6 +303,7 @@ def collect_tool(
     pinned = pinned_version(repo_root, tool)
     stable: list[dict[str, Any]] = []
     reached = False
+    quiet_pages = 0  # consecutive eligible pages with nothing newer
     for page in range(1, MAX_PAGES + 1):
         batch = fetch(tool.repo, page)
         newer_on_page = False
@@ -311,10 +314,14 @@ def collect_tool(
                 eligible_on_page = True
                 if is_newer(_tag_version(rel["tag_name"], tool), baseline):
                     newer_on_page = True
-        # GitHub orders by creation date, not version: stop only after a whole
-        # page with nothing newer (or the last, short page), so a backport that
-        # sorts early cannot hide newer releases on later pages.
-        if len(batch) < PER_PAGE or (eligible_on_page and not newer_on_page):
+        # GitHub orders by creation date, not version. Stop on the last (short)
+        # page or after two quiet pages in a row, so one page of backports
+        # cannot hide newer releases further down.
+        if eligible_on_page and not newer_on_page:
+            quiet_pages += 1
+        elif newer_on_page:
+            quiet_pages = 0
+        if len(batch) < PER_PAGE or quiet_pages >= 2:
             reached = True
             break
     versions = [(_tag_version(r["tag_name"], tool), r) for r in stable]
@@ -352,6 +359,22 @@ def load_tools(repo_root: Path) -> ReleaseReviewTools:
 def mark_reviewed(repo_root: Path, newest: dict[str, str]) -> None:
     """Persist `last_reviewed` for the given tool ids, byte-preserving everything else."""
     path = repo_root / ASSET
+    with _asset_lock(path):
+        _rewrite_last_reviewed(path, newest)
+
+
+@contextlib.contextmanager
+def _asset_lock(path: Path) -> Generator[None]:
+    """Serialise concurrent --mark-reviewed runs so none writes a stale copy."""
+    with open(path.with_suffix(".json.lock"), "a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _rewrite_last_reviewed(path: Path, newest: dict[str, str]) -> None:
     text = path.read_text(encoding="utf-8")
     for tool_id, version in newest.items():
         pattern = re.compile(

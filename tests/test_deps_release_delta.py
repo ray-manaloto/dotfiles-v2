@@ -318,3 +318,48 @@ def test_through_refuses_a_truncated_tool(
     base = ["--repo", str(repo), "--tool", "mise", "--mark-reviewed"]
     assert cli.main([*base, "--through", "2026.12.0"]) == 2
     assert asset.read_text(encoding="utf-8") == before
+
+
+def test_full_page_of_old_backports_does_not_hide_newer_release(tmp_path: Path) -> None:
+    def rel(tag: str) -> dict[str, object]:
+        return {"tag_name": tag, "body": "", "draft": False, "prerelease": False}
+
+    old = [rel(f"v2026.10.{i}") for i in range(collector.PER_PAGE)]
+    pages = [old, [rel("v2026.12.0"), *old[: collector.PER_PAGE - 1]]]
+
+    def fetch(_repo: str, page: int) -> list[dict[str, object]]:
+        return pages[page - 1] if page <= len(pages) else []
+
+    resp = collect_release_delta(_repo(tmp_path), fetch=fetch, grep=_fake_grep)
+    assert "v2026.12.0" in [r.tag for r in resp.items[0].releases]
+
+
+def test_mark_reviewed_keeps_both_concurrent_updates(tmp_path: Path) -> None:
+    import threading
+
+    repo = _repo(tmp_path)
+    asset = repo / ASSET
+    data = json.loads(asset.read_text(encoding="utf-8"))
+    second = dict(data["tools"][0], id="other")
+    data["tools"].append(second)
+    asset.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    errors: list[BaseException] = []
+
+    def run(tool_id: str) -> None:
+        try:
+            for n in range(20):
+                mark_reviewed(repo, {tool_id: f"2026.12.{n}"})
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(t,)) for t in ("mise", "other")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    final = {
+        t["id"]: t["last_reviewed"]
+        for t in json.loads(asset.read_text(encoding="utf-8"))["tools"]
+    }
+    assert not errors
+    assert final == {"mise": "2026.12.19", "other": "2026.12.19"}
