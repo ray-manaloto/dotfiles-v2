@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.11.16"
+min_version = "2026.12.0"
 
 [tool_config]
 locked = true
@@ -533,6 +533,8 @@ run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise"
 hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/config-container.toml)."
 
 [settings]
+# mise is pinned (Renovate, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
+disable_update_warning = true
 # ~/.local/bin wrappers (see [wrappers]) own these names; a mise shim would be shadowed and trip `mise doctor`.
 shims.exclude = ["agentsview", "board", "vb"]
 auto_install_disable_tools = [

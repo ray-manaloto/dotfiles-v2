@@ -1,7 +1,7 @@
 """retry-on-download-mismatch.sh re-runs only on a download-integrity signature and stays fail-closed.
 
 GitHub's release CDN sometimes serves a 431-byte `618 jwt:expired` HTML body that mise saves as the
-archive, producing a `Checksum mismatch` against a correct lockfile (jdx/mise#16284).
+archive; mise 2026.12.0 fixed that path (jdx/mise#16283), so only the packslip signatures retry.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "unix/home/.config/mise/lib/retry-on-download-mismatch.sh"
-MISMATCH = "Checksum mismatch for file /opt/mise/downloads/x.tar.gz:"
+MISMATCH = f"artifact flint.tar.gz: sha256 is {'a' * 64}, the packslip says {'b' * 64}"
 BUNDLE = "bundle is not valid JSON: JSON error: expected value at line 2 column 1"
 VERIFY = "verifying the packslip of aube@2.11.0: no accepted signer matched:"
 
@@ -70,6 +70,13 @@ def test_recovers_from_transient_checksum_mismatch(tmp_path: Path) -> None:
     res, calls = _run(tmp_path, fail_times=2, message=MISMATCH)
     assert res.returncode == 0
     assert calls == 3
+
+
+def test_mise_checksum_mismatch_is_no_longer_retried(tmp_path: Path) -> None:
+    message = "Checksum mismatch for file /opt/mise/downloads/x.tar.gz:"
+    res, calls = _run(tmp_path, fail_times=99, message=message)
+    assert res.returncode == 7
+    assert calls == 1
 
 
 @pytest.mark.parametrize("source", ["the packslip", "document"])

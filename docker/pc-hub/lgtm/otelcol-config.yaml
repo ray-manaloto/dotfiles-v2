@@ -8,6 +8,8 @@ receivers:
     protocols:
       http:
         endpoint: ${env:PC_HUB_LGTM_HOP_ADDR}:4318
+        auth:
+          authenticator: bearertokenauth/hop
   prometheus/collector:
     config:
       scrape_configs:
@@ -17,6 +19,12 @@ receivers:
             - targets: [127.0.0.1:8888]
 
 extensions:
+  # #323 advisory F1: the hop listens on a bridge address a native-Linux host can route to, so it requires the
+  # same bearer token the front collector already holds (a file mount; no new secret). Without it the host
+  # could push straight to the backends and skip masking.
+  bearertokenauth/hop:
+    scheme: Bearer
+    filename: /run/pc-hub-secrets/otel_ingest_token
   health_check:
     endpoint: 127.0.0.1:13133
     path: /ready
@@ -43,7 +51,7 @@ exporters:
       insecure: true
 
 service:
-  extensions: [health_check]
+  extensions: [bearertokenauth/hop, health_check]
   pipelines:
     traces:
       receivers: [otlp]
