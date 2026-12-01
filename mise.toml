@@ -590,6 +590,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
 hint = "Stop it with `codex app-server daemon stop` and `pkill -f 'app-server daemon pid-update-loop'`, then start guest Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
+[doctor.checks.agents-config-links]
+description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
+run = "python3 -I -B tasks/py/doctor_checks.py agents-config-links"
+timeout = "30s"
+hint = "Remove the dangling link (it points at a path that no longer exists); the canonical file is ~/.agents/AGENTS.md, managed by [dotfiles]. Details: `mise run doctor:explain agents-config-links`."
+
 [doctor.checks.agentsview-pc-only]
 description = "AgentsView is served only by the pc hub: no local `agentsview serve` or daemon on a Mac, and ~/.config/agentsview/env.sh sets AGENTSVIEW_NO_DAEMON=1 so reads never auto-start one"
 run = "python3 -I -B tasks/py/doctor_checks.py agentsview-pc-only"

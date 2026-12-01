@@ -89,15 +89,6 @@ def worktree_plan_id(root: Path) -> str:
     return os.environ.get("PLAN_ID", "")
 
 
-def own_commits(root: Path, head: str) -> set[str] | None:
-    """Commits on this branch that are not on origin/main (None without that ref)."""
-    for base in ("origin/main", "origin/master"):
-        if _git(root, "rev-parse", "--verify", "-q", base)[0] == 0:
-            rc, out = _git(root, "rev-list", f"{base}..{head}")
-            return set(out.split()) if rc == 0 else None
-    return None
-
-
 def _in_plan(entry: dict[str, Any], plan_id: str) -> bool:
     report = entry.get("review_report")
     path = report.get("path") if isinstance(report, dict) else None
@@ -105,7 +96,11 @@ def _in_plan(entry: dict[str, Any], plan_id: str) -> bool:
 
 
 def newest_ancestor(
-    root: Path, receipts: dict[str, dict[str, Any]], head: str, want_verified: bool
+    root: Path,
+    receipts: dict[str, dict[str, Any]],
+    head: str,
+    base: str | None,
+    want_verified: bool,
 ) -> dict[str, Any] | None:
     """The newest receipt for one of THIS branch's own commits, recorded under THIS worktree's PLAN_ID.
 
@@ -115,11 +110,14 @@ def newest_ancestor(
     """
     best: dict[str, Any] | None = None
     plan_id = worktree_plan_id(root)
-    own = own_commits(root, head)
+    rc, out = _git(root, "rev-list", f"{base}..{head}" if base else head)
+    if rc:
+        return None
+    own = set(out.split())
     for sha, entry in receipts.items():
         if sha == head or (want_verified and not _verified(entry)):
             continue
-        if own is not None and sha not in own:
+        if sha not in own:
             continue
         if plan_id and not _in_plan(entry, plan_id):
             continue
@@ -149,7 +147,9 @@ def _clean_main_merge(root: Path, merge: str, base: str | None) -> bool:
     return rc == 0 and rc_tree == 0 and merged.splitlines()[:1] == [tree]
 
 
-def unreviewed_commits(root: Path, reviewed: str, head: str) -> list[str]:
+def unreviewed_commits(
+    root: Path, reviewed: str, head: str, base: str | None = "origin/main"
+) -> list[str]:
     """Commits on HEAD's first-parent chain after `reviewed` that are not a clean merge of origin/main.
 
     Walking the first-parent chain (not "everything not on origin/main") means a commit of this
@@ -157,11 +157,6 @@ def unreviewed_commits(root: Path, reviewed: str, head: str) -> list[str]:
     mistaken for an empty delta. A chain that never passes through `reviewed` fails closed.
     Without an origin ref every commit counts.
     """
-    base = None
-    for cand in ("origin/main", "origin/master"):
-        if _git(root, "rev-parse", "--verify", "-q", cand)[0] == 0:
-            base = cand
-            break
     rc, whole = _git(root, "rev-list", "--first-parent", head)
     if rc != 0 or reviewed not in whole.split():
         return ["<unknown>"]  # fail closed: cannot prove the delta is merge-only
@@ -171,7 +166,9 @@ def unreviewed_commits(root: Path, reviewed: str, head: str) -> list[str]:
     return [c for c in out.split() if not _clean_main_merge(root, c, base)]
 
 
-def fresh_review_lines(head: str, reviewed: str, commits: list[str]) -> list[str]:
+def fresh_review_lines(
+    head: str, reviewed: str, commits: list[str], base: str = "origin/main"
+) -> list[str]:
     if commits == ["<unknown>"]:
         what = "commits after it that git could not list, so none can be shown to be reviewed"
     else:
@@ -184,7 +181,7 @@ def fresh_review_lines(head: str, reviewed: str, commits: list[str]) -> list[str
         "A fresh review round is required: "
         "changing the old report's `head` would attach its verdict to code it never reviewed, so no "
         "head-bump command is offered. Run, in order:",
-        "   1. review exactly HEAD (`mise run review:stage1 --head <sha> [--round N]`); fix every critical, high or medium finding;",
+        f"   1. review exactly HEAD (`mise run review:stage1 --head {head} --base {shlex.quote(base)} [--round N]`); fix every critical, high or medium finding;",
         "   2. commit the fixes, then review that exact commit again; repeat until a round has none open;",
         f"   3. {GUARD_CMD} --print-template --head <the reviewed commit> --review-report .planning/<PLAN_ID>/reviews/stage1.md "
         "and add a round for the new commits (keep the earlier rounds);",
@@ -241,13 +238,17 @@ def reuse_commands(
     return lines
 
 
-def push_would_pass(root: Path, branch: str, head: str) -> bool:
+def push_would_pass(root: Path, branch: str, head: str, base: str) -> bool:
     """The hk pre-push receipts step is the authority (docs-only branches pass it with no receipts)."""
     guard = root / GUARD_REL
     if not guard.is_file():
         return False
     line = f"refs/heads/{branch} {head} refs/heads/{branch} {'0' * 40}\n"
-    env = dict(os.environ, DOTFILES_PR_SHIP="1")
+    env = dict(
+        os.environ,
+        DOTFILES_PR_SHIP="1",
+        DOTFILES_PR_BASE=base.removeprefix("refs/remotes/origin/"),
+    )
     proc = subprocess.run(
         [sys.executable, "-I", "-B", str(guard), "--check-push", "--repo", str(root)],
         input=line,
@@ -259,32 +260,36 @@ def push_would_pass(root: Path, branch: str, head: str) -> bool:
     return proc.returncode == 0
 
 
-def check_stale(root: Path, common_dir: Path, head: str, branch: str) -> list[str]:
+def check_stale(
+    root: Path, common_dir: Path, head: str, branch: str, base: str | None
+) -> list[str]:
     receipts = load_receipts(common_dir)
     cur = receipts.get(head)
     cur_ok = bool(cur) and isinstance(cur.get("review_report"), dict)  # type: ignore[union-attr]
     if cur_ok and _verified(cur):  # type: ignore[arg-type]
         return []
-    if push_would_pass(root, branch, head):
+    if push_would_pass(root, branch, head, base or "refs/remotes/origin/main"):
         return []
     if not cur_ok:
-        s1 = newest_ancestor(root, receipts, head, want_verified=False)
+        s1 = newest_ancestor(root, receipts, head, base, want_verified=False)
         if s1 is None:
             return []  # nothing recorded on this lineage: the pre-push step reports it
-        delta = unreviewed_commits(root, s1["commit_sha"], head)
+        delta = unreviewed_commits(root, s1["commit_sha"], head, base)
         if delta:
-            return fresh_review_lines(head, s1["commit_sha"], delta)
-        s2 = newest_ancestor(root, receipts, head, want_verified=True) or s1
+            return fresh_review_lines(
+                head, s1["commit_sha"], delta, base or "origin/main"
+            )
+        s2 = newest_ancestor(root, receipts, head, base, want_verified=True) or s1
         cmds = reuse_commands(head, s1, s2)
         what = f"The Stage 1 receipt was recorded for {s1['commit_sha'][:7]}, an ancestor of HEAD {head[:7]} (not HEAD itself)"
     else:
-        s2 = newest_ancestor(root, receipts, head, want_verified=True)
+        s2 = newest_ancestor(root, receipts, head, base, want_verified=True)
         if s2 is None:
             return []
         cmds = [c for c in reuse_commands(head, None, s2) if c.startswith("3.")]
         what = f"HEAD {head[:7]} has a Stage 1 receipt but its Stage 2 receipt was recorded for ancestor {s2['commit_sha'][:7]}"
     return [
-        f"{what}. This is normal right after `git merge origin/main`: receipts bind one exact sha, "
+        f"{what}. This is normal right after `git merge {base or 'origin/main'}`: receipts bind one exact sha, "
         "so re-record them for HEAD (the merge stays; never rebase). Run, in order:",
         *["   " + c for c in cmds],
     ]
@@ -361,16 +366,9 @@ def errors_table_rows(text: str) -> int | None:
     return rows
 
 
-def fix_commit_count(root: Path) -> int | None:
-    """Non-merge commits after the branch's first, against origin/main (None without that ref)."""
-    for base in ("origin/main", "origin/master"):
-        if _git(root, "rev-parse", "--verify", "-q", base)[0] == 0:
-            rc, out = _git(root, "rev-list", "--count", "--no-merges", f"{base}..HEAD")
-            return max(int(out) - 1, 0) if rc == 0 and out.isdigit() else None
-    return None
-
-
-def check_errors_table(root: Path, common_dir: Path, head: str) -> list[str]:
+def check_errors_table(
+    root: Path, common_dir: Path, head: str, base: str | None
+) -> list[str]:
     entry = load_receipts(common_dir).get(head)
     report = entry.get("review_report") if entry else None
     if not isinstance(report, dict) or not report.get("path"):
@@ -381,13 +379,18 @@ def check_errors_table(root: Path, common_dir: Path, head: str) -> list[str]:
     except OSError:
         return []
     found = blocking_findings(block)
-    fixes = fix_commit_count(root)
+    fixes = 0
+    if base:
+        rc, count = _git(root, "rev-list", "--count", "--no-merges", f"{base}..{head}")
+        if rc or not count.isdigit():
+            return [f"cannot count commits relative to {base}"]
+        fixes = max(int(count) - 1, 0)
     reasons: list[str] = []
     if found:
         reasons.append(
             f"the recorded stage1 report lists critical/high/medium finding(s): {'; '.join(found[:5])}"
         )
-    if fixes is not None and fixes > MAX_FIX_COMMITS:
+    if fixes > MAX_FIX_COMMITS:
         reasons.append(
             f"the branch has {fixes} commits after its first (more than {MAX_FIX_COMMITS})"
         )
@@ -420,6 +423,10 @@ def check_errors_table(root: Path, common_dir: Path, head: str) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
+    parser.add_argument(
+        "--base",
+        help="Target branch on origin (default: main, or master for legacy repos)",
+    )
     args = parser.parse_args()
     rc, top = _git(Path(args.repo), "rev-parse", "--show-toplevel")
     if rc != 0:
@@ -430,9 +437,24 @@ def main() -> int:
     _, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not head or not branch.startswith("wt/") or not common:
         return 0
-    problems = check_stale(root, Path(common), head, branch)
+    bases = [args.base] if args.base is not None else ["main", "master"]
+    for name in bases:
+        base = f"refs/remotes/origin/{name}"
+        if (
+            name != branch
+            and _git(root, "check-ref-format", base)[0] == 0
+            and _git(root, "show-ref", "--verify", "--quiet", base)[0] == 0
+        ):
+            break
+    else:
+        if args.base is not None:
+            parser.error(
+                "expected an existing remote-tracking base distinct from the current branch"
+            )
+        base = None
+    problems = check_stale(root, Path(common), head, branch, base)
     if not problems:
-        problems = check_errors_table(root, Path(common), head)
+        problems = check_errors_table(root, Path(common), head, base)
     if problems:
         sys.stderr.write("pr:ship: REFUSED before push (receipt gates)\n")
         for p in problems:

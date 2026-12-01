@@ -8,7 +8,7 @@ description: >-
 
 # Documentation Lookup (`ctx7` CLI)
 
-Use the `mise`-locked `ctx7` CLI (`0.13.0`) under scoped `fnox` research proxy (or `CONTEXT7_BASE_URL` on the `pc` gateway) for library resolution, versioned docs, and upgrade guides.
+Use the `mise`-locked `ctx7` CLI (version pinned by the `npm:ctx7` entry in the mise global tool config, never quoted here) under scoped `fnox` research proxy (or `CONTEXT7_BASE_URL` on the `pc` gateway) for library resolution, versioned docs, and upgrade guides.
 
 ## Guardrails
 
