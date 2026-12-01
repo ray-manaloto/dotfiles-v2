@@ -299,11 +299,17 @@ def test_herdr_env_stats_mod_passes_herdr_check(tmp_path: Path) -> None:
         if not herdr_check_parked(chk.returncode, out):
             assert chk.returncode == 0, out
             return
-    # Never a silent pass: the mod was not evaluated, so report a visible skip.
-    pytest.skip(
-        f"herdr-app checker parked in xpcproxy twice (load {os.getloadavg()[0]:.1f}); "
+    # Parked twice. Waive it only for an overloaded local run; under CI or normal load it fails.
+    load = os.getloadavg()[0]
+    cores = os.cpu_count() or 1
+    assert not os.environ.get("CI") and load > 0.7 * cores, out
+    # Never a silent pass: the mod was not evaluated. Warn (shown in the default summary), then skip.
+    reason = (
+        f"herdr-app checker parked in xpcproxy twice at load {load:.1f} on {cores} cores; "
         f"mod not evaluated: {out.strip()[:200]}"
     )
+    warnings.warn(reason, stacklevel=1)
+    pytest.skip(reason)
 
 
 def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
