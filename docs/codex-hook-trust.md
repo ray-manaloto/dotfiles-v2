@@ -32,7 +32,7 @@ plugin hooks) and every hook in `~/.claude/settings.json`. For each hook it send
 a sample event payload from an empty scratch cwd and checks:
 
 - the first command token resolves (static check plus runtime rc 127);
-- exit code 0 and completion within the declared timeout (capped at 120s);
+- exit code 0 and completion within the declared timeout (capped at 100s);
 - the stdout JSON contract for the event. Plain text is accepted only for
   `SessionStart` and `UserPromptSubmit`, and only when it does not start with
   `{` or `[`.

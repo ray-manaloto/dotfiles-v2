@@ -91,9 +91,13 @@ def record_trust_change(reason: str, *, now_ns: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"trust_changed_at_ns": ns, "reason": reason}
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".trust-", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(payload) + "\n")
-    os.replace(tmp_name, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 def read_trust_changed_ns() -> int | None:

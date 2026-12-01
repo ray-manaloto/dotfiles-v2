@@ -42,7 +42,7 @@ from dotfiles_py.time_ns import now_ns_pair
 _LOG = get_logger(__name__)
 
 DEFAULT_TIMEOUT_SEC = 60
-MAX_TIMEOUT_CAP_SEC = 120
+MAX_TIMEOUT_CAP_SEC = 100  # must stay well under the doctor's 150s subprocess budget
 _PLAIN_TEXT_EVENTS = frozenset({"sessionstart", "userpromptsubmit"})
 _MISSING_RE = re.compile(
     r"(command not found|not found|no such file or directory)", re.I
@@ -150,7 +150,7 @@ def _root_for_source(source_path: str | None) -> Path | None:
 
 # Codex refuses to run modified/untrusted hooks, so the probe must not execute them either
 # (a missing trustStatus, as in injected test rows, counts as runnable; `hook-trust` reports the rest).
-_RUNNABLE_TRUST = frozenset({None, "trusted", "managed"})
+_RUNNABLE_TRUST = frozenset({"trusted", "managed"})
 
 
 def _specs_from_codex_rows(rows: Sequence[HookRow]) -> list[_Spec]:
@@ -270,6 +270,17 @@ _SHELL_WORDS = frozenset(
         "printf",
         "cat",
         "exit",
+        "read",
+        "local",
+        "umask",
+        "ulimit",
+        "wait",
+        "shift",
+        "return",
+        "type",
+        "hash",
+        "pwd",
+        "builtin",
     }
 )
 
@@ -283,7 +294,7 @@ def _first_token_missing(command: str, env: Mapping[str, str]) -> str | None:
     for tok in tokens:
         if _ENV_ASSIGN_RE.match(tok):
             continue
-        if tok in _SHELL_WORDS or tok[0] in "({!<>":
+        if tok in _SHELL_WORDS or tok.startswith(tuple("({!<>")):
             return None
         expanded = _expand(tok, env)
         if "$" in expanded or not expanded:
@@ -543,9 +554,7 @@ def probe_hooks(
     results: list[HookProbeResult] = []
     with tempfile.TemporaryDirectory(prefix="hook-probe-") as tmp:
         scratch = Path(tmp)
-        with ThreadPoolExecutor(
-            max_workers=max(1, workers, min(len(specs), 32))
-        ) as pool:
+        with ThreadPoolExecutor(max_workers=max(1, workers, len(specs))) as pool:
             results = list(
                 pool.map(lambda s: run_one(s, scratch, timeout_cap=timeout_cap), specs)
             )

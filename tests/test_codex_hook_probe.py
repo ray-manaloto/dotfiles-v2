@@ -145,6 +145,7 @@ def test_probe_expands_plugin_root_for_codex_rows(tmp_path: Path) -> None:
         {
             "key": "te@te:hooks/codex-hooks.json:stop:0:0",
             "eventName": "stop",
+            "trustStatus": "trusted",
             "handlerType": "command",
             "command": '"${PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}/scripts/te-hook" --host',
             "timeoutSec": 5,
@@ -419,3 +420,59 @@ def test_probe_requested_harness_missing_fails_closed(tmp_path: Path) -> None:
         ).rc
         == 0
     )
+
+
+def test_probe_empty_first_token_does_not_crash(tmp_path: Path) -> None:
+    resp = _probe_claude(tmp_path, _one_hook("Stop", "'' foo"))
+    assert resp.errors  # typed failure, not a traceback
+
+
+def test_probe_row_without_trust_status_is_not_executed(tmp_path: Path) -> None:
+    sentinel = tmp_path / "ran"
+    rows = [
+        {
+            "key": "x@x:h:stop:0:0",
+            "eventName": "stop",
+            "handlerType": "command",
+            "command": f"touch {sentinel}",
+            "timeoutSec": 5,
+            "sourcePath": str(tmp_path / "hooks.json"),
+        }
+    ]
+    probe_hooks(
+        harnesses=("codex",),
+        codex_home=tmp_path,
+        claude_home=tmp_path / "absent",
+        codex_rows=lambda _h, _c: rows,
+    )
+    assert not sentinel.exists()
+
+
+def test_probe_requested_codex_harness_missing_fails_closed(tmp_path: Path) -> None:
+    resp = probe_hooks(
+        harnesses=("codex",),
+        codex_home=tmp_path / "absent",
+        claude_home=tmp_path / "absent",
+        require_harnesses=True,
+    )
+    assert resp.rc == 1
+
+
+def test_probe_timeout_cap_fits_doctor_budget() -> None:
+    import re
+
+    from codex_trust.probe import MAX_TIMEOUT_CAP_SEC
+
+    src = (
+        Path(__file__).resolve().parents[1] / "tasks/py/doctor_checks.py"
+    ).read_text()
+    m = re.search(r'\["hook-probe", "--json"\], (\d+)\)', src)
+    assert m
+    budget = int(m.group(1))
+    assert budget >= MAX_TIMEOUT_CAP_SEC + 30
+
+
+def test_hk_pkl_pins_codex_hooks_live_step() -> None:
+    text = (Path(__file__).resolve().parents[1] / "hk.pkl").read_text()
+    assert text.count("codex-hooks-live") >= 2  # fastSteps entry + prePushExcluded
+    assert "codex-hook-probe" in text  # post-merge step
