@@ -266,7 +266,7 @@ run_one_target() (
 		cname="dotfiles-v2-cpp-cert-${run_id}"
 		"${dcmd[@]}" run -d --rm \
 			--init \
-			--security-opt seccomp=unconfined \
+			--security-opt "seccomp=${root}/docker/ubuntu/seccomp.json" \
 			--cap-add SYS_PTRACE \
 			--cap-add PERFMON \
 			--name "${cname}" \

@@ -6450,14 +6450,36 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             if needle not in df_txt:
                 errors.append(f"cpp26-core: Dockerfile missing {needle!r}")
 
+    # Moby seccomp/v0.3.0 plus only personality(ADDR_NO_RANDOMIZE). Hash
+    # canonical JSON so whitespace changes do not invalidate the audit.
+    profile_path = repo_root / "docker/ubuntu/seccomp.json"
+    try:
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        canonical = json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()
+        if hashlib.sha256(canonical).hexdigest() != (
+            "e02f94bb4ad9b16ec9ae1420778ffa22f69627fdb13a16b7da40780a1e490c73"
+        ):
+            errors.append(
+                "cpp26-core: review changes to the pinned debugger seccomp profile"
+            )
+    except (OSError, ValueError) as exc:
+        errors.append(f"cpp26-core: cannot read debugger seccomp profile: {exc}")
+
     if not container_up_path.is_file():
         errors.append("cpp26-core: missing tasks/container/up")
     else:
         up_txt = container_up_path.read_text(encoding="utf-8")
         if "--privileged" in up_txt:
             errors.append("cpp26-core: tasks/container/up must never use --privileged")
+        if (
+            "seccomp=unconfined" in up_txt
+            or up_txt.count('--security-opt "seccomp=${seccomp_profile}"') != 2
+        ):
+            errors.append(
+                "cpp26-core: both container:up targets must use the debugger seccomp profile"
+            )
         for needle in (
-            "--security-opt seccomp=unconfined",
+            'seccomp_profile="${root}/docker/ubuntu/seccomp.json"',
             "--cap-add SYS_PTRACE",
             "--cap-add PERFMON",
             "-e container=docker",

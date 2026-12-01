@@ -7,6 +7,7 @@
 #USAGE flag "--ref <ref>" help="Git branch or ref to check out in container workspace (default: current branch; must match local HEAD)"
 #USAGE flag "--allow-drift" help="Build even if the local tree is dirty or differs from origin/<ref> (image and /workspace may diverge)"
 #USAGE flag "--codex-state-backed-up" help="Allow replacing a legacy container after backing up or checking its Codex state"
+#USAGE flag "--cuda" help="Include the pinned CUDA 12.9 OpenMP tools and GPU 0 on pc (also with --target all)"
 set -euo pipefail
 
 target="${usage_target:-pc}"
@@ -17,6 +18,11 @@ codex_volume_format='{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Dest
 repo_url="https://github.com/ray-manaloto/dotfiles-v2.git"
 slug_repo="ray-manaloto/dotfiles-v2"
 root="$(git rev-parse --show-toplevel)"
+seccomp_profile="${root}/docker/ubuntu/seccomp.json"
+if [[ ${target} == mac && ${usage_cuda:-false} == true ]]; then
+	echo "container:up: --cuda requires --target pc or all" >&2
+	exit 1
+fi
 
 resolve_ref() {
 	local r="${usage_ref:-}"
@@ -148,11 +154,14 @@ run_phase2_bootstrap() {
 }
 
 needs_recreate() {
-	local want_image="$1" want_keys="$2" want_hostname="$3"
-	shift 3
+	local want_image="$1" want_keys="$2" want_hostname="$3" want_cuda="$4"
+	shift 4
 	local -a dcmd=("$@")
-	local have_image have_secrets_src have_board_dst have_claude_dst have_codex_volume have_opencode_dst have_zcode_dst have_ts_dst have_build_volume have_init have_hostname have_mise_env have_sec_opts have_caps
+	local have_image have_secrets_src have_board_dst have_claude_dst have_codex_volume have_opencode_dst have_zcode_dst have_ts_dst have_build_volume have_init have_hostname have_mise_env runtime_matches
 	have_image="$("${dcmd[@]}" container inspect --format '{{.Image}}' "${name}" 2>/dev/null || true)"
+	[[ ${have_image} == "${want_image}" ]] || return 0
+	runtime_matches="$("${dcmd[@]}" container inspect --format '{{json .HostConfig}}' "${name}" |
+		jq -r --argjson cuda "${want_cuda}" --slurpfile profile "${seccomp_profile}" -f "${root}/docker/ubuntu/matches-runtime.jq")" || exit 1
 	have_secrets_src="$("${dcmd[@]}" container inspect --format '{{range .Mounts}}{{if eq .Destination "/run/agent-secrets"}}{{.Source}}{{end}}{{end}}' "${name}" 2>/dev/null || true)"
 	have_board_dst="$("${dcmd[@]}" container inspect --format '{{range .Mounts}}{{if eq .Destination "/home/dev/.config/board"}}{{.Destination}}{{end}}{{end}}' "${name}" 2>/dev/null || true)"
 	have_claude_dst="$("${dcmd[@]}" container inspect --format '{{range .Mounts}}{{if eq .Destination "/home/dev/.claude"}}{{.Destination}}{{end}}{{end}}' "${name}" 2>/dev/null || true)"
@@ -164,9 +173,7 @@ needs_recreate() {
 	have_init="$("${dcmd[@]}" container inspect --format '{{.HostConfig.Init}}' "${name}" 2>/dev/null || true)"
 	have_hostname="$("${dcmd[@]}" container inspect --format '{{.Config.Hostname}}' "${name}" 2>/dev/null || true)"
 	have_mise_env="$("${dcmd[@]}" container inspect --format '{{range .Config.Env}}{{if eq . "MISE_ENV=container"}}{{.}}{{end}}{{end}}' "${name}" 2>/dev/null || true)"
-	have_sec_opts=" $("${dcmd[@]}" container inspect --format '{{range .HostConfig.SecurityOpt}}{{.}} {{end}}' "${name}" 2>/dev/null || true) "
-	have_caps=" $("${dcmd[@]}" container inspect --format '{{range .HostConfig.CapAdd}}{{.}} {{end}}' "${name}" 2>/dev/null || true) "
-	[[ ${have_image} != "${want_image}" || ${have_secrets_src} != "${want_keys}" || ${have_board_dst} != "/home/dev/.config/board" || ${have_claude_dst} != "/home/dev/.claude" || ${have_codex_volume} != "${name}-codex" || ${have_opencode_dst} != "/home/dev/.local/share/opencode" || ${have_zcode_dst} != "/home/dev/.zcode" || ${have_ts_dst} != "/home/dev/.local/state/tailscale" || ${have_build_volume} != "${name}-build" || ${have_init} != "true" || ${have_hostname} != "${want_hostname}" || ${have_mise_env} != "MISE_ENV=container" || ${have_sec_opts} != *" seccomp=unconfined "* || (${have_caps} != *" SYS_PTRACE "* && ${have_caps} != *" CAP_SYS_PTRACE "*) || (${have_caps} != *" PERFMON "* && ${have_caps} != *" CAP_PERFMON "*) ]]
+	[[ ${runtime_matches} != true || ${have_secrets_src} != "${want_keys}" || ${have_board_dst} != "/home/dev/.config/board" || ${have_claude_dst} != "/home/dev/.claude" || ${have_codex_volume} != "${name}-codex" || ${have_opencode_dst} != "/home/dev/.local/share/opencode" || ${have_zcode_dst} != "/home/dev/.zcode" || ${have_ts_dst} != "/home/dev/.local/state/tailscale" || ${have_build_volume} != "${name}-build" || ${have_init} != "true" || ${have_hostname} != "${want_hostname}" || ${have_mise_env} != "MISE_ENV=container" ]]
 }
 
 remove_container_for_recreate() {
@@ -240,13 +247,18 @@ fi
 
 up_pc() {
 	local remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file meta_tmp
+	local -a pc_build=("${build_args[@]}") gpu_flags=()
+	if [[ ${usage_cuda:-false} == true ]]; then
+		pc_build+=(--target pc-cuda)
+		gpu_flags+=(--gpus 'device=0,"capabilities=compute,utility"')
+	fi
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 	remote_dir="${remote_home}/dev/containers/${name}"
 
 	mkdir -p "${inventory_state_dir}"
 	meta_file="${inventory_state_dir}/buildx-pc.metadata.json"
 	meta_tmp="$(mktemp "${inventory_state_dir}/.buildx-pc.metadata.XXXXXX")"
-	if ! DOCKER_BUILDKIT=1 DOCKER_HOST="ssh://${host}" "${build_args[@]}" --metadata-file "${meta_tmp}" "${root}"; then
+	if ! DOCKER_BUILDKIT=1 DOCKER_HOST="ssh://${host}" "${pc_build[@]}" --metadata-file "${meta_tmp}" "${root}"; then
 		rm -f "${meta_tmp}"
 		exit 1
 	fi
@@ -266,11 +278,16 @@ up_pc() {
 	fi
 
 	want_image="$(DOCKER_HOST="ssh://${host}" docker image inspect --format '{{.Id}}' "${tag}")"
-	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" env "DOCKER_HOST=ssh://${host}" docker; then
+	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${usage_cuda:-false}" env "DOCKER_HOST=ssh://${host}" docker; then
+		# Check the host driver/runtime before replacing the existing development container.
+		if [[ ${usage_cuda:-false} == true ]]; then
+			DOCKER_HOST="ssh://${host}" docker run --rm --init -e container=docker "${gpu_flags[@]}" "${tag}" nvidia-smi -L || return 1
+		fi
 		remove_container_for_recreate env "DOCKER_HOST=ssh://${host}" docker || return 1
 		DOCKER_HOST="ssh://${host}" docker run -d \
 			--init \
-			--security-opt seccomp=unconfined \
+			--security-opt "seccomp=${seccomp_profile}" \
+			${gpu_flags[@]+"${gpu_flags[@]}"} \
 			--cap-add SYS_PTRACE \
 			--cap-add PERFMON \
 			--name "${name}" \
@@ -337,11 +354,11 @@ up_mac() {
 	mv -f "${meta_tmp}" "${meta_file}"
 
 	want_image="$(env -u DOCKER_HOST docker --context desktop-linux image inspect --format '{{.Id}}' "${tag}")"
-	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" env -u DOCKER_HOST docker --context desktop-linux; then
+	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" false env -u DOCKER_HOST docker --context desktop-linux; then
 		remove_container_for_recreate env -u DOCKER_HOST docker --context desktop-linux || return 1
 		env -u DOCKER_HOST docker --context desktop-linux run -d \
 			--init \
-			--security-opt seccomp=unconfined \
+			--security-opt "seccomp=${seccomp_profile}" \
 			--cap-add SYS_PTRACE \
 			--cap-add PERFMON \
 			--name "${name}" \

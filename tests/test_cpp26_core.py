@@ -44,6 +44,7 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
         "unix/home/.config/mise/config.container.toml",
         "unix/home/.config/mise/config.ubuntu-cache.toml",
         "docker/ubuntu/Dockerfile",
+        "docker/ubuntu/seccomp.json",
         "tasks/container/up",
     ):
         dst = tmp_path / rel
@@ -89,6 +90,12 @@ def test_check_cpp26_core_passes_on_repo() -> None:
             "--cap-add PERFMON",
             "--privileged",
             "must never use --privileged",
+        ),
+        (
+            "docker/ubuntu/seccomp.json",
+            '"value": 262144',
+            '"value": 262145',
+            "review changes to the pinned debugger seccomp profile",
         ),
         (
             "unix/home/.config/mise/config.container.toml",
@@ -165,15 +172,66 @@ def test_container_up_flags_and_recreate_without_privileged() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
     assert "--privileged" not in up_txt
     for needle in (
-        "--security-opt seccomp=unconfined",
+        '--security-opt "seccomp=${seccomp_profile}"',
         "--cap-add SYS_PTRACE",
         "--cap-add PERFMON",
         '-v "${name}-build:/build"',
         "have_build_volume",
-        "have_sec_opts",
-        "have_caps",
+        "runtime_matches",
     ):
         assert needle in up_txt, f"missing {needle!r} in tasks/container/up"
+
+
+def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
+    profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
+    gpu = {
+        "Driver": "",
+        "Count": 0,
+        "DeviceIDs": ["0"],
+        "Capabilities": [["compute", "utility", "gpu"]],
+        "Options": {},
+    }
+    expected = {
+        "Privileged": False,
+        "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
+        "SecurityOpt": ["seccomp=" + profile.read_text(encoding="utf-8")],
+        "DeviceRequests": [gpu],
+    }
+    for cuda, override, matches in (
+        (True, {}, True),
+        (False, {}, False),
+        (False, {"DeviceRequests": None}, True),
+        (True, {"DeviceRequests": None}, False),
+        (True, {"DeviceRequests": [gpu | {"DeviceIDs": ["1"]}]}, False),
+        (True, {"SecurityOpt": ["seccomp=unconfined"]}, False),
+        (
+            True,
+            {"SecurityOpt": [*expected["SecurityOpt"], "apparmor=unconfined"]},
+            False,
+        ),
+        (True, {"SecurityOpt": ['seccomp={"defaultAction":"SCMP_ACT_ALLOW"}']}, False),
+        (True, {"CapAdd": ["SYS_ADMIN", "SYS_PTRACE", "PERFMON"]}, False),
+        (True, {"Privileged": True}, False),
+    ):
+        proc = subprocess.run(
+            [
+                "jq",
+                "-e",
+                "--argjson",
+                "cuda",
+                json.dumps(cuda),
+                "--slurpfile",
+                "profile",
+                str(profile),
+                "-f",
+                str(profile.with_name("matches-runtime.jq")),
+            ],
+            input=json.dumps(expected | override),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == (0 if matches else 1), (cuda, override, proc.stderr)
 
 
 @pytest.mark.parametrize(
