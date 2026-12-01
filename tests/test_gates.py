@@ -4202,6 +4202,71 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     assert not (tmp_path / "argv.txt").exists()
 
 
+_PY_3_13 = '[[tools.python]]\nversion = "3.13.18"\n'
+_PY_3_14 = '[[tools.python]]\nversion = "3.14.10"\n'
+
+
+def _fresh_repo(tmp_path, committed: str):
+    repo = tmp_path / "repo"
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text(committed, encoding="utf-8")
+    return repo
+
+
+def _fake_mise(tmp_path, body: str) -> str:
+    """Stand-in `mise` shell script; runs in the scratch config dir like the real one."""
+    fake = tmp_path / "fake-mise"
+    fake.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    fake.chmod(0o755)
+    return str(fake)
+
+
+@pytest.mark.parametrize("committed", ["version = 1", "version = 1\r\n"])
+def test_mise_lock_fresh_reports_newline_drift(tmp_path, committed) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _fresh_repo(tmp_path, committed)
+    fake = _fake_mise(tmp_path, "echo 'version = 1' > mise.lock\n")
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "Check line endings and the final newline" in error
+
+
+def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _fresh_repo(tmp_path, _PY_3_13)
+    monkeypatch.setenv("MISE_OFFLINE", "1")
+    monkeypatch.setenv("MISE_FOO", "leak")
+    monkeypatch.setenv("MISE_GITHUB_TOKEN", "test-sentinel")
+    fake = _fake_mise(
+        tmp_path,
+        """set -eu
+test -z "${MISE_FOO+x}"
+test -z "${MISE_OFFLINE+x}"
+test "$MISE_GITHUB_TOKEN" = test-sentinel
+for dir in "$HOME" "$MISE_DATA_DIR" "$MISE_CONFIG_DIR" "$MISE_GLOBAL_CONFIG_FILE"; do
+    case "$dir" in */mise-lock-fresh-*/*) ;; *) exit 1 ;; esac
+done
+""",
+    )
+    assert doc_mod.check_mise_lock_fresh(repo, fake) == []
+    failing = _fake_mise(tmp_path, "echo boom >&2\nexit 3\n")
+    errors = doc_mod.check_mise_lock_fresh(repo, failing)
+    assert errors and "exited 3" in errors[0] and "boom" in errors[0]
+    assert doc_mod.check_mise_lock_fresh(repo, str(tmp_path / "missing-mise"))
+    no_lock = _fake_mise(tmp_path, "rm -f mise.lock\n")
+    assert doc_mod.check_mise_lock_fresh(repo, no_lock) == [
+        "mise-lock-fresh: mise lock wrote no mise.lock"
+    ]
+    lock = repo / "unix/home/.config/mise/mise.lock"
+    external = lock.rename(tmp_path / "external.lock")
+    lock.symlink_to(external)
+    assert doc_mod.check_mise_lock_fresh(repo, no_lock) == [
+        "mise-lock-fresh: symlink in scratch config: mise.lock"
+    ]
+    assert external.read_text() == _PY_3_13
+
+
 def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:
     """Env for tasks/herdr/tidy: a stale shipkit first on PATH and a fake `mise which` naming another."""
     stale, pinned, fake_mise = (tmp_path / n for n in ("stale", "pinned", "mise-bin"))
