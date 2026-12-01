@@ -69,3 +69,34 @@ def test_stale_entries(
         assert needle in warn
     if "remove the workaround" not in expect:
         assert not any("remove the workaround" in w for w in warns)
+
+
+@pytest.mark.parametrize(
+    ("responses", "expected"),
+    [
+        ({"v0.49.0": "ahead"}, True),
+        ({"v0.49.0": "identical"}, True),
+        ({"v0.49.0": "behind"}, False),
+        ({"v0.49.0": "diverged"}, False),
+        ({"v0.49.0": None, "0.49.0": "ahead"}, True),  # v-tag 404 then bare tag
+        ({"v0.49.0": None, "0.49.0": None}, False),
+        ({"v0.49.0": RuntimeError("HTTP 502")}, RuntimeError),
+    ],
+)
+def test_pinned_contains(
+    monkeypatch: pytest.MonkeyPatch, responses: dict, expected: object
+) -> None:
+    def fake_gh(path: str) -> dict[str, str]:
+        r = responses[path.rsplit("...", 1)[1]]
+        if r is None:
+            raise RuntimeError("gh api: gh: Not Found (HTTP 404)")
+        if isinstance(r, Exception):
+            raise r
+        return {"status": r}
+
+    monkeypatch.setattr(dw, "_gh", fake_gh)
+    if expected is RuntimeError:
+        with pytest.raises(RuntimeError):
+            dw._pinned_contains("o/r", "abc", "0.49.0")
+    else:
+        assert dw._pinned_contains("o/r", "abc", "0.49.0") is expected
