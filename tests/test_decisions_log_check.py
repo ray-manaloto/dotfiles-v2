@@ -1,0 +1,114 @@
+"""decisions-log: the owner decisions log validator goes red on malformed fixtures and green on the real log."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECK = ROOT / "tasks/py/decisions_log_check.py"
+HEADER = (
+    "| ID | Date | Status | Scope | Ruling | Owner quote | Source | Amends | Supersedes |\n"
+    "|---|---|---|---|---|---|---|---|---|\n"
+)
+
+
+def row(
+    rid="D1",
+    date="2026-11-01",
+    status="active",
+    quote='"words"',
+    amends="-",
+    sup="-",
+    scope="s",
+    ruling="r",
+    src="x",
+):
+    return f"| {rid} | {date} | {status} | {scope} | {ruling} | {quote} | {src} | {amends} | {sup} |\n"
+
+
+def run(
+    tmp_path: Path, log: str, ledger: str | None = None
+) -> subprocess.CompletedProcess:
+    d = tmp_path / "docs/decisions"
+    d.mkdir(parents=True)
+    (d / "decisions-log.md").write_text(log, encoding="utf-8")
+    if ledger is not None:
+        (d / "owner-directives.md").write_text(ledger, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(CHECK), "--root", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_real_log_is_green() -> None:
+    r = subprocess.run(
+        [sys.executable, "-I", "-B", str(CHECK)],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=ROOT,
+    )
+    assert r.returncode == 0, r.stdout
+
+
+def test_valid_fixture_is_green(tmp_path: Path) -> None:
+    log = (
+        HEADER
+        + row("D1", status="superseded")
+        + row("D2", date="2026-11-02", sup="D1")
+        + row("D3", date="2026-11-03", amends="D2", quote="n/a")
+    )
+    ledger = '## 2026-11-02 (D2)\n\n> "words"\n\nSource: test\n'
+    assert run(tmp_path, log, ledger).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "log", "expect"),
+    [
+        ("duplicate id", HEADER + row("D1") + row("D1"), "duplicate ID D1"),
+        ("bad id", HEADER + row("X1"), "not D<number>"),
+        ("bad date", HEADER + row(date="2026-13-40"), "not YYYY-MM-DD"),
+        ("bad status", HEADER + row(status="maybe"), "status 'maybe'"),
+        ("empty source", HEADER + row(src="-"), "empty Source"),
+        ("unquoted quote", HEADER + row(quote="bare words"), "double-quoted"),
+        ("unknown amends", HEADER + row(amends="D9"), "unknown D9"),
+        ("self supersede", HEADER + row(status="superseded", sup="D1"), "names itself"),
+        (
+            "supersede target not marked",
+            HEADER + row("D1") + row("D2", date="2026-11-02", sup="D1"),
+            "status is not superseded",
+        ),
+        (
+            "superseded but orphan",
+            HEADER + row("D1", status="superseded"),
+            "no row Supersedes it",
+        ),
+        (
+            "forward ref",
+            HEADER + row("D1", amends="D2") + row("D2", date="2026-11-02"),
+            "dated after",
+        ),
+        ("short row", HEADER + "| D1 | 2026-11-01 | active |\n", "cells, expected 9"),
+        ("wrong header", "| ID | Date |\n|---|---|\n", "header must be exactly"),
+        ("home path", HEADER + row(src="/Users/someone/file"), "home path"),
+    ],
+)
+def test_malformed_log_is_red(tmp_path: Path, name: str, log: str, expect: str) -> None:
+    r = run(tmp_path, log)
+    assert r.returncode == 1, name
+    assert expect in r.stdout, r.stdout
+
+
+def test_ledger_unknown_id_and_missing_quote_are_red(tmp_path: Path) -> None:
+    log = HEADER + row("D1")
+    r = run(tmp_path, log, "## 2026-11-01 (D7)\n\nno quote here\n")
+    assert r.returncode == 1
+    assert "unknown D7" in r.stdout
+    assert "no `> ` verbatim quote" in r.stdout
+    assert "no `Source: `" in r.stdout

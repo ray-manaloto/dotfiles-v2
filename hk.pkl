@@ -367,6 +367,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["doppler-token-lint"] = new Step {
     check = "python3 -I -B tasks/py/doppler_token_lint.py {{ files }}"
   }
+  // Owner rulings must stay queryable: unique D-ids, required fields, valid amends/supersedes refs (docs/decisions/).
+  ["decisions-log"] = new Step {
+    glob = List("docs/decisions/**", "tasks/py/decisions_log_check.py")
+    check = "python3 -I -B tasks/py/decisions_log_check.py"
+  }
   // A failed secret/auth lookup swallowed by `|| true` inside `x="$(...)"` becomes an empty value and a
   // guard lets the write through (#219). shellcheck has no check for it. Covers `$(...)` only (not backticks or
   // `| head` masking) in task scripts, *.sh, bin/skill scripts, docker/ and workflow files. Allow with `lookup-ok: <reason>`.
@@ -620,6 +625,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
   ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
+  ["decisions-log"] = fastSteps["decisions-log"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
