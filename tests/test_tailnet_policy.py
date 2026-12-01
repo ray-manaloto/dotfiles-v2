@@ -233,7 +233,7 @@ def test_missing_ci_grant_is_added_next_to_existing_dev_env_grant() -> None:
     assert tp.plan(new) == (new, [])
 
 
-def test_ci_grant_does_not_open_ssh_or_https() -> None:
+def test_wider_ci_grant_is_not_accepted_as_present() -> None:
     """tcp:3142 is the only port; a wider ip list or extra key is not the required rule."""
     wider = {"grants": [dict(tp.CI_APT_CACHE_GRANT, ip=["tcp:3142", "tcp:22"])]}
     star = {"grants": [dict(tp.CI_APT_CACHE_GRANT, ip=["*"])]}

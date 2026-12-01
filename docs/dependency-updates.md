@@ -109,7 +109,7 @@ involved (the repo is public and the pc runner slots cannot run docker).
 
 Flow: join (`continue-on-error`) -> probe `http://<host>:3142/healthz` (the same probe as
 `tasks/container/up`) -> pass `DOTFILES_APT_CACHE` as a build-arg only when the probe
-succeeds. Any miss builds with an empty build-arg, so the cache never fails a build. The
+succeeds. Any miss in the join or probe builds with an empty build-arg. The probe runs on the runner host, so a cache that passes it but is unreachable from the BuildKit container (or drops mid-build) can still fail the build; verify once on the first trusted run after owner setup. The
 build-arg changes the layer cache key, so cached and uncached builds do not share `type=gha`
 layers.
 
@@ -121,6 +121,7 @@ Security boundary:
   never join (fork and Dependabot tokens also cannot mint the OIDC token).
 - **Ephemeral node, tag-only identity.** The node carries `tag:ci` and no user identity,
   disappears when the job ends, and has only the access the tag ACLs grant.
+- **Bots.** Same-repo bot PRs (Renovate) count as trusted; the `ci-tailnet` environment has no protection rules, so the narrow grant is the real boundary. Each run records a `ci-tailnet` deployment.
 - **One port.** `tasks/py/tailnet_policy.py` requires the grant
   `tag:ci -> tag:pc-x86` on `tcp:3142` only, with policy tests that accept `:3142` and deny
   `:22` and `:443`. Tailscale calls the sample `tag:ci -> *` grant demo-only; do not widen it.
@@ -134,9 +135,9 @@ Owner setup (account changes; not done by CI or by the task agent):
 1. `mise run tailnet:policy --check`, then `mise run tailnet:policy --apply` (adds the
    `tag:ci` tag with an empty owner list (Tailscale KB 1068/1586), the grant and the policy tests).
 2. In the Tailscale admin console, Settings > Trust credentials > Credential > OpenID
-   Connect: issuer GitHub Actions, subject for this repository
-   (`repo:<owner>/<repo>:*`; narrow further by branch or `job_workflow_ref` where the
-   subject allows), scope `auth_keys` (write) with tag `tag:ci`. See
+   Connect: issuer GitHub Actions, subject exactly
+   `repo:<owner>/<repo>:environment:ci-tailnet` (the job declares `environment: ci-tailnet`, which
+   replaces the ref or pull_request subject; do not narrow by branch), scope `auth_keys` (write) with tag `tag:ci`. See
    <https://tailscale.com/kb/1581/workload-identity-federation> and
    <https://tailscale.com/kb/1623/trust-credentials>.
 3. Set the repository variables `TS_CI_CLIENT_ID` and `TS_CI_AUDIENCE` (not secrets), and the
