@@ -186,6 +186,7 @@ exclude = ["*"]
 "~/.agents/skills/exa-search" = { source = "exa-search", mode = "symlink", main_checkout = true }
 "~/.agents/skills/find-docs" = { source = "find-docs", mode = "symlink", main_checkout = true }
 "~/.agents/skills/firecrawl" = { source = "firecrawl", mode = "symlink", main_checkout = true }
+"~/.agents/skills/gh-watch-run" = { source = "gh-watch-run", mode = "symlink", main_checkout = true }
 "~/.agents/skills/herdr-roll" = { source = "herdr-roll", mode = "symlink", main_checkout = true }
 "~/.agents/skills/mise-bootstrap-ops" = { source = "mise-bootstrap-ops", mode = "symlink", main_checkout = true }
 "~/.agents/skills/post-task-learn" = { source = "post-task-learn", mode = "symlink", main_checkout = true }
