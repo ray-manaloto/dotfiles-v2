@@ -129,6 +129,8 @@ def _fixture(tmp_path: Path) -> tuple:
     _git(root, "commit", "-q", "--allow-empty", "-m", "unmerged commit")
     _git(root, "checkout", "-q", "main")
     prs = [
+        # An older open PR on the same branch must not hide the newer merged one.
+        _pr(9, "wt/landed", "OPEN"),
         _pr(10, "wt/landed", "MERGED", sha, "2026-12-01T10:00:00Z"),
         _pr(11, "agent/agent-landed", "MERGED", sha, "2026-12-01T10:00:00Z"),
         _pr(12, "wt/inflight", "OPEN"),
@@ -209,11 +211,19 @@ def test_newest_pr_decides_and_a_name_alone_is_not_evidence(tmp_path: Path) -> N
 
 def test_preview_writes_nothing(tmp_path: Path) -> None:
     root, _ids, prs, _ = _fixture(tmp_path)
-    before = sorted(str(p) for p in root.rglob("*") if ".git/" not in str(p))
+
+    def snapshot() -> dict:
+        return {
+            str(p): p.read_bytes() if p.is_file() else None
+            for p in root.rglob("*")
+            if ".git/" not in str(p)
+        }
+
+    before = snapshot()
     proc = _audit(root, prs, tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert "counts:" in proc.stdout and "preview only" in proc.stdout
-    assert sorted(str(p) for p in root.rglob("*") if ".git/" not in str(p)) == before
+    assert snapshot() == before
 
 
 def test_apply_closes_and_archives_merged_open_only(tmp_path: Path) -> None:
@@ -375,3 +385,14 @@ def test_apply_reports_a_failing_close_and_exits_nonzero(tmp_path: Path) -> None
     proc = _audit(root, prs, tmp_path, "--apply", env=env)
     assert proc.returncode == 1 and "close failed" in proc.stdout
     assert (root / ".planning/2026-12-01-boom/task_plan.md").exists()
+
+
+def test_unreadable_worktree_listing_marks_every_plan_live(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root, ids, prs, _ = _fixture(tmp_path)
+    mod = load_module("plan_audit")
+    monkeypatch.setattr(mod, "live_worktree_slugs", lambda _root: None)
+    rows = {r["plan_id"]: r for r in mod.audit(root, prs)}
+    assert rows[ids["merged"]]["bucket"] == "merged-open"
+    assert rows[ids["merged"]]["live_worktree"] is True

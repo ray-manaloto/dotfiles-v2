@@ -203,15 +203,14 @@ def classify(
                 else "no PR or branch"
             )
         return result
-    opened = [p for p in matches if p.get("state") == "OPEN"]
-    if opened:
+    newest = matches[-1]
+    if newest.get("state") == "OPEN":
         result.update(
             bucket="unmerged",
-            evidence=f"open PR #{opened[-1]['number']}",
-            pr=opened[-1]["number"],
+            evidence=f"open PR #{newest['number']}",
+            pr=newest["number"],
         )
         return result
-    newest = matches[-1]
     if newest.get("state") != "MERGED":
         result.update(
             bucket="unmerged",
@@ -277,16 +276,20 @@ def live_worktree_plans(main_root: Path) -> set:
     return live
 
 
-def live_worktree_slugs(main_root: Path) -> set:
-    """Slugs of `wt/<slug>` / `agent/<slug>` branches checked out in any worktree."""
+def live_worktree_slugs(main_root: Path):
+    """Slugs of `wt/<slug>` / `agent/<slug>` branches checked out in any worktree.
+
+    Returns None when the listing fails, so callers treat every plan as live."""
     slugs = set()
     try:
-        out = run(
+        proc = run(
             ["git", "-C", str(main_root), "worktree", "list", "--porcelain"], timeout=30
-        ).stdout
+        )
     except OSError, subprocess.SubprocessError:
-        return slugs
-    for line in out.splitlines():
+        return None
+    if proc.returncode:
+        return None
+    for line in proc.stdout.splitlines():
         if line.startswith("branch refs/heads/"):
             name = line[len("branch refs/heads/") :]
             for prefix in ("wt/", "agent/"):
@@ -318,7 +321,9 @@ def audit(main_root: Path, prs: list) -> list:
             on_main_fn=lambda sha: on_main(main_root, sha),
             branch_state_fn=lambda names: branch_state(main_root, names),
         )
-        row["live_worktree"] = pid in live or split_plan_id(pid)[1] in live_slugs
+        row["live_worktree"] = (
+            live_slugs is None or pid in live or split_plan_id(pid)[1] in live_slugs
+        )
         rows.append(row)
     return rows
 
@@ -361,8 +366,9 @@ def apply_rows(main_root: Path, rows: list) -> list:
         text = (main_root / ".planning" / pid / "task_plan.md").read_text(
             encoding="utf-8"
         )
-        if open_phases(text)[1]:
-            results.append((pid, "closed but phases remain open; not archived"))
+        parsed, still_open, _ = open_phases(text)
+        if not parsed or still_open:
+            results.append((pid, "closed but phases unverified or open; not archived"))
             continue
         archived = run(
             ["sh", str(scripts / "set-active-plan.sh"), "--archive", pid, "--yes"],
