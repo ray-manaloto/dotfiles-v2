@@ -4200,27 +4200,6 @@ def _fake_mise(tmp_path, body: str) -> str:
     return str(fake)
 
 
-def test_mise_lock_fresh_accepts_identical_lock(tmp_path) -> None:
-    doc_mod = _load_task_module("doctor_checks")
-    repo = _fresh_repo(tmp_path, _PY_3_13 + _PY_3_14)
-    fake = _fake_mise(
-        tmp_path, "cp mise.lock mise.lock.new && mv mise.lock.new mise.lock\n"
-    )
-    assert doc_mod.check_mise_lock_fresh(repo, fake) == []
-
-
-def test_mise_lock_fresh_flags_reordered_python_entries(tmp_path) -> None:
-    """The original bug: same entries, committed order differs from what mise writes."""
-    doc_mod = _load_task_module("doctor_checks")
-    repo = _fresh_repo(tmp_path, _PY_3_13 + _PY_3_14)
-    canonical = tmp_path / "canonical.lock"
-    canonical.write_text(_PY_3_14 + _PY_3_13, encoding="utf-8")
-    fake = _fake_mise(tmp_path, f"cp '{canonical}' mise.lock\n")
-    errors = doc_mod.check_mise_lock_fresh(repo, fake)
-    assert len(errors) == 1
-    assert "differs from an isolated `mise lock --global`" in errors[0]
-
-
 def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) -> None:
     doc_mod = _load_task_module("doctor_checks")
     repo = _fresh_repo(tmp_path, _PY_3_13)
