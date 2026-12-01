@@ -4,6 +4,9 @@ set -euo pipefail
 
 main_root="${SHIPKIT_MAIN_ROOT:-$(git rev-parse --show-toplevel)}"
 
+# 2. Close the landed plan's phases now: shipkit copies the plan into main only after this hook.
+python3 -I -B "${main_root}/tasks/py/plan_close.py" --main-root "${main_root}" --plan-id "${SHIPKIT_PLAN_ID:-${PLAN_ID:-}}" --pr "${SHIPKIT_PR_NUMBER:-}" --merge-sha "${SHIPKIT_MERGE_COMMIT:-}" </dev/null || echo "pr:land: WARNING: could not close the plan's phases (plan_close.py); run it by hand" >&2
+
 # 3a. Resync main's .venv when uv.lock or pyproject.toml changed since its last sync (bounded, warn-only).
 sync_out="$(cd "${main_root}" && env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT \
 	MISE_YES=1 python3 -I -B -c '

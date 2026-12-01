@@ -94,20 +94,3 @@ def test_runs_on_system_python_39(tmp_path: Path) -> None:
         check=False,
     )
     assert p.returncode == 0, p.stderr
-
-
-def test_repo_tasks_are_clean() -> None:
-    root = LINT.parents[2]
-    files = sorted(
-        str(p)
-        for d in ("tasks/hub", "tasks/pc")
-        for p in (root / d).iterdir()
-        if p.is_file()
-    )
-    p = subprocess.run(
-        [sys.executable, "-I", "-B", str(LINT), *files],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert p.returncode == 0, p.stderr

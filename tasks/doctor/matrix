@@ -41,12 +41,13 @@ else
 fi
 
 # worktree-stale always passes and mise hides a passing check's output; print its warnings once.
-if command -v shipkit >/dev/null 2>&1; then
-	shipkit worktree audit --doctor --repo "${repo_root}" </dev/null | grep '^WARNING' >&2 || true
+shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
+if [[ -x ${shipkit_bin} ]]; then
+	"${shipkit_bin}" worktree audit --doctor --repo "${repo_root}" </dev/null | grep '^WARNING' >&2 || true
 fi
 
-# Advisory checks (reviewer-plugins-auth, main-checkout-plan-pin) always pass, so print their WARN lines once.
-for advisory in reviewer-plugins-auth main-checkout-plan-pin; do
+# Advisory checks (reviewer-plugins-auth, main-checkout-plan-pin, host-dns) always pass, so print their WARN lines once.
+for advisory in reviewer-plugins-auth main-checkout-plan-pin host-dns; do
 	(cd "${repo_root}" && python3 -I -B tasks/py/doctor_checks.py "${advisory}" </dev/null) | grep '^WARN' >&2 || true
 done
 
