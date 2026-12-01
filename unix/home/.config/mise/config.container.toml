@@ -191,6 +191,9 @@ phase = "pre-packages"
 [bootstrap.files."/etc/apt/apt.conf.d/10-retries"]
 content = """
 Acquire::Retries "5";
+Acquire::http::Timeout "30";
+Acquire::https::Timeout "30";
+Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";
 """
 group = "root"
 mode = "0644"

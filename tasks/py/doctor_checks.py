@@ -6056,6 +6056,19 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
         else ""
     ):
         errors.append("cpp26-core: config.container.toml missing the 10-retries file")
+    # Both phases write the same file; a later phase that drops CaInfo leaves apt
+    # unable to verify https://snapshot.ubuntu.com (hashed cert dir is absent).
+    for cfg_name in ("config.container.toml", "config.container-cpp.toml"):
+        cfg_file = mise_dir / cfg_name
+        if (
+            cfg_file.is_file()
+            and 'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt"'
+            not in (cfg_file.read_text(encoding="utf-8"))
+        ):
+            errors.append(
+                f"cpp26-core: {cfg_name} 10-retries must keep Acquire::https::CaInfo "
+                "(the later phase overwrites the same file)"
+            )
 
     if not cpp_cfg_path.is_file():
         errors.append(
