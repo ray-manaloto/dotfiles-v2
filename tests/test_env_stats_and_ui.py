@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import warnings
 from pathlib import Path
 
 from tasks_py_loader import load_module
@@ -652,6 +653,7 @@ def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) 
     # - In isolated runs (no PYTEST_XDIST_WORKER), strictly require wall-clock median < 25ms.
     # - Under parallel xdist load, allow OS scheduler jitter up to 75ms wall-clock median.
     timings_ms: list[float] = []
+    load_before = os.getloadavg()[0]
     ru_before = resource.getrusage(resource.RUSAGE_CHILDREN)
     for _ in range(10):
         t0 = time.perf_counter()
@@ -676,10 +678,16 @@ def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) 
     assert cpu_per_call_ms < 25.0, (
         f"agy-statusline child CPU {cpu_per_call_ms:.2f}ms >= 25ms"
     )
-    # Wall-clock medians only mean something on an idle host: when the 1-minute load
-    # exceeds the core count the scheduler, not the script, sets the latency, and the
-    # CPU-time bound above is the load-invariant guard of the same property.
-    if os.getloadavg()[0] > (os.cpu_count() or 1):
+    # The wall-clock median catches blocking latency (sleeps, I/O) that CPU time cannot
+    # see, but it only means something on a quiet host. Above 0.7 load per core the
+    # scheduler sets the latency, so say so loudly and rely on the CPU bound alone.
+    load = max(load_before, os.getloadavg()[0])
+    if load > 0.7 * (os.cpu_count() or 1):
+        warnings.warn(
+            f"agy-statusline wall-clock assertion skipped: load {load:.1f} on "
+            f"{os.cpu_count()} cores (median was {median_ms:.1f}ms)",
+            stacklevel=1,
+        )
         return
     if os.environ.get("PYTEST_XDIST_WORKER"):
         assert median_ms < 75.0, (
