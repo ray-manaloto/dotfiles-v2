@@ -151,8 +151,12 @@ def print_log_tail(
     print(f"  latest log lines for job {job_id} ({job['name']}):")
     result: subprocess.CompletedProcess[str] | None = None
     if repository_name:
+        # An explicit HOST/OWNER/REPO pins the API host; otherwise gh uses its default host.
+        parts = (repository or "").split("/")
+        host_args = ["--hostname", parts[0]] if len(parts) == 3 else []
         result = gh(
             "api",
+            *host_args,
             "-H",
             "Accept: application/vnd.github+json",
             "-H",

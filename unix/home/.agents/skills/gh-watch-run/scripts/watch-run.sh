@@ -232,9 +232,14 @@ kill_tree() {
 }
 stop_progress() {
 	if [[ -n ${progress_pid} ]]; then
+		# A second signal must not land between kill_tree's STOP and CONT.
+		trap '' INT TERM HUP
 		# The whole tree: the gh event listen stream sits below the loop subshell.
 		kill_tree "${progress_pid}"
 		wait "${progress_pid}" 2>/dev/null || true
+		trap 'handle_signal 130' INT
+		trap 'handle_signal 143' TERM
+		trap - HUP
 	fi
 }
 cleanup() {
@@ -286,9 +291,10 @@ event_loop() {
 	local next_beat=$((SECONDS + progress_every)) remaining id type seen=" " status
 	# Events are not replayed, so a change between the first snapshot and the stream attaching
 	# is lost. A second, silent-unless-changed snapshot after the stream settles closes that gap.
-	local settle_at=$((SECONDS + 5))
+	local settle_at
 	{
 		snapshot
+		settle_at=$((SECONDS + 5))
 		while true; do
 			remaining=$((next_beat - SECONDS))
 			if ((remaining <= 0)); then
