@@ -89,9 +89,8 @@ re-add a rule the preset covers; change the preset instead.
 - Docker and compose digest and minor bumps merge on green CI. The `Image Build`
   check builds `docker/ubuntu/Dockerfile` (linux/amd64 and linux/arm64, GHA
   BuildKit cache) and runs `docker compose config` on every compose file.
-  Trusted runs use the pc apt cache over the tailnet (see
-  [CI apt cache over the tailnet](#ci-apt-cache-over-the-tailnet)); every other run,
-  and every run before the owner setup below, builds with no `DOTFILES_APT_CACHE`.
+  GitHub-hosted runs build with no `DOTFILES_APT_CACHE`; the tailnet cache path is
+  dormant (see [CI apt cache over the tailnet](#ci-apt-cache-over-the-tailnet)).
 - `PACKSLIP_MISE_PIN` is enforced by the `packslip-mise-pin` doctor check, which
   verifies the pin against the pinned mise release's packslip bundle using the
   pinned packslip binary. It warns and skips when the network is unavailable;
@@ -100,6 +99,13 @@ re-add a rule the preset covers; change the preset instead.
   it can change this policy without a human step.
 
 ## CI apt cache over the tailnet
+
+**Dormant on GitHub-hosted runners.** The join step runs only when
+`runner.environment == 'self-hosted'`. Measured on 2026-11-30 (run 46570869206): the
+path works (tag:ci join, healthz, acu-trial served both arches), but pc's home uplink
+(~10-25 Mbit/s) caps it at 1-3 MB/s, against ~200 MB/s from the runners' own Ubuntu
+mirrors, so it added 2-5 minutes per build. A direct (non-DERP) path would not help,
+because the uplink is the limit. The cache stays in use for local pc and mac builds.
 
 `Image Build` (`.github/workflows/ci.yml`) can use the pc `acu-trial` apt cache
 (`:3142`). The GitHub-hosted runner joins the tailnet with
