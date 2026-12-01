@@ -5,7 +5,7 @@
 #USAGE flag "--skip-local-gates" help="Skip hk/doctor/py:test (already run on this exact head)"
 #USAGE flag "--wait-timeout <dur>" help="Timeout for each gh event listen wait"
 #USAGE flag "--max-waits <n>" help="Maximum event waits before giving up"
-#USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (shipkit caps it at 600)" default="300"
+#USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
 
 command -v shipkit >/dev/null 2>&1 || {
