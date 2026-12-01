@@ -443,6 +443,13 @@ def run() -> dict:
                 and guarded
                 and not ({"lgtm", "otelcol", "telemetry-gate"} & set(live))
             )
+            if not checks[label]:
+                # Bounded compose output and live services; the secret files are never echoed.
+                report.setdefault("fails_closed_debug", {})[label] = {
+                    "rc": res.returncode,
+                    "live": sorted(live),
+                    "output_tail": output[-1500:],
+                }
             compose(project, stack, env, "down", "-v", "--remove-orphans")
 
         fails_closed("missing_secrets_fail_closed", None, guard_ran=False)
@@ -466,6 +473,8 @@ def run() -> dict:
         write_secrets(secret_dir, values)
         up = compose(project, stack, env, "up", "-d")
         report["up_rc"] = up.returncode
+        if up.returncode != 0:
+            report["up_output_tail"] = (up.stdout + up.stderr)[-1500:]
         lgtm = container_of(project, "lgtm")
         otelcol = container_of(project, "otelcol")
         checks["lgtm_ready"] = bool(lgtm) and wait_lgtm(lgtm)
@@ -699,6 +708,24 @@ def run() -> dict:
             and backup.verify_archive(archive) == bk_out["sha256"]
         )
         checks["lgtm_ready_after_backup"] = wait_lgtm(lgtm)
+        if not checks["lgtm_ready_after_backup"]:
+            hc = replay.docker(
+                "exec", lgtm, "/otel-lgtm/docker/healthcheck.sh", check=False
+            )
+            report["after_backup_debug"] = {
+                "healthcheck_rc": hc.returncode,
+                "healthcheck_tail": (hc.stdout + hc.stderr)[-800:],
+                "state": replay.docker(
+                    "inspect",
+                    "-f",
+                    "{{.State.Status}} {{.State.ExitCode}} {{.State.StartedAt}}",
+                    lgtm,
+                    check=False,
+                ).stdout.strip(),
+                "logs_tail": (lambda r: (r.stdout + r.stderr)[-2500:])(
+                    replay.docker("logs", "--tail", "40", lgtm, check=False)
+                ),
+            }
         replay.docker("stop", "-t", "60", lgtm)
         replay.docker(
             "run",
