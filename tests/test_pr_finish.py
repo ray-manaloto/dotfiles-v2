@@ -148,8 +148,10 @@ case "$*" in
       echo $(( $(cat "$FX/unknown") - 1 )) > "$FX/unknown"; cat "$FX/view_unknown.json"
     else cat "$FX/view.json"; fi ;;
   "pr checks"*) cat "$FX/checks.json" ;;
+  "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
+  "api"*pulls/9) cat "$FX/premerge.json" ;;
   "api"*workflows/openai-pr-review.yml/runs*) cat "$FX/runs.json" ;;
   "api"*actions/runs/*/artifacts*) cat "$FX/artifacts.json" ;;
   "pr merge"*) : > "$FX/merged" ;;
@@ -405,6 +407,56 @@ def test_failing_required_check_refuses(tmp_path):
     r = finish(f, *NO_NEW)
     assert r.returncode == 1 and "required checks not passing" in r.stderr
     assert not merged(f)
+
+
+@pytest.mark.parametrize(
+    ("parent", "check", "ok"),
+    [
+        ("wt/parent", "pass", True),
+        ("wt/other", "pass", False),
+        ("wt/parent", "missing", False),
+        ("wt/parent", "skipping", False),
+        ("wt/parent", "linked", False),
+        ("wt/parent", "retarget", False),
+    ],
+)
+def test_finish_stack_layer(tmp_path, parent, check, ok):
+    f = make_fx(tmp_path)
+    (f.fx / "main-shipkit.toml").write_text('[ship]\nrequired_checks = ["CI"]\n')
+    (f.wt / ".shipkit.toml").write_text('[ship]\nrequired_checks = ["Other"]\n')
+    git(f.wt, "add", ".shipkit.toml")
+    git(f.wt, "commit", "-qm", "declare CI")
+    f.sha = git(f.wt, "rev-parse", "HEAD")
+    view = json.loads((f.fx / "view.json").read_text())
+    view.update(baseRefName=parent, headRefOid=f.sha)
+    f.put("view.json", view)
+    f.put("view_merged.json", {**view, "state": "MERGED"})
+    f.put("issues.json", [])
+    f.put(
+        "checks.json",
+        []
+        if check == "missing"
+        else [{"name": "CI", "bucket": "skipping" if check == "skipping" else "pass"}],
+    )
+    f.put(
+        "premerge.json",
+        {
+            "state": "open",
+            "base": {"ref": "main" if check == "retarget" else parent},
+            "head": {"sha": f.sha},
+            "stack": {"number": 1} if check == "linked" else None,
+        },
+    )
+    result = finish(f, *NO_NEW, "--base", "wt/parent")
+    assert (result.returncode == 0) == ok, result.stderr
+    assert merged(f) == ok
+    if check in ("retarget", "linked"):
+        assert (
+            "changed before merge" if check == "retarget" else "gh stack unstack"
+        ) in result.stderr
+    assert "mise run pr:land" not in f.log()
+    if ok:
+        assert "deferred" in result.stdout and "learn:record-review" in f.log()
 
 
 def test_requires_exactly_one_of_proposals_or_no_new(tmp_path):

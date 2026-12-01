@@ -76,9 +76,10 @@ the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
 
 ## Antigravity (agy) sessions
 
-The hub holds no `antigravity-cli` sessions yet (#90), so
-`agentsview session search` misses decisions made only in agy. Until it indexes
-them, agents run the `agy-history-fallback` skill
+The hub indexes `antigravity-cli` sessions (`agentsview session list --agent
+antigravity-cli` returns them; #90 is closed), but not `brain/` artifacts or
+conversations not yet synced. When `agentsview session search` misses a
+decision made only in agy, agents run the `agy-history-fallback` skill
 ([`SKILL.md`](../unix/home/.agents/skills/agy-history-fallback/SKILL.md)), which
 searches `~/.gemini/antigravity-cli/conversations/` and `brain/` on each
 machine. `mise doctor project` runs its `--self-check` (`agy-history-fallback`).

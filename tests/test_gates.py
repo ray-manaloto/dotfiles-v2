@@ -4275,6 +4275,43 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     assert errors == []
 
 
+def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (tmp_path / "good.md").write_text("x", encoding="utf-8")
+    (root / "ok.md").symlink_to(tmp_path / "good.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert errs == []
+    (root / "AGENTS.md").symlink_to(tmp_path / "missing" / "AGENTS.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0] and "dangling" in errs[0]
+
+
+def test_agents_config_links_quotes_path_and_flags_dangling_root(
+    tmp_path: Path,
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (root / "old link").symlink_to(tmp_path / "missing")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "rm -- " in errs[0] and "agents/old link'" in errs[0]
+    root.joinpath("old link").unlink()
+    root.rmdir()
+    root.symlink_to(tmp_path / "gone")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "dangling" in errs[0]
+    # A root symlinked to a real directory is still scanned for dangling children.
+    root.unlink()
+    real = tmp_path / "real-agents"
+    real.mkdir()
+    (real / "AGENTS.md").symlink_to(tmp_path / "missing")
+    root.symlink_to(real)
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0]
+
+
 def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
     """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
     bindir = tmp_path / "fakebin"
@@ -4285,7 +4322,8 @@ def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
         f"""#!/bin/sh
 case "$*" in
   "pr ship --help") printf 'OPTIONS:\\n  --max-waits INT\\n{flag_line}' ;;
-  "pr ship"*) printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
+  "pr ship"*) test -z "${{usage_base:-}}" || exit 8
+    printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
   *) exit 9 ;;
 esac
 """,
@@ -4296,10 +4334,14 @@ esac
 
 
 @pytest.mark.parametrize(
-    ("usage_head_wait", "expected"),
-    [(None, "--head-wait 300"), ("45", "--head-wait 45")],
+    ("usage_head_wait", "base", "expected"),
+    [
+        (None, None, "--head-wait 300"),
+        ("45", None, "--head-wait 45"),
+        (None, "wt/parent", "--base wt/parent"),
+    ],
 )
-def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None:
+def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -> None:
     """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
     cmd, env = _pr_ship_sandbox(tmp_path, "")
     fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
@@ -4307,6 +4349,13 @@ def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None
     env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     if usage_head_wait is not None:
         env["usage_head_wait"] = usage_head_wait
+    if base:
+        subprocess.run(
+            ["git", "update-ref", f"refs/remotes/origin/{base}", "HEAD"],
+            cwd=env["_WORK"],
+            check=True,
+        )
+        env["usage_base"] = base
     proc = subprocess.run(
         cmd,
         cwd=env["_WORK"],

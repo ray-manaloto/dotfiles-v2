@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Finish a READY PR per docs/pr-shipping-protocol.md: sanctioned merge, learn proposals and review, pr:land, main-checkout check"
 #USAGE flag "--pr <number>" help="PR number"
+#USAGE flag "--base <branch>" help="Expected PR target (default main); use the parent branch for an upper layer"
 #USAGE flag "--sha <sha>" help="Full 40-char head sha the PR must be at (the sha pr:ship printed as READY)"
 #USAGE flag "--proposals <file>" help="JSON array of learn:propose argument objects (snake_case keys)"
 #USAGE flag "--no-new-proposals" help="Record a no_new_proposals review (needs --reason)"
@@ -16,6 +17,7 @@
 set -euo pipefail
 
 args=(--pr "${usage_pr:?--pr is required}" --sha "${usage_sha:?--sha is required}")
+[[ -n ${usage_base:-} ]] && args+=(--base "${usage_base}")
 [[ -n ${usage_proposals:-} ]] && args+=(--proposals "${usage_proposals}")
 [[ ${usage_no_new_proposals:-false} == "true" ]] && args+=(--no-new-proposals)
 [[ -n ${usage_reason:-} ]] && args+=(--reason "${usage_reason}")
