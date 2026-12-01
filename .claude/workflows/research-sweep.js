@@ -464,11 +464,21 @@ if (flagged.length) {
   if (!adjudication) statuses.push("adjudicate-null");
 }
 let reconciled = null;
-if (flagged.length && adjudication && A.reportPath) {
+let finalReport = synth.report;
+if (flagged.length && adjudication) {
   reconciled = await agent(
-    `Edit ${A.reportPath}: apply the adjudicated corrections (remove or correct each claim whose flag was confirmed; add a Verification section naming it). Keep the final Research checked line byte-identical.\n\nAdjudication:\n${adjudication}`,
+    A.reportPath
+      ? `Edit ${A.reportPath}: apply the adjudicated corrections (remove or correct each claim whose flag was confirmed; add a Verification section naming it). Keep the final Research checked line byte-identical.\n\nAdjudication:\n${adjudication}`
+      : `Return the FULL corrected report as plain text (no preamble): apply the adjudicated corrections (remove or correct each claim whose flag was confirmed; add a Verification section naming it). Keep the final Research checked line byte-identical.\n\nReport:\n${synth.report}\n\nAdjudication:\n${adjudication}`,
     { label: "reconcile", phase: "Verify", model: M.refute, effort: "medium" },
   );
+  if (!A.reportPath && typeof reconciled === "string" && reconciled.includes(CHECKED)) {
+    finalReport = reconciled;
+  } else if (!A.reportPath) {
+    statuses.push("unreconciled");
+  }
+} else if (flagged.length) {
+  statuses.push("unreconciled");
 }
 
 phase("Critic");
@@ -494,7 +504,7 @@ return {
   statuses,
   researchChecked: CHECKED,
   ledger: ledger.map((l) => ({ key: l.key, status: l.status, detail: l.detail })),
-  report: synth.report,
+  report: finalReport,
   reportPath: A.reportPath || null,
   verdicts,
   adjudication,

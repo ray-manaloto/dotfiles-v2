@@ -79,7 +79,7 @@ for (const f of readdirSync(dir)
   .filter((n) => n.endsWith(".js"))
   .sort()) {
   const name = f.replace(/\.js$/, "");
-  for (const mode of ["all-ok", "route-agent-dies", "unarmed-zero"]) {
+  for (const mode of ["all-ok", "route-agent-dies", "unarmed-zero", "flagged"]) {
     const src = readFileSync(join(dir, f), "utf8").replace(/^export const meta\b/m, "const meta");
     let calls = 0;
     let nulled = 0;
@@ -91,6 +91,13 @@ for (const f of readdirSync(dir)
         nulled++;
         return null;
       }
+      if (
+        mode === "flagged" &&
+        opts.schema &&
+        opts.schema.properties &&
+        opts.schema.properties.refuted
+      )
+        return { ...fill(opts.schema), refuted: true };
       if (mode === "unarmed-zero" && String(opts.label).startsWith("route:"))
         return { ...fill(opts.schema), status: "OK", hits: [], control: "none" };
       return opts.schema ? fill(opts.schema) : "text";
@@ -148,6 +155,8 @@ for (const f of readdirSync(dir)
         problems.push(`${tag}: Research checked lacks route ${k}`);
     if (mode === "route-agent-dies" && !/qmd FAILED/.test(checked))
       problems.push(`${tag}: a dead route agent was not reported as FAILED`);
+    if (mode === "flagged" && name === "research-sweep" && !/unreconciled/.test(text))
+      problems.push(`${tag}: flagged claims were neither reconciled nor reported unreconciled`);
     if (mode === "unarmed-zero")
       for (const k of KEYS)
         if (!new RegExp(`\\b${k} FAILED`).test(checked))
