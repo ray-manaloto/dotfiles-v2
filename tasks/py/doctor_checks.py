@@ -4348,7 +4348,7 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
                 f"ship-protocol: tasks/{rel} must set shipkit_bin from `mise which shipkit`"
             )
         if re.search(
-            r"(?:^|[;&|(]|\b(?:exec|then|env|do)\s)\s*(?:[A-Z_]+=\S+\s+)*shipkit\b|\$\(shipkit\b|command -v shipkit",
+            r"(?:^|[;&|(`{!]|\b(?:exec|then|else|do|if|elif|while|until|env|command|xargs|time)\s)\s*(?:[A-Z_]+=\S+\s+)*shipkit\b|\$\(shipkit\b|command -v shipkit",
             text,
             re.MULTILINE,
         ):
