@@ -889,3 +889,44 @@ def test_snapshot_view_needs_its_own_tree(tmp_path: Path) -> None:
     resp = run(repo, idx, "check")
     assert resp.rc != 0
     assert any(e.code == AptPinErrorCode.ERR_INDEX_FAILED for e in resp.errors)
+
+
+def test_check_judges_ubuntu_pins_by_the_snapshot_not_the_live_downgrade_guard(
+    tmp_path: Path,
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    live = {
+        **UBUNTU_SUITES,
+        "stonking-updates": {"ca-certificates": ["20261129ubuntu0.26.10.1"]},
+    }
+    write_source(
+        idx, "ubuntu", live
+    )  # live is older than the pin, the snapshot serves it
+    write_source(
+        idx,
+        "ubuntu-snapshot",
+        {
+            **UBUNTU_SUITES,
+            "stonking-updates": {"ca-certificates": ["20261130ubuntu0.26.10.1"]},
+        },
+    )
+    resp = run(repo, idx, "check", "gone")
+    assert all(e.code != AptPinErrorCode.ERR_DOWNGRADE_REFUSED for e in resp.errors)
+
+
+def test_group_filter_still_refuses_a_package_both_sources_publish(
+    tmp_path: Path,
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    write_source(
+        idx,
+        "llvm",
+        {LLVM_SUITE: {"clang-23": [LLVM_OLD, LLVM_NEW], "zsh": ["5.9-8ubuntu3"]}},
+        algo="SHA256",
+        date=datetime(2026, 12, 1, 0, 0, tzinfo=UTC),
+    )
+    before = read_cfg(repo, "config.container.toml")
+    resp = run(repo, idx, "group=llvm")
+    assert resp.rc != 0
+    assert any("in both" in (e.message or "") for e in resp.errors)
+    assert read_cfg(repo, "config.container.toml") == before

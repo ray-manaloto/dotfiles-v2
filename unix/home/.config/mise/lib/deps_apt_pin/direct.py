@@ -572,6 +572,19 @@ def resolve_direct(
             refused.update(groups)
             continue
         group = where[0]
+        twin = [
+            n for n, idx in other.items() if any(pkg in idx.packages[a] for a in ARCHES)
+        ]
+        if twin:
+            # Published by an unasked source too: which one a pin means is not decidable by the filter.
+            problems.append(
+                (
+                    None,
+                    f"{pkg}: in both {group} and {' and '.join(twin)}; refused",
+                )
+            )
+            refused.update(groups)
+            continue
         group_of[pkg] = group
         for arch in ARCHES:
             versions = indexes[group].packages[arch].get(pkg)

@@ -134,6 +134,8 @@ def run_direct(
                 g = live.groups.get(span.package)
                 if g is None or g in refused or not is_exact_deb_version(span.version):
                     continue
+                if check_only and g == "ubuntu" and (current_id or indexes_dir):
+                    continue  # a check judges Ubuntu pins against the snapshot that serves them, not the live index
                 for arch in ("amd64", "arm64"):
                     if span.arch is not None and span.arch.value != arch:
                         continue
@@ -300,8 +302,10 @@ def run_direct(
         note = f"archive Date {target_id} is newer than the snapshot (run without --check to move both)"
 
     errors_before_apply = len(out.errors)
+    # A check never writes; its Ubuntu verdict comes from the snapshot, so a pin newer than the live index is not a downgrade.
+    plan_downgrade = allow_downgrade or (check_only and snap_present is not None)
     for item in _plan_all(
-        parsed_targets, live, allowed, check_only, allow_downgrade, out, apply=True
+        parsed_targets, live, allowed, check_only, plan_downgrade, out, apply=True
     ):
         grp = live.groups.get(item.package)
         update: dict[str, object] = {"group": AptPinGroup(grp) if grp else None}
