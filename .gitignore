@@ -1,6 +1,7 @@
 .DS_Store
 /.agents/
-/.claude/
+/.claude/*
+!/.claude/settings.json
 .planning/
 __pycache__/
 *.local.*
