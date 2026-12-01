@@ -73,6 +73,9 @@ fi
 # `.env`, compose, `docker inspect`, a command line or this Mac. An unreadable, empty or short value stops
 # hub:telemetry here; the compose `telemetry-guard` service repeats the check (default values, unsafe
 # characters, reuse) so a direct `docker compose --profile telemetry up` fails closed too.
+# The strict `hub-telemetry` profile (config.pc.toml) with --no-defaults keeps the fnox Doppler batch to these three
+# names: fnox fetches every secret of a provider in one request, and one shared key absent from config pc would
+# otherwise fail the whole batch and leave all three unset.
 secrets_dir="${state_dir}/telemetry-secrets"
 # shellcheck disable=SC2016 # the script is expanded on pc, not here
 printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secrets_dir}" \
@@ -81,7 +84,11 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 		pairs="otel_ingest_token/PC_HUB_OTEL_INGEST_TOKEN grafana_admin_password/PC_HUB_GRAFANA_ADMIN_PASSWORD grafana_viewer_password/PC_HUB_GRAFANA_VIEWER_PASSWORD"
 		for pair in ${pairs}; do
 			key="${pair##*/}"; value="${!key-}"
-			if ((${#value} < 32)) || [[ ${value} == fnox-placeholder* ]]; then echo "hub:telemetry: refusing B2: ${key} is missing, a proxy placeholder or shorter than 32 characters in Doppler config pc" >&2; exit 1; fi
+			if [[ -z ${value} ]]; then why="is unset or empty (Doppler config pc has no such name, or the fnox fetch failed)"
+			elif [[ ${value} == fnox-placeholder* ]]; then why="is a proxy placeholder, not a resolved value"
+			elif ((${#value} < 32)); then why="is ${#value} characters, shorter than 32"
+			else why=""; fi
+			if [[ -n ${why} ]]; then echo "hub:telemetry: refusing B2: ${key} ${why}" >&2; exit 1; fi
 		done
 		for pair in ${pairs}; do
 			file="${pair%%/*}"; key="${pair##*/}"; value="${!key-}"
@@ -90,7 +97,7 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 			printf "%s" "${value}" >"${SECRETS_DIR}/${file}"
 			chmod 0400 "${SECRETS_DIR}/${file}"
 		done'
-ssh -o BatchMode=yes "${host}" "fnox --non-interactive -c \"\$HOME/.config/fnox/config.pc.toml\" exec -- ${fetch_cmd}"
+ssh -o BatchMode=yes "${host}" "fnox --non-interactive -c \"\$HOME/.config/fnox/config.pc.toml\" -P hub-telemetry --no-defaults exec -- ${fetch_cmd}"
 # The three names point compose at the secrets directory and the non-root user; `.env` holds no credential.
 # grep -v exits 1 when every line is dropped and >=2 on a read error: the latter must never replace the file.
 ssh -o BatchMode=yes "${host}" "rc=0; grep -v -E '^(PC_HUB_SECRETS_DIR|PC_HUB_UID|PC_HUB_GID)=' '${state_dir}/.env' >'${state_dir}/.env.new.$$' || rc=\$?; [ \$rc -le 1 ] && printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${secrets_dir}' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env.new.$$' && chmod 0600 '${state_dir}/.env.new.$$' && mv -f '${state_dir}/.env.new.$$' '${state_dir}/.env'"
