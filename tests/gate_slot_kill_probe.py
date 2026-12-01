@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -25,7 +26,7 @@ import time
 from pathlib import Path
 
 DEFAULT_IMPL = Path(__file__).resolve().parents[1] / "tasks/gate/slot"
-GATE = "sh -c 'sleep 60 & echo $! > {pidfile}; wait'"
+GATE = "sh -c 'sleep 60 & echo $! > \"$1\"; wait' gate {pidfile}"
 
 
 def env_for(slots: Path, cmd: str, timeout: int | None) -> dict[str, str]:
@@ -60,7 +61,7 @@ def contend(impl: Path, slots: Path, timeout: int) -> int:
 def start_holder(impl: Path, slots: Path, pidfile: Path) -> subprocess.Popen[bytes]:
     holder = subprocess.Popen(
         ["bash", str(impl)],
-        env=env_for(slots, GATE.format(pidfile=pidfile), None),
+        env=env_for(slots, GATE.format(pidfile=shlex.quote(str(pidfile))), None),
         start_new_session=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -68,7 +69,9 @@ def start_holder(impl: Path, slots: Path, pidfile: Path) -> subprocess.Popen[byt
     deadline = time.monotonic() + 20
     while not (pidfile.exists() and pidfile.read_text().strip()):
         if time.monotonic() > deadline:
-            holder.kill()
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(holder.pid, signal.SIGKILL)
+            holder.wait(timeout=10)
             raise SystemExit("probe: holder never started its child")
         time.sleep(0.05)
     return holder

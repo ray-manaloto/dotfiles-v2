@@ -119,7 +119,7 @@ def clean(text: str, limit: int = 200) -> str:
 
 def write_label(fd: int, label: str, cmd: list[str]) -> None:
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    line = f"pid={os.getpid()} who={clean(label, 80)} started={started} cmd={clean(shlex.join(cmd))}\n"
+    line = f"pid={os.getpid()} who={clean(label, 80)} started={started} cmd={clean(os.path.basename(cmd[0]))}\n"
     try:
         os.ftruncate(fd, 0)
         os.pwrite(fd, line.encode(), 0)
@@ -193,7 +193,7 @@ def holder_pids(path: Path) -> str | None:
             timeout=5,
             check=False,
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return None
     if res.returncode not in (0, 1):  # lsof exits 1 when nothing matches
         return None
