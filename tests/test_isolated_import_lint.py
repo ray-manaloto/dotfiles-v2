@@ -187,14 +187,3 @@ def test_allow_comment(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert lint(tmp_path, "mise.toml").returncode == 0
-
-
-def test_current_tree_is_clean() -> None:
-    res = subprocess.run(
-        [sys.executable, "-I", "-B", str(LINT)],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 0, res.stderr

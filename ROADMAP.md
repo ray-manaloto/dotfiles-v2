@@ -230,3 +230,29 @@
     lifecycle & plugin hook trust.
   - [ ] [#28](https://github.com/ray-manaloto/dotfiles-v2/issues/28) Upstream
     tracker: Antigravity CLI (`agy`) Remote Control macOS bugs.
+- [ ] **Backlog (2026-11-30 lead tracker):** one line per slug; each runs in its
+  own `wt/<slug>` worktree with a `planning-with-files` plan. At most 3 task
+  agents run at once; the rest wait here.
+  - [ ] `codex-marketplace-pin` (PR `#322`): commit-pin hook-bearing Codex
+    marketplaces so upstream commits stop re-prompting hook approval.
+  - [ ] `load-flaky-wallclock` (PR `#326`): load-aware wall-clock gates.
+  - [ ] `host-dns-check` (PR `#325`): warn-only `host-dns` doctor check.
+  - [ ] `vm-packslip-token`: authenticated packslip GitHub calls in
+    provisioning (anonymous 60/h limit broke `vm:up`).
+  - [ ] `shipkit-resolve`: resolve `shipkit` through `mise`, not a stale `PATH`.
+  - [ ] `update-intel-watch`: zero-LLM watched-issue states plus a warn-only
+    stale-workaround check (tracks jdx/mise#16284).
+  - [ ] `stacked-pr-shipping`: stacked bases through `pr:ship` and `pr:finish`
+    (after `shipkit-resolve`; both edit the PR tasks).
+  - [ ] `test-diet`: drop unit tests that only re-prove a doctor or `hk` check
+    (keep the pc-hub OTel fixtures).
+  - [ ] `pc-systemd-units`: `pc:apply-system` applies allowlisted systemd units.
+  - [ ] `decisions-check-hardening`: validate decisions-log rows (after `#314`).
+  - [ ] Decision rows in `#314`: at most 3 concurrent task agents; pc runner
+    image builds declined (Image Build stays hosted).
+  - [ ] `mise` `2026.11.17` bump via Renovate once released (upstream fix for
+    the CDN checksum glitch, jdx/mise#16284).
+  - [ ] `last30days` research rerun (script-file form).
+  - [ ] Serial merge lane: `#304`, `#305`, `#314`, `gh-watch-run`,
+    `pin-parity`, `mise-lock-drift`, `apt-snapshot` (needs the owner's
+    `apt-bump` environment setup), `#318`, `#315`, `agentsview-0491`.

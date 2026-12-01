@@ -46,7 +46,7 @@ def test_accepts_39_syntax_and_reports_count(tmp_path: Path) -> None:
     assert "1 file(s) clean" in proc.stdout
 
 
-def test_real_targets_pass_and_globs_match_ruff_override() -> None:
+def test_target_globs_match_ruff_override() -> None:
     hk = (ROOT / "hk.pkl").read_text()
     block = hk[hk.index('["py39-compat"]') :]
     block = block[: block.index("check =")]
@@ -56,8 +56,6 @@ def test_real_targets_pass_and_globs_match_ruff_override() -> None:
     assert set(ruff["per-file-target-version"].values()) == {"py39"}
     files = sorted({p for g in globs for p in ROOT.glob(g)})
     assert files
-    proc = _run(*files)
-    assert proc.returncode == 0, proc.stderr
 
 
 def test_pc_ollama_pin_matches_hub_up() -> None:
