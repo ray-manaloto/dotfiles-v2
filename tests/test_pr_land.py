@@ -19,6 +19,8 @@ case "$*" in
     printf '%s\\n' '{{"nameWithOwner":"ray-manaloto/dotfiles-v2","defaultBranchRef":{{"name":"main"}}}}' ;;
   "api repos/ray-manaloto/dotfiles-v2")
     printf '%s\\n' '{{"allow_auto_merge":false}}' ;;
+  "api -X GET repos/{{owner}}/{{repo}}/actions/workflows/ci.yml/runs?head_sha={merged}&event=push"*)
+    printf '%s\\n' '{{"workflow_runs":[{{"id":9,"head_sha":"{merged}","status":"completed","conclusion":"success"}}]}}' ;;
   "pr view"*)
     printf '%s\\n' '{{"state":"MERGED","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/1","headRefName":"wt/fixture","baseRefName":"main","headRefOid":"{merged}","mergeCommit":{{"oid":"{merged}"}},"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}' ;;
   *)
@@ -29,6 +31,27 @@ esac
         encoding="utf-8",
     )
     gh.chmod(0o755)
+
+
+def _wait_for_lockstep_receipt(state: Path, timeout: float = 90.0) -> dict:
+    """Wait for the detached runner to finish (lock free, nothing dirty) and return last.json."""
+    import fcntl
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        lock, last = state / "runner.lock", state / "last.json"
+        if lock.exists() and last.exists() and not (state / "dirty").exists():
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return json.loads(last.read_text(encoding="utf-8"))
+            except BlockingIOError:
+                pass
+            finally:
+                os.close(fd)
+        time.sleep(0.2)
+    raise AssertionError(f"no lock-step receipt under {state}")
 
 
 def _copy_shipkit_hooks(dest_repo: Path) -> None:
@@ -101,6 +124,9 @@ def test_pr_land_requires_main_to_match_origin(
         (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
     )
     (origin / "tasks/env/quota").write_text("#!/bin/sh\n", encoding="utf-8")
+    (origin / "tasks/py/lockstep_sync.py").write_bytes(
+        (LAND.parents[1] / "py/lockstep_sync.py").read_bytes()
+    )
     (origin / "ROADMAP.md").write_text(
         "- [ ] Work. **Remaining:** `tasks/env/quota`.\n", encoding="utf-8"
     )
@@ -188,7 +214,14 @@ def test_pr_land_requires_main_to_match_origin(
 
     assert git("-C", str(main), "rev-parse", "HEAD") == local_head
     assert git("-C", str(main), "rev-parse", "origin/main") == merged
+    lockstep_state = tmp_path / "state" / "dotfiles-v2" / "lockstep"
+    if not ahead:
+        # D20: a successful land triggers the all-target sync in the background, and it leaves a receipt for the merged sha.
+        receipt = _wait_for_lockstep_receipt(lockstep_state)
+        assert receipt["sha"] == merged and receipt["trigger"] == "land", receipt
+        assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
     if ahead:
+        assert not lockstep_state.exists()  # a refused land triggers nothing
         assert result.returncode == 3, result.stdout + result.stderr
         assert "REFUSED" in result.stderr
         assert local_commits and local_commits in result.stderr
