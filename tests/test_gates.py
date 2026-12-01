@@ -4223,3 +4223,7 @@ def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) ->
     errors = doc_mod.check_mise_lock_fresh(repo, failing)
     assert errors and "exited 3" in errors[0] and "boom" in errors[0]
     assert doc_mod.check_mise_lock_fresh(repo, str(tmp_path / "missing-mise"))
+    no_lock = _fake_mise(tmp_path, "rm -f mise.lock\n")
+    assert doc_mod.check_mise_lock_fresh(repo, no_lock) == [
+        "mise-lock-fresh: mise lock wrote no mise.lock"
+    ]

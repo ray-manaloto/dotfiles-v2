@@ -434,7 +434,16 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             shutil.copytree(cfg_dir, scratch, symlinks=True)
         except (OSError, shutil.Error) as exc:  # fmt: skip
             return [f"mise-lock-fresh: cannot copy {cfg_dir} to scratch: {exc}"]
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MISE_")}
+        keep = {
+            "MISE_GITHUB_TOKEN",
+            "MISE_GITHUB_ENTERPRISE_TOKEN",
+            "MISE_GITLAB_TOKEN",
+        }
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k in keep or not k.startswith("MISE_")
+        }
         env.update(
             HOME=str(root / "home"),
             XDG_CONFIG_HOME=str(root / "home" / ".config"),
@@ -469,7 +478,10 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             return [
                 f"mise-lock-fresh: `mise lock --global` exited {proc.returncode}:\n{tail}"
             ]
-        fresh_bytes = (scratch / "mise.lock").read_bytes()
+        try:
+            fresh_bytes = (scratch / "mise.lock").read_bytes()
+        except OSError:
+            return ["mise-lock-fresh: mise lock wrote no mise.lock"]
     committed_bytes = lock_path.read_bytes()
     if fresh_bytes == committed_bytes:
         return []
