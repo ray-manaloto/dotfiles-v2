@@ -1,0 +1,198 @@
+# Daily apt pin check and per-group bump pull requests (ported from the cpp-standard apt-bump workflow).
+#
+# `check` runs `mise run deps:apt-pin --check` and fails when a pinned version is no longer installable from the
+# index or snapshot that serves it, or when APT::Snapshot is older than APT_SNAPSHOT_MAX_AGE_DAYS (default 14): a
+# snapshot pin freezes Ubuntu security fixes until the date moves, so a stale snapshot must never pass silently.
+# `bump` runs `mise run deps:apt-pin --group <group>` once per group (llvm: the apt.llvm.org pins; ubuntu: the
+# Ubuntu archive pins and the APT::Snapshot date in assets/container/apt-snapshot.conf, which move together), so a
+# red Ubuntu bump never holds an LLVM bump back. A group with changes gets one pull request from its own branch,
+# apt-bump/<group>, opened as a GitHub App: a GITHUB_TOKEN pull request would start no required checks.
+# Nothing here merges the pull request; it ships through the normal review path.
+#
+# The App credential lives only in the `apt-bump` environment, whose deployment branches are `main` alone, so no
+# pull-request workflow can read it: the environment variable APT_BUMP_CLIENT_ID (the App's client ID) and the
+# environment secret APT_BUMP_PRIVATE_KEY. The token is minted per run and scoped to contents and pull requests.
+name: apt-bump
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      MAX_AGE_DAYS: ${{ vars.APT_SNAPSHOT_MAX_AGE_DAYS || '14' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78  # v5.3.0
+        with:
+          version: 2026.11.15
+          cache: false
+          install: false
+
+      - name: Install locked global tools and project Python environment
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          MISE_YES=1 mise deps uv
+
+      - name: Check the pins against their indexes and the snapshot age
+        run: |
+          if ! [[ "${MAX_AGE_DAYS}" =~ ^[0-9]+$ ]]; then
+            echo "::error::APT_SNAPSHOT_MAX_AGE_DAYS must be a whole number of days (got '${MAX_AGE_DAYS}')"
+            exit 1
+          fi
+          if ! MISE_YES=1 mise run deps:apt-pin --check --fail-on gone --max-snapshot-age "${MAX_AGE_DAYS}"; then
+            echo "::error::apt pins are no longer installable or APT::Snapshot is older than ${MAX_AGE_DAYS} days; run the apt-bump workflow or 'mise run deps:apt-pin'"
+            exit 1
+          fi
+
+  bump:
+    name: bump (${{ matrix.group }})
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: apt-bump
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [llvm, ubuntu]
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      GROUP: ${{ matrix.group }}
+    steps:
+      - name: Check the App credential
+        env:
+          CLIENT_ID: ${{ vars.APT_BUMP_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.APT_BUMP_PRIVATE_KEY != '' }}
+        run: |
+          missing=0
+          if [[ -z "${CLIENT_ID}" ]]; then
+            echo "::error::environment apt-bump has no variable APT_BUMP_CLIENT_ID (the App's client ID); the bump cannot open a pull request"
+            missing=1
+          fi
+          if [[ "${HAS_KEY}" != "true" ]]; then
+            echo "::error::environment apt-bump has no secret APT_BUMP_PRIVATE_KEY (the App's private key); the bump cannot open a pull request"
+            missing=1
+          fi
+          exit "${missing}"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78  # v5.3.0
+        with:
+          version: 2026.11.15
+          cache: false
+          install: false
+
+      - name: Install locked global tools and project Python environment
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          MISE_YES=1 mise deps uv
+
+      - name: Move the group's pins
+        id: bump
+        run: |
+          MISE_YES=1 mise run deps:apt-pin --group "${GROUP}" | tee "${RUNNER_TEMP}/changes.txt"
+          if git diff --quiet; then
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+            echo "No ${GROUP} pin changed."
+          else
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Mint the App token
+        id: app
+        if: ${{ steps.bump.outputs.changed == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.APT_BUMP_CLIENT_ID }}
+          private-key: ${{ secrets.APT_BUMP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Push the branch and open or update the pull request
+        if: ${{ steps.bump.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          branch="apt-bump/${GROUP}"
+          title="chore(deps): move the ${GROUP} apt pins to the newest versions"
+          user_id="$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${user_id}+${SLUG}[bot]@users.noreply.github.com"
+          gh auth setup-git
+          mapfile -t changed < <(git diff --name-only)
+          git switch -c "${branch}"
+          git add -- "${changed[@]}"
+          {
+            echo "${title}"
+            echo
+            cat "${RUNNER_TEMP}/changes.txt"
+          } > "${RUNNER_TEMP}/message.txt"
+          git commit -q -F "${RUNNER_TEMP}/message.txt"
+          # The branch belongs to this job: replace it with a lease on the commit just fetched, but leave an open
+          # bump alone when it already holds exactly these files, so it keeps its checks.
+          push=true
+          lease=""
+          if git fetch -q origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" 2>/dev/null; then
+            lease="$(git rev-parse "origin/${branch}")"
+            if git diff --quiet "origin/${branch}" HEAD -- "${changed[@]}"; then
+              echo "origin/${branch} already holds this bump; not pushing."
+              push=false
+            fi
+          fi
+          if [[ "${push}" == true ]]; then
+            git push --force-with-lease="refs/heads/${branch}:${lease}" origin "HEAD:refs/heads/${branch}"
+          fi
+          {
+            echo "The apt-bump workflow ran \`mise run deps:apt-pin --group ${GROUP}\`:"
+            echo
+            echo '```text'
+            cat "${RUNNER_TEMP}/changes.txt"
+            echo '```'
+            echo
+            echo "The Ubuntu group moves APT::Snapshot with its pins. The image build proves the new pins install from that snapshot."
+          } > "${RUNNER_TEMP}/body.md"
+          pr="$(gh pr list --head "${branch}" --state open --json number --jq '.[0].number // empty')"
+          if [[ -z "${pr}" ]]; then
+            gh pr create --base main --head "${branch}" --title "${title}" --body-file "${RUNNER_TEMP}/body.md"
+          elif [[ "${push}" == true ]]; then
+            gh pr edit "${pr}" --title "${title}" --body-file "${RUNNER_TEMP}/body.md"
+          fi

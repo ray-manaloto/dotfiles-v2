@@ -181,6 +181,22 @@ owner = "dev"
 group = "dev"
 mode = "0700"
 
+[bootstrap.files."/etc/apt/apt.conf.d/50-snapshot"]
+source = "./assets/container/apt-snapshot.conf"
+group = "root"
+mode = "0644"
+owner = "root"
+phase = "pre-packages"
+
+[bootstrap.files."/etc/apt/apt.conf.d/10-retries"]
+content = """
+Acquire::Retries "5";
+"""
+group = "root"
+mode = "0644"
+owner = "root"
+phase = "pre-packages"
+
 [bootstrap.files."/etc/profile.d/dotfiles-v2-env.sh"]
 source = "./assets/container/dotfiles-v2-env.sh"
 owner = "root"

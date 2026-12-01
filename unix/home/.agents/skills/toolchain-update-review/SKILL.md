@@ -27,7 +27,8 @@ Check every reported category:
 4. **OCI base digests:** `ubuntu:26.10` and `ghcr.io/jdx/mise` in Dockerfile (`docker buildx imagetools inspect` before bumping).
 5. **`hk.pkl`:** preset URL (`ray-manaloto/hk-config`) and `Builtins.pkl` `jdx/hk` tag match `[tools].hk`.
 6. **Native harnesses:** `claude`, `codex`, `agy`, `opencode`, `hermes`, `zcode` (`npm:zcode-app-cli` validated via `zcode doctor --json` in isolated temp `HOME`).
-7. **`kb:outdated`:** check OpenWiki checkout pins in `knowledge-base-v2` (respect any documented write holds such as `tailscale`).
+7. **apt pins and `APT::Snapshot`:** run `mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14`; bump with `mise run deps:apt-pin` (or let the `apt-bump` workflow open the per-group PR). The Ubuntu pins and `assets/container/apt-snapshot.conf` move together (never edit the snapshot ID by hand), and the image build proves the pins install from that snapshot. See `docs/dependency-updates.md` (apt pins).
+8. **`kb:outdated`:** check OpenWiki checkout pins in `knowledge-base-v2` (respect any documented write holds such as `tailscale`).
 
 ## Step 2: Review Changelogs & Smoke-Test Before Applying
 

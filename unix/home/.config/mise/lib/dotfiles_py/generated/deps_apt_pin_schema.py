@@ -22,7 +22,7 @@ class AptArch(StrEnum):
 
 class AptPinStatus(StrEnum):
     """
-    Evaluated status of an apt package pin across target architectures.
+    Evaluated status of an apt package pin across target architectures. `unavailable`: the pinned version is no longer installable (absent from the live index and from the snapshot).
     """
 
     CURRENT = "current"
@@ -30,6 +30,7 @@ class AptPinStatus(StrEnum):
     DRIFTED = "drifted"
     SKEWED = "skewed"
     ERROR = "error"
+    UNAVAILABLE = "unavailable"
 
 
 class AptPinAction(StrEnum):
@@ -56,6 +57,8 @@ class AptPinErrorCode(StrEnum):
     ERR_RESOLVE_FAILED = "ERR_RESOLVE_FAILED"
     ERR_KEY_FINGERPRINT = "ERR_KEY_FINGERPRINT"
     ERR_DOWNGRADE_REFUSED = "ERR_DOWNGRADE_REFUSED"
+    ERR_INDEX_FAILED = "ERR_INDEX_FAILED"
+    ERR_SNAPSHOT_STALE = "ERR_SNAPSHOT_STALE"
     ERR_IO_FAILURE = "ERR_IO_FAILURE"
 
 
@@ -134,6 +137,51 @@ class AptPinArchVersions(BaseModel):
     arm64: StrictStr | None = None
 
 
+class AptPinResolver(StrEnum):
+    """
+    How candidate versions are resolved: `direct` reads and checksum-verifies the Ubuntu and apt.llvm.org indexes; `container` runs apt-cache policy in throwaway containers (cross-check only, never moves the snapshot).
+    """
+
+    DIRECT = "direct"
+    CONTAINER = "container"
+
+
+class AptPinGroup(StrEnum):
+    """
+    Pin group: the apt.llvm.org pins or the Ubuntu archive pins (which move with the APT::Snapshot ID).
+    """
+
+    LLVM = "llvm"
+    UBUNTU = "ubuntu"
+
+
+class AptPinGroupSelector(StrEnum):
+    """
+    Which pin groups a run may change.
+    """
+
+    ALL = "all"
+    LLVM = "llvm"
+    UBUNTU = "ubuntu"
+
+
+class AptPinSnapshot(BaseModel):
+    """
+    The APT::Snapshot ID that serves the Ubuntu pins' indexes (single source of truth: assets/container/apt-snapshot.conf).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    path: Annotated[StrictStr, Field(min_length=1)]
+    current: StrictStr | None = None
+    target: StrictStr | None = None
+    moved: StrictBool = False
+    note: StrictStr | None = None
+
+
 class AptPinItem(BaseModel):
     """
     Single evaluated apt package pin across amd64 and arm64.
@@ -153,6 +201,7 @@ class AptPinItem(BaseModel):
     status: AptPinStatus
     action: AptPinAction
     note: StrictStr | None = None
+    group: AptPinGroup | None = None
 
 
 class AptPinSummary(BaseModel):
@@ -229,3 +278,7 @@ class AptPinResponse(BaseModel):
     """
     errors: list[AptPinErrorEntry]
     returns: list[AptPinReturnEntry]
+    resolver: AptPinResolver = AptPinResolver.DIRECT
+    group: AptPinGroupSelector = AptPinGroupSelector.ALL
+    installable_only: StrictBool = False
+    snapshot: AptPinSnapshot | None = None

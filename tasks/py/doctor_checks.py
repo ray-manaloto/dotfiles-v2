@@ -5562,6 +5562,34 @@ _DEBIAN_EXACT_VERSION_RE = re.compile(
 )
 
 
+def check_apt_snapshot_age(
+    repo_root: Path, now: float | None = None, max_days: int = 7
+) -> tuple[list[str], str]:
+    """Warn when APT::Snapshot is older than `max_days`: a snapshot pin freezes Ubuntu security fixes."""
+    import datetime as dt
+
+    rel = "unix/home/.config/mise/assets/container/apt-snapshot.conf"
+    path = repo_root / rel
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [f"apt-snapshot-age: cannot read {rel}: {exc}"], ""
+    m = re.search(r'^APT::Snapshot\s+"(\d{8}T\d{6}Z)"\s*;', text, re.MULTILINE)
+    if not m:
+        return [
+            f'apt-snapshot-age: {rel} has no APT::Snapshot "<YYYYMMDDTHHMMSSZ>"; line'
+        ], ""
+    stamp = dt.datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.UTC)
+    current = dt.datetime.fromtimestamp(now if now is not None else time.time(), dt.UTC)
+    age = (current - stamp).days
+    if age > max_days:
+        return [
+            f"apt-snapshot-age: APT::Snapshot {m.group(1)} is {age} days old (> {max_days}); "
+            "Ubuntu security fixes are frozen until `mise run deps:apt-pin` moves it"
+        ], ""
+    return [], f"APT::Snapshot {m.group(1)} is {age} days old (<= {max_days})"
+
+
 def check_cpp26_core(repo_root: Path) -> list[str]:
     """Verify container C++26 config, Dockerfile layers, cache routing, and runtime flags."""
     errors: list[str] = []
@@ -5699,12 +5727,14 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "/etc/apt/apt.conf.d/40-apt-cache-routes",
             'Acquire::https::Proxy "DIRECT";',
             "http://HTTPS///apt.llvm.org/",
+            'Acquire::Snapshots::URI::Origin::Ubuntu "http://HTTPS///snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";',
+            "Acquire::Snapshots::URI::Host::security.ubuntu.com",
         ):
             if needle not in cache_txt:
                 errors.append(
                     f"cpp26-core: config.ubuntu-cache.toml missing {needle!r}"
                 )
-        for banned in ('Acquire::By-Hash "no"', "APT::Snapshot"):
+        for banned in ('Acquire::By-Hash "no"', 'APT::Snapshot "'):
             if banned in cache_txt:
                 errors.append(
                     f"cpp26-core: config.ubuntu-cache.toml must not set {banned!r}"
@@ -5787,6 +5817,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins")
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
+    sub.add_parser("apt-snapshot-age")
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
@@ -5991,13 +6022,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)
-    if args.cmd in ("reviewer-plugins-auth", "main-checkout-plan-pin"):
+    if args.cmd in (
+        "reviewer-plugins-auth",
+        "main-checkout-plan-pin",
+        "apt-snapshot-age",
+    ):
         # Warn-only (like roadmap-drift): exit 0 so a host-auth or stale-pin note never fails doctor.
-        warn_check = (
-            check_reviewer_plugins_auth
-            if args.cmd == "reviewer-plugins-auth"
-            else check_main_checkout_plan_pin
-        )
+        warn_check = {
+            "reviewer-plugins-auth": check_reviewer_plugins_auth,
+            "main-checkout-plan-pin": check_main_checkout_plan_pin,
+            "apt-snapshot-age": check_apt_snapshot_age,
+        }[args.cmd]
         warnings, msg = warn_check(repo_root)
         for warning in warnings:
             sys.stdout.write(f"WARN  {warning}\n")

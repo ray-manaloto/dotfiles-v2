@@ -579,6 +579,14 @@ run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
 
+# Warn-only: a snapshot pin freezes Ubuntu security fixes until the date moves (the daily apt-bump
+# workflow fails its --check after 14 days; this warns after 7).
+[doctor.checks.apt-snapshot-age]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): APT::Snapshot in assets/container/apt-snapshot.conf is not older than 7 days"
+run = "python3 -I -B tasks/py/doctor_checks.py apt-snapshot-age"
+timeout = "30s"
+hint = "Run `mise run deps:apt-pin` (the apt-bump workflow opens the PR) to move the snapshot with the Ubuntu pins. Details: `mise run doctor:explain apt-snapshot-age`."
+
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"

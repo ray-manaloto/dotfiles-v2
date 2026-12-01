@@ -130,20 +130,46 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   entries bypass the 1-hour wait).
 - **Ubuntu archive (`stonking`)**: Renovate skips Ubuntu archive lookups while
   [renovatebot/renovate#48216](https://github.com/renovatebot/renovate/pull/48216)
-  (SHA512 `InRelease` support) is open. Until `#48216` ships in the Renovate
-  release in use, **`mise run deps:apt-pin`** (run on demand today, and intended
-  to be invoked by the external scheduled update pipeline tracked in the
-  `update-egm` plan) is the bump path.
+  (SHA512 `InRelease` support) is open, so **`mise run deps:apt-pin`** is the bump
+  path, run daily by the [`apt-bump`](../.github/workflows/apt-bump.yml) workflow
+  (`check` job plus one bump pull request per group, `llvm` and `ubuntu`).
   Once `#48216` ships, remove the Ubuntu-disabled `packageRules` entry in
-  [`.github/renovate.json5`](../.github/renovate.json5) so Renovate bumps
-  Ubuntu archive pins automatically too.
-- **How `deps:apt-pin` works**: it reads the pinned `ubuntu:26.10@sha256:...`
-  image from [`docker/ubuntu/Dockerfile`](../docker/ubuntu/Dockerfile), verifies
-  any declared `[bootstrap.apt.sources.*]` keys by OpenPGP fingerprint, resolves
-  `apt-cache policy` candidates inside throwaway `-e container=docker`
-  containers for both `amd64` and `arm64` (probing `acu-trial` on `pc:3142`
-  first when reachable), and rewrites exact pins atomically in
-  `config.container*.toml` (`mise` does not lock `[bootstrap.packages]`).
+  [`.github/renovate.json5`](../.github/renovate.json5) so Renovate can bump
+  Ubuntu archive pins too.
+- **How `deps:apt-pin` works (direct resolver, the default)**: it reads the
+  `InRelease` and `Packages.xz` indexes of the Ubuntu archive (`stonking`,
+  `-updates`, `-security`; `main` and `universe`) and of `apt.llvm.org`, for both
+  `amd64` and `arm64`, over https only. Every index is verified against the
+  `InRelease` checksum (SHA512 for Ubuntu, SHA256 for llvm) and size. It picks
+  the newest version by dpkg ordering, never moves a pin backwards (unless
+  `--allow-downgrade`), and rewrites only the pin versions. A group with any
+  refusal changes nothing, and an unreadable source refuses only its own group.
+  `--group llvm|ubuntu` limits a run to one group; `--indexes <dir>` reads
+  `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors).
+  `--resolver container` keeps the older path (`apt-cache policy` inside
+  throwaway `-e container=docker` containers); it never moves the snapshot.
+- **`APT::Snapshot` is the single source of truth**: the snapshot ID lives only in
+  [`apt-snapshot.conf`](../unix/home/.config/mise/assets/container/apt-snapshot.conf),
+  applied to `/etc/apt/apt.conf.d/50-snapshot` by `mise bootstrap` in both image
+  phases, and apt fetches the Ubuntu pins from `https://snapshot.ubuntu.com/ubuntu/<id>/`.
+  A full, unfiltered `deps:apt-pin` run that changes at least one Ubuntu pin moves
+  the ID forward, in the same commit, to the newest Ubuntu release file `Date` it
+  read the new pins from. It never moves backwards, and a partial or llvm-only run
+  never moves it. `--check` judges Ubuntu pins against the snapshot that serves
+  them and reports `unavailable` when a pinned version is not in it
+  (`--fail-on gone` fails only on that). With `DOTFILES_APT_CACHE`,
+  `config.ubuntu-cache.toml` remaps the snapshot hosts through
+  `http://HTTPS///snapshot.ubuntu.com/...` (never the ID itself), and the image
+  normalizes back to https at the end of the build.
+- **Stale snapshots never pass silently**: a snapshot pin freezes Ubuntu security
+  fixes until the date moves. The warn-only `apt-snapshot-age` doctor check warns
+  after 7 days, and `deps:apt-pin --check --max-snapshot-age <days>` (used by the
+  `apt-bump` check job with `APT_SNAPSHOT_MAX_AGE_DAYS`, default 14) fails.
+- **`apt-bump` credentials**: the bump jobs run in the `apt-bump` environment
+  (deployment branches: `main` only) and read the variable `APT_BUMP_CLIENT_ID`
+  and the secret `APT_BUMP_PRIVATE_KEY`. A missing value fails the job with an
+  `::error::` annotation instead of skipping. The pull requests are not
+  auto-merged; they ship through the usual review path.
 - **Per-arch skew & exact-pin guard**: matching candidates across both arches
   stay `"apt:<pkg>" = "<ver>"`; packages whose candidate differs by arch split
   into `"apt:<pkg>:amd64" = { version = "...", os = "linux/x64" }` and
@@ -156,7 +182,9 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 mise run deps:apt-pin --check              # exit non-zero on drift or non-exact pins
 mise run deps:apt-pin                      # update pins in place across amd64 & arm64
 mise run deps:apt-pin --file config.container.toml --package curl --json
-mise run deps:apt-pin --no-cache           # bypass pc:3142 acu-trial cache
+mise run deps:apt-pin --group ubuntu      # one group; moves APT::Snapshot with the Ubuntu pins
+mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14  # what the daily workflow runs
+mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass pc:3142 cache
 ```
 
 ## Verify locally
