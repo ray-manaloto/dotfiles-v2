@@ -1,7 +1,12 @@
-"""gate:slot acquire, wait, release, status and reap-dead, with a temp slot dir and a stubbed load average."""
+"""gate:slot facade: lane choice by load, kernel-held lanes, status, nested admission, fail-closed paths and cancel drain.
+
+Every test uses a temp lock dir and a stubbed load; none touches the real slot dir.
+"""
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import shlex
 import signal
@@ -11,192 +16,481 @@ import time
 from pathlib import Path
 
 import pytest
+from tasks_py_loader import load_module
 
-SCRIPT = Path(__file__).resolve().parents[1] / "tasks/gate/slot"
+ROOT = Path(__file__).resolve().parents[1]
+PY = ROOT / "tasks/py/gate_slot.py"
+WRAPPER = ROOT / "tasks/gate/slot"
+PROBE = ROOT / "tests/gate_slot_kill_probe.py"
+MKDIR_FIXTURE = ROOT / "tests/fixtures/gate-slot-mkdir-v1/slot.txt"
+GATE = [sys.executable, "-I", "-B", str(PY)]
 
 
-def env_for(slots: Path, load: int, **usage: str) -> dict[str, str]:
+def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("usage_", "DOTFILES_GATE"))
+        if not k.startswith(("usage_", "DOTFILES_GATE", "PLAN_ID"))
     }
     env.update(
         DOTFILES_GATE_SLOTS_DIR=str(slots),
         DOTFILES_GATE_LOAD=str(load),
-        DOTFILES_GATE_POLL="1",
+        DOTFILES_GATE_POLL="0.1",
     )
-    env.update({f"usage_{k}": v for k, v in usage.items()})
+    env.update(extra)
     return env
 
 
-def start(slots: Path, load: int, *cmd: str, **usage: str) -> subprocess.Popen[str]:
-    return subprocess.Popen(
-        ["bash", str(SCRIPT)],
-        env=env_for(slots, load, cmd=shlex.join(cmd), who="tester", **usage),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-
-
-def run(
-    slots: Path, load: int, *cmd: str, **usage: str
+def gate(
+    slots: Path, load: float | str, *args: str, **extra: str
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(SCRIPT)],
-        env=env_for(slots, load, **({"cmd": shlex.join(cmd)} if cmd else {}), **usage),
+        [*GATE, *args],
+        env=env_for(slots, load, **extra),
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
 
 
-def wait_for(path: Path, timeout: float = 15) -> None:
+def spawn(
+    slots: Path, load: float | str, *args: str, **extra: str
+) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [*GATE, *args],
+        env=env_for(slots, load, **extra),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+
+
+def busy(path: Path) -> bool:
+    """Independent kernel probe of one lane file."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def wait_for(predicate, what: str, timeout: float = 15) -> None:
     deadline = time.monotonic() + timeout
-    while not path.exists():
-        assert time.monotonic() < deadline, f"{path} never appeared"
+    while not predicate():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
         time.sleep(0.05)
 
 
-def test_runs_command_and_releases_slot(tmp_path: Path) -> None:
+def hold_lane(slots: Path, lane: str) -> int:
+    """Take a lane as an unrelated holder (no label); the caller closes the fd to release it."""
+    slots.mkdir(parents=True, exist_ok=True)
+    fd = os.open(slots / f"{lane}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def test_runs_command_propagates_exit_and_frees_lane(tmp_path: Path) -> None:
     slots = tmp_path / "slots"
-    res = run(slots, 5, "bash", "-c", f"cat {slots}/s1/owner; exit 7")
+    res = gate(slots, 5, "--", "sh", "-c", "exit 7")
     assert res.returncode == 7
-    assert "who=" in res.stdout and "pid=" in res.stdout and "token=" in res.stdout
-    assert not (slots / "s1").exists()
+    assert not busy(slots / "s1.lock")
+
+
+def test_gate_process_itself_holds_the_lane(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    out = tmp_path / "out"
+    res = gate(
+        slots,
+        5,
+        "--label",
+        "me",
+        "--",
+        "sh",
+        "-c",
+        f"echo $$ > {out}; cat {slots}/s1.lock >> {out}",
+    )
+    assert res.returncode == 0
+    pid, label = out.read_text().split("\n", 1)
+    assert (
+        f"pid={pid} who=me " in label
+    )  # no wrapper: the labelled pid is the gate's own pid
+
+
+@pytest.mark.parametrize(("load", "lane"), [(10, "s1"), (45, "s1"), (59.9, "s1")])
+def test_first_eligible_lane_is_s1(tmp_path: Path, load: float, lane: str) -> None:
+    slots = tmp_path / "slots"
+    res = gate(slots, load, "--", "sh", "-c", f"ls {slots}")
+    assert res.stdout.split() == [f"{lane}.lock"]
 
 
 @pytest.mark.parametrize(
-    ("load", "slot"), [(59, "s1"), (45, "s1"), (25, "s1"), (10, "s1")]
+    ("load", "held", "expected"),
+    [
+        (25, ["s1"], "s2"),
+        (10, ["s1", "s2"], "s3"),
+        (45, ["s1"], None),
+        (25, ["s1", "s2"], None),
+        (60, [], None),
+    ],
 )
-def test_picks_first_free_slot_by_load(tmp_path: Path, load: int, slot: str) -> None:
-    slots = tmp_path / "slots"
-    res = run(slots, load, "bash", "-c", f"ls {slots}")
-    assert res.stdout.split() == [slot]
-
-
-def test_high_load_waits_then_times_out_without_running(tmp_path: Path) -> None:
-    slots = tmp_path / "slots"
-    marker = tmp_path / "ran"
-    res = run(slots, 80, "touch", str(marker), timeout="2")
-    assert res.returncode == 75
-    assert not marker.exists()
-
-
-def test_never_touches_a_foreign_slot(tmp_path: Path) -> None:
-    slots = tmp_path / "slots"
-    foreign = slots / "s1"
-    foreign.mkdir(parents=True)
-    (foreign / "owner").write_text(
-        "token=foreign\npid=1\nwho=other\nstarted=1\ncmd=x\n"
-    )
-    # Only s1 is eligible at load 50; it is taken, so we time out and the foreign slot stays intact.
-    res = run(slots, 50, "true", timeout="2")
-    assert res.returncode == 75
-    assert (foreign / "owner").read_text().startswith("token=foreign")
-    # At load 25 s2 is eligible; the foreign s1 is still untouched afterwards.
-    res = run(slots, 25, "true")
-    assert res.returncode == 0
-    assert (foreign / "owner").exists()
-
-
-def test_ownerless_slot_is_never_removed(tmp_path: Path) -> None:
-    slots = tmp_path / "slots"
-    (slots / "s1").mkdir(parents=True)
-    assert run(slots, 50, "true", timeout="2").returncode == 75
-    assert run(slots, 0, reap_dead="true").returncode == 0
-    assert (slots / "s1").is_dir()
-    assert "ownerless" in run(slots, 0, status="true").stdout
-
-
-def test_two_concurrent_acquirers_get_distinct_slots(tmp_path: Path) -> None:
-    slots = tmp_path / "slots"
-    gate = tmp_path / "gate"
-    holders = [
-        start(slots, 5, "bash", "-c", f"while [ ! -e {gate} ]; do sleep 0.05; done")
-        for _ in range(3)
-    ]
-    try:
-        deadline = time.monotonic() + 15
-        while len([p for p in slots.glob("s*/owner")]) < 2:
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
-        held = sorted(p.parent.name for p in slots.glob("s*/owner"))
-        assert len(set(held)) == len(held)
-    finally:
-        gate.write_text("go")
-        for p in holders:
-            p.communicate(timeout=30)
-    assert not list(slots.glob("s*"))
-
-
-def test_waiter_gets_slot_after_release(tmp_path: Path) -> None:
-    slots = tmp_path / "slots"
-    gate = tmp_path / "gate"
-    # Load 50 admits only s1.
-    first = start(
-        slots, 50, "bash", "-c", f"while [ ! -e {gate} ]; do sleep 0.05; done"
-    )
-    wait_for(slots / "s1/owner")
-    second = start(slots, 50, "echo", "second-ran")
-    time.sleep(1.5)
-    assert second.poll() is None
-    assert (slots / "s1/owner").read_text().count("token=") == 1
-    gate.write_text("go")
-    out, _ = second.communicate(timeout=30)
-    first.communicate(timeout=30)
-    assert "second-ran" in out
-    assert not (slots / "s1").exists()
-
-
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
-def test_signal_releases_slot_and_stops_child(
-    tmp_path: Path, sig: signal.Signals
+def test_lane_eligibility_by_load(
+    tmp_path: Path, load: float, held: list[str], expected: str | None
 ) -> None:
     slots = tmp_path / "slots"
-    proc = start(slots, 5, "sleep", "300")
-    wait_for(slots / "s1/owner")
-    proc.send_signal(sig)
-    proc.communicate(timeout=30)
-    assert not (slots / "s1").exists()
-
-
-def test_does_not_release_a_slot_that_changed_hands(tmp_path: Path) -> None:
-    slots = tmp_path / "slots"
-    owner = slots / "s1/owner"
-    script = f"printf 'token=other\\npid=1\\nwho=x\\nstarted=1\\ncmd=y\\n' > {owner}"
-    res = run(slots, 5, "bash", "-c", script)
-    assert res.returncode == 0
-    assert owner.read_text().startswith("token=other")
-
-
-def test_status_and_reap_dead(tmp_path: Path) -> None:
-    slots = tmp_path / "slots"
-    dead = subprocess.Popen([sys.executable, "-c", "pass"])
-    dead.wait()
-    (slots / "s1").mkdir(parents=True)
-    (slots / "s1/owner").write_text(
-        f"token=t\npid={dead.pid}\nwho=ghost\nstarted=1\ncmd=gate\n"
-    )
-    live = start(
-        slots, 25, "sleep", "300"
-    )  # takes s2 because s1 is held and load 25 < 30
+    fds = [hold_lane(slots, lane) for lane in held]
     try:
-        wait_for(slots / "s2/owner")
-        status = run(slots, 25, status="true").stdout
-        assert "s1" in status and "DEAD" in status and "ghost" in status
-        assert "s2" in status and "alive" in status and "tester" in status
-        assert "s3" in status and "free" in status
-        reaped = run(slots, 25, reap_dead="true").stdout
-        assert "reaped" in reaped and "s1" in reaped and "ghost" in reaped
-        assert not (slots / "s1").exists()
-        assert (slots / "s2/owner").exists()
+        marker = tmp_path / "ran"
+        res = gate(
+            slots,
+            load,
+            "--timeout",
+            "1",
+            "--",
+            "sh",
+            "-c",
+            f"echo $DOTFILES_GATE_HELD > {marker}",
+        )
+        if expected is None:
+            assert res.returncode == 75
+            assert not marker.exists()
+        else:
+            assert res.returncode == 0
+            assert marker.read_text().startswith(f"{expected}:")
     finally:
-        live.terminate()
-        live.communicate(timeout=30)
-    assert not (slots / "s2").exists()
+        for fd in fds:
+            os.close(fd)
 
 
-def test_requires_a_command(tmp_path: Path) -> None:
-    assert run(tmp_path / "slots", 5).returncode == 2
+def test_waiter_runs_after_holder_exits(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    holder = spawn(slots, 45, "--", "sleep", "1")
+    wait_for(lambda: busy(slots / "s1.lock"), "holder lane")
+    res = gate(slots, 45, "--timeout", "30", "--", "true")
+    assert res.returncode == 0
+    holder.wait(timeout=10)
+
+
+def test_concurrent_gates_never_overlap_on_one_lane(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    log = tmp_path / "log"
+    body = f"echo start >> {log}; sleep 0.3; echo end >> {log}"
+    procs = [spawn(slots, 45, "--", "sh", "-c", body) for _ in range(4)]
+    for proc in procs:
+        assert proc.wait(timeout=60) == 0
+    assert log.read_text().split() == ["start", "end"] * 4
+
+
+def test_sigkill_of_holder_frees_lane_immediately(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    holder = spawn(slots, 45, "--", "sleep", "60")
+    wait_for(lambda: busy(slots / "s1.lock"), "holder lane")
+    os.killpg(holder.pid, signal.SIGKILL)
+    holder.wait(timeout=10)
+    assert gate(slots, 45, "--timeout", "5", "--", "true").returncode == 0
+
+
+def test_lane_stays_busy_while_a_child_of_the_killed_gate_lives(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    pidfile = tmp_path / "child.pid"
+    holder = spawn(slots, 45, "--", "sh", "-c", f"sleep 60 & echo $! > {pidfile}; wait")
+    wait_for(
+        lambda: pidfile.exists() and pidfile.read_text().strip() != "", "child pid"
+    )
+    child = int(pidfile.read_text())
+    try:
+        holder.kill()
+        holder.wait(timeout=10)
+        assert gate(slots, 45, "--timeout", "1", "--", "true").returncode == 75
+        os.kill(child, signal.SIGKILL)
+        assert gate(slots, 45, "--timeout", "10", "--", "true").returncode == 0
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
+
+
+def test_status_free_and_creates_nothing(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    res = gate(slots, 5, "--status")
+    assert res.returncode == 0
+    assert [line.split(":")[1].strip() for line in res.stdout.splitlines()[1:]] == [
+        "free"
+    ] * 3
+    assert list(slots.iterdir()) == []
+
+
+def test_status_reports_label_unlabelled_and_ignores_stale_label(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    holder = spawn(slots, 45, "--label", "agent-x", "--", "sleep", "60")
+    wait_for(
+        lambda: busy(slots / "s1.lock") and (slots / "s1.lock").stat().st_size > 0,
+        "label",
+    )
+    fd = hold_lane(slots, "s2")  # busy, but no label
+    (slots / "s3.lock").write_text("pid=1 who=stale-ghost\n")  # label on a free lane
+    try:
+        out = gate(slots, 5, "--status").stdout
+        assert "agent-x" in out.split("s1")[1].split("s2")[0]
+        assert "held, owner unknown" in out.split("s2")[1].split("s3")[0]
+        s3 = out.split("s3")[1]
+        assert "free" in s3 and "stale-ghost" not in out
+    finally:
+        os.close(fd)
+        os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait(timeout=10)
+
+
+def test_nested_call_with_open_lane_fd_is_admitted_without_a_second_lane(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    res = gate(
+        slots,
+        45,
+        "--timeout",
+        "3",
+        "--",
+        *GATE,
+        "--timeout",
+        "3",
+        "--",
+        "sh",
+        "-c",
+        f"ls {slots}",
+    )
+    assert res.returncode == 0
+    assert res.stdout.split() == ["s1.lock"]
+
+
+def test_marker_alone_never_admits(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    fd = hold_lane(slots, "s1")
+    try:
+        res = gate(slots, 45, "--timeout", "1", "--", "true", DOTFILES_GATE_HELD="s1:9")
+        assert res.returncode == 75
+        assert "stale DOTFILES_GATE_HELD" in res.stderr
+    finally:
+        os.close(fd)
+
+
+def test_marker_with_fd_on_wrong_inode_is_rejected(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    other = tmp_path / "unrelated"
+    other.write_text("x")
+    holder_fd = hold_lane(slots, "s1")
+    fd = os.open(other, os.O_RDONLY)
+    try:
+        res = subprocess.run(
+            [*GATE, "--timeout", "1", "--", "true"],
+            env=env_for(slots, 45, DOTFILES_GATE_HELD=f"s1:{fd}"),
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert res.returncode == 75
+    finally:
+        os.close(fd)
+        os.close(holder_fd)
+
+
+def test_marker_with_fd_on_lane_inode_but_lock_held_elsewhere_is_rejected(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    holder_fd = hold_lane(slots, "s1")
+    mine = os.open(
+        slots / "s1.lock", os.O_RDWR
+    )  # same inode, but a different open file description
+    try:
+        res = subprocess.run(
+            [*GATE, "--timeout", "1", "--", "true"],
+            env=env_for(slots, 45, DOTFILES_GATE_HELD=f"s1:{mine}"),
+            pass_fds=(mine,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert res.returncode == 75
+    finally:
+        os.close(mine)
+        os.close(holder_fd)
+
+
+def test_timeout_does_not_run_the_command(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    fd = hold_lane(slots, "s1")
+    try:
+        marker = tmp_path / "ran"
+        start = time.monotonic()
+        res = gate(slots, 45, "--timeout", "1", "--", "sh", "-c", f"touch {marker}")
+        assert res.returncode == 75 and not marker.exists()
+        assert time.monotonic() - start < 8
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("stub", ["garbage", "nan", "inf", "-1"])
+def test_unreadable_load_fails_closed(tmp_path: Path, stub: str) -> None:
+    res = gate(tmp_path / "slots", stub, "--", "true")
+    assert res.returncode == 70
+    assert "refusing to run ungated" in res.stderr
+
+
+def test_inaccessible_lock_dir_fails_closed(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    res = gate(blocker / "slots", 5, "--", "true")
+    assert res.returncode == 70
+
+
+def test_missing_default_dir_is_never_created(tmp_path: Path) -> None:
+    env = {
+        k: v for k, v in env_for(tmp_path, 5).items() if k != "DOTFILES_GATE_SLOTS_DIR"
+    }
+    env["HOME"] = str(tmp_path)
+    res = subprocess.run(
+        [*GATE, "--", "true"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert res.returncode == 70
+    assert not (tmp_path / "dev").exists()
+
+
+def test_flock_error_other_than_busy_fails_closed(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    (
+        slots / "s1.lock"
+    ).mkdir()  # a directory where the lane file belongs: open(O_RDWR) fails
+    res = gate(slots, 5, "--timeout", "1", "--", "true")
+    assert res.returncode == 70
+
+
+def test_command_not_found_exits_127_before_taking_a_lane(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    res = gate(slots, 5, "--", "no-such-command-gate-slot")
+    assert res.returncode == 127
+    assert not (slots / "s1.lock").exists()
+
+
+def test_label_is_one_clean_line(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    res = gate(slots, 5, "--label", "a\nb\x1b[31m", "--", "cat", str(slots / "s1.lock"))
+    assert res.returncode == 0
+    assert len(res.stdout.strip().splitlines()) == 1 and "\x1b" not in res.stdout
+
+
+def test_load_rechecked_after_acquire_and_ineligible_lane_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("gate_slot")
+    loads = iter(
+        [10.0, 70.0]
+    )  # eligible for the first attempt, ineligible at the recheck, then stays high
+    monkeypatch.setattr(mod, "read_load", lambda: next(loads, 70.0))
+    base = tmp_path / "slots"
+    base.mkdir()
+    with pytest.raises(SystemExit) as exc:
+        mod.acquire(base, time.monotonic() + 0.3, 0.05)
+    assert exc.value.code == 75
+    assert not busy(
+        base / "s1.lock"
+    )  # the ineligible lane was given back, never held while waiting
+
+
+def test_wrapper_maps_usage_variables(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    out = tmp_path / "out"
+    cmd = shlex.join(
+        ["sh", "-c", f'printf \'%s|%s\' "$1" "$2" > {out}', "x", "a b", "it's"]
+    )
+    env = env_for(slots, 5, usage_cmd=cmd, usage_label="wrapped", usage_timeout="5")
+    res = subprocess.run(
+        ["bash", str(WRAPPER)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert out.read_text() == "a b|it's"
+    status = subprocess.run(
+        ["bash", str(WRAPPER)],
+        env=env_for(slots, 5, usage_status="true"),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert status.returncode == 0 and "slots dir:" in status.stdout
+
+
+def test_sigterm_reaches_the_gate_and_lane_frees_only_after_the_family_drains(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    ready = tmp_path / "ready"
+    family = (
+        "import os, signal, subprocess, sys, time\n"
+        "kids = [subprocess.Popen(['sleep', '60']) for _ in range(2)]\n"
+        "def drain(*_):\n"
+        "    for k in kids: k.terminate()\n"
+        "    for k in kids: k.wait()\n"
+        "    time.sleep(0.5)\n"
+        "    sys.exit(143)\n"
+        "signal.signal(signal.SIGTERM, drain)\n"
+        f"open({str(ready)!r}, 'w').write('1')\n"
+        "time.sleep(60)\n"
+    )
+    holder = spawn(slots, 45, "--", sys.executable, "-c", family)
+    wait_for(ready.exists, "family start")
+    lane = slots / "s1.lock"
+    holder.send_signal(
+        signal.SIGTERM
+    )  # to the gate process itself: nothing sits between it and the launcher
+    time.sleep(0.2)
+    assert busy(lane), "lane freed before the gate family finished draining"
+    assert holder.wait(timeout=15) == 143
+    assert not busy(lane)
+
+
+def test_kill_probe_is_green_on_the_flock_facade() -> None:
+    res = subprocess.run(
+        [sys.executable, "-I", "-B", str(PROBE)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_kill_probe_is_red_on_the_old_mkdir_design() -> None:
+    res = subprocess.run(
+        [sys.executable, "-I", "-B", str(PROBE), "--impl", str(MKDIR_FIXTURE)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert res.returncode == 1, (
+        "the probe must still fail on the mkdir design it replaced"
+    )
