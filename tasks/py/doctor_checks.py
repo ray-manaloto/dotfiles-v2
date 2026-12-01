@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import fnmatch
 import hashlib
 import http.client
@@ -408,6 +409,82 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                             f"Unreferenced npm lock directory in locks/: {ver_dir.resolve(strict=False).relative_to(resolved_root)}"
                         )
     return errors
+
+
+def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
+    """Regenerate mise.lock with `mise lock --global` in an isolated scratch copy and require no diff.
+
+    `mise lock --check` accepts any entry order, but `mise install` and `mise lock` rewrite
+    multi-version tools (two `python` requests) in mise's canonical order, so a committed lock in
+    another order turns into an uncommitted rewrite on every host sync.
+    """
+    cfg_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    lock_path = cfg_dir / "mise.lock"
+    if not lock_path.is_file():
+        return ["mise-lock-fresh: unix/home/.config/mise/mise.lock is missing"]
+    with tempfile.TemporaryDirectory(prefix="mise-lock-fresh-") as tmp:
+        root = Path(tmp)
+        for sub in ("home", "data", "cache", "state"):
+            (root / sub).mkdir()
+        scratch = root / "cfg"
+        shutil.copytree(cfg_dir, scratch, symlinks=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MISE_")}
+        env.update(
+            HOME=str(root / "home"),
+            XDG_CONFIG_HOME=str(root / "home" / ".config"),
+            XDG_DATA_HOME=str(root / "home" / ".local" / "share"),
+            XDG_CACHE_HOME=str(root / "home" / ".cache"),
+            XDG_STATE_HOME=str(root / "home" / ".local" / "state"),
+            MISE_DATA_DIR=str(root / "data"),
+            MISE_CACHE_DIR=str(root / "cache"),
+            MISE_STATE_DIR=str(root / "state"),
+            MISE_CONFIG_DIR=str(scratch),
+            MISE_GLOBAL_CONFIG_FILE=str(scratch / "config.toml"),
+            MISE_TRUSTED_CONFIG_PATHS=str(scratch),
+            MISE_YES="1",
+            MISE_AUTO_INSTALL="0",
+            MISE_NOT_FOUND_AUTO_INSTALL="0",
+        )
+        try:
+            proc = subprocess.run(
+                [mise_bin, "lock", "--global"],
+                cwd=scratch,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+            return [f"mise-lock-fresh: cannot run `mise lock --global`: {exc}"]
+        if proc.returncode != 0:
+            tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
+            return [
+                f"mise-lock-fresh: `mise lock --global` exited {proc.returncode}:\n{tail}"
+            ]
+        fresh = (scratch / "mise.lock").read_text(encoding="utf-8")
+    committed = lock_path.read_text(encoding="utf-8")
+    if fresh == committed:
+        return []
+    diff = list(
+        difflib.unified_diff(
+            committed.splitlines(),
+            fresh.splitlines(),
+            "committed mise.lock",
+            "fresh mise lock",
+            lineterm="",
+            n=1,
+        )
+    )
+    shown = "\n".join(diff[:40])
+    more = f"\n... {len(diff) - 40} more diff lines" if len(diff) > 40 else ""
+    return [
+        "mise-lock-fresh: committed mise.lock differs from an isolated `mise lock --global` "
+        "(mise would rewrite it on the next install/sync); regenerate it with "
+        "`MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global`:\n"
+        f"{shown}{more}"
+    ]
 
 
 def _is_dotfiles_v2_mise_cutover(
@@ -5780,6 +5857,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("no-project-tools")
     sub.add_parser("packslip-mise-pin")
     sub.add_parser("mise-lock-integrity")
+    sub.add_parser("mise-lock-fresh")
     p_host = sub.add_parser("host-option-a")
     p_host.add_argument("--strict-host", action="store_true")
     sub.add_parser("mise-doctor-clean")
@@ -5849,6 +5927,12 @@ def main(argv: list[str] | None = None) -> int:
             "mise-lock-integrity",
             check_mise_lock_integrity(repo_root),
             "mise.lock and locks/ match config.toml across all platforms",
+        )
+    if args.cmd == "mise-lock-fresh":
+        return _report(
+            "mise-lock-fresh",
+            check_mise_lock_fresh(repo_root),
+            "isolated `mise lock --global` leaves mise.lock unchanged",
         )
     if args.cmd == "host-option-a":
         errs, msg = check_host_option_a(repo_root, strict_host=args.strict_host)

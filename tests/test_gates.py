@@ -4177,3 +4177,35 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "shipkit >= 0.1.2" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
+
+
+def _fake_mise_lock(tmp_path, written: str):
+    """Stand-in `mise`: `lock --global` rewrites mise.lock in its cwd with `written`."""
+    fake = tmp_path / "fake-mise"
+    fake.write_text(
+        f"#!/bin/sh\nprintf '%s' '{written}' > mise.lock\n", encoding="utf-8"
+    )
+    fake.chmod(0o755)
+    return str(fake)
+
+
+@pytest.mark.parametrize(
+    ("written", "expect_red"),
+    [('[[tools.a]]\nversion = "1"\n', False), ('[[tools.b]]\nversion = "1"\n', True)],
+)
+def test_mise_lock_fresh_flags_a_lock_mise_would_rewrite(
+    tmp_path, written, expect_red
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "repo" / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text(
+        '[[tools.a]]\nversion = "1"\n', encoding="utf-8"
+    )
+    errors = doc_mod.check_mise_lock_fresh(
+        tmp_path / "repo", _fake_mise_lock(tmp_path, written)
+    )
+    assert bool(errors) is expect_red, errors
+    if expect_red:
+        assert "differs from an isolated `mise lock --global`" in errors[0]
