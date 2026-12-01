@@ -30,6 +30,19 @@ bootstrap_phase2() {
 	local -a dcmd=("$@")
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${name}" /bin/bash -euo pipefail -c '
+		# mise-floor-guard:begin
+		# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
+		mise_floor_guard() {
+		  local need have
+		  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2)"
+		  have="$("$1" --version | awk "{print \$1}")"
+		  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
+		    echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
+		    exit 5
+		  fi
+		}
+		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml container:up
+		# mise-floor-guard:end
 		if [ -e /home/dev/.config/mise ] && [ ! -L /home/dev/.config/mise ]; then
 			rm -rf /home/dev/.config/mise
 		fi

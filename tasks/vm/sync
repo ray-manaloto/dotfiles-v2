@@ -71,6 +71,19 @@ if git -C "${co}" show-ref --verify --quiet "refs/heads/${REF}" </dev/null \
 fi
 # --no-overwrite-ignore: an ignored guest-local file at a newly tracked path aborts instead of vanishing.
 git -C "${co}" checkout -q --no-overwrite-ignore -B "${REF}" "origin/${REF}"
+# mise-floor-guard:begin
+# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
+mise_floor_guard() {
+  local need have
+  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2)"
+  have="$("$1" --version | awk "{print \$1}")"
+  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
+    echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
+    exit 5
+  fi
+}
+mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up
+# mise-floor-guard:end
 if [[ -e "${HOME}/.config/mise" && ! -L "${HOME}/.config/mise" ]]; then
   rm -rf "${HOME}/.config/mise"
 fi

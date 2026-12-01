@@ -58,6 +58,19 @@ else
 	mkdir -p "$HOME/dev"
 	git clone "$repo" "$checkout" </dev/null
 fi
+# mise-floor-guard:begin
+# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
+mise_floor_guard() {
+  local need have
+  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2)"
+  have="$("$1" --version | awk "{print \$1}")"
+  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
+    echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
+    exit 5
+  fi
+}
+mise_floor_guard /usr/local/bin/mise "$checkout/unix/home/.config/mise/config.toml" pc:up
+# mise-floor-guard:end
 target="$checkout/unix/home/.config/mise"
 [[ -f "$target/config.pc.toml" && -x /usr/local/bin/mise ]]
 install -d -m 0700 "$HOME/.config/fnox"
