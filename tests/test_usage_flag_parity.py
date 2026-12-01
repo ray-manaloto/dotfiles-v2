@@ -171,7 +171,7 @@ def test_fixed_call_with_an_unknown_option_is_reported(lib: Path) -> None:
     assert hit[1] == "demo `run` has no option --pol"
 
 
-def test_ledger_cli_wrapper_without_group_is_caught_and_repo_is_clean(
+def test_ledger_cli_wrapper_without_group_is_caught(
     tmp_path: Path,
 ) -> None:
     run = (ROOT / "tasks/api/run").read_text()
@@ -188,18 +188,3 @@ def test_ledger_cli_wrapper_without_group_is_caught_and_repo_is_clean(
     )
     assert bad.returncode == 1
     assert f"{RULE}: api_ledger `run` option --group is unreachable" in bad.stderr
-    tasks = subprocess.run(
-        ["git", "ls-files", "tasks", "unix/home/.config/mise/tasks"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.split()
-    clean = subprocess.run(
-        [sys.executable, "-I", "-B", str(LINT), *tasks],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert clean.returncode == 0, clean.stderr

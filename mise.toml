@@ -84,6 +84,15 @@ exec repotools privacy-scan --patterns="$PRIVATE_PATTERNS" --files="${usage_file
 description = "Replay the #116 dcg repro fixtures through the installed dcg; exit 1 while any still reproduces"
 run = "python3 -I -B tasks/py/dcg_repro.py"
 
+[tasks."decisions:check"]
+description = "Validate docs/decisions/decisions-log.md and owner-directives.md (unique D-ids, required fields, valid amends and supersedes)"
+run = "python3 -I -B tasks/py/decisions_log_check.py"
+
+[doctor.checks.decisions-log]
+description = "docs/decisions/decisions-log.md has unique D-ids, required fields and valid amends and supersedes refs"
+run = "python3 -I -B tasks/py/decisions_log_check.py"
+hint = "Fix the rows the check names in docs/decisions/decisions-log.md (see its 'How to add a ruling'). Details: `mise run doctor:explain decisions-log`."
+
 [doctor.checks.no-project-tools]
 description = "Project mise TOMLs declare zero [tools], no root mise.lock, and slim pyproject.toml"
 run = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
@@ -580,6 +589,13 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
+
+# Warn-only like main-checkout-plan-pin.
+[doctor.checks.host-dns]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the system resolver answers a stable name within 3s; on failure names the culprit (Tailscale MagicDNS 100.100.100.100) with load average"
+run = "python3 -I -B tasks/py/doctor_checks.py host-dns"
+timeout = "30s"
+hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscale if pegged. Details: `mise run doctor:explain host-dns`."
 
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy"

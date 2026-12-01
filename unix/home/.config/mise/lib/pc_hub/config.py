@@ -183,7 +183,7 @@ COMPOSE_FORBIDDEN_SECRET_TOKENS = (
 )
 # sha256 of the reviewed docker/pc-hub/otelcol/config.yaml (allowlist tuple: config fingerprint).
 OTELCOL_CONFIG_SHA256 = (
-    "2e6b89d84212b468cb61e3f20f1940416806c02a8afd361957e8b8ee2a38f467"
+    "3f41aa16d08c19e59dc85080c1fbf3e0d95e360a20c11288621646572d88a4c9"
 )
 OTELCOL_ALLOWED_EXPORTERS = frozenset({"otlp_http/lgtm"})
 OTELCOL_REQUIRED_TOKENS = (
@@ -734,6 +734,11 @@ def render_otelcol_config(repo_root: Path) -> str:
             ("spanevent", maps("spanevent.attributes") + texts("spanevent.name")),
         ]
     )
+    is_bytes = (
+        "log.body != nil and not IsString(log.body) and not IsInt(log.body) and "
+        "not IsDouble(log.body) and not IsBool(log.body) and not IsMap(log.body) and "
+        "not IsList(log.body)"
+    )
     body = [
         "flatten(log.body, resolveConflicts=true) where IsMap(log.body)",
         'set(log.cache["n_body"], Len(log.body)) where IsMap(log.body)',
@@ -749,9 +754,14 @@ def render_otelcol_config(repo_root: Path) -> str:
             (
                 "log",
                 [
+                    # A bytes body is decoded to text (invalid UTF-8 becomes U+FFFD) and then masked
+                    # like a string; OTTL has no IsBytes, so bytes is every other body type ruled out.
+                    # redaction/secrets has already run and skips bytes, so the mask is applied here.
+                    f'set(log.body, Decode(log.body, "utf-8")) where {is_bytes}',
+                    f"replace_pattern(log.body, {rx}, {mask}) where IsString(log.body)",
                     # A list body is wrapped into a map (via the record cache; OTTL map literals
-                    # cannot hold a slice) so the map handling below reaches it. Keep this first:
-                    # the cache is copied into the body at this point.
+                    # cannot hold a slice) so the map handling below reaches it. Keep this before
+                    # the map statements: the cache is copied into the body at this point.
                     'set(log.cache["items"], log.body) where IsList(log.body)',
                     "set(log.body, log.cache) where IsList(log.body)",
                     *maps("log.attributes"),

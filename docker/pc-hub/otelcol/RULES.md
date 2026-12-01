@@ -78,6 +78,8 @@ secret). Case ids below are the `mask_cases.py` ids with the signal letter `t`, 
 | log body, string | l | redaction (including multi-line PEM) | `l-body-string`, `l-body-pem` |
 | log body, map (values and keys) | l | flatten, then value and key masking | `l-body-map`, `l-body-map-key` |
 | log body, list | l | wrapped into `{items: [...]}`, then flattened as a map | `l-body-list` |
+| log body, bytes | l | decoded as UTF-8 (invalid bytes become U+FFFD), then masked as a string | `l-body-bytes`, `l-body-bytes-binary` |
+| log body, absent | l | left alone by the bytes elimination (no body is stored as no body) | `l-body-absent` |
 | log severity text | l | `replace_pattern` | `l-severity-text` |
 | log event name | l | `replace_pattern` | `l-event-name` |
 | metric name | m | `replace_pattern` | `m-name` |
@@ -99,15 +101,28 @@ rewrites `exemplar.filtered_attributes`, so exemplars are kept and masked.
 A request that carries a dropped item still answers 200; the replay tells a drop from a failed OTLP
 request by asserting every request's status and that the sibling record of the same request arrived.
 
-### Known gap: `bytesValue`
+### `bytesValue`: log body covered, attribute keys still open
 
-Tracked as dotfiles-v2 #313 (linked from #285); the owner decided to track it rather than block.
+Tracked as dotfiles-v2 #313 (linked from #285); upstream request:
+open-telemetry/opentelemetry-collector-contrib#53778 (scan `bytesValue` as decoded text in the
+`redaction` processor).
 
-OTTL has no way to read or rewrite a `bytesValue` attribute or body, and `IsBytes` could not be
-proven usable in a condition on 0.166.0. A secret sent as raw bytes is therefore stored unmasked. No
-instrumentation we deploy emits bytes attributes (Claude Code, Codex and agy telemetry are strings and
-numbers); this is recorded as an open gap rather than silently accepted. The replay does not cover it
-because there is no collector-side behaviour to assert.
+- **Log body: covered.** OTTL has no `IsBytes`, so `transform/secrets` detects bytes by elimination
+  (a non-nil body that is not a string, int, double, bool, map or list), decodes it with
+  `Decode(log.body, "utf-8")`, and masks the resulting string with the same regex as every other text
+  field. The record is stored, never dropped (D3, D8). The replay covers a bytes body holding a
+  synthetic token (`l-body-bytes`) and a non-UTF-8 binary body (`l-body-bytes-binary`), in both the
+  JSON and protobuf variants. The decode runs inside `transform/secrets` rather than before
+  `redaction/secrets` because `redaction/secrets` skips bytes and the transform already carries the
+  masking regex; no extra processor or pipeline reorder is needed.
+- **Accepted shape change:** a bytes body is stored as a string (like flatten, a documented shape
+  change). Bytes that are not valid UTF-8 decode lossily: each invalid byte becomes U+FFFD, so
+  binary payloads lose their exact bytes but cannot carry a readable secret.
+- **Attribute keys and nested body members: still open.** OTTL cannot iterate a map by value type, so a `bytesValue` under an
+  unexpected attribute key, or nested inside a map or list log body (resource, scope, span, event, log, metric, data point, exemplar) is stored
+  unmasked. No instrumentation we deploy emits bytes attributes (Claude Code, Codex and agy telemetry
+  are strings and numbers). Remediation: wave 2+ qualification inventories each producer's attribute
+  keys and adds a decode-then-mask statement per key seen with bytes, or #53778 lands upstream.
 
 ### Key collisions
 
@@ -134,10 +149,11 @@ retained controls). The deliberate exceptions to "store everything" are:
 3. Masked-key collisions are dropped or flagged (above): keeping the item would lose data silently.
 4. Shape changes that are not masks: nested maps and lists are flattened to dotted keys, a list log
    body is stored as `{items...}`, and a merged exemplar is replaced by the collision flag. Values are
-   preserved (never overwritten), but the attribute shape differs from the sender's.
-5. `bytesValue` is the one gap that stores a possible secret unmasked. Remediation when a sender
-   emits bytes: add an `IsBytes` drop condition once it is proven usable on the pinned collector; a
-   dedicated replay case must land with it.
+   preserved (never overwritten), but the attribute shape differs from the sender's. A `bytesValue` log body is stored as a string (decoded as
+   UTF-8; invalid bytes become U+FFFD, so binary payloads are lossy).
+5. A bytes log body is decoded to text (invalid UTF-8 becomes U+FFFD) and then masked, a shape change
+   rather than a drop. `bytesValue` under attribute keys or nested in a map or list body is the one gap that stores a possible secret
+   unmasked (#313, open-telemetry/opentelemetry-collector-contrib#53778).
 
 The collision flag `pc_hub.mask_collision` is reserved: a sender that sets an attribute with that name
 gets its own item dropped and counted. That is a self-inflicted drop only; it cannot affect other

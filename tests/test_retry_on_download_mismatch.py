@@ -10,10 +10,31 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "unix/home/.config/mise/lib/retry-on-download-mismatch.sh"
 MISMATCH = "Checksum mismatch for file /opt/mise/downloads/x.tar.gz:"
 PACKSLIP = "fnox.zsh: sha256 is " + "a" * 64 + ", the packslip says " + "b" * 64
+BUNDLE = "bundle is not valid JSON: JSON error: expected value at line 2 column 1"
+VERIFY = "verifying the packslip of aube@2.11.0: no accepted signer matched:"
+
+
+@pytest.mark.parametrize(
+    ("message", "fail_times", "expected_rc", "expected_calls"),
+    [
+        (f"{VERIFY}\n  {BUNDLE}", 1, 0, 2),
+        (f"{VERIFY} {BUNDLE}", 3, 7, 2),
+        (BUNDLE, 1, 7, 1),
+        (f"{VERIFY}\n  signature mismatch", 1, 7, 1),
+        (f"{VERIFY}\n  signature mismatch\n{BUNDLE}", 1, 7, 1),
+    ],
+)
+def test_packslip_bundle_retry(
+    tmp_path: Path, message: str, fail_times: int, expected_rc: int, expected_calls: int
+) -> None:
+    res, calls = _run(tmp_path, fail_times, message, attempts=2)
+    assert (res.returncode, calls) == (expected_rc, expected_calls)
 
 
 def _run(
