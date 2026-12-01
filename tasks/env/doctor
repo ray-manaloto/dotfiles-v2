@@ -24,18 +24,30 @@ fail_row() {
 # Advisory until the signed clang-p2996 release is available on all three platforms.
 # Pass this checkout's strict probe to the target shell as a single argument.
 reflection_row() {
-	local label="$1" probe out result
+	local label="$1" probe_path probe out result probe_status reason
 	shift
-	probe="$(cat "$(dirname "${BASH_SOURCE[0]}")/../cpp/reflection")" || return 1
+	probe_path="$(dirname "${BASH_SOURCE[0]}")/../cpp/reflection"
+	if ! probe="$(cat "${probe_path}" 2>/dev/null)"; then
+		printf 'WARN  %-6s  clang-p2996 reflection probe unavailable: cannot read %s\n' "${label}" "${probe_path}"
+		return 0
+	fi
 	if out="$(timeout 65 "$@" "${probe}" </dev/null 2>&1)"; then
 		result="${out##*$'\n'}"
 		if [[ ${result} == clang-p2996@*': reflection returned 42' ]]; then
 			pass_row "${label}" "${result}"
 			return
 		fi
+		probe_status=0
+	else
+		probe_status=$?
 	fi
 	out="${out//$'\n'/; }"
-	printf 'WARN  %-6s  clang-p2996 reflection probe failed: %s\n' "${label}" "${out:-no diagnostic}"
+	case "${probe_status}" in
+	124) reason="timed out (exit status 124)" ;;
+	0) reason="returned an unexpected result (exit status 0)" ;;
+	*) reason="exited with status ${probe_status}" ;;
+	esac
+	printf 'WARN  %-6s  clang-p2996 reflection probe failed: %s: %s\n' "${label}" "${reason}" "${out:-no diagnostic}"
 }
 
 # Warn-only rows never change the exit code. `mise doctor project` hides passing checks' output,

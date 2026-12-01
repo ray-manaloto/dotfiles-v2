@@ -88,6 +88,50 @@ def test_deps_audit_offline_covers_cross_os_configs_and_detects_skew(
     assert "scratch" not in by_name
 
 
+def test_staged_packslip_toolchain_is_held_and_links_to_its_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compiler = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "config.toml").write_text(
+        '[tools]\n"github:example/unlocked" = "1.0.0"\n', encoding="utf-8"
+    )
+    staged_config = mise_dir / "config.clang-p2996.toml"
+    staged_config.write_text(f'[tools]\n"{compiler}" = "21.20261103.0"\n')
+
+    items = auditor._audit_mise_tools(tmp_path, offline=True)
+    by_name = {item.name: item for item in items}
+
+    staged = by_name[compiler]
+    assert staged.status == DepsAuditStatus.PINNED_HELD
+    assert staged.release_url == "https://github.com/ray-manaloto/toolchains/releases"
+    assert staged.note and "awaiting public signed release" in staged.note
+    assert by_name["github:example/unlocked"].status == DepsAuditStatus.OUTDATED
+
+    queried: list[str] = []
+
+    def probe(key: str, *, prerelease: bool, repo_root: Path) -> tuple[str, None]:
+        queried.append(key)
+        return "21.20261201.0", None
+
+    monkeypatch.setattr(auditor, "_probe_mise_tool_remote", probe)
+    online_items = auditor._audit_mise_tools(tmp_path, offline=False)
+    online_staged = next(item for item in online_items if item.name == compiler)
+    assert online_staged.status == DepsAuditStatus.PINNED_HELD
+    assert online_staged.compare_url is None
+    assert compiler not in queried
+
+    staged_config.replace(mise_dir / "config.toml")
+    (promoted,) = auditor._audit_mise_tools(tmp_path, offline=True)
+    assert promoted.status == DepsAuditStatus.OUTDATED
+    (promoted,) = auditor._audit_mise_tools(tmp_path, offline=False)
+    assert compiler in queried
+    assert promoted.status == DepsAuditStatus.OUTDATED
+    assert promoted.compare_url is None
+
+
 def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
     tmp_path: Path, monkeypatch
 ) -> None:
