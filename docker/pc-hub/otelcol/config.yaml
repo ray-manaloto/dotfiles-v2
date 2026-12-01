@@ -13,7 +13,7 @@
 extensions:
   bearertokenauth/ingest:
     scheme: Bearer
-    token: ${env:PC_HUB_OTEL_INGEST_TOKEN}
+    filename: /run/secrets/otel_ingest_token
 
 receivers:
   otlp:
