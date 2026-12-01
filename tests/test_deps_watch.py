@@ -100,3 +100,30 @@ def test_pinned_contains(
             dw._pinned_contains("o/r", "abc", "0.49.0")
     else:
         assert dw._pinned_contains("o/r", "abc", "0.49.0") is expected
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        (
+            {"v3": "behind", "v2": "behind", "v1": "ahead"},
+            "v2",
+        ),  # normal: fix in v2, v3
+        (
+            {"v3": "ahead", "v2": "behind", "v1": "ahead"},
+            "v2",
+        ),  # newest lacks fix, older has it
+        ({"v3": "ahead", "v2": "ahead", "v1": "ahead"}, None),  # none contain it
+        ({"v3": "ahead", "v2": "identical", "v1": "ahead"}, "v2"),
+    ],
+)
+def test_oldest_release_with(
+    monkeypatch: pytest.MonkeyPatch, statuses: dict, expected: str | None
+) -> None:
+    def fake_gh(path: str) -> object:
+        if "/releases" in path:
+            return [{"tag_name": t} for t in statuses]
+        return {"status": statuses[path.split("/compare/")[1].split("...")[0]]}
+
+    monkeypatch.setattr(dw, "_gh", fake_gh)
+    assert dw._oldest_release_with("o/r", "abc") == expected

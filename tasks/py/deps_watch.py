@@ -109,7 +109,7 @@ def _oldest_release_with(repo: str, sha: str) -> str | None:
         tag = rel["tag_name"]
         status = _gh(f"repos/{repo}/compare/{tag}...{sha}")["status"]
         if status not in ("behind", "identical"):
-            break
+            continue  # a release cut from another branch must not hide an older one that has the fix
         found = tag
     return found
 
