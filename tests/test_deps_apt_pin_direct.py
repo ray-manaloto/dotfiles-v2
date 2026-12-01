@@ -9,6 +9,9 @@ from __future__ import annotations
 import hashlib
 import lzma
 import re
+import shutil
+import subprocess
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,6 +28,93 @@ from dotfiles_py.generated.deps_apt_pin_schema import (
     AptPinResponse,
     AptPinStatus,
 )
+
+GPG = shutil.which("gpg")
+pytestmark = pytest.mark.skipif(
+    GPG is None or shutil.which("gpgv") is None,
+    reason="gpg and gpgv are needed to sign the InRelease fixtures",
+)
+
+
+class _Keys:
+    """Two throwaway signing keys (good and wrong) in a short-path GNUPGHOME."""
+
+    def __init__(self) -> None:
+        self.home = Path(tempfile.mkdtemp(prefix="gk", dir="/tmp"))
+        self.home.chmod(0o700)
+        self.rings: dict[str, Path] = {}
+        for name in ("good", "wrong"):
+            self._gpg(
+                "--quick-generate-key",
+                f"{name} <{name}@example.invalid>",
+                "ed25519",
+                "sign",
+                "never",
+            )
+            ring = self.home / f"{name}.gpg"
+            ring.write_bytes(self._gpg("--export", f"{name}@example.invalid").stdout)
+            self.rings[name] = ring
+
+    def _gpg(
+        self, *args: str, data: bytes | None = None
+    ) -> subprocess.CompletedProcess[bytes]:
+        done = subprocess.run(
+            [
+                GPG or "gpg",
+                "--homedir",
+                str(self.home),
+                "--batch",
+                "--yes",
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase",
+                "",
+                *args,
+            ],
+            input=data,
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+        return done
+
+    def sign(self, body: str, who: str = "good") -> str:
+        out = self._gpg(
+            "--local-user",
+            f"{who}@example.invalid",
+            "--digest-algo",
+            "SHA512",
+            "--clearsign",
+            data=body.encode(),
+        )
+        return out.stdout.decode()
+
+
+@pytest.fixture(scope="module")
+def keys() -> _Keys:
+    return _Keys()
+
+
+@pytest.fixture(autouse=True)
+def _pinned_keyrings(keys: _Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+    global _KEYS
+    _KEYS = keys
+    monkeypatch.setenv("DEPS_APT_PIN_KEYRING_UBUNTU", str(keys.rings["good"]))
+    monkeypatch.setenv("DEPS_APT_PIN_KEYRING_LLVM", str(keys.rings["good"]))
+
+
+_KEYS: _Keys | None = None
+
+
+def resign(path: Path, edit, who: str = "good") -> None:
+    """Rewrite a signed InRelease's body with *edit* and sign it again (the edit is then signed)."""
+    text = path.read_text()
+    body = (
+        text.split("\n\n", 1)[1].split("\n-----BEGIN PGP SIGNATURE-----", 1)[0] + "\n"
+    )
+    assert _KEYS is not None
+    path.write_text(_KEYS.sign(edit(body), who))
+
 
 SNAP_OLD = "20261129T031930Z"
 UBUNTU_DATE = datetime(2026, 12, 1, 0, 55, 40, tzinfo=UTC)
@@ -66,7 +156,6 @@ def write_source(
     date: datetime = UBUNTU_DATE,
     components: tuple[str, ...] | None = None,
     arm64: dict[str, dict[str, list[str]]] | None = None,
-    clearsigned: bool = False,
 ) -> Path:
     """Write `root/name/dists/<suite>/...`; *suites* maps suite -> {package: [versions]}."""
     base = root / name
@@ -91,12 +180,8 @@ def write_source(
             f"Origin: Test\nSuite: {suite}\nDate: {date.strftime('%a, %d %b %Y %H:%M:%S UTC')}\n"
             f"{algo}:\n" + "\n".join(sums) + "\n"
         )
-        if clearsigned:
-            body = (
-                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
-                + body
-                + "-----BEGIN PGP SIGNATURE-----\n\nxxxx\n-----END PGP SIGNATURE-----\n"
-            )
+        assert _KEYS is not None
+        body = _KEYS.sign(body)
         (base / "dists" / suite / "InRelease").write_text(body, encoding="utf-8")
     return base
 
@@ -197,7 +282,7 @@ def test_bump_moves_pins_and_snapshot_together_and_only_versions(
 
 def test_clearsigned_inrelease_and_sha256_ubuntu_are_read(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
-    idx = make_indexes(tmp_path, algo="SHA256", clearsigned=True)
+    idx = make_indexes(tmp_path, algo="SHA256")
     assert run(repo, idx).rc == 0
     assert "20261201ubuntu0.26.10.1" in read_cfg(repo, "config.container.toml")
 
@@ -275,8 +360,7 @@ def test_corrupt_index_refuses_its_group_only_and_writes_nothing_for_it(
 def test_tampered_release_checksum_is_refused(tmp_path: Path) -> None:
     repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
     rel = idx / "ubuntu/dists/stonking/InRelease"
-    text = rel.read_text()
-    rel.write_text(re.sub(r" [0-9a-f]{128} ", " " + "0" * 128 + " ", text, count=1))
+    resign(rel, lambda t: re.sub(r" [0-9a-f]{128} ", " " + "0" * 128 + " ", t, count=1))
     resp = run(repo, idx, "group=ubuntu")
     assert resp.rc == 2 and read_cfg(repo, "config.container.toml") == CONFIG
 
@@ -284,7 +368,7 @@ def test_tampered_release_checksum_is_refused(tmp_path: Path) -> None:
 def test_release_without_strong_checksums_is_refused(tmp_path: Path) -> None:
     repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
     rel = idx / "ubuntu/dists/stonking/InRelease"
-    rel.write_text(rel.read_text().replace("SHA512:", "MD5Sum:"))
+    resign(rel, lambda t: t.replace("SHA512:", "MD5Sum:"))
     resp = run(repo, idx, "group=ubuntu")
     assert resp.rc == 2
     assert any("lists no SHA512 or SHA256" in (e.message or "") for e in resp.errors)
@@ -516,3 +600,128 @@ def test_pin_missing_from_every_index_fails_even_when_one_group_is_asked(
     resp = run(repo, idx, f"group={group}")
     assert resp.rc != 0
     assert snapshot_of(repo) == SNAP_OLD
+
+
+def _msgs(resp: AptPinResponse) -> str:
+    return " ".join(e.message or "" for e in resp.errors)
+
+
+def test_release_signed_by_the_wrong_key_is_refused(
+    tmp_path: Path, keys: _Keys
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    resign(idx / "ubuntu/dists/stonking/InRelease", lambda t: t, who="wrong")
+    resp = run(repo, idx, "group=ubuntu")
+    assert resp.rc == 2 and "no valid signature" in _msgs(resp)
+    assert read_cfg(repo, "config.container.toml") == CONFIG
+
+
+def test_tampered_signed_body_is_refused(tmp_path: Path) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    rel = idx / "ubuntu/dists/stonking/InRelease"
+    rel.write_text(rel.read_text().replace("Origin: Test", "Origin: Evil", 1))
+    resp = run(repo, idx, "group=ubuntu")
+    assert resp.rc == 2 and "no valid signature" in _msgs(resp)
+    assert read_cfg(repo, "config.container.toml") == CONFIG
+
+
+def test_unsigned_inrelease_is_refused(tmp_path: Path) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    rel = idx / "ubuntu/dists/stonking/InRelease"
+    body = (
+        rel.read_text()
+        .split("\n\n", 1)[1]
+        .split("\n-----BEGIN PGP SIGNATURE-----", 1)[0]
+    )
+    rel.write_text(body + "\n")
+    resp = run(repo, idx, "group=ubuntu")
+    assert resp.rc == 2 and "no valid signature" in _msgs(resp)
+    assert read_cfg(repo, "config.container.toml") == CONFIG
+
+
+def test_forged_armor_without_a_real_signature_is_refused(tmp_path: Path) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    rel = idx / "llvm/dists" / LLVM_SUITE / "InRelease"
+    rel.write_text(
+        "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
+        + rel.read_text()
+        .split("\n\n", 1)[1]
+        .split("\n-----BEGIN PGP SIGNATURE-----", 1)[0]
+        + "\n-----BEGIN PGP SIGNATURE-----\n\nxxxx\n-----END PGP SIGNATURE-----\n"
+    )
+    resp = run(repo, idx, "group=llvm")
+    assert resp.rc == 2 and "no valid signature" in _msgs(resp)
+    assert read_cfg(repo, "config.container-cpp.toml") == CONFIG_CPP
+
+
+def test_missing_keyring_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    monkeypatch.setenv("DEPS_APT_PIN_KEYRING_UBUNTU", str(tmp_path / "absent.gpg"))
+    resp = run(repo, idx, "group=ubuntu")
+    assert resp.rc == 2 and "keyring" in _msgs(resp)
+
+
+def test_llvm_without_key_or_override_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    monkeypatch.delenv("DEPS_APT_PIN_KEYRING_LLVM")
+    resp = run(repo, idx, "group=llvm")
+    assert resp.rc == 2 and "no keyring" in _msgs(resp)
+
+
+def test_llvm_key_must_carry_the_configured_fingerprint(
+    tmp_path: Path, keys: _Keys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEPS_APT_PIN_KEYRING_LLVM")
+    armored = keys._gpg("--armor", "--export", "good@example.invalid").stdout
+    key = tmp_path / "llvm.asc"
+    key.write_bytes(armored)
+    key_fp = next(
+        ln.split(":")[9]
+        for ln in keys._gpg("--with-colons", "--fingerprint", "good@example.invalid")
+        .stdout.decode()
+        .splitlines()
+        if ln.startswith(direct._KEY_RECORD)
+    )
+    src = direct.Source(
+        "llvm",
+        "https://x/",
+        ("s",),
+        ("main",),
+        key_url=key.as_uri(),
+        fingerprint=key_fp,
+    )
+    ring = direct.source_keyring(src, direct.fetch, tmp_path)
+    assert ring.is_file()
+    bad = direct.Source(
+        "llvm",
+        "https://x/",
+        ("s",),
+        ("main",),
+        key_url=key.as_uri(),
+        fingerprint="0" * 40,
+    )
+    with pytest.raises(direct.AptPinIndexError, match="fingerprint"):
+        direct.source_keyring(bad, direct.fetch, tmp_path)
+
+
+def test_only_inrelease_is_ever_fetched(tmp_path: Path) -> None:
+    idx = make_indexes(tmp_path)
+    seen: list[str] = []
+
+    def spy(url: str) -> bytes:
+        seen.append(url)
+        return direct.fetch(url)
+
+    src = direct.build_sources(None, indexes_dir=idx)["ubuntu"]
+    direct.read_index(src, {"zsh"}, spy)
+    releases = [
+        u
+        for u in seen
+        if "/dists/" in u
+        and u.rsplit("/", 1)[1] in {"InRelease", "Release", "Release.gpg"}
+    ]
+    assert releases and {u.rsplit("/", 1)[1] for u in releases} == {"InRelease"}

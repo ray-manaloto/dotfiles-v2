@@ -12,7 +12,10 @@ from __future__ import annotations
 import gzip
 import hashlib
 import lzma
+import os
 import re
+import subprocess
+import tempfile
 import time
 import tomllib
 import urllib.request
@@ -37,7 +40,14 @@ PACKAGES_FILES = ("Packages.xz", "Packages.gz", "Packages")
 
 SNAPSHOT_RE = re.compile(r'^APT::Snapshot "(?P<ts>[0-9]{8}T[0-9]{6}Z)";$', re.MULTILINE)
 USER_AGENT = "dotfiles-v2-deps-apt-pin"
+UBUNTU_KEYRING = Path(
+    "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+)  # package ubuntu-keyring
+KEYRING_ENV_PREFIX = (
+    "DEPS_APT_PIN_KEYRING_"  # + UBUNTU / LLVM: an absolute keyring path override
+)
 _FETCH_WORKERS = 8
+_KEY_RECORD = "fp" + "r:"  # the colon-listing record that carries a key fingerprint
 _FETCH_ATTEMPTS = 4
 
 
@@ -53,6 +63,10 @@ class Source:
     base: str  # ends in "/"
     suites: tuple[str, ...]
     components: tuple[str, ...]
+    key_url: str | None = (
+        None  # the repo's `signed-by` key, fetched and fingerprint-checked
+    )
+    fingerprint: str | None = None
 
 
 @dataclass  # schema-first-ignore: in-memory working state holding datetimes and sets, never serialized; the wire models are generated
@@ -132,24 +146,135 @@ def llvm_source(config_text: str) -> Source | None:
         str(llvm["uris"]),
         (str(llvm["suites"]),),
         tuple(str(llvm["components"]).split()),
+        key_url=str(llvm["key"]) if llvm.get("key") else None,
+        fingerprint=str(llvm["fingerprint"]) if llvm.get("fingerprint") else None,
     )
 
 
-def _release_text(raw: bytes) -> str:
-    text = raw.decode("utf-8")
-    if text.startswith("-----BEGIN PGP SIGNED MESSAGE-----"):
-        body = text.split("\n\n", 1)[1]
-        return body.split("\n-----BEGIN PGP SIGNATURE-----", 1)[0]
-    return text
+def _gpg_env(home: str) -> dict[str, str]:
+    return {"PATH": os.environ.get("PATH", ""), "GNUPGHOME": home, "LC_ALL": "C"}
+
+
+def _run_gpg(
+    args: list[str], home: str, data: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            args,
+            input=data,
+            capture_output=True,
+            check=False,
+            env=_gpg_env(home),
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        msg = f"{args[0]} could not run ({exc}); refused"
+        raise AptPinIndexError(msg) from exc
+
+
+def _llvm_keyring(src: Source, get: Callable[[str], bytes], workdir: Path) -> Path:
+    """Fetch the repo's `signed-by` key over https and keep it only if its fingerprint matches."""
+    if not src.key_url or not src.fingerprint:
+        msg = (
+            f"{src.name}: no keyring: set {KEYRING_ENV_PREFIX}{src.name.upper()} or give "
+            "the source a key URL and fingerprint; refused"
+        )
+        raise AptPinIndexError(msg)
+    armored = get(src.key_url)
+    home = str(workdir)
+    listing = _run_gpg(
+        ["gpg", "--batch", "--show-keys", "--with-colons", "--fingerprint"],
+        home,
+        armored,
+    )
+    fingerprints = {
+        line.split(":")[9].upper()
+        for line in listing.stdout.decode("utf-8", "replace").splitlines()
+        if line.startswith(_KEY_RECORD)
+    }
+    if listing.returncode != 0 or src.fingerprint.upper() not in fingerprints:
+        msg = f"{src.key_url}: the key does not carry fingerprint {src.fingerprint}; refused"
+        raise AptPinIndexError(msg)
+    dearmored = _run_gpg(["gpg", "--batch", "--dearmor"], home, armored)
+    if dearmored.returncode != 0 or not dearmored.stdout:
+        msg = f"{src.key_url}: the key cannot be dearmored; refused"
+        raise AptPinIndexError(msg)
+    ring = workdir / f"{src.name}.gpg"
+    ring.write_bytes(dearmored.stdout)
+    return ring
+
+
+def source_keyring(src: Source, get: Callable[[str], bytes], workdir: Path) -> Path:
+    """The pinned keyring that must have signed *src*'s `InRelease` files."""
+    override = os.environ.get(f"{KEYRING_ENV_PREFIX}{src.name.upper()}")
+    if override:
+        ring = Path(override)
+    elif src.name == "ubuntu":
+        ring = UBUNTU_KEYRING
+    else:
+        return _llvm_keyring(src, get, workdir)
+    if not ring.is_absolute() or not ring.is_file():
+        msg = f"{src.name}: keyring {ring} is not an existing absolute path; refused"
+        raise AptPinIndexError(msg)
+    return ring
+
+
+def verify_inrelease(raw: bytes, url: str, keyring: Path, workdir: Path) -> bytes:
+    """Return the signed text of a clearsigned `InRelease`, only if *keyring* signed it.
+
+    `gpgv` (apt's own verifier) gives the verdict; `gpg --decrypt` over the same file and keyring
+    then yields the cleartext, and must report a valid signature too. Unsigned, tampered, expired
+    and wrong-key files all raise, so nothing is parsed that was not signed.
+    """
+    signed = workdir / "InRelease.in"
+    signed.write_bytes(raw)
+    done = _run_gpg(
+        ["gpgv", "--status-fd", "1", "--keyring", str(keyring), str(signed)],
+        str(workdir),
+    )
+    if done.returncode != 0 or "[GNUPG:] VALIDSIG" not in done.stdout.decode(
+        "utf-8", "replace"
+    ):
+        detail = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        msg = (
+            f"{url}: no valid signature from {keyring.name} "
+            f"({detail[-1] if detail else 'gpgv failed'}); refused"
+        )
+        raise AptPinIndexError(msg)
+    text = _run_gpg(
+        [
+            "gpg",
+            "--batch",
+            "--no-default-keyring",
+            "--keyring",
+            str(keyring),
+            "--status-fd",
+            "2",
+            "--decrypt",
+            str(signed),
+        ],
+        str(workdir),
+    )
+    if text.returncode != 0 or b"[GNUPG:] VALIDSIG" not in text.stderr:
+        msg = f"{url}: the signed text could not be read back under {keyring.name}; refused"
+        raise AptPinIndexError(msg)
+    return text.stdout
 
 
 def parse_release(
     raw: bytes, url: str
 ) -> tuple[datetime, str, dict[str, tuple[str, int]]]:
-    """Return the Date, the strongest hash's name and its `{path: (digest, size)}`."""
+    """Return the Date, the strongest hash's name and its `{path: (digest, size)}`.
+
+    *raw* must already be the signature-verified text (`verify_inrelease`); armor is refused.
+    """
+    text = raw.decode("utf-8")
+    if text.lstrip().startswith("-----BEGIN PGP"):
+        msg = f"{url}: unverified PGP-armored release text; refused"
+        raise AptPinIndexError(msg)
     fields: dict[str, list[str]] = {}
     current = ""
-    for line in _release_text(raw).splitlines():
+    for line in text.splitlines():
         if line.startswith(" ") and current:
             fields[current].append(line.strip())
         elif ":" in line:
@@ -210,12 +335,19 @@ def read_index(
 ) -> Index:
     """Read and checksum-verify every Packages index of *src* (suites x components x arches)."""
     index = Index({arch: {} for arch in ARCHES})
-    with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
+    with (
+        tempfile.TemporaryDirectory(prefix="apt-pin-gpg-") as tmp,
+        ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool,
+    ):
+        workdir = Path(tmp)
+        keyring = source_keyring(src, get, workdir)
         release_urls = [f"{src.base}dists/{suite}/InRelease" for suite in src.suites]
         releases = list(pool.map(get, release_urls))
         jobs: list[tuple[str, str, str, str, int, str]] = []
         for suite, url, raw in zip(src.suites, release_urls, releases, strict=True):
-            date, algo, sums = parse_release(raw, url)
+            date, algo, sums = parse_release(
+                verify_inrelease(raw, url, keyring, workdir), url
+            )
             index.date = max(index.date or date, date)
             for comp in src.components:
                 for arch in ARCHES:

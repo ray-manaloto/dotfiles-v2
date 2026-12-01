@@ -144,9 +144,11 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `amd64` and `arm64`, over https only. Every index is verified against the
   `InRelease` checksum (SHA512 for Ubuntu, SHA256 for llvm) and size. It picks
   the newest version by dpkg ordering, never moves a pin backwards (unless
-  `--allow-downgrade`), and rewrites only the pin versions. Trust is TLS plus
-  the `InRelease` checksums; the clearsigned `InRelease` signature is not
-  verified here (apt itself verifies it at image build time). Ubuntu pins move
+  `--allow-downgrade`), and rewrites only the pin versions. Every `InRelease` is
+  first verified with `gpgv` against the pinned keyring (`ubuntu-keyring` for
+  Ubuntu, the fingerprint-checked `signed-by` key for llvm; override paths with
+  `DEPS_APT_PIN_KEYRING_UBUNTU` and `_LLVM`) and refused when unsigned, tampered or
+  signed by another key; `Release` is never used. Ubuntu pins move
   only on an unfiltered run, together with the snapshot, so `--package` refuses to bump
   them and `--file` skips them. `--fail-on gone`, `--group` and
   `--max-snapshot-age` need the direct resolver (the age check needs `--check`). A group with any
