@@ -62,7 +62,10 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
   says, and never point `DOTFILES_GATE_SLOTS_DIR` at that mkdir directory.
 - Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
   `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
-  Its local receipt lets `pr:ship` and pre-push reuse that exact commit's results. CI runs its own checks.
+  The shipping callback and pre-push reuse the receipt for that clean commit. Targeted `py:test` commands
+  can still run independently. CI runs its own checks.
+- Run shipping directly as `mise run gate:slot -- mise run pr:ship [flags]`. The lane covers local work and pre-push
+  hooks. A successful push frees it before the remote CI wait.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
   footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.

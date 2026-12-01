@@ -2,7 +2,7 @@
 #MISE description="Run a long, heavy background job (compiler build) deprioritised so gates are not starved behind it"
 #USAGE arg "[cmd]..." var=#true double_dash="required" help="Command to run at background priority; put it after --"
 #
-# macOS: strict background QoS and nice 19 by default. A utility clamp is available for jobs that need guaranteed progress.
+# macOS: strict background QoS and nice 19 by default. Utility QoS is available during sustained foreground work.
 # Linux: scope with minimal CPU/IO weight and a 25% soft memory limit, else `ionice -c3` + nice 19.
 # `gate:slot` admits on pressure signals, not load average; load average counts this job's threads whatever its priority, so
 # deprioritising it is what keeps the host responsive for gates (docs/pr-shipping-protocol.md, "Shared gate slots").

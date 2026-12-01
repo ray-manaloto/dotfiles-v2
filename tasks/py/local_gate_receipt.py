@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import subprocess
 import sys
@@ -11,14 +12,18 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 
-def git(*args: str) -> str:
-    return subprocess.check_output(["git", *args], text=True).strip()
+def git(*args: str, cwd: Path | None = None) -> str:
+    return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
 
 
-def clean_head() -> str:
-    head = git("rev-parse", "--verify", "HEAD")
+def clean_head(cwd: Path) -> str:
+    head = git("rev-parse", "--verify", "HEAD", cwd=cwd)
     if git(
-        "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+        cwd=cwd,
     ):
         return ""
     return head
@@ -29,41 +34,98 @@ def matches(receipt: Path, head: str) -> bool:
         return False
     try:
         return receipt.read_bytes() == (head + "\n").encode("ascii")
-    except FileNotFoundError:
+    except OSError:
         return False
 
 
-def run_suite(receipt: Path) -> int:
+def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
     command = ["uv", "run", "--offline", "--locked", "pytest", "-n", "auto"]
+    command.extend(pytest_args)
     # A filtered or plugin-modified run may be useful locally but cannot qualify the suite.
-    if any(os.environ.get(key) for key in ("CI", "PYTEST_ADDOPTS", "PYTEST_PLUGINS")):
-        return subprocess.run(command, close_fds=False, check=False).returncode
-    head = clean_head()
+    if pytest_args or any(
+        os.environ.get(key)
+        for key in ("CI", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "UV_WORKING_DIR")
+    ):
+        return subprocess.run(
+            command, close_fds=False, check=False, cwd=repo_root
+        ).returncode
+    head = clean_head(repo_root)
     if not head:
-        return subprocess.run(command, close_fds=False, check=False).returncode
-    with receipt.with_suffix(".lock").open("a") as lock:
+        return subprocess.run(
+            command, close_fds=False, check=False, cwd=repo_root
+        ).returncode
+    try:
+        lock = receipt.with_suffix(".lock").open("a")
+    except OSError:
+        return subprocess.run(
+            command, close_fds=False, check=False, cwd=repo_root
+        ).returncode
+    with lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit(
                 "Full pytest is already running in this worktree. Retry after it finishes."
             )
-        if matches(receipt, head) and clean_head() == head:
+        except OSError:
+            return subprocess.run(
+                command, close_fds=False, check=False, cwd=repo_root
+            ).returncode
+        if matches(receipt, head) and clean_head(repo_root) == head:
             sys.stdout.write(f"Full pytest already passed for {head}.\n")
             return 0
-        subprocess.run(command, close_fds=False, check=True)
-        if clean_head() != head:
+        env = os.environ.copy()
+        env.pop("UV_WORKING_DIR", None)
+        subprocess.run(command, close_fds=False, check=True, cwd=repo_root, env=env)
+        if clean_head(repo_root) != head:
             sys.exit(
                 "Worktree or HEAD changed during pytest. Run it on the new clean head."
             )
-        with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
-            pending = Path(tmp) / "receipt"
-            pending.write_text(head + "\n", encoding="ascii")
-            pending.replace(receipt)
+        try:
+            with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+                pending = Path(tmp) / "receipt"
+                pending.write_text(head + "\n", encoding="ascii")
+                pending.replace(receipt)
+        except OSError:
+            pass
     return 0
 
 
-def run_gates(receipt: Path) -> int:
+def validate_hk_plan(env: dict[str, str], repo_root: Path) -> None:
+    result = subprocess.run(
+        ["hk", "check", "--all", "--plan", "--json"],
+        env=env,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    plan = json.loads(result.stdout)
+    skipped = [
+        step["name"]
+        for step in plan["steps"]
+        if step["status"] == "skipped"
+        and any(
+            reason["kind"]
+            in {
+                "cli_exclude",
+                "env_exclude",
+                "config_exclude",
+                "profile_exclude",
+                "missing_required_env",
+            }
+            for reason in step["reasons"]
+        )
+    ]
+    if skipped:
+        sys.exit(
+            "hk plan excludes required checks "
+            + ", ".join(sorted(skipped))
+            + ". No local gates receipt issued."
+        )
+
+
+def run_gates(receipt: Path, repo_root: Path) -> int:
     with receipt.with_suffix(".lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -71,12 +133,7 @@ def run_gates(receipt: Path) -> int:
             sys.exit(
                 "Local gates are already running in this worktree. Retry once that run finishes."
             )
-        head = clean_head()
-        if matches(receipt, head):
-            sys.stdout.write(
-                f"Local hk, pytest and repo doctor already passed for {head}.\n"
-            )
-            return 0
+        head = clean_head(repo_root)
         if not head:
             sys.exit("Local shipping gates require a clean, committed worktree.")
         env = os.environ.copy()
@@ -92,6 +149,16 @@ def run_gates(receipt: Path) -> int:
         ):
             if env.get(key):
                 sys.exit(f"Unset {key} before qualifying the full local gates.")
+        validate_hk_plan(env, repo_root)
+        if matches(receipt, head):
+            if clean_head(repo_root) != head:
+                sys.exit(
+                    "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
+                )
+            sys.stdout.write(
+                f"Local hk, pytest and repo doctor already passed for {head}.\n"
+            )
+            return 0
         with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
             junit = Path(tmp) / "hk.xml"
             subprocess.run(
@@ -99,6 +166,7 @@ def run_gates(receipt: Path) -> int:
                 env=env,
                 close_fds=False,
                 check=True,
+                cwd=repo_root,
             )
             cases = ElementTree.parse(junit).findall(
                 ".//testcase[@classname='hk.check'][@name='pytest']"
@@ -111,7 +179,7 @@ def run_gates(receipt: Path) -> int:
                     "hk did not record a passing pytest step. No local gates receipt issued."
                 )
             if not env.get("CI") and not matches(
-                receipt.with_name("dotfiles-local-pytest-v1"), head
+                receipt.with_name("dotfiles-local-pytest-v2"), head
             ):
                 sys.exit(
                     "The full pytest run did not qualify this commit. No local gates receipt issued."
@@ -121,8 +189,9 @@ def run_gates(receipt: Path) -> int:
                 env={**env, "DOTFILES_DOCTOR_SCOPE": "repo"},
                 close_fds=False,
                 check=True,
+                cwd=repo_root,
             )
-            if clean_head() != head:
+            if clean_head(repo_root) != head:
                 sys.exit(
                     "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
                 )
@@ -134,20 +203,24 @@ def run_gates(receipt: Path) -> int:
     return 0
 
 
-def main(mode: str) -> int:
+def main(mode: str, pytest_args: list[str] | None = None) -> int:
+    repo_root = Path(git("rev-parse", "--show-toplevel")).resolve()
     receipt = Path(
         git(
             "rev-parse",
             "--path-format=absolute",
             "--git-path",
-            "dotfiles-local-gates-v1",
+            "dotfiles-local-gates-v2",
+            cwd=repo_root,
         )
     )
     if mode == "suite":
-        return run_suite(receipt.with_name("dotfiles-local-pytest-v1"))
+        return run_suite(
+            receipt.with_name("dotfiles-local-pytest-v2"), pytest_args or [], repo_root
+        )
     if mode == "run":
-        return run_gates(receipt)
-    head = clean_head()
+        return run_gates(receipt, repo_root)
+    head = clean_head(repo_root)
     if not matches(receipt, head):
         return 1
     if mode == "push":
@@ -159,9 +232,14 @@ def main(mode: str) -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["run"], ["suite"], ["check"], ["push"]):
+    arguments = sys.argv[1:]
+    if (
+        not arguments
+        or arguments[0] not in ("run", "suite", "check", "push")
+        or (arguments[0] != "suite" and len(arguments) != 1)
+    ):
         sys.exit("usage: local_gate_receipt.py run|suite|check|push")
     try:
-        sys.exit(main(sys.argv[1]))
+        sys.exit(main(arguments[0], arguments[1:]))
     except (OSError, subprocess.CalledProcessError, ElementTree.ParseError) as exc:
         sys.exit(f"Local gates: {exc}")

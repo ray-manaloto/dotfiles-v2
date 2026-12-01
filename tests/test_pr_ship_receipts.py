@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -25,10 +26,30 @@ EMPTY_TABLE = "## Errors Encountered\n| Error | Resolution |\n|-------|---------
 # Git exports these to hooks (hk pre-commit/pre-push); inherited, they redirect every fixture git call
 # onto the real repository.
 GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+UNCACHED_TEST_ENV = (
+    "CI",
+    "PYTEST_ADDOPTS",
+    "PYTEST_PLUGINS",
+    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    "UV_WORKING_DIR",
+    "HK_CONFIG_DIR",
+    "HK_SKIP_STEP",
+    "HK_SKIP_STEPS",
+    "HK_SKIP_HOOK",
+    "HK_SKIP_HOOKS",
+    "HK_EXCLUDE",
+    "HK_FILE",
+)
 
 
 def _env(tmp_path: Path) -> dict[str, str]:
-    inherited = {k: v for k, v in os.environ.items() if k not in GIT_HOOK_VARS}
+    inherited = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in GIT_HOOK_VARS
+        and k not in UNCACHED_TEST_ENV
+        and not k.startswith("DOTFILES_GATE_")
+    }
     return {
         **inherited,
         "HK": "0",
@@ -145,18 +166,39 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     tools = tmp_path / "tools"
     tools.mkdir()
     hk = tools / "hk"
-    hk.write_text('#!/bin/sh\ncat "$JUNIT_FIXTURE" > "$4"\n')
+    hk.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$PWD" >> "$HK_CWD_LOG"\n'
+        'case " $* " in\n'
+        '  *" --plan "*) if [ -n "$HK_MUTATE_ON_PLAN" ]; then printf changed > "$HK_MUTATE_ON_PLAN"; fi; cat "$HK_PLAN_FIXTURE" ;;\n'
+        '  *) cat "$JUNIT_FIXTURE" > "$4" ;;\n'
+        "esac\n"
+    )
     doctor = tools / "mise"
     doctor.write_text(
-        '#!/bin/sh\ntest "$DOTFILES_DOCTOR_SCOPE" = repo && test "$DOCTOR_RESULT" = pass\n'
+        '#!/bin/sh\nprintf "%s\\n" "$PWD" >> "$DOCTOR_CWD_LOG"\n'
+        'test "$DOTFILES_DOCTOR_SCOPE" = repo && test "$DOCTOR_RESULT" = pass\n'
     )
     for tool in (hk, doctor):
         tool.chmod(0o755)
     junit = tmp_path / "hk-fixture.xml"
+    plan = tmp_path / "hk-plan.json"
+    env_plan = {
+        "hook": "check",
+        "runType": "check",
+        "steps": [
+            {"name": "ruff", "status": "included", "reasons": []},
+            {"name": "pytest", "status": "included", "reasons": []},
+        ],
+    }
+    plan.write_text(json.dumps(env_plan))
     env = {
         **repo.env,
         "PATH": f"{tools}:{repo.env['PATH']}",
         "JUNIT_FIXTURE": str(junit),
+        "HK_PLAN_FIXTURE": str(plan),
+        "HK_CWD_LOG": str(tmp_path / "hk-cwd"),
+        "DOCTOR_CWD_LOG": str(tmp_path / "doctor-cwd"),
         "DOCTOR_RESULT": "fail",
         "CI": "",
     }
@@ -189,7 +231,78 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     assert call("run") != 0 and call("check") != 0
     junit.write_text(case.format(""))
     assert call("run") != 0 and call("check") != 0
+    skipped_plan = {
+        **env_plan,
+        "steps": [
+            {
+                "name": "ruff",
+                "status": "skipped",
+                "reasons": [
+                    {
+                        "kind": "config_exclude",
+                        "detail": "disabled via skip configuration",
+                    }
+                ],
+            },
+            {"name": "pytest", "status": "included", "reasons": []},
+        ],
+    }
+    plan.write_text(json.dumps(skipped_plan))
+    assert call("run") != 0 and call("check") != 0
+    plan.write_text(json.dumps(env_plan))
     env["DOCTOR_RESULT"] = "pass"
+    plan.write_text(
+        json.dumps(
+            {
+                **env_plan,
+                "steps": [
+                    {
+                        "name": "ruff",
+                        "status": "skipped",
+                        "reasons": [
+                            {"kind": "condition_false", "detail": "not applicable"}
+                        ],
+                    },
+                    env_plan["steps"][1],
+                ],
+            }
+        )
+    )
+    # hk's ordinary condition-based skip is intentional and must remain eligible.
+    assert call("run") == 0 and call("check") == 0
+    assert set(Path(env["HK_CWD_LOG"]).read_text().splitlines()) == {str(repo.work)}
+    assert set(Path(env["DOCTOR_CWD_LOG"]).read_text().splitlines()) == {str(repo.work)}
+    plan.write_text(json.dumps(env_plan))
+    gates_receipt = Path(
+        repo.git(
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "dotfiles-local-gates-v2",
+        )
+    )
+    mutation = repo.work / "changed-during-plan.txt"
+    env["HK_MUTATE_ON_PLAN"] = str(mutation)
+    changed_during_plan = subprocess.run(
+        [
+            "python3",
+            "-I",
+            "-B",
+            str(ROOT / "tasks/py/local_gate_receipt.py"),
+            "run",
+        ],
+        cwd=repo.work,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert changed_during_plan.returncode != 0
+    assert "Worktree or HEAD changed" in changed_during_plan.stderr
+    assert mutation.exists()
+    mutation.unlink()
+    env.pop("HK_MUTATE_ON_PLAN")
+    gates_receipt.unlink()
     env["HK_SKIP_STEPS"] = "ruff"
     assert call("run") != 0 and call("check") != 0
     env.pop("HK_SKIP_STEPS")
@@ -201,11 +314,180 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     assert call("push", "") != 0 and call("push", "malformed\n") != 0
     env["CI"] = "true"
     assert call("check") != 0
-    env["CI"] = ""
-    (repo.work / "f.txt").write_text("new\n")
-    assert call("check") != 0
-    repo.commit("f.txt", "new\n")
-    assert call("check") != 0
+
+
+def test_suite_arguments_run_uncached_and_are_forwarded(
+    repo: Repo, tmp_path: Path
+) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    count = tmp_path / "uv-args"
+    uv = tools / "uv"
+    uv.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$SUITE_LOG"\n'
+        'printf "%s\\n" "$PWD" >> "$SUITE_CWD_LOG"\n'
+    )
+    uv.chmod(0o755)
+    env = {
+        **repo.env,
+        "PATH": f"{tools}:{repo.env['PATH']}",
+        "SUITE_LOG": str(count),
+        "SUITE_CWD_LOG": str(tmp_path / "uv-cwd"),
+    }
+    proc = subprocess.run(
+        [
+            "python3",
+            "-I",
+            "-B",
+            str(ROOT / "tasks/py/local_gate_receipt.py"),
+            "suite",
+            "tests/test_gate_slot.py",
+            "-k",
+            "grant",
+        ],
+        cwd=repo.work,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert Path(env["SUITE_CWD_LOG"]).read_text().splitlines() == [str(repo.work)]
+    assert count.read_text().splitlines() == [
+        "run",
+        "--offline",
+        "--locked",
+        "pytest",
+        "-n",
+        "auto",
+        "tests/test_gate_slot.py",
+        "-k",
+        "grant",
+    ]
+    receipt = Path(
+        repo.git(
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "dotfiles-local-pytest-v2",
+        )
+    )
+    assert not receipt.exists()
+    env["UV_WORKING_DIR"] = str(repo.work / "tests")
+    proc = subprocess.run(
+        ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), "suite"],
+        cwd=repo.work,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert Path(env["SUITE_CWD_LOG"]).read_text().splitlines() == [
+        str(repo.work),
+        str(repo.work),
+    ]
+    assert count.read_text().splitlines() == [
+        "run",
+        "--offline",
+        "--locked",
+        "pytest",
+        "-n",
+        "auto",
+    ]
+    assert not receipt.exists()
+
+
+def test_suite_falls_back_when_git_cache_is_unwritable(
+    repo: Repo, tmp_path: Path
+) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    count = tmp_path / "pytest-runs"
+    uv = tools / "uv"
+    uv.write_text(
+        '#!/bin/sh\necho run >> "$SUITE_LOG"\nprintf "%s\\n" "$PWD" >> "$SUITE_CWD_LOG"\n'
+    )
+    uv.chmod(0o755)
+    git = tools / "git"
+    git.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" --git-path dotfiles-local-gates-v2 "*) printf "%s\\n" "$GIT_CACHE_PATH" ;;\n'
+        '  *) exec "$REAL_GIT" "$@" ;;\n'
+        "esac\n"
+    )
+    git.chmod(0o755)
+    env = {
+        **repo.env,
+        "PATH": f"{tools}:{repo.env['PATH']}",
+        "REAL_GIT": shutil.which("git") or "git",
+        "GIT_CACHE_PATH": str(
+            tmp_path / "read-only-metadata" / "dotfiles-local-gates-v2"
+        ),
+        "SUITE_LOG": str(count),
+        "SUITE_CWD_LOG": str(tmp_path / "uv-cwd"),
+    }
+    proc = subprocess.run(
+        ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), "suite"],
+        cwd=repo.work,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert count.read_text().splitlines() == ["run"]
+    assert Path(env["SUITE_CWD_LOG"]).read_text().splitlines() == [str(repo.work)]
+
+
+def test_suite_succeeds_when_receipt_write_fails_after_pytest(
+    repo: Repo, tmp_path: Path
+) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    count = tmp_path / "pytest-runs"
+    uv = tools / "uv"
+    uv.write_text('#!/bin/sh\necho run >> "$SUITE_LOG"\nchmod 555 "$CACHE_DIR"\n')
+    uv.chmod(0o755)
+    git = tools / "git"
+    git.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" --git-path dotfiles-local-gates-v2 "*) printf "%s\\n" "$GIT_CACHE_PATH" ;;\n'
+        '  *) exec "$REAL_GIT" "$@" ;;\n'
+        "esac\n"
+    )
+    git.chmod(0o755)
+    env = {
+        **repo.env,
+        "PATH": f"{tools}:{repo.env['PATH']}",
+        "REAL_GIT": shutil.which("git") or "git",
+        "GIT_CACHE_PATH": str(cache_dir / "dotfiles-local-gates-v2"),
+        "CACHE_DIR": str(cache_dir),
+        "SUITE_LOG": str(count),
+    }
+    try:
+        proc = subprocess.run(
+            [
+                "python3",
+                "-I",
+                "-B",
+                str(ROOT / "tasks/py/local_gate_receipt.py"),
+                "suite",
+            ],
+            cwd=repo.work,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        cache_dir.chmod(0o755)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert count.read_text().splitlines() == ["run"]
 
 
 def test_fixed_medium_with_empty_errors_table_is_refused_then_passes(

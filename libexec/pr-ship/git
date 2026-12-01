@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Resolve shipkit's direct Git push and release its validated gate lane on success."""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def real_git_environment() -> tuple[str, dict[str, str]]:
+    real_git = os.environ.get("DOTFILES_PR_SHIP_REAL_GIT", "")
+    adapter_dir = os.environ.get("DOTFILES_PR_SHIP_ADAPTER_DIR", "")
+    if (
+        not real_git.startswith("/")
+        or not os.access(real_git, os.X_OK)
+        or not adapter_dir.startswith("/")
+    ):
+        raise RuntimeError("missing real Git path or adapter directory")
+
+    env = os.environ.copy()
+    # Shipkit may add helper directories to PATH after starting. Remove only our adapter
+    # from the PATH Git sees, preserving those additions for hooks and nested Git commands.
+    env["PATH"] = os.pathsep.join(
+        item
+        for item in os.environ.get("PATH", "").split(os.pathsep)
+        if item != adapter_dir
+    )
+    for name in (
+        "DOTFILES_GATE_SHIP_HELD",
+        "DOTFILES_PR_SHIPKIT_PID",
+        "DOTFILES_PR_SHIP_REPO",
+        "DOTFILES_PR_SHIP_BRANCH",
+        "DOTFILES_PR_SHIP_REAL_GIT",
+        "DOTFILES_PR_SHIP_ADAPTER_DIR",
+    ):
+        env.pop(name, None)
+    return real_git, env
+
+
+def is_direct_push(args: list[str]) -> bool:
+    expected_pid = os.environ.get("DOTFILES_PR_SHIPKIT_PID", "")
+    repo = os.environ.get("DOTFILES_PR_SHIP_REPO", "")
+    branch = os.environ.get("DOTFILES_PR_SHIP_BRANCH", "")
+    return (
+        expected_pid.isdigit()
+        and os.getppid() == int(expected_pid)
+        and repo.startswith("/")
+        and branch.startswith("wt/")
+        and args == ["-C", repo, "push", "origin", f"HEAD:refs/heads/{branch}"]
+    )
+
+
+def release_inherited_lane() -> bool:
+    match = re.fullmatch(
+        r"(s1|s2|s3):([0-9]+)", os.environ.get("DOTFILES_GATE_HELD", "")
+    )
+    if match is None:
+        return False
+
+    lane, raw_fd = match.groups()
+    fd = int(raw_fd)
+    if fd < 3:
+        return False
+    base = Path(
+        os.environ.get("DOTFILES_GATE_SLOTS_DIR", "~/dev/tmp/gate-slots")
+    ).expanduser()
+    try:
+        held = os.fstat(fd)
+        expected = (base / f"{lane}.lock").stat()
+        if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino):
+            return False
+        # Unlock the inherited open-file description. Never open or reacquire the lane.
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        return False
+    sys.stderr.write(f"pr:ship: released gate lane {lane} after successful push\n")
+    return True
+
+
+def main() -> int:
+    try:
+        real_git, env = real_git_environment()
+    except RuntimeError as exc:
+        sys.stderr.write(f"pr:ship git adapter: {exc}\n")
+        return 127
+
+    args = sys.argv[1:]
+    if not is_direct_push(args):
+        os.execve(real_git, [real_git, *args], env)
+
+    # Preserve Git argv/stdio/status. Only the adapter is removed from Git's PATH,
+    # and close_fds=False keeps the gate's inherited lane descriptor available.
+    result = subprocess.run([real_git, *args], env=env, close_fds=False, check=False)
+    if result.returncode == 0 and not release_inherited_lane():
+        sys.stderr.write(
+            "pr:ship: push succeeded but gate lane release could not be confirmed\n"
+        )
+    return 128 - result.returncode if result.returncode < 0 else result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

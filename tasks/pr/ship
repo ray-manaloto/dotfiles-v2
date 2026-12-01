@@ -42,7 +42,11 @@ export DOTFILES_PR_BASE="${usage_base:-main}"
 unset usage_base
 [[ -n ${usage_title:-} ]] && args+=(--title "${usage_title}")
 [[ -n ${usage_body_file:-} ]] && args+=(--body-file "${usage_body_file}")
-if [[ ${usage_skip_local_gates:-false} == "true" || ${usage_skip_local_gates:-} == "1" ]] || python3 -I -B tasks/py/local_gate_receipt.py check; then
+# Explicit skips are reserved for gates already completed on this head. Otherwise let shipkit
+# capture its initial head and invoke the configured ship-gates hook. That hook checks the
+# exact-head receipt itself, avoiding a race between an early receipt check and shipkit's
+# initial-head capture.
+if [[ ${usage_skip_local_gates:-false} == "true" || ${usage_skip_local_gates:-} == "1" ]]; then
 	args+=(--skip-local-gates)
 fi
 [[ -n ${usage_wait_timeout:-} ]] && args+=(--wait-timeout "${usage_wait_timeout}")
@@ -59,4 +63,34 @@ python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${bas
 
 # The hk pre-push `review-receipts` step refuses a wt/* push that does not come from here
 # or lacks this head's review-report and Stage 2 receipts.
-DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}
+export DOTFILES_PR_SHIP=1
+
+# Shipkit 0.1.2 has no post-push callback. On a direct gate:slot-owned ship invocation,
+# resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
+# execing real Git (so hooks and nested Git calls remain untouched) and releases this inherited
+# lane only after that exact push succeeds. Other ship invocations retain the ordinary PATH.
+if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^(s1|s2|s3):[0-9]+$ ]]; then
+	# Consume the one-shot gate-slot capability before invoking shipkit. Only the
+	# scoped PID and inherited lane FD identity remain for the direct push adapter.
+	unset DOTFILES_GATE_SHIP_HELD
+	repo_root="$(git rev-parse --show-toplevel)"
+	branch="$(git branch --show-current)"
+	real_git="$(command -v git)"
+	if [[ ${branch} == wt/* ]]; then
+		adapter_dir="$(cd "${here}/../.." && pwd)/libexec/pr-ship"
+		[[ -x ${adapter_dir}/git ]] || {
+			printf '%s\n' "pr:ship: required Git adapter missing: ${adapter_dir}/git" >&2
+			exit 1
+		}
+		DOTFILES_PR_SHIPKIT_PID=$$
+		DOTFILES_PR_SHIP_REPO=${repo_root}
+		DOTFILES_PR_SHIP_BRANCH=${branch}
+		DOTFILES_PR_SHIP_REAL_GIT=${real_git}
+		DOTFILES_PR_SHIP_ADAPTER_DIR=${adapter_dir}
+		PATH="${adapter_dir}:${PATH}"
+		export DOTFILES_PR_SHIPKIT_PID DOTFILES_PR_SHIP_REPO DOTFILES_PR_SHIP_BRANCH
+		export DOTFILES_PR_SHIP_REAL_GIT DOTFILES_PR_SHIP_ADAPTER_DIR PATH
+	fi
+fi
+
+exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -4418,6 +4419,377 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "shipkit >= 0.1.2" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
+
+
+def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
+    """A matching receipt is checked inside shipkit's head-bound gate hook, unless explicitly skipped."""
+    for name, explicit_skip in (("automatic", False), ("explicit", True)):
+        case = tmp_path / name
+        case.mkdir()
+        cmd, env = _pr_ship_sandbox(case, "")
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=env["_WORK"], text=True
+        ).strip()
+        receipt = Path(
+            subprocess.check_output(
+                [
+                    "git",
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "dotfiles-local-gates-v2",
+                ],
+                cwd=env["_WORK"],
+                text=True,
+            ).strip()
+        )
+        receipt.write_text(head + "\n", encoding="ascii")
+
+        fake_bin = _fake_shipkit(case, with_head_wait=True)
+        env["PATH"] = f"{fake_bin}:{env['PATH']}"
+        env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
+        if explicit_skip:
+            env["usage_skip_local_gates"] = "1"
+        else:
+            env.pop("usage_skip_local_gates")
+
+        proc = subprocess.run(
+            cmd,
+            cwd=env["_WORK"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        argv = (case / "argv.txt").read_text(encoding="utf-8")
+        if explicit_skip:
+            assert "--skip-local-gates" in argv, argv
+        else:
+            assert "--skip-local-gates" not in argv, argv
+
+
+def _ship_gate_lane(tmp_path: Path) -> tuple[int, Path]:
+    slots = tmp_path / "gate-slots"
+    slots.mkdir()
+    lock_path = slots / "s1.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd, slots
+
+
+def _lane_is_free(lock_path: Path) -> bool:
+    fd = os.open(lock_path, os.O_RDWR)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_releases_own_lane_after_real_push_before_ci_wait(tmp_path) -> None:
+    """Pinned shipkit's real push releases only this lane before its longer mocked CI wait."""
+    import textwrap
+
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tin_progress\nBootstrap Convergence\tin_progress\n",
+    )
+    work = Path(env["_WORK"])
+    hook_marker = tmp_path / "pre-push-ran"
+    hooks = work / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    hook = hooks / "pre-push"
+    hook.write_text(
+        f'#!/bin/sh\ntest -z "${{DOTFILES_GATE_SHIP_HELD:-}}" || exit 4\n'
+        f'test -z "${{DOTFILES_PR_SHIPKIT_PID:-}}" || exit 5\n'
+        f"git rev-parse HEAD >/dev/null\nprintf ran > '{hook_marker}'\n",
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+    subprocess.run(
+        ["git", "-C", str(work), "config", "core.hooksPath", str(hooks)], check=True
+    )
+
+    probe = tmp_path / "ci_wait_probe.py"
+    probe.write_text(
+        textwrap.dedent(
+            """\
+            import fcntl
+            import os
+            import time
+            from pathlib import Path
+            lock = Path(os.environ['FAKE_GATE_LOCK'])
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    Path(os.environ['FAKE_GATE_OBSERVED']).write_text('busy')
+                else:
+                    Path(os.environ['FAKE_GATE_OBSERVED']).write_text('free')
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+            time.sleep(1.2)
+            Path(os.environ['FAKE_CHECKS']).write_text(
+                'Lint, Gates, and Tests\\tcompleted\\tsuccess\\n'
+                'Bootstrap Convergence\\tcompleted\\tsuccess\\n'
+            )
+            """
+        ),
+        encoding="utf-8",
+    )
+    fake_gh = tmp_path / "ship" / "bin" / "gh"
+    fake_gh.write_text(
+        fake_gh.read_text(encoding="utf-8").replace(
+            '"event listen"*) exit 8 ;;',
+            '"event listen"*) python3 -I -B "$FAKE_GH_WAIT_PROBE" ;;',
+        ),
+        encoding="utf-8",
+    )
+
+    env.update(
+        {
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "FAKE_GATE_LOCK": str(slots / "s1.lock"),
+            "FAKE_GATE_OBSERVED": str(tmp_path / "lane-at-ci-wait"),
+            "FAKE_CHECKS": str(tmp_path / "ship" / "checks.tsv"),
+            "FAKE_GH_WAIT_PROBE": str(probe),
+            "usage_max_waits": "2",
+        }
+    )
+    try:
+        started = time.monotonic()
+        proc = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        os.close(fd)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert elapsed >= 1.0
+    assert hook_marker.read_text(encoding="utf-8") == "ran"
+    assert (tmp_path / "lane-at-ci-wait").read_text(encoding="utf-8") == "free"
+    assert "READY #7" in proc.stdout
+
+
+def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
+    """A successful up-to-date Git push is still the release boundary."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    work = Path(env["_WORK"])
+    subprocess.run(
+        ["git", "-C", str(work), "push", "origin", "HEAD:refs/heads/wt/demo"],
+        check=True,
+    )
+    env.update(
+        {
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "usage_max_waits": "1",
+        }
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert _lane_is_free(slots / "s1.lock")
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_failed_push_keeps_lane_until_shipkit_exits(tmp_path) -> None:
+    """A rejected real push does not unlock the lane while the direct shipkit process lives."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    work = Path(env["_WORK"])
+    origin = ship_case / "origin.git"
+    reject = origin / "hooks" / "pre-receive"
+    reject.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    reject.chmod(0o755)
+
+    fake_shipkit = ship_case / "bin" / "shipkit-push-probe"
+    fake_shipkit.write_text(
+        "#!/bin/bash\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --head-wait; exit 0; fi\n"
+        'git -C "$FAKE_SHIP_WORK" push origin HEAD:refs/heads/wt/demo\n'
+        "git_status=$?\n"
+        'python3 -I -B - "$FAKE_GATE_LOCK" "$FAKE_GATE_OBSERVED" <<\'PY\'\n'
+        "import fcntl, os, sys\n"
+        "fd = os.open(sys.argv[1], os.O_RDWR)\n"
+        "try:\n"
+        "    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "    except BlockingIOError: state = 'busy'\n"
+        "    else: state = 'free'; fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "finally: os.close(fd)\n"
+        "open(sys.argv[2], 'w').write(state)\n"
+        "PY\n"
+        'exit "$git_status"\n',
+        encoding="utf-8",
+    )
+    fake_shipkit.chmod(0o755)
+    env.update(
+        {
+            "DOTFILES_SHIPKIT_BIN": str(fake_shipkit),
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "FAKE_GATE_LOCK": str(slots / "s1.lock"),
+            "FAKE_GATE_OBSERVED": str(tmp_path / "lane-at-failed-push"),
+            "FAKE_SHIP_WORK": str(work),
+        }
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode != 0, proc.stdout + proc.stderr
+        assert (tmp_path / "lane-at-failed-push").read_text(encoding="utf-8") == "busy"
+        assert "released gate lane" not in proc.stderr
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_consumes_one_shot_capability_before_nested_ship(tmp_path) -> None:
+    """A nested ship cannot reinitialize the direct push capability from its parent."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(ship_case, "")
+    fake_shipkit = ship_case / "bin" / "nested-shipkit"
+    outer_seen = tmp_path / "outer-capability"
+    nested_seen = tmp_path / "nested-capability"
+    fake_shipkit.write_text(
+        "#!/bin/bash\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --head-wait; exit 0; fi\n"
+        "if [[ ${FAKE_NESTED:-0} == 1 ]]; then\n"
+        f"  printf '%s|%s|%s\\n' \"${{DOTFILES_GATE_SHIP_HELD:-unset}}\" "
+        f'"${{DOTFILES_PR_SHIPKIT_PID:-unset}}" "$$" > \'{nested_seen}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        f"printf '%s|%s|%s\\n' \"${{DOTFILES_GATE_SHIP_HELD:-unset}}\" "
+        f'"${{DOTFILES_PR_SHIPKIT_PID:-unset}}" "$$" > \'{outer_seen}\'\n'
+        'FAKE_NESTED=1 /bin/bash "$FAKE_TASK_SCRIPT"\n',
+        encoding="utf-8",
+    )
+    fake_shipkit.chmod(0o755)
+    task_script = Path(__file__).resolve().parents[1] / "tasks/pr/ship"
+    env.update(
+        {
+            "DOTFILES_SHIPKIT_BIN": str(fake_shipkit),
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "FAKE_TASK_SCRIPT": str(task_script),
+        }
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=env["_WORK"],
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        outer_marker, outer_shipkit_pid, outer_pid = (
+            outer_seen.read_text().strip().split("|")
+        )
+        nested_marker, nested_shipkit_pid, nested_pid = (
+            nested_seen.read_text().strip().split("|")
+        )
+        assert outer_marker == nested_marker == "unset"
+        assert outer_shipkit_pid == outer_pid
+        assert nested_shipkit_pid == outer_shipkit_pid
+        assert nested_pid != outer_shipkit_pid
+        assert not _lane_is_free(slots / "s1.lock")
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_without_direct_lane_capability_does_not_release_outer_lane(
+    tmp_path,
+) -> None:
+    """A generic inherited gate holder does not enable the post-push adapter."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    env.update(
+        {
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "usage_max_waits": "1",
+        }
+    )
+    env.pop("DOTFILES_GATE_SHIP_HELD", None)
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=env["_WORK"],
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "released gate lane" not in proc.stderr
+        assert not _lane_is_free(slots / "s1.lock")
+    finally:
+        os.close(fd)
 
 
 _PY_3_13 = '[[tools.python]]\nversion = "3.13.18"\n'
