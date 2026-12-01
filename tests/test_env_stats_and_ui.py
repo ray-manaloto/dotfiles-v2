@@ -273,10 +273,11 @@ async function exec(tool, args) {
   assert.ok(!args.includes("--apply"));
   if (tool === "git") return {code:0,stdout:"/repo\n"};
   if (tool.endsWith("/mise")) {
-    assert.equal(args[3], "pc");
+    const target = args[3];
+    assert.ok(TARGETS.includes(target));
     const data = args[1] === "fleet:status"
-      ? {targets:[{target:"pc", reachable:true, disk, reclaimable:[]}], errors:[{code:"ERR_DISK_PRESSURE"}]}
-      : {reports:[{target:"pc", apply:false, actions:[{source:"uv_cache",status:"planned"}]}]};
+      ? {targets:[{target, reachable:true, disk, reclaimable:[]}], errors:[{code:"ERR_DISK_PRESSURE"}]}
+      : {reports:[{target, apply:false, actions:[{source:"uv_cache",status:"planned"}]}]};
     return {code:1,stdout:JSON.stringify(data)};
   }
   if (args.includes("-Pk")) return {code:0,stdout:"Filesystem blocks used free Capacity Mount\ndev 100 85 15 85% /\n"};
@@ -308,10 +309,43 @@ assert.deepEqual(calls.filter(c => c[0].endsWith("/mise")).map(c => c.slice(1)),
   ["run","fleet:status","--target","pc","--json"], ["run","host:reclaim","--target","pc","--json"]
 ]);
 const failed = await collect(async () => ({code:1, stdout:""}), basic, "pc");
+for (const target of ["mac", "vm"]) {
+  const sample = await collect(exec, fleet, target);
+  assert.equal(sample.mode, "fleet");
+  assert.equal(sample.disk.used, 7168);
+  assert.equal(sample.caches.some(c => c.name === "Tart"), target === "mac");
+}
 assert.equal(failed.disk, null);
 assert.equal(failed.docker, null);
 """
     subprocess.run(["node", "--input-type=module", "-e", script], cwd=mod, check=True)
+
+
+def test_herdr_disk_tab_setup(tmp_path: Path) -> None:
+    log = tmp_path / "commands"
+    _make_stub(
+        tmp_path,
+        "herdr-app",
+        'if [ "$1" = ls ]; then cat "$STATE"; else echo "$*" >> "$LOG"; fi\n',
+    )
+    state = tmp_path / "spaces.json"
+    space = {"id": "sp1", "name": "realtime-stats", "tabs": []}
+    state.write_text(json.dumps({"spaces": [space]}))
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "STATE": str(state),
+        "LOG": str(log),
+        "usage_disk": "true",
+    }
+    task = ["bash", str(MISE_TASKS_DIR / "herdr" / "realtime-stats")]
+    subprocess.run(task, env=env, check=True)
+    space["tabs"] = [{"id": "tb1", "name": "Disk"}]
+    state.write_text(json.dumps({"spaces": [space]}))
+    subprocess.run(task, env=env, check=True)
+    assert log.read_text().splitlines() == [
+        "do tab.new --space sp1 --name Disk --mod disk-stats --focus false"
+    ]
 
 
 def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
@@ -352,6 +386,7 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
         mod_dir.parent / "env-board-controls",
         herdr_home / "mods" / "env-board-controls",
     )
+    shutil.copytree(mod_dir.parent / "disk-stats", herdr_home / "mods" / "disk-stats")
     (herdr_home / "layouts" / "main.json").write_text(
         json.dumps(
             {
