@@ -66,7 +66,8 @@ if [ "$1" = -s ]; then
 	[ -e "$FAKE_DIR/not-darwin" ] && echo Linux || echo Darwin
 	exit 0
 fi
-exec /usr/bin/env uname "$@"
+for u in /usr/bin/uname /bin/uname; do [ -x "$u" ] && exec "$u" "$@"; done
+exit 1
 """
 
 STUB_SYNC_CLIENTS = """#!/usr/bin/env bash
