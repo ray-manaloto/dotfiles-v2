@@ -227,7 +227,7 @@ def test_backport_on_page_one_does_not_hide_newer_pages(tmp_path: Path) -> None:
         return {"tag_name": tag, "body": "", "draft": False, "prerelease": False}
 
     pages = [
-        [rel("v2026.11.10")] + [rel(f"v2026.11.{i}") for i in range(1, 50)],
+        [rel("v2026.11.30")] + [rel(f"v2026.11.{i}") for i in range(31, 80)],
         [rel("v2026.12.0")],
     ]
     pages[0] = pages[0][: collector.PER_PAGE]
@@ -363,3 +363,39 @@ def test_mark_reviewed_keeps_both_concurrent_updates(tmp_path: Path) -> None:
     }
     assert not errors
     assert final == {"mise": "2026.12.19", "other": "2026.12.19"}
+
+
+def test_two_quiet_pages_without_the_baseline_are_truncated(tmp_path: Path) -> None:
+    def rel(tag: str) -> dict[str, object]:
+        return {"tag_name": tag, "body": "", "draft": False, "prerelease": False}
+
+    page = [rel(f"v2026.10.{i}") for i in range(collector.PER_PAGE)]
+
+    def fetch(_repo: str, _page: int) -> list[dict[str, object]]:
+        return page
+
+    resp = collect_release_delta(_repo(tmp_path), fetch=fetch, grep=_fake_grep)
+    assert resp.items[0].truncated
+
+
+def test_baseline_release_on_a_full_page_ends_the_scan_complete(tmp_path: Path) -> None:
+    def rel(tag: str) -> dict[str, object]:
+        return {"tag_name": tag, "body": "", "draft": False, "prerelease": False}
+
+    page = [rel("v2026.12.0"), rel("v2026.11.16")] + [
+        rel(f"v2026.10.{i}") for i in range(collector.PER_PAGE - 2)
+    ]
+
+    def fetch(_repo: str, _page: int) -> list[dict[str, object]]:
+        return page
+
+    resp = collect_release_delta(_repo(tmp_path), fetch=fetch, grep=_fake_grep)
+    assert not resp.items[0].truncated
+    assert [r.tag for r in resp.items[0].releases] == ["v2026.12.0"]
+
+
+def test_baseline_with_leading_text_is_rejected(tmp_path: Path) -> None:
+    resp = collect_release_delta(
+        _repo(tmp_path), from_version="oops1.0", fetch=lambda *_: [], grep=_fake_grep
+    )
+    assert resp.items[0].status is ReleaseDeltaStatus.ERROR

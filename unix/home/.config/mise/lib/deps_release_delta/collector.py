@@ -59,6 +59,7 @@ _BREAKING_LINE = re.compile(
 _BREAKING_WORD = re.compile(
     r"(?<!no )(?<!no-)(?<!non-)(?<!non )(?<!not )\bbreaking\b", re.IGNORECASE
 )
+_BASELINE = re.compile(r"v?\d+(?:\.\d+)*")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 _TABLE_RULE = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
@@ -298,7 +299,7 @@ def collect_tool(
     grep: Grepper,
     include_prerelease: bool = False,
 ) -> ReleaseDeltaItem:
-    if version_tuple(baseline) is None:
+    if not _BASELINE.fullmatch(baseline.strip()):
         raise DeltaError(f"baseline {baseline!r} is not a version")
     pinned = pinned_version(repo_root, tool)
     stable: list[dict[str, Any]] = []
@@ -308,21 +309,29 @@ def collect_tool(
         batch = fetch(tool.repo, page)
         newer_on_page = False
         eligible_on_page = False
+        baseline_seen = False
         for rel in batch:
             if _eligible(rel, tool, include_prerelease=include_prerelease):
                 stable.append(rel)
                 eligible_on_page = True
-                if is_newer(_tag_version(rel["tag_name"], tool), baseline):
+                ver = _tag_version(rel["tag_name"], tool)
+                if is_newer(ver, baseline):
                     newer_on_page = True
-        # GitHub orders by creation date, not version. Stop on the last (short)
-        # page or after two quiet pages in a row, so one page of backports
-        # cannot hide newer releases further down.
+                elif not is_newer(baseline, ver):
+                    baseline_seen = True
+        # GitHub orders by creation date, not version. The scan is complete on
+        # the last (short) page, or once the baseline release itself is on a
+        # page: every release created after it sits on this or an earlier page.
+        # Two quiet pages in a row without the baseline stop the scan but leave
+        # it unproven (truncated), so a run of backports cannot pass as complete.
         if eligible_on_page and not newer_on_page:
             quiet_pages += 1
         elif newer_on_page:
             quiet_pages = 0
-        if len(batch) < PER_PAGE or quiet_pages >= 2:
+        if len(batch) < PER_PAGE or baseline_seen:
             reached = True
+            break
+        if quiet_pages >= 2:
             break
     versions = [(_tag_version(r["tag_name"], tool), r) for r in stable]
     latest = None
