@@ -18,12 +18,16 @@ archive="${usage_archive:-}"
 keep="${usage_keep:-3}"
 dry_run="${usage_dry_run:-false}"
 
-printf '%s' "${keep}" | grep -qxE '[1-9][0-9]{0,2}' || {
+[[ ${keep} =~ ^[1-9][0-9]{0,2}$ ]] || {
 	echo "hub:backup: --keep must be a positive number" >&2
 	exit 1
 }
+[[ ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
+	echo "hub:backup: --host must be a plain ssh host alias" >&2
+	exit 1
+}
 case "${action}" in restore | verify)
-	printf '%s' "${archive}" | grep -qxE 'lgtm_data-[0-9]{8}T[0-9]{6}Z\.tar\.gz' || {
+	[[ ${archive} =~ ^lgtm_data-[0-9]{8}T[0-9]{6}Z\.tar\.gz$ ]] || {
 		echo "hub:backup: --archive lgtm_data-<UTC timestamp>.tar.gz is required for ${action}" >&2
 		exit 1
 	}

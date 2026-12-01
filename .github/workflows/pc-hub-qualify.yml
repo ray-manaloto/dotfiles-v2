@@ -53,7 +53,7 @@ jobs:
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
-          mise trust --all
+          mise trust unix/home/.config/mise
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked python
 
       - name: Confirm a native amd64 Docker host

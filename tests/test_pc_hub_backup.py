@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -110,7 +111,7 @@ def test_backup_never_copies_when_the_stop_fails(tmp_path: Path) -> None:
     seed(state)
     with pytest.raises(bk.BackupError, match="nothing was copied"):
         bk.backup(state, FakeEngine(fail="stop"))
-    assert list((state / "backups").iterdir()) == []
+    assert [p.name for p in (state / "backups").iterdir() if p.name != ".lock"] == []
 
 
 def test_tampered_archive_is_refused_before_the_container_is_touched(
@@ -157,17 +158,40 @@ def test_symlink_out_of_tree_is_refused(tmp_path: Path) -> None:
         bk.backup(state, FakeEngine(running=False))
 
 
-def test_failed_swap_keeps_the_live_directory(tmp_path: Path) -> None:
+def test_failed_swap_keeps_the_live_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state = tmp_path / "state"
     seed(state)
     out = bk.backup(state, FakeEngine(running=False), now=1_000_000_000)
     archive = state / "backups" / str(out["archive"])
-    # An unreadable archive body with a matching digest must fail extraction, not the live data.
+    real_rename = os.rename
+    calls: list[int] = []
+
+    def flaky(src: str | Path, dst: str | Path) -> None:
+        calls.append(1)
+        if len(calls) == 2:  # the second rename puts the extracted tree in place
+            raise KeyboardInterrupt
+        real_rename(src, dst)
+
+    monkeypatch.setattr(bk.os, "rename", flaky)
+    docker = FakeEngine()
+    with pytest.raises(KeyboardInterrupt):
+        bk.restore(state, archive, docker, now=1_000_000_001)
+    assert (state / "lgtm_data" / "loki" / "idx").read_text(encoding="utf-8") == "logs"
+    assert docker.running is True  # LGTM is started again after the interrupted swap
+
+
+def test_unreadable_archive_body_leaves_the_live_directory(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    out = bk.backup(state, FakeEngine(running=False), now=1_000_000_000)
+    archive = state / "backups" / str(out["archive"])
     archive.write_bytes(b"not a tarball")
     archive.with_name(archive.name + ".sha256").write_text(
         f"{bk._sha256(archive)}  x\n", encoding="utf-8"
     )
-    with pytest.raises((bk.BackupError, tarfile.TarError)):
+    with pytest.raises(tarfile.ReadError):
         bk.restore(state, archive, FakeEngine(running=False))
     assert (state / "lgtm_data" / "loki" / "idx").read_text(encoding="utf-8") == "logs"
 
@@ -179,8 +203,12 @@ def test_prune_keeps_the_newest(tmp_path: Path) -> None:
     for stamp in (1_000_000_000, 1_000_000_100, 1_000_000_200, 1_000_000_300):
         bk.backup(state, docker, keep=2, now=stamp)
     names = sorted(p.name for p in (state / "backups").iterdir())
-    assert len([n for n in names if n.endswith(".tar.gz")]) == 2
-    assert len([n for n in names if n.endswith(".sha256")]) == 2
+    archives = [n for n in names if n.endswith(".tar.gz")]
+    assert len(archives) == 2 and len([n for n in names if n.endswith(".sha256")]) == 2
+    assert archives == sorted(archives) and archives[-1].startswith("lgtm_data-2001")
+    assert all(
+        n >= "lgtm_data-20010909T014838Z" for n in archives
+    )  # the two newest survive
 
 
 def test_cli_reports_json_and_nonzero_on_error(tmp_path: Path) -> None:
@@ -205,6 +233,21 @@ def test_cli_reports_json_and_nonzero_on_error(tmp_path: Path) -> None:
 def test_backup_task_dry_run_and_argument_checks() -> None:
     task = REPO_ROOT / "tasks" / "hub" / "backup"
     env = {"PATH": "/usr/bin:/bin", "usage_host": "pc"}
+    for var, value in (
+        ("usage_archive", "lgtm_data-20261201T000000Z.tar.gz\n';touch /tmp/x;'"),
+        ("usage_keep", "3\nfoo"),
+        ("usage_host", "-oProxyCommand=x"),
+    ):
+        hostile = {
+            **env,
+            "usage_action": "restore",
+            "usage_archive": "lgtm_data-20261201T000000Z.tar.gz",
+            var: value,
+        }
+        out = subprocess.run(
+            [str(task)], env=hostile, capture_output=True, text=True, check=False
+        )
+        assert out.returncode == 1 and "hub:backup" in out.stderr, var
     dry = subprocess.run(
         [str(task)],
         env={**env, "usage_action": "backup", "usage_dry_run": "true"},
@@ -222,3 +265,133 @@ def test_backup_task_dry_run_and_argument_checks() -> None:
         check=False,
     )
     assert bad.returncode == 1 and "--archive" in bad.stderr
+
+
+def make_archive(tmp_path: Path, members: list[tarfile.TarInfo]) -> Path:
+    archive = tmp_path / "lgtm_data-20261201T000000Z.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        for info in members:
+            tar.addfile(info, io.BytesIO(b"x") if info.isfile() else None)
+    archive.with_name(archive.name + ".sha256").write_text(
+        f"{bk._sha256(archive)}  x\n", encoding="utf-8"
+    )
+    return archive
+
+
+def member(name: str, kind: bytes, link: str = "") -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.type = kind
+    info.linkname = link
+    info.size = 1 if kind == tarfile.REGTYPE else 0
+    return info
+
+
+@pytest.mark.parametrize(
+    ("members", "needle"),
+    [
+        ([member("/etc/passwd", tarfile.REGTYPE)], "outside"),
+        ([member("lgtm_data/../lgtm_data/x", tarfile.REGTYPE)], "component"),
+        ([member("lgtm_data/l", tarfile.SYMTYPE, "../x")], "link"),
+        ([member("lgtm_data/l", tarfile.SYMTYPE, "/etc/passwd")], "link"),
+        (
+            [
+                member("lgtm_data/s", tarfile.SYMTYPE, "."),
+                member("lgtm_data/h", tarfile.LNKTYPE, "lgtm_data/s"),
+            ],
+            "link",
+        ),
+        ([member("lgtm_data/h", tarfile.LNKTYPE, "etc/passwd")], "link"),
+        ([member("lgtm_data/dev", tarfile.CHRTYPE)], "special"),
+        ([member("lgtm_data/fifo", tarfile.FIFOTYPE)], "special"),
+    ],
+)
+def test_hostile_members_are_refused(
+    tmp_path: Path, members: list[tarfile.TarInfo], needle: str
+) -> None:
+    with pytest.raises(bk.BackupError, match=needle):
+        bk.verify_archive(make_archive(tmp_path, members))
+
+
+def test_empty_sidecar_is_a_clean_error(tmp_path: Path) -> None:
+    archive = make_archive(tmp_path, [member("lgtm_data/x", tarfile.REGTYPE)])
+    archive.with_name(archive.name + ".sha256").write_text("", encoding="utf-8")
+    with pytest.raises(bk.BackupError, match="empty"):
+        bk.verify_archive(archive)
+
+
+def test_failed_stop_still_tries_to_start_lgtm(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    docker = FakeEngine(fail="stop")
+    with pytest.raises(bk.BackupError, match="nothing was copied"):
+        bk.backup(state, docker)
+    assert "start" in docker.calls
+
+
+def test_failed_restart_is_reported_and_keeps_the_archive(tmp_path: Path) -> None:
+    class NoRestart(FakeEngine):
+        def start_lgtm(self) -> None:
+            self.calls.append("start")
+            raise bk.BackupError("the LGTM container did not restart")
+
+    state = tmp_path / "state"
+    seed(state)
+    out = bk.backup(state, NoRestart(), now=1_000_000_000)
+    assert "did not restart" in str(out["restart_error"])
+    assert (state / "backups" / str(out["archive"])).is_file()
+
+
+def test_prune_never_removes_the_archive_just_written(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    for stamp in ("20300101T000000Z", "20300102T000000Z", "20200101T000000Z"):
+        (backups / f"lgtm_data-{stamp}.tar.gz").write_bytes(b"x")
+        (backups / f"lgtm_data-{stamp}.tar.gz.sha256").write_text("x")
+    (backups / "lgtm_data-20250101T000000Z.tar.gz").write_bytes(b"orphan")  # no sidecar
+    removed = bk.prune(backups, 1, protect="lgtm_data-20200101T000000Z.tar.gz")
+    left = sorted(p.name for p in backups.iterdir())
+    assert "lgtm_data-20200101T000000Z.tar.gz" in left
+    assert removed == [
+        "lgtm_data-20300101T000000Z.tar.gz",
+        "lgtm_data-20300102T000000Z.tar.gz",
+    ]
+    assert "lgtm_data-20250101T000000Z.tar.gz" in left  # unpaired files are left alone
+
+
+def test_second_concurrent_run_is_refused(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    with bk._exclusive(state), pytest.raises(bk.BackupError, match="already running"):
+        bk.backup(state, FakeEngine(running=False))
+
+
+def test_same_second_name_is_not_overwritten(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    bk.backup(state, FakeEngine(running=False), now=1_000_000_000)
+    with pytest.raises(bk.BackupError, match="already exists"):
+        bk.backup(state, FakeEngine(running=False), now=1_000_000_000)
+
+
+def test_docker_engine_helper_is_hardened_and_cleaned_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(
+        argv: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        seen.append(argv)
+        if argv[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, b"sha256:img\n", b"")
+        if argv[:3] == ["docker", "run", "--rm"]:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(bk.subprocess, "run", fake_run)
+    with pytest.raises(bk.BackupError, match="helper failed"):
+        bk.DockerEngine().pack(tmp_path, tmp_path / "out")
+    run = next(a for a in seen if a[:3] == ["docker", "run", "--rm"])
+    for flag in ("--read-only", "--network", "none", "--cap-drop", "ALL"):
+        assert flag in run
+    assert any(a[:3] == ["docker", "rm", "-f"] for a in seen)  # no orphaned helper

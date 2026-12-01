@@ -86,6 +86,7 @@ LGTM_FILE_REQUIRED_TOKENS = {
     # #323 advisory F1: the hop authenticates, so a host that routes to the bridge cannot skip masking.
     "lgtm/otelcol-config.yaml": (
         "authenticator: bearertokenauth/hop",
+        "extensions: [bearertokenauth/hop, health_check]",
         "filename: /run/pc-hub-secrets/otel_ingest_token",
         "endpoint: ${env:PC_HUB_LGTM_HOP_ADDR}:4318",
         "endpoint: 127.0.0.1:13133",

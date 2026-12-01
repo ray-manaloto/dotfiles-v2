@@ -1873,6 +1873,42 @@ B2_DRIFT_CASES = {
         ),
         "path /otel/v1/logs",
     ),
+    # #323 advisory F1: the lgtm hop must stay authenticated on both sides and the token must stay mounted.
+    "hop_receiver_auth_removed": (
+        (
+            "docker/pc-hub/lgtm/otelcol-config.yaml",
+            "        auth:\n          authenticator: bearertokenauth/hop\n",
+            "",
+        ),
+        "missing required `authenticator: bearertokenauth/hop`",
+    ),
+    "hop_extension_not_enabled": (
+        (
+            "docker/pc-hub/lgtm/otelcol-config.yaml",
+            "extensions: [bearertokenauth/hop, health_check]",
+            "extensions: [health_check]",
+        ),
+        "missing required `extensions: [bearertokenauth/hop, health_check]`",
+    ),
+    "front_exporter_auth_removed": (
+        (
+            "docker/pc-hub/otelcol/config.yaml",
+            "    endpoint: http://lgtm:4318\n    auth:\n      authenticator: bearertokenauth/ingest\n",
+            "    endpoint: http://lgtm:4318\n",
+        ),
+        "missing required collector setting `endpoint: http://lgtm:4318",
+    ),
+    "lgtm_token_mount_removed": (
+        (
+            PC_COMPOSE_REL,
+            "      - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro\n      - type: bind\n"
+            "        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token\n"
+            "        target: /run/pc-hub-secrets/otel_ingest_token\n        read_only: true\n"
+            "        bind:\n          create_host_path: false\n",
+            "      - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro\n",
+        ),
+        "telemetry service `lgtm` volumes must be exactly",
+    ),
 }
 
 
