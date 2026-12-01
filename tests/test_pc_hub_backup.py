@@ -489,3 +489,66 @@ def test_boot_fixture_teardown_removes_a_container_that_compose_down_missed(
 
     assert removed == ["abc123", "def456"]
     assert downs and downs[0][0] == "down"
+
+
+def _grafana_api_functions(script: str) -> str:
+    """The `grafana_api*` shell functions of the lgtm wrapper, without the supervising code around them."""
+    import re
+
+    blocks = re.findall(r"^grafana_api\w*\(\) \{.*?^\}\n", script, flags=re.M | re.S)
+    assert blocks, "grafana_api not found in the entrypoint"
+    return "".join(blocks)
+
+
+def run_grafana_api(script: str, tmp_path: Path, codes: list[str]) -> tuple[str, int]:
+    """Run grafana_api against a stub curl that answers `codes` in order (the last one repeats)."""
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    state = tmp_path / "calls"
+    state.write_text("0")
+    (stub / "curl").write_text(
+        "#!/bin/bash\n"
+        f'n=$(<"{state}"); n=$((n+1)); printf %s "$n" >"{state}"\n'
+        f"codes=({' '.join(codes)})\n"
+        "i=$((n-1)); ((i < ${#codes[@]})) || i=$((${#codes[@]}-1))\n"
+        'printf %s "${codes[$i]}"\n'
+    )
+    (stub / "sleep").write_text("#!/bin/bash\nexit 0\n")
+    for name in ("curl", "sleep"):
+        (stub / name).chmod(0o755)
+    program = (
+        'admin_password="'
+        + "not"
+        + "-a-"
+        + 'placeholder"\n'
+        + _grafana_api_functions(script)
+        + 'code=$(grafana_api GET /api/health 2>/dev/null)\nprintf %s "${code}"\n'
+    )
+    run = subprocess.run(
+        ["bash", "-c", program],
+        env={"PATH": f"{stub}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return run.stdout, int(state.read_text())
+
+
+ENTRYPOINT = REPO_ROOT / "docker" / "pc-hub" / "lgtm" / "entrypoint.sh"
+
+
+def test_grafana_api_retries_5xx_until_grafana_answers(tmp_path: Path) -> None:
+    out, calls = run_grafana_api(
+        ENTRYPOINT.read_text(), tmp_path, ["500", "000", "200"]
+    )
+    assert (out, calls) == ("200", 3)
+
+
+def test_grafana_api_does_not_retry_a_4xx(tmp_path: Path) -> None:
+    out, calls = run_grafana_api(ENTRYPOINT.read_text(), tmp_path, ["404", "200"])
+    assert (out, calls) == ("404", 1)
+
+
+def test_grafana_api_gives_up_on_a_persistent_5xx(tmp_path: Path) -> None:
+    out, calls = run_grafana_api(ENTRYPOINT.read_text(), tmp_path, ["500"])
+    assert (out, calls) == ("500", 6)
