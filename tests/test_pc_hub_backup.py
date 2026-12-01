@@ -596,3 +596,18 @@ def test_grafana_api_never_retries_a_post(tmp_path: Path) -> None:
         ENTRYPOINT.read_text(), tmp_path, ["500", "200"], method="POST"
     )
     assert (out, calls) == ("500", 1)
+
+
+def test_a_second_restore_in_the_same_second_keeps_both_previous_copies(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    seed(state)
+    docker = FakeEngine(running=False)
+    out = bk.backup(state, docker, now=1_000_000_000)
+    archive = state / "backups" / str(out["archive"])
+    first = bk.restore(state, archive, docker, now=1_000_000_001)
+    second = bk.restore(state, archive, docker, now=1_000_000_001)
+    assert first["previous_kept_as"] != second["previous_kept_as"]
+    assert (state / str(second["previous_kept_as"])).is_dir()
+    assert (state / "lgtm_data" / "loki" / "idx").read_text(encoding="utf-8") == "logs"

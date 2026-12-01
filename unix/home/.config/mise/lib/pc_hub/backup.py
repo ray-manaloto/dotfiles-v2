@@ -371,6 +371,12 @@ def restore_archive(
         if data_dir.exists():
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
             aside = state_dir / f"{DATA_DIRNAME}.pre-restore-{stamp}"
+            serial = 1
+            while (
+                aside.exists()
+            ):  # a second restore in the same second keeps both previous copies
+                serial += 1
+                aside = state_dir / f"{DATA_DIRNAME}.pre-restore-{stamp}-{serial}"
         try:
             if aside is not None:
                 os.rename(data_dir, aside)
