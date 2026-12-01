@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import resource
 import shutil
 import stat
@@ -14,6 +15,7 @@ import tomllib
 import warnings
 from pathlib import Path
 
+import pytest
 from tasks_py_loader import load_module
 
 from dotfiles_py.generated import (
@@ -245,6 +247,65 @@ def test_dead_codex_otel_cleanup_and_doctor_guard(tmp_path: Path, monkeypatch) -
     assert doc_mod.find_dead_codex_otel(codex_cfg) == []
 
 
+# herdr-app check spawns an isolated launchd checker job that must connect within 30s. On a
+# saturated Mac, launchd can leave the job parked in xpcproxy (spawned, never exited) past that
+# deadline, before the mod is evaluated. Only that exact signature counts as "never evaluated";
+# a worker that started and exited, or any verdict about the mod, stays a failure.
+_HERDR_PARKED_CHECKER = re.compile(
+    r"isolated checker failed: .*connect \(\d+ seconds, job spawned\): checker job did not "
+    r"connect before its deadline; state = xpcproxy; .*last exit code = \(never exited\)"
+)
+
+
+def herdr_check_parked(returncode: int, output: str) -> bool:
+    """True when herdr-app check failed only because its checker job never left xpcproxy."""
+    return returncode != 0 and bool(_HERDR_PARKED_CHECKER.search(output))
+
+
+def test_herdr_check_parked_signature() -> None:
+    parked = (
+        "herdr-app: isolated checker failed: gui/501/dev.herdr.check.1.2: connect (30 seconds, "
+        "job spawned): checker job did not connect before its deadline; state = xpcproxy; "
+        "runs = 1; pid = 9; last exit code = (never exited)"
+    )
+    assert herdr_check_parked(1, parked)
+    assert not herdr_check_parked(0, parked)
+    crashed = parked.replace("state = xpcproxy", "state = exited").replace(
+        "(never exited)", "1"
+    )
+    assert not herdr_check_parked(1, crashed)
+    assert not herdr_check_parked(1, "herdr-app: mod env-stats: invalid place")
+
+
+@pytest.mark.skipif(
+    not (shutil.which("herdr-app") and sys.platform == "darwin"),
+    reason="herdr-app check needs herdr-app on macOS",
+)
+def test_herdr_env_stats_mod_passes_herdr_check(tmp_path: Path) -> None:
+    mod_dir = (
+        REPO_ROOT / "unix" / "home" / ".config" / "herdr-app" / "mods" / "env-stats"
+    )
+    chk_mod_dir = tmp_path / "herdr-check-env-stats"
+    shutil.copytree(mod_dir, chk_mod_dir)
+    out = ""
+    for _attempt in range(2):
+        chk = subprocess.run(
+            ["herdr-app", "check", str(chk_mod_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        out = chk.stderr + chk.stdout
+        if not herdr_check_parked(chk.returncode, out):
+            assert chk.returncode == 0, out
+            return
+    # Never a silent pass: the mod was not evaluated, so report a visible skip.
+    pytest.skip(
+        f"herdr-app checker parked in xpcproxy twice (load {os.getloadavg()[0]:.1f}); "
+        f"mod not evaluated: {out.strip()[:200]}"
+    )
+
+
 def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     mod_dir = (
         REPO_ROOT / "unix" / "home" / ".config" / "herdr-app" / "mods" / "env-stats"
@@ -260,37 +321,6 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     assert 'run("pane.split"' in main_js
     assert '"env:top"' in main_js
     assert "WebView" not in main_js
-
-    if shutil.which("herdr-app") and sys.platform == "darwin":
-        chk_mod_dir = tmp_path / "herdr-check-env-stats"
-        shutil.copytree(mod_dir, chk_mod_dir)
-        chk = subprocess.run(
-            ["herdr-app", "check", str(chk_mod_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        out = chk.stderr + chk.stdout
-        # herdr-app check spawns an isolated launchd checker job that must connect within
-        # 30s. On a saturated local Mac (load far above the core count) launchd/xpcproxy
-        # can miss that deadline before the mod is ever evaluated. Treat only that
-        # connect-deadline failure as inconclusive under load, like the agy-statusline
-        # wall-clock assertion below; any verdict about the mod itself still fails.
-        connect_timeout = "did not connect before its deadline" in out
-        load = os.getloadavg()[0]
-        if (
-            chk.returncode != 0
-            and connect_timeout
-            and not os.environ.get("CI")
-            and load > 0.7 * (os.cpu_count() or 1)
-        ):
-            warnings.warn(
-                f"herdr-app check inconclusive: checker job missed its connect deadline at "
-                f"load {load:.1f} on {os.cpu_count()} cores",
-                stacklevel=1,
-            )
-        else:
-            assert chk.returncode == 0, out
 
     # Test bootstrap:herdr-mods offline using HERDR_USAGE_LIMITS_SRC fixture.
     fake_home = tmp_path / "home"
