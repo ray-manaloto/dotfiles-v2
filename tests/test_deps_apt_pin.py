@@ -406,6 +406,35 @@ def test_guard_check_container_apt_pins_rejects_bad_and_accepts_exact(
         assert errs, f"expected guard failure for:\n{bad}"
 
 
+def test_guard_requires_p2996_build_deps_in_container_cpp(tmp_path: Path) -> None:
+    doc = _load_doctor_checks()
+    deps = list(doc._P2996_BUILD_DEPS)
+    assert sorted(deps) == sorted(
+        [
+            "zstd",
+            "python3-dev",
+            "swig",
+            "libedit-dev",
+            "libxml2-dev",
+            "zlib1g-dev",
+            "libzstd-dev",
+            "libncurses-dev",
+            "libffi-dev",
+        ]
+    )
+    full = "[bootstrap.packages]\n" + "".join(f'"apt:{d}" = "1.0-1"\n' for d in deps)
+    _write_min_repo(tmp_path, full, cfg_name="config.container-cpp.toml")
+    assert doc.check_container_apt_pins(tmp_path) == []
+    for missing in deps:
+        body = full.replace(f'"apt:{missing}" = "1.0-1"\n', "")
+        _write_min_repo(tmp_path, body, cfg_name="config.container-cpp.toml")
+        errs = doc.check_container_apt_pins(tmp_path)
+        assert any(f"'apt:{missing}'" in e for e in errs), missing
+    mismatch = full + '"apt:python3" = "3.14.7-3"\n'
+    _write_min_repo(tmp_path, mismatch, cfg_name="config.container-cpp.toml")
+    assert any("must match" in e for e in doc.check_container_apt_pins(tmp_path))
+
+
 def _extract_deb_match_strings(renovate_text: str) -> list[str]:
     patterns: list[str] = []
     pos = 0

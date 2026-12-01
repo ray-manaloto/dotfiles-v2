@@ -2650,6 +2650,19 @@ _APT_PIN_KEY_RE = re.compile(r"^apt:([a-z0-9][a-z0-9+.-]+)(?::(amd64|arm64))?$")
 _APT_UPSTREAM_VER_RE = re.compile(r"^[0-9][A-Za-z0-9.+~:-]*$")
 _APT_REVISION_VER_RE = re.compile(r"^[A-Za-z0-9.+~]+$")
 _APT_ARCH_OS = {"amd64": "linux/x64", "arm64": "linux/arm64"}
+# Build deps of the clang-p2996 recipe (cpp-standard pc-compiler-bootstrap.sh `deps=`);
+# `config.container-cpp.toml` must pin each so the image builds it with no extra packages.
+_P2996_BUILD_DEPS = (
+    "zstd",
+    "python3-dev",
+    "swig",
+    "libedit-dev",
+    "libxml2-dev",
+    "zlib1g-dev",
+    "libzstd-dev",
+    "libncurses-dev",
+    "libffi-dev",
+)
 
 
 _APT_MAX_EPOCH = 2147483647
@@ -2764,6 +2777,23 @@ def check_container_apt_pins(repo_root: Path) -> list[str]:
             else:
                 errors.append(
                     f"container-apt-pins: {rel}: unsupported declaration type for {key!r}"
+                )
+
+        if cfg_file.name == "config.container-cpp.toml":
+            errors.extend(
+                f"container-apt-pins: {rel}: missing clang-p2996 build dep 'apt:{dep}'; run `mise run deps:apt-pin`"
+                for dep in _P2996_BUILD_DEPS
+                if dep not in seen_pkg_arches
+            )
+            py_ver = packages.get("apt:python3")
+            dev_ver = packages.get("apt:python3-dev")
+            if (
+                isinstance(py_ver, str)
+                and isinstance(dev_ver, str)
+                and py_ver != dev_ver
+            ):
+                errors.append(
+                    f"container-apt-pins: {rel}: 'apt:python3-dev' ({dev_ver}) must match 'apt:python3' ({py_ver})"
                 )
 
         for pkg, arches in sorted(seen_pkg_arches.items()):
