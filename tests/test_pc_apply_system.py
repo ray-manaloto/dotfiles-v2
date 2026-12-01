@@ -42,7 +42,7 @@ def git(cwd: Path, *args: str) -> str:
 
 def only_parts(path: Path) -> list[set[str]]:
     return [
-        set(m.split(",")) for m in re.findall(r"--only ([a-z,]+)", path.read_text())
+        set(m.split(",")) for m in re.findall(r"--only ([a-z,-]+)", path.read_text())
     ]
 
 
@@ -65,7 +65,7 @@ def test_apply_system_applies_only_system_parts() -> None:
     parts = only_parts(APPLY)
     assert {"files"} in parts and {"services", "firewall"} in parts
     for part in parts:
-        assert part <= {"files", "services", "firewall"}
+        assert part <= {"files", "services", "firewall", "linux-systemd-units"}
     assert "--force-dotfiles" not in APPLY.read_text()
 
 
@@ -260,6 +260,7 @@ def run_apply(
     mode: str = "apply",
     allow: str = "false",
     plans: tuple[dict, ...] = (DIRTY_PLAN, CLEAN_PLAN),
+    unit_drift: bool = False,
     active: str = "smartd.service",
     busy_rc: str = "1",
     move_slots: bool = False,
@@ -280,6 +281,19 @@ def run_apply(
     calls.write_text("")
     for i, plan in enumerate(plans):
         (tmp_path / f"plan{i}.json").write_text(json.dumps(plan))
+    for desired in (False, True):
+        report = {
+            "systemd": {
+                "available": True,
+                "units": [
+                    {
+                        "name": "agents-secrets-timer",
+                        "desired": desired or not unit_drift,
+                    }
+                ],
+            }
+        }
+        (tmp_path / f"units{int(desired)}.json").write_text(json.dumps(report))
     (tmp_path / "stamp").write_text("100")
     stub(bindir, "flock", f"exit {flock_rc}")
     stub(bindir, "sudo", 'shift; exec "$@"')
@@ -288,8 +302,10 @@ def run_apply(
         bindir,
         "mise",
         f"""case "$*" in
+"bootstrap linux systemd-units status --json") if [ -f "{tmp_path}/units-applied" ]; then cat "{tmp_path}/units1.json"; else cat "{tmp_path}/units0.json"; fi;;
 "bootstrap plan -J") n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); f="{tmp_path}/plan$n.json"
   [ -f "$f" ] || f="{tmp_path}/plan$((n-1)).json"; echo $((n+1)) > "{tmp_path}/n"; cat "$f";;
+"bootstrap --only linux-systemd-units --yes") touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
 *--dry-run*) echo "would write file /etc/smartd.conf";;
 *"--only files"*) {"echo failing >&2; exit 1" if fail_files else ":"}; echo "mise $*" >> "{calls}";;
 *"--only services"*) {'echo 200 > "' + str(tmp_path) + '/stamp"' if move_slots else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
@@ -388,13 +404,16 @@ def test_unknown_slot_state_counts_as_busy(tmp_path: Path, host: Path) -> None:
 def test_runner_change_with_flag_and_idle_slots_applies_without_restarting_runners(
     tmp_path: Path, host: Path
 ) -> None:
-    result, calls = run_apply(tmp_path, allow="true", plans=(RUNNER_PLAN, CLEAN_PLAN))
+    result, calls = run_apply(
+        tmp_path, allow="true", plans=(RUNNER_PLAN, CLEAN_PLAN), unit_drift=True
+    )
     assert result.returncode == 0, result.stderr
     assert "idle" in result.stdout
     assert not [c for c in calls if "restart" in c]
     # Admission is closed by draining the slot units around the apply, and reopened afterwards.
     assert calls[0] == "systemctl stop gha-slot@glaze.service gha-slot@dotfiles.service"
     assert calls.index("mise bootstrap --only files --yes") == 1
+    assert calls[-3] == "mise bootstrap --only linux-systemd-units --yes"
     assert calls[-2:] == [
         "systemctl start gha-slot@glaze.service",
         "systemctl start gha-slot@dotfiles.service",
@@ -700,3 +719,34 @@ def test_a_dead_queued_unit_is_dropped_instead_of_wedging_every_apply(
     assert "systemctl reload-or-restart -- smartd.service" in calls
     assert not [c for c in calls if "evil" in c]
     assert queue.read_text().strip() == ""
+
+
+@pytest.mark.parametrize(
+    ("created", "service", "units", "expected"),
+    [
+        ("slot@a.service", "slot@a", [], 10),
+        ("slot@.timer", "slot@a.timer", [], 10),
+        ("slot@b.service", "slot@a", [], 11),
+        ("", "", [("agents-secrets", True)], 0),
+        ("", "", [("agents-secrets", False), ("agents-secrets-timer", True)], 10),
+        ("", "", [("agents-secrets-timer", False), ("other", True)], 11),
+        ("", "", [("other", False)], 11),
+    ],
+)
+def test_unit_plan(helper, created, service, units, expected):
+    resources = helper.unit_resources(
+        {
+            "systemd": {
+                "available": True,
+                "units": [{"name": n, "desired": d} for n, d in units],
+            }
+        }
+    )
+    if service:
+        resources.extend(
+            [
+                res("file", "/etc/systemd/system/" + created, "create"),
+                res("service", service, "unknown"),
+            ]
+        )
+    assert helper.decide({"resources": resources}, bool(service))[0] == expected

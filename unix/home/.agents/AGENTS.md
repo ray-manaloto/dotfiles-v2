@@ -69,7 +69,8 @@ hosts, Linux containers, and macOS VMs.
   Root-cause and fix (or report exact remediation for) every tool, MCP, proxy,
   or permission failure first rather than ignoring or bypassing it. Ask the owner
   decisions interactively (the harness question tool): recommended option first,
-  concise pros/cons.
+  concise pros/cons. Before any owner question, search the repo's
+  `docs/decisions/decisions-log.md` and cite the D-id instead of re-asking.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
   (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
   backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.
