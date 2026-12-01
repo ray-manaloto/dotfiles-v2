@@ -838,9 +838,7 @@ def run_once(root: Path, ref: str, watch_dirty: bool = False) -> bool:
         ]
     before = (read_json(state_dir() / "last.json") or {}).get("run_id")
     started = time.time_ns()
-    # The detached runner has no one waiting on it: keep the old unbounded gate wait (gate:slot defaults to 1800 s).
-    env = {**os.environ, "DOTFILES_GATE_MAX_WAIT": "0"}
-    rc = subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, check=False).returncode
+    rc = subprocess.run(argv, stdin=subprocess.DEVNULL, check=False).returncode
     if rc == EX_MOVED:
         return True
     after = (read_json(state_dir() / "last.json") or {}).get("run_id")

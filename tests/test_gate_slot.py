@@ -1,4 +1,4 @@
-"""gate:slot facade: lane choice by load, kernel-held lanes, status, nested admission, fail-closed paths and cancel drain.
+"""gate:slot facade: host capacity, pressure, kernel-held lanes, status, nested admission and cancel drain.
 
 Every test uses a temp lock dir and a stubbed load; none touches the real slot dir.
 """
@@ -41,6 +41,7 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         DOTFILES_GATE_PSI_CPU="1",
         DOTFILES_GATE_PSI_MEM="1",
         DOTFILES_GATE_MEMPRESSURE="1",
+        DOTFILES_GATE_CPU_AVAILABLE="50",
         DOTFILES_GATE_NCPU="10",
     )
     if str(load) == "45":  # historical: load 45 meant only s1 was eligible
@@ -140,6 +141,20 @@ def test_first_eligible_lane_is_s1(tmp_path: Path, load: float, lane: str) -> No
 
 
 @pytest.mark.parametrize(
+    ("cores", "available_lanes", "workers"),
+    [("2", 1, 2), ("4", 2, 2), ("8", 3, 2), ("12", 3, 4)],
+)
+def test_hardware_worker_budget(
+    tmp_path: Path, cores: str, available_lanes: int, workers: int
+) -> None:
+    slots = tmp_path / "slots"
+    env = {"DOTFILES_GATE_NCPU": cores, "PYTEST_XDIST_AUTO_NUM_WORKERS": "100"}
+    ran = gate(slots, 130, "--", "printenv", "PYTEST_XDIST_AUTO_NUM_WORKERS", **env)
+    assert ran.returncode == 0 and ran.stdout.strip() == str(workers)
+    assert gate(slots, 130, "--status", **env).stdout.count(": free") == available_lanes
+
+
+@pytest.mark.parametrize(
     ("held", "expected"),
     [([], "s1"), (["s1"], "s2"), (["s1", "s2"], "s3"), (["s1", "s2", "s3"], None)],
 )
@@ -179,8 +194,8 @@ def test_lane_admission_is_by_holder_count_even_at_load_130(
         ({"DOTFILES_GATE_PSI_MEM": "30"}, "memory pressure 30.0%"),
         ({"DOTFILES_GATE_MEMPRESSURE": "4"}, "memory pressure level 4"),
         (
-            {"DOTFILES_GATE_LOAD_PER_CORE_MAX": "5", "DOTFILES_GATE_LOAD": "60"},
-            "load per core 6.0",
+            {"DOTFILES_GATE_CPU_AVAILABLE": "2"},
+            "CPU idle+nice 2.0%",
         ),
     ],
 )
@@ -234,46 +249,54 @@ def test_waiter_status_names_signals_and_holders_and_timeout_is_bounded(
         holder.wait(timeout=10)
 
 
+def test_cpu_sample_waits_for_kernel_tick_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = load_module("gate_slot")
+    monkeypatch.delenv("DOTFILES_GATE_CPU_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "darwin")
+    monkeypatch.setattr(mod.time, "sleep", lambda seconds: None)
+    readings = iter([(100, 0, 100, 0), (100, 0, 100, 0), (101, 0, 103, 0)])
+    monkeypatch.setattr(mod, "cpu_ticks", lambda: next(readings))
+    assert mod.mac_cpu_available() == 75
+
+
 def grant_args(
     reason: str = "lead grant: clang build holds the load",
 ) -> tuple[str, ...]:
     return ("--grant", reason)
 
 
-def test_grant_lets_gates_run_without_a_lane_is_logged_and_expires(
+def test_grant_keeps_lane_and_memory_limits_and_preserves_its_audit_log(
     tmp_path: Path,
 ) -> None:
     slots = tmp_path / "slots"
+    args = ("--timeout", "0", "--", "true")
+    pressure = {"DOTFILES_GATE_PSI_CPU": "99"}
+    assert gate(slots, 5, *args, **pressure).returncode == 75
+    res = gate(slots, 5, *grant_args())
+    assert res.returncode == 0 and "4h" in res.stdout
+    ledger = slots / "bypass-grants.jsonl"
+    rec = json.loads(ledger.read_text())
+    assert 3.9 * 3600 < rec["expires_epoch"] - time.time() <= 4 * 3600
+    res = gate(slots, 5, *args, **pressure)
+    assert res.returncode == 0 and "s1" in res.stderr
+    assert "reason=lead grant" in (slots / "bypass.log").read_text()
+    assert "BYPASS GRANT" in gate(slots, 5, "--status").stdout
+    for mem in ({"DOTFILES_GATE_PSI_MEM": "30"}, {"DOTFILES_GATE_MEMPRESSURE": "4"}):
+        assert gate(slots, 5, *args, **pressure, **mem).returncode == 75
     fds = [hold_lane(slots, lane) for lane in ("s1", "s2", "s3")]
     try:
-        res = gate(slots, 5, "--timeout", "1", "--", "true")
-        assert res.returncode == 75  # saturated, no grant
-        res = gate(slots, 5, *grant_args())
-        assert res.returncode == 0 and "4h" in res.stdout
-        recs = [
-            json.loads(x)
-            for x in (slots / "bypass-grants.jsonl").read_text().splitlines()
-        ]
-        assert len(recs) == 1 and recs[0]["expires_epoch"] - time.time() > 3.9 * 3600
-        marker = tmp_path / "ran"
-        res = gate(slots, 5, "--timeout", "1", "--", "touch", str(marker))
-        assert res.returncode == 0 and marker.exists()
-        assert "WITHOUT a lane" in res.stderr
-        assert "reason=lead grant" in (slots / "bypass.log").read_text()
-        assert "BYPASS GRANT" in gate(slots, 5, "--status").stdout
-        recs[0]["expires_epoch"] = time.time() - 1  # expired
-        (slots / "bypass-grants.jsonl").write_text(json.dumps(recs[0]) + "\n")
-        assert gate(slots, 5, "--timeout", "1", "--", "true").returncode == 75
-        (slots / "bypass-grants.jsonl").write_text(
-            "not json\n{}\n"
-        )  # malformed: no bypass
-        assert gate(slots, 5, "--timeout", "1", "--", "true").returncode == 75
-        gate(slots, 5, *grant_args())
-        assert gate(slots, 5, "--revoke").returncode == 0
-        assert gate(slots, 5, "--timeout", "1", "--", "true").returncode == 75
+        assert gate(slots, 5, *args, **pressure).returncode == 75
     finally:
         for fd in fds:
             os.close(fd)
+    assert gate(slots, 5, "--revoke").returncode == 0
+    assert len(ledger.read_text().splitlines()) == 2
+    assert gate(slots, 5, *args, **pressure).returncode == 75
+    rec["expires_epoch"] = time.time() - 1
+    ledger.write_text(json.dumps(rec) + "\n")
+    assert gate(slots, 5, *args, **pressure).returncode == 75
 
 
 def test_grant_needs_a_real_reason(tmp_path: Path) -> None:
@@ -456,10 +479,12 @@ def test_timeout_does_not_run_the_command(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("stub", ["garbage", "nan", "inf", "-1"])
-def test_unreadable_load_fails_closed(tmp_path: Path, stub: str) -> None:
-    res = gate(tmp_path / "slots", stub, "--", "true")
-    assert res.returncode == 70
-    assert "refusing to run ungated" in res.stderr
+def test_unavailable_advisory_load_never_blocks_a_lane(
+    tmp_path: Path, stub: str
+) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, stub, "--", "true").returncode == 0
+    assert "load unavailable" in gate(slots, stub, "--status").stdout
 
 
 def test_inaccessible_lock_dir_fails_closed(tmp_path: Path) -> None:
@@ -708,16 +733,17 @@ def test_malformed_or_overlong_grant_records_never_bypass(
     tmp_path: Path, record: str
 ) -> None:
     slots = tmp_path / "slots"
-    fds = [hold_lane(slots, lane) for lane in ("s1", "s2", "s3")]
-    try:
-        (slots / "bypass-grants.jsonl").write_text(
-            (record.replace("%s", str(time.time() + 600))) + "\n"
-        )
-        assert gate(slots, 5, "--timeout", "1", "--", "true").returncode == 75
-        assert gate(slots, 5, "--status").returncode == 0  # status never crashes on it
-    finally:
-        for fd in fds:
-            os.close(fd)
+    slots.mkdir()
+    (slots / "bypass-grants.jsonl").write_text(
+        record.replace("%s", str(time.time() + 600)) + "\n"
+    )
+    assert (
+        gate(
+            slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_CPU_AVAILABLE="0"
+        ).returncode
+        == 75
+    )
+    assert gate(slots, 5, "--status").returncode == 0
 
 
 def test_grant_and_revoke_take_no_command_and_exclude_each_other(
@@ -729,7 +755,7 @@ def test_grant_and_revoke_take_no_command_and_exclude_each_other(
     assert gate(slots, 5, "--revoke", "--", "true").returncode == 64
 
 
-def test_bypassed_gate_advertises_no_lane_and_maps_exec_failure(tmp_path: Path) -> None:
+def test_granted_gate_advertises_its_lane_and_maps_exec_failure(tmp_path: Path) -> None:
     slots = tmp_path / "slots"
     gate(slots, 5, *grant_args())
     marker = tmp_path / "held"
@@ -742,27 +768,25 @@ def test_bypassed_gate_advertises_no_lane_and_maps_exec_failure(tmp_path: Path) 
         f'echo "[${{DOTFILES_GATE_HELD-unset}}]" > {marker}',
         DOTFILES_GATE_HELD="s1:9",
     )
-    assert res.returncode == 0 and marker.read_text().strip() == "[unset]"
+    assert res.returncode == 0 and marker.read_text().startswith("[s1:")
     not_exec = tmp_path / "noexec"
-    not_exec.write_text("x")
-    not_exec.chmod(0o644)
-    assert gate(slots, 5, "--", str(not_exec)).returncode in (126, 127)
+    not_exec.write_text("#!/missing-interpreter-for-gate-test\n")
+    not_exec.chmod(0o755)
+    res = gate(slots, 5, "--", str(not_exec), DOTFILES_GATE_CPU_AVAILABLE="0")
+    assert res.returncode == 127 and "cannot exec" in res.stderr
 
 
 def test_string_epoch_record_is_skipped_without_crashing_a_later_valid_grant(
     tmp_path: Path,
 ) -> None:
     slots = tmp_path / "slots"
-    fds = [hold_lane(slots, lane) for lane in ("s1", "s2", "s3")]
-    try:
-        soon = time.time() + 600
-        (slots / "bypass-grants.jsonl").write_text(
-            f'{{"expires_epoch": "{soon}", "expires_at": "x", "reason": "string epoch, ignored"}}\n'
-            f'{{"expires_epoch": {soon}, "expires_at": "y", "reason": "a long enough reason here"}}\n'
-        )
-        res = gate(slots, 5, "--timeout", "1", "--", "true")
-        assert res.returncode == 0 and "until y" in res.stderr
-        assert gate(slots, 5, "--status").returncode == 0
-    finally:
-        for fd in fds:
-            os.close(fd)
+    slots.mkdir()
+    (slots / "bypass-grants.jsonl").write_text(
+        '{"expires_epoch":"12345","reason":"bad type"}\n'
+    )
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    res = gate(
+        slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_CPU_AVAILABLE="0"
+    )
+    assert res.returncode == 0 and "grant" in res.stderr
+    assert gate(slots, 5, "--status").returncode == 0

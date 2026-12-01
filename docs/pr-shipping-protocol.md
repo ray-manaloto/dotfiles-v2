@@ -38,7 +38,13 @@ ambiguous and has produced live settings without owner approval.
 
 1. **Worktree**: `mise run worktree:new <slug>`; commit on `wt/<slug>`.
 2. **Gates on the exact head**, in order:
-   1. `hk check --all`, `DOTFILES_DOCTOR_SCOPE=repo mise doctor project`, `mise run py:test`.
+   1. Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. This runs
+      `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's JUnit result for pytest
+      and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
+      The hk pytest step and `py:test` share a per-worktree full-suite receipt for a clean commit, whichever runs first.
+      `pr:ship` reuses the combined receipt after both hk and doctor pass.
+      Pre-push reuses pytest when all outgoing heads match.
+      CI runs its own gates. A new commit or merge requires new evidence.
    2. An independent read-only subagent review of `git diff origin/main...HEAD` (no Agent tool, as in a fork, codex or
       agy: `mise run review:stage1 --head <sha> [--round N]` runs the headless `claude -p` reviewer and fails unless its
       report holds the block below); fix every CRITICAL, HIGH and MEDIUM finding,
@@ -246,7 +252,7 @@ re-reads the base immediately before the request, but GitHub offers no atomic ex
 ## Shared gate slots
 
 Heavy gates (`hk check --all`, `py:test`, `mise doctor project`, `pr:ship`, `pr:finish`) share the host with every other
-agent, so each runs while holding one of three lanes: `mise run gate:slot [--timeout N] [--label X] -- <cmd> [args...]`.
+agent, so each runs while holding a lane: `mise run gate:slot [--timeout N] [--label X] -- <cmd> [args...]`.
 Do not write per-agent wrapper scripts. `gate:slot` is a thin facade (`tasks/gate/slot` maps the flags,
 `tasks/py/gate_slot.py` does the work) over an inherited kernel `flock`, the building block the research chose over
 home-built mkdir slots, `heavy`, `nlock`, `pueue` and mise lock pools (all of which admit a replacement while an orphaned
@@ -255,37 +261,44 @@ gate still runs after their launcher dies).
 - **Lanes:** `s1.lock`, `s2.lock`, `s3.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
   checkout). The default dir is never created by the task; an explicit `DOTFILES_GATE_SLOTS_DIR` is. Never unlink or
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
-- **Admission:** the holder count is the primary limit: any free lane of the three admits a gate (`flock(LOCK_EX | LOCK_NB)`).
+- **Capacity:** the gate measures Mac performance cores (physical cores on Intel) or reserves half of Linux
+  `nproc` for gates, leaving room for the hub, embedding and runners. Allow one lane per two budgeted CPUs,
+  at least one and at most three. Each suite gets the integer share of the budget divided by the host lane limit
+  through `PYTEST_XDIST_AUTO_NUM_WORKERS`. On the 8P+4E Mac this gives three lanes with two workers each.
+  On the 24-thread remote host it gives three with four workers each. The five runner containers in the organization's
+  shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers
+  coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
+- **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
   The 1-minute load average is no longer a gate: it counts runnable threads whatever their nice level or QoS, so a
   deprioritised multi-hour compiler build kept it near 130 on the 12-core Mac and starved every gate behind absolute
   thresholds (60/30/20) that were never normalised per core (the #320 merge waited over 20 minutes). Admission is refused
   only while a pressure signal is over its limit: Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`, 90) and
   memory (`DOTFILES_GATE_PSI_MEM_MAX`, 25) from `/proc/pressure`, and the macOS `kern.memorystatus_vm_pressure_level`
-  (`DOTFILES_GATE_MEMLEVEL_MAX`, 4 = critical; level 2 "warn" is routine on a busy Mac). `DOTFILES_GATE_LOAD_PER_CORE_MAX`
-  opts in to a load-per-core gate (not a default: on macOS the load average also counts I/O-blocked threads, and a 250-330 load
-  was seen with total CPU use well under the 12 cores, so it never keys admission). After acquiring, the signals are read again and a tripped lane is closed at once, so a
+  (`DOTFILES_GATE_MEMLEVEL_MAX`, 4 = critical; level 2 "warn" is routine on a busy Mac). macOS also requires at
+  least 8% idle plus nice CPU time (`DOTFILES_GATE_CPU_AVAILABLE_MIN`, sampled from Mach CPU ticks at 200 ms intervals for up to two seconds).
+  The 8% floor reserves roughly one of the measured Mac's twelve cores. Linux PSI measures stalls across scheduling
+  priorities, so a low-priority task can still contribute. After acquiring, the signals are read again and a tripped lane is closed at once, so a
   waiter never holds a lane while waiting. Retry after `DOTFILES_GATE_POLL` seconds (default 10) with 50% jitter.
 - **Never wait blindly:** a waiter prints, at once and then every `DOTFILES_GATE_STATUS_EVERY` seconds (60), why it waits
   (the tripped signal or `all lanes busy`), the signal values, and what holds each lane with its age. The wait is bounded by
-  `--timeout N`, else `DOTFILES_GATE_MAX_WAIT` (default 1800 s; `0` removes the bound): on expiry the command never runs,
+  `--timeout N`, else `DOTFILES_GATE_MAX_WAIT` (default 1800 s; `0` tries once): on expiry the command never runs,
   exit 75, and the message names the holders and the remediation.
 - **Deprioritise background builds:** run long compiler builds as `mise run bg:heavy -- <cmd>` (`tasks/bg/heavy`): macOS
-  `taskpolicy -c utility` plus nice 19, Linux a `systemd-run --user --scope` with minimal CPU/IO weight or `ionice -c3` plus
+  `taskpolicy -b` plus nice 19, Linux a `systemd-run --user --scope` with minimal CPU/IO weight and a 25% soft memory limit, or `ionice -c3` plus
   nice 19. This keeps the scheduler favouring gates; it does not lower the load average, which is why admission ignores it.
   Measured on the Mac host at load 117: `taskpolicy -b` (strict background QoS) did not run even `echo` within 100 s, so the
-  default is the `utility` clamp (`DOTFILES_BG_QOS=background` selects the strict one for a job that may starve).
-- **Lead bypass grant:** `mise run gate:slot --grant "<reason, 20+ chars>"` (lead only, per the owner decision on #395,
-  comment 7322440255) appends a record to `<slots dir>/bypass-grants.jsonl` valid for 4 hours. While one is unexpired every
-  `gate:slot` runs its command without a lane, says so on stderr and logs the use to `<slots dir>/bypass.log`; `--status`
-  shows the grant, `--revoke` clears them, malformed or expired records never bypass. The lead reports each grant to the owner.
-  No agent issues one for itself (the tool cannot authenticate a caller; the log is the control). A record must carry
-  string `expires_at` and `reason` and an `expires_epoch` at most 4h ahead, else it is ignored; `--grant` and `--revoke`
-  take no command. The detached lock-step sync runner sets `DOTFILES_GATE_MAX_WAIT=0` (unbounded, nobody waits on it).
+  lead can select `DOTFILES_BG_QOS=utility` for a build that needs to make progress during sustained foreground work.
+- **Lead grant:** `mise run gate:slot --grant "<reason, 20+ chars>"` records a four-hour grant in
+  `<slots dir>/bypass-grants.jsonl`. A grant may waive the CPU threshold. Each use still acquires a lane and obeys
+  memory pressure limits and the worker budget. The gate records the lane, label, command, reason and expiry in
+  `<slots dir>/bypass.log` and prints the use on stderr. The lead reports each grant to the owner.
+  `--status` shows the active grant. `--revoke` appends a revocation and preserves history. The detached lock-step
+  sync runner records failed admission in its normal receipt.
 - **Hold:** the winner marks the descriptor inheritable and `exec`s the command, so no launcher stays alive and the gate
   process itself owns the lock. The kernel frees the lane when the last process holding that open file description exits,
   including after `SIGKILL`. There is no owner token, no pid check and no reaping. Killing the launcher while gate work
   is still running keeps the lane busy for exactly as long as any inheriting descendant lives.
-- **Fail closed (exit 70):** an unreadable or non-finite load, a missing or inaccessible lock dir, or any open/flock error
+- **Fail closed (exit 70):** an unreadable operating-system pressure signal, a missing or inaccessible lock dir, or any open/flock error
   other than "busy". A command that is not found exits 127 before taking a lane (a late exec failure: 127 not found, 126 not executable);
   a usage error exits 64 and a timeout 75.
 - **Status:** `mise run gate:slot --status` takes no lane and writes nothing (it never creates the lock dir): each lane is probed with a non-blocking shared `flock`, so

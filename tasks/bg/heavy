@@ -2,9 +2,8 @@
 #MISE description="Run a long, heavy background job (compiler build) deprioritised so gates are not starved behind it"
 #USAGE arg "[cmd]..." var=#true double_dash="required" help="Command to run at background priority; put it after --"
 #
-# macOS: `taskpolicy -c utility` (QoS clamp below the interactive tiers gates run at) plus nice 19. `DOTFILES_BG_QOS=background`
-# is stricter but measurably starves the job completely while the host is saturated (an `echo` under `taskpolicy -b` did not run in 100 s at load 117).
-# Linux: `systemd-run --user --scope` with minimal CPU/IO weight when a user manager is reachable, else `ionice -c3` + nice 19.
+# macOS: strict background QoS and nice 19 by default. A utility clamp is available for jobs that need guaranteed progress.
+# Linux: scope with minimal CPU/IO weight and a 25% soft memory limit, else `ionice -c3` + nice 19.
 # `gate:slot` admits on pressure signals, not load average; load average counts this job's threads whatever its priority, so
 # deprioritising it is what keeps the host responsive for gates (docs/pr-shipping-protocol.md, "Shared gate slots").
 set -euo pipefail
@@ -22,11 +21,14 @@ command -v "${cmd[0]}" >/dev/null || {
 
 case "$(uname -s)" in
 Darwin)
-	exec taskpolicy -c "${DOTFILES_BG_QOS:-utility}" nice -n 19 "${cmd[@]}"
+	if [[ ${DOTFILES_BG_QOS:-background} == background ]]; then
+		exec taskpolicy -b nice -n 19 "${cmd[@]}"
+	fi
+	exec taskpolicy -c "${DOTFILES_BG_QOS}" nice -n 19 "${cmd[@]}"
 	;;
 *)
 	if command -v systemd-run >/dev/null && systemd-run --user --scope --quiet true 2>/dev/null; then
-		exec systemd-run --user --scope --quiet -p CPUWeight=1 -p IOWeight=1 nice -n 19 "${cmd[@]}"
+		exec systemd-run --user --scope --quiet -p CPUWeight=1 -p IOWeight=1 -p MemoryHigh=25% nice -n 19 "${cmd[@]}"
 	fi
 	if command -v ionice >/dev/null; then
 		exec ionice -c3 nice -n 19 "${cmd[@]}"

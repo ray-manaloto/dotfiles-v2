@@ -139,6 +139,75 @@ def repo(tmp_path: Path) -> Repo:
     return Repo(tmp_path)
 
 
+def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
+    repo: Repo, tmp_path: Path
+) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    hk = tools / "hk"
+    hk.write_text('#!/bin/sh\ncat "$JUNIT_FIXTURE" > "$4"\n')
+    doctor = tools / "mise"
+    doctor.write_text(
+        '#!/bin/sh\ntest "$DOTFILES_DOCTOR_SCOPE" = repo && test "$DOCTOR_RESULT" = pass\n'
+    )
+    for tool in (hk, doctor):
+        tool.chmod(0o755)
+    junit = tmp_path / "hk-fixture.xml"
+    env = {
+        **repo.env,
+        "PATH": f"{tools}:{repo.env['PATH']}",
+        "JUNIT_FIXTURE": str(junit),
+        "DOCTOR_RESULT": "fail",
+        "CI": "",
+    }
+
+    def call(mode: str, refs: str = "") -> int:
+        return subprocess.run(
+            ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), mode],
+            cwd=repo.work,
+            env=env,
+            text=True,
+            input=refs,
+            check=False,
+        ).returncode
+
+    uv = tools / "uv"
+    count = tmp_path / "pytest-runs"
+    env["SUITE_LOG"] = str(count)
+    uv.write_text('#!/bin/sh\necho run >> "$SUITE_LOG"\n')
+    uv.chmod(0o755)
+    assert call("suite") == 0 and call("suite") == 0
+    assert count.read_text().splitlines() == ["run"]
+    assert call("check") != 0
+    env["PYTEST_ADDOPTS"] = "-k selected"
+    assert call("suite") == 0
+    env.pop("PYTEST_ADDOPTS")
+    assert count.read_text().splitlines() == ["run", "run"]
+
+    case = '<testsuite><testcase name="pytest" classname="hk.check">{}</testcase></testsuite>'
+    junit.write_text(case.format("<skipped/>"))
+    assert call("run") != 0 and call("check") != 0
+    junit.write_text(case.format(""))
+    assert call("run") != 0 and call("check") != 0
+    env["DOCTOR_RESULT"] = "pass"
+    env["HK_SKIP_STEPS"] = "ruff"
+    assert call("run") != 0 and call("check") != 0
+    env.pop("HK_SKIP_STEPS")
+    assert call("run") == 0 and call("check") == 0
+    env["DOCTOR_RESULT"] = "fail"
+    assert call("run") == 0
+    head = repo.git("rev-parse", "HEAD")
+    assert call("push", f"refs/heads/demo {head} refs/heads/demo {head}\n") == 0
+    assert call("push", "") != 0 and call("push", "malformed\n") != 0
+    env["CI"] = "true"
+    assert call("check") != 0
+    env["CI"] = ""
+    (repo.work / "f.txt").write_text("new\n")
+    assert call("check") != 0
+    repo.commit("f.txt", "new\n")
+    assert call("check") != 0
+
+
 def test_fixed_medium_with_empty_errors_table_is_refused_then_passes(
     repo: Repo,
 ) -> None:

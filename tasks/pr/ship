@@ -42,7 +42,7 @@ export DOTFILES_PR_BASE="${usage_base:-main}"
 unset usage_base
 [[ -n ${usage_title:-} ]] && args+=(--title "${usage_title}")
 [[ -n ${usage_body_file:-} ]] && args+=(--body-file "${usage_body_file}")
-if [[ ${usage_skip_local_gates:-false} == "true" || ${usage_skip_local_gates:-} == "1" ]]; then
+if [[ ${usage_skip_local_gates:-false} == "true" || ${usage_skip_local_gates:-} == "1" ]] || python3 -I -B tasks/py/local_gate_receipt.py check; then
 	args+=(--skip-local-gates)
 fi
 [[ -n ${usage_wait_timeout:-} ]] && args+=(--wait-timeout "${usage_wait_timeout}")

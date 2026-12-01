@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Run a heavy gate while holding a shared host slot (kernel flock, 3 lanes admitted by holder count and pressure signals); --status shows the kernel's view"
+#MISE description="Run a heavy gate while holding a shared host slot (kernel flock, up to 3 lanes admitted by holder count and pressure signals); --status shows the kernel's view"
 #USAGE flag "--status" help="Read-only: probe each lane with a non-blocking flock; labels are advisory"
 #USAGE flag "--timeout <seconds>" help="Give up waiting after this many seconds (exit 75, command not run); default DOTFILES_GATE_MAX_WAIT, 1800"
-#USAGE flag "--grant <reason>" help="Lead only: log a 4h bypass grant (reason >= 20 chars); gates then run without a lane"
-#USAGE flag "--revoke" help="Lead only: clear every bypass grant"
+#USAGE flag "--grant <reason>" help="Lead only: log a 4h bypass grant (reason >= 20 chars); waives CPU pressure only while holding a lane"
+#USAGE flag "--revoke" help="Lead only: log revocation of all grants"
 #USAGE flag "--label <text>" help="Advisory holder label stored in the lock file (default: $PLAN_ID, else user@dir)"
 #USAGE arg "[cmd]..." var=#true double_dash="required" help="Command to run while holding a slot; put it after --"
 #
