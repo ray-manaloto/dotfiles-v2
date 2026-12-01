@@ -209,7 +209,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
 - **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`): `last.json`, `last-success.json`
   (a full `ok` sync of all five targets on `main` only), `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`)
   and per-run logs. `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
-  each: the leaf checks out exactly that commit (it must be an ancestor of `origin/<ref>`, else the leaf fails closed), even
+  each: the leaf checks out exactly that commit (it must be an ancestor of `origin/<ref>`, else the leaf fails closed; a checkout already past it, e.g. after `*:up`, stays put), even
   when `origin` has moved on; without `--sha` they track the branch tip as before. Status `synced-unverified` is the
   defensive path: the main checkout the `mac` target syncs from is not at the verified sha (`synced_sha` names it; receipt
   note only). A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with

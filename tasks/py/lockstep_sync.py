@@ -875,12 +875,16 @@ def claim_dirty() -> bool:
 
 def recover_claim() -> None:
     """A previous runner died mid-run: redo its claimed marker, never overwriting a newer trigger's `dirty`."""
-    if claimed_path().exists() and not dirty_path().exists():
-        with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError):
+        if claimed_path().exists() and not dirty_path().exists():
             os.link(
                 claimed_path(), dirty_path()
-            )  # fails when `dirty` appeared meanwhile
-            claimed_path().unlink(missing_ok=True)
+            )  # create-if-absent: fails when a newer `dirty` appeared
+    with contextlib.suppress(OSError):
+        if dirty_path().exists():
+            claimed_path().unlink(
+                missing_ok=True
+            )  # a pending `dirty` supersedes the stale claim
 
 
 def cmd_runner(args: argparse.Namespace) -> int:

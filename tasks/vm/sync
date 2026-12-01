@@ -62,7 +62,12 @@ if [[ -n "${SYNC_SHA:-}" ]]; then
     echo "vm:sync: refusing, ${SYNC_SHA} is not on origin/${REF} (unknown or not fetched)" >&2
     exit 3
   fi
-  target="${SYNC_SHA}"
+  # A preceding vm:up may already sit past the pin on the same lineage: stay put, never rewind.
+  if git -C "${co}" merge-base --is-ancestor "${SYNC_SHA}" HEAD </dev/null; then
+    target="$(git -C "${co}" rev-parse HEAD </dev/null)"
+  else
+    target="${SYNC_SHA}"
+  fi
 fi
 # Guards: a dirty checkout is never overwritten, and HEAD only moves forward: the target ref must
 # contain HEAD, otherwise --allow-rewind is required (this also stops a move to an older ref).

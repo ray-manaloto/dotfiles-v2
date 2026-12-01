@@ -73,7 +73,7 @@ fi
 # With --sha the checkout lands on that exact commit, which must be contained in origin/<ref> (fail closed).
 pin_guard() { # prints the remote shell test for the checkout dir in $1
 	if [[ -n ${sha} ]]; then
-		printf "git -C '%s' merge-base --is-ancestor '%s' 'origin/%s'" "$1" "${sha}" "${ref}"
+		printf "(git -C '%s' merge-base --is-ancestor '%s' 'origin/%s' || { echo 'container:sync: refusing, %s is not on origin/%s' >&2; exit 3; })" "$1" "${sha}" "${ref}" "${sha}" "${ref}"
 	else
 		printf 'true'
 	fi

@@ -61,7 +61,12 @@ if [[ -d "$checkout/.git" ]]; then
 			echo "pc:sync: refusing, ${SYNC_SHA} is not on origin/main (unknown or not fetched)" >&2
 			exit 3
 		fi
-		target=$SYNC_SHA
+		# A preceding pc:up may already sit past the pin on the same lineage: stay put, never rewind.
+		if git -C "$checkout" merge-base --is-ancestor "$SYNC_SHA" HEAD </dev/null; then
+			target=$(git -C "$checkout" rev-parse HEAD </dev/null)
+		else
+			target=$SYNC_SHA
+		fi
 	fi
 	# Never move the checkout backwards or sideways: HEAD must already be contained in the target.
 	if ! git -C "$checkout" merge-base --is-ancestor HEAD "$target" </dev/null; then
@@ -72,6 +77,13 @@ if [[ -d "$checkout/.git" ]]; then
 else
 	mkdir -p "$HOME/dev"
 	git clone "$repo" "$checkout" </dev/null
+	if [[ -n ${SYNC_SHA:-} ]]; then
+		if ! git -C "$checkout" merge-base --is-ancestor "$SYNC_SHA" origin/main </dev/null; then
+			echo "pc:sync: refusing, ${SYNC_SHA} is not on origin/main (unknown or not fetched)" >&2
+			exit 3
+		fi
+		git -C "$checkout" checkout -q -B main "$SYNC_SHA" </dev/null
+	fi
 fi
 # mise-floor-guard:begin
 # Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.

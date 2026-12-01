@@ -609,6 +609,7 @@ def test_recover_claim_never_overwrites_a_newer_dirty_marker(
     mod.dirty_path().write_text("newer\n")
     mod.recover_claim()  # a newer trigger wrote dirty: it is left untouched
     assert mod.dirty_path().read_text() == "newer\n"
+    assert not mod.claimed_path().exists()  # the stale claim is dropped
 
 
 def test_leaves_receive_the_verified_sha(lk: Env) -> None:
@@ -690,3 +691,14 @@ def test_pc_sync_fails_closed_on_an_unknown_sha(tmp_path: Path) -> None:
     res = _pc_pin(clone, "f" * 40)
     assert res.returncode == 3 and "not on origin/main" in res.stderr
     assert git(clone, "rev-parse", "HEAD") == c0
+
+
+def test_pc_sync_stays_put_when_a_prior_up_already_passed_the_pin(
+    tmp_path: Path,
+) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    git(clone, "fetch", "-q", "origin")
+    git(clone, "reset", "-q", "--hard", c2)
+    res = _pc_pin(clone, c1)  # HEAD (c2) contains the pin: no rewind, no failure
+    assert res.returncode == 0, res.stderr
+    assert git(clone, "rev-parse", "HEAD") == c2
