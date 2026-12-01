@@ -34,7 +34,7 @@ fnox = { version = "1.50.0", workflow = "release.yml", minimum_release_age = "0s
 fzf = "0.75.0"
 "github:0xMassi/webclaw" = { version = "0.7.5", minimum_release_age = "0s" }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.17.2", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
-"github:agent-sh/agnix" = { version = "0.62.0", minimum_release_age = "0s" }
+"github:agent-sh/agnix" = { version = "v0.62.1", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and Renovate bumps
 # the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
