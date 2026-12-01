@@ -2318,6 +2318,12 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         "short_admin": (dict(names, **{admin: "x" * 31}), 1),
         "placeholder": (dict(names, **{admin: "fnox-placeholder-" + "z" * 20}), 1),
     }
+    reason = {
+        "missing_token": "is unset",
+        "empty_viewer": "is unset",
+        "short_admin": "is 31 characters",
+        "placeholder": "is a proxy placeholder",
+    }
     for name, (env_values, want) in cases.items():
         secrets = tmp_path / name / "secrets"
         res = subprocess.run(
@@ -2332,6 +2338,7 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         assert not any(v and v in res.stderr + res.stdout for v in names.values())
         if want:
             assert "refusing B2" in res.stderr
+            assert reason[name] in res.stderr, (name, res.stderr)
         else:
             assert oct(secrets.stat().st_mode & 0o777) == "0o700"
             for key, file in files.items():
@@ -2353,6 +2360,34 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     assert (secrets / "otel_ingest_token").read_text(encoding="utf-8") == "d4" * 32
     assert (secrets / "otel_ingest_token").stat().st_ino == inode
     assert (secrets / ".rotated").exists()
+
+
+def test_hub_telemetry_fetch_uses_strict_fnox_profile() -> None:
+    """fnox batches every secret of a Doppler provider in one request; one absent shared key fails them all."""
+    text = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")
+    assert "-P hub-telemetry --no-defaults exec --" in text
+    cfg = tomllib.loads(
+        (REPO_ROOT / "unix/home/.config/fnox/config.pc.toml").read_text(
+            encoding="utf-8"
+        )
+    )
+    profile = cfg["profiles"]["hub-telemetry"]
+    assert profile["inherits"] == ["doppler-auth"]
+    # --no-defaults drops the imported age-encrypted token, so the pc token file must back doppler-auth.
+    auth = cfg["profiles"]["doppler-auth"]["secrets"]["DOPPLER_TOKEN"]
+    assert auth["provider"] == "pc_doppler_token_file"
+    assert "pc_doppler_token_file" in cfg["providers"]
+    # The unprofiled copies must not drift from the profile.
+    for name, secret in profile["secrets"].items():
+        assert cfg["secrets"][name] == secret
+    assert set(profile["secrets"]) == {
+        "PC_HUB_OTEL_INGEST_TOKEN",
+        "PC_HUB_GRAFANA_ADMIN_PASSWORD",
+        "PC_HUB_GRAFANA_VIEWER_PASSWORD",
+    }
+    for name, secret in profile["secrets"].items():
+        assert secret["value"] == name and secret["env"] == "exec"
+        assert "if_missing" not in secret
 
 
 def _docker_env(extra: dict[str, str] | None = None) -> dict[str, str]:
