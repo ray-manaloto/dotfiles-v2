@@ -7,6 +7,22 @@ import = ["./config.toml", "./shared.toml"]
 
 [proxy]
 egress = "strict"
+# Keyless read-only sources the research CLIs fetch with no credential: last30days (GitHub, Reddit via
+# arctic-shift, Hacker News, Polymarket, YouTube) and webclaw/firecrawl targets on GitHub. Without them,
+# strict egress refuses the CONNECT ("Tunnel connection failed: 403 Forbidden") and the route silently
+# returns 0 results. Every other host stays refused; credentials still go only to the rules below.
+allow_domains = [
+  "api.github.com",
+  "github.com",
+  "raw.githubusercontent.com",
+  "www.reddit.com",
+  "reddit.com",
+  "arctic-shift.photon-reddit.com",
+  "hn.algolia.com",
+  "hacker-news.firebaseio.com",
+  "gamma-api.polymarket.com",
+  "www.youtube.com",
+]
 rules = [
   { secret = "CONTEXT7_API_KEY", domain = "context7.com", header = "authorization", placeholder = "fnox-placeholder-context7-mcp" },
   { secret = "EXA_API_KEY", domain = "api.exa.ai", header = "x-api-key", placeholder = "fnox-placeholder-exa-mcp" },
