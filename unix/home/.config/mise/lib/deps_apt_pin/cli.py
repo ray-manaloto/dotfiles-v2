@@ -201,6 +201,7 @@ def run_apt_pin(
     group: AptPinGroupSelector = AptPinGroupSelector.ALL,
     indexes_dir: Path | None = None,
     installable_only: bool = False,
+    max_snapshot_age: int | None = None,
 ) -> AptPinResponse:
     """Resolve and check or rewrite `apt:*` pins across container mise configs."""
     resolved_root = repo_root.resolve()
@@ -338,6 +339,14 @@ def run_apt_pin(
             allow_downgrade=allow_downgrade,
             indexes_dir=indexes_dir,
         )
+        if max_snapshot_age is not None:
+            stale = _stale_snapshot(outcome.snapshot, max_snapshot_age)
+            if stale is not None:
+                outcome.errors.append(
+                    AptPinErrorEntry(
+                        code=AptPinErrorCode.ERR_SNAPSHOT_STALE, message=stale
+                    )
+                )
         return _build_response(
             repo_root=resolved_root,
             base_image=base_image,
@@ -352,11 +361,16 @@ def run_apt_pin(
             installable_only=installable_only,
             snapshot=outcome.snapshot,
         )
-    if group != AptPinGroupSelector.ALL or indexes_dir is not None:
+    if (
+        group != AptPinGroupSelector.ALL
+        or indexes_dir is not None
+        or installable_only
+        or max_snapshot_age is not None
+    ):
         errors.append(
             AptPinErrorEntry(
                 code=AptPinErrorCode.ERR_INVALID_INPUT,
-                message="--group and --indexes need --resolver direct",
+                message="--group, --indexes, --fail-on gone and --max-snapshot-age need --resolver direct",
             )
         )
         return _build_response(
@@ -450,18 +464,21 @@ def run_apt_pin(
     )
 
 
-def _stale_snapshot(resp: AptPinResponse, max_days: int | None) -> str | None:
-    """A snapshot pin freezes Ubuntu security fixes; report one older than `max_days`."""
-    if max_days is None or resp.snapshot is None or resp.snapshot.current is None:
-        return None
-    stamp = datetime.strptime(resp.snapshot.current, "%Y%m%dT%H%M%SZ").replace(
-        tzinfo=UTC
-    )
+def _stale_snapshot(snapshot: AptPinSnapshot | None, max_days: int) -> str | None:
+    """A snapshot pin freezes Ubuntu security fixes; report a missing, unreadable or too-old one."""
+    if snapshot is None or snapshot.current is None:
+        return "APT::Snapshot is missing or unreadable, so its age cannot be judged"
+    try:
+        stamp = datetime.strptime(snapshot.current, "%Y%m%dT%H%M%SZ").replace(
+            tzinfo=UTC
+        )
+    except ValueError:
+        return f"APT::Snapshot {snapshot.current} is not a valid UTC stamp"
     age = (datetime.now(UTC) - stamp).days
     if age <= max_days:
         return None
     return (
-        f"APT::Snapshot {resp.snapshot.current} is {age} days old (> {max_days}); "
+        f"APT::Snapshot {snapshot.current} is {age} days old (> {max_days}); "
         "Ubuntu security fixes are frozen until `mise run deps:apt-pin` moves it"
     )
 
@@ -582,6 +599,12 @@ def _build_app() -> cyclopts.App:
         if fail_on not in {"drift", "gone"}:
             sys.stderr.write("--fail-on must be 'drift' or 'gone'\n")
             return 2
+        if not check and (fail_on != "drift" or max_snapshot_age is not None):
+            sys.stderr.write("--fail-on and --max-snapshot-age need --check\n")
+            return 2
+        if max_snapshot_age is not None and max_snapshot_age < 0:
+            sys.stderr.write("--max-snapshot-age must be >= 0\n")
+            return 2
         resp = run_apt_pin(
             resolved_repo,
             check_only=check,
@@ -594,20 +617,8 @@ def _build_app() -> cyclopts.App:
             group=group,
             indexes_dir=indexes.resolve() if indexes is not None else None,
             installable_only=fail_on == "gone",
+            max_snapshot_age=max_snapshot_age,
         )
-        stale = _stale_snapshot(resp, max_snapshot_age) if check else None
-        if stale is not None:
-            resp = resp.model_copy(
-                update={
-                    "rc": 1,
-                    "errors": [
-                        *resp.errors,
-                        AptPinErrorEntry(
-                            code=AptPinErrorCode.ERR_SNAPSHOT_STALE, message=stale
-                        ),
-                    ],
-                }
-            )
         logger.info(
             "deps_apt_pin_complete",
             rc=resp.rc,

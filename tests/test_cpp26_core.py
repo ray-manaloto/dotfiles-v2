@@ -2237,3 +2237,9 @@ def test_apt_snapshot_age_warns_only_past_seven_days(tmp_path: Path) -> None:
     assert len(warns) == 1 and "8 days old" in warns[0], warns
     path.write_text("nothing\n", encoding="utf-8")
     assert "no APT::Snapshot" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]
+    path.write_text('APT::Snapshot "20261320T000000Z";\n', encoding="utf-8")
+    assert (
+        "not a valid UTC stamp" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]
+    )
+    path.write_text('APT::Snapshot "20261125T000000Z";\n', encoding="utf-8")
+    assert "in the future" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]

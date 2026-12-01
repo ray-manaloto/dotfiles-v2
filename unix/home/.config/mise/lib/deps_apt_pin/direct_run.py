@@ -148,6 +148,19 @@ def run_direct(
         for p, g in live.groups.items()
         if g in allowed_groups and (pkg_filter is None or p in pkg_filter)
     }
+    # Ubuntu pins only move together with APT::Snapshot, which only a full unfiltered bump moves.
+    if not check_only and (pkg_filter is not None or file_filters):
+        held = {p for p in allowed if live.groups[p] == "ubuntu"}
+        if held and pkg_filter is not None and held & pkg_filter:
+            out.errors.append(
+                _err(
+                    AptPinErrorCode.ERR_INVALID_INPUT,
+                    "Ubuntu pins move only with APT::Snapshot; run an unfiltered "
+                    "`deps:apt-pin` (or --group ubuntu) instead of --package/--file: "
+                    + ", ".join(sorted(held & pkg_filter)),
+                )
+            )
+        allowed -= held
 
     # Ubuntu pins are judged against the snapshot that serves them (what the image installs from).
     snap_present: dict[str, dict[str, list[str]]] | None = None
@@ -215,6 +228,15 @@ def run_direct(
             else:
                 move = True
 
+    if not check_only:
+        dry = DirectOutcome()
+        _plan_all(parsed_targets, live, allowed, True, allow_downgrade, dry)
+        if dry.errors:
+            out.errors.extend(dry.errors)
+            move = False
+            allowed = set()
+
+    snap_written = False
     if move and snap_text is not None and target_id is not None:
         new_snap = SNAPSHOT_RE.sub(f'APT::Snapshot "{target_id}";', snap_text, count=1)
         try:
@@ -224,6 +246,7 @@ def run_direct(
                 _err(AptPinErrorCode.ERR_IO_FAILURE, f"{SNAPSHOT_REL}: {exc}")
             )
             return out
+        snap_written = True
         note = f"moved {current_id} -> {target_id} with the Ubuntu pins"
     elif check_only and target_id and current_id and target_id > current_id:
         note = f"archive Date {target_id} is newer than the snapshot (run without --check to move both)"
@@ -262,8 +285,7 @@ def run_direct(
         path=SNAPSHOT_REL,
         current=current_id,
         target=target_id,
-        moved=move
-        and not any(e.code == AptPinErrorCode.ERR_IO_FAILURE for e in out.errors),
+        moved=snap_written,
         note=note,
     )
     return out

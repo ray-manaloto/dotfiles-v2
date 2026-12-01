@@ -5579,8 +5579,17 @@ def check_apt_snapshot_age(
         return [
             f'apt-snapshot-age: {rel} has no APT::Snapshot "<YYYYMMDDTHHMMSSZ>"; line'
         ], ""
-    stamp = dt.datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.UTC)
+    try:
+        stamp = dt.datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(
+            tzinfo=dt.UTC
+        )
+    except ValueError:
+        return [
+            f"apt-snapshot-age: APT::Snapshot {m.group(1)} is not a valid UTC stamp"
+        ], ""
     current = dt.datetime.fromtimestamp(now if now is not None else time.time(), dt.UTC)
+    if stamp > current:
+        return [f"apt-snapshot-age: APT::Snapshot {m.group(1)} is in the future"], ""
     age = (current - stamp).days
     if age > max_days:
         return [
@@ -5598,6 +5607,22 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
     cache_cfg_path = mise_dir / "config.ubuntu-cache.toml"
     dockerfile_path = repo_root / "docker" / "ubuntu" / "Dockerfile"
     container_up_path = repo_root / "tasks" / "container" / "up"
+
+    for cfg_name in ("config.container.toml", "config.container-cpp.toml"):
+        cfg_path = mise_dir / cfg_name
+        cfg_txt = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
+        for needle in (
+            '[bootstrap.files."/etc/apt/apt.conf.d/50-snapshot"]',
+            'source = "./assets/container/apt-snapshot.conf"',
+        ):
+            if needle not in cfg_txt:
+                errors.append(f"cpp26-core: {cfg_name} missing {needle!r}")
+    if '[bootstrap.files."/etc/apt/apt.conf.d/10-retries"]' not in (
+        (mise_dir / "config.container.toml").read_text(encoding="utf-8")
+        if (mise_dir / "config.container.toml").is_file()
+        else ""
+    ):
+        errors.append("cpp26-core: config.container.toml missing the 10-retries file")
 
     if not cpp_cfg_path.is_file():
         errors.append(
@@ -5772,6 +5797,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
             "/usr/lib/llvm-23/bin",
             "find /tmp/phase1b/locks -type f -exec chmod 0644",
+            "COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf",
         ):
             if needle not in df_txt:
                 errors.append(f"cpp26-core: Dockerfile missing {needle!r}")

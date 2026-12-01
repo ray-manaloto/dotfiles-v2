@@ -213,14 +213,33 @@ def test_snapshot_does_not_move_when_no_ubuntu_pin_changes(tmp_path: Path) -> No
     assert LLVM_NEW in read_cfg(repo, "config.container-cpp.toml")
 
 
-@pytest.mark.parametrize("flt", ["pkg=ca-certificates", "group=llvm"])
-def test_partial_and_llvm_only_runs_never_move_the_snapshot(
-    tmp_path: Path, flt: str
-) -> None:
+def test_llvm_only_run_never_moves_the_snapshot(tmp_path: Path) -> None:
     repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
-    resp = run(repo, idx, flt)
+    resp = run(repo, idx, "group=llvm")
     assert resp.rc == 0, resp.errors
     assert snapshot_of(repo) == SNAP_OLD
+    assert read_cfg(repo, "config.container.toml") == CONFIG
+
+
+def test_filtered_run_never_moves_ubuntu_pins_ahead_of_the_snapshot(
+    tmp_path: Path,
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    resp = run(repo, idx, "pkg=ca-certificates")
+    assert resp.rc == 2
+    assert any(e.code == AptPinErrorCode.ERR_INVALID_INPUT for e in resp.errors)
+    assert snapshot_of(repo) == SNAP_OLD
+    assert read_cfg(repo, "config.container.toml") == CONFIG
+
+
+def test_stale_check_without_a_snapshot_file_is_an_error(tmp_path: Path) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    (repo / SNAPSHOT_REL).unlink()
+    base = ["--repo", str(repo), "--indexes", str(idx), "--check"]
+    assert cli_main([*base, "--max-snapshot-age", "14"]) == 2
+    assert (
+        cli_main(["--repo", str(repo), "--max-snapshot-age", "14"]) == 2
+    )  # needs --check
 
 
 def test_group_llvm_leaves_ubuntu_pins_and_group_ubuntu_leaves_llvm(
@@ -458,6 +477,6 @@ def test_stale_snapshot_fails_check_only_past_max_age(tmp_path: Path, capsys) ->
     ]
     assert cli_main(base) == 0  # no age limit: unchanged behaviour
     capsys.readouterr()
-    assert cli_main([*base, "--max-snapshot-age", "14"]) == 1
+    assert cli_main([*base, "--max-snapshot-age", "14"]) == 2
     assert "ERR_SNAPSHOT_STALE" in capsys.readouterr().out
     assert cli_main([*base, "--max-snapshot-age", "100000"]) == 0

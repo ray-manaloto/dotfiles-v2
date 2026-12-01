@@ -135,14 +135,21 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   (`check` job plus one bump pull request per group, `llvm` and `ubuntu`).
   Once `#48216` ships, remove the Ubuntu-disabled `packageRules` entry in
   [`.github/renovate.json5`](../.github/renovate.json5) so Renovate can bump
-  Ubuntu archive pins too.
+  Ubuntu archive pins too. Ubuntu pins must keep moving together with
+  `APT::Snapshot`, so a Renovate-only bump needs the same snapshot move (a pin
+  the snapshot does not serve is reported `unavailable` by `--check`).
 - **How `deps:apt-pin` works (direct resolver, the default)**: it reads the
   `InRelease` and `Packages.xz` indexes of the Ubuntu archive (`stonking`,
   `-updates`, `-security`; `main` and `universe`) and of `apt.llvm.org`, for both
   `amd64` and `arm64`, over https only. Every index is verified against the
   `InRelease` checksum (SHA512 for Ubuntu, SHA256 for llvm) and size. It picks
   the newest version by dpkg ordering, never moves a pin backwards (unless
-  `--allow-downgrade`), and rewrites only the pin versions. A group with any
+  `--allow-downgrade`), and rewrites only the pin versions. Trust is TLS plus
+  the `InRelease` checksums; the clearsigned `InRelease` signature is not
+  verified here (apt itself verifies it at image build time). Ubuntu pins move
+  only on an unfiltered run, together with the snapshot, so `--package` and
+  `--file` refuse to bump them. `--fail-on gone`, `--group` and
+  `--max-snapshot-age` need the direct resolver (the age check needs `--check`). A group with any
   refusal changes nothing, and an unreadable source refuses only its own group.
   `--group llvm|ubuntu` limits a run to one group; `--indexes <dir>` reads
   `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors).
