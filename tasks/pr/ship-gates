@@ -2,7 +2,7 @@
 #MISE description="Local shipping gates invoked by shipkit pr ship"
 set -euo pipefail
 
-unset DOTFILES_PR_SHIP
+unset DOTFILES_PR_SHIP DOTFILES_PR_BASE
 
 hk check --all
 DOTFILES_DOCTOR_SCOPE=repo mise doctor project </dev/null
