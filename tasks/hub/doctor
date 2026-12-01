@@ -106,8 +106,13 @@ if running & set(allowed):
     got = status_of("http://127.0.0.1:8880/grafana/")
     if got != 401:
         errs.append(f"Caddy /grafana/ without Tailscale-User-Login expected 401, got {got}")
+    # Perimeter (#285): a bare /otel, a lookalike /otelx and every backend path are explicit 404s.
+    for path in ("/otel", "/otelx", "/loki/ready", "/tempo/ready", "/prometheus/api/v1/query", "/v1/logs", "/otlp"):
+        got = status_of("http://127.0.0.1:8880" + path)
+        if got != 404:
+            errs.append(f"Caddy {path} expected 404, got {got}")
     if "pc-hub-lgtm" in running:
-        # An unset PC_HUB_GRAFANA_ADMIN_PASSWORD leaves the image default; it must never work.
+        # The admin password comes from Doppler files; the image default admin/admin must never work.
         default_auth = {"Authorization": "Basic " + base64.b64encode(b"admin:admin").decode()}
         got = status_of("http://127.0.0.1:13000/grafana/api/search", headers=default_auth)
         if got != 401:
@@ -131,11 +136,15 @@ except urllib.error.HTTPError as exc:
 except Exception as exc:
     errs.append(f"Caddy /beszel/api/beszel/agent-connect probe failed: {exc}")
 
-ts_srv = subprocess.run(["tailscale", "serve", "status", "--json"], capture_output=True, text=True, check=False)
-if ts_srv.returncode != 0 or "8880" not in ts_srv.stdout:
-    errs.append("tailscale serve is missing 127.0.0.1:8880 front-door mapping")
+# Raw Serve/Funnel JSON goes back to the Mac, where pc_hub.config.check_tailscale_exposure parses it and
+# fails on Funnel on or an unknown state (a substring check on "8880" cannot tell either).
+ts = {}
+for kind in ("serve", "funnel"):
+    res = subprocess.run(["tailscale", kind, "status", "--json"], capture_output=True, text=True, check=False)
+    ts[f"{kind}_rc"] = res.returncode
+    ts[f"{kind}_json"] = res.stdout
 
-print(json.dumps({"ok": not errs, "errors": errs}))
+print(json.dumps({"ok": not errs, "errors": errs, "tailscale": ts}))
 PY
 REMOTE_DOC
 )"
