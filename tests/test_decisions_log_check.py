@@ -1,7 +1,5 @@
 """decisions-log: the owner decisions log validator goes red on malformed fixtures and green on the real log."""
 
-from __future__ import annotations
-
 import subprocess
 import sys
 from pathlib import Path

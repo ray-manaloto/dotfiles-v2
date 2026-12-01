@@ -19,11 +19,9 @@ Rules (each failure prints `path:line: decisions-log: <reason>` and the exit cod
 The ledger (`owner-directives.md`, required) holds verbatim blocks. Each `## YYYY-MM-DD (D1, D2)` section names
 IDs that exist in the log, carries a `> ` quote line and a `Source:` line.
 
-Runs under /usr/bin/python3 3.9 (py39-compat): stdlib only.
+Runs under the mise-managed python3 (repo target): stdlib only.
 Usage: decisions_log_check.py [--root DIR]  (default: the repo root; hk passes changed files, ignored).
 """
-
-from __future__ import annotations
 
 import datetime
 import re
@@ -102,7 +100,7 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
                 f"{path}:{no}: {RULE}: {len(cells)} cells, expected {len(COLUMNS)}"
             )
             continue
-        rec = dict(zip(COLUMNS, cells))  # noqa: B905 (strict= needs 3.10)
+        rec = dict(zip(COLUMNS, cells, strict=True))
         rid = rec["ID"]
         if not ID_RE.match(rid):
             errors.append(f"{path}:{no}: {RULE}: ID {rid!r} is not D<number>")
