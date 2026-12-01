@@ -430,6 +430,15 @@ def test_guard_requires_p2996_build_deps_in_container_cpp(tmp_path: Path) -> Non
         _write_min_repo(tmp_path, body, cfg_name="config.container-cpp.toml")
         errs = doc.check_container_apt_pins(tmp_path)
         assert any(f"'apt:{missing}'" in e for e in errs), missing
+    one_arch = full.replace(
+        '"apt:swig" = "1.0-1"\n',
+        '"apt:swig:amd64" = { version = "1.0-1", os = "linux/x64" }\n',
+    )
+    _write_min_repo(tmp_path, one_arch, cfg_name="config.container-cpp.toml")
+    assert any("'apt:swig'" in e for e in doc.check_container_apt_pins(tmp_path))
+    both = one_arch + '"apt:swig:arm64" = { version = "1.0-1", os = "linux/arm64" }\n'
+    _write_min_repo(tmp_path, both, cfg_name="config.container-cpp.toml")
+    assert doc.check_container_apt_pins(tmp_path) == []
     mismatch = full + '"apt:python3" = "3.14.7-3"\n'
     _write_min_repo(tmp_path, mismatch, cfg_name="config.container-cpp.toml")
     assert any("must match" in e for e in doc.check_container_apt_pins(tmp_path))

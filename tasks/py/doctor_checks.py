@@ -2783,7 +2783,8 @@ def check_container_apt_pins(repo_root: Path) -> list[str]:
             errors.extend(
                 f"container-apt-pins: {rel}: missing clang-p2996 build dep 'apt:{dep}'; run `mise run deps:apt-pin`"
                 for dep in _P2996_BUILD_DEPS
-                if dep not in seen_pkg_arches
+                if None not in seen_pkg_arches.get(dep, set())
+                and not {"amd64", "arm64"} <= seen_pkg_arches.get(dep, set())
             )
             py_ver = packages.get("apt:python3")
             dev_ver = packages.get("apt:python3-dev")
