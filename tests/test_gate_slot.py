@@ -693,3 +693,57 @@ def test_gate_runs_with_default_sigpipe_not_ignored(tmp_path: Path) -> None:
     res = gate(tmp_path / "slots", 5, "--", "sh", "-c", "yes | head -1 >/dev/null")
     assert res.returncode == 0, res.stderr
     assert "Broken pipe" not in res.stderr, res.stderr
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        '{"expires_epoch": 9e12}',
+        '{"expires_epoch": Infinity, "expires_at": "x", "reason": "a long enough reason here"}',
+        '{"expires_epoch": 9e12, "expires_at": "x", "reason": "a long enough reason here"}',
+        '{"expires_epoch": %s, "expires_at": "x", "reason": 5}',
+    ],
+)
+def test_malformed_or_overlong_grant_records_never_bypass(
+    tmp_path: Path, record: str
+) -> None:
+    slots = tmp_path / "slots"
+    fds = [hold_lane(slots, lane) for lane in ("s1", "s2", "s3")]
+    try:
+        (slots / "bypass-grants.jsonl").write_text(
+            (record % (time.time() + 600) if "%s" in record else record) + "\n"
+        )
+        assert gate(slots, 5, "--timeout", "1", "--", "true").returncode == 75
+        assert gate(slots, 5, "--status").returncode == 0  # status never crashes on it
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def test_grant_and_revoke_take_no_command_and_exclude_each_other(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args(), "--", "true").returncode == 64
+    assert gate(slots, 5, *grant_args(), "--revoke").returncode == 64
+    assert gate(slots, 5, "--revoke", "--", "true").returncode == 64
+
+
+def test_bypassed_gate_advertises_no_lane_and_maps_exec_failure(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    gate(slots, 5, *grant_args())
+    marker = tmp_path / "held"
+    res = gate(
+        slots,
+        5,
+        "--",
+        "sh",
+        "-c",
+        f'echo "[${{DOTFILES_GATE_HELD-unset}}]" > {marker}',
+        DOTFILES_GATE_HELD="s1:9",
+    )
+    assert res.returncode == 0 and marker.read_text().strip() == "[unset]"
+    not_exec = tmp_path / "noexec"
+    not_exec.write_text("x")
+    not_exec.chmod(0o644)
+    assert gate(slots, 5, "--", str(not_exec)).returncode in (126, 127)

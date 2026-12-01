@@ -277,7 +277,9 @@ gate still runs after their launcher dies).
   comment 7322440255) appends a record to `<slots dir>/bypass-grants.jsonl` valid for 4 hours. While one is unexpired every
   `gate:slot` runs its command without a lane, says so on stderr and logs the use to `<slots dir>/bypass.log`; `--status`
   shows the grant, `--revoke` clears them, malformed or expired records never bypass. The lead reports each grant to the owner.
-  No agent issues one for itself.
+  No agent issues one for itself (the tool cannot authenticate a caller; the log is the control). A record must carry
+  string `expires_at` and `reason` and an `expires_epoch` at most 4h ahead, else it is ignored; `--grant` and `--revoke`
+  take no command. The detached lock-step sync runner sets `DOTFILES_GATE_MAX_WAIT=0` (unbounded, nobody waits on it).
 - **Hold:** the winner marks the descriptor inheritable and `exec`s the command, so no launcher stays alive and the gate
   process itself owns the lock. The kernel frees the lane when the last process holding that open file description exits,
   including after `SIGKILL`. There is no owner token, no pid check and no reaping. Killing the launcher while gate work

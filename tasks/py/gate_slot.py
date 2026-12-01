@@ -211,12 +211,18 @@ def active_grant(base: Path) -> dict | None:
     for line in lines:
         try:
             rec = json.loads(line)
-            if float(rec["expires_epoch"]) > now and (
-                best is None or rec["expires_epoch"] > best["expires_epoch"]
+            exp = float(rec["expires_epoch"])
+            if not (
+                isinstance(rec["expires_at"], str)
+                and isinstance(rec["reason"], str)
+                and math.isfinite(exp)
+                and now < exp <= now + GRANT_TTL + 60  # never longer than the 4h grant
             ):
-                best = rec
-        except (ValueError, KeyError, TypeError):
+                continue
+        except (ValueError, KeyError, TypeError, OverflowError):
             continue
+        if best is None or exp > best["expires_epoch"]:
+            best = rec
     return best
 
 
@@ -456,7 +462,11 @@ def status(base: Path) -> int:
     gnt = active_grant(base)
     out(
         f"slots dir: {base} ({describe(sig)}; admission: {reason or 'open'}"
-        + (f"; BYPASS GRANT until {gnt['expires_at']}: {gnt['reason']}" if gnt else "")
+        + (
+            f"; BYPASS GRANT until {clean(gnt['expires_at'], 40)}: {clean(gnt['reason'], 120)}"
+            if gnt
+            else ""
+        )
         + ")"
     )
     for lane in lanes():
@@ -507,10 +517,13 @@ def parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def exec_gate(cmd: list[str], lane: str, fd: int) -> None:
+def exec_gate(cmd: list[str], lane: str | None, fd: int | None) -> None:
     env = {k: v for k, v in os.environ.items() if k not in CONSUMED_ENV}
-    env[HELD_ENV] = f"{lane}:{fd}"
-    os.set_inheritable(fd, True)
+    if lane is not None and fd is not None:
+        env[HELD_ENV] = f"{lane}:{fd}"
+        os.set_inheritable(fd, True)
+    else:
+        env.pop(HELD_ENV, None)  # a bypassed gate holds no lane: never advertise one
     # Python ignores these at startup and an ignored signal survives exec; the gate must see the defaults.
     for name in ("SIGPIPE", "SIGXFSZ"):
         if hasattr(signal, name):
@@ -529,10 +542,10 @@ def main(argv: list[str] | None = None) -> int:
     base = lock_dir(create=not args.status)
     if args.status:
         return status(base)
-    if args.grant:
-        return grant(base, args.grant)
-    if args.revoke:
-        return revoke(base)
+    if args.grant or args.revoke:
+        if args.cmd or (args.grant and args.revoke):
+            die(EX_USAGE, "--grant and --revoke take no command and exclude each other")
+        return grant(base, args.grant) if args.grant else revoke(base)
     if not args.cmd:
         die(
             EX_USAGE,
@@ -557,8 +570,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(
             f"gate:slot: running WITHOUT a lane under a lead bypass grant until {gnt['expires_at']} ({clean(gnt['reason'], 120)})\n"
         )
-        env_clean = {k: v for k, v in os.environ.items() if k not in CONSUMED_ENV}
-        os.execvpe(args.cmd[0], args.cmd, env_clean)
+        exec_gate(args.cmd, None, None)
     max_wait = (
         args.timeout
         if args.timeout is not None
