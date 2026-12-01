@@ -15,7 +15,7 @@ A **stack** is an ordered chain of branches; each PR targets the branch below it
 ## 1. Decide to stack
 
 Stack when the diff would pass about 400 changed lines, or when layers (schema, then logic, then wiring) can each be
-reviewed and merged alone. Review rounds grow with PR size (cpp26 #281 took 15), so cut before the first review.
+reviewed and merged alone. Review rounds grow with PR size, so cut before the first review.
 Done when each planned layer is under about 400 lines and builds on the layer below it.
 
 ## 2. Build the stack
@@ -23,8 +23,9 @@ Done when each planned layer is under about 400 lines and builds on the layer be
 ```sh
 gh stack init <layer-1-branch>      # trunk defaults to the repo default branch (main)
 # commit layer 1
-gh stack add <layer-2-branch>       # or: gh stack add -Am "message" (branch name derives from the message)
-# commit layer 2
+gh stack add <layer-2-branch>       # creates an empty branch on top; commit after it
+                                    # (or: gh stack add -Am "message" stages, commits and derives the name)
+# commit layer 2 (skip when -Am did it)
 gh stack view --short               # one line per branch
 ```
 
