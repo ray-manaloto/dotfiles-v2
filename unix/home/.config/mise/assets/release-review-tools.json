@@ -1,0 +1,134 @@
+{
+  "$schema": "../../../../../schemas/release_review_tools.schema.json",
+  "tools": [
+    {
+      "id": "mise",
+      "repo": "jdx/mise",
+      "last_reviewed": "2026.11.16",
+      "pin": {
+        "file": "docker/ubuntu/Dockerfile",
+        "pattern": "^FROM ghcr\\.io/jdx/mise:([0-9.]+)@"
+      },
+      "keywords": [
+        "minimum_release_age",
+        "env._",
+        "[dotfiles]",
+        "bootstrap",
+        "task_config",
+        "conf.d",
+        "mise.lock",
+        "launchd",
+        "packslip",
+        "pitchfork",
+        "--locked",
+        "depends",
+        "wait_for"
+      ],
+      "grep_paths": ["mise.toml", "unix/home/.config/mise", "tasks", "docker", "hk.pkl"]
+    },
+    {
+      "id": "hk",
+      "repo": "jdx/hk",
+      "last_reviewed": "2.14.0",
+      "pin": {
+        "file": "unix/home/.config/mise/config.toml",
+        "pattern": "^hk = \\{ version = \"([^\"]+)\""
+      },
+      "keywords": [
+        "hk.pkl",
+        "Builtins",
+        "check_first",
+        "stage",
+        "HK_SKIP_STEPS",
+        "hk check",
+        "hk fix"
+      ],
+      "grep_paths": ["hk.pkl", "unix/home/.config/mise", "tasks"]
+    },
+    {
+      "id": "pitchfork",
+      "repo": "jdx/pitchfork",
+      "last_reviewed": "2.36.0",
+      "pin": {
+        "file": "unix/home/.config/mise/config.toml",
+        "pattern": "^pitchfork = \\{ version = \"([^\"]+)\""
+      },
+      "keywords": ["pitchfork.toml", "boot_start", "cron", "ready_", "depends", "daemon"],
+      "grep_paths": ["unix/home/.config/mise", "tasks", "docs"]
+    },
+    {
+      "id": "fnox",
+      "repo": "jdx/fnox",
+      "last_reviewed": "1.50.0",
+      "pin": {
+        "file": "unix/home/.config/mise/config.toml",
+        "pattern": "^fnox = \\{ version = \"([^\"]+)\""
+      },
+      "keywords": ["fnox.toml", "proxy run", "profile", "provider", "doppler", "--no-defaults"],
+      "grep_paths": ["fnox.toml", "mise.toml", "unix/home/.config", "tasks"]
+    },
+    {
+      "id": "shipkit",
+      "repo": "ray-manaloto/shipkit",
+      "last_reviewed": "0.1.2",
+      "pin": {
+        "file": "unix/home/.config/mise/config.toml",
+        "pattern": "^\"github:ray-manaloto/shipkit\" = \\{ version = \"([^\"]+)\""
+      },
+      "keywords": ["pr land", "pr ship", "worktree", "receipt", "shipkit"],
+      "grep_paths": ["mise.toml", "tasks", "docs/pr-shipping-protocol.md"]
+    },
+    {
+      "id": "claude-code",
+      "repo": "anthropics/claude-code",
+      "last_reviewed": "2.1.333",
+      "keywords": [
+        "settings.json",
+        "CLAUDE.md",
+        "hooks",
+        "permissions",
+        "plugin",
+        "skills",
+        "statusline",
+        "CLAUDE_CODE_",
+        "--bare"
+      ],
+      "grep_paths": ["unix/home/.claude", "unix/home/.config/mise/assets/claude", "tasks", "docs"]
+    },
+    {
+      "id": "codex",
+      "repo": "openai/codex",
+      "tag_prefix": "rust-v",
+      "last_reviewed": "0.172.0",
+      "keywords": [
+        "config.toml",
+        "AGENTS.md",
+        "shell_environment_policy",
+        "--no-daemon",
+        "hooks",
+        "skills",
+        "profile"
+      ],
+      "grep_paths": ["unix/home/.codex", "unix/home/.config/mise/assets/codex", "tasks", "docs"]
+    },
+    {
+      "id": "opencode",
+      "repo": "anomalyco/opencode",
+      "last_reviewed": "2.4.2",
+      "keywords": [
+        "opencode.json",
+        "AGENTS.md",
+        "instructions",
+        "plugin",
+        "--standalone",
+        "permission"
+      ],
+      "grep_paths": [
+        "unix/home/.config/opencode",
+        "unix/home/.config/mise/config.toml",
+        "tasks",
+        "docs"
+      ]
+    }
+  ]
+}
