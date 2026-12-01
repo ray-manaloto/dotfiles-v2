@@ -465,3 +465,40 @@ def test_legacy_secret_cleanup_never_truncates_when_new_file_cannot_be_written(
     )
     assert "BESZEL_TOKEN=keep-this-beszel-token" in secrets.read_text(encoding="utf-8")
     assert res.returncode != 0
+
+
+def test_hub_up_never_names_telemetry_services_in_either_mode() -> None:
+    """B2 hub:up must not create, recreate or stop telemetry: only explicit shared services, no profile."""
+    text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
+    assert (
+        'core_services="caddy beszel docker-socket-proxy beszel-agent valkey searxng"'
+        in text
+    )
+    ups = [
+        ln
+        for ln in text.splitlines()
+        if "docker compose" in ln and " up -d" in ln and "ssh" in ln
+    ]
+    assert len(ups) == 2
+    for ln in ups:
+        assert "${core_services}" in ln
+        assert "--remove-orphans" not in ln and "COMPOSE_PROFILES" not in ln
+        for svc in ("otelcol", "lgtm", "telemetry-gate", "telemetry-guard"):
+            assert svc not in ln
+    assert "compose_profiles" not in text
+    # Drift stays visible without acting on it.
+    assert "WARNING: running telemetry services differ" in text
+    # The names must be exactly the compose services that carry no profile.
+    compose = (REPO_ROOT / "docker/pc-hub/compose.yaml").read_text(encoding="utf-8")
+    import yaml
+
+    services = yaml.safe_load(compose)["services"]
+    unprofiled = {n for n, d in services.items() if not d.get("profiles")}
+    assert unprofiled == {
+        "caddy",
+        "beszel",
+        "docker-socket-proxy",
+        "beszel-agent",
+        "valkey",
+        "searxng",
+    }

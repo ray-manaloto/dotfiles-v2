@@ -2164,7 +2164,7 @@ def test_hub_up_packaging_resolves_every_staged_file(tmp_path: Path) -> None:
     telemetry_text = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")
     assert " exec --" in telemetry_text and "config.pc.toml" in telemetry_text
     assert "PC_HUB_OTEL_INGEST_TOKEN" in telemetry_text
-    assert "COMPOSE_PROFILES='${compose_profiles}' docker compose" in up_text
+    assert "COMPOSE_PROFILES='${" not in up_text  # no profile variable drives hub:up
     # A plain hub:up never flips the mode: no explicit telemetry stop, mode read from the active Caddyfile.
     assert "stop telemetry-gate" not in up_text
     assert 'remote_lifecycle mode "${state_dir}"' in up_text
