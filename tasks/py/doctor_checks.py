@@ -2695,6 +2695,38 @@ def _is_exact_apt_version(ver: str) -> bool:
     return not (not sep and ":" in upstream)
 
 
+# Host (macOS) build tools the clang-p2996 darwin recipe calls, declared in the user-global mise
+# config so `mise prune` keeps them. The Linux image gets swig from apt (`_P2996_BUILD_DEPS`).
+_P2996_HOST_TOOLS = ("pypi:swig",)
+
+
+def check_p2996_host_tools(repo_root: Path) -> list[str]:
+    """Fail if a macOS p2996 build tool is undeclared (or not macOS-scoped) in the global mise config."""
+    rel = "unix/home/.config/mise/config.toml"
+    try:
+        data = tomllib.loads((repo_root / rel).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return [f"p2996-host-tools: {rel}: unreadable ({exc})"]
+    tools = data.get("tools")
+    tools = tools if isinstance(tools, dict) else {}
+    errors: list[str] = []
+    for tool in _P2996_HOST_TOOLS:
+        spec = tools.get(tool)
+        if spec is None:
+            errors.append(
+                f"p2996-host-tools: {rel}: p2996 build tool {tool!r} is not declared in [tools]; `mise prune` would remove it"
+            )
+        elif not isinstance(spec, dict) or "version" not in spec:
+            errors.append(
+                f'p2996-host-tools: {rel}: {tool!r} must be an inline table with an exact version and os = ["macos"]'
+            )
+        elif spec.get("os") != ["macos"]:
+            errors.append(
+                f'p2996-host-tools: {rel}: {tool!r} must set os = ["macos"] (Linux gets it from apt)'
+            )
+    return errors
+
+
 def check_container_apt_pins(repo_root: Path) -> list[str]:
     """Fail if any `apt:*` entry in `config.container*.toml` uses `latest` or non-exact values."""
     mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
@@ -6633,8 +6665,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "container-apt-pins":
         return _report(
             "container-apt-pins",
-            check_container_apt_pins(repo_root),
-            "all apt:* entries in config.container*.toml use exact pins",
+            check_container_apt_pins(repo_root) + check_p2996_host_tools(repo_root),
+            "all apt:* entries in config.container*.toml use exact pins; p2996 host tools declared",
         )
     if args.cmd == "mise-audit-fixable":
         err_text = (

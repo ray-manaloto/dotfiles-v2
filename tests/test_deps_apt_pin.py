@@ -444,6 +444,25 @@ def test_guard_requires_p2996_build_deps_in_container_cpp(tmp_path: Path) -> Non
     assert any("must match" in e for e in doc.check_container_apt_pins(tmp_path))
 
 
+def test_guard_requires_p2996_host_tools_declared(tmp_path: Path) -> None:
+    doc = _load_doctor_checks()
+    assert doc.check_p2996_host_tools(REPO_ROOT) == []
+    cfg = tmp_path / "unix" / "home" / ".config" / "mise" / "config.toml"
+    cfg.parent.mkdir(parents=True)
+    for body in (
+        "[tools]\n",
+        '[tools]\n"pypi:swig" = "4.5.1"\n',
+        '[tools]\n"pypi:swig" = { version = "4.5.1" }\n',
+    ):
+        cfg.write_text(body, encoding="utf-8")
+        assert doc.check_p2996_host_tools(tmp_path), body
+    cfg.write_text(
+        '[tools]\n"pypi:swig" = { version = "4.5.1", os = ["macos"] }\n',
+        encoding="utf-8",
+    )
+    assert doc.check_p2996_host_tools(tmp_path) == []
+
+
 def _extract_deb_match_strings(renovate_text: str) -> list[str]:
     patterns: list[str] = []
     pos = 0
