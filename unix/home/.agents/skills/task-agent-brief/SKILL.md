@@ -71,7 +71,8 @@ any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
 - Write `.planning/<PLAN_ID>/reviews/stage1.md`. Generate the skeleton with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <committed sha> --review-report <path>`
   and fill it. The template, `schemas/stage1_findings.schema.json` and the Stage 1
-  section of `docs/pr-shipping-protocol.md` define every field; read those, not memory.
+  section of `docs/pr-shipping-protocol.md` define every field; read those, not memory. The `research` array must list
+  all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`.
 - `head` is the exact committed sha under review, so commit before each round.
 - Record Stage 1: `... agy-code-review-guard.py --record --review-report <stage1.md> --summary "..."`.
 - Record Stage 2: `... --verify --run "<command that drives the changed behaviour, absolute paths>" --proof "<what you observed>"`.
@@ -106,7 +107,8 @@ End the PR body with the footer your lead supplies (Claude Code agents use
 Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5). After
 three pushes for one cause, stop and report to the lead.
 
-Done when `pr:ship` prints the READY line. Stop there: leave merge and `pr:land` to the lead or owner.
+Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
+`mise run pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/pr-shipping-protocol.md`).
 
 ## 9. Hard limits
 
@@ -118,7 +120,12 @@ env vars or secrets, use `set -x`, mutate mise install dirs (set `MISE_AUTO_INST
 
 End with a concise report holding:
 
-- `Research checked:` listing every route run (find-docs/ctx7, hk/mise docs, git history, GitHub issues) and every route that failed;
+- `Research checked:` listing all eight canonical routes with `used` / `no-hit` / `failed` / `not-applicable`
+  (the same list as the `research` array in the Stage 1 report; definitions in `docs/pr-shipping-protocol.md`,
+  skeleton from `agy-code-review-guard.py --print-template`): `local` (`git grep`, `rg --hidden`), `history`
+  (`agentsview-finding-history` skill), `openwiki` (`openwiki_search` MCP), `ctx7` (`find-docs` skill),
+  `exa` (`exa-search` skill), `firecrawl` (`firecrawl` skill), `last30days` (the `last30days:last30days`
+  skill, not a PATH binary) and `github` (`gh`). Name each failed route and its error;
 - root cause or design;
 - red-to-green evidence: commands and their output;
 - commit sha, PR number and the READY line;

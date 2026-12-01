@@ -4137,6 +4137,43 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     assert errors == []
 
 
+def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (tmp_path / "good.md").write_text("x", encoding="utf-8")
+    (root / "ok.md").symlink_to(tmp_path / "good.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert errs == []
+    (root / "AGENTS.md").symlink_to(tmp_path / "missing" / "AGENTS.md")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0] and "dangling" in errs[0]
+
+
+def test_agents_config_links_quotes_path_and_flags_dangling_root(
+    tmp_path: Path,
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (root / "old link").symlink_to(tmp_path / "missing")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "rm -- " in errs[0] and "agents/old link'" in errs[0]
+    root.joinpath("old link").unlink()
+    root.rmdir()
+    root.symlink_to(tmp_path / "gone")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "dangling" in errs[0]
+    # A root symlinked to a real directory is still scanned for dangling children.
+    root.unlink()
+    real = tmp_path / "real-agents"
+    real.mkdir()
+    (real / "AGENTS.md").symlink_to(tmp_path / "missing")
+    root.symlink_to(real)
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "AGENTS.md" in errs[0]
+
+
 def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
     """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
     bindir = tmp_path / "fakebin"
