@@ -670,9 +670,16 @@ def read_jsonl(path: Path) -> list:
     return rows
 
 
+# Hook-written markers that a review is still owed; they are not reviews, so they must not
+# suppress recording one (pr:land then refused: "no post-task-learn review recorded").
+NOT_A_REVIEW = frozenset({"owing_learn"})
+
+
 def review_already_recorded(plan_key: str, plan_sha: str) -> bool:
     return any(
-        r.get("plan_key") == plan_key and r.get("plan_sha256") == plan_sha
+        r.get("plan_key") == plan_key
+        and r.get("plan_sha256") == plan_sha
+        and r.get("outcome") not in NOT_A_REVIEW
         for r in read_jsonl(state_dir() / "reviews.jsonl")
     )
 

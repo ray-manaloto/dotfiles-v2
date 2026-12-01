@@ -726,6 +726,26 @@ def test_review_already_recorded_is_not_recorded_twice(tmp_path):
     assert "pr merge" in f.log() and "pr:land" in f.log()
 
 
+def test_owing_learn_marker_does_not_count_as_a_recorded_review(tmp_path):
+    f = make_fx(tmp_path)
+    plan = f.wt / ".planning/PID/task_plan.md"
+    seed_ledger(
+        f,
+        "reviews.jsonl",
+        [
+            {
+                "plan_key": str(plan.resolve()),
+                "plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+                "outcome": "owing_learn",
+            }
+        ],
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 0, r.stderr
+    assert "already recorded" not in r.stdout
+    assert "learn:record-review" in f.log()
+
+
 def test_edited_plan_is_a_new_review(tmp_path):
     f = make_fx(tmp_path)
     plan = f.wt / ".planning/PID/task_plan.md"
