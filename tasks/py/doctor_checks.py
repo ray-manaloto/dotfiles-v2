@@ -5479,10 +5479,7 @@ SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
     "pitchfork": {
         "plan": False,
         "status": "pitchfork list --json",
-        "probe": (
-            "unix/home/.config/mise/tasks/host/prune",
-            '"pitchfork", "list", "--json"',
-        ),
+        "probe": None,  # host:prune lists daemons but swallows errors, so it is not a fail-closed probe
     },
 }
 SERVICE_COVERAGE_DOC = "docs/mise-services.md"
@@ -5499,6 +5496,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
         except OSError, tomllib.TOMLDecodeError:
+            found.setdefault("unreadable-config", []).append(path.name)
             continue
         boot = data.get("bootstrap")
         if not isinstance(boot, dict):
@@ -5546,6 +5544,12 @@ def check_native_status_coverage(
     except OSError:
         doc = ""
     warnings: list[str] = []
+    for bad in declared.pop("unreadable-config", []):
+        warnings.append(
+            f"native-status-coverage: cannot read or parse {bad}, so its services are unchecked"
+        )
+    if not doc:
+        warnings.append(f"native-status-coverage: cannot read {SERVICE_COVERAGE_DOC}")
     for kind, names in sorted(declared.items()):
         sample = ", ".join(names[:3]) + (", ..." if len(names) > 3 else "")
         info = table.get(kind)
@@ -5555,7 +5559,7 @@ def check_native_status_coverage(
                 "check what `mise bootstrap plan` and its status command observe for it, then add it"
             )
             continue
-        if f"`{kind}`" not in doc:
+        if not re.search(rf"^\| `{re.escape(kind)}`", doc, re.MULTILINE):
             warnings.append(
                 f"native-status-coverage: `{kind}` ({sample}) has no row in the coverage table of {SERVICE_COVERAGE_DOC}"
             )

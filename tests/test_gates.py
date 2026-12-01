@@ -4110,7 +4110,9 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
     """A declared kind outside `mise bootstrap plan` warns until a probe and a doc row exist; the real repo is clean."""
     doc_mod = _load_task_module("doctor_checks")
     repo = Path(__file__).resolve().parents[1]
-    assert doc_mod.check_native_status_coverage(repo)[0] == []
+    # The only real gap: pitchfork has no fail-closed status probe yet (host:prune swallows errors).
+    real = doc_mod.check_native_status_coverage(repo)[0]
+    assert [w.split("`")[1] for w in real] == ["pitchfork"]
 
     mise_dir = tmp_path / "unix/home/.config/mise"
     mise_dir.mkdir(parents=True)
@@ -4120,7 +4122,9 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
         '[bootstrap.linux.systemd.units.fx]\nexec_start = "/usr/bin/true"\n'
     )
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs/mise-services.md").write_text("`user-service` `launchd-agent`\n")
+    (tmp_path / "docs/mise-services.md").write_text(
+        "| `user-service` |\n| `launchd-agent` |\n"
+    )
     # Red: both uncovered kinds warn, the doc gap and the probe gap are reported, and the kinds in the plan are not.
     warns, _ = doc_mod.check_native_status_coverage(tmp_path)
     assert [w.split("`")[1] for w in warns] == [
@@ -4140,7 +4144,7 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text)
     (tmp_path / "docs/mise-services.md").write_text(
-        "`user-service` `launchd-agent` `systemd-unit`\n"
+        "| `user-service` |\n| `launchd-agent` |\n| `systemd-unit` |\n"
     )
     assert doc_mod.check_native_status_coverage(tmp_path)[0] == []
     # A kind absent from the table is reported, never silently accepted.

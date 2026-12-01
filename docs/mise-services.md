@@ -27,8 +27,7 @@ listed at the end of this page.
 ## Native status coverage
 
 `mise bootstrap plan` does not show every service kind, so never read a clean plan as "nothing
-drifted" for a kind outside it. Checked against mise 2026.11.16 (`mise bootstrap plan --help`, the
-`plan` and `status -J` output for a fixture config, and the jdx/mise docs):
+drifted" for a kind outside it. Checked against mise 2026.11.16 (`mise bootstrap plan --help` and the jdx/mise docs):
 
 | Kind (declared in) | In `bootstrap plan` | Status command | Native probe in this repo |
 |---|---|---|---|
@@ -37,7 +36,10 @@ drifted" for a kind outside it. Checked against mise 2026.11.16 (`mise bootstrap
 | `launchd-agent` (`[bootstrap.macos.launchd.agents]`) | no | `mise bootstrap macos launchd-agents status` | `host:services` |
 | `launchd-daemon` (`[bootstrap.macos.launchd.daemons]`) | no | `mise bootstrap macos launchd-daemons status` | none; none declared |
 | `systemd-unit` (`[bootstrap.linux.systemd.units]`) | no | `mise bootstrap linux systemd-units status` | `pc:apply-system` (fails closed, rc 12) |
-| `pitchfork` (`boot_start`, `cron`) | no (not in `bootstrap status` either) | `pitchfork list --json` | `host:prune` |
+| `pitchfork` (`boot_start`, `cron`) | no (not in `bootstrap status` either) | `pitchfork list --json` | none yet: `host:prune` lists daemons but swallows errors, so it is not fail-closed; the check warns |
+
+`systemd-unit` is `[bootstrap.linux.systemd.units]` (the help's "systemd user units"), distinct from the planned
+`user-service`. The VM applies launchd agents through `vm:up` and shares the `launchd-agents status` command.
 
 Before adding a service kind or relying on a plan for one, confirm its row. The doctor check
 `native-status-coverage` (warn-only) flags a declared kind that is outside the plan and has no probe,
