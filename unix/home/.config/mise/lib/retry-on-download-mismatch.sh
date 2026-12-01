@@ -2,7 +2,7 @@
 # Run a command (normally `mise install --locked` or `mise bootstrap`) and
 # re-run it only when it failed with a download-integrity signature:
 #   - `Checksum mismatch for file ...`  (aqua/github/http backends)
-#   - `sha256 is <hex>, the packslip says <hex>`  (packslip backend)
+#   - `sha256 is <hex>, the packslip says <hex>` or `document says <hex>` (packslip backend)
 #   - `bundle is not valid JSON` in a packslip verification error
 #
 # Why: GitHub's release CDN intermittently answers a fresh signed link with the
@@ -19,7 +19,7 @@ set -uo pipefail
 
 attempts="${DOWNLOAD_RETRY_ATTEMPTS:-4}"
 delay="${DOWNLOAD_RETRY_DELAY:-10}"
-signature='Checksum mismatch for file|sha256 is [0-9a-f]{64}, the packslip says'
+signature='Checksum mismatch for file|sha256 is [0-9a-f]{64}, (the packslip|document) says [0-9a-f]{64}'
 
 if [[ ! ${attempts} =~ ^[1-9][0-9]*$ || ! ${delay} =~ ^[0-9]+$ ]]; then
 	echo "${0##*/}: DOWNLOAD_RETRY_ATTEMPTS must be >= 1 and DOWNLOAD_RETRY_DELAY a non-negative integer" >&2
