@@ -394,16 +394,33 @@ OLD = "b" * 40
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
             [1, 0],
-            ["remove m", f"add o/r@{SHA}", f"add o/r@{OLD}"],
+            [
+                "remove m",
+                f"add o/r@{SHA}",
+                f"add https://github.com/o/r.git --ref {OLD}",
+            ],
             "rolled back",
         ),
         # re-pointing a fork fails: roll back to the fork, not the pinned repo
         (
             f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{OLD}"\n',
             [1, 0],
-            ["remove m", f"add o/r@{SHA}", f"add fork/r@{OLD}"],
+            [
+                "remove m",
+                f"add o/r@{SHA}",
+                f"add https://github.com/fork/r.git --ref {OLD}",
+            ],
             "rolled back",
         ),
+        # ssh registration: rollback keeps ssh
+        (
+            f'[marketplaces.m]\nsource = "git@github.com:o/r.git"\nref = "{OLD}"\n',
+            [1, 0],
+            ["remove m", f"add o/r@{SHA}", f"add git@github.com:o/r.git --ref {OLD}"],
+            "rolled back",
+        ),
+        # listed by codex but no source in config.toml: fail closed, never remove
+        (f'[marketplaces.m]\nref = "{OLD}"\n', [0], [], "left untouched"),
         # already at the pin: nothing to do
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',

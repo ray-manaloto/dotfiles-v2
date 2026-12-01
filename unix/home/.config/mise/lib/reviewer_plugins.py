@@ -55,10 +55,10 @@ def repo_key(source: str) -> str:
     return s
 
 
-def codex_marketplace_refs(home: Path) -> dict[str, str] | None:
-    """Live `<owner/repo>@<ref>` per Codex marketplace (`@` alone when unpinned); None when
-    config.toml is unreadable. Comparing repo and ref together means a fork at the same commit
-    still counts as drift.
+def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str]] | None:
+    """Live (raw source, ref) per Codex marketplace (ref "" when unpinned); None when config.toml
+    is unreadable. Compare with `repo_key(source)` so a fork at the same commit still counts as
+    drift; keep the raw source so a rollback restores the exact transport (https or ssh).
 
     `codex plugin marketplace list --json` omits the ref, so read config.toml directly. Like the
     codex binary, `$CODEX_HOME` wins over `home / ".codex"`.
@@ -72,7 +72,7 @@ def codex_marketplace_refs(home: Path) -> dict[str, str] | None:
     if not isinstance(mps, dict):
         return {}
     return {
-        str(name): f"{repo_key(str(spec.get('source') or ''))}@{spec.get('ref') or ''}"
+        str(name): (str(spec.get("source") or ""), str(spec.get("ref") or ""))
         for name, spec in mps.items()
         if isinstance(spec, dict)
     }
@@ -634,13 +634,16 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
             )
             continue
-        if (
-            name in mps
-            and refs is not None
-            and refs.get(name) == f"{repo_key(base)}@{want}"
-        ):
+        old_src, old = (refs or {}).get(name, ("", ""))
+        if name in mps and not old_src:
+            # Codex lists it but config.toml has no usable source: never remove what we could
+            # not restore; report the mismatch instead.
+            log.append(
+                f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
+            )
             continue
-        old_repo, _, old = (refs or {}).get(name, "").rpartition("@")
+        if name in mps and repo_key(old_src) == repo_key(base) and old == want:
+            continue
         if name in mps:
             # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
             # installed plugins, and the re-add re-points them at the pinned commit.
@@ -660,13 +663,13 @@ def _sync_codex(
         )
         log.append(_result(f"codex marketplace add {src}", rc, out))
         if rc != 0 and name in mps:
-            # Roll back to the previous source so installed plugins keep a marketplace.
-            # Roll back to the live repo (a fork stays a fork) at its previous ref.
-            prev = f"{old_repo or base}@{old}" if old else (old_repo or base)
-            rc2, out2 = _run(
-                [codex, "plugin", "marketplace", "add", prev],
-                timeout=MARKETPLACE_ADD_TIMEOUT_S,
-            )
+            # Roll back to the exact previous registration (raw source, so a fork stays a fork
+            # and ssh stays ssh) so installed plugins keep a marketplace.
+            argv = [codex, "plugin", "marketplace", "add", old_src]
+            if old:
+                argv += ["--ref", old]
+            prev = f"{old_src} --ref {old}" if old else old_src
+            rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
             log.append(
                 f"{FAIL}codex marketplace {name}: pinned add failed; "
                 + (
@@ -859,7 +862,8 @@ def check(
                 )
                 refs = {}
             for m, want in pinned.items():
-                have_repo, _, have_ref = refs.get(m, "").rpartition("@")
+                have_src, have_ref = refs.get(m, ("", ""))
+                have_repo = repo_key(have_src)
                 want_repo = split_ref(src_of[m])[0]
                 if have_ref != want or have_repo != repo_key(want_repo):
                     errors.append(
