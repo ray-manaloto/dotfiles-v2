@@ -267,7 +267,7 @@ def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) ->
         hold.write_text(
             ""
             if how == "file"
-            else json.dumps({"targets": ["pc"], "reason": "wave-1b"})
+            else json.dumps({"targets": ["pc", "ctr-pc"], "reason": "wave-1b"})
         )
     proc = lk.run("run", **extra)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -275,9 +275,11 @@ def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) ->
     LockstepReceipt.model_validate(receipt)
     assert receipt["status"] == "partial"
     assert receipt["targets"]["pc"]["status"] == "held"
+    assert (
+        receipt["targets"]["ctr-pc"]["status"] == "held"
+    )  # it drives docker on the pc host
     assert all(
-        receipt["targets"][t]["status"] == "ok"
-        for t in ("mac", "ctr-pc", "ctr-mac", "vm")
+        receipt["targets"][t]["status"] == "ok" for t in ("mac", "ctr-mac", "vm")
     )
     assert not any("pc:sync" in c or "pc:up" in c or "pc-host" in c for c in lk.calls())
     assert "WARNING partial sync" in proc.stdout
@@ -316,6 +318,10 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
 
 
 def test_doctor_warns_when_the_last_sync_is_behind(lk: Env) -> None:
+    assert (
+        "not applicable" in lk.run("doctor").stdout
+    )  # a host that never ran sync:all stays quiet
+    assert lk.run("hold", "--off").returncode == 0  # creates the state dir
     assert "no successful all-target" in lk.run("doctor").stdout
     assert lk.run("run").returncode == 0
     assert "is current" in lk.run("doctor").stdout
@@ -488,3 +494,18 @@ def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
     lk.idle()
     receipt = lk.last()
     assert receipt["status"] == "failed" and "did not run (rc=75)" in receipt["error"]
+
+
+def test_a_packslip_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
+    (lk.root / "tasks/vm").mkdir(parents=True)
+    (lk.root / "tasks/vm/up").write_text('PACKSLIP_VER="v1"\n')
+    git(lk.root, "add", "tasks/vm/up")
+    git(lk.root, "commit", "-q", "-m", "vm up")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run").returncode == 0
+    (lk.root / "tasks/vm/up").write_text('PACKSLIP_VER="v2"\n')
+    git(lk.root, "commit", "-q", "-a", "-m", "bump")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    before = len(lk.calls())
+    assert lk.run("run").returncode == 0
+    assert any("vm:up" in c for c in lk.calls()[before:])

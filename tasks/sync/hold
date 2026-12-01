@@ -4,7 +4,7 @@
 #USAGE flag "--off" help="Clear the hold"
 #USAGE flag "--targets <list>" default="pc" help="Comma list of targets to hold with --on (mac,pc,ctr-pc,ctr-mac,vm)"
 #USAGE flag "--reason <text>" default="" help="Why, shown in the receipt and the doctor warning"
-# No flag shows the current state. A bare `touch <state>/hold` (or DOTFILES_LOCKSTEP_HOLD=1) also holds pc.
+# No flag shows the current state. A bare `touch <state>/hold` (or DOTFILES_LOCKSTEP_HOLD=1) also holds pc (and ctr-pc, which drives docker on that host).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"

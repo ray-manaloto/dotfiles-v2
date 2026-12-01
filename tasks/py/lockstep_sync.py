@@ -57,7 +57,10 @@ from typing import Any, NoReturn
 
 RECEIPT_VERSION = 1
 TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
-DEFAULT_HOLD = ("pc",)
+DEFAULT_HOLD = (
+    "pc",
+    "ctr-pc",
+)  # ctr-pc drives docker over ssh on the pc host, so a pc hold covers it
 EX_FLOOR = 5  # the guest-mise floor guard in pc:sync, container:sync and vm:sync
 EX_LEAF_LOST = 70
 EX_MOVED = 76  # (gate:slot --timeout owns 75) `run --sha`: origin/<ref> moved after its CI was verified
@@ -73,6 +76,8 @@ PIN_SOURCES = (
     ("docker/ubuntu/Dockerfile", re.compile(r"^FROM ghcr\.io/jdx/mise\b")),
     ("mise.toml", re.compile(r"^min_version\b")),
     ("unix/home/.config/mise/config.toml", re.compile(r"^min_version\b")),
+    ("tasks/vm/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
+    ("tasks/pc/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
 )
 HERE = Path(__file__).resolve()
 
@@ -279,6 +284,12 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
     log.write(f"$ {shlex.join(argv)}\n")
     log.flush()
     try:
+        step_timeout = float(
+            os.environ.get("DOTFILES_LOCKSTEP_STEP_TIMEOUT", STEP_TIMEOUT_S)
+        )
+    except ValueError:
+        step_timeout = float(STEP_TIMEOUT_S)
+    try:
         proc = subprocess.Popen(
             argv,
             cwd=cwd,
@@ -297,11 +308,7 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
 
     old = signal.signal(signal.SIGTERM, lambda *_: (kill(), sys.exit(143)))
     try:
-        return proc.wait(
-            timeout=float(
-                os.environ.get("DOTFILES_LOCKSTEP_STEP_TIMEOUT", STEP_TIMEOUT_S)
-            )
-        )
+        return proc.wait(timeout=step_timeout)
     except subprocess.TimeoutExpired:
         kill()
         proc.wait()
@@ -676,14 +683,24 @@ def gate_note(root: Path) -> tuple[bool, str]:
 
 def cmd_trigger(args: argparse.Namespace) -> int:
     state = state_dir()
-    warn_last(Path(args.root), sys.stderr)
     tmp = state / f".dirty.{os.getpid()}"
     tmp.write_text(f"{time.time_ns()} {args.sha}\n", encoding="utf-8")
     os.replace(tmp, dirty_path())
-    fd = os.open(state / "runner.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+        warn_last(Path(args.root), sys.stderr)
+    except Exception as exc:
+        sys.stderr.write(f"sync:all: WARNING behind-check failed: {exc}\n")
+    fd = os.open(state / "runner.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    for attempt in range(
+        6
+    ):  # a doctor/status probe may hold the lock for microseconds: retry before deferring
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if attempt < 5:
+                time.sleep(0.05)
+    else:
         os.close(fd)
         sys.stdout.write(
             "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
@@ -937,6 +954,12 @@ def warn_last(root: Path, stream) -> None:
 def cmd_doctor(args: argparse.Namespace) -> int:
     if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
         sys.stdout.write("lockstep-sync: skipped (repo scope or CI)\n")
+        return 0
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    if not (Path(base) / "dotfiles-v2" / "lockstep").is_dir():
+        sys.stdout.write(
+            "lockstep-sync: not applicable (this host never ran sync:all)\n"
+        )
         return 0
     lines = warn_lines(Path(args.root))
     for line in lines:
