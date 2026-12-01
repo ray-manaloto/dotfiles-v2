@@ -16,7 +16,7 @@ listed at the end of this page.
 
 ## Applying and checking
 
-- **pc and the VM** apply services as part of their full bootstrap: `pc:sync` and `vm:up` respectively.
+- **pc** applies services only through `mise run pc:apply-system --apply` (`pc:sync` runs just `dotfiles,tools,task`, and `pc:up` only installs mise then runs `pc:sync`). **The VM** applies them as part of its full bootstrap, `vm:up`.
 - **Mac host:** nothing there runs a full bootstrap, so run `mise run host:services`. It applies
   `[bootstrap.services]` and the launchd agents, then prints their status.
 - **Drift check:** `mise run host:services --check` changes nothing and exits 1 when a declared
