@@ -232,7 +232,7 @@ CADDY_EXACT_LINES = (
 # early exit or exec fails until reviewed. The token checks above stay as readable first-line messages.
 LGTM_FILE_SHA256 = {
     "lgtm/guard.sh": "75a8d9d0c2939bc3c8485d0e8f6c01b528f429491dc5fbed21ec8eca59d95ed3",
-    "lgtm/entrypoint.sh": "be6d72e0a8508133a93dc9db6f971e7e4c797d9edd4c5aaad4e5ff1fb09f23ce",
+    "lgtm/entrypoint.sh": "56f8316dff064d018f3ea22c1b6f1fea9fa97129cc70e0458e20564f7857121e",
     "lgtm/grafana-dashboards.yaml": "8c784adfd8daff340f45488fc04ef204d95151d6ee515606588b507a9fd250d6",
     "lgtm/otelcol-config.yaml": "a5ffa10ed4b4df50aee677a050f77d1ef057db11c478265e32c63ac224501ec0",
     "lgtm/loki-config.yaml": "30b2fd8804e1ba8cc89efed1265dddc13feac2eacea315ff65f2e5b4bb83a40a",
