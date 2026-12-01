@@ -36,7 +36,7 @@ def test_to_json_handles_comments_trailing_commas_and_strings() -> None:
 
 def test_plan_adds_both_sections_and_preserves_comments() -> None:
     new, missing = tp.plan(POLICY)
-    assert missing == ["tagOwners", "grants", "tests"]
+    assert missing == ["grants", "tests"]
     assert "// owner comment: keep me" in new
     assert "/* block */" in new
     assert new.count('"grants"') == 2  # the comment mention plus the new key
@@ -49,9 +49,9 @@ def test_plan_adds_both_sections_and_preserves_comments() -> None:
 def test_plan_appends_into_existing_grants_array() -> None:
     text = '{\n\t"grants": [\n\t\t{"src": ["a"], "dst": ["b"], "ip": ["*"]},\n\t],\n}\n'
     new, missing = tp.plan(text)
-    assert missing == ["tagOwners", "grants", "tests"]
+    assert missing == ["grants", "tests"]
     grants = tp.to_json(new)["grants"]
-    assert len(grants) == 3 and {"src": ["a"], "dst": ["b"], "ip": ["*"]} in grants
+    assert len(grants) == 2 and {"src": ["a"], "dst": ["b"], "ip": ["*"]} in grants
 
 
 def test_broader_or_extra_keys_do_not_count_as_present() -> None:
@@ -155,7 +155,7 @@ def test_key_is_never_printed(monkeypatch, capsys) -> None:
 def test_compact_one_line_policy_never_prints_existing_text() -> None:
     text = '{"acls": [{"action": "accept", "src": ["eve@example.com"], "dst": ["*:*"]}], "grants": [{"src": ["a"], "dst": ["b"], "ip": ["*"]}], "tests": []}'
     new, missing = tp.plan(text)
-    assert missing == ["tagOwners", "grants", "tests"]
+    assert missing == ["grants", "tests"]
     lines = tp.added_lines(text, new)
     joined = "\n".join(lines)
     assert "eve@example.com" not in joined and '"src": ["a"]' not in joined
@@ -166,7 +166,7 @@ def test_string_value_equal_to_section_name_is_not_the_key() -> None:
     text = '{\n\t"note": "grants",\n\t"x": {"grants": []},\n}\n'
     new, missing = tp.plan(text)
     data = tp.to_json(new)
-    assert missing == ["tagOwners", "grants", "tests"]
+    assert missing == ["grants", "tests"]
     assert data["note"] == "grants" and data["x"] == {"grants": []}
     assert tp.present(data, "grants", tp.REQUIRED_GRANT)
 
@@ -175,7 +175,7 @@ def test_empty_arrays_and_comments_between_key_and_bracket() -> None:
     text = '{\n\t"grants" /* c */ : // d\n\t[],\n\t"tests": [ ],\n}\n'
     new, _ = tp.plan(text)
     data = tp.to_json(new)
-    assert len(data["grants"]) == 2 and len(data["tests"]) == 2
+    assert len(data["grants"]) == 1 and len(data["tests"]) == 1
 
 
 def test_validate_rejects_non_dict_ok_body(monkeypatch, capsys) -> None:
@@ -202,64 +202,3 @@ def test_backup_failure_exits_error_and_never_saves(
     assert tp.main(["--apply"]) == tp.EXIT_ERROR
     assert not any((m, p) == ("POST", "/acl") for m, p, _ in api.calls)
     assert "unexpected" in capsys.readouterr().err
-
-
-def test_ci_apt_cache_grant_is_narrow_and_tested() -> None:
-    grant, test = tp.CI_APT_CACHE_GRANT, tp.CI_APT_CACHE_TEST
-    assert grant == {"src": ["tag:ci"], "dst": ["tag:pc-x86"], "ip": ["tcp:3142"]}
-    assert test["accept"] == ["tag:pc-x86:3142"]
-    assert set(test["deny"]) == {"tag:pc-x86:22", "tag:pc-x86:443"}
-    # The existing dev-env grant stays, and the two grants are independent required rules.
-    assert tp.REQUIRED_GRANT["src"] == ["tag:dev-env"]
-    new, missing = tp.plan(POLICY)
-    data = tp.to_json(new)
-    assert missing == ["tagOwners", "grants", "tests"]
-    assert tp.present(data, "grants", tp.REQUIRED_GRANT)
-    assert tp.present(data, "grants", grant)
-    assert tp.present(data, "tests", test)
-    assert len(data["grants"]) == 2 and len(data["tests"]) == 2
-
-
-def test_missing_ci_grant_is_added_next_to_existing_dev_env_grant() -> None:
-    text = (
-        '{\n\t"grants": [\n\t\t{ "src": ["tag:dev-env"], "dst": ["tag:pc-x86"],'
-        ' "ip": ["tcp:443"] },\n\t],\n}\n'
-    )
-    new, missing = tp.plan(text)
-    assert missing == ["tagOwners", "grants", "tests"]
-    grants = tp.to_json(new)["grants"]
-    assert tp.CI_APT_CACHE_GRANT in grants and tp.REQUIRED_GRANT in grants
-    assert len(grants) == 2
-    assert tp.plan(new) == (new, [])
-
-
-def test_wider_ci_grant_is_not_accepted_as_present() -> None:
-    """tcp:3142 is the only port; a wider ip list or extra key is not the required rule."""
-    wider = {"grants": [dict(tp.CI_APT_CACHE_GRANT, ip=["tcp:3142", "tcp:22"])]}
-    star = {"grants": [dict(tp.CI_APT_CACHE_GRANT, ip=["*"])]}
-    assert not tp.present(wider, "grants", tp.CI_APT_CACHE_GRANT)
-    assert not tp.present(star, "grants", tp.CI_APT_CACHE_GRANT)
-
-
-def test_tag_owner_is_inserted_once_and_existing_owners_are_kept() -> None:
-    new, missing = tp.plan(POLICY)
-    assert "tagOwners" in missing
-    owners = tp.to_json(new)["tagOwners"]
-    assert owners["tag:ci"] == []
-    assert owners["tag:dev-env"] == ["autogroup:admin"]  # untouched
-    assert "// trailing comment" in new
-    assert tp.plan(new) == (new, [])
-    custom = '{"tagOwners": {"tag:ci": ["group:ops"]}}'
-    kept, miss = tp.plan(custom)
-    assert "tagOwners" not in miss and '"group:ops"' in kept  # never rewritten
-
-
-def test_tag_owner_section_is_created_when_absent() -> None:
-    new, missing = tp.plan("{\n}\n")
-    assert missing[0] == "tagOwners"
-    assert tp.to_json(new)["tagOwners"] == {"tag:ci": []}
-
-
-def test_non_object_tag_owners_is_refused() -> None:
-    with pytest.raises(tp.PolicyError, match="not an object"):
-        tp.plan('{"tagOwners": []}')

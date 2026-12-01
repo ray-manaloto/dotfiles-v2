@@ -60,14 +60,40 @@ TELEMETRY_PLATFORM = "linux/amd64"
 # Mounted lgtm overrides that must keep retention and git-only dashboards (rel to docker/pc-hub).
 LGTM_FILE_REQUIRED_TOKENS = {
     "lgtm/loki-config.yaml": (
+        "http_listen_address: 127.0.0.1",
+        "grpc_listen_address: 127.0.0.1",
         "retention_enabled: true",
         "retention_period: 720h",
         "delete_request_store: filesystem",
     ),
-    "lgtm/tempo-config.yaml": ("block_retention: 720h",),
+    "lgtm/tempo-config.yaml": (
+        "http_listen_address: 127.0.0.1",
+        "grpc_listen_address: 127.0.0.1",
+        "block_retention: 720h",
+    ),
     "lgtm/grafana-dashboards.yaml": (
         "path: /otel-lgtm/dashboards-ai-harness",
         "allowUiUpdates: false",
+    ),
+    # Every backend binds the container loopback (#285 blocker 2); only the OTLP hop crosses a network.
+    "lgtm/pyroscope-config.yaml": (
+        "http_listen_address: 127.0.0.1",
+        "grpc_listen_address: 127.0.0.1",
+    ),
+    "lgtm/otelcol-config.yaml": (
+        "endpoint: ${env:PC_HUB_LGTM_HOP_ADDR}:4318",
+        "endpoint: 127.0.0.1:13133",
+    ),
+    "lgtm/entrypoint.sh": (
+        "--password-from-stdin",
+        "read_secret grafana_admin_password",
+        "read_secret grafana_viewer_password",
+        "exec /otel-lgtm/entrypoint.sh",
+    ),
+    "lgtm/guard.sh": ("exit $((fail * 64))",),
+    "telemetry-gate.Caddyfile": (
+        "reverse_proxy otelcol:4318",
+        "reverse_proxy lgtm:3000",
     ),
 }
 OTELCOL_IMAGE = "otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f"
@@ -78,56 +104,93 @@ LGTM_IMAGE = "grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4
 LGTM_LINUX_AMD64_DIGEST = (
     "sha256:017e2445d557820ab808c8e4f341968bf3bca0c4831e354f9f650d283b9b1c41"
 )
+CADDY_IMAGE = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
+# Secret-file mounts (long syntax) are summarised as `bind:<source>-><target>` by `_volume_summary`.
+_SECRETS = "${PC_HUB_SECRETS_DIR:-./secrets}"
 TELEMETRY_ALLOWLIST: dict[str, dict[str, Any]] = {
+    # One-shot that every telemetry service waits on: fails closed on a missing, short, default or reused secret.
+    "telemetry-guard": {
+        "image": CADDY_IMAGE,
+        "ports": (),
+        "networks": (),
+        "network_mode": "none",
+        "volumes": (
+            "./lgtm/guard.sh:/usr/local/bin/guard.sh:ro",
+            f"bind:{_SECRETS}/otel_ingest_token->/run/pc-hub-secrets/otel_ingest_token",
+            f"bind:{_SECRETS}/grafana_admin_password->/run/pc-hub-secrets/grafana_admin_password",
+            f"bind:{_SECRETS}/grafana_viewer_password->/run/pc-hub-secrets/grafana_viewer_password",
+        ),
+        "entrypoint": ("/bin/sh", "/usr/local/bin/guard.sh"),
+        "command": "[/run/pc-hub-secrets/otel_ingest_token, /run/pc-hub-secrets/grafana_admin_password, /run/pc-hub-secrets/grafana_viewer_password]",
+    },
     "otelcol": {
         "image": OTELCOL_IMAGE,
-        "ports": ("127.0.0.1:14318:4318",),
-        "networks": ("telemetry", "telemetry-ingress"),
-        "volumes": ("./otelcol/config.yaml:/etc/otelcol/config.yaml:ro",),
+        "ports": (),
+        "networks": ("telemetry",),
+        "volumes": (
+            "./otelcol/config.yaml:/etc/otelcol/config.yaml:ro",
+            f"bind:{_SECRETS}/otel_ingest_token->/run/secrets/otel_ingest_token",
+        ),
+        "entrypoint": None,
         "command": "[--config=/etc/otelcol/config.yaml]",
     },
     "lgtm": {
         "image": LGTM_IMAGE,
-        "ports": ("127.0.0.1:13000:3000",),
-        "networks": ("telemetry", "telemetry-ui"),
+        "ports": (),
+        "networks": ("telemetry",),
         "volumes": (
             "${PC_HUB_STATE_DIR:-./state}/lgtm_data:/data",
+            "./lgtm/entrypoint.sh:/usr/local/bin/pc-hub-lgtm-entrypoint.sh:ro",
+            "./lgtm/otelcol-config.yaml:/otel-lgtm/otelcol-config.yaml:ro",
+            "./lgtm/pyroscope-config.yaml:/otel-lgtm/pyroscope-config.yaml:ro",
             "./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro",
             "./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro",
             "./lgtm/loki-config.yaml:/otel-lgtm/loki-config.yaml:ro",
             "./lgtm/tempo-config.yaml:/otel-lgtm/tempo-config.yaml:ro",
+            f"bind:{_SECRETS}/grafana_admin_password->/run/pc-hub-secrets/grafana_admin_password",
+            f"bind:{_SECRETS}/grafana_viewer_password->/run/pc-hub-secrets/grafana_viewer_password",
         ),
+        "entrypoint": ("/bin/bash", "/usr/local/bin/pc-hub-lgtm-entrypoint.sh"),
         "command": None,
     },
+    # The only routable telemetry service and the only publisher of host ports (loopback only).
+    "telemetry-gate": {
+        "image": CADDY_IMAGE,
+        "ports": ("127.0.0.1:14318:4318", "127.0.0.1:13000:3000"),
+        "networks": ("telemetry", "telemetry-edge"),
+        "volumes": ("./telemetry-gate.Caddyfile:/etc/caddy/Caddyfile:ro",),
+        "entrypoint": None,
+        "command": "[caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]",
+    },
 }
-# Grafana settings that must hold for the lgtm service (anonymous Admin is the image default).
+# Settings that must hold for the lgtm service. Admin and viewer credentials come from files, never env.
 LGTM_REQUIRED_ENV = (
     "GF_AUTH_ANONYMOUS_ENABLED: 'false'",
-    "GF_SECURITY_ADMIN_PASSWORD: ${PC_HUB_GRAFANA_ADMIN_PASSWORD:-}",
     "GF_PLUGINS_PREINSTALL_DISABLED: 'true'",
     "GF_ANALYTICS_REPORTING_ENABLED: 'false'",
+    "PC_HUB_LGTM_HOP_ADDR: 172.29.77.10",
+    "--web.listen-address=127.0.0.1:9090",
     "--storage.tsdb.retention.time=30d",
+)
+# Credential names that must never appear as compose environment or interpolation (D7: Doppler files only).
+COMPOSE_FORBIDDEN_SECRET_TOKENS = (
+    "GF_SECURITY_ADMIN_PASSWORD",
+    "PC_HUB_GRAFANA_ADMIN_PASSWORD",
+    "PC_HUB_GRAFANA_VIEWER_PASSWORD",
+    "PC_HUB_OTEL_INGEST_TOKEN",
 )
 # sha256 of the reviewed docker/pc-hub/otelcol/config.yaml (allowlist tuple: config fingerprint).
 OTELCOL_CONFIG_SHA256 = (
-    "42190fab12bb7e71c0f5238a854eff04d083d905a7245578eae0e53e27f7a8ba"
-)
-# lgtm refuses to start (exit 64) without a >= 32 character Grafana admin password, then runs the
-# image entrypoint unchanged.
-LGTM_ENTRYPOINT = (
-    "/bin/bash",
-    "-c",
-    'if (( $${#GF_SECURITY_ADMIN_PASSWORD} < 32 )); then echo "lgtm refusing to start without a '
-    'minted Grafana admin password" >&2; exit 64; fi; exec /otel-lgtm/entrypoint.sh',
+    "2e6b89d84212b468cb61e3f20f1940416806c02a8afd361957e8b8ee2a38f467"
 )
 OTELCOL_ALLOWED_EXPORTERS = frozenset({"otlp_http/lgtm"})
 OTELCOL_REQUIRED_TOKENS = (
     "authenticator: bearertokenauth/ingest",
-    "token: ${env:PC_HUB_OTEL_INGEST_TOKEN}",
+    "filename: /run/secrets/otel_ingest_token",
     "summary: silent",
     "error_mode: propagate",
-    "- Len(span.links) > 0",
-    "- Len(datapoint.exemplars) > 0",
+    "- 'Len(span.links) > 0'",
+    "context: exemplar",
     "allow_all_keys: true",
     "endpoint: http://lgtm:4318",
     "max_request_body_size: 5242880",
@@ -137,17 +200,42 @@ OTELCOL_FORBIDDEN_TOKENS = ("grpc:", "debug", "fileexporter", "file/", "hmac_key
 # service (OTel or not) fails, so the zero-OTel invariant is an allowlist, not a marker denylist.
 PC_HUB_SERVICES = frozenset(
     {"caddy", "beszel", "docker-socket-proxy", "beszel-agent", "valkey", "searxng"}
-) | frozenset({"otelcol", "lgtm"})
+) | frozenset({"telemetry-guard", "otelcol", "lgtm", "telemetry-gate"})
 # sha256 of each reviewed telemetry service block and Caddy route block, normalised by
 # `_normalized_block` (comments and blank lines dropped, trailing space stripped). Any change to
 # keys, values, duplicates or hardening fails until reviewed and the constant is updated.
 TELEMETRY_SERVICE_SHA256 = {
-    "otelcol": "845f3134012a1a57808a089a806e31f815ba89b0c2d169989a415d2a601aaaff",
-    "lgtm": "50202f3234a59401609f6852ee5f65f8c7255a4d289e9af6e21d8689e194bf86",
+    "telemetry-guard": "1182f18d0696334c5845e9ff6df55bf6f0e4c09f1832f6567e7a770b912cbf17",
+    "otelcol": "530f18d79fea429ef58949d85d706c50bfb2c3e68cbf13235379dfb3df07bae3",
+    "lgtm": "6b47ee2d6e82ecacc48eae63467cecd96616647b430805c6f403bec7a0edea34",
+    "telemetry-gate": "4c5f82a3db2ba17f5fde87b62f30a514c45a7c69ff3cdef8f76d6a2262f2de64",
+}
+TELEMETRY_NETWORK_SHA256 = {
+    "telemetry-edge": "4b240ec6ac12c04090f9e4304ead558dfbb02ea35dcc9edbc896c0f905de8053",
+    "telemetry": "c8dd574897257664a84b84f74169a67479d2968deee14e4fc6dc7c99e60f489a",
 }
 CADDY_TELEMETRY_BLOCK_SHA256 = {
     "handle /otel/* {": "8ccb997cc450479249ed470f11b5ee4a17b7ce28b22830d9a28af25532c571d8",
-    "handle /grafana* {": "9b2dfee5769b5ab94ff2b5254ef2cb0e8a5c5539bbcde4750f61cfa345cf8d75",
+    "handle @telemetry_denied {": "570af24c28dc53e6f7f8a810f5b190ec587047bf8163e72880cc36d081e83332",
+    "handle @grafana {": "7fa355cfb2f0a52449f8363c9b6ddfbbcd02f0a765f58b833484476f5718753f",
+}
+# Matcher definitions that sit outside the fingerprinted handle blocks; each must be present verbatim
+# as its own uncommented line (a superset matcher or a comment containing it does not count).
+CADDY_EXACT_LINES = (
+    "@grafana path /grafana /grafana/*",
+    "@telemetry_denied path /otel* /v1/* /otlp /otlp/* /loki /loki/* /tempo /tempo/* /prometheus /prometheus/* /pyroscope /pyroscope/* /api/v1/otlp /api/v1/otlp/*",
+    "@gf_need_ts_auth not header_regexp ts_login Tailscale-User-Login ^[^@\\s]+@[^@\\s]+$",
+)
+# sha256 (`_normalized_block`) of every reviewed boundary file under docker/pc-hub; any added listener,
+# early exit or exec fails until reviewed. The token checks above stay as readable first-line messages.
+LGTM_FILE_SHA256 = {
+    "lgtm/guard.sh": "75a8d9d0c2939bc3c8485d0e8f6c01b528f429491dc5fbed21ec8eca59d95ed3",
+    "lgtm/entrypoint.sh": "a09bfae4a7e0742510c7200a9c8025665045577d875f22311f779938dab83e47",
+    "lgtm/otelcol-config.yaml": "a5ffa10ed4b4df50aee677a050f77d1ef057db11c478265e32c63ac224501ec0",
+    "lgtm/loki-config.yaml": "30b2fd8804e1ba8cc89efed1265dddc13feac2eacea315ff65f2e5b4bb83a40a",
+    "lgtm/tempo-config.yaml": "d08c6994d4048653db49ac15e5700feaf272d88583c6ef538688d7b7ebe87f68",
+    "lgtm/pyroscope-config.yaml": "1d5cf5f3ca33e8c5c396a21afb5e69f8fa14baec8aa4bcfb050f2f6f69b8c60d",
+    "telemetry-gate.Caddyfile": "7492008c2fe7772ca4919ed16155b282ff5e544d7b96363e074236785ed0443b",
 }
 TELEMETRY_MARKERS = (
     "otelcol",
@@ -222,6 +310,60 @@ def _block_list(block: str, key: str) -> list[str]:
     return []
 
 
+def _network_names(block: str) -> list[str]:
+    """Return a service's network names (list or mapping form)."""
+    lines = block.splitlines()
+    for idx, line in enumerate(lines):
+        if not re.match(r"^    networks:\s*$", line):
+            continue
+        names: list[str] = []
+        for raw in lines[idx + 1 :]:
+            if re.match(r"^    \S", raw):
+                break
+            item = re.match(r"^      (?:-\s+)?([A-Za-z0-9_.-]+):?\s*$", raw)
+            if item:
+                names.append(item.group(1))
+        return names
+    return []
+
+
+def _volume_summary(block: str) -> list[str]:
+    """Return a service's volumes: short items verbatim, long-syntax binds as `bind:<source>-><target>`."""
+    lines = block.splitlines()
+    out: list[str] = []
+    item: dict[str, str] = {}
+
+    def flush() -> None:
+        if item:
+            out.append(
+                f"{item.get('type', '?')}:{item.get('source', '')}->{item.get('target', '')}"
+            )
+            item.clear()
+
+    for idx, line in enumerate(lines):
+        if not re.match(r"^    volumes:\s*$", line):
+            continue
+        for raw in lines[idx + 1 :]:
+            if re.match(r"^    \S", raw):
+                break
+            short = re.match(r"^      -\s+(?!type:)(.+?)\s*$", raw)
+            if short:
+                flush()
+                out.append(short.group(1).strip("'\""))
+                continue
+            first = re.match(r"^      -\s+(type):\s*(.+?)\s*$", raw)
+            if first:
+                flush()
+                item["type"] = first.group(2)
+                continue
+            field = re.match(r"^        (source|target):\s*(.+?)\s*$", raw)
+            if field:
+                item[field.group(1)] = field.group(2)
+        flush()
+        return out
+    return []
+
+
 def _block_scalar(block: str, key: str) -> str | None:
     match = re.search(rf"^    {re.escape(key)}:\s*(.+?)\s*$", block, re.MULTILINE)
     return match.group(1) if match else None
@@ -254,6 +396,33 @@ def _caddy_block(text: str, header: str) -> str | None:
                 return "\n".join(body)
         return None
     return None
+
+
+def _top_level_block(lines: list[str], key: str) -> list[str]:
+    out: list[str] = []
+    inside = False
+    for ln in lines:
+        if re.match(rf"^{key}:\s*$", ln):
+            inside = True
+            continue
+        if inside and ln and not ln.startswith((" ", "#")):
+            break
+        if inside:
+            out.append(ln)
+    return out
+
+
+def _network_block(top: list[str], name: str) -> str | None:
+    out: list[str] = []
+    inside = False
+    for ln in top:
+        if re.match(rf"^  {re.escape(name)}:\s*$", ln):
+            inside = True
+        elif inside and re.match(r"^  \S", ln):
+            break
+        if inside:
+            out.append(ln)
+    return "\n".join(out) if out else None
 
 
 def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str]:
@@ -302,7 +471,14 @@ def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str
                 f"{rel}: telemetry service `{name}` must be gated by `profiles: [{TELEMETRY_PROFILE}]` so default up stays B1"
             )
         for key in ("ports", "networks", "volumes"):
-            got = sorted(_block_list(block, key))
+            if key == "networks" and not spec[key]:
+                got = sorted(re.findall(r"^    networks:", block, re.MULTILINE))
+            elif key == "networks":
+                got = sorted(_network_names(block))
+            elif key == "volumes":
+                got = sorted(_volume_summary(block))
+            else:
+                got = sorted(_block_list(block, key))
             want = sorted(spec[key])
             if got != want:
                 violations.append(
@@ -313,13 +489,18 @@ def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str
             violations.append(
                 f"{rel}: telemetry service `{name}` command must be {spec['command']!r} (got {command!r})"
             )
-        for forbidden_key in ("network_mode", "privileged", "entrypoint", "env_file"):
-            if forbidden_key == "entrypoint" and name == "lgtm":
-                if _block_list(block, "entrypoint") != list(LGTM_ENTRYPOINT):
-                    violations.append(
-                        f"{rel}: telemetry service `lgtm` entrypoint must be the reviewed password guard"
-                    )
-                continue
+        want_entry = spec["entrypoint"]
+        if (_block_list(block, "entrypoint") or None) != (
+            list(want_entry) if want_entry else None
+        ):
+            violations.append(
+                f"{rel}: telemetry service `{name}` entrypoint must be {want_entry!r}"
+            )
+        if _block_scalar(block, "network_mode") != spec.get("network_mode"):
+            violations.append(
+                f"{rel}: telemetry service `{name}` network_mode must be {spec.get('network_mode')!r}"
+            )
+        for forbidden_key in ("privileged", "env_file"):
             if re.search(rf"^    {forbidden_key}:", block, re.MULTILINE):
                 violations.append(
                     f"{rel}: telemetry service `{name}` must not set `{forbidden_key}`"
@@ -338,7 +519,23 @@ def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str
                         f"{rel}: telemetry service `lgtm` missing required setting `{required}`"
                     )
     digests = re.findall(r"@(sha256:[0-9a-f]{64})", text)
-    reused = sorted({d for d in digests if digests.count(d) > 1})
+    shared = CADDY_IMAGE.split("@", 1)[1]
+    reused = sorted({d for d in digests if digests.count(d) > 1 and d != shared})
+    caddy_uses = [
+        n
+        for n in services
+        if _block_scalar(_extract_yaml_service_block(lines, n), "image") == CADDY_IMAGE
+    ]
+    if sorted(caddy_uses) != sorted(["caddy", "telemetry-guard", "telemetry-gate"]):
+        violations.append(
+            f"{rel}: the caddy image may be used only by caddy, telemetry-guard and telemetry-gate (got {sorted(caddy_uses)})"
+        )
+    active_compose = "\n".join(ln for ln in lines if not ln.lstrip().startswith("#"))
+    for token in COMPOSE_FORBIDDEN_SECRET_TOKENS:
+        if token in active_compose:
+            violations.append(
+                f"{rel}: `{token}` must not appear in compose: credentials come from Doppler-sourced files (D7)"
+            )
     if reused:
         violations.append(f"{rel}: image digest reused across services: {reused}")
     for name in TELEMETRY_ALLOWLIST:
@@ -346,14 +543,30 @@ def _check_telemetry_services(rel: str, lines: list[str], text: str) -> list[str
             violations.append(
                 f"{rel}: telemetry service `{name}` missing (B2 needs both allowlisted services)"
             )
-    if not re.search(
-        r"^  telemetry:\s*\n    driver: bridge\s*\n    internal: true\s*$",
-        text,
-        re.MULTILINE,
-    ):
-        violations.append(
-            f"{rel}: network `telemetry` must be an internal bridge (no egress for the backend)"
-        )
+    top = _top_level_block(lines, "networks")
+    for net, want in TELEMETRY_NETWORK_SHA256.items():
+        net_block = _network_block(top, net)
+        if net_block is None or _block_sha256(net_block) != want:
+            violations.append(
+                f"{rel}: network `{net}` (driver, internal flag and ipam) is not the reviewed "
+                "TELEMETRY_NETWORK_SHA256 shape; `telemetry` must be an internal bridge"
+            )
+    for key in ("secrets", "configs"):
+        if re.search(rf"^{key}:", active_compose, re.MULTILINE):
+            violations.append(
+                f"{rel}: top-level `{key}:` is not allowed; credentials are bind-mounted 0400 files (D7)"
+            )
+    for lineno, line in enumerate(lines, 1):
+        code = line.split("#", 1)[0]
+        if re.match(
+            r"^\s+[A-Za-z0-9_]*(PASSWORD|TOKEN|SECRET)[A-Za-z0-9_]*\s*[:=]", code
+        ):
+            if "BESZEL" in code or "SEARXNG" in code:
+                continue
+            violations.append(
+                f"{rel}:{lineno}: credential-looking environment entry `{code.strip().split(':')[0]}` "
+                "is not allowed (D7: secrets are files)"
+            )
     return violations
 
 
@@ -422,6 +635,7 @@ def _check_otelcol_config(config_path: Path, repo_root: Path) -> list[str]:
 
 
 OTELCOL_MASK = "[REDACTED-SECRET]"
+OTELCOL_COLLISION_KEY = "pc_hub.mask_collision"
 OTELCOL_SUBSET_REL = "docker/pc-hub/otelcol/gitleaks-subset.json"
 
 _OTELCOL_HEADER = """\
@@ -430,9 +644,11 @@ _OTELCOL_HEADER = """\
 # Pinned image: otel/opentelemetry-collector-contrib:0.166.0 (digest in docker/pc-hub/compose.yaml).
 # Pipeline: memory_limiter -> redaction/secrets -> transform/secrets -> [deltatocumulative] -> batch
 #   -> otlp_http/lgtm. Identity is kept (owner decision D2); secret-shaped strings are masked (D3).
-# redaction/secrets masks top-level attribute and string-body values; transform/secrets covers the
-# surfaces it skips (keys, nested maps, list/map bodies, names, status text, event names, metric
-# text); filter/unmaskable drops spans with links and data points with exemplars (not maskable).
+# redaction/secrets masks top-level attribute and string-body values; transform/secrets (one explicit
+# OTTL context per OTLP level) masks every other free-text field: attribute keys and nested maps,
+# scope and schema URL text, span and event names, trace state, status text, log body/severity/event
+# name, metric text and metadata, exemplar attributes. filter/unmaskable drops what cannot be masked
+# (spans with links) and items whose masked keys merged (pc_hub.mask_collision); see RULES.md.
 # Masking regexes: gitleaks {version} ({commit}); provenance in RULES.md, license in NOTICE.
 """
 
@@ -469,58 +685,156 @@ def render_otelcol_config(repo_root: Path) -> str:
     rx = _ottl_string(combined)
     mask = _ottl_string(OTELCOL_MASK)
 
-    def maps(*paths: str) -> list[str]:
-        out: list[str] = []
-        for path in paths:
-            out.append(f"flatten({path})")
-            out.append(f'replace_all_patterns({path}, "value", {rx}, {mask})')
-            out.append(f'replace_all_patterns({path}, "key", {rx}, {mask})')
-        return out
+    marker = _ottl_string(OTELCOL_COLLISION_KEY)
+
+    def maps(path: str) -> list[str]:
+        """Flatten (conflicts kept under a numeric suffix), mask values and keys, flag key merges.
+
+        Masking a key can make two keys equal; the later write would silently replace the earlier
+        value. The map length is remembered before key masking and compared after it: a shorter map
+        means a merge, and the map then carries `pc_hub.mask_collision` so a filter rejects the item.
+        """
+        ctx = path.split(".", 1)[0]
+        cache = f'{ctx}.cache["n_{path.replace(".", "_")}"]'
+        return [
+            f"flatten({path}, resolveConflicts=true)",
+            f"set({cache}, Len({path}))",
+            f'replace_all_patterns({path}, "key", {rx}, {mask})',
+            f'replace_all_patterns({path}, "value", {rx}, {mask})',
+            f"set({path}[{marker}], true) where Len({path}) < {cache}",
+        ]
 
     def texts(*paths: str) -> list[str]:
         return [f"replace_pattern({path}, {rx}, {mask})" for path in paths]
 
-    common = maps("resource.attributes", "scope.attributes")
-    trace = common + maps("span.attributes") + texts("span.name", "span.status.message")
-    event = maps("spanevent.attributes") + texts("spanevent.name")
-    log = (
-        common
-        + maps("log.attributes")
+    # One explicit context per OTLP level. Statements without a context are all run in the lowest
+    # context any of them names, so a span without events would skip every span statement.
+    resource = [
+        ("resource", maps("resource.attributes") + texts("resource.schema_url"))
+    ]
+    scope = [
+        (
+            "scope",
+            maps("scope.attributes")
+            + texts("scope.name", "scope.version", "scope.schema_url"),
+        )
+    ]
+    trace = (
+        resource
+        + scope
         + [
-            # A list body is wrapped into a map (via the record cache; OTTL map literals cannot hold a
-            # slice) so flatten and the map masking below reach it.
-            'set(log.cache["items"], log.body) where IsList(log.body)',
-            "set(log.body, log.cache) where IsList(log.body)",
-            "flatten(log.body) where IsMap(log.body)",
-            f'replace_all_patterns(log.body, "value", {rx}, {mask}) where IsMap(log.body)',
-            f'replace_all_patterns(log.body, "key", {rx}, {mask}) where IsMap(log.body)',
+            (
+                "span",
+                maps("span.attributes")
+                + texts("span.name", "span.status.message", "span.trace_state"),
+            ),
+            ("spanevent", maps("spanevent.attributes") + texts("spanevent.name")),
         ]
     )
-    metric = common + texts("metric.name", "metric.description", "metric.unit")
-    datapoint = maps("datapoint.attributes")
+    body = [
+        "flatten(log.body, resolveConflicts=true) where IsMap(log.body)",
+        'set(log.cache["n_body"], Len(log.body)) where IsMap(log.body)',
+        f'replace_all_patterns(log.body, "key", {rx}, {mask}) where IsMap(log.body)',
+        f'replace_all_patterns(log.body, "value", {rx}, {mask}) where IsMap(log.body)',
+        f"set(log.body[{marker}], true) where IsMap(log.body) and Len(log.body) < log.cache["
+        '"n_body"]',
+    ]
+    log = (
+        resource
+        + scope
+        + [
+            (
+                "log",
+                [
+                    # A list body is wrapped into a map (via the record cache; OTTL map literals
+                    # cannot hold a slice) so the map handling below reaches it. Keep this first:
+                    # the cache is copied into the body at this point.
+                    'set(log.cache["items"], log.body) where IsList(log.body)',
+                    "set(log.body, log.cache) where IsList(log.body)",
+                    *maps("log.attributes"),
+                    *texts("log.severity_text", "log.event_name"),
+                    *body,
+                ],
+            )
+        ]
+    )
+    exemplar = [
+        "flatten(exemplar.filtered_attributes, resolveConflicts=true)",
+        'set(exemplar.cache["n"], Len(exemplar.filtered_attributes))',
+        f'replace_all_patterns(exemplar.filtered_attributes, "key", {rx}, {mask})',
+        f'replace_all_patterns(exemplar.filtered_attributes, "value", {rx}, {mask})',
+        # Exemplars cannot be filtered out singly; a merged-key exemplar keeps only the flag.
+        f"set(exemplar.filtered_attributes, {{{marker}: true}}) where "
+        'Len(exemplar.filtered_attributes) < exemplar.cache["n"]',
+    ]
+    metric = (
+        resource
+        + scope
+        + [
+            (
+                "metric",
+                maps("metric.metadata")
+                + texts("metric.name", "metric.description", "metric.unit"),
+            ),
+            ("datapoint", maps("datapoint.attributes")),
+            ("exemplar", exemplar),
+        ]
+    )
 
-    def block(name: str, statements: list[str]) -> str:
-        body = "".join(f"          - {_yaml_single(st)}\n" for st in statements)
-        return f"    {name}:\n      - statements:\n{body}"
+    def block(name: str, contexts: list[tuple[str, list[str]]]) -> str:
+        out = f"    {name}:\n"
+        for context, statements in contexts:
+            out += f"      - context: {context}\n        statements:\n"
+            out += "".join(f"          - {_yaml_single(st)}\n" for st in statements)
+        return out
 
     transform = (
         "  transform/secrets:\n"
         "    error_mode: propagate\n"
-        + block("trace_statements", trace + event)
+        + block("trace_statements", trace)
         + block("log_statements", log)
-        + block("metric_statements", metric + datapoint)
+        + block("metric_statements", metric)
     )
-    # Span links and exemplars cannot be rewritten in OTTL v0.166.0 (setting an empty slice fails at
-    # runtime), so records carrying them are rejected before persistence.
+
+    def flagged(*paths: str) -> list[str]:
+        return [f"{path}[{marker}] != nil" for path in paths]
+
+    # Spans with links cannot be rewritten (the OTTL span context exposes no link content and the
+    # slice cannot be reset), so they are rejected before persistence. Items whose keys merged under
+    # masking are rejected too; both are counted by the filter processor.
+    shared = ("resource.attributes", "scope.attributes")
     unmaskable = (
         "  filter/unmaskable:\n"
         "    error_mode: propagate\n"
         "    traces:\n"
         "      span:\n"
-        "        - Len(span.links) > 0\n"
-        "    metrics:\n"
-        "      datapoint:\n"
-        "        - Len(datapoint.exemplars) > 0\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n"
+            for c in ["Len(span.links) > 0", *flagged("span.attributes", *shared)]
+        )
+        + "      spanevent:\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n" for c in flagged("spanevent.attributes")
+        )
+        + "    metrics:\n"
+        "      metric:\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n"
+            for c in flagged("metric.metadata", *shared)
+        )
+        + "      datapoint:\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n" for c in flagged("datapoint.attributes")
+        )
+        + "    logs:\n"
+        "      log_record:\n"
+        + "".join(
+            f"        - {_yaml_single(c)}\n"
+            for c in [
+                *flagged("log.attributes", *shared),
+                f"IsMap(log.body) and log.body[{marker}] != nil",
+            ]
+        )
     )
     transform += unmaskable
     return _OTELCOL_HEADER.format(
@@ -532,7 +846,7 @@ _OTELCOL_BODY = """
 extensions:
   bearertokenauth/ingest:
     scheme: Bearer
-    token: ${{env:PC_HUB_OTEL_INGEST_TOKEN}}
+    filename: /run/secrets/otel_ingest_token
 
 receivers:
   otlp:
@@ -746,18 +1060,36 @@ def _check_caddyfile(caddyfile_path: Path, repo_root: Path) -> list[str]:
         "uri strip_prefix /otel",
         "reverse_proxy 127.0.0.1:14318",
         "@gf_need_ts_auth",
+        "@grafana path /grafana /grafana/*",
+        "header_regexp ts_login Tailscale-User-Login",
+        "header_up -X-WEBAUTH-USER",
+        "@telemetry_denied path /otel* /v1/* /otlp /otlp/* /loki /loki/* /tempo /tempo/* /prometheus /prometheus/* /pyroscope /pyroscope/* /api/v1/otlp /api/v1/otlp/*",
         "reverse_proxy 127.0.0.1:13000",
     ):
-        if required_token not in text:
+        if required_token not in active_text:
             violations.append(
                 f"{rel}: missing required Caddy directive `{required_token}`"
             )
+    active_stripped = {ln.strip() for ln in active_lines}
+    for matcher in CADDY_EXACT_LINES:
+        # A matcher must be exactly the reviewed line: a superset (`/grafana*`) or a commented copy fails.
+        if matcher not in active_stripped:
+            violations.append(f"{rel}: missing exact Caddy line `{matcher}`")
+    order = [active_text.find(h) for h in CADDY_TELEMETRY_BLOCK_SHA256]
+    if -1 in order or order != sorted(order):
+        violations.append(
+            f"{rel}: telemetry handle blocks must appear in the reviewed order {list(CADDY_TELEMETRY_BLOCK_SHA256)}"
+        )
     for upstream in ("127.0.0.1:14318", "127.0.0.1:13000"):
         # Only the pinned blocks may route to the collector or Grafana.
         if active_text.count(upstream) != 1:
             violations.append(
                 f"{rel}: telemetry upstream `{upstream}` must appear exactly once (in its pinned block)"
             )
+    if "handle /grafana*" in active_text or "handle_path /grafana" in active_text:
+        violations.append(
+            f"{rel}: Grafana must be routed by the exact `@grafana path /grafana /grafana/*` matcher"
+        )
     for header, want in CADDY_TELEMETRY_BLOCK_SHA256.items():
         block = _caddy_block(text, header)
         if block is None:
@@ -824,6 +1156,14 @@ def validate_pc_hub_repo(repo_root: Path) -> PcHubValidationOutcome:
                 violations.append(
                     f"docker/pc-hub/{rel_file}: missing required `{token}`"
                 )
+        want_sha = LGTM_FILE_SHA256.get(rel_file)
+        if want_sha is not None:
+            got_sha = _block_sha256(path.read_text(encoding="utf-8"))
+            if got_sha != want_sha:
+                violations.append(
+                    f"docker/pc-hub/{rel_file}: fingerprint {got_sha} is not the reviewed "
+                    "LGTM_FILE_SHA256; review the file, then update the constant"
+                )
     violations.extend(_check_caddyfile(caddyfile, repo_root))
     violations.extend(_check_searxng_settings(searxng_cfg, repo_root))
     violations.extend(
@@ -888,8 +1228,13 @@ PC_HUB_STACK_FILES = (
     "Caddyfile",
     "searxng/settings.yml",
     "otelcol/config.yaml",
+    "telemetry-gate.Caddyfile",
     "lgtm/loki-config.yaml",
     "lgtm/tempo-config.yaml",
+    "lgtm/pyroscope-config.yaml",
+    "lgtm/otelcol-config.yaml",
+    "lgtm/entrypoint.sh",
+    "lgtm/guard.sh",
     "lgtm/grafana-dashboards.yaml",
     "lgtm/dashboards",
 )
@@ -897,6 +1242,8 @@ PC_HUB_STACK_FILES = (
 LIVE_TELEMETRY_CONTAINERS = {
     "pc-hub-otelcol": OTELCOL_IMAGE,
     "pc-hub-lgtm": LGTM_IMAGE,
+    "pc-hub-telemetry-gate": CADDY_IMAGE,
+    "pc-hub-telemetry-guard": CADDY_IMAGE,
 }
 
 
@@ -906,15 +1253,163 @@ def missing_stack_files(repo_root: Path) -> list[str]:
     return [rel for rel in PC_HUB_STACK_FILES if not (base / rel).exists()]
 
 
+def check_tailscale_exposure(
+    serve: Mapping[str, Any] | None, *, front_door_port: int = DEFAULT_PORTS["caddy"]
+) -> list[str]:
+    """Parse `tailscale serve status --json` / `tailscale funnel status --json` output (pc probe).
+
+    Fails closed: Funnel on (any host) is an error, and so is any shape this parser does not
+    understand (unparsable output, a non-boolean `AllowFunnel` entry, no web handler proxying the
+    Caddy front door). `serve` carries the raw probe output: `serve_rc`/`serve_json` and
+    `funnel_rc`/`funnel_json`.
+    """
+    if not isinstance(serve, Mapping):
+        return [
+            "tailscale probe missing from the live report (unknown Serve/Funnel state)"
+        ]
+    errors: list[str] = []
+    parsed: dict[str, dict[str, Any]] = {}
+    for kind in ("serve", "funnel"):
+        rc = serve.get(f"{kind}_rc")
+        raw = serve.get(f"{kind}_json")
+        if type(rc) is not int or rc != 0 or not isinstance(raw, str):
+            errors.append(
+                f"tailscale {kind} status failed (exit {rc!r}): unknown {kind} state"
+            )
+            continue
+        try:
+            doc = json.loads(raw)
+        except ValueError:
+            errors.append(f"tailscale {kind} status is not JSON: unknown {kind} state")
+            continue
+        if not isinstance(doc, dict):
+            errors.append(
+                f"tailscale {kind} status JSON is not an object: unknown {kind} state"
+            )
+            continue
+        parsed[kind] = doc
+        allow = doc.get("AllowFunnel", {})
+        if allow is None:
+            allow = {}
+        if not isinstance(allow, dict):
+            errors.append(
+                f"tailscale {kind} AllowFunnel is not an object: unknown Funnel state"
+            )
+            continue
+        for host, value in allow.items():
+            if value is True:
+                errors.append(
+                    f"tailscale Funnel is ON for {host}: the hub must be tailnet-only"
+                )
+            elif value is not False:
+                errors.append(
+                    f"tailscale AllowFunnel[{host!r}] is {value!r}: unknown Funnel state"
+                )
+    funnel_doc = parsed.get("funnel")
+    if funnel_doc is not None:
+        _collect_serve(funnel_doc, [], errors)
+    doc = parsed.get("serve")
+    if doc is not None:
+        proxies: list[str] = []
+        _collect_serve(doc, proxies, errors)
+        front = [
+            x
+            for x in proxies
+            if re.fullmatch(
+                rf"https?://(127\.0\.0\.1|localhost):{front_door_port}/?", x
+            )
+        ]
+        if not front:
+            errors.append(
+                f"tailscale serve has no handler proxying 127.0.0.1:{front_door_port} (front door missing)"
+            )
+        for x in proxies:
+            if x not in front:
+                errors.append(f"tailscale serve proxies {x!r}, not the front door")
+    return errors
+
+
+SERVE_KNOWN_KEYS = frozenset({"TCP", "Web", "AllowFunnel", "Foreground"})
+
+
+def _as_dict(value: Any, what: str, errors: list[str]) -> dict[str, Any]:
+    """Return `value` as a dict; absent/empty is {}, any other type is an unknown-state error."""
+    if value is None or value == {}:
+        return {}
+    if isinstance(value, dict):
+        return value
+    errors.append(
+        f"tailscale serve {what} is {type(value).__name__}: unknown Serve state"
+    )
+    return {}
+
+
+def _collect_serve(
+    doc: Mapping[str, Any], proxies: list[str], errors: list[str]
+) -> None:
+    """Allowlist the Serve config shape: only Proxy handlers; flag TCP forwards, Services and unknown keys."""
+    for key, value in doc.items():
+        if key not in SERVE_KNOWN_KEYS and value not in (None, {}, [], ""):
+            errors.append(
+                f"tailscale serve config has unexpected key {key!r}: unknown Serve state"
+            )
+    web = _as_dict(doc.get("Web"), "Web", errors)
+    for site in web.values():
+        handlers = _as_dict(
+            _as_dict(site, "Web site", errors).get("Handlers"), "Handlers", errors
+        )
+        for mount, h in handlers.items():
+            if not isinstance(h, dict):
+                errors.append(
+                    f"tailscale serve handler {mount!r} is not an object: unknown Serve state"
+                )
+                continue
+            extra = sorted(set(h) - {"Proxy"})
+            if extra or not h.get("Proxy"):
+                errors.append(
+                    f"tailscale serve handler {mount!r} exposes {extra or ['no Proxy']}: only a Proxy to the front door is allowed"
+                )
+            if h.get("Proxy"):
+                proxies.append(str(h["Proxy"]))
+    tcp = _as_dict(doc.get("TCP"), "TCP", errors)
+    for port, cfg in tcp.items():
+        if not isinstance(cfg, dict) or cfg.get("TCPForward"):
+            errors.append(
+                f"tailscale serve TCP {port} forwards raw TCP or is malformed ({cfg!r}): unexpected exposure"
+            )
+    fg = _as_dict(doc.get("Foreground"), "Foreground", errors)
+    for sub in fg.values():
+        if not isinstance(sub, dict):
+            errors.append(
+                "tailscale serve Foreground session is not an object: unknown Serve state"
+            )
+            continue
+        _collect_serve(sub, proxies, errors)
+        allow = sub.get("AllowFunnel")
+        if allow is not None and not isinstance(allow, dict):
+            errors.append(
+                "tailscale serve Foreground AllowFunnel is not an object: unknown Funnel state"
+            )
+            continue
+        for host, value in (allow or {}).items():
+            if value is not False:
+                errors.append(
+                    f"tailscale Funnel is {value!r} for {host} (foreground session): the hub must be tailnet-only"
+                )
+
+
 def combine_hub_verdict(
     offline: PcHubValidationOutcome, live: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Combine offline invariants and the live pc probe; ok only when both pass."""
-    live_ok = live.get("ok") is True
+    """Combine offline invariants, the live pc probe and the Serve/Funnel parse; ok only when all pass."""
+    errors = list(live.get("errors") or []) + check_tailscale_exposure(
+        live.get("tailscale")
+    )
+    live_ok = live.get("ok") is True and not errors
     return {
         "ok": bool(offline.ok and live_ok),
         "offline": {"ok": offline.ok, "violations": list(offline.violations)},
-        "live": {"ok": live_ok, "errors": list(live.get("errors") or [])},
+        "live": {"ok": live_ok, "errors": errors},
     }
 
 

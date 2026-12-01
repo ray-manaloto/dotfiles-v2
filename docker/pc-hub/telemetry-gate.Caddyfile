@@ -1,0 +1,16 @@
+# pc Hub telemetry gate (dotfiles-v2 #285): the only telemetry service on a routable network. It forwards
+# Caddy's /otel hop to the front collector and /grafana to Grafana across the internal `telemetry` network;
+# the compose file publishes both listeners on 127.0.0.1 only. No other backend is reachable through it.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+http://:4318 {
+	reverse_proxy otelcol:4318
+}
+
+http://:3000 {
+	reverse_proxy lgtm:3000
+}
