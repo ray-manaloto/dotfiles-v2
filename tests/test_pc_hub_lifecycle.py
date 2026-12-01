@@ -367,6 +367,23 @@ def test_doctor_expect_b2_fails_when_the_telemetry_profile_is_missing(
         check=False,
     )
     assert res.returncode != 0, res.stdout + res.stderr
+    assert (
+        "telemetry facts missing" in res.stdout + res.stderr
+        or "absent" in res.stdout + res.stderr
+    )
+
+
+def test_doctor_rejects_offline_combined_with_expect(tmp_path: Path) -> None:
+    env = _doctor_env(tmp_path, _live_without_telemetry(), "b2")
+    env["usage_offline"] = "true"
+    res = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "doctor")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 2, res.stdout + res.stderr
 
 
 # --- blocker 5: hub:status uses the parsed Serve allowlist -----------------------------------------

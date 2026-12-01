@@ -101,6 +101,7 @@ class FakeHost:
         self.state = ctx_dir
         self.fail = fail or set()
         self.calls: list[str] = []
+        self.removed: set[str] = set()
 
     def mode(self) -> str:
         active = self.state / "caddy" / "Caddyfile"
@@ -116,7 +117,13 @@ class FakeHost:
         for token in self.fail:
             if token in line:
                 return lc.Result(1, "")
+        if argv[:3] == ["docker", "rm", "-f"]:
+            self.removed.add(argv[3])
+        if "up -d" in line:
+            self.removed.discard("pc-hub-" + argv[-1])
         if argv[:2] == ["docker", "inspect"]:
+            if argv[-1] in self.removed:
+                return lc.Result(1, "")
             return lc.Result(0, "true false")
         if "api/health" in line:
             return lc.Result(0, "ok")
@@ -288,11 +295,15 @@ def test_switch_stack_migrates_a_legacy_directory_and_returns_the_previous_targe
     state = tmp_path / "state"
     (state / "stack").mkdir(parents=True)
     (state / "stack" / "compose.yaml").write_text("name: pc-hub\n")
-    (state / "releases" / "new").mkdir(parents=True)
-    previous = lc.switch_stack(state, "new")
+    (state / "releases" / "0123456789abcdef").mkdir(parents=True)
+    (state / "releases" / "0123456789abcdef" / "compose.yaml").write_text("x")
+    previous = lc.switch_stack(state, "0123456789abcdef")
     assert previous is not None and previous.startswith("releases/legacy-")
-    assert os.readlink(state / "stack") == "releases/new"
+    assert os.readlink(state / "stack") == "releases/0123456789abcdef"
     assert (state / previous / "compose.yaml").is_file()
+
+
+SHA = "a" * 64
 
 
 def test_doctor_judges_b1_clean_and_b1_with_leftover_telemetry() -> None:
@@ -301,18 +312,99 @@ def test_doctor_judges_b1_clean_and_b1_with_leftover_telemetry() -> None:
         "listeners": ["127.0.0.1:8880"],
         "state_dir": "/s",
         "network_peers": {},
+        "caddyfile_sha256": SHA,
+        "caddy_running_sha256": SHA,
     }
-    assert check_telemetry_mode("b1", clean) == []
+    assert check_telemetry_mode("b1", clean, caddy_sha256=SHA) == []
     dirty = {
         "containers": {"pc-hub-lgtm": {"status": "running"}},
         "listeners": ["127.0.0.1:14318"],
         "state_dir": "/s",
     }
-    errors = " ".join(check_telemetry_mode("b1", dirty))
+    errors = " ".join(check_telemetry_mode("b1", dirty, caddy_sha256=SHA))
     assert "pc-hub-lgtm absent" in errors and "no telemetry listeners" in errors
-    assert check_telemetry_mode("b2", clean) != []
+    assert check_telemetry_mode("b2", clean, caddy_sha256=SHA) != []
+    # Mutations of the positive control must each fail.
+    assert check_telemetry_mode("b1", clean) != []  # no expected fingerprint
+    assert (
+        check_telemetry_mode(
+            "b1", {**clean, "caddy_running_sha256": "x"}, caddy_sha256=SHA
+        )
+        != []
+    )
+    assert (
+        check_telemetry_mode(
+            "b1", {**clean, "inspect_errors": ["pc-hub-lgtm"]}, caddy_sha256=SHA
+        )
+        != []
+    )
 
 
 def test_scrutiny_wildcard_bind_is_rejected_in_either_mode() -> None:
     facts = {"containers": {}, "listeners": ["0.0.0.0:8087"], "state_dir": "/s"}
     assert any("Scrutiny" in e for e in check_telemetry_mode("b1", facts))
+
+
+def test_switch_stack_rejects_traversal_and_unstaged_release_names(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "releases").mkdir()
+    for bad in ("../../etc", "deadbeef", "0123456789abcdef"):
+        with pytest.raises(lc.LifecycleError):
+            lc.switch_stack(tmp_path, bad)
+    assert not (tmp_path / "stack").exists()
+
+
+def test_normalize_modes_never_chmods_a_symlink_target(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x")
+    outside.chmod(0o600)
+    root = tmp_path / "tree"
+    root.mkdir()
+    os.symlink(outside, root / "compose.yaml")
+    lc.normalize_modes(root, [{"path": "compose.yaml", "mode": "0644"}])
+    assert outside.stat().st_mode & 0o777 == 0o600
+
+
+def test_rollback_reports_a_telemetry_container_that_would_not_stop(
+    tmp_path: Path,
+) -> None:
+    ctx, host = _ctx(tmp_path, fail={"rm -f pc-hub-lgtm"})
+    host.removed.discard("pc-hub-lgtm")
+    with pytest.raises(lc.LifecycleError, match="pc-hub-lgtm still present"):
+        lc.rollback_b1(ctx)
+    # Later steps still ran in order despite the earlier failure.
+    assert any("rm -f pc-hub-otelcol" in c for c in host.calls)
+
+
+def test_activate_failure_in_caddy_restart_still_stops_telemetry(
+    tmp_path: Path,
+) -> None:
+    ctx, host = _ctx(tmp_path, fail={"docker restart"})
+    with pytest.raises(lc.LifecycleError, match="B1 restore also failed"):
+        lc.activate_b2(ctx)
+    assert any("stop -t 120 pc-hub-lgtm" in c for c in host.calls)
+
+
+def test_stage_replaces_a_tampered_existing_release(tmp_path: Path) -> None:
+    state, incoming, manifest, host = _stage(tmp_path, set())
+    final = state / "releases" / lc.release_id(manifest)
+    final.mkdir(parents=True)
+    (final / "compose.yaml").write_text("tampered\n")
+    lc.stage_release(state, incoming, manifest, host, IMAGES)
+    assert (final / "compose.yaml").read_text() == "name: pc-hub\n"
+
+
+def test_refresh_caddy_failure_restores_the_previous_file(tmp_path: Path) -> None:
+    ctx, _host = _ctx(tmp_path, fail={"docker restart"})
+    (ctx.stack / "Caddyfile.b1").write_text(B1_CADDY + "# changed\n")
+    with pytest.raises(lc.LifecycleError, match="previous Caddyfile restored"):
+        lc.refresh_caddy(ctx, "b1", 8880)
+    assert ctx.active_caddyfile.read_text() == B1_CADDY
+
+
+def test_cli_reports_bad_input_as_json_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert lc.main(["refresh-caddy", str(tmp_path), "b1", "notaport"]) == 1
+    assert '"ok": false' in capsys.readouterr().out

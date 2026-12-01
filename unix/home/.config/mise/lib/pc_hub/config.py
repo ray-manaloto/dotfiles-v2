@@ -1614,9 +1614,22 @@ def check_telemetry_mode(
     state_dir = str(facts.get("state_dir") or "")
     listen = [_split_listener(str(x)) for x in listeners]
     loop_ports = [(h, p) for h, p in listen if p in TELEMETRY_LOOPBACK_PORTS]
-    if caddy_sha256 is not None and facts.get("caddyfile_sha256") != caddy_sha256:
+    if not caddy_sha256:
+        errors.append("no expected Caddyfile fingerprint was supplied (cannot judge)")
+    else:
+        # Caddy has `admin off`: the file on disk and the file the running container serves can differ until a
+        # restart, so both must match the committed variant.
+        for label, key in (
+            ("active Caddyfile", "caddyfile_sha256"),
+            ("Caddyfile served by the running pc-hub-caddy", "caddy_running_sha256"),
+        ):
+            if facts.get(key) != caddy_sha256:
+                errors.append(
+                    f"{label} is not the committed {expect.upper()} file (fingerprint mismatch or unreadable)"
+                )
+    if facts.get("inspect_errors"):
         errors.append(
-            f"active Caddyfile is not the committed {expect.upper()} file (fingerprint mismatch)"
+            f"docker inspect failed for {sorted(facts['inspect_errors'])} (not the same as absent)"
         )
     if expect == "b1":
         for name in TELEMETRY_SERVICES:

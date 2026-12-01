@@ -108,7 +108,13 @@ chmod 0600 "${secrets_file}"
 
 ensure_hex_secret() {
 	local key="$1" bytes="$2" val
-	val="$(grep -E "^${key}=" "${secrets_file}" | head -n 1 | cut -d= -f2- || true)"
+	local rc=0
+	val="$(grep -E "^${key}=" "${secrets_file}" | head -n 1 | cut -d= -f2-)" || rc=$?
+	# grep exits 1 when the key is absent (mint it); a read error must not mint a duplicate secret.
+	if ((rc > 1)); then
+		echo "hub:up: could not read ${secrets_file} (exit ${rc})" >&2
+		exit 1
+	fi
 	if [[ -z ${val} ]]; then
 		val="$(python3 -c 'import secrets, sys; print(secrets.token_hex(int(sys.argv[1])))' "${bytes}")"
 		printf '%s=%s\n' "${key}" "${val}" >>"${secrets_file}"
@@ -167,7 +173,7 @@ beszel_pub="$(ssh -o BatchMode=yes "${host}" "awk '{print \$1\" \"\$2}' '${state
 	--searxng-secret "${searxng_secret}" \
 	--beszel-user-email "${beszel_email}" \
 	--caddy-port "${caddy_port}" |
-	ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/.env'"
+	ssh -o BatchMode=yes "${host}" "umask 077 && cat >'${state_dir}/.env.new'"
 
 # Stage the candidate release: exact manifest (path, bytes, mode, sha256; dashboards included), extracted into an
 # incoming directory, verified, and validated with the pinned compose/caddy/otelcol binaries under deploy.lock.
@@ -180,8 +186,8 @@ COPYFILE_DISABLE=1 tar -C "${repo_root}/docker/pc-hub" -cf - "${stack_files[@]}"
 stage_rc=0
 stage_out="$(printf '%s' "${payload}" | jq -c '{files, effective}' | remote_lifecycle stage "${state_dir}" "${incoming}" "${images_json}")" || stage_rc=$?
 if ((stage_rc != 0)); then
-	ssh -o BatchMode=yes "${host}" "rm -rf '${incoming}'" || true
-	echo "hub:up: candidate release rejected; the running stack, routes and secrets are unchanged: $(printf '%s' "${stage_out}" | jq -r '.error // "stage failed"' 2>/dev/null || printf 'stage failed')" >&2
+	ssh -o BatchMode=yes "${host}" "rm -rf '${incoming}' '${state_dir}/.env.new'" || true
+	echo "hub:up: candidate release rejected; the running stack, routes and live env file are unchanged:$(printf '%s' "${stage_out}" | jq -r '.error // "stage failed"' 2>/dev/null || printf 'stage failed')" >&2
 	exit 1
 fi
 release_id="$(printf '%s' "${stage_out}" | jq -er '.release')"
@@ -190,8 +196,10 @@ release_id="$(printf '%s' "${stage_out}" | jq -er '.release')"
 mode="$(remote_lifecycle mode "${state_dir}" | jq -er '.mode')"
 if [[ ${mode} == "b2" ]]; then
 	compose_profiles="telemetry"
-	ssh -o BatchMode=yes "${host}" "printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${state_dir}/telemetry-secrets' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env'"
+	ssh -o BatchMode=yes "${host}" "printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${state_dir}/telemetry-secrets' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env.new'"
 fi
+# Only now (candidate accepted, mode known, B2 lines present) does the rendered file replace the live one.
+ssh -o BatchMode=yes "${host}" "mv -f '${state_dir}/.env.new' '${state_dir}/.env'"
 # Install/verify CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
 hub_remote_b64="$(base64 <"${lib_dir}/pc_hub/remote.py" | tr -d '\n')"
 # The Mac pull is the only path that moves Mac sessions to the hub (AGENTSVIEW_NO_DAEMON=1 on the Mac),
@@ -286,10 +294,19 @@ previous_release="$(printf '%s' "${switch_out}" | jq -r '.previous // empty' | s
 up_rc=0
 ssh -o BatchMode=yes "${host}" "flock -w 600 '${state_dir}/deploy.lock' env COMPOSE_PROFILES='${compose_profiles}' docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d --remove-orphans" || up_rc=$?
 if ((up_rc != 0)); then
+	restored="no previous release to restore"
 	if [[ -n ${previous_release} ]]; then
-		remote_lifecycle switch "${state_dir}" "${previous_release}" >/dev/null || echo "hub:up: could not restore release ${previous_release}" >&2
+		restored="could not restore release ${previous_release}"
+		if remote_lifecycle switch "${state_dir}" "${previous_release}" >/dev/null; then
+			# Converge the containers back onto the previous release too (a failed `up` can leave a mix).
+			if ssh -o BatchMode=yes "${host}" "flock -w 600 '${state_dir}/deploy.lock' env COMPOSE_PROFILES='${compose_profiles}' docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d"; then
+				restored="previous release ${previous_release} restored and re-applied"
+			else
+				restored="stack points at ${previous_release} but re-applying it failed; run hub:up again"
+			fi
+		fi
 	fi
-	echo "hub:up: docker compose up failed (exit ${up_rc}); stack points at the previous release ${previous_release:-none}" >&2
+	echo "hub:up: docker compose up failed (exit ${up_rc}); ${restored}" >&2
 	exit 1
 fi
 # Caddy has `admin off`, so a changed active Caddyfile needs a targeted restart of Caddy only (and a route check).

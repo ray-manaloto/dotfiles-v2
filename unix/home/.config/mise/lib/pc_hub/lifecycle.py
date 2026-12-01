@@ -21,7 +21,9 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -188,9 +190,11 @@ def verify_tree(root: Path, manifest: Sequence[dict[str, Any]]) -> list[str]:
 def normalize_modes(root: Path, manifest: Sequence[dict[str, Any]]) -> None:
     for m in manifest:
         path = root / m["path"]
+        if path.is_symlink():
+            continue  # verify_tree rejects links; never chmod a foreign target
         if path.is_file():
             path.chmod(int(m["mode"], 8))
-    for d in [p for p in root.rglob("*") if p.is_dir()] + [root]:
+    for d in [p for p in root.rglob("*") if p.is_dir() and not p.is_symlink()] + [root]:
         d.chmod(0o755)
 
 
@@ -396,33 +400,32 @@ def switch_caddy(ctx: Ctx, variant: str, front_port: int) -> None:
 
 def activate_b2(ctx: Ctx, front_port: int = 8880) -> None:
     """lgtm healthy, then otelcol ready, then Caddy to B2; any failure restores B1 (see rollback_b1)."""
-    previous = (
-        ctx.active_caddyfile.read_bytes() if ctx.active_caddyfile.is_file() else None
-    )
     try:
-        for service in ("lgtm",):
-            res = ctx.run(ctx.compose("up", "-d", service))
-            if res.rc != 0:
-                raise LifecycleError(f"compose up {service} failed (exit {res.rc})")
-        wait_until(ctx, lambda: lgtm_healthy(ctx), "lgtm health")
-        res = ctx.run(ctx.compose("up", "-d", "otelcol"))
-        if res.rc != 0:
-            raise LifecycleError(f"compose up otelcol failed (exit {res.rc})")
-        res = ctx.run(ctx.compose("up", "-d", "telemetry-gate"))
-        if res.rc != 0:
-            raise LifecycleError(f"compose up telemetry-gate failed (exit {res.rc})")
-        wait_until(
-            ctx, lambda: container_running(ctx, "pc-hub-otelcol"), "otelcol running"
-        )
-        wait_until(ctx, lambda: otelcol_ready(ctx), "otelcol ingest ready")
-        switch_caddy(ctx, "b2", front_port)
-    except LifecycleError as exc:
+        _activate_b2_steps(ctx, front_port)
+    except (LifecycleError, OSError) as exc:
         ctx.steps.append(f"FAILED: {exc}")
         try:
-            rollback_b1(ctx, front_port, previous_caddyfile=previous)
-        except LifecycleError as rb:
+            rollback_b1(ctx, front_port)
+        except (LifecycleError, OSError) as rb:
             raise LifecycleError(f"{exc}; B1 restore also failed: {rb}") from exc
         raise LifecycleError(f"{exc}; B1 restored") from exc
+
+
+def _activate_b2_steps(ctx: Ctx, front_port: int) -> None:
+    for service in ("lgtm",):
+        res = ctx.run(ctx.compose("up", "-d", service))
+        if res.rc != 0:
+            raise LifecycleError(f"compose up {service} failed (exit {res.rc})")
+    wait_until(ctx, lambda: lgtm_healthy(ctx), "lgtm health")
+    res = ctx.run(ctx.compose("up", "-d", "otelcol"))
+    if res.rc != 0:
+        raise LifecycleError(f"compose up otelcol failed (exit {res.rc})")
+    res = ctx.run(ctx.compose("up", "-d", "telemetry-gate"))
+    if res.rc != 0:
+        raise LifecycleError(f"compose up telemetry-gate failed (exit {res.rc})")
+    wait_until(ctx, lambda: container_running(ctx, "pc-hub-otelcol"), "otelcol running")
+    wait_until(ctx, lambda: otelcol_ready(ctx), "otelcol ingest ready")
+    switch_caddy(ctx, "b2", front_port)
 
 
 def otelcol_ready(ctx: Ctx) -> bool:
@@ -450,11 +453,21 @@ def otelcol_ready(ctx: Ctx) -> bool:
     return res.rc == 0 and res.out.strip() == "401"
 
 
-def rollback_b1(
-    ctx: Ctx, front_port: int = 8880, *, previous_caddyfile: bytes | None = None
-) -> None:
-    """Caddy to B1 first, then drain the collector while lgtm is healthy, stop otelcol then lgtm; data stays."""
-    switch_caddy(ctx, "b1", front_port)
+def rollback_b1(ctx: Ctx, front_port: int = 8880) -> None:
+    """Caddy to B1 first, then drain the collector while lgtm is healthy, stop otelcol then lgtm; data stays.
+
+    Every step runs even when an earlier one fails (in the same order); the end state is verified and any
+    leftover container or failed step is reported, so a half-switched stack is never reported as B1.
+    """
+    errors: list[str] = []
+
+    def attempt(what: str, fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except (LifecycleError, OSError) as exc:
+            errors.append(f"{what}: {exc}")
+
+    attempt("caddy to B1", lambda: switch_caddy(ctx, "b1", front_port))
     ctx.run(["docker", "stop", "-t", "10", "pc-hub-telemetry-gate"])
     if container_running(ctx, "pc-hub-otelcol"):
         if container_running(ctx, "pc-hub-lgtm") and not lgtm_healthy(ctx):
@@ -463,13 +476,20 @@ def rollback_b1(
             )
         res = ctx.run(["docker", "stop", "-t", "90", "pc-hub-otelcol"])
         if res.rc != 0:
-            raise LifecycleError(f"draining otelcol failed (exit {res.rc})")
+            errors.append(f"draining otelcol failed (exit {res.rc})")
     res = ctx.run(["docker", "stop", "-t", "120", "pc-hub-lgtm"])
     if res.rc != 0 and container_exists(ctx, "pc-hub-lgtm"):
-        raise LifecycleError(f"stopping lgtm failed (exit {res.rc})")
+        errors.append(f"stopping lgtm failed (exit {res.rc})")
     # B1 means the telemetry containers are absent (state under lgtm_data and the secrets stay).
     for name in TELEMETRY_CONTAINERS:
         ctx.run(["docker", "rm", "-f", name])
+    errors.extend(
+        f"{name} still present"
+        for name in TELEMETRY_CONTAINERS
+        if container_exists(ctx, name)
+    )
+    if errors:
+        raise LifecycleError("; ".join(errors))
 
 
 def container_exists(ctx: Ctx, name: str) -> bool:
@@ -531,7 +551,13 @@ def pinned_validations(
         )
         if res.rc != 0:
             errors.append(f"caddy validate failed for {variant}")
-    if present(images["otelcol"]):
+    pulled = (
+        present(images["otelcol"])
+        or runner(["docker", "pull", images["otelcol"]], env={}).rc == 0
+    )
+    if not pulled:
+        errors.append("otelcol image is absent and cannot be pulled; cannot validate")
+    else:
         res = runner(
             [
                 "docker",
@@ -608,10 +634,16 @@ def stage_release(
             shutil.rmtree(incoming, ignore_errors=True)
             raise LifecycleError("candidate release rejected: " + "; ".join(problems))
         releases.mkdir(parents=True, exist_ok=True)
+        if final.exists() and verify_tree(final, manifest):
+            shutil.rmtree(final)  # a partial or modified earlier copy is never trusted
         if final.exists():
             shutil.rmtree(incoming, ignore_errors=True)
         else:
-            os.replace(incoming, final)
+            try:
+                os.replace(incoming, final)
+            except OSError as exc:
+                shutil.rmtree(incoming, ignore_errors=True)
+                raise LifecycleError(f"publishing the release failed: {exc}") from exc
     return rid
 
 
@@ -619,12 +651,22 @@ def switch_stack(state_dir: Path, rid: str) -> str | None:
     """Atomically point `stack` at releases/<rid>; migrate a legacy plain directory first. Returns old target."""
     releases = state_dir / "releases"
     stack = state_dir / "stack"
+    if not RELEASE_NAME.fullmatch(rid):
+        raise LifecycleError("release name is not a plain release id")
     with deploy_lock(state_dir):
+        if not (releases / rid / "compose.yaml").is_file():
+            raise LifecycleError("release is not staged (no compose.yaml)")
         if stack.exists() and not stack.is_symlink():
+            # A directory cannot be renamed over by a link, so there is a short window (under the deploy
+            # lock) without `stack`; the new link is prepared first so only two renames remain inside it.
             legacy = releases / f"legacy-{int(time.time())}"
             releases.mkdir(parents=True, exist_ok=True)
+            link = state_dir / ".stack.legacy"
+            if link.is_symlink() or link.exists():
+                link.unlink()
+            os.symlink(os.path.relpath(legacy, state_dir), link)
             os.replace(stack, legacy)
-            os.symlink(os.path.relpath(legacy, state_dir), stack)
+            os.replace(link, stack)
         old = os.readlink(stack) if stack.is_symlink() else None
         tmp = state_dir / ".stack.new"
         if tmp.is_symlink() or tmp.exists():
@@ -634,6 +676,7 @@ def switch_stack(state_dir: Path, rid: str) -> str | None:
     return old
 
 
+RELEASE_NAME = re.compile(r"[0-9a-f]{16}|legacy-[0-9]+")
 B2_ROUTE_MARKER = "# Telemetry B2 OTLP/HTTP ingest"
 
 
@@ -660,7 +703,16 @@ def refresh_caddy(ctx: Ctx, mode: str, front_port: int) -> bool:
         and ctx.active_caddyfile.read_bytes() == src.read_bytes()
     ):
         return False
-    switch_caddy(ctx, mode, front_port)
+    previous = (
+        ctx.active_caddyfile.read_bytes() if ctx.active_caddyfile.is_file() else None
+    )
+    try:
+        switch_caddy(ctx, mode, front_port)
+    except (LifecycleError, OSError) as exc:
+        if previous is not None:
+            ctx.active_caddyfile.write_bytes(previous)
+            ctx.run(["docker", "restart", CADDY_CONTAINER])
+        raise LifecycleError(f"{exc}; previous Caddyfile restored") from exc
     return True
 
 
@@ -685,6 +737,13 @@ def main(argv: list[str]) -> int:
         return 2
     cmd, state_dir = argv[0], Path(argv[1])
     ctx = Ctx(state_dir=state_dir, runner=subprocess_runner)
+
+    def _terminated(signum: int, _frame: Any) -> None:
+        raise LifecycleError(f"interrupted by signal {signum}")
+
+    # A dropped ssh session must unwind through the B1-restore path, not leave a half-switched stack.
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, _terminated)
     try:
         if cmd == "mode":
             _emit(json.dumps({"ok": True, "mode": current_mode(state_dir)}))
@@ -706,15 +765,17 @@ def main(argv: list[str]) -> int:
             _emit(json.dumps({"ok": True, "release": rid}))
         elif cmd == "switch":
             previous = switch_stack(state_dir, argv[2])
-            ensure_active_caddyfile(ctx)
+            with deploy_lock(state_dir):
+                ensure_active_caddyfile(ctx)
             _emit(json.dumps({"ok": True, "previous": previous}))
         else:
             front_port = int(argv[2]) if len(argv) > 2 else 8880
             with deploy_lock(state_dir):
                 (activate_b2 if cmd == "activate-b2" else rollback_b1)(ctx, front_port)
             _emit(json.dumps({"ok": True, "steps": ctx.steps}))
-    except LifecycleError as exc:
-        _emit(json.dumps({"ok": False, "error": str(exc), "steps": ctx.steps}))
+    except (LifecycleError, OSError, ValueError, KeyError, IndexError) as exc:
+        detail = str(exc) if isinstance(exc, LifecycleError) else type(exc).__name__
+        _emit(json.dumps({"ok": False, "error": detail, "steps": ctx.steps}))
         return 1
     return 0
 
