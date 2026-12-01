@@ -364,6 +364,7 @@ def check_pr(args, view: dict, repo: str) -> tuple:
         return True, view
     if state != "OPEN":
         raise Fail(f"PR #{args.pr} is {state}, not OPEN")
+    upper = args.base != "main"
     checks = gh_json(
         [
             "pr",
@@ -371,17 +372,43 @@ def check_pr(args, view: dict, repo: str) -> tuple:
             str(args.pr),
             "-R",
             repo,
-            "--required",
+            *([] if upper else ["--required"]),
             "--json",
             "name,bucket,state",
         ]
     )
+    if upper:
+        # Stack parents normally have no ruleset. Require the same named CI jobs
+        # as pr:ship; GitHub also enforces any protection on the target branch.
+        config = run(
+            [
+                "gh",
+                "api",
+                "-H",
+                "Accept: application/vnd.github.raw+json",
+                f"repos/{repo}/contents/.shipkit.toml?ref=main",
+            ]
+        )
+        try:
+            required = tomllib.loads(config)["ship"]["required_checks"]
+        except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
+            raise Fail(f"cannot read configured stack checks: {exc}") from exc
+        if (
+            not isinstance(required, list)
+            or not required
+            or not all(isinstance(name, str) and name for name in required)
+        ):
+            raise Fail("missing configured required checks for the stack parent")
+        checks = [c for c in checks if c.get("name") in required]
+        missing = set(required) - {c["name"] for c in checks}
+        if missing:
+            raise Fail("missing required checks: " + ", ".join(sorted(missing)))
     if not checks:
         raise Fail("no required checks reported; refusing to merge")
     bad = [
         "{}={}".format(c.get("name"), c.get("bucket"))
         for c in checks
-        if c.get("bucket") not in PASSING_BUCKETS
+        if c.get("bucket") not in (("pass",) if upper else PASSING_BUCKETS)
     ]
     if bad:
         raise Fail("required checks not passing: " + ", ".join(bad))
@@ -398,6 +425,8 @@ def check_pr(args, view: dict, repo: str) -> tuple:
         view = pr_view(args, repo)
         if view.get("headRefOid") != args.sha:
             raise Fail(f"PR head moved to {view.get('headRefOid')} while waiting")
+        if view.get("baseRefName") != args.base:
+            raise Fail("PR base changed while waiting for mergeability")
     if view.get("mergeable") != "MERGEABLE":
         raise Fail(
             "PR is not MERGEABLE (mergeable={}, mergeStateStatus={})".format(
@@ -509,6 +538,11 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
 
     kind is one of: skipped, clean, blocking, untriaged, running, failed, missing.
     """
+    if view.get("baseRefName", "").startswith("wt/"):
+        return {
+            "kind": "skipped",
+            "detail": "stack parent (trusted review workflow targets main)",
+        }
     if repo["private"]:
         return {"kind": "skipped", "detail": "private repository (no patches are sent)"}
     if view.get("isCrossRepository"):
@@ -723,6 +757,11 @@ def validate_learn_inputs(args, proposals: list, errors: int, plan_key: str) -> 
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser(prog="pr:finish")
     ap.add_argument("--pr", type=int, required=True)
+    ap.add_argument(
+        "--base",
+        default="main",
+        help="Expected target branch, main or the wt/* stack parent",
+    )
     ap.add_argument("--sha", required=True)
     ap.add_argument("--repo", default="")
     ap.add_argument("--proposals")
@@ -782,6 +821,8 @@ def finish(args) -> int:
     if not branch.startswith("wt/"):
         raise Fail(f"run from a wt/* task worktree (on {branch})")
     slug = branch[len("wt/") :]
+    if args.base != "main" and (not args.base.startswith("wt/") or args.base == branch):
+        raise Fail("--base must name main or a distinct wt/* stack parent")
     local_preflight(args, root)
     plan_rel = f".planning/{plan_id}/task_plan.md"
     plan_file = Path(root) / plan_rel
@@ -812,10 +853,12 @@ def finish(args) -> int:
 
     repo = detect_repo(args)
     view = pr_view(args, repo["name"])
-    if view.get("headRefName") != branch or view.get("baseRefName") != "main":
+    if args.base != "main" and view.get("isCrossRepository") is not False:
+        raise Fail("a stack layer must belong to the same repository as its parent")
+    if view.get("headRefName") != branch or view.get("baseRefName") != args.base:
         msg = (
             f"PR #{args.pr} is {view.get('headRefName')} -> {view.get('baseRefName')}, "
-            f"not {branch} -> main; wrong --pr for this worktree"
+            f"not {branch} -> {args.base}; wrong --pr for this worktree"
         )
         if not args.dry_run:
             raise Fail(msg)
@@ -857,6 +900,16 @@ def finish(args) -> int:
             merge_argv(args.pr, repo["name"], args.sha),
             label=f"sanctioned merge of #{args.pr}",
         )
+        if args.base != "main" and not args.dry_run:
+            result = pr_view(args, repo["name"])
+            if (
+                result.get("state") != "MERGED"
+                or result.get("headRefOid") != args.sha
+                or result.get("baseRefName") != args.base
+            ):
+                raise Fail(
+                    f"cannot confirm the merge of {args.sha} into {args.base}; learn and land are pending"
+                )
 
     recorded = review_already_recorded(plan_key, plan_sha)
     ids = []
@@ -925,6 +978,9 @@ def finish(args) -> int:
                 cwd=root,
                 label=f"learn:mark {pid} shipped",
             )
+    if args.base != "main":
+        say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
+        return 0
     step(["mise", "run", "pr:land", "--pr", str(args.pr)], cwd=root, label="pr:land")
 
     # The worktree is gone after a real land; read everything from the main checkout.

@@ -9,6 +9,7 @@ import functools
 import hashlib
 import json
 import os
+import pwd
 import re
 import shlex
 import subprocess
@@ -1974,6 +1975,87 @@ def _push_ref_problems(repo_root: Path, common_dir: Path, local_sha: str) -> lis
     return problems
 
 
+def _stack_push_process() -> bool:
+    """Identify the installed extension invoking git for push or submit.
+
+    The push option used by gh-stack is a regular git config value, so its
+    presence alone cannot distinguish a stack operation from a plain git push.
+    """
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    default_data = home / ".local/share"
+    data = Path(os.environ.get("XDG_DATA_HOME") or default_data)
+    extension = data / "gh/extensions/gh-stack/gh-stack"
+    if not extension.is_file():
+        return False
+    pid = os.getppid()
+    child_is_git = False
+    try:
+        if data != default_data:
+            # A caller can choose XDG_DATA_HOME. Authenticate that executable
+            # against the account's installed mise lock, outside the PR tree.
+            # The system Python running this hook predates tomllib.
+            lock = (home / ".config/mise/mise.lock").read_text(encoding="utf-8")
+            hashes = re.findall(
+                r'^\[tools\."github:github/gh-stack"\."platforms\.[^"\n]+"\]\s*\n'
+                r'checksum = "sha256:([0-9a-f]{64})"$',
+                lock,
+                re.MULTILINE,
+            )
+            if not data.is_absolute() or _sha256_file(extension) not in hashes:
+                return False
+        for _ in range(32):
+            if pid <= 1:
+                return False
+            row = (
+                subprocess.check_output(
+                    ["/bin/ps", "-ww", "-p", str(pid), "-o", "ppid=,comm="],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                )
+                .strip()
+                .split(None, 1)
+            )
+            if len(row) != 2:
+                return False
+            # Linux comm is a short name; /proc exposes the executable path.
+            exe = Path(f"/proc/{pid}/exe") if sys.platform == "linux" else Path(row[1])
+            if child_is_git and exe.resolve() == extension.resolve():
+                argv = subprocess.check_output(
+                    ["/bin/ps", "-ww", "-p", str(pid), "-o", "args="],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                ).strip()
+                for path in (extension, extension.resolve()):
+                    if argv.startswith(str(path) + " "):
+                        return argv[len(str(path)) :].split()[:1] in (
+                            ["push"],
+                            ["submit"],
+                        )
+                return False
+            # Inspect only the parent of the nearest git process. A nested
+            # git push from a hook is not the extension's direct child.
+            if child_is_git:
+                return False
+            child_is_git = exe.resolve().name == "git"
+            pid = int(row[0])
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return False
+
+
+def _layer_worktree(root: Path, ref: str) -> Path:
+    """Reports live with their layer in linked worktrees, or together in a single stack checkout."""
+    rc, listing = _git_output(root, "worktree", "list", "--porcelain", "-z")
+    if rc == 0:
+        for record in listing.split("\0\0"):
+            fields = record.split("\0")
+            if f"branch {ref}" in fields and fields[0].startswith("worktree "):
+                return Path(fields[0][len("worktree ") :])
+    return root
+
+
 def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
     """hk pre-push gate: every pushed refs/heads/wt/* head needs pr:ship and its review receipts.
 
@@ -1988,13 +2070,36 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
     repo_root, common_dir = resolved
     owner = os.environ.get(OWNER_PUSH_ENV) == "1"
     via_ship = os.environ.get(SHIP_PUSH_ENV) == "1"
+    via_stack = (
+        not owner
+        and not via_ship
+        and bool(stdin_text.strip())
+        and _stack_push_process()
+    )
     rc = 0
     lines: list[str] = []
     for raw in stdin_text.splitlines():
         fields = raw.split()
         if len(fields) != 4:
             continue
-        _local_ref, local_sha, remote_ref, _remote_sha = fields
+        local_ref, local_sha, remote_ref, remote_sha = fields
+        if via_stack and (
+            local_ref != remote_ref
+            or not remote_ref.startswith("refs/heads/wt/")
+            or ZERO_SHA_RE.match(local_sha)
+            or (
+                not ZERO_SHA_RE.match(remote_sha)
+                and _git_output(
+                    repo_root, "merge-base", "--is-ancestor", remote_sha, local_sha
+                )[0]
+                != 0
+            )
+        ):
+            rc = 1
+            lines.append(
+                f"review-receipts: REFUSED {remote_ref}: stacks may only create or fast-forward matching wt/* refs"
+            )
+            continue
         if not remote_ref.startswith("refs/heads/wt/") or ZERO_SHA_RE.match(local_sha):
             continue
         name = remote_ref[len("refs/heads/") :]
@@ -2003,7 +2108,11 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
                 f"review-receipts: {name}@{local_sha[:7]} owner push ({OWNER_PUSH_ENV}=1)"
             )
             continue
-        paths = _pushed_paths(repo_root, local_sha)
+        # A stack push may contain multiple parents. A layer that undoes a
+        # parent's code can look docs-only (or empty) against origin/main.
+        # Require exact-head receipts when a unique main base is not known.
+        upper = via_ship and os.environ.get("DOTFILES_PR_BASE", "main") != "main"
+        paths = None if via_stack or upper else _pushed_paths(repo_root, local_sha)
         if paths is not None and all(_is_doc_path(p) for p in paths):
             lines.append(
                 f"review-receipts: {name}@{local_sha[:7]} docs-only, no review needed"
@@ -2011,12 +2120,13 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
             continue
         problems = (
             []
-            if via_ship
+            if via_ship or via_stack
             else [
                 "wt/* branches are pushed only by `mise run pr:ship` (docs/pr-shipping-protocol.md)"
             ]
         )
-        problems += _push_ref_problems(repo_root, common_dir, local_sha)
+        report_root = _layer_worktree(repo_root, local_ref) if via_stack else repo_root
+        problems += _push_ref_problems(report_root, common_dir, local_sha)
         if problems:
             rc = 1
             lines.extend(

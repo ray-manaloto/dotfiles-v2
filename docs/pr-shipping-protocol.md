@@ -178,15 +178,31 @@ ambiguous and has produced live settings without owner approval.
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
 
+## Stacked pull requests
+
+Use a `wt/*` branch for each layer. Ship the bottom layer to main first. After its branch is available on origin,
+fetch it and review the next layer with `mise run review:stage1 --head <sha> --base refs/remotes/origin/wt/<parent>`.
+Record Stage 1 and Stage 2 on that exact head. Give each layer a distinct report path when working in one checkout.
+Run `mise run pr:ship --base wt/<parent>` from the upper branch. Its receipt preflight counts only commits beyond
+that parent. Regular pull-request CI runs on both main and stack bases with read-only permissions.
+
+The lead can finish the upper PR with `pr:finish --base wt/<parent>` and the usual head, learn and comment arguments.
+Finish checks the expected base and the configured CI jobs. The privileged OpenAI review workflow runs only on
+main-targeting PRs. Finishing into a parent retains the worktree and defers land. After the upper merge, fast-forward
+the parent, review and verify its new head, then ship it before finishing into main.
+
 ## Enforcement
 
 Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt guard ran only as an agy hook, and nothing
 stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent review. Three guards now hold the line:
 
 - **hk pre-push `review-receipts`** (`agy-code-review-guard.py --check-push`) reads git's pushed refs. For each
-  `refs/heads/wt/*` head (deletes pass) it requires the push to come from `pr:ship` (`DOTFILES_PR_SHIP=1`, set only on
-  `pr:ship`'s own push), a Stage 1 receipt for that exact sha carrying an unchanged `--review-report` that names it, and a
-  passing Stage 2 receipt with at least one `--run` command (evidence alone does not ship). Exemptions: a branch whose
+  `refs/heads/wt/*` head it accepts `pr:ship` (`DOTFILES_PR_SHIP=1`, set on its own push) and the managed
+  `gh stack push` / `gh stack submit` commands. Stack updates must create or fast-forward matching `wt/*` refs.
+  Every head in a stack push and every upper layer shipped with `pr:ship --base` requires a Stage 1 receipt for that
+  exact SHA carrying an unchanged `--review-report` that names it, and a passing Stage 2 receipt with at least one
+  `--run` command. A layer can undo a parent's code change and appear empty against main.
+  For ordinary main-targeting pushes, the guard exempts a branch whose
   changed paths (against `merge-base origin/main`, renames listed on both sides) are all plain docs (`.md`, `.rst`, `.adoc`, `.txt`,
   ...). Never agent instructions, which are reviewed: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder; paths are matched relative to the repo root), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
 - **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from

@@ -39,7 +39,9 @@ checkout, so never use it. A harness without an Agent tool (codex, agy) runs
 `mise run review:stage1` when `mise tasks info review:stage1` exists, and otherwise asks the lead for a
 reviewer; either way the reviewer is read-only and not the implementer. The brief to the reviewer carries:
 
-- the worktree path, the diff `git -C <worktree> diff origin/main...HEAD`, and the goal;
+- the worktree path, the diff `git -C <worktree> diff <base-ref>...HEAD`, and the goal. Use
+  `origin/main` for a main-targeting PR. For an upper layer use `refs/remotes/origin/wt/<parent>`
+  and pass that exact ref to `mise run review:stage1 --base <base-ref>`;
 - a ban on checkout, switch, edits, commits, pushes and any `cd` into the main checkout;
 - a request to probe behaviour by running things where that is safe;
 - a request for findings as JSON with severity critical, high, medium, low or nit;
@@ -95,6 +97,7 @@ Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts m
 ## 8. Ship, then stop
 
 `MISE_YES=1 mise run pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
+For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
 End the PR body with the footer your lead supplies (Claude Code agents use
 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`).
 Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5). After
