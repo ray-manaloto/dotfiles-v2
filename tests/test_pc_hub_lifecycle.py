@@ -331,7 +331,16 @@ def test_image_entrypoint_clean_exit_is_still_a_failure_when_not_stopping(
     rc, elapsed, _calls = _run_entrypoint(
         tmp_path, main_body="sleep 1\nexit 0\n", HEALTH_CODE="503"
     )
-    assert rc != 0 and elapsed < 20
+    assert rc == 1 and elapsed < 20
+
+
+@needs_docker
+def test_image_entrypoint_clean_exit_after_provisioning_still_fails(
+    tmp_path: Path,
+) -> None:
+    rc, _elapsed, calls = _run_entrypoint(tmp_path, main_body="sleep 4\nexit 0\n")
+    assert "PUT /api/admin/users/7/permissions" in calls
+    assert rc == 1
 
 
 @needs_docker
@@ -339,7 +348,9 @@ def test_viewer_account_pinned_when_every_call_succeeds(tmp_path: Path) -> None:
     rc, elapsed, calls = _run_entrypoint(tmp_path)
     assert "PATCH /api/org/users/7" in calls
     assert "PUT /api/admin/users/7/permissions" in calls
-    assert rc == 0 and elapsed >= 5.5
+    # The stub entrypoint ends cleanly on its own, which the wrapper reports as an unexpected exit; the point
+    # here is that a fully pinned account never stops the container early.
+    assert rc == 1 and elapsed >= 5.5
 
 
 # --- blocker 5: hub:doctor --expect ----------------------------------------------------------------

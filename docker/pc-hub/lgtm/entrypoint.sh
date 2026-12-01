@@ -147,4 +147,8 @@ main_rc=0
 while kill -0 "${main}" 2>/dev/null; do
 	wait "${main}" || main_rc=$?
 done
+if ((stopping == 0 && main_rc == 0)); then
+	echo "lgtm: the image entrypoint exited unexpectedly" >&2
+	exit 1
+fi
 exit "${main_rc}"
