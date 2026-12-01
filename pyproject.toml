@@ -21,7 +21,7 @@ dev = [
   { include-group = "test" },
 ]
 lint = [
-  "datamodel-code-generator[ruff]==0.104.0",
+  "datamodel-code-generator[ruff]==0.106.0",
   "ruff==0.17.6",
   "ty==0.0.115",
 ]
