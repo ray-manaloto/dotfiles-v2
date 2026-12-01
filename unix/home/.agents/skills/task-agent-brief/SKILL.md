@@ -51,9 +51,12 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 
 ## 4. Gates and commits
 
-- `hk check --all`, then read its exit code.
-- `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise doctor project </dev/null`.
-- `MISE_YES=1 mise run py:test </dev/null`.
+- Run each heavy gate (these three, and `pr:ship` / `pr:finish`) while holding a shared slot:
+  `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or `rmdir` a slot by hand; `mise run gate:slot --status`
+  lists holders, and the Shared gate slots section of `docs/pr-shipping-protocol.md` has the protocol.
+- `mise run gate:slot -- hk check --all`, then read its exit code.
+- `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise run gate:slot -- mise doctor project </dev/null`.
+- `MISE_YES=1 mise run gate:slot -- mise run py:test </dev/null`.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
   footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.

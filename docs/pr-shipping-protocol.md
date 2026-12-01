@@ -178,6 +178,30 @@ ambiguous and has produced live settings without owner approval.
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
 
+## Shared gate slots
+
+Heavy gates (`hk check --all`, `py:test`, `mise doctor project`, `pr:ship`, `pr:finish`) share the host with every other
+agent, so each runs while holding one of three slots: `mise run gate:slot -- <cmd> [args...]`. Do not write per-agent
+wrapper scripts; editing a running wrapper corrupts copies that are still waiting.
+
+- **Slots:** `s1`, `s2`, `s3` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`). Every agent and the lead must
+  point at the same directory. Tests always use a temp dir, never the real one.
+- **Cutover from the old wrapper:** until this task is merged, agents on the old wrapper use
+  `~/dev/tmp/lead-2026-12-01-gate-slots`. At merge time, with no slot held, the lead moves that directory to
+  `~/dev/tmp/gate-slots` and leaves a symlink at the old path (`mkdir` through the symlink works), so old and new users share
+  the same `s1` to `s3`. Do not create `~/dev/tmp/gate-slots` beforehand: the move needs the target absent.
+- **Acquire:** read the 1-minute load average; try `s1` when it is below 60, `s2` below 30, `s3` below 20, each with an atomic
+  `mkdir`. On success `sN/owner` is written at once (token, pid and its start time, who, start time, command).
+- **Wait:** with no slot the task sleeps 60 s (`DOTFILES_GATE_POLL`) and retries, up to `--timeout <seconds>` (exit 75, the
+  command never runs). It never removes or reuses a slot it did not create.
+- **Release:** on EXIT, INT or TERM it removes `sN/owner` and then `rmdir sN`, only while the owner file still carries its own
+  token. A signal is forwarded to the command first.
+- **Status:** `mise run gate:slot --status` is read-only: it lists each slot, its holder, age and whether the holder pid is
+  alive. An ownerless slot is shown as such and is never treated as dead (the holder may be mid-acquire).
+- **Dead holders:** nothing is cleaned automatically. `mise run gate:slot --reap-dead` removes only a slot whose recorded pid
+  is dead (checked with the pid's start time, so a reused pid does not look alive) and prints each slot it removed. Never
+  `rmdir` a slot by hand.
+
 ## Enforcement
 
 Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt guard ran only as an agy hook, and nothing
