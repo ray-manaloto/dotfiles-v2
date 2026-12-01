@@ -155,6 +155,7 @@ def test_sync_bootstraps_without_identity(tmp_path: Path, login_shell: str) -> N
     for name, body in {
         "git": """
 test "$MISE_SYSTEM_CONFIG_DIR" = "/nonexistent"
+[ "$1" = --version ] && { echo "2026.12.0 linux-x64 (test)"; exit 0; }
 case "$*" in
     "-c core.hooksPath=/dev/null -C $HOME/dev/dotfiles-v2 fetch -q origin main") ;;
     "-C $HOME/dev/dotfiles-v2 status --porcelain --untracked-files=normal") ;;
@@ -171,6 +172,7 @@ esac
         "mise": """
 set -eu
 test "$MISE_SYSTEM_CONFIG_DIR" = "/nonexistent"
+[ "$1" = --version ] && { echo "2026.12.0 linux-x64 (test)"; exit 0; }
 test "$MISE_YES" = "1"
 if [ "$1" = bootstrap ]; then
     case "$*" in *"--only dotfiles,tools,task"*) ;; *) echo "bootstrap must be scoped" >&2; exit 98 ;; esac

@@ -47,7 +47,7 @@ if [[ -f ${db} ]]; then
 		<<<"${admin_password}" >/dev/null || die "could not rotate the admin password on the existing database"
 fi
 
-grafana_api() { # method path [json]; credentials travel through a curl config on a pipe, never argv
+grafana_api_once() { # method path [json]; credentials travel through a curl config on a pipe, never argv
 	local method=$1 path=$2 body=${3:-}
 	curl -sS -m 10 -o /tmp/grafana-api.out -w '%{http_code}' -K <(
 		printf 'user = "admin:%s"\nrequest = "%s"\nurl = "http://127.0.0.1:3000/grafana%s"\n' \
@@ -55,6 +55,20 @@ grafana_api() { # method path [json]; credentials travel through a curl config o
 		printf 'header = "Content-Type: application/json"\n'
 		[[ -z ${body} ]] || printf 'data = "%s"\n' "${body//\"/\\\"}"
 	)
+}
+
+# Grafana answers 5xx (a locked SQLite database) for a few seconds after /api/health turns 200 on a slow
+# native runner; retry those a bounded number of times, and surface Grafana's own error body on a final failure.
+# A POST is never retried: it may have created the resource before the 5xx, and a repeat would answer 4xx.
+grafana_api() { # method path [json]
+	local code attempt
+	for attempt in 1 2 3 4 5 6; do
+		code=$(grafana_api_once "$@") || code=000
+		[[ ${code} =~ ^(5[0-9][0-9]|000)$ && ${1} != POST ]] || break
+		((attempt == 6)) || sleep 3
+	done
+	[[ ${code} =~ ^(2|3|4)[0-9][0-9]$ ]] || echo "lgtm: Grafana ${1} ${2} answered ${code}: $(head -c 300 /tmp/grafana-api.out 2>/dev/null)" >&2
+	printf '%s' "${code}"
 }
 
 provision_viewer() {

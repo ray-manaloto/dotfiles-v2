@@ -5597,6 +5597,165 @@ def check_main_checkout_plan_pin(
     ], ""
 
 
+# What `mise bootstrap plan` and the native status commands can observe, per service kind (mise 2026.11.16;
+# the plan skips launchd agents/daemons and systemd user units, and nothing in bootstrap covers pitchfork).
+# `probe` names the mise task that queries the kind's native `status` and the task file that defines it. The
+# doctor check only verifies the file exists; tests/test_native_status_probes.py and test_pc_apply_system.py run each task against a fake
+# `mise` and asserts it invokes the expected status argv, so no shell text is parsed here.
+SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
+    "service": {"plan": True, "probe": None},
+    "user-service": {"plan": True, "probe": None},
+    "launchd-agent": {
+        "plan": False,
+        "status": "mise bootstrap macos launchd-agents status",
+        "probe": {
+            "task": "host:services",
+            "path": "unix/home/.config/mise/tasks/host/services",
+        },
+    },
+    "launchd-daemon": {
+        "plan": False,
+        "status": "mise bootstrap macos launchd-daemons status",
+        "probe": None,
+    },
+    "systemd-unit": {
+        "plan": False,
+        "status": "mise bootstrap linux systemd-units status",
+        "probe": {"task": "pc:apply-system", "path": "tasks/pc/apply-system"},
+    },
+    "pitchfork": {
+        "plan": False,
+        "status": "pitchfork list --json",
+        "probe": None,  # host:prune lists daemons but swallows errors, so it is not a fail-closed probe
+    },
+}
+SERVICE_COVERAGE_DOC = "docs/mise-services.md"
+
+
+def _table(parent: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """The sub-table `key` of `parent`, `{}` when absent; raises TypeError when present but not a table."""
+    value = parent.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise TypeError(f"{key} is {type(value).__name__}, not a table")
+    return value
+
+
+def _collect_mise_kinds(
+    data: Mapping[str, Any], where: str, found: dict[str, list[str]]
+) -> None:
+    """Add the service kinds one parsed mise config declares; raises TypeError on a wrong TOML type."""
+    boot = _table(data, "bootstrap")
+    for name, entry in _table(boot, "services").items():
+        user = isinstance(entry, dict) and (
+            entry.get("scope") == "user" or "builtin" in entry or "command" in entry
+        )
+        kind = "user-service" if user else "service"
+        found.setdefault(kind, []).append(f"{where}:{name}")
+    nested = (
+        ("linux", "systemd", "units", "systemd-unit"),
+        ("macos", "launchd", "agents", "launchd-agent"),
+        ("macos", "launchd", "daemons", "launchd-daemon"),
+    )
+    for first, second, third, kind in nested:
+        table = _table(_table(_table(boot, first), second), third)
+        if table:
+            found.setdefault(kind, []).extend(f"{where}:{n}" for n in table)
+
+
+def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
+    """Service kinds declared in the managed mise configs and pitchfork config, with where."""
+    mise_dir = repo_root / "unix/home/.config/mise"
+    found: dict[str, list[str]] = {}
+    paths = sorted(mise_dir.glob("config*.toml")) + sorted(
+        mise_dir.glob("conf.d/*/mise.toml")
+    )
+    for path in paths:
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+            found.setdefault("unreadable-config", []).append(path.name)
+            continue
+        where = (
+            path.name if path.parent == mise_dir else f"{path.parent.name}/{path.name}"
+        )
+        try:
+            _collect_mise_kinds(data, where, found)
+        except TypeError:
+            # A wrong TOML type (e.g. `services = 1`) is reported, never read as "no services".
+            found.setdefault("unreadable-config", []).append(path.name)
+    pitchfork = repo_root / "unix/home/.config/pitchfork/config.toml"
+    try:
+        pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        pf_data = {}  # the optional pitchfork config may be absent
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        pf_data = {}
+        found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
+    try:
+        for name, daemon in _table(pf_data, "daemons").items():
+            if isinstance(daemon, dict) and (
+                daemon.get("boot_start") or daemon.get("cron")
+            ):
+                found.setdefault("pitchfork", []).append(
+                    f"pitchfork/config.toml:{name}"
+                )
+    except TypeError:
+        found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
+    return found
+
+
+def check_native_status_coverage(
+    repo_root: Path,
+    coverage: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[list[str], str]:
+    """Warn when a declared service kind is outside `mise bootstrap plan` and has no native status probe here."""
+    table = SERVICE_KIND_COVERAGE if coverage is None else coverage
+    declared = _declared_service_kinds(repo_root)
+    try:
+        doc = (repo_root / SERVICE_COVERAGE_DOC).read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        doc = ""
+    warnings: list[str] = []
+    for bad in declared.pop("unreadable-config", []):
+        warnings.append(
+            f"native-status-coverage: cannot read, parse or validate {bad}, so its services are unchecked"
+        )
+    if not doc:
+        warnings.append(f"native-status-coverage: cannot read {SERVICE_COVERAGE_DOC}")
+    for kind, names in sorted(declared.items()):
+        sample = ", ".join(names[:3]) + (", ..." if len(names) > 3 else "")
+        info = table.get(kind)
+        if info is None:
+            warnings.append(
+                f"native-status-coverage: service kind `{kind}` ({sample}) is not in SERVICE_KIND_COVERAGE; "
+                "check what `mise bootstrap plan` and its status command observe for it, then add it"
+            )
+            continue
+        if not re.search(rf"^\| `{re.escape(kind)}`", doc, re.MULTILINE):
+            warnings.append(
+                f"native-status-coverage: `{kind}` ({sample}) has no row in the coverage table of {SERVICE_COVERAGE_DOC}"
+            )
+        if info.get("plan"):
+            continue
+        probe = info.get("probe")
+        status = info.get("status") or "its native status command"
+        covered = bool(probe) and (repo_root / probe["path"]).is_file()
+        if not covered:
+            warnings.append(
+                f"native-status-coverage: `{kind}` ({sample}) is invisible to `mise bootstrap plan` and nothing in "
+                f"this repo queries `{status}` through a mise task; add a probe (fail closed when unreadable) "
+                f"and record it in SERVICE_KIND_COVERAGE and {SERVICE_COVERAGE_DOC}"
+            )
+    if warnings:
+        return warnings, ""
+    return (
+        [],
+        f"{len(declared)} declared service kind(s) are in the plan or have a native status probe",
+    )
+
+
 def check_landed_plan_open_phases(
     repo_root: Path, *, runner: Callable[[list[str]], str] | None = None
 ) -> tuple[list[str], str]:
@@ -6291,6 +6450,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
     sub.add_parser("apt-snapshot-age")
+    sub.add_parser("native-status-coverage")
     sub.add_parser("landed-plan-open-phases")
     sub.add_parser("host-dns")
     sub.add_parser("stale-workaround")
@@ -6509,6 +6669,7 @@ def main(argv: list[str] | None = None) -> int:
         "reviewer-plugins-auth",
         "main-checkout-plan-pin",
         "apt-snapshot-age",
+        "native-status-coverage",
         "landed-plan-open-phases",
         "host-dns",
         "stale-workaround",
@@ -6518,6 +6679,7 @@ def main(argv: list[str] | None = None) -> int:
             "reviewer-plugins-auth": check_reviewer_plugins_auth,
             "main-checkout-plan-pin": check_main_checkout_plan_pin,
             "apt-snapshot-age": check_apt_snapshot_age,
+            "native-status-coverage": check_native_status_coverage,
             "landed-plan-open-phases": check_landed_plan_open_phases,
             "host-dns": check_host_dns,
             "stale-workaround": check_stale_workaround,

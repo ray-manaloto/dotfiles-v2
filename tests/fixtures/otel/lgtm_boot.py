@@ -29,6 +29,7 @@ Needs PyYAML (through replay) and a Docker daemon with Compose v2. Synthetic sec
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import os
 import re
@@ -45,6 +46,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import replay
+
+# backup.py is stdlib-only and shipped alone; load it by path so the package (pydantic) stays out of this fixture.
+_spec = importlib.util.spec_from_file_location(
+    "pc_hub_backup",
+    replay.REPO_ROOT / "unix/home/.config/mise/lib/pc_hub/backup.py",
+)
+assert _spec and _spec.loader
+backup = importlib.util.module_from_spec(_spec)
+sys.modules["pc_hub_backup"] = backup
+_spec.loader.exec_module(backup)
 
 STACK = Path(
     os.environ.get("PC_HUB_BOUNDARY_STACK") or replay.REPO_ROOT / "docker" / "pc-hub"
@@ -103,13 +114,22 @@ def exec_curl(container: str, url: str) -> str:
     return replay.docker("exec", container, "curl", "-fsS", url, check=False).stdout
 
 
-def prom_value(lgtm: str, metric_prefix: str) -> float | None:
+def prom_query(lgtm: str, metric_prefix: str) -> tuple[bool, float | None]:
+    """(answered, value): `answered` is True only for a successful query, so an empty result is told apart
+    from a Prometheus that did not respond."""
     query = urllib.parse.quote(f'{{__name__=~"{metric_prefix}.*"}}')
     body = exec_curl(lgtm, f"http://127.0.0.1:9090/api/v1/query?query={query}")
     if not body.startswith("{"):
-        return None
-    result = json.loads(body)["data"]["result"]
-    return max((float(r["value"][1]) for r in result), default=None)
+        return False, None
+    payload = json.loads(body)
+    if payload.get("status") != "success":
+        return False, None
+    result = payload["data"]["result"]
+    return True, max((float(r["value"][1]) for r in result), default=None)
+
+
+def prom_value(lgtm: str, metric_prefix: str) -> float | None:
+    return prom_query(lgtm, metric_prefix)[1]
 
 
 def compose(project: str, stack: Path, env: dict[str, str], *args: str):
@@ -159,6 +179,29 @@ def clear_dir(directory: Path) -> None:
         entry.unlink() if entry.is_file() or entry.is_symlink() else shutil.rmtree(
             entry
         )
+
+
+def teardown(project: str, stack: Path, env: dict[str, str]) -> None:
+    """`compose down`, then force-remove any container of the project that a failed `up` left half-created.
+
+    The services use fixed container_name values, so one container that a failing `up` finished creating after
+    `down` listed the project would collide with the next `up` (the native runner hit this; Docker Desktop's
+    slower daemon did not).
+    """
+    compose(project, stack, env, "down", "-v", "--remove-orphans")
+    for _ in range(5):
+        left = replay.docker(
+            "ps",
+            "-aq",
+            "--filter",
+            f"label=com.docker.compose.project={project}",
+            check=False,
+        ).stdout.split()
+        if not left:
+            return
+        replay.docker("rm", "-f", *left, check=False)
+        time.sleep(1)
+    compose(project, stack, env, "down", "-v", "--remove-orphans")
 
 
 def running_services(project: str) -> list[str]:
@@ -251,8 +294,15 @@ EXPECTED_CHECKS = frozenset(
         "probe_positive_control_sibling",
         "probe_positive_control_host",
         "backends_unreachable_from_siblings_and_host",
+        "hop_probe_positive_control_host",
+        "hop_refuses_unauthenticated_host_and_sibling",
         "unauthenticated_push_refused",
         "prometheus_delta_2_plus_3_is_5",
+        "prometheus_value_survives_restart",
+        "backup_archive_verified",
+        "wipe_deleted_the_data",
+        "wipe_loses_the_value",
+        "restore_brings_the_value_back",
         "old_admin_password_refused",
         "rotated_admin_password_works",
     }
@@ -277,6 +327,44 @@ def curl_from(network: str, image: str, url: str) -> int:
         "-w",
         "%{http_code}",
         url,
+        check=False,
+    )
+    if result.returncode in LAUNCH_FAILURES:
+        raise RuntimeError(f"probe container did not launch: {result.stderr[-300:]}")
+    code = result.stdout.strip()
+    return int(code) if code.isdigit() else 0
+
+
+def post_from(network: str, image: str, url: str, token: str | None) -> int:
+    """HTTP status of an empty OTLP/JSON POST from a probe on `network` (0 = no answer)."""
+    args = ["-X", "POST", "-H", "Content-Type: application/json", "-d", "{}"]
+    if token:
+        # The token travels on a curl config line read from stdin, never argv.
+        args += ["-K", "-"]
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-i",
+            "--network",
+            network,
+            "--entrypoint",
+            "curl",
+            image,
+            "-s",
+            "-m",
+            "4",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            *args,
+            url,
+        ],
+        input=f'header = "Authorization: Bearer {token}"\n' if token else "",
+        capture_output=True,
+        text=True,
         check=False,
     )
     if result.returncode in LAUNCH_FAILURES:
@@ -388,7 +476,14 @@ def run() -> dict:
                 and guarded
                 and not ({"lgtm", "otelcol", "telemetry-gate"} & set(live))
             )
-            compose(project, stack, env, "down", "-v", "--remove-orphans")
+            if not checks[label]:
+                # Bounded compose output and live services; the secret files are never echoed.
+                report.setdefault("fails_closed_debug", {})[label] = {
+                    "rc": res.returncode,
+                    "live": sorted(live),
+                    "output_tail": output[-1500:],
+                }
+            teardown(project, stack, env)
 
         fails_closed("missing_secrets_fail_closed", None, guard_ran=False)
         fails_closed(
@@ -411,6 +506,8 @@ def run() -> dict:
         write_secrets(secret_dir, values)
         up = compose(project, stack, env, "up", "-d")
         report["up_rc"] = up.returncode
+        if up.returncode != 0:
+            report["up_output_tail"] = (up.stdout + up.stderr)[-1500:]
         lgtm = container_of(project, "lgtm")
         otelcol = container_of(project, "otelcol")
         checks["lgtm_ready"] = bool(lgtm) and wait_lgtm(lgtm)
@@ -564,21 +661,37 @@ def run() -> dict:
         checks["probe_positive_control_host"] = positive_control(
             "host", caddy_image, project
         )
-        reached, hop_from_host = [], []
+        reached = []
         for zone, network in (("sibling", other), ("host", "host")):
             for ip in nets.values():
-                for p in (*BACKEND_PORTS, 4318):
+                for p in BACKEND_PORTS:
                     code = curl_from(network, image, f"http://{ip}:{p}/")
-                    if p == 4318 and zone == "host":
-                        hop_from_host.append(f"{ip}:{p}={code}")
-                    elif code != 0:
+                    if code != 0:
                         reached.append(f"{zone}:{ip}:{p}={code}")
-        replay.docker("network", "rm", other, check=False)
         report["reachable_backends"] = reached
-        # Documented residual: on Docker Desktop the "host" is the VM, which has a route to the internal
-        # bridge, so the hop is recorded, not asserted; a native-Linux host probe belongs to the qualify slug.
-        report["hop_reachable_from_host"] = hop_from_host
         checks["backends_unreachable_from_siblings_and_host"] = not reached
+
+        # #323 advisory F1: on native Linux the host routes straight to a bridge address, so the OTLP hop
+        # (which has no masking in front of it) must authenticate. Positive control first: the same probe,
+        # with the token, is accepted from the host, so a refusal below is the listener refusing and not the
+        # probe failing to connect. Then the same probe without it (and with a wrong one) must be refused,
+        # from the host and from a sibling.
+        hop_url = f"http://{hop_ip}:4318/v1/logs"
+        token_hop = values["otel_ingest_token"]
+        hop = {
+            "host_with_token": post_from("host", image, hop_url, token_hop),
+            "host_no_token": post_from("host", image, hop_url, None),
+            "host_wrong_token": post_from("host", image, hop_url, "x" * 64),
+            "sibling_no_token": post_from(other, image, hop_url, None),
+        }
+        report["hop_probe_status"] = hop
+        replay.docker("network", "rm", other, check=False)
+        checks["hop_probe_positive_control_host"] = hop["host_with_token"] == 200
+        checks["hop_refuses_unauthenticated_host_and_sibling"] = (
+            hop["host_no_token"] in (401, 403)
+            and hop["host_wrong_token"] in (401, 403)
+            and hop["sibling_no_token"] in (0, 401, 403)
+        )
 
         # Behaviour: delta 2 + 3 pushed through the gate and the committed collector reads 5.
         token = values["otel_ingest_token"]
@@ -616,6 +729,82 @@ def run() -> dict:
         report["prometheus_value_after_restart"] = value_after
         checks["prometheus_value_survives_restart"] = value_after == 5
 
+        # Backup and restore rehearsal (wave 1b blocker 7): the real DockerEngine against this scratch project.
+        # Cold-copy the state, wipe it so the loss is proven real, restore, and read the same 5 back.
+        engine = backup.DockerEngine(
+            lgtm=lgtm, helper=container_of(project, "telemetry-gate")
+        )
+        bk_out = backup.backup(state, engine)
+        archive = state / backup.BACKUP_DIRNAME / str(bk_out["archive"])
+        checks["backup_archive_verified"] = (
+            bool(bk_out["stopped_lgtm"])
+            and backup.verify_archive(archive) == bk_out["sha256"]
+        )
+        checks["lgtm_ready_after_backup"] = wait_lgtm(lgtm)
+        if not checks["lgtm_ready_after_backup"]:
+            hc = replay.docker(
+                "exec", lgtm, "/otel-lgtm/docker/healthcheck.sh", check=False
+            )
+            report["after_backup_debug"] = {
+                "healthcheck_rc": hc.returncode,
+                "healthcheck_tail": (hc.stdout + hc.stderr)[-800:],
+                "state": replay.docker(
+                    "inspect",
+                    "-f",
+                    "{{.State.Status}} {{.State.ExitCode}} {{.State.StartedAt}}",
+                    lgtm,
+                    check=False,
+                ).stdout.strip(),
+                "logs_tail": (lambda r: (r.stdout + r.stderr)[-2500:])(
+                    replay.docker("logs", "--tail", "40", lgtm, check=False)
+                ),
+            }
+        replay.docker("stop", "-t", "60", lgtm)
+        wipe = replay.docker(
+            "run",
+            "--rm",
+            "-v",
+            f"{state}:/s",
+            "--entrypoint",
+            "/bin/sh",
+            caddy_image,
+            "-c",
+            "rm -rf /s/lgtm_data/* /s/lgtm_data/.[!.]*",
+            check=False,
+        )
+        checks["wipe_deleted_the_data"] = wipe.returncode == 0
+        replay.docker("start", lgtm)
+        checks["lgtm_ready_after_wipe"] = wait_lgtm(lgtm)
+        answered, wiped = prom_query(lgtm, "replay_delta_l")
+        report["prometheus_value_after_wipe"] = wiped
+        # Lost for the right reason: Prometheus answered the query and the series is gone.
+        checks["wipe_loses_the_value"] = answered and wiped is None
+        restored = backup.restore(state, archive, engine)
+        checks["lgtm_ready_after_restore"] = wait_lgtm(lgtm)
+        value_restored = None
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            value_restored = prom_value(lgtm, "replay_delta_l")
+            if value_restored is not None:
+                break
+            time.sleep(3)
+        report["prometheus_value_after_restore"] = value_restored
+        report["backup"] = {"backup": bk_out, "restore": restored}
+        checks["restore_brings_the_value_back"] = value_restored == 5
+        # The pre-restore directory is root-owned; clear it with the throwaway container, as cleanup does.
+        replay.docker(
+            "run",
+            "--rm",
+            "-v",
+            f"{state}:/s",
+            "--entrypoint",
+            "/bin/sh",
+            caddy_image,
+            "-c",
+            "rm -rf /s/lgtm_data.pre-restore-*",
+            check=False,
+        )
+
         # An existing database takes the rotated passwords on the next start.
         rotated = fresh_values()
         write_secrets(secret_dir, {**values, **{k: rotated[k] for k in NAMES[1:]}})
@@ -623,12 +812,17 @@ def run() -> dict:
         checks["lgtm_ready_after_rotation"] = wait_lgtm(lgtm)
         grafana = host_port(project, stack, env, 3000)
         base = f"http://127.0.0.1:{grafana}/grafana"
-        checks["rotated_admin_password_works"] = (
-            http(
+        # Grafana can lag the "ready" log line on a cold native runner; poll instead of one shot.
+        admin_code = 0
+        admin_deadline = time.time() + 120
+        while time.time() < admin_deadline:
+            admin_code = http(
                 f"{base}/api/search", auth=("admin", rotated["grafana_admin_password"])
             )[0]
-            == 200
-        )
+            if admin_code == 200:
+                break
+            time.sleep(3)
+        checks["rotated_admin_password_works"] = admin_code == 200
         checks["old_admin_password_refused"] = (
             http(f"{base}/api/search", auth=admin)[0] == 401
         )
@@ -675,7 +869,10 @@ def run() -> dict:
 
 
 def main() -> int:
-    report = run()
+    try:
+        report = run()
+    except Exception as exc:  # a crash must still leave a report for the CI log
+        report = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
     sys.stdout.write(json.dumps(report, indent=1, sort_keys=True) + "\n")
     return 0 if report.get("ok") else 1
 

@@ -32,7 +32,7 @@ Check every reported category:
 
 ## Step 2: Review Changelogs & Smoke-Test Before Applying
 
-- For every proposed bump, inspect upstream release notes (`gh release view` / `compare_url`) for breaking CLI flags, hook schema changes, seccomp constraints, or checksum mismatches (for example, confirm `pkgs.tailscale.com/stable` publishes an archive before bumping `tailscale`).
+- For every proposed bump, inspect upstream release notes (Step 4 automates the delta, breaking-line and repo-file mapping; `gh release view` / `compare_url`) for breaking CLI flags, hook schema changes, seccomp constraints, or checksum mismatches (for example, confirm `pkgs.tailscale.com/stable` publishes an archive before bumping `tailscale`).
 - Test pre-release/risky CLI upgrades (such as `npm:zcode-app-cli`) inside an isolated `mktemp -d` `HOME` before updating repo pins.
 - Never overwrite live `~/.local/share/mise/installs` manually (`dcg` `custom.mise_protect` + `0555` `host:harden-bins` enforce binary immutability).
 
@@ -68,3 +68,17 @@ Check every reported category:
    ```
 
 3. Complete Stage 1 code review (`--record`), Stage 2 behavioral `--verify`, and bounded `/learn` review before committing or shipping.
+
+## Step 4: Release-Notes Adoption (new features, not just safe bumps)
+
+Run after a Renovate bump lands or the lead asks for a feature sweep. Step 2 asks "is this bump safe"; this step asks "what did upstream ship that we should adopt". The collector is deterministic and zero-LLM; judgment starts at the table.
+
+1. **Collect.** `mise run deps:release-delta --json` (one tool: `--tool mise`; re-read a window: `--tool <id> --from <ver>`). Tools, repos, keywords and `last_reviewed` live in the mise asset `release-review-tools.json`. Per tool it returns every stable release newer than `last_reviewed` (oldest first), the breaking lines, PR links, and keyword hits with the repo files that use each key. `rc 2` or an `error` item means the upstream was unreadable: fix that first. `truncated` means releases were dropped (window ended before `last_reviewed`, or more than 20 newer), so read the gap with `gh release list`.
+2. **Map.** For every `breaking` line, open each file in its `repo_files` (a breaking token with `repo_file_count: 0` is cleared evidence, not a finding). For every feature in `notes` that touches a keyword hit, or replaces a custom script, task, or workaround of ours, name the file it would change. Re-grep with `git grep` for any key the collector missed. Confirm syntax in the release PRs and `ctx7` docs (find-docs skill) before claiming it works; `last30days` and `gh issue` searches add field reports for risky items. Cap feature candidates at about 10 per tool; every breaking line still gets a row.
+3. **Rank.** Write one table per tool, best first. Columns: rank, change and files, value, effort, risk, needs-bump (`needs_bump` from the collector). Breaking items that hit repo files rank first, as required work.
+4. **File as proposals.** Record each accepted item with `mise run learn:propose` (a repeat issue escalates the 5-tier ladder) or a `ROADMAP.md` line. Implementation is a separate task in its own worktree.
+5. **Close the window.** After the table is filed, per tool, `mise run deps:release-delta --tool <id> --mark-reviewed --through <latest from the Step 4.1 JSON>` advances `last_reviewed` to the version you read (it refuses a truncated tool, a `--through` outside the delta, and any run with errors), so a release published mid-sweep stays unread; commit that asset edit with the proposals.
+
+Done when every `breaking` line is either cleared (no repo files) or listed in the table with its files, the table exists for each tool with a delta, and `--mark-reviewed` is committed.
+
+Recurrence: run this step by hand after each Renovate bump PR. A scheduled run belongs in mise (`[bootstrap.*]`) or pitchfork (`cron`) and needs owner approval first.

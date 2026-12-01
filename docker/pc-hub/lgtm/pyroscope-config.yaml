@@ -17,6 +17,7 @@ architecture_storage: v2
 
 limits:
   write_path: segment-writer
+  retention_period: 720h
 
 storage:
   backend: filesystem

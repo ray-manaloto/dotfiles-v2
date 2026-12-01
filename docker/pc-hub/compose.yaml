@@ -131,6 +131,11 @@ services:
   telemetry-guard:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     container_name: pc-hub-telemetry-guard
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
     profiles: [telemetry]
     platform: linux/amd64
     restart: 'no'
@@ -165,6 +170,11 @@ services:
   otelcol:
     image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
     container_name: pc-hub-otelcol
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
     profiles: [telemetry]
     platform: linux/amd64
     restart: unless-stopped
@@ -194,6 +204,11 @@ services:
   lgtm:
     image: grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e
     container_name: pc-hub-lgtm
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
     # The reviewed wrapper reads the admin and viewer password files, refuses to start (exit 64) on a missing,
     # short, default or reused value, rotates an existing Grafana database, pins the viewer account to the Viewer role,
     # and supervises the image entrypoint (stopping the container if the pin fails). The image ignores Grafana *__FILE variables, hence the wrapper.
@@ -231,6 +246,12 @@ services:
       - ./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro
       - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro
       - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token
+        target: /run/pc-hub-secrets/otel_ingest_token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ${PC_HUB_SECRETS_DIR:-./secrets}/grafana_admin_password
         target: /run/pc-hub-secrets/grafana_admin_password
         read_only: true
@@ -248,6 +269,11 @@ services:
   telemetry-gate:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     container_name: pc-hub-telemetry-gate
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
     profiles: [telemetry]
     platform: linux/amd64
     restart: unless-stopped

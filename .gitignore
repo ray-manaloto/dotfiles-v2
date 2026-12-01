@@ -5,3 +5,6 @@
 __pycache__/
 *.local.*
 *.pyc
+
+# deps:release-delta --mark-reviewed lock
+unix/home/.config/mise/assets/*.json.lock

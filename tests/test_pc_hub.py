@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+import yaml
 
 from dotfiles_py.generated.pc_hub_schema import (
     AgentsViewOffloadOutcome,
@@ -1571,6 +1573,42 @@ B2_DRIFT_CASES = {
         ),
         "block_retention: 720h",
     ),
+    # Disk caps (#285 wave 1b blocker 7): each store is bounded in time and size, and container logs rotate.
+    "lgtm_log_cap_removed": (
+        (
+            PC_COMPOSE_REL,
+            "    container_name: pc-hub-lgtm\n    logging:\n      driver: json-file\n"
+            "      options:\n        max-size: 10m\n        max-file: '3'\n",
+            "    container_name: pc-hub-lgtm\n",
+        ),
+        "telemetry service `lgtm` must rotate container logs",
+    ),
+    "otelcol_log_cap_unbounded": (
+        (
+            PC_COMPOSE_REL,
+            "    container_name: pc-hub-otelcol\n    logging:\n      driver: json-file\n"
+            "      options:\n        max-size: 10m\n",
+            "    container_name: pc-hub-otelcol\n    logging:\n      driver: json-file\n"
+            "      options:\n",
+        ),
+        "telemetry service `otelcol` must rotate container logs",
+    ),
+    "prometheus_size_cap_removed": (
+        (
+            PC_COMPOSE_REL,
+            " --storage.tsdb.retention.size=8GB",
+            "",
+        ),
+        "--storage.tsdb.retention.size=8GB",
+    ),
+    "pyroscope_retention_removed": (
+        (
+            "docker/pc-hub/lgtm/pyroscope-config.yaml",
+            "  retention_period: 720h",
+            "  retention_period: 0",
+        ),
+        "retention_period: 720h",
+    ),
     "dashboards_editable_in_ui": (
         (
             "docker/pc-hub/lgtm/grafana-dashboards.yaml",
@@ -1835,6 +1873,42 @@ B2_DRIFT_CASES = {
             "path /otel/*",
         ),
         "path /otel/v1/logs",
+    ),
+    # #323 advisory F1: the lgtm hop must stay authenticated on both sides and the token must stay mounted.
+    "hop_receiver_auth_removed": (
+        (
+            "docker/pc-hub/lgtm/otelcol-config.yaml",
+            "        auth:\n          authenticator: bearertokenauth/hop\n",
+            "",
+        ),
+        "missing required `authenticator: bearertokenauth/hop`",
+    ),
+    "hop_extension_not_enabled": (
+        (
+            "docker/pc-hub/lgtm/otelcol-config.yaml",
+            "extensions: [bearertokenauth/hop, health_check]",
+            "extensions: [health_check]",
+        ),
+        "missing required `extensions: [bearertokenauth/hop, health_check]`",
+    ),
+    "front_exporter_auth_removed": (
+        (
+            "docker/pc-hub/otelcol/config.yaml",
+            "    endpoint: http://lgtm:4318\n    auth:\n      authenticator: bearertokenauth/ingest\n",
+            "    endpoint: http://lgtm:4318\n",
+        ),
+        "missing required collector setting `endpoint: http://lgtm:4318",
+    ),
+    "lgtm_token_mount_removed": (
+        (
+            PC_COMPOSE_REL,
+            "      - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro\n      - type: bind\n"
+            "        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token\n"
+            "        target: /run/pc-hub-secrets/otel_ingest_token\n        read_only: true\n"
+            "        bind:\n          create_host_path: false\n",
+            "      - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro\n",
+        ),
+        "telemetry service `lgtm` volumes must be exactly",
     ),
 }
 
@@ -2550,3 +2624,29 @@ def test_lgtm_boots_with_committed_settings() -> None:
         report["prometheus_value"] == 5
         and report["prometheus_value_after_restart"] == 5
     )
+    assert report["prometheus_value_after_restore"] == 5
+    assert report["hop_probe_status"]["host_with_token"] == 200
+    assert report["hop_probe_status"]["host_no_token"] in (401, 403)
+
+
+def test_qualify_workflow_is_separate_pinned_and_runs_the_boot_fixture() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "pc-hub-qualify.yml").read_text(
+        encoding="utf-8"
+    )
+    uses = re.findall(r"^\s+uses:\s*(\S+)", workflow, re.MULTILINE)
+    assert uses, "the workflow must use actions"
+    assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses), uses
+    assert "tests/fixtures/otel/lgtm_boot.py" in workflow
+    assert "runs-on: ubuntu-24.04" in workflow  # GitHub-hosted, native amd64
+    parsed = yaml.safe_load(workflow)
+    assert parsed["permissions"] == {}  # the top level denies everything
+    assert [job.get("permissions") for job in parsed["jobs"].values()] == [
+        {"contents": "read"}
+    ]  # and the one job grants contents: read only
+    paths = parsed[True]["pull_request"]["paths"]  # YAML 1.1 reads the key `on` as True
+    for needed in (
+        "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/mise.lock",
+        "unix/home/.config/mise/lib/retry-on-download-mismatch.sh",
+    ):
+        assert needed in paths, needed
