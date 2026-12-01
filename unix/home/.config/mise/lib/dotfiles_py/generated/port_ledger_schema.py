@@ -5,11 +5,6 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
-type PortLedgerModels = Annotated[Any, Field(title="PortLedgerModels")]
-"""
-Schema-first models for the port ledger (docs/port-ledger.json), which records every prior-art feature from the sunset repositories and where it lives in dotfiles-v2, plus the typed response of `ports:check`. 'Port' means porting a feature, not a network port.
-"""
-
 
 class PortStatus(StrEnum):
     """
@@ -217,3 +212,9 @@ class PortsCheckResponse(BaseModel):
     """
     errors: list[PortsCheckErrorEntry]
     returns: list[PortsCheckReturnEntry]
+
+
+type PortLedgerModels = Annotated[PortLedger, Field(title="PortLedgerModels")]
+"""
+Schema-first models for the port ledger (docs/port-ledger.json), which records every prior-art feature from the sunset repositories and where it lives in dotfiles-v2, plus the typed response of `ports:check`. 'Port' means porting a feature, not a network port.
+"""

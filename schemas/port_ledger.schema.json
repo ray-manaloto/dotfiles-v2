@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dotfiles-v2.local/schemas/port_ledger.schema.json",
   "title": "PortLedgerModels",
+  "$ref": "#/$defs/PortLedger",
   "description": "Schema-first models for the port ledger (docs/port-ledger.json), which records every prior-art feature from the sunset repositories and where it lives in dotfiles-v2, plus the typed response of `ports:check`. 'Port' means porting a feature, not a network port.",
   "$defs": {
     "PortStatus": {
