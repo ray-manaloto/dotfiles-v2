@@ -7,7 +7,7 @@
       "fix_pr": 16283,
       "state": "closed_unreleased",
       "fixed_in": null,
-      "pin": { "path": "mise.toml", "regex": "^min_version = \"([^\"]+)\"" },
+      "pin": { "path": "docker/ubuntu/Dockerfile", "regex": "^FROM ghcr\\.io/jdx/mise:([0-9.]+)@" },
       "workarounds": [
         {
           "path": "unix/home/.config/mise/lib/retry-on-download-mismatch.sh",

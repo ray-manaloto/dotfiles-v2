@@ -5309,7 +5309,7 @@ def check_stale_workaround(repo_root: Path) -> tuple[list[str], str]:
     spec.loader.exec_module(mod)
     try:
         warns = mod.stale_entries(repo_root)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return [f"stale-workaround: cannot read watched-issues.json: {exc}"], ""
     return [f"stale-workaround: {w}" for w in warns], "no watched workaround is stale"
 

@@ -41,7 +41,10 @@ def load(repo_root: Path) -> dict[str, Any]:
 
 def pin_has_fix(pinned: str | None, fixed_in: str | None) -> bool:
     p, f = _ver(pinned), _ver(fixed_in)
-    return p is not None and f is not None and p >= f
+    if p is None or f is None:
+        return False
+    n = max(len(p), len(f))
+    return p + (0,) * (n - len(p)) >= f + (0,) * (n - len(f))
 
 
 def stale_entries(repo_root: Path) -> list[str]:
@@ -55,6 +58,14 @@ def stale_entries(repo_root: Path) -> list[str]:
                     f"{e['id']} ({ref}): workaround path {w['path']} no longer exists; update the entry"
                 )
         pinned = pinned_version(repo_root, e.get("pin"))
+        if e.get("pin") and pinned is None:
+            out.append(
+                f"{e['id']} ({ref}): pin {e['pin']['path']} no longer matches its regex; fix the entry"
+            )
+        elif e["state"] == "shipped_in_release" and not e.get("pin"):
+            out.append(
+                f"{e['id']} ({ref}): fix shipped in {e.get('fixed_in')} and the entry has no pin; check the release in use, then remove the workaround or add a pin"
+            )
         if e["state"] == "ready_to_apply" or pin_has_fix(pinned, e.get("fixed_in")):
             paths = ", ".join(w["path"] for w in e["workarounds"])
             out.append(
@@ -128,6 +139,11 @@ def main(argv: list[str] | None = None) -> int:
             failed = True
             continue
         pinned = pinned_version(root, e.get("pin"))
+        if e.get("pin") and pinned is None:
+            sys.stderr.write(
+                f"deps:watch: {e['id']}: pin {e['pin']['path']} unreadable\n"
+            )
+            failed = True
         rows.append(
             {
                 "id": e["id"],
