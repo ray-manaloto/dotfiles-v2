@@ -476,3 +476,14 @@ def test_hk_pkl_pins_codex_hooks_live_step() -> None:
     text = (Path(__file__).resolve().parents[1] / "hk.pkl").read_text()
     assert text.count("codex-hooks-live") >= 2  # fastSteps entry + prePushExcluded
     assert "codex-hook-probe" in text  # post-merge step
+
+
+def test_record_trust_change_never_moves_cutoff_backwards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    record_trust_change("later command", now_ns=2_000_000_000_000)
+    record_trust_change("earlier command finishing last", now_ns=1_000_000_000_000)
+    assert read_trust_changed_ns() == 2_000_000_000_000
+    record_trust_change("newer", now_ns=3_000_000_000_000)
+    assert read_trust_changed_ns() == 3_000_000_000_000

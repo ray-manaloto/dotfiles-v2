@@ -10,6 +10,7 @@ that started before that moment.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
@@ -85,19 +86,31 @@ def trust_changed_path() -> Path:
 
 
 def record_trust_change(reason: str, *, now_ns: int | None = None) -> None:
-    """Persist the moment hook trust changed so running sessions can be flagged stale."""
+    """Persist the moment hook trust changed so running sessions can be flagged stale.
+
+    The stored cutoff only moves forward: overlapping trust-changing commands run
+    the read-compare-replace under an exclusive lock and keep the later timestamp,
+    so an earlier command finishing last cannot hide sessions from the restart list.
+    """
     ns = now_ns if now_ns is not None else time.time_ns()
     path = trust_changed_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"trust_changed_at_ns": ns, "reason": reason}
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".trust-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(payload) + "\n")
-        os.replace(tmp_name, path)
-    except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
+    with open(path.parent / ".trust-changed.lock", "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        stored = read_trust_changed_ns()
+        if stored is not None and stored >= ns:
+            return
+        payload = {"trust_changed_at_ns": ns, "reason": reason}
+        fd, tmp_name = tempfile.mkstemp(
+            dir=path.parent, prefix=".trust-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload) + "\n")
+            os.replace(tmp_name, path)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
 
 
 def read_trust_changed_ns() -> int | None:
