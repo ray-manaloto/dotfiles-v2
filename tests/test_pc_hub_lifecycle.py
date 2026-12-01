@@ -502,3 +502,19 @@ def test_hub_up_never_names_telemetry_services_in_either_mode() -> None:
         "valkey",
         "searxng",
     }
+
+
+def test_hub_up_compose_targets_the_release_dir_and_drift_hash_is_one_flag_value() -> (
+    None
+):
+    """The `stack` symlink hides release changes from compose; `--hash` takes one comma-separated value."""
+    up = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
+    for ln in up.splitlines():
+        if "docker compose" in ln and "ssh" in ln:
+            assert "${stack_dir}/compose.yaml" not in ln
+    assert "--hash='otelcol,lgtm,telemetry-gate'" in up
+    assert "--hash otelcol" not in up
+    tele = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")
+    for ln in tele.splitlines():
+        if "docker compose" in ln:
+            assert "-f '${stack_dir}/compose.yaml'" not in ln

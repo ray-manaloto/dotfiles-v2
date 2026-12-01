@@ -99,6 +99,6 @@ remote_lifecycle activate-b2 "${state_dir}" "${caddy_port}"
 
 # A rotated Doppler value reaches the running services only through a restart (the guard and wrapper read
 # the files at start); .rotated is set by the fetch above only when a value actually changed.
-ssh -o BatchMode=yes "${host}" "if [ -e '${secrets_dir}/.rotated' ]; then COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' run --rm telemetry-guard && COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' restart lgtm otelcol && rm -f '${secrets_dir}/.rotated'; fi"
+ssh -o BatchMode=yes "${host}" "if [ -e '${secrets_dir}/.rotated' ]; then COMPOSE_PROFILES=telemetry docker compose -f \"\$(readlink -f '${stack_dir}')/compose.yaml\" --env-file '${state_dir}/.env' run --rm telemetry-guard && COMPOSE_PROFILES=telemetry docker compose -f \"\$(readlink -f '${stack_dir}')/compose.yaml\" --env-file '${state_dir}/.env' restart lgtm otelcol && rm -f '${secrets_dir}/.rotated'; fi"
 
 printf 'hub:telemetry: B2 active on %s. Verify: mise run hub:doctor --expect b2\n' "${host}"

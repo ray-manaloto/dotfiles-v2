@@ -513,3 +513,15 @@ def test_stage_uses_the_candidate_env_file_not_the_live_one(tmp_path: Path) -> N
     lc.stage_release(state, incoming, manifest, runner, IMAGES, env_file=candidate)
     assert seen and set(seen) == {str(candidate)}
     assert not (state / ".env").exists()
+
+
+def test_compose_argv_uses_the_resolved_release_not_the_stack_symlink(
+    tmp_path: Path,
+) -> None:
+    ctx, _host = _ctx(tmp_path)
+    stack = ctx.state_dir / "stack"
+    assert stack.is_symlink()
+    rel = stack.resolve()
+    argv = ctx.compose("up", "-d", "lgtm")
+    assert str(rel.resolve() / "compose.yaml") in argv
+    assert str(stack / "compose.yaml") not in argv

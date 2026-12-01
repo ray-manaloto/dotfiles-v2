@@ -288,7 +288,9 @@ class Ctx:
             "docker",
             "compose",
             "-f",
-            str(self.stack / "compose.yaml"),
+            # Resolved release directory, not the `stack` symlink: bind-mount sources then change with the
+            # release, so compose recreates services whose mounted files differ.
+            str(self.stack.resolve() / "compose.yaml"),
             "--env-file",
             str(self.state_dir / ".env"),
             *args,

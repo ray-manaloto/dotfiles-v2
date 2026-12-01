@@ -87,7 +87,6 @@ fi
 
 state_dir="${remote_home}/.local/state/pc-hub"
 run_id="$$-$(date +%s)"
-stack_dir="${state_dir}/stack"
 
 ssh -o BatchMode=yes "${host}" "mkdir -p '${state_dir}/releases' '${state_dir}/caddy' '${state_dir}/lgtm_data' '${state_dir}/beszel_data' '${state_dir}/beszel_agent_data' '${remote_home}/.config/board' '${remote_home}/.config/agentsview' '${remote_home}/.local/bin' '${remote_home}/.agentsview' && chmod 0700 '${state_dir}' '${remote_home}/.config/board' '${remote_home}/.config/agentsview'"
 
@@ -301,14 +300,17 @@ REMOTE_BINS
 switch_out="$(remote_lifecycle switch "${state_dir}" "${release_id}")"
 previous_release="$(printf '%s' "${switch_out}" | jq -r '.previous // empty' | sed 's|.*/||')"
 up_rc=0
-ssh -o BatchMode=yes "${host}" "flock -w 600 '${state_dir}/deploy.lock' docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d ${core_services}" || up_rc=$?
+# Compose is pointed at the resolved release directory (not the `stack` symlink) so every mounted file's source
+# path changes with the release and compose recreates the services that mount changed files.
+release_dir="${state_dir}/releases/${release_id}"
+ssh -o BatchMode=yes "${host}" "flock -w 600 '${state_dir}/deploy.lock' docker compose -f '${release_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d ${core_services}" || up_rc=$?
 if ((up_rc != 0)); then
 	restored="no previous release to restore"
 	if [[ -n ${previous_release} ]]; then
 		restored="could not restore release ${previous_release}"
 		if remote_lifecycle switch "${state_dir}" "${previous_release}" >/dev/null; then
 			# Converge the containers back onto the previous release too (a failed `up` can leave a mix).
-			if ssh -o BatchMode=yes "${host}" "flock -w 600 '${state_dir}/deploy.lock' docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' up -d ${core_services}"; then
+			if ssh -o BatchMode=yes "${host}" "flock -w 600 '${state_dir}/deploy.lock' docker compose -f '${state_dir}/releases/${previous_release}/compose.yaml' --env-file '${state_dir}/.env' up -d ${core_services}"; then
 				restored="previous release ${previous_release} restored and re-applied"
 			else
 				restored="stack points at ${previous_release} but re-applying it failed; run hub:up again"
@@ -321,7 +323,7 @@ fi
 # B2 drift warning (warn only): a running telemetry container whose compose config hash differs from the active
 # release means its definition changed on disk but was not deployed; the ordered path is hub:telemetry --mode b2.
 if [[ ${mode} == "b2" ]]; then
-	drift="$(ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES=telemetry docker compose -f '${stack_dir}/compose.yaml' --env-file '${state_dir}/.env' config --hash otelcol lgtm telemetry-gate 2>/dev/null | while read -r svc hash; do cur=\$(docker inspect -f '{{index .Config.Labels \"com.docker.compose.config-hash\"}}' \"pc-hub-\${svc}\" 2>/dev/null || true); [ \"\${cur}\" = \"\${hash}\" ] || printf '%s ' \"\${svc}\"; done" || true)"
+	drift="$(ssh -o BatchMode=yes "${host}" "COMPOSE_PROFILES=telemetry docker compose -f '${release_dir}/compose.yaml' --env-file '${state_dir}/.env' config --hash='otelcol,lgtm,telemetry-gate' 2>/dev/null | while read -r svc hash; do cur=\$(docker inspect -f '{{index .Config.Labels \"com.docker.compose.config-hash\"}}' \"pc-hub-\${svc}\" 2>/dev/null || true); [ \"\${cur}\" = \"\${hash}\" ] || printf '%s ' \"\${svc}\"; done" || true)"
 	if [[ -n ${drift} ]]; then
 		echo "hub:up: WARNING: running telemetry services differ from the active release (${drift}); hub:up does not touch them. Deploy with: mise run hub:telemetry --mode b2" >&2
 	fi
