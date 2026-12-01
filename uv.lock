@@ -291,7 +291,7 @@ wheels = [
 
 [[package]]
 name = "datamodel-code-generator"
-version = "0.104.0"
+version = "0.106.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "argcomplete" },
@@ -304,9 +304,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ea/91/d3504871b7fdbb7e5be2c1701e97f209cd18ab3fb2f0f10e70461ca4a009/datamodel_code_generator-0.104.0.tar.gz", hash = "sha256:74616eb1a6625c90ec1f6830f9a7a711706e9349c57c3955a8c26ad43d8643b2", size = 13865036, upload-time = "2026-11-27T19:17:32.509Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/68/49/76b491cedba749478768787dcf0385bc295c6f94791972c185fcb1cd6dc2/datamodel_code_generator-0.106.0.tar.gz", hash = "sha256:1e96cdd74bef75562d063a8a06b363cc1bf04817ce89edec9eb3d980fdc50e63", size = 14578587, upload-time = "2026-11-30T05:51:10.602Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/50/b4/327d24246fd1405a5b8ce590d57a9f3abe45a40ba0c67742f5cbca15c45b/datamodel_code_generator-0.104.0-py3-none-any.whl", hash = "sha256:380809c4a5e031ab9a1acfa886cfc4177caba3309f18350f4cf5ea1e0939981c", size = 2657506, upload-time = "2026-11-27T19:17:30.198Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/d6/16c3d2fb0e3dc3cc5a35c49dfac1e2dafee453dd86a9b4144bea117222ec/datamodel_code_generator-0.106.0-py3-none-any.whl", hash = "sha256:047884e1b7945a9f146937ddb12cd81acef100c511e9421c8c468d91029cd142", size = 2684055, upload-time = "2026-11-30T05:51:08.435Z" },
 ]
 
 [package.optional-dependencies]
@@ -385,7 +385,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "datamodel-code-generator", extras = ["ruff"], specifier = "==0.104.0" },
+    { name = "datamodel-code-generator", extras = ["ruff"], specifier = "==0.106.0" },
     { name = "dirty-equals", specifier = "==0.11.0" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "pytest-cov", specifier = "==7.1.0" },
@@ -394,7 +394,7 @@ dev = [
     { name = "ty", specifier = "==0.0.115" },
 ]
 lint = [
-    { name = "datamodel-code-generator", extras = ["ruff"], specifier = "==0.104.0" },
+    { name = "datamodel-code-generator", extras = ["ruff"], specifier = "==0.106.0" },
     { name = "ruff", specifier = "==0.17.6" },
     { name = "ty", specifier = "==0.0.115" },
 ]
