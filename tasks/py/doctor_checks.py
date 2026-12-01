@@ -5673,10 +5673,49 @@ def _live_statements(text: str) -> list[str]:
     return statements
 
 
+_WRAPPER_WORDS = frozenset(
+    {
+        "if",
+        "then",
+        "elif",
+        "else",
+        "while",
+        "until",
+        "do",
+        "!",
+        "{",
+        "(",
+        "sudo",
+        "time",
+        "command",
+        "exec",
+        "env",
+    }
+)
+_STATUS_TOOLS = frozenset({"mise", "pitchfork"})
+
+
+def _command_tail(statement: str) -> str:
+    """The statement from its command word on (leading `if`/`!`/`sudo`/`VAR=x` words dropped), or "" unless that command is mise or pitchfork."""
+    words = statement.split()
+    while words and (words[0] in _WRAPPER_WORDS or re.fullmatch(r"\w+=\S*", words[0])):
+        words.pop(0)
+    if not words or words[0].rsplit("/", 1)[-1] not in _STATUS_TOOLS:
+        return ""
+    return " ".join(words)
+
+
 def _probe_queries_status(text: str, pattern: str) -> bool:
-    """True when one live statement of `text` matches the kind's status-call `pattern` (an `apply` or another kind's call does not)."""
+    """True when a live statement of `text` runs mise/pitchfork in command position with the kind's status-call `pattern`.
+
+    An `apply` call, another kind's call, or the words as arguments to another command (`test mise bootstrap ...`) do not count.
+    """
     regex = re.compile(pattern)
-    return any(regex.search(statement) for statement in _live_statements(text))
+    return any(
+        regex.search(tail)
+        for tail in map(_command_tail, _live_statements(text))
+        if tail
+    )
 
 
 def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:

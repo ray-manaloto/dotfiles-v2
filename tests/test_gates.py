@@ -4112,7 +4112,9 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
     repo = Path(__file__).resolve().parents[1]
     # The only real gap: pitchfork has no fail-closed status probe yet (host:prune swallows errors).
     real = doc_mod.check_native_status_coverage(repo)[0]
-    assert [w.split("`")[1] for w in real] == ["pitchfork"]
+    assert {w.split("`")[1] for w in real} <= {
+        "pitchfork"
+    }  # a future pitchfork probe may clear it
 
     mise_dir = tmp_path / "unix/home/.config/mise"
     mise_dir.mkdir(parents=True)
@@ -4169,6 +4171,10 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
         "cat <<EOF\nmise bootstrap macos launchd-agents status\nEOF\n",
         'parts=("macos launchd-agents")\nmise bootstrap "${w[@]}" status\n',
         "mise bootstrap macos launchd-agents apply --yes --status\n",
+        # the words are only arguments to another command
+        "test mise bootstrap macos launchd-agents status\n",
+        "grep -q x mise bootstrap macos launchd-agents status\n",
+        "xargs echo mise bootstrap macos launchd-agents status\n",
     ):
         host.write_text(text)
         warns, _ = doc_mod.check_native_status_coverage(tmp_path)
@@ -4176,6 +4182,8 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
     for text in (
         "mise bootstrap macos launchd-agents status --missing\n",
         "mise -C ~ bootstrap macos \\\n  launchd-agents status\n",
+        "if ! mise bootstrap macos launchd-agents status; then exit 1; fi\n",
+        "FOO=1 /usr/local/bin/mise -C ~ bootstrap macos launchd-agents status\n",
         "set -e; mise bootstrap macos launchd-agents apply --yes; mise bootstrap macos launchd-agents status\n",
         "ssh h bash -s <<'EOF'\n\tmise bootstrap macos launchd-agents status\nEOF\n",
     ):
