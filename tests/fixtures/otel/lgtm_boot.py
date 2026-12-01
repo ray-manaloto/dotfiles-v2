@@ -869,7 +869,10 @@ def run() -> dict:
 
 
 def main() -> int:
-    report = run()
+    try:
+        report = run()
+    except Exception as exc:  # a crash must still leave a report for the CI log
+        report = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
     sys.stdout.write(json.dumps(report, indent=1, sort_keys=True) + "\n")
     return 0 if report.get("ok") else 1
 

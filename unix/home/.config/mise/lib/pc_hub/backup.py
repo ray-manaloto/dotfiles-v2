@@ -419,6 +419,10 @@ def prune(backup_dir: Path, keep: int, protect: str | None = None) -> list[str]:
         (backup_dir / (name + ".sha256")).unlink(missing_ok=True)
     for stale in backup_dir.glob("*.part"):  # left by a SIGKILLed backup
         stale.unlink(missing_ok=True)
+    for stale_copy in backup_dir.glob(
+        ".restore-*"
+    ):  # private copies left by a SIGKILLed restore
+        shutil.rmtree(stale_copy, ignore_errors=True)
     return removed
 
 

@@ -500,7 +500,9 @@ def _grafana_api_functions(script: str) -> str:
     return "".join(blocks)
 
 
-def run_grafana_api(script: str, tmp_path: Path, codes: list[str]) -> tuple[str, int]:
+def run_grafana_api(
+    script: str, tmp_path: Path, codes: list[str], method: str = "GET"
+) -> tuple[str, int]:
     """Run grafana_api against a stub curl that answers `codes` in order (the last one repeats)."""
     stub = tmp_path / "bin"
     stub.mkdir()
@@ -522,7 +524,7 @@ def run_grafana_api(script: str, tmp_path: Path, codes: list[str]) -> tuple[str,
         + "-a-"
         + 'placeholder"\n'
         + _grafana_api_functions(script)
-        + 'code=$(grafana_api GET /api/health 2>/dev/null)\nprintf %s "${code}"\n'
+        + f'code=$(grafana_api {method} /api/health 2>/dev/null)\nprintf %s "${{code}}"\n'
     )
     run = subprocess.run(
         ["bash", "-c", program],
@@ -587,3 +589,10 @@ def test_create_archive_never_writes_through_a_planted_part_path(
     bk.create_archive(FakeEngine(), state, archive)
     assert victim.read_text(encoding="utf-8") == "keep"
     assert bk.verify_archive(archive)
+
+
+def test_grafana_api_never_retries_a_post(tmp_path: Path) -> None:
+    out, calls = run_grafana_api(
+        ENTRYPOINT.read_text(), tmp_path, ["500", "200"], method="POST"
+    )
+    assert (out, calls) == ("500", 1)
