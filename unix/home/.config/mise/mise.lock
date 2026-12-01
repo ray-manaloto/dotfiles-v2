@@ -1388,26 +1388,26 @@ url_api = "https://api.github.com/repos/tombi-toml/tombi/releases/assets/7556263
 provenance = "github-attestations"
 
 [[tools.ty]]
-version = "0.0.112"
+version = "0.0.115"
 backend = "aqua:astral-sh/ty"
-specifiers = ["0.0.112"]
+specifiers = ["0.0.115"]
 
 [tools.ty."platforms.linux-arm64"]
-checksum = "sha256:ebf30609c29fdf1198fe86b99206ca1c469c3fbe17e1e42f06ddc2d77f7824eb"
-url = "https://github.com/astral-sh/ty/releases/download/0.0.112/ty-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/796733152"
+checksum = "sha256:a44f9340fe30a936e592b59a796c055fc3d73185aae873a3d3781efb95316b51"
+url = "https://github.com/astral-sh/ty/releases/download/0.0.115/ty-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/814162009"
 provenance = "github-attestations"
 
 [tools.ty."platforms.linux-x64"]
-checksum = "sha256:660b429933023f19f3c02516e58efbcc81745702a235a209030318e0629eaa25"
-url = "https://github.com/astral-sh/ty/releases/download/0.0.112/ty-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/796733514"
+checksum = "sha256:55fcdbfce635c78bf0a26e3b1a91aae449cbb2fb69f42d795cefa5cf0ae71cd3"
+url = "https://github.com/astral-sh/ty/releases/download/0.0.115/ty-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/814162304"
 provenance = "github-attestations"
 
 [tools.ty."platforms.macos-arm64"]
-checksum = "sha256:f41132683a2ed9f05af9b8863578768e1aec2f57a61eb966aa48fb56b940634c"
-url = "https://github.com/astral-sh/ty/releases/download/0.0.112/ty-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/796733066"
+checksum = "sha256:f079c77308f52972380c5dced1acf0b3b8d4dcd258c5b51d1fd6711c4b1524f2"
+url = "https://github.com/astral-sh/ty/releases/download/0.0.115/ty-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/814161934"
 provenance = "github-attestations"
 
 [[tools.typos]]
