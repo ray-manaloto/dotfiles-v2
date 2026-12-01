@@ -99,7 +99,7 @@ def newest_ancestor(
     root: Path,
     receipts: dict[str, dict[str, Any]],
     head: str,
-    base: str,
+    base: str | None,
     want_verified: bool,
 ) -> dict[str, Any] | None:
     """The newest receipt for one of THIS branch's own commits, recorded under THIS worktree's PLAN_ID.
@@ -110,7 +110,7 @@ def newest_ancestor(
     """
     best: dict[str, Any] | None = None
     plan_id = worktree_plan_id(root)
-    rc, out = _git(root, "rev-list", f"{base}..{head}")
+    rc, out = _git(root, "rev-list", f"{base}..{head}" if base else head)
     if rc:
         return None
     own = set(out.split())
@@ -148,7 +148,7 @@ def _clean_main_merge(root: Path, merge: str, base: str | None) -> bool:
 
 
 def unreviewed_commits(
-    root: Path, reviewed: str, head: str, base: str = "origin/main"
+    root: Path, reviewed: str, head: str, base: str | None = "origin/main"
 ) -> list[str]:
     """Commits on HEAD's first-parent chain after `reviewed` that are not a clean merge of origin/main.
 
@@ -261,14 +261,14 @@ def push_would_pass(root: Path, branch: str, head: str, base: str) -> bool:
 
 
 def check_stale(
-    root: Path, common_dir: Path, head: str, branch: str, base: str
+    root: Path, common_dir: Path, head: str, branch: str, base: str | None
 ) -> list[str]:
     receipts = load_receipts(common_dir)
     cur = receipts.get(head)
     cur_ok = bool(cur) and isinstance(cur.get("review_report"), dict)  # type: ignore[union-attr]
     if cur_ok and _verified(cur):  # type: ignore[arg-type]
         return []
-    if push_would_pass(root, branch, head, base):
+    if push_would_pass(root, branch, head, base or "refs/remotes/origin/main"):
         return []
     if not cur_ok:
         s1 = newest_ancestor(root, receipts, head, base, want_verified=False)
@@ -276,7 +276,9 @@ def check_stale(
             return []  # nothing recorded on this lineage: the pre-push step reports it
         delta = unreviewed_commits(root, s1["commit_sha"], head, base)
         if delta:
-            return fresh_review_lines(head, s1["commit_sha"], delta, base)
+            return fresh_review_lines(
+                head, s1["commit_sha"], delta, base or "origin/main"
+            )
         s2 = newest_ancestor(root, receipts, head, base, want_verified=True) or s1
         cmds = reuse_commands(head, s1, s2)
         what = f"The Stage 1 receipt was recorded for {s1['commit_sha'][:7]}, an ancestor of HEAD {head[:7]} (not HEAD itself)"
@@ -287,7 +289,7 @@ def check_stale(
         cmds = [c for c in reuse_commands(head, None, s2) if c.startswith("3.")]
         what = f"HEAD {head[:7]} has a Stage 1 receipt but its Stage 2 receipt was recorded for ancestor {s2['commit_sha'][:7]}"
     return [
-        f"{what}. This is normal right after `git merge {base}`: receipts bind one exact sha, "
+        f"{what}. This is normal right after `git merge {base or 'origin/main'}`: receipts bind one exact sha, "
         "so re-record them for HEAD (the merge stays; never rebase). Run, in order:",
         *["   " + c for c in cmds],
     ]
@@ -364,7 +366,9 @@ def errors_table_rows(text: str) -> int | None:
     return rows
 
 
-def check_errors_table(root: Path, common_dir: Path, head: str, base: str) -> list[str]:
+def check_errors_table(
+    root: Path, common_dir: Path, head: str, base: str | None
+) -> list[str]:
     entry = load_receipts(common_dir).get(head)
     report = entry.get("review_report") if entry else None
     if not isinstance(report, dict) or not report.get("path"):
@@ -375,10 +379,12 @@ def check_errors_table(root: Path, common_dir: Path, head: str, base: str) -> li
     except OSError:
         return []
     found = blocking_findings(block)
-    rc, count = _git(root, "rev-list", "--count", "--no-merges", f"{base}..{head}")
-    if rc or not count.isdigit():
-        return [f"cannot count commits relative to {base}"]
-    fixes = max(int(count) - 1, 0)
+    fixes = 0
+    if base:
+        rc, count = _git(root, "rev-list", "--count", "--no-merges", f"{base}..{head}")
+        if rc or not count.isdigit():
+            return [f"cannot count commits relative to {base}"]
+        fixes = max(int(count) - 1, 0)
     reasons: list[str] = []
     if found:
         reasons.append(
@@ -441,9 +447,11 @@ def main() -> int:
         ):
             break
     else:
-        parser.error(
-            "expected an existing remote-tracking base distinct from the current branch"
-        )
+        if args.base is not None:
+            parser.error(
+                "expected an existing remote-tracking base distinct from the current branch"
+            )
+        base = None
     problems = check_stale(root, Path(common), head, branch, base)
     if not problems:
         problems = check_errors_table(root, Path(common), head, base)

@@ -38,6 +38,8 @@ if [[ -n ${usage_base:-} ]]; then
 	args+=("${base_args[@]}")
 fi
 export DOTFILES_PR_BASE="${usage_base:-main}"
+# Nested mise tasks parse their own flags, including unrelated --base options.
+unset usage_base
 [[ -n ${usage_title:-} ]] && args+=(--title "${usage_title}")
 [[ -n ${usage_body_file:-} ]] && args+=(--body-file "${usage_body_file}")
 if [[ ${usage_skip_local_gates:-false} == "true" || ${usage_skip_local_gates:-} == "1" ]]; then

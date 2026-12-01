@@ -4147,7 +4147,8 @@ def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
         f"""#!/bin/sh
 case "$*" in
   "pr ship --help") printf 'OPTIONS:\\n  --max-waits INT\\n{flag_line}' ;;
-  "pr ship"*) printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
+  "pr ship"*) test -z "${{usage_base:-}}" || exit 8
+    printf '%s\\n' "$*" > "{tmp_path}/argv.txt" ;;
   *) exit 9 ;;
 esac
 """,
@@ -4158,10 +4159,14 @@ esac
 
 
 @pytest.mark.parametrize(
-    ("usage_head_wait", "expected"),
-    [(None, "--head-wait 300"), ("45", "--head-wait 45")],
+    ("usage_head_wait", "base", "expected"),
+    [
+        (None, None, "--head-wait 300"),
+        ("45", None, "--head-wait 45"),
+        (None, "wt/parent", "--base wt/parent"),
+    ],
 )
-def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None:
+def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -> None:
     """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
     cmd, env = _pr_ship_sandbox(tmp_path, "")
     fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
@@ -4169,6 +4174,13 @@ def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, expected) -> None
     env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     if usage_head_wait is not None:
         env["usage_head_wait"] = usage_head_wait
+    if base:
+        subprocess.run(
+            ["git", "update-ref", f"refs/remotes/origin/{base}", "HEAD"],
+            cwd=env["_WORK"],
+            check=True,
+        )
+        env["usage_base"] = base
     proc = subprocess.run(
         cmd,
         cwd=env["_WORK"],
