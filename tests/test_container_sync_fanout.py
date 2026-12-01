@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,8 @@ import time
 from pathlib import Path
 
 import pytest
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")  # CI=true makes mise color its labels
 
 REPO = Path(__file__).resolve().parents[1]
 SYNC = REPO / "tasks/container/sync"
@@ -238,7 +241,7 @@ def test_each_targets_output_stays_grouped_in_label_order(rig: Rig) -> None:
     assert p.returncode == 0, merged
     lines = [
         ln
-        for ln in merged.splitlines()
+        for ln in _ANSI.sub("", merged).splitlines()
         if ln.startswith("[container:sync --target")
         and ("stdout-" in ln or "stderr-" in ln)
     ]
