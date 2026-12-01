@@ -287,6 +287,10 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
         step_timeout = float(
             os.environ.get("DOTFILES_LOCKSTEP_STEP_TIMEOUT", STEP_TIMEOUT_S)
         )
+        if (
+            not 0 < step_timeout < float("inf")
+        ):  # nan, inf, zero and negatives never bound a hung step
+            step_timeout = float(STEP_TIMEOUT_S)
     except ValueError:
         step_timeout = float(STEP_TIMEOUT_S)
     try:
@@ -872,8 +876,10 @@ def cmd_runner(args: argparse.Namespace) -> int:
     if (
         claimed_path().exists() and not dirty_path().exists()
     ):  # a previous runner died mid-run: redo it
+        # os.link fails when a newer trigger already wrote `dirty`, so recovery never overwrites it.
         with contextlib.suppress(OSError):
-            os.replace(claimed_path(), dirty_path())
+            os.link(claimed_path(), dirty_path())
+            claimed_path().unlink(missing_ok=True)
     while True:
         while claim_dirty():
             try:

@@ -558,3 +558,28 @@ def test_main_moving_during_the_run_is_recorded_as_synced_unverified(lk: Env) ->
         lk.state / "dotfiles-v2/lockstep/dirty"
     ).exists()  # the runner will CI-gate the newer tip
     assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+
+
+def test_a_non_finite_step_timeout_falls_back_to_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_under_test", LOCKSTEP)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    seen: list[float | None] = []
+
+    class FakeProc:
+        pid = 1
+
+        def wait(self, timeout: float | None = None) -> int:
+            seen.append(timeout)
+            return 0
+
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **k: FakeProc())
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STEP_TIMEOUT", "inf")
+    with (tmp_path / "log").open("w") as log:
+        assert mod.run_step(["true"], log, tmp_path) == 0
+    assert seen and seen[0] == float(mod.STEP_TIMEOUT_S)
