@@ -2,25 +2,6 @@
   "$schema": "../../../../../schemas/watched_issues.schema.json",
   "entries": [
     {
-      "id": "mise-http-618",
-      "upstream": { "repo": "jdx/mise", "number": 16284 },
-      "fix_pr": 16283,
-      "state": "closed_unreleased",
-      "fixed_in": null,
-      "verified_pin": null,
-      "pin": { "path": "docker/ubuntu/Dockerfile", "regex": "^FROM ghcr\\.io/jdx/mise:([0-9.]+)@" },
-      "workarounds": [
-        {
-          "path": "unix/home/.config/mise/lib/retry-on-download-mismatch.sh",
-          "note": "retries downloads that GitHub answers with status 618 (jwt-expired checksum glitch)"
-        },
-        {
-          "path": "tests/test_retry_on_download_mismatch.py",
-          "note": "covers the retry wrapper"
-        }
-      ]
-    },
-    {
       "id": "renovate-deb-sha512",
       "upstream": { "repo": "renovatebot/renovate", "number": 48216 },
       "state": "open",

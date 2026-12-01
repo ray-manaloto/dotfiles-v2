@@ -1,4 +1,4 @@
-FROM ghcr.io/jdx/mise:2026.11.16@sha256:73f5e8ef98aa76ca8442309cbb301100372d9f187c3643a737138ca8601dfacf AS mise
+FROM ghcr.io/jdx/mise:2026.12.0@sha256:ba22384217d0fd1272aa780aa2b227fb5d08478b1cdf3e9bc4a6558cd4fc3263 AS mise
 
 # Pre-extract clangd + LLVM resource headers from the pinned LLVM release tarball until
 # apt.llvm.org opens a Ubuntu 26.10 (stonking) suite without resolute libabsl skew.
@@ -128,7 +128,7 @@ RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,ui
     && find /tmp/phase1b/locks -type f -exec chmod 0644 {} + \
     && chmod +x /tmp/phase1b/tasks/bootstrap/* \
     && export MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b \
-    && bash /tmp/phase1b/lib/retry-on-download-mismatch.sh mise -E container,linux install --locked \
+    && mise -E container,linux install --locked \
     && mise -E container,linux run bootstrap \
     && ln -s "${DOTFILES_V2_ROOT}/unix/home/.config/mise" /home/dev/.config/mise \
     && rm -rf /tmp/phase1b

@@ -21,12 +21,12 @@ enforced by an `hk` step or a `mise` doctor check.
   must run `mac` and `pc` (and `vm` where applicable) concurrently whenever
   possible with per-target log buffering and fail-closed exit aggregation.
 - **Option A `mise bootstrap` architecture:**
-  - `docker/ubuntu/Dockerfile` copies `mise 2026.11.16` from digest-pinned
-    multi-arch `ghcr.io/jdx/mise:2026.11.16@sha256:73f5e8ef98aa76ca8442309cbb301100372d9f187c3643a737138ca8601dfacf`
+  - `docker/ubuntu/Dockerfile` copies `mise 2026.12.0` from digest-pinned
+    multi-arch `ghcr.io/jdx/mise:2026.12.0@sha256:ba22384217d0fd1272aa780aa2b227fb5d08478b1cdf3e9bc4a6558cd4fc3263`
     (official `mise` Docker cookbook pattern), then runs a 2-phase
     `mise bootstrap` with BuildKit `apt` / `downloads-cas` (`download_cache = true`,
     `10GiB`) caches and optional `acu-trial` `ubuntu-cache` (`DOTFILES_APT_CACHE`,
-    auto-probed on `pc:3142` via `/healthz`). `tasks/vm/up` installs `mise 2026.11.16`
+    auto-probed on `pc:3142` via `/healthz`). `tasks/vm/up` installs `mise 2026.12.0`
     on macOS via pinned `packslip v1.11.5` (`packslip install --pin ps1_nlhmwtfeufglxv5myvwvronk7a`,
     retiring the `v1.11.4` `#346` workaround fixed by `PR #347`).
   - Phase 1a (`root`) runs `container-prune-ubuntu` (removes stock `ubuntu`
