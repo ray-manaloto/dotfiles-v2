@@ -204,6 +204,75 @@ the stack owner, verify each parent and re-ship the standalone PRs if the gate r
 Serialize PR retargeting with finish. GitHub's single-PR merge checks the expected head atomically. Finish also
 re-reads the base immediately before the request, but GitHub offers no atomic expected-base condition.
 
+## Shared gate slots
+
+Heavy gates (`hk check --all`, `py:test`, `mise doctor project`, `pr:ship`, `pr:finish`) share the host with every other
+agent, so each runs while holding one of three lanes: `mise run gate:slot [--timeout N] [--label X] -- <cmd> [args...]`.
+Do not write per-agent wrapper scripts. `gate:slot` is a thin facade (`tasks/gate/slot` maps the flags,
+`tasks/py/gate_slot.py` does the work) over an inherited kernel `flock`, the building block the research chose over
+home-built mkdir slots, `heavy`, `nlock`, `pueue` and mise lock pools (all of which admit a replacement while an orphaned
+gate still runs after their launcher dies).
+
+- **Lanes:** `s1.lock`, `s2.lock`, `s3.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
+  checkout). The default dir is never created by the task; an explicit `DOTFILES_GATE_SLOTS_DIR` is. Never unlink or
+  recreate a lock file: the lock lives on the inode. Tests use a temp dir.
+- **Admission:** try `s1` when the 1-minute load is below 60, `s2` below 30, `s3` below 20 (start thresholds, not
+  calibrated), each with `flock(LOCK_EX | LOCK_NB)`. After acquiring, the load is read again; a lane that is no longer
+  eligible is closed at once, so a waiter never holds an ineligible lane. A refusal closes the descriptor and retries
+  after `DOTFILES_GATE_POLL` seconds (default 10) with 50% jitter, until `--timeout` (exit 75, the command never runs).
+- **Hold:** the winner marks the descriptor inheritable and `exec`s the command, so no launcher stays alive and the gate
+  process itself owns the lock. The kernel frees the lane when the last process holding that open file description exits,
+  including after `SIGKILL`. There is no owner token, no pid check and no reaping. Killing the launcher while gate work
+  is still running keeps the lane busy for exactly as long as any inheriting descendant lives.
+- **Fail closed (exit 70):** an unreadable or non-finite load, a missing or inaccessible lock dir, or any open/flock error
+  other than "busy". A command that is not found exits 127 before taking a lane (a late exec failure: 127 not found, 126 not executable);
+  a usage error exits 64 and a timeout 75.
+- **Status:** `mise run gate:slot --status` takes no lane and writes nothing (it never creates the lock dir): each lane is probed with a non-blocking shared `flock`, so
+  busy/free is the kernel's answer. The one-line label in the lock file (pid, who, start time, command) is advisory: a busy
+  lane without one prints `held, owner unknown`, a label on a free lane is ignored, and holder pids come from `lsof` (`--status` says so when `lsof` is missing or fails). A probe holds a shared lock for microseconds, so a concurrent acquirer can see a free lane as busy once; it falls to the next lane or retries after the poll, never over-admits.
+- **Nested calls:** the outer holder exports `DOTFILES_GATE_HELD=<lane>:<fd>`. An inner `gate:slot` is admitted only when
+  that fd is open on the lane's lock inode (same device and inode) and a non-blocking `flock` on it succeeds, so it
+  really is the holder. An environment marker alone never admits a job; a stale marker is dropped and a lane is
+  acquired normally.
+- **Limits of the mechanism:** programs that close every extra descriptor (`close_fds=True` workers), detached or
+  daemonised children, proxy exits, VM resets and remote disconnects can end ownership early; a long-lived child that
+  inherits the descriptor can keep a lane busy longer than intended. One lock authority serves one physical host (the Mac
+  host outside Docker and Tart; `pc` around its own container gates). Keep coordination on that host, including for jobs
+  started elsewhere.
+
+### Measured on the Mac host (2026-12-01)
+
+- **`mise doctor project`, drained naturally:** the lane was free the moment the gate exited, also when doctor started its
+  own pitchfork supervisor (isolated `PITCHFORK_STATE_DIR`). The supervisor daemonises without the descriptor, so pitchfork
+  is not a lane holder and needs no exception. The unidentified post-doctor holder in the research kill trial was the
+  doctor's orphaned check subprocesses (for example `shipkit worktree audit --doctor`, which `lsof` showed holding the lane
+  for about one second after the doctor process was killed); that is the intended behaviour.
+- **Cancel drains the pytest family:** `SIGINT` and `SIGTERM` sent to the outer `mise run gate:slot -- mise run py:test`
+  (and `SIGINT` to its process group) ended the whole `uv run pytest -n auto` family; the lane freed at the moment the last
+  descriptor holder (`mise`, `uv`, the pytest controller) exited, never before, after 0.06 s to 7.7 s depending on how
+  long pytest took to unwind. Measured exception: xdist workers start with `close_fds=True`, so they do not hold the lane.
+  Their final exit came 0.16 to 0.17 s after the lane freed in two of three runs; a gate admitted in that window overlaps
+  dying workers that are already shutting down.
+
+### Cutover from the mkdir wrappers
+
+mkdir holders and flock holders cannot see each other, so there is no shared directory, symlink or hybrid period: a
+symlink at the old path would let both kinds take `s1` at once. Until the cutover, agents on the old wrapper use
+`~/dev/tmp/lead-2026-12-01-gate-slots`, and `~/dev/tmp/gate-slots` must stay absent. The lead (with the harness owner of
+the other wrappers) runs these steps after this task merges:
+
+1. **Qualify** in a scratch dir (`DOTFILES_GATE_SLOTS_DIR=<temp>`): `mise run gate:slot --status` and one real
+   `mise run gate:slot -- <gate>` per entry point.
+2. **Freeze** admission: tell every agent to start no new gate on the old wrapper.
+3. **Drain:** wait until every old slot directory is empty (`ls ~/dev/tmp/lead-2026-12-01-gate-slots/s*/owner` finds
+   nothing, and no gate process is left running).
+4. **Switch** one entry point at a time while frozen: create `~/dev/tmp/gate-slots`, then repoint the callers (agent
+   briefs and the `task-agent-brief` skill already use `mise run gate:slot`). Leave the old directory in place, unused.
+5. **Reopen** once, with one canary gate and `mise run gate:slot --status`, then announce.
+
+Rollback is the same sequence in reverse: freeze, drain `gate:slot --status` to all free, repoint to the old wrapper,
+reopen.
+
 ## Enforcement
 
 Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt guard ran only as an agy hook, and nothing
