@@ -4104,6 +4104,100 @@ def test_main_checkout_plan_pin_flags_missing_stale_and_landed(
     assert doc_mod.main(["main-checkout-plan-pin"]) == 0  # warn-only exit code
 
 
+def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A declared kind outside `mise bootstrap plan` warns until a probe and a doc row exist; the real repo is clean."""
+    doc_mod = _load_task_module("doctor_checks")
+    repo = Path(__file__).resolve().parents[1]
+    # The only real gap: pitchfork has no fail-closed status probe yet (host:prune swallows errors).
+    real = doc_mod.check_native_status_coverage(repo)[0]
+    assert {w.split("`")[1] for w in real} <= {
+        "pitchfork"
+    }  # a future pitchfork probe may clear it
+
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[bootstrap.services.a]\nbuiltin = "history-watch"\n'
+        '[bootstrap.macos.launchd.agents.fx]\nprogram = "/usr/bin/true"\n'
+        '[bootstrap.linux.systemd.units.fx]\nexec_start = "/usr/bin/true"\n'
+    )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/mise-services.md").write_text(
+        "| `user-service` |\n| `launchd-agent` |\n"
+    )
+    # Red: both uncovered kinds warn, the doc gap and the probe gap are reported, and the kinds in the plan are not.
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert [w.split("`")[1] for w in warns] == [
+        "launchd-agent",
+        "systemd-unit",
+        "systemd-unit",
+    ]
+    assert any("no row in the coverage table" in w for w in warns)
+    # Green: the probe task files exist and the doc names every declared kind.
+    for rel in (
+        "unix/home/.config/mise/tasks/host/services",
+        "tasks/pc/apply-system",
+    ):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("#!/usr/bin/env bash\n")
+    (tmp_path / "docs/mise-services.md").write_text(
+        "| `user-service` |\n| `launchd-agent` |\n| `systemd-unit` |\n"
+    )
+    assert doc_mod.check_native_status_coverage(tmp_path)[0] == []
+    # A malformed pitchfork config is reported, never read as "no daemons".
+    pf = tmp_path / "unix/home/.config/pitchfork/config.toml"
+    pf.parent.mkdir(parents=True)
+    pf.write_text("[daemons\n")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
+    pf.unlink()
+    # A missing probe task file warns for exactly its kind (the behaviour lives in test_native_status_probes.py).
+    host = tmp_path / "unix/home/.config/mise/tasks/host/services"
+    host.unlink()
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert [w.split("`")[1] for w in warns] == ["launchd-agent"]
+    host.write_text("#!/usr/bin/env bash\n")
+    # A wrong TOML type is reported as unreadable config, never read as "no kinds".
+    bad = mise_dir / "config.bad.toml"
+    for toml in (
+        "bootstrap = 1\n",
+        "[bootstrap]\nservices = 1\n",
+        "[bootstrap.macos]\nlaunchd = 1\n",
+        "[bootstrap.macos.launchd]\nagents = 1\n",
+        "[bootstrap.linux.systemd]\nunits = 'x'\n",
+    ):
+        bad.write_text(toml)
+        warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+        assert len(warns) == 1 and "config.bad.toml" in warns[0], toml
+    # Undecodable bytes warn instead of crashing, in every file the check reads.
+    bad.write_bytes(b"\xff\xfe")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "config.bad.toml" in warns[0]
+    bad.unlink()
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    pf.write_text("daemons = 1\n")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
+    pf.write_bytes(b"\xff\xfe")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert len(warns) == 1 and "pitchfork/config.toml" in warns[0]
+    pf.unlink()
+    doc_file = tmp_path / "docs/mise-services.md"
+    good_doc = doc_file.read_text()
+    doc_file.write_bytes(b"\xff\xfe")
+    warns, _ = doc_mod.check_native_status_coverage(tmp_path)
+    assert any("cannot read docs/mise-services.md" in w for w in warns)
+    doc_file.write_text(good_doc)
+    # A kind absent from the table is reported, never silently accepted.
+    warns, _ = doc_mod.check_native_status_coverage(
+        tmp_path, {"user-service": {"plan": True}}
+    )
+    assert len(warns) == 2 and all("not in SERVICE_KIND_COVERAGE" in w for w in warns)
+    assert doc_mod.main(["native-status-coverage"]) == 0  # warn-only exit code
+
+
 def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     tmp_path, monkeypatch
 ) -> None:
