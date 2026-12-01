@@ -24,6 +24,25 @@ listed at the end of this page.
 - **Idempotent:** a second apply of an unchanged declaration restarts nothing. Checked live on
   2026-11-28: the supervisor kept its PID across a re-apply.
 
+## Native status coverage
+
+`mise bootstrap plan` does not show every service kind, so never read a clean plan as "nothing
+drifted" for a kind outside it. Checked against mise 2026.11.16 (`mise bootstrap plan --help`, the
+`plan` and `status -J` output for a fixture config, and the jdx/mise docs):
+
+| Kind (declared in) | In `bootstrap plan` | Status command | Native probe in this repo |
+|---|---|---|---|
+| `service` (`[bootstrap.services.<unit>]`, system scope) | yes | `mise bootstrap services status` | none needed |
+| `user-service` (`scope = "user"`, `builtin`, `command`) | yes | `mise bootstrap services status` | none needed |
+| `launchd-agent` (`[bootstrap.macos.launchd.agents]`) | no | `mise bootstrap macos launchd-agents status` | `host:services` |
+| `launchd-daemon` (`[bootstrap.macos.launchd.daemons]`) | no | `mise bootstrap macos launchd-daemons status` | none; none declared |
+| `systemd-unit` (`[bootstrap.linux.systemd.units]`) | no | `mise bootstrap linux systemd-units status` | `pc:apply-system` (fails closed, rc 12) |
+| `pitchfork` (`boot_start`, `cron`) | no (not in `bootstrap status` either) | `pitchfork list --json` | `host:prune` |
+
+Before adding a service kind or relying on a plan for one, confirm its row. The doctor check
+`native-status-coverage` (warn-only) flags a declared kind that is outside the plan and has no probe,
+or a kind missing from this table; `SERVICE_KIND_COVERAGE` in `tasks/py/doctor_checks.py` is its source.
+
 ## pitchfork at login
 
 The pitchfork supervisor runs the daily `plugins-update` cron. (Boards are hosted only on pc, as

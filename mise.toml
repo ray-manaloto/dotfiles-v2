@@ -600,6 +600,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
 
+# Warn-only like main-checkout-plan-pin. Static: reads the declared configs, never runs mise or systemctl.
+[doctor.checks.native-status-coverage]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): every declared service kind outside `mise bootstrap plan` (launchd agents and daemons, systemd user units, pitchfork) has a native status probe in this repo and a row in docs/mise-services.md"
+run = "python3 -I -B tasks/py/doctor_checks.py native-status-coverage"
+timeout = "30s"
+hint = "Add a fail-closed native status probe for the kind (see docs/mise-services.md, Native status coverage) and register it in SERVICE_KIND_COVERAGE in tasks/py/doctor_checks.py. Details: `mise run doctor:explain native-status-coverage`."
+
 # Warn-only like main-checkout-plan-pin. State comes from `mise run deps:watch --write`.
 [doctor.checks.stale-workaround]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): no watched upstream fix (assets/watched-issues.json) has shipped in a release we pin, so its workaround can be removed"

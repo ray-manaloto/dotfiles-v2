@@ -5451,6 +5451,138 @@ def check_main_checkout_plan_pin(
     ], ""
 
 
+# What `mise bootstrap plan` and the native status commands can observe, per service kind (mise 2026.11.16;
+# the plan skips launchd agents/daemons and systemd user units, and nothing in bootstrap covers pitchfork).
+# `probe` is (repo file, marker) naming the code here that queries the kind's native status itself.
+# The probe files must not be this script, or the marker below would always match.
+SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
+    "service": {"plan": True, "probe": None},
+    "user-service": {"plan": True, "probe": None},
+    "launchd-agent": {
+        "plan": False,
+        "status": "mise bootstrap macos launchd-agents status",
+        "probe": (
+            "unix/home/.config/mise/tasks/host/services",
+            "macos launchd-agents",
+        ),
+    },
+    "launchd-daemon": {
+        "plan": False,
+        "status": "mise bootstrap macos launchd-daemons status",
+        "probe": None,
+    },
+    "systemd-unit": {
+        "plan": False,
+        "status": "mise bootstrap linux systemd-units status",
+        "probe": ("tasks/pc/apply-system", "bootstrap linux systemd-units status"),
+    },
+    "pitchfork": {
+        "plan": False,
+        "status": "pitchfork list --json",
+        "probe": (
+            "unix/home/.config/mise/tasks/host/prune",
+            '"pitchfork", "list", "--json"',
+        ),
+    },
+}
+SERVICE_COVERAGE_DOC = "docs/mise-services.md"
+
+
+def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
+    """Service kinds declared in the managed mise configs and pitchfork config, with where."""
+    mise_dir = repo_root / "unix/home/.config/mise"
+    found: dict[str, list[str]] = {}
+    paths = sorted(mise_dir.glob("config*.toml")) + sorted(
+        mise_dir.glob("conf.d/*/mise.toml")
+    )
+    for path in paths:
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except OSError, tomllib.TOMLDecodeError:
+            continue
+        boot = data.get("bootstrap")
+        if not isinstance(boot, dict):
+            continue
+        where = (
+            path.name if path.parent == mise_dir else f"{path.parent.name}/{path.name}"
+        )
+        for name, entry in (boot.get("services") or {}).items():
+            user = isinstance(entry, dict) and (
+                entry.get("scope") == "user" or "builtin" in entry or "command" in entry
+            )
+            kind = "user-service" if user else "service"
+            found.setdefault(kind, []).append(f"{where}:{name}")
+        nested = (
+            ("linux", "systemd", "units", "systemd-unit"),
+            ("macos", "launchd", "agents", "launchd-agent"),
+            ("macos", "launchd", "daemons", "launchd-daemon"),
+        )
+        for first, second, third, kind in nested:
+            table = ((boot.get(first) or {}).get(second) or {}).get(third) or {}
+            if isinstance(table, dict) and table:
+                found.setdefault(kind, []).extend(f"{where}:{n}" for n in table)
+    pitchfork = repo_root / "unix/home/.config/pitchfork/config.toml"
+    try:
+        pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
+    except OSError, tomllib.TOMLDecodeError:
+        pf_data = {}
+    for name, daemon in (pf_data.get("daemons") or {}).items():
+        if isinstance(daemon, dict) and (
+            daemon.get("boot_start") or daemon.get("cron")
+        ):
+            found.setdefault("pitchfork", []).append(f"pitchfork/config.toml:{name}")
+    return found
+
+
+def check_native_status_coverage(
+    repo_root: Path,
+    coverage: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[list[str], str]:
+    """Warn when a declared service kind is outside `mise bootstrap plan` and has no native status probe here."""
+    table = SERVICE_KIND_COVERAGE if coverage is None else coverage
+    declared = _declared_service_kinds(repo_root)
+    try:
+        doc = (repo_root / SERVICE_COVERAGE_DOC).read_text(encoding="utf-8")
+    except OSError:
+        doc = ""
+    warnings: list[str] = []
+    for kind, names in sorted(declared.items()):
+        sample = ", ".join(names[:3]) + (", ..." if len(names) > 3 else "")
+        info = table.get(kind)
+        if info is None:
+            warnings.append(
+                f"native-status-coverage: service kind `{kind}` ({sample}) is not in SERVICE_KIND_COVERAGE; "
+                "check what `mise bootstrap plan` and its status command observe for it, then add it"
+            )
+            continue
+        if f"`{kind}`" not in doc:
+            warnings.append(
+                f"native-status-coverage: `{kind}` ({sample}) has no row in the coverage table of {SERVICE_COVERAGE_DOC}"
+            )
+        if info.get("plan"):
+            continue
+        probe = info.get("probe")
+        status = info.get("status") or "its native status command"
+        covered = False
+        if probe:
+            try:
+                covered = probe[1] in (repo_root / probe[0]).read_text(encoding="utf-8")
+            except OSError:
+                covered = False
+        if not covered:
+            warnings.append(
+                f"native-status-coverage: `{kind}` ({sample}) is invisible to `mise bootstrap plan` and nothing in "
+                f"this repo queries `{status}`; add a probe (apply tasks must fail closed when it is unreadable) "
+                f"and record it in SERVICE_KIND_COVERAGE and {SERVICE_COVERAGE_DOC}"
+            )
+    if warnings:
+        return warnings, ""
+    return (
+        [],
+        f"{len(declared)} declared service kind(s) are in the plan or have a native status probe",
+    )
+
+
 _CA_PROBE = (
     "import os, ssl\n"
     "c = ssl.create_default_context()\n"
@@ -6017,6 +6149,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins")
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
+    sub.add_parser("native-status-coverage")
     sub.add_parser("host-dns")
     sub.add_parser("stale-workaround")
     sub.add_parser("mcp-policy")
@@ -6226,6 +6359,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd in (
         "reviewer-plugins-auth",
         "main-checkout-plan-pin",
+        "native-status-coverage",
         "host-dns",
         "stale-workaround",
     ):
@@ -6233,6 +6367,7 @@ def main(argv: list[str] | None = None) -> int:
         warn_check = {
             "reviewer-plugins-auth": check_reviewer_plugins_auth,
             "main-checkout-plan-pin": check_main_checkout_plan_pin,
+            "native-status-coverage": check_native_status_coverage,
             "host-dns": check_host_dns,
             "stale-workaround": check_stale_workaround,
         }[args.cmd]
