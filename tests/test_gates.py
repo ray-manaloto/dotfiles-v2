@@ -4150,6 +4150,22 @@ def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
     assert len(errs) == 1 and "AGENTS.md" in errs[0] and "dangling" in errs[0]
 
 
+def test_agents_config_links_quotes_path_and_flags_dangling_root(
+    tmp_path: Path,
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = tmp_path / ".config" / "agents"
+    root.mkdir(parents=True)
+    (root / "old link").symlink_to(tmp_path / "missing")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "rm -- " in errs[0] and "agents/old link'" in errs[0]
+    root.joinpath("old link").unlink()
+    root.rmdir()
+    root.symlink_to(tmp_path / "gone")
+    errs, _ = doc_mod.check_agents_config_links(tmp_path)
+    assert len(errs) == 1 and "dangling" in errs[0]
+
+
 def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
     """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
     bindir = tmp_path / "fakebin"

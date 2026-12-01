@@ -4652,15 +4652,31 @@ def check_agents_config_links(home: Path | None = None) -> tuple[list[str], str]
             return [], "skipped (live host check; CI or DOTFILES_DOCTOR_SCOPE=repo)"
         home = Path.home()
     root = home / ".config" / "agents"
+    errors: list[str] = []
+
+    def classify(p: Path) -> None:
+        """Append an error when `p` is a symlink whose target is missing (or cannot be inspected)."""
+        try:
+            p.stat()
+        except FileNotFoundError, NotADirectoryError:
+            errors.append(
+                f"agents-config-links: {p} is a dangling symlink "
+                f"(target {os.readlink(p)}); the canonical file is ~/.agents/AGENTS.md. "
+                f"Remove it with `rm -- {shlex.quote(str(p))}` (owner approval)"
+            )
+        except OSError as exc:
+            errors.append(
+                f"agents-config-links: cannot inspect symlink target of {p}: {exc}"
+            )
+
+    if root.is_symlink():
+        classify(root)
+        return errors, "~/.config/agents link checked"
     if not root.is_dir():
         return [], "~/.config/agents is absent"
-    errors = [
-        f"agents-config-links: ~/.config/agents/{p.relative_to(root)} is a dangling symlink "
-        f"(target {os.readlink(p)}); the canonical file is ~/.agents/AGENTS.md. Remove it with "
-        f"`rm ~/.config/agents/{p.relative_to(root)}` (owner approval)"
-        for p in sorted(root.rglob("*"))
-        if p.is_symlink() and not p.exists()
-    ]
+    for p in sorted(root.rglob("*")):
+        if p.is_symlink():
+            classify(p)
     return errors, "no dangling symlinks under ~/.config/agents"
 
 

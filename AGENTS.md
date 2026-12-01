@@ -23,13 +23,14 @@ enforced by an `hk` step or a `mise` doctor check.
 - **Option A `mise bootstrap` architecture:**
   - `docker/ubuntu/Dockerfile` copies `mise` from the digest-pinned multi-arch
     `ghcr.io/jdx/mise` image on its first `FROM` line (official `mise` Docker
-    cookbook pattern; version and digest live only there, enforced by the
-    `mise-version-parity` doctor check), then runs a 2-phase
+    cookbook pattern; the version and digest are also pinned in `tasks/vm/up`,
+    `tasks/pc/up` and `mise.toml`, kept aligned by the `mise-version-parity`
+    doctor check), then runs a 2-phase
     `mise bootstrap` with BuildKit `apt` / `downloads-cas` (`download_cache = true`,
     `10GiB`) caches and optional `acu-trial` `ubuntu-cache` (`DOTFILES_APT_CACHE`,
     auto-probed on `pc:3142` via `/healthz`). `tasks/vm/up` installs the same
     `mise` on macOS via pinned `packslip` (`PACKSLIP_VER` and `PACKSLIP_MISE_PIN`
-    in `tasks/vm/up` are the source of truth).
+    in `tasks/vm/up`; `mise-version-parity` covers the mise pin).
   - Phase 1a (`root`) runs `container-prune-ubuntu` (removes stock `ubuntu`
     1000:1000) then `container,linux` (creates `dev` 1000:1000, installs pinned
     `apt` packages, creates directories and `/etc/profile.d/*` files). Phase 1b
