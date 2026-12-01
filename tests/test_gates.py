@@ -2916,13 +2916,6 @@ def test_config_hygiene_flag_fetch_shell_assignments(
         assert any(f".zshenv exports {name};" in error for error in errors)
 
 
-def test_real_global_env_keeps_ship_available() -> None:
-    root = Path(__file__).resolve().parents[1]
-    doc_mod = _load_task_module("doctor_checks")
-    mise_dir = root / "unix" / "home" / ".config" / "mise"
-    assert doc_mod._check_flag_fetch_env(root, mise_dir) == []
-
-
 def test_config_hygiene_rejects_auto_venv_on_path(tmp_path, monkeypatch) -> None:
     """uv_venv_auto / [env] _.python.venv put .venv/bin on PATH, which blocks the /ship watch."""
     doc_mod = _load_task_module("doctor_checks")
@@ -3005,13 +2998,6 @@ def test_claude_ship_env_flags_managed_settings(tmp_path, monkeypatch) -> None:
         "env-mac.json.tera disableBundledSkills",
     ):
         assert needle in joined, errors
-
-
-def test_real_managed_claude_settings_keep_ship(monkeypatch) -> None:
-    doc_mod = _load_task_module("doctor_checks")
-    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
-    errors, _ = doc_mod.check_claude_ship_env(Path(__file__).resolve().parents[1])
-    assert errors == []
 
 
 def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:

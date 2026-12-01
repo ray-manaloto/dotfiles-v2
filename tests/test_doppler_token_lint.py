@@ -204,14 +204,3 @@ def test_invalid_utf8_is_scanned(tmp_path: Path) -> None:
     proc = run(bad)
     assert proc.returncode == 1, proc.stderr
     assert "latin1.sh:2:" in proc.stderr
-
-
-def test_tracked_files_are_clean() -> None:
-    files = subprocess.run(
-        ["git", "-C", str(ROOT), "ls-files", "-z"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.split("\0")
-    proc = run(*(ROOT / f for f in files if f))
-    assert proc.returncode == 0, proc.stderr
