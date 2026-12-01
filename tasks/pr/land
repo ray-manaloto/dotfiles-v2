@@ -33,5 +33,16 @@ main_root="$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)"
 (cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
 	echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
 
+# D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and
+# serialised under the gate slot; it never blocks or fails the land. Receipt and status: `mise run sync:all --status`.
+lockstep="${main_root}/tasks/py/lockstep_sync.py"
+if [[ -f ${lockstep} ]]; then
+	python3 -I -B "${lockstep}" trigger --root "${main_root}" --ref main \
+		--sha "$(git -C "${main_root}" rev-parse HEAD)" </dev/null ||
+		echo "pr:land: WARNING: could not trigger the lock-step sync; run 'mise run sync:all'" >&2
+else
+	echo "pr:land: WARNING: ${lockstep} is missing; run 'mise run sync:all' by hand" >&2
+fi
+
 # shipkit downgrades a failing land-post to a warning, so verify dotfile drift here (read-only) and fail the land.
 bash "${main_root}/tasks/pr/land-dotfiles" --check "${main_root}"

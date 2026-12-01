@@ -75,6 +75,7 @@ Two details matter:
 | `/etc/systemd/system/*.service.d/10-omarchy*.conf` and similar on pc | Owned by the `omarchy-settings` package (`pacman -Qo`). |
 | `sunshine.service` on pc | A vendor-style user unit, currently inactive. |
 | `com.google.antigravity-cli-daemon` on the Mac | `agy remote-control start` creates it; `host:agy-rc-guard` heals it. |
+| The lock-step sync runner (`sync:all --trigger`, started by `pr:land`) | A transient child of one land, not a service or timer: it holds a kernel `flock` for its life, exits when nothing is dirty, and a missed run is re-triggered by the next land. Nothing is written to launchd, systemd or crontab. State and hold switch: `~/.local/state/dotfiles-v2/lockstep/` (`mise run sync:hold`). |
 | Claude session crons and cloud scheduled tasks | They run a model, so they live in Claude, not on a host. |
 
 ## beszel-agent (Mac host and VM)

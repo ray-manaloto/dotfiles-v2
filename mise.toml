@@ -212,6 +212,14 @@ hint = "A detached or off-main main checkout breaks pr:land. From the main check
 description = "Warn-only: no ROADMAP.md \"Remaining:\" entry names a path or file task that already exists on main"
 run = "python3 -I -B tasks/py/doctor_checks.py roadmap-drift"
 
+# Warn-only like roadmap-drift (always exits 0, so mise hides the WARN lines): `pr:land` prints them before it triggers
+# the next sync, and `mise run sync:all --status` or `mise run doctor:explain lockstep-sync` shows them.
+[doctor.checks.lockstep-sync]
+description = "Warn-only: the last all-target (D20) lock-step sync is behind origin/main by more than 3 merges or 24h, failed on a target, or a target is held; skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
+timeout = "60s"
+hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."
+
 [doctor.checks.worktree-stale]
 description = "Warn-only, always passes (mise hides its output; pr:land and doctor:matrix print it, or run `mise run doctor:explain worktree-stale`): branches and worktrees with commits on no remote whose last commit is older than 3 days"
 run = 'shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"; if [ -x "$shipkit_bin" ]; then "$shipkit_bin" worktree audit --doctor --stale-days 3; else echo "worktree-stale: skipped (shipkit not installed)"; fi'

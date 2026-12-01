@@ -205,6 +205,16 @@ from .herdr_roll_schema import (
     TerminalSnapshot,
     Timing,
 )
+from .lockstep_receipt_schema import (
+    LockstepReceipt,
+    LockstepReceiptModels,
+    LockstepRunStatus,
+    LockstepStep,
+    LockstepTargetName,
+    LockstepTargetResult,
+    LockstepTargetStatus,
+    Targets,
+)
 from .mcp_policy_schema import Decision, Harness, Kind, McpPolicy, McpPolicyEntry
 from .openai_replay_schema import ReplaySpend
 from .pc_hub_schema import (
@@ -433,6 +443,13 @@ __all__ = [
     "LearnReturnEntry",
     "LearnReviewRecord",
     "Line",
+    "LockstepReceipt",
+    "LockstepReceiptModels",
+    "LockstepRunStatus",
+    "LockstepStep",
+    "LockstepTargetName",
+    "LockstepTargetResult",
+    "LockstepTargetStatus",
     "McpPolicy",
     "McpPolicyEntry",
     "MinorSeverity",
@@ -501,6 +518,7 @@ __all__ = [
     "Stage1Findings",
     "TabSnapshot",
     "TargetInventory",
+    "Targets",
     "TerminalSnapshot",
     "Timing",
     "ToolPinSource",

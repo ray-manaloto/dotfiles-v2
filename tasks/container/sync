@@ -3,6 +3,7 @@
 #USAGE flag "--target <target>" default="pc" help="Target environment: pc, mac, or all"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
 #USAGE flag "--ref <ref>" help="Git branch or ref to sync (default: current branch)"
+#USAGE flag "--sha <sha>" help="Pin the checkout to this commit (40 hex, must be on origin/<ref>) instead of the branch tip"
 set -euo pipefail
 
 target="${usage_target:-pc}"
@@ -64,6 +65,20 @@ bootstrap_phase2() {
 }
 
 ref="$(resolve_ref)"
+sha="${usage_sha:-}"
+if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
+	echo "container:sync: invalid --sha '${sha}' (want 40 lowercase hex)" >&2
+	exit 64
+fi
+# With --sha the checkout lands on that exact commit, which must be contained in origin/<ref> (fail closed).
+pin_guard() { # prints the remote shell test for the checkout dir in $1
+	if [[ -n ${sha} ]]; then
+		printf "(git -C '%s' merge-base --is-ancestor '%s' 'origin/%s' || { echo 'container:sync: refusing, %s is not on origin/%s' >&2; exit 3; })" "$1" "${sha}" "${ref}" "${sha}" "${ref}"
+	else
+		printf 'true'
+	fi
+}
+pin_target() { printf '%s' "${sha:-origin/${ref}}"; }
 
 # Point the container's agentsview and board clients at the pc Hub (host-hygiene vb check).
 sync_clients() {
@@ -76,7 +91,7 @@ sync_pc() {
 	local remote_dir
 	remote_dir="$(ssh -o BatchMode=yes "${host}" 'printf "%s/dev/containers/dotfiles-v2" "$HOME"')"
 	ssh -o BatchMode=yes "${host}" \
-		"git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' 'origin/${ref}'"
+		"git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && $(pin_guard "${remote_dir}") && git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' '$(pin_target)'"
 	bootstrap_phase2 env "DOCKER_HOST=ssh://${host}" docker
 	sync_clients pc
 }
@@ -90,7 +105,11 @@ sync_mac() {
 
 	local_dir="${HOME}/dev/containers/${name}"
 	git -C "${local_dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}"
-	git -C "${local_dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "origin/${ref}"
+	if [[ -n ${sha} ]] && ! git -C "${local_dir}" merge-base --is-ancestor "${sha}" "origin/${ref}"; then
+		echo "container:sync: refusing, ${sha} is not on origin/${ref} (unknown or not fetched)" >&2
+		exit 3
+	fi
+	git -C "${local_dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "$(pin_target)"
 	bootstrap_phase2 env -u DOCKER_HOST docker --context desktop-linux
 	sync_clients mac
 }
@@ -110,9 +129,11 @@ run_all_sync() {
 	report="${_tmp_sync_dir}/report.json"
 
 	# Two complete leaf invocations (`:::`) with distinct args; the leaves never get --target all.
+	local pin=()
+	[[ -n ${sha} ]] && pin=(--sha "${sha}")
 	fanout_run "${root}" "${report}" 2 \
-		container:sync --target pc --host "${host}" --ref "${ref}" ::: \
-		container:sync --target mac --host "${host}" --ref "${ref}"
+		container:sync --target pc --host "${host}" --ref "${ref}" ${pin[@]+"${pin[@]}"} ::: \
+		container:sync --target mac --host "${host}" --ref "${ref}" ${pin[@]+"${pin[@]}"}
 
 	if fanout_report_ok "${report}"; then
 		rc_pc="$(fanout_report_rc "${report}" container:sync pc)"
