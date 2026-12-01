@@ -5599,18 +5599,19 @@ def check_main_checkout_plan_pin(
 
 # What `mise bootstrap plan` and the native status commands can observe, per service kind (mise 2026.11.16;
 # the plan skips launchd agents/daemons and systemd user units, and nothing in bootstrap covers pitchfork).
-# `probe` is (repo file, marker) naming the code here that queries the kind's native status itself.
-# The probe files must not be this script, or the marker below would always match.
+# `probe` names the mise task that queries the kind's native `status` and the task file that defines it. The
+# doctor check only verifies the file exists; tests/test_native_status_probes.py and test_pc_apply_system.py run each task against a fake
+# `mise` and asserts it invokes the expected status argv, so no shell text is parsed here.
 SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
     "service": {"plan": True, "probe": None},
     "user-service": {"plan": True, "probe": None},
     "launchd-agent": {
         "plan": False,
         "status": "mise bootstrap macos launchd-agents status",
-        "probe": (
-            "unix/home/.config/mise/tasks/host/services",
-            r"\bbootstrap\s+macos\s+launchd-agents\s+status\b",
-        ),
+        "probe": {
+            "task": "host:services",
+            "path": "unix/home/.config/mise/tasks/host/services",
+        },
     },
     "launchd-daemon": {
         "plan": False,
@@ -5620,10 +5621,7 @@ SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
     "systemd-unit": {
         "plan": False,
         "status": "mise bootstrap linux systemd-units status",
-        "probe": (
-            "tasks/pc/apply-system",
-            r"\bbootstrap\s+linux\s+systemd-units\s+status\b",
-        ),
+        "probe": {"task": "pc:apply-system", "path": "tasks/pc/apply-system"},
     },
     "pitchfork": {
         "plan": False,
@@ -5631,9 +5629,6 @@ SERVICE_KIND_COVERAGE: dict[str, dict[str, Any]] = {
         "probe": None,  # host:prune lists daemons but swallows errors, so it is not a fail-closed probe
     },
 }
-# A probe is (repo file, regex); the file must hold a live statement matching the regex, so the check is kind-specific.
-# The pitchfork pattern a future probe registers (no `bootstrap`: pitchfork is outside mise bootstrap):
-PITCHFORK_STATUS_RE = r"\bpitchfork\s+(?:status\b|list\b[^;&|]*--json\b)"
 SERVICE_COVERAGE_DOC = "docs/mise-services.md"
 
 
@@ -5667,94 +5662,6 @@ def _collect_mise_kinds(
         table = _table(_table(_table(boot, first), second), third)
         if table:
             found.setdefault(kind, []).extend(f"{where}:{n}" for n in table)
-
-
-_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\1")
-_SHELL_WORD_RE = re.compile(r"\b(?:bash|zsh|dash|ksh|sh)\b")
-_QUOTED_RE = re.compile(r"\"[^\"]*\"|'[^']*'")
-_INLINE_COMMENT_RE = re.compile(r"(?:^|\s)#.*$")
-
-
-def _live_statements(text: str) -> list[str]:
-    """Shell statements of `text` that can run: continuations joined; comments, quoted strings, echo/printf and
-    heredoc bodies fed to a non-shell (`cat <<EOF`) dropped; a body fed to a shell (`ssh ... bash -s <<'EOF'`) is code."""
-    joined: list[str] = []
-    carry = ""
-    for raw in text.splitlines():
-        line = carry + raw
-        carry = ""
-        if line.endswith("\\"):
-            carry = line[:-1] + " "
-            continue
-        joined.append(line)
-    if carry:
-        joined.append(carry)
-    statements: list[str] = []
-    heredoc_end: str | None = None
-    heredoc_is_code = False
-    for line in joined:
-        if heredoc_end is not None:
-            if line.strip() == heredoc_end:
-                heredoc_end = None
-                continue
-            if not heredoc_is_code:
-                continue
-            line = line.lstrip("\t")
-        code = _INLINE_COMMENT_RE.sub("", line)
-        if heredoc_end is None and (match := _HEREDOC_RE.search(code)):
-            heredoc_end = match.group(2)
-            heredoc_is_code = bool(_SHELL_WORD_RE.search(code[: match.start()]))
-        code = _QUOTED_RE.sub('""', code)
-        for part in re.split(r"[;&|]+", code):
-            words = part.split()
-            if words and words[0] not in ("echo", "printf"):
-                statements.append(" ".join(words))
-    return statements
-
-
-_WRAPPER_WORDS = frozenset(
-    {
-        "if",
-        "then",
-        "elif",
-        "else",
-        "while",
-        "until",
-        "do",
-        "!",
-        "{",
-        "(",
-        "sudo",
-        "time",
-        "command",
-        "exec",
-        "env",
-    }
-)
-_STATUS_TOOLS = frozenset({"mise", "pitchfork"})
-
-
-def _command_tail(statement: str) -> str:
-    """The statement from its command word on (leading `if`/`!`/`sudo`/`VAR=x` words dropped), or "" unless that command is mise or pitchfork."""
-    words = statement.split()
-    while words and (words[0] in _WRAPPER_WORDS or re.fullmatch(r"\w+=\S*", words[0])):
-        words.pop(0)
-    if not words or words[0].rsplit("/", 1)[-1] not in _STATUS_TOOLS:
-        return ""
-    return " ".join(words)
-
-
-def _probe_queries_status(text: str, pattern: str) -> bool:
-    """True when a live statement of `text` runs mise/pitchfork in command position with the kind's status-call `pattern`.
-
-    An `apply` call, another kind's call, or the words as arguments to another command (`test mise bootstrap ...`) do not count.
-    """
-    regex = re.compile(pattern)
-    return any(
-        regex.search(tail)
-        for tail in map(_command_tail, _live_statements(text))
-        if tail
-    )
 
 
 def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
@@ -5834,18 +5741,11 @@ def check_native_status_coverage(
             continue
         probe = info.get("probe")
         status = info.get("status") or "its native status command"
-        covered = False
-        if probe:
-            try:
-                covered = _probe_queries_status(
-                    (repo_root / probe[0]).read_text(encoding="utf-8"), probe[1]
-                )
-            except OSError, UnicodeDecodeError:
-                covered = False
+        covered = bool(probe) and (repo_root / probe["path"]).is_file()
         if not covered:
             warnings.append(
                 f"native-status-coverage: `{kind}` ({sample}) is invisible to `mise bootstrap plan` and nothing in "
-                f"this repo queries `{status}`; add a probe (apply tasks must fail closed when it is unreadable) "
+                f"this repo queries `{status}` through a mise task; add a probe (fail closed when unreadable) "
                 f"and record it in SERVICE_KIND_COVERAGE and {SERVICE_COVERAGE_DOC}"
             )
     if warnings:

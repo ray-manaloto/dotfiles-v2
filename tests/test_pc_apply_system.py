@@ -308,7 +308,7 @@ def run_apply(
         bindir,
         "mise",
         f"""case "$*" in
-"bootstrap linux systemd-units status --json") if [ -f "{tmp_path}/units-applied" ]; then cat "{tmp_path}/units1.json"; else cat "{tmp_path}/units0.json"; fi;;
+"bootstrap linux systemd-units status --json") echo "$*" >> "{tmp_path}/status-argv"; if [ -f "{tmp_path}/units-applied" ]; then cat "{tmp_path}/units1.json"; else cat "{tmp_path}/units0.json"; fi;;
 "bootstrap plan -J") n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); f="{tmp_path}/plan$n.json"
   [ -f "$f" ] || f="{tmp_path}/plan$((n-1)).json"; echo $((n+1)) > "{tmp_path}/n"; cat "$f";;
 "bootstrap --only linux-systemd-units --yes") touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
@@ -362,6 +362,14 @@ def test_preview_changes_nothing(tmp_path: Path, host: Path) -> None:
     assert "CHANGE update file:/etc/smartd.conf" in result.stdout
     assert "preview only" in result.stdout
     assert calls == []
+
+
+def test_probe_runs_the_systemd_units_status_call(tmp_path: Path, host: Path) -> None:
+    """native-status-coverage probe for `systemd-unit`: the task really invokes its native status argv."""
+    result, _ = run_apply(tmp_path, mode="preview")
+    assert result.returncode == 0, result.stderr
+    argv = (tmp_path / "status-argv").read_text().splitlines()
+    assert argv and set(argv) == {"bootstrap linux systemd-units status --json"}
 
 
 def test_apply_restarts_only_changed_units_that_were_active(

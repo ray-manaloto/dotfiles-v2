@@ -9,8 +9,8 @@ set -euo pipefail
 check="${usage_check:-false}"
 rc=0
 
-# Each part spells out its own `mise bootstrap <kind> status` call so the native-status-coverage doctor
-# check (and a reader) can see which kinds this task queries.
+# Each part runs its own `mise bootstrap <kind> status` call; tests/test_native_status_probes.py asserts the argv
+# (the native-status-coverage doctor check relies on it).
 darwin() {
 	if [[ ${check} == true ]]; then
 		mise -C ~ bootstrap services status --missing || rc=1
