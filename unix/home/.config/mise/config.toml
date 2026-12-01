@@ -40,7 +40,7 @@ fzf = "0.75.0"
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
 "github:openai/openai-cli" = { version = "1.57.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
-"github:ray-manaloto/shipkit" = { version = "0.1.1", minimum_release_age = "0s" }
+"github:ray-manaloto/shipkit" = { version = "v0.1.2", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.106.0"
 hadolint = "2.15.1"
