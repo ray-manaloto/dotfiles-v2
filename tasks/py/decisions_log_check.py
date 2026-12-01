@@ -73,11 +73,16 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
     date_of: dict[str, datetime.date | None] = {}
     text = path.read_text(encoding="utf-8")
     header_seen = False
+    sep_pending = False
     for no, line in enumerate(text.splitlines(), 1):
         if HOME_PATH in line:
             errors.append(f"{path}:{no}: {RULE}: contains a {HOME_PATH} home path")
         line = line.lstrip()
         if not line.startswith("|"):
+            if header_seen and "|" in line:
+                errors.append(
+                    f"{path}:{no}: {RULE}: table row must start with a pipe, or be a non-table line without one"
+                )
             continue
         cells = _cells(line)
         if cells and cells[0] == "ID":
@@ -85,6 +90,7 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
                 errors.append(f"{path}:{no}: {RULE}: duplicate header row")
                 continue
             header_seen = True
+            sep_pending = True
             if cells != COLUMNS:
                 errors.append(
                     f"{path}:{no}: {RULE}: header must be exactly {' | '.join(COLUMNS)}"
@@ -98,8 +104,16 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
                 f"{path}:{no}: {RULE}: {len(cells)} cells, expected {len(COLUMNS)}"
             )
             continue
-        if all(SEPARATOR_CELL_RE.match(c) for c in cells):
+        is_sep = all(SEPARATOR_CELL_RE.match(c) for c in cells)
+        if is_sep and sep_pending:
+            sep_pending = False
             continue
+        if is_sep:
+            errors.append(f"{path}:{no}: {RULE}: unexpected separator row")
+            continue
+        if sep_pending:
+            errors.append(f"{path}:{no}: {RULE}: no separator row after the header")
+            sep_pending = False
         rec = dict(zip(COLUMNS, cells, strict=True))
         rid = rec["ID"]
         if not ID_RE.match(rid):
@@ -121,7 +135,9 @@ def check_log(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
             if not rec[col] or rec[col] == "-":
                 errors.append(f"{path}:{no}: {RULE}: {rid} has an empty {col}")
         q = rec["Owner quote"]
-        if q != "n/a" and not (len(q) > 2 and q.startswith('"') and q.endswith('"')):
+        if q != "n/a" and not (
+            len(q) > 2 and q.startswith('"') and q.endswith('"') and q[1:-1].strip()
+        ):
             errors.append(
                 f"{path}:{no}: {RULE}: {rid} Owner quote must be a double-quoted string or n/a"
             )

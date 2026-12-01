@@ -112,6 +112,46 @@ RED = [
         "duplicate header",
     ),
     ("zero rows", HEADER, LEDGER, "no ruling rows"),
+    (
+        "row without leading pipe",
+        HEADER + row() + row("D2")[1:],
+        LEDGER,
+        "start with a pipe",
+    ),
+    (
+        "row prefixed with quote marker",
+        HEADER + row() + "> " + row("D2"),
+        LEDGER,
+        "start with a pipe",
+    ),
+    ("blank-quote cell", HEADER + row(quote='"  "'), LEDGER, "double-quoted"),
+    (
+        "no separator row",
+        HEADER.splitlines()[0] + "\n" + row(),
+        LEDGER,
+        "no separator row",
+    ),
+    (
+        "separator after data",
+        HEADER + row() + "|" + "---|" * 9 + "\n",
+        LEDGER,
+        "unexpected separator",
+    ),
+    ("all-empty row", HEADER + "|" + " |" * 9 + "\n", LEDGER, "is not D<number>"),
+    (
+        "colon-only row",
+        HEADER + "|" + " : |" * 9 + "\n" + row(),
+        LEDGER,
+        "is not D<number>",
+    ),
+    ("supersedes unknown", HEADER + row(sup="D9"), LEDGER, "unknown D9"),
+    ("ledger no sections", HEADER + row(), "just text\n", "no `## YYYY-MM-DD"),
+    (
+        "ledger bad heading date",
+        HEADER + row(),
+        LEDGER.replace("2026-11-01", "2026-13-45"),
+        "heading must be",
+    ),
     ("home path", HEADER + row(src="/Users/someone/f"), LEDGER, "home path"),
     (
         "missing ledger",
@@ -162,3 +202,15 @@ def test_bad_arguments_exit_2(args: list[str]) -> None:
     )
     assert r.returncode == 2
     assert "usage:" in r.stderr
+
+
+def test_valid_fixture_is_green(tmp_path: Path) -> None:
+    log = (
+        HEADER
+        + row("D1", status="superseded").rstrip("\n")
+        + "   \n\n"
+        + row("D2", date="2026-11-02", sup="D1", quote="n/a")
+        + row("D3", date="2026-11-03", amends="D2")
+    )
+    r = run(tmp_path, log)
+    assert r.returncode == 0, r.stdout
