@@ -22,7 +22,9 @@ def offline_env(tmp_path: Path) -> dict[str, str]:
     # Record only the requested command. Never interpret a remote script.
     for command in ("ssh", "mise"):
         stub = tmp_path / command
-        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PC_CALLS"\n')
+        # ssh drains stdin so the piped token and script writer never gets SIGPIPE.
+        drain = "cat >/dev/null\n" if command == "ssh" else ""
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PC_CALLS"\n' + drain)
         stub.chmod(0o755)
     return {
         **os.environ,
@@ -49,6 +51,7 @@ def test_usage_and_dry_run(task: str, offline_env: dict[str, str]) -> None:
 @pytest.mark.parametrize("opt_in", [False, True])
 def test_upgrade_requires_opt_in(opt_in: bool, offline_env: dict[str, str]) -> None:
     offline_env["usage_upgrade_omarchy"] = "true"
+    offline_env["GH_TOKEN"] = "fixture-token"  # the install branch needs a token line
     args = [TASKS / "up", "--host", "fixture"]
     if opt_in:
         args.append("--upgrade-omarchy")
@@ -59,7 +62,8 @@ def test_upgrade_requires_opt_in(opt_in: bool, offline_env: dict[str, str]) -> N
     subprocess.run(args, env=offline_env, check=True)
     commands = calls.read_text().splitlines()
     expected = [
-        "-o BatchMode=yes -- fixture /bin/bash -euo pipefail",
+        "-o BatchMode=yes -- fixture /bin/bash -c 'IFS= read -r GH_TOKEN || exit 1;"
+        " export GH_TOKEN; exec /bin/bash -euo pipefail -s'",
         "run pc:sync --host fixture",
     ]
     if opt_in:
