@@ -5368,6 +5368,117 @@ _CA_PROBE = (
 _PYTHON_NAME_RE = re.compile(r"python3(\.\d+)?")
 
 
+HOST_DNS_NAME = "github.com"
+HOST_DNS_TIMEOUT = 3.0
+HOST_DNS_FALLBACK = "1.1.1.1"
+MAGICDNS_IP = "100.100.100.100"
+
+
+def _dns_system_lookup(name: str, timeout: float) -> bool:
+    """Resolve through the system resolver; getaddrinfo has no timeout, so bound it with a daemon thread."""
+    import socket
+    import threading
+
+    ok: list[bool] = []
+
+    def work() -> None:
+        try:
+            socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
+            ok.append(True)
+        except OSError:
+            pass
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(timeout)
+    return bool(ok)
+
+
+def _dns_direct_lookup(server: str, name: str, timeout: float) -> bool:
+    """One UDP A query straight to `server` (bypasses the system resolver); True on any NOERROR answer."""
+    import socket
+    import struct
+
+    qname = (
+        b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.split(".")) + b"\0"
+    )
+    query = (
+        struct.pack(">HHHHHH", 0x4D44, 0x0100, 1, 0, 0, 0)
+        + qname
+        + struct.pack(">HH", 1, 1)
+    )
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.sendto(query, (server, 53))
+            data, _ = sock.recvfrom(512)
+    except OSError:
+        return False
+    return len(data) >= 12 and data[:2] == query[:2] and (data[3] & 0x0F) == 0
+
+
+def _dns_system_servers() -> list[str]:
+    """Resolver IPs the OS is configured with (scutil on macOS, /etc/resolv.conf elsewhere), bounded."""
+    text = ""
+    if sys.platform == "darwin":
+        try:
+            text = subprocess.run(
+                ["scutil", "--dns"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            ).stdout
+        except OSError, subprocess.SubprocessError:
+            text = ""
+    else:
+        try:
+            text = Path("/etc/resolv.conf").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError:
+            text = ""
+    found = re.findall(r"nameserver(?:\[\d+\])?\s*:?\s*([0-9a-fA-F.:]+)", text)
+    return list(dict.fromkeys(found))
+
+
+def check_host_dns(
+    repo_root: Path,
+    *,
+    name: str = HOST_DNS_NAME,
+    timeout: float = HOST_DNS_TIMEOUT,
+) -> tuple[list[str], str]:
+    """Warn-only: the system resolver answers within `timeout`; otherwise name the likely culprit."""
+    del repo_root
+    if os.environ.get("CI"):
+        return [], "host-dns skipped in CI"
+    if _dns_system_lookup(name, timeout):
+        return [], f"system resolver answered {name}"
+    servers = _dns_system_servers()
+    direct_ok = _dns_direct_lookup(HOST_DNS_FALLBACK, name, timeout)
+    try:
+        load = ", ".join(f"{x:.1f}" for x in os.getloadavg())
+    except OSError:
+        load = "unknown"
+    if MAGICDNS_IP in servers:
+        culprit = (
+            f"Tailscale MagicDNS ({MAGICDNS_IP}) is a configured resolver and timed out; "
+            f"load average {load}; a saturated tailscaled/network extension is the likely cause"
+        )
+    else:
+        culprit = f"system resolvers {servers or 'unknown'}; load average {load}"
+    verdict = (
+        f"{HOST_DNS_FALLBACK} answered directly, so the upstream is fine and the local resolver path is at fault"
+        if direct_ok
+        else f"{HOST_DNS_FALLBACK} also failed, so the network itself looks down"
+    )
+    return [
+        f"host-dns: system resolver did not answer {name} within {timeout:g}s; {verdict}; {culprit}. "
+        "Check `uptime`, then restart Tailscale if its extension is pegged"
+    ], ""
+
+
 def _path_pythons() -> list[Path]:
     """Distinct (by realpath) python3 / python3.N executables on PATH."""
     seen: dict[Path, Path] = {}
@@ -5787,6 +5898,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins")
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
+    sub.add_parser("host-dns")
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
@@ -5991,13 +6103,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)
-    if args.cmd in ("reviewer-plugins-auth", "main-checkout-plan-pin"):
+    if args.cmd in ("reviewer-plugins-auth", "main-checkout-plan-pin", "host-dns"):
         # Warn-only (like roadmap-drift): exit 0 so a host-auth or stale-pin note never fails doctor.
-        warn_check = (
-            check_reviewer_plugins_auth
-            if args.cmd == "reviewer-plugins-auth"
-            else check_main_checkout_plan_pin
-        )
+        warn_check = {
+            "reviewer-plugins-auth": check_reviewer_plugins_auth,
+            "main-checkout-plan-pin": check_main_checkout_plan_pin,
+            "host-dns": check_host_dns,
+        }[args.cmd]
         warnings, msg = warn_check(repo_root)
         for warning in warnings:
             sys.stdout.write(f"WARN  {warning}\n")
