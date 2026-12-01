@@ -1,6 +1,9 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["github>ray-manaloto/renovate-config#v1.2.1"],
+  // group:allNonMajor bundles every patch/minor update into one daily PR, so a morning run costs one CI run (two
+  // image builds) instead of one per update, and the batch is tested together before automerge. Majors stay
+  // separate; the packageRules groups below (llvm-23, codex marketplaces) come later and keep their own PRs.
+  extends: ["github>ray-manaloto/renovate-config#v1.2.1", "group:allNonMajor"],
   // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
   // the branch is green (`ignoreTests` stays unset).
