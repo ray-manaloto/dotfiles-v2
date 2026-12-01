@@ -5465,8 +5465,8 @@ def check_host_dns(
 ) -> tuple[list[str], str]:
     """Warn-only: the system resolver answers within `timeout`; otherwise name the likely culprit."""
     del repo_root
-    if os.environ.get("CI"):
-        return [], "host-dns skipped in CI"
+    if _live_host_skipped():
+        return [], f"host-dns skipped ({_skip_reason('live DNS probe')})"
     if _dns_system_lookup(name, timeout):
         return [], f"system resolver answered {name}"
     servers = _dns_system_servers()
