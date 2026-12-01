@@ -22,7 +22,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
 from pathlib import Path
@@ -4749,6 +4749,45 @@ def check_agentsview_pc_only() -> tuple[list[str], str]:
     )
 
 
+def check_agents_config_links(home: Path | None = None) -> tuple[list[str], str]:
+    """No dangling symlink under ~/.config/agents (an orphan from a retired managed dotfile entry)."""
+    if home is None:
+        if (
+            os.environ.get("CI")
+            or os.environ.get("DOTFILES_DOCTOR_SCOPE", "full") == "repo"
+        ):
+            return [], "skipped (live host check; CI or DOTFILES_DOCTOR_SCOPE=repo)"
+        home = Path.home()
+    root = home / ".config" / "agents"
+    errors: list[str] = []
+
+    def classify(p: Path) -> None:
+        """Append an error when `p` is a symlink whose target is missing (or cannot be inspected)."""
+        try:
+            p.stat()
+        except FileNotFoundError, NotADirectoryError:
+            errors.append(
+                f"agents-config-links: {p} is a dangling symlink "
+                f"(target {os.readlink(p)}); the canonical file is ~/.agents/AGENTS.md. "
+                f"Remove it with `rm -- {shlex.quote(str(p))}` (owner approval)"
+            )
+        except OSError as exc:
+            errors.append(
+                f"agents-config-links: cannot inspect symlink target of {p}: {exc}"
+            )
+
+    if root.is_symlink():
+        classify(root)
+        if errors:
+            return errors, "~/.config/agents link checked"
+    if not root.is_dir():
+        return [], "~/.config/agents is absent"
+    for p in sorted(root.rglob("*")):
+        if p.is_symlink():
+            classify(p)
+    return errors, "no dangling symlinks under ~/.config/agents"
+
+
 def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     """Managed Claude settings (repo) and the live host keep /ship, /steward and feature-flag fetching, and keep claude.ai connectors off."""
     errors: list[str] = []
@@ -5558,6 +5597,52 @@ def check_main_checkout_plan_pin(
     ], ""
 
 
+def check_landed_plan_open_phases(
+    repo_root: Path, *, runner: Callable[[list[str]], str] | None = None
+) -> tuple[list[str], str]:
+    """Warn-only: a main-checkout plan whose PR merged still has open phases.
+
+    Runs `tasks/py/plan_audit.py --warn` (one `gh pr list` for the whole repo). It skips, and so
+    stays quiet, in CI / repo scope, and when `gh` is missing or offline.
+    """
+    if _live_host_skipped():
+        return [], _skip_reason("landed plans not probed (needs gh)")
+    main_root = _main_checkout_root(repo_root)
+    script = Path(__file__).resolve().with_name("plan_audit.py")
+    cmd = [
+        sys.executable,
+        "-I",
+        "-B",
+        str(script),
+        "--warn",
+        "--main-root",
+        str(main_root),
+    ]
+    try:
+        if runner is not None:
+            out = runner(cmd)
+        else:
+            out = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                timeout=45,
+            ).stdout
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return [], "landed plans not probed (audit unavailable)"
+    warnings = [
+        line[len("WARN  ") :]
+        for line in out.splitlines()
+        if line.startswith("WARN  landed-plan-open-phases:")
+    ]
+    if warnings:
+        return warnings, ""
+    first = out.splitlines()[0] if out.strip() else "no audit output"
+    return [], first
+
+
 _CA_PROBE = (
     "import os, ssl\n"
     "c = ssl.create_default_context()\n"
@@ -6125,6 +6210,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins")
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
+    sub.add_parser("landed-plan-open-phases")
     sub.add_parser("host-dns")
     sub.add_parser("stale-workaround")
     sub.add_parser("mcp-policy")
@@ -6132,6 +6218,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-model-routing")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
+    sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
@@ -6340,6 +6427,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd in (
         "reviewer-plugins-auth",
         "main-checkout-plan-pin",
+        "landed-plan-open-phases",
         "host-dns",
         "stale-workaround",
     ):
@@ -6347,6 +6435,7 @@ def main(argv: list[str] | None = None) -> int:
         warn_check = {
             "reviewer-plugins-auth": check_reviewer_plugins_auth,
             "main-checkout-plan-pin": check_main_checkout_plan_pin,
+            "landed-plan-open-phases": check_landed_plan_open_phases,
             "host-dns": check_host_dns,
             "stale-workaround": check_stale_workaround,
         }[args.cmd]
@@ -6379,6 +6468,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agentsview-pc-only":
         errs, msg = check_agentsview_pc_only()
         return _report("agentsview-pc-only", errs, msg)
+    if args.cmd == "agents-config-links":
+        errs, msg = check_agents_config_links()
+        return _report("agents-config-links", errs, msg)
     if args.cmd == "gate-baseline":
         version = args.hk_version or _pinned_hk_version(repo_root)
         if not version:
