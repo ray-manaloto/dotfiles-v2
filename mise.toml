@@ -579,6 +579,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
 
+# Warn-only like main-checkout-plan-pin. State comes from `mise run deps:watch --write`.
+[doctor.checks.stale-workaround]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): no watched upstream fix (assets/watched-issues.json) has shipped in a release we pin, so its workaround can be removed"
+run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
+timeout = "30s"
+hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
+
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"

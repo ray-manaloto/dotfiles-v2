@@ -5296,6 +5296,24 @@ def _main_plan_pin(main_root: Path) -> str | None:
     return pin.strip() if isinstance(pin, str) and pin.strip() else None
 
 
+def check_stale_workaround(repo_root: Path) -> tuple[list[str], str]:
+    """Warn-only: a watched upstream fix is in a release we pin, so its workaround can be removed."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "deps_watch", repo_root / "tasks" / "py" / "deps_watch.py"
+    )
+    if spec is None or spec.loader is None:
+        return ["stale-workaround: cannot load tasks/py/deps_watch.py"], ""
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    try:
+        warns = mod.stale_entries(repo_root)
+    except (OSError, ValueError, KeyError) as exc:
+        return [f"stale-workaround: cannot read watched-issues.json: {exc}"], ""
+    return [f"stale-workaround: {w}" for w in warns], "no watched workaround is stale"
+
+
 def check_main_checkout_plan_pin(
     repo_root: Path, *, now: float | None = None
 ) -> tuple[list[str], str]:
@@ -5787,6 +5805,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reviewer-plugins")
     sub.add_parser("reviewer-plugins-auth")
     sub.add_parser("main-checkout-plan-pin")
+    sub.add_parser("stale-workaround")
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
@@ -5991,11 +6010,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)
-    if args.cmd in ("reviewer-plugins-auth", "main-checkout-plan-pin"):
+    if args.cmd in (
+        "reviewer-plugins-auth",
+        "main-checkout-plan-pin",
+        "stale-workaround",
+    ):
         # Warn-only (like roadmap-drift): exit 0 so a host-auth or stale-pin note never fails doctor.
         warn_check = (
             check_reviewer_plugins_auth
             if args.cmd == "reviewer-plugins-auth"
+            else check_stale_workaround
+            if args.cmd == "stale-workaround"
             else check_main_checkout_plan_pin
         )
         warnings, msg = warn_check(repo_root)
