@@ -90,6 +90,10 @@
     }
   ],
   "disableClaudeAiConnectors": true,
+  "enabledPlugins": {
+    "finance@synced": false,
+    "productivity@synced": false
+  },
   "permissions": {
     "allow": [
       "Bash(hc read *)",
