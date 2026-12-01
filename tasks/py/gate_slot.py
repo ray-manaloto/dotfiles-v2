@@ -65,6 +65,7 @@ PSI_CPU_MAX = 90.0
 PSI_MEM_MAX = 25.0
 MEM_LEVEL_MAX = 4.0
 HELD_ENV = "DOTFILES_GATE_HELD"
+SHIP_HELD_ENV = "DOTFILES_GATE_SHIP_HELD"
 DEFAULT_DIR = "~/dev/tmp/gate-slots"
 EX_USAGE = 64
 EX_FAIL_CLOSED = 70
@@ -275,12 +276,15 @@ def active_grant(base: Path) -> dict | None:
             return None
         exp = rec["expires_epoch"]
         issued = datetime.strptime(rec["granted_at"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        expires = datetime.strptime(
+            rec["expires_at"], "%Y-%m-%dT%H:%M:%S%z"
+        ).timestamp()
         if (
             type(exp) in (int, float)
             and math.isfinite(exp)
             and issued <= time.time() < exp
             and int(exp) - issued <= GRANT_TTL
-            and rec["expires_at"] == stamp(exp)
+            and int(exp) == expires
             and isinstance(rec["reason"], str)
             and len(rec["reason"].strip()) >= MIN_REASON
         ):
@@ -296,9 +300,15 @@ def stamp(epoch: float) -> str:
 
 def append_line(path: Path, text: str) -> None:
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
         try:
-            os.write(fd, (text + "\n").encode())
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            size = os.fstat(fd).st_size
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                os.write(fd, b"\n")
+            payload = memoryview((text + "\n").encode())
+            while payload:
+                payload = payload[os.write(fd, payload) :]
         finally:
             os.close(fd)
     except OSError as exc:
@@ -413,9 +423,9 @@ def holders_summary(base: Path) -> str:
         match = re.search(r"started=(\S+)", label)
         if match:
             try:
-                begun = time.mktime(
-                    time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S%z")
-                )
+                begun = datetime.strptime(
+                    match.group(1), "%Y-%m-%dT%H:%M:%S%z"
+                ).timestamp()
             except (ValueError, OverflowError):
                 begun = 0.0
             if begun and begun <= time.time() + 86400:
@@ -436,7 +446,13 @@ def admission(
     return reason, None
 
 
-def acquire(base: Path, deadline: float, poll: float) -> tuple[str, int, dict | None]:
+def acquire(
+    base: Path,
+    deadline: float,
+    poll: float,
+    *,
+    allow_zero_timeout_attempt: bool = False,
+) -> tuple[str, int, dict | None]:
     waited_at = time.monotonic()
     announced: float | None = None
     every = env_float("DOTFILES_GATE_STATUS_EVERY", 60.0) or 60.0
@@ -451,6 +467,16 @@ def acquire(base: Path, deadline: float, poll: float) -> tuple[str, int, dict | 
                 sig = signals()
                 reason, used_grant = admission(base, sig)
                 if reason is None:
+                    now = time.monotonic()
+                    if not allow_zero_timeout_attempt and now >= deadline:
+                        os.close(fd)
+                        die(
+                            EX_TIMEOUT,
+                            f"no slot after {now - waited_at:.0f}s; the command was not run. "
+                            f"{describe(sig)}. Admission sampling exhausted the timeout. "
+                            f"{holders_summary(base)}. Remediation: increase `--timeout`, wait for a holder "
+                            "(`mise run gate:slot --status`), or ask the lead for a logged `--grant`.",
+                        )
                     return lane, fd, used_grant
                 os.close(
                     fd
@@ -602,8 +628,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def exec_gate(cmd: list[str], lane: str, fd: int) -> None:
+def exec_gate(cmd: list[str], lane: str, fd: int, *, ship_held: bool = False) -> None:
     env = {k: v for k, v in os.environ.items() if k not in CONSUMED_ENV}
+    # This capability is minted only by a fresh acquisition for the direct ship task.
+    # Never trust an inherited value, including through a valid nested holder.
+    env.pop(SHIP_HELD_ENV, None)
     # Budget for simultaneous starters, including those that have not acquired their lock yet.
     # A per-process lane-count override can narrow admission but cannot enlarge a worker budget.
     budget = cpu_budget()
@@ -613,6 +642,8 @@ def exec_gate(cmd: list[str], lane: str, fd: int) -> None:
         workers = min(workers, int(requested))
     env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = str(workers)
     env[HELD_ENV] = f"{lane}:{fd}"
+    if ship_held:
+        env[SHIP_HELD_ENV] = "1"
     os.set_inheritable(fd, True)
     # Python ignores these at startup and an ignored signal survives exec; the gate must see the defaults.
     for name in ("SIGPIPE", "SIGXFSZ"):
@@ -625,6 +656,16 @@ def exec_gate(cmd: list[str], lane: str, fd: int) -> None:
             127 if isinstance(exc, FileNotFoundError) else 126,
             f"cannot exec {cmd[0]}: {exc}",
         )
+
+
+def direct_ship_invocation(cmd: list[str]) -> bool:
+    """Only the isolated shipping task can receive the post-push release capability."""
+    return (
+        len(cmd) >= 3
+        and Path(cmd[0]).name == "mise"
+        and cmd[1:3] == ["run", "pr:ship"]
+        and ":::" not in cmd[3:]
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -663,7 +704,9 @@ def main(argv: list[str] | None = None) -> int:
     if not (math.isfinite(poll) and poll > 0):
         die(EX_USAGE, "DOTFILES_GATE_POLL must be a finite number > 0")
     try:
-        lane, fd, gnt = acquire(base, deadline, poll)
+        lane, fd, gnt = acquire(
+            base, deadline, poll, allow_zero_timeout_attempt=max_wait == 0
+        )
     except KeyboardInterrupt:
         return 130
     label = (
@@ -689,7 +732,7 @@ def main(argv: list[str] | None = None) -> int:
         fd = high
     except OSError:
         pass
-    exec_gate(args.cmd, lane, fd)
+    exec_gate(args.cmd, lane, fd, ship_held=direct_ship_invocation(args.cmd))
     return 0  # unreachable: exec replaced the process
 
 

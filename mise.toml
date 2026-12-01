@@ -7,7 +7,7 @@ min_version = "2026.12.0"
 # this project config never duplicates project-scoped .agents/.claude skills.
 
 [env]
-PYTEST_XDIST_AUTO_NUM_WORKERS = "4"
+PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "4" }
 
 [vars]
 private_home = "{{ env.HOME }}"

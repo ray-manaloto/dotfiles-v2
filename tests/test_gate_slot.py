@@ -155,6 +155,131 @@ def test_hardware_worker_budget(
 
 
 @pytest.mark.parametrize(
+    ("inherited", "ncpus", "expected"), [("2", "8", "2"), (None, "12", "4")]
+)
+def test_worker_budget_survives_nested_mise_task(
+    tmp_path: Path, inherited: str | None, ncpus: str, expected: str
+) -> None:
+    mise = shutil.which("mise")
+    if not mise:
+        pytest.skip("mise is not installed")
+    project = tmp_path / "nested-task"
+    (project / "tasks").mkdir(parents=True)
+    (project / "mise.toml").write_text(
+        '[env]\nPYTEST_XDIST_AUTO_NUM_WORKERS = { default = "4" }\n'
+        '[tasks.worker-probe]\nrun = "printenv PYTEST_XDIST_AUTO_NUM_WORKERS"\n'
+    )
+    env = env_for(
+        tmp_path / "slots",
+        5,
+        DOTFILES_GATE_NCPU=ncpus,
+        DOTFILES_GATE_LANE_COUNT="3",
+    )
+    env["MISE_TRUSTED_CONFIG_PATHS"] = str(project / "mise.toml")
+    if inherited is not None:
+        env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = inherited
+    else:
+        env.pop("PYTEST_XDIST_AUTO_NUM_WORKERS", None)
+    result = gate(
+        tmp_path / "slots",
+        5,
+        "--",
+        mise,
+        "--cd",
+        str(project),
+        "run",
+        "--quiet",
+        "worker-probe",
+        **{
+            k: v
+            for k, v in env.items()
+            if k.startswith("DOTFILES_GATE")
+            or k.startswith("MISE_")
+            or k == "PYTEST_XDIST_AUTO_NUM_WORKERS"
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
+def fake_mise(path: Path) -> Path:
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys\n"
+        "print(os.environ.get('DOTFILES_GATE_SHIP_HELD', 'unset'), flush=True)\n"
+        "if os.environ.get('NESTED_SHIP') == '1':\n"
+        "    env = os.environ.copy()\n"
+        "    env.pop('NESTED_SHIP')\n"
+        "    fd = int(os.environ['DOTFILES_GATE_HELD'].split(':')[1])\n"
+        "    result = subprocess.run([sys.executable, '-I', '-B', os.environ['GATE_SCRIPT'], '--', sys.argv[0], 'run', 'pr:ship'], env=env, capture_output=True, text=True, pass_fds=(fd,))\n"
+        "    print('nested=' + result.stdout.strip())\n"
+        "    sys.exit(result.returncode)\n"
+    )
+    path.chmod(0o700)
+    return path
+
+
+def test_ship_release_capability_is_minted_only_for_direct_ship_task(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    mise = fake_mise(tmp_path / "mise")
+    env = {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}",
+        "GATE_SCRIPT": str(PY),
+    }
+    direct = gate(
+        slots, 5, "--", str(mise), "run", "pr:ship", "--title", "review", **env
+    )
+    assert direct.returncode == 0 and direct.stdout.strip() == "1"
+
+    multi = gate(
+        slots,
+        5,
+        "--",
+        str(mise),
+        "run",
+        "pr:ship",
+        ":::",
+        "run",
+        "other-task",
+        **env,
+    )
+    assert multi.returncode == 0 and multi.stdout.strip() == "unset"
+
+
+def test_nested_ship_task_does_not_inherit_release_capability(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    mise = fake_mise(tmp_path / "mise")
+    result = gate(
+        slots,
+        5,
+        "--",
+        str(mise),
+        "run",
+        "pr:ship",
+        DOTFILES_GATE_SHIP_HELD="spoofed",
+        NESTED_SHIP="1",
+        GATE_SCRIPT=str(PY),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["1", "nested=unset"]
+
+
+def test_spoofed_ship_release_capability_is_stripped(tmp_path: Path) -> None:
+    result = gate(
+        tmp_path / "slots",
+        5,
+        "--",
+        sys.executable,
+        "-c",
+        "import os; print(os.environ.get('DOTFILES_GATE_SHIP_HELD', 'unset'))",
+        DOTFILES_GATE_SHIP_HELD="spoofed",
+    )
+    assert result.returncode == 0 and result.stdout.strip() == "unset"
+
+
+@pytest.mark.parametrize(
     ("held", "expected"),
     [([], "s1"), (["s1"], "s2"), (["s1", "s2"], "s3"), (["s1", "s2", "s3"], None)],
 )
@@ -312,6 +437,46 @@ def test_damaged_latest_record_cancels_older_grant(tmp_path: Path) -> None:
         ledger.write('{"revoked_at":')
     result = gate(slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_PSI_CPU="99")
     assert result.returncode == 75 and not (slots / "bypass.log").exists()
+
+
+def test_new_grant_delimits_a_damaged_trailing_record(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    ledger = slots / "bypass-grants.jsonl"
+    with ledger.open("ab") as output:
+        output.write(b'{"revoked_at":')
+
+    result = gate(slots, 5, *grant_args("lead grant: recover torn ledger entry safely"))
+
+    assert result.returncode == 0, result.stderr
+    records = ledger.read_bytes().splitlines()
+    assert len(records) == 3
+    assert records[1] == b'{"revoked_at":'
+    assert (
+        json.loads(records[2])["reason"]
+        == "lead grant: recover torn ledger entry safely"
+    )
+    admitted = gate(
+        slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_PSI_CPU="99"
+    )
+    assert admitted.returncode == 0 and "grant" in admitted.stderr
+
+
+def test_grant_expiry_is_timezone_independent(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    granted = gate(slots, 5, *grant_args(), TZ="UTC")
+    assert granted.returncode == 0
+    admitted = gate(
+        slots,
+        5,
+        "--timeout",
+        "0",
+        "--",
+        "true",
+        DOTFILES_GATE_PSI_CPU="99",
+        TZ="America/Chicago",
+    )
+    assert admitted.returncode == 0 and "grant" in admitted.stderr
 
 
 def test_waiter_runs_after_holder_exits(tmp_path: Path) -> None:
@@ -567,6 +732,59 @@ def test_load_rechecked_after_acquire_and_ineligible_lane_released(
     assert not busy(
         base / "s1.lock"
     )  # the ineligible lane was given back, never held while waiting
+
+
+def test_positive_timeout_includes_pressure_sampling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = load_module("gate_slot")
+    monkeypatch.setattr(
+        mod,
+        "signals",
+        lambda: (
+            time.sleep(0.15)
+            or {
+                "load": 1.0,
+                "psi_cpu": None,
+                "psi_mem": None,
+                "mem_level": None,
+                "cpu_available": 50.0,
+            }
+        ),
+    )
+    monkeypatch.setattr(mod, "blocked_reason", lambda sig, **kwargs: None)
+    base = tmp_path / "slots"
+    base.mkdir()
+    with pytest.raises(SystemExit) as exc:
+        mod.acquire(base, time.monotonic() + 0.1, 0.05)
+    assert exc.value.code == 75
+    assert "Remediation:" in capsys.readouterr().err
+    assert not busy(base / "s1.lock")
+
+
+def test_zero_timeout_still_allows_one_admission_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("gate_slot")
+    monkeypatch.setattr(
+        mod,
+        "signals",
+        lambda: {
+            "load": 1.0,
+            "psi_cpu": None,
+            "psi_mem": None,
+            "mem_level": None,
+            "cpu_available": 50.0,
+        },
+    )
+    monkeypatch.setattr(mod, "blocked_reason", lambda sig, **kwargs: None)
+    base = tmp_path / "slots"
+    base.mkdir()
+    lane, fd, _ = mod.acquire(
+        base, time.monotonic(), 0.05, allow_zero_timeout_attempt=True
+    )
+    assert lane == "s1"
+    os.close(fd)
 
 
 def test_wrapper_maps_usage_variables(tmp_path: Path) -> None:
