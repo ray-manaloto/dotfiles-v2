@@ -208,7 +208,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   verified sha as `run --sha`; `run` exits 76 without syncing when `origin/main` has moved since.
 - **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`): `last.json`, `last-success.json`
   (a full `ok` sync of all five targets on `main` only), `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`)
-  and per-run logs. Status `synced-unverified` means `main` moved while the targets synced, so they may run a tip main CI
+  and per-run logs. Status `synced-unverified` means `main` moved while the targets synced (the runner then re-syncs the new tip), or the main checkout is not at the verified sha (receipt note only, no re-sync); either way they may run a tip main CI
   has not verified; the sha is in `synced_sha` and the runner CI-gates and re-syncs it. Read it with
   `mise run sync:all --status`.
 - **Pause switch:** `mise run sync:hold --on [--targets pc,ctr-pc] [--reason ...]` (default `pc` and `ctr-pc`, which drives

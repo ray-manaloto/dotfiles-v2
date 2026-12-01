@@ -587,9 +587,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         newer = [t for t in tips if t and t != sha]
         if newer:
             synced_sha = newer[0]
-            tmp = state_dir() / f".dirty.{os.getpid()}"
-            tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
-            os.replace(tmp, dirty_path())
+            # Regate only a genuine origin move: the runner CI-gates the newer sha, so it terminates. A checkout
+            # HEAD that merely differs from origin never converges by re-syncing, so it is a receipt-only note.
+            if tips[0] and tips[0] != sha:
+                tmp = state_dir() / f".dirty.{os.getpid()}"
+                tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
+                os.replace(tmp, dirty_path())
     receipt = make_receipt(
         run_id,
         sha,

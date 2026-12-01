@@ -522,6 +522,28 @@ def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
     assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim
 
 
+def test_a_checkout_head_that_differs_from_origin_is_noted_but_never_regated(
+    lk: Env,
+) -> None:
+    verified = git(lk.root, "rev-parse", "origin/main")
+    git(
+        lk.root,
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "local only",
+    )
+    assert git(lk.root, "rev-parse", "HEAD") != verified
+    assert lk.run("run", "--sha", verified).returncode == 0
+    receipt = lk.last()
+    assert receipt["status"] == "synced-unverified"
+    assert not (
+        lk.state / "dotfiles-v2/lockstep/dirty"
+    ).exists()  # no endless resync loop
+
+
 def test_main_moving_during_the_run_is_recorded_as_synced_unverified(lk: Env) -> None:
     verified = git(lk.root, "rev-parse", "origin/main")
     (lk.fake / "advance").write_text("")  # a leaf lands a newer commit while it syncs
