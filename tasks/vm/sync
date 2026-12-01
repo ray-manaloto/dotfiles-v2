@@ -39,16 +39,20 @@ if [[ -z ${DOTFILES_VM_SYNC_LOCKED:-} ]]; then
 	exec python3 -I -B "${root}/unix/home/.config/mise/lib/flock_exec.py" vm-sync -- "$0" "$@"
 fi
 
-if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
-	echo "VM ${VM_NAME} is not running (tart exec failed); run 'mise run vm:up' first" >&2
-	exit 4
-fi
-
 ref="$(resolve_ref)"
 sha="${usage_sha:-}"
 if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
 	echo "vm:sync: invalid --sha '${sha}' (want 40 lowercase hex)" >&2
 	exit 64
+fi
+if [[ -n ${sha} && ${usage_allow_rewind:-false} == true ]]; then
+	echo "vm:sync: --sha pins to a verified commit and cannot be combined with --allow-rewind" >&2
+	exit 64
+fi
+
+if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
+	echo "VM ${VM_NAME} is not running (tart exec failed); run 'mise run vm:up' first" >&2
+	exit 4
 fi
 
 tart exec -i "${VM_NAME}" env REF="${ref}" SYNC_SHA="${sha}" REPO_URL="${REPO_URL}" ALLOW_REWIND="${usage_allow_rewind:-false}" /bin/bash -euo pipefail <<'GUEST'

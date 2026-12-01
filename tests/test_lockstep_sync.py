@@ -728,3 +728,136 @@ def test_pc_sync_refuses_a_checkout_with_unpushed_commits_past_the_pin(
     )  # HEAD holds a commit that is not on origin/main: never verified
     assert res.returncode == 3 and "not an ancestor" in res.stderr
     assert git(clone, "rev-parse", "HEAD") == local
+
+
+def _slice(path: str, start: str, end: str) -> str:
+    """The shipped script text from the first line starting `start` to the next line equal to `end`."""
+    lines = (REPO / path).read_text(encoding="utf-8").splitlines()
+    i = next(n for n, line in enumerate(lines) if line.startswith(start))
+    j = next(n for n in range(i + 1, len(lines)) if lines[n] == end)
+    return "\n".join(lines[i : j + 1]) + "\n"
+
+
+def _bash(tmp_path: Path, body: str, **env: str) -> subprocess.CompletedProcess[str]:
+    script = tmp_path / f"probe{len(list(tmp_path.glob('probe*.sh')))}.sh"
+    script.write_text("set -euo pipefail\n" + body, encoding="utf-8")
+    return subprocess.run(
+        ["bash", str(script)],
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _vm_guest(
+    tmp_path: Path, clone: Path, sha: str
+) -> subprocess.CompletedProcess[str]:
+    text = (REPO / "tasks/vm/sync").read_text(encoding="utf-8")
+    start = text.index('target="origin/${REF}"')
+    end_marker = 'checkout -q --no-overwrite-ignore -B "${REF}" "${target}"'
+    end = text.index(end_marker, start) + len(end_marker)
+    return _bash(
+        tmp_path,
+        text[start:end] + "\n",
+        co=str(clone),
+        REF="main",
+        SYNC_SHA=sha,
+        ALLOW_REWIND="false",
+    )
+
+
+def test_vm_sync_guest_pins_to_the_exact_sha(tmp_path: Path) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    assert _vm_guest(tmp_path, clone, c1).returncode == 0
+    assert git(clone, "rev-parse", "HEAD") == c1 != c2
+
+
+def test_vm_sync_guest_fails_closed_on_an_unknown_sha(tmp_path: Path) -> None:
+    clone, c0, _c1, _c2 = _pin_env(tmp_path)
+    res = _vm_guest(tmp_path, clone, "f" * 40)
+    assert res.returncode == 3 and "not on origin/main" in res.stderr
+    assert git(clone, "rev-parse", "HEAD") == c0
+
+
+def test_vm_sync_guest_stays_put_on_a_pushed_head_past_the_pin(tmp_path: Path) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    git(clone, "reset", "-q", "--hard", c2)
+    assert _vm_guest(tmp_path, clone, c1).returncode == 0
+    assert git(clone, "rev-parse", "HEAD") == c2
+
+
+def test_vm_sync_guest_refuses_unpushed_commits_past_the_pin(tmp_path: Path) -> None:
+    clone, _c0, c1, c2 = _pin_env(tmp_path)
+    git(clone, "reset", "-q", "--hard", c2)
+    git(
+        clone,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "local",
+    )
+    local = git(clone, "rev-parse", "HEAD")
+    res = _vm_guest(tmp_path, clone, c1)
+    assert res.returncode == 3 and "not contained" in res.stderr
+    assert git(clone, "rev-parse", "HEAD") == local
+
+
+def test_pc_sync_fresh_clone_is_pinned_or_fails_closed(tmp_path: Path) -> None:
+    clone, _c0, c1, _c2 = _pin_env(tmp_path)
+    origin = tmp_path / "origin"
+    body = (
+        _slice("tasks/pc/sync", "else", "fi")
+        .replace("else\n", "", 1)
+        .rsplit("fi\n", 1)[0]
+    )
+    fresh = tmp_path / "fresh"
+    env = {"HOME": str(tmp_path / "home"), "repo": str(origin), "checkout": str(fresh)}
+    res = _bash(tmp_path, body, SYNC_SHA=c1, **env)
+    assert res.returncode == 0, res.stderr
+    assert git(fresh, "rev-parse", "HEAD") == c1
+    other = tmp_path / "fresh2"
+    env["checkout"] = str(other)
+    res = _bash(tmp_path, body, SYNC_SHA="f" * 40, **env)
+    assert res.returncode == 3 and "not on origin/main" in res.stderr
+    del clone
+
+
+def test_container_pin_guard_accepts_origin_shas_and_refuses_others(
+    tmp_path: Path,
+) -> None:
+    clone, _c0, c1, _c2 = _pin_env(tmp_path)
+    text = (REPO / "tasks/container/sync").read_text(encoding="utf-8")
+    one = next(line for line in text.splitlines() if line.startswith("pin_target()"))
+    fns = _slice("tasks/container/sync", "pin_guard()", "}")
+    probe = fns + one + '\neval "$(pin_guard "$DIR")"\nprintf "%s" "$(pin_target)"\n'
+    ok = _bash(tmp_path, f"sha={c1}\nref=main\n" + probe, DIR=str(clone))
+    assert ok.returncode == 0 and ok.stdout.endswith(c1), ok.stderr
+    bad = _bash(tmp_path, f"sha={'f' * 40}\nref=main\n" + probe, DIR=str(clone))
+    assert bad.returncode == 3 and "refusing" in bad.stderr
+    none = _bash(tmp_path, "sha=\nref=main\n" + probe, DIR=str(clone))
+    assert none.returncode == 0 and none.stdout.endswith("origin/main")
+
+
+def test_a_malformed_sha_is_rejected_before_any_remote_call(tmp_path: Path) -> None:
+    for task, extra in (
+        ("tasks/pc/sync", {}),
+        ("tasks/container/sync", {"usage_target": "pc"}),
+    ):
+        res = subprocess.run(
+            ["bash", str(REPO / task)],
+            env={**os.environ, "usage_sha": "XYZ", "PATH": "/usr/bin:/bin", **extra},
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 64 and "invalid --sha" in res.stderr, (
+            task,
+            res.stderr,
+        )
