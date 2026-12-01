@@ -146,7 +146,11 @@ def _fixture(tmp_path: Path) -> tuple:
 def _audit(root: Path, prs: list, tmp_path: Path, *extra: str, env=None):
     prs_file = tmp_path / "prs.json"
     prs_file.write_text(json.dumps(prs), encoding="utf-8")
-    full_env = {k: v for k, v in os.environ.items() if k != "PLAN_ID"}
+    full_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("PLAN_ID", "PLAN_AUDIT_ALLOW_PRS_JSON")
+    }
     full_env.update(env or {})
     return subprocess.run(
         [
@@ -427,3 +431,32 @@ def test_failed_archive_is_retried_by_the_next_apply(tmp_path: Path) -> None:
     assert not (root / ".planning" / ids["merged"]).exists()
     # A plan that is merely closed, with no verified landing, is never archived.
     assert (root / ".planning" / ids["closed"]).is_dir()
+
+
+def test_landed_marker_pr_outside_the_list_is_looked_up_and_guarded() -> None:
+    mod = load_module("plan_audit")
+    sha = "a" * 40
+    landed = f"- Landed: PR #7 merged {sha[:9]} (plan closed by pr:land)\n"
+    pr = _pr(7, "wt/outside", "MERGED", sha, "2026-12-01T10:00:00Z")
+
+    def classify(plan_id, progress, prs, lookup):
+        return mod.classify(
+            plan_id,
+            CLOSED,
+            prs,
+            {"outside": 1},
+            progress=progress,
+            lookup_pr_fn=lookup,
+            on_main_fn=lambda _sha: True,
+            branch_state_fn=lambda _names: "merged",
+        )["bucket"]
+
+    pid = "2026-12-01-outside"
+    # Absent from the bulk list: looked up by number, then verified like any listed PR.
+    assert classify(pid, landed, [], lambda n: pr if n == 7 else None) == (
+        "closed-unarchived"
+    )
+    # A failed lookup, an undated plan and a PR with no merge date all stay merely closed.
+    assert classify(pid, landed, [], lambda _n: None) == "closed"
+    assert classify("outside", landed, [pr], None) == "closed"
+    assert classify(pid, landed, [{**pr, "mergedAt": ""}], None) == "closed"

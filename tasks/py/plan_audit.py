@@ -118,6 +118,20 @@ def fetch_prs(main_root: Path) -> list:
     return data
 
 
+def fetch_pr(main_root: Path, number: int):
+    """One PR by number (`gh pr view`); None when gh cannot answer, so the plan stays closed."""
+    try:
+        proc = run(
+            ["gh", "pr", "view", str(number), "--json", PR_FIELDS],
+            cwd=str(main_root),
+            timeout=30,
+        )
+        data = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except OSError, ValueError, subprocess.SubprocessError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def git_ok(root: Path, *args: str) -> bool:
     try:
         return run(["git", "-C", str(root), *args], timeout=30).returncode == 0
@@ -175,6 +189,7 @@ def classify(
     on_main_fn,
     branch_state_fn,
     progress: str = "",
+    lookup_pr_fn=None,
 ) -> dict:
     """One plan -> {plan_id, bucket, evidence, pr, merge_sha}."""
     result = {"plan_id": plan_id, "bucket": "unknown", "evidence": "", "pr": None}
@@ -188,17 +203,22 @@ def classify(
         landed = LANDED.search(progress)
         if landed:
             number, sha = int(landed.group(1)), landed.group(2)
-            slug = split_plan_id(plan_id)[1]
+            date, slug = split_plan_id(plan_id)
+            candidates = [p for p in prs if p.get("number") == number]
+            if not candidates and lookup_pr_fn:
+                # Past the bulk list window: verify the named PR directly.
+                found = lookup_pr_fn(number)
+                candidates = [found] if found else []
             pr = next(
                 (
                     p
-                    for p in prs
-                    if p.get("number") == number
+                    for p in candidates
+                    if date
                     and p.get("state") == "MERGED"
                     and not p.get("isCrossRepository")
                     and p.get("headRefName") in (f"wt/{slug}", f"agent/{slug}")
                     and ((p.get("mergeCommit") or {}).get("oid") or "").startswith(sha)
-                    and (p.get("mergedAt") or "")[:10] >= split_plan_id(plan_id)[0]
+                    and (p.get("mergedAt") or "")[:10] >= date
                 ),
                 None,
             )
@@ -266,7 +286,9 @@ def classify(
         )
     elif not sha:
         result["evidence"] = f"PR #{newest['number']} merged but has no merge commit"
-    elif date and merged_at and merged_at < date:
+    elif date and not merged_at:
+        result["evidence"] = f"PR #{newest['number']} merged but has no merge date"
+    elif date and merged_at < date:
         result["evidence"] = (
             f"PR #{newest['number']} merged {merged_at}, before the plan date {date}"
         )
@@ -338,7 +360,7 @@ def live_worktree_slugs(main_root: Path):
     return slugs
 
 
-def audit(main_root: Path, prs: list) -> list:
+def audit(main_root: Path, prs: list, lookup_pr_fn=None) -> list:
     ids = plan_ids(main_root)
     counts: dict = {}
     archive = main_root / ".planning" / ".archive"
@@ -364,6 +386,7 @@ def audit(main_root: Path, prs: list) -> list:
                 if progress_file.is_file() and not progress_file.is_symlink()
                 else ""
             ),
+            lookup_pr_fn=lookup_pr_fn,
             on_main_fn=lambda sha: on_main(main_root, sha),
             branch_state_fn=lambda names: branch_state(main_root, names),
         )
@@ -513,7 +536,11 @@ def main(argv: list) -> int:
             return 0
         say(f"plan_audit: {exc}", err=True)
         return 1
-    rows = audit(main_root, prs)
+    rows = audit(
+        main_root,
+        prs,
+        None if args.prs_json else lambda n: fetch_pr(main_root, n),
+    )
     if args.warn:
         stale = [r for r in rows if r["bucket"] in ("merged-open", "closed-unarchived")]
         for row in stale:
