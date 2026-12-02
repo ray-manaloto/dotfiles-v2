@@ -62,6 +62,6 @@ PC_HUB_GRAFANA_VIEWER_PASSWORD = { provider = "doppler_dotfiles_dev_personal", v
 inherits = ["doppler-auth"]
 
 [profiles.gdrive.secrets]
-RCLONE_GDRIVE_CLIENT_ID = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_ID", env = "exec", if_missing = "ignore" }
-RCLONE_GDRIVE_CLIENT_SECRET = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_SECRET", env = "exec", if_missing = "ignore" }
-RCLONE_GDRIVE_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_TOKEN", env = "exec", if_missing = "ignore" }
+RCLONE_GDRIVE_CLIENT_ID = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_ID", env = "exec" }
+RCLONE_GDRIVE_CLIENT_SECRET = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_SECRET", env = "exec" }
+RCLONE_GDRIVE_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_TOKEN", env = "exec" }

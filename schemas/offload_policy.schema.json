@@ -19,13 +19,11 @@
     "remote_name": {
       "type": "string",
       "minLength": 1,
-      "default": "gdrive",
       "description": "Logical rclone remote section name written into the ephemeral run config."
     },
     "remote_root": {
       "type": "string",
       "minLength": 1,
-      "default": "Offload",
       "description": "Dedicated Google Drive folder root under My Drive."
     },
     "limits": {

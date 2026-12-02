@@ -13,11 +13,19 @@ type = "age"
 recipients = ["age16djrq9gc4kgdaxve0lua75q97qed6g858ec4s830hpry6nx8qalqns0x8d"]
 identity = { provider = "keychain", value = "AGE_PRIVATE_KEY" }
 
+# Client-only profile for initial `rclone authorize` token minting before RCLONE_GDRIVE_TOKEN exists (jdx/fnox#1277).
+[profiles.gdrive-client]
+inherits = ["doppler-auth"]
+
+[profiles.gdrive-client.secrets]
+RCLONE_GDRIVE_CLIENT_ID = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_ID", env = "exec" }
+RCLONE_GDRIVE_CLIENT_SECRET = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_SECRET", env = "exec" }
+
 # Strict Google Drive cold-offload profile (use with `-c ~/.config/fnox/config.toml -P gdrive --no-defaults exec`).
 [profiles.gdrive]
 inherits = ["doppler-auth"]
 
 [profiles.gdrive.secrets]
-RCLONE_GDRIVE_CLIENT_ID = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_ID", env = "exec", if_missing = "ignore" }
-RCLONE_GDRIVE_CLIENT_SECRET = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_SECRET", env = "exec", if_missing = "ignore" }
-RCLONE_GDRIVE_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_TOKEN", env = "exec", if_missing = "ignore" }
+RCLONE_GDRIVE_CLIENT_ID = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_ID", env = "exec" }
+RCLONE_GDRIVE_CLIENT_SECRET = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_SECRET", env = "exec" }
+RCLONE_GDRIVE_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_TOKEN", env = "exec" }

@@ -16,9 +16,42 @@ if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
 		venv_py="$(cd "${common_dir}/.." && pwd -P)/.venv/bin/python"
 	fi
 fi
+
+is_offload_host() {
+	case "$(uname -s)" in
+	Darwin)
+		if [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+			return 1
+		fi
+		local sysctl_bin=""
+		sysctl_bin="$(command -v sysctl || true)"
+		if [[ -z ${sysctl_bin} && -x /usr/sbin/sysctl ]]; then
+			sysctl_bin="/usr/sbin/sysctl"
+		fi
+		local vmm=""
+		if [[ -n ${sysctl_bin} ]]; then
+			vmm="$("${sysctl_bin}" -n kern.hv_vmm_present 2>/dev/null || true)"
+		fi
+		[[ ${vmm} != "1" ]]
+		;;
+	Linux)
+		[[ ! -e /.dockerenv && ! -e /run/.containerenv && -f "${HOME}/.config/dotfiles-v2/pc-env.sh" ]]
+		;;
+	*)
+		return 1
+		;;
+	esac
+}
+
 if [[ ! -x ${venv_py} ]]; then
 	if [[ ${usage_check:-false} == "true" ]]; then
-		echo "SKIP: drive-quota (no ${repo_root}/.venv/bin/python)"
+		if [[ ${usage_json:-false} == "true" ]]; then
+			ts="$(date -u +%Y%m%dT%H%M%S.000000000Z)"
+			ns="$(($(date -u +%s) * 1000000000))"
+			printf '{"command":"quota","host":null,"apply":false,"actions":[],"quota":null,"timestamp":"%s","timestamp_unix_ns":%s,"errors":[{"code":"ERR_HOST_UNSUPPORTED","message":"no .venv/bin/python","detail":null}],"returns":[{"code":"RET_SKIPPED","message":"no .venv/bin/python","detail":null}]}\n' "${ts}" "${ns}"
+		else
+			echo "SKIP: drive-quota (no ${repo_root}/.venv/bin/python)"
+		fi
 		exit 0
 	fi
 	echo "offload:quota: missing ${repo_root}/.venv/bin/python; run 'mise deps uv' in the dotfiles-v2 checkout" >&2
@@ -37,19 +70,25 @@ if [[ -f "${HOME}/.config/dotfiles-v2/pc-env.sh" && -f "${HOME}/.config/fnox/con
 fi
 
 run_direct() {
-	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from offload.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
+	"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from offload.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
 }
 
+if ! is_offload_host; then
+	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from offload.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
+fi
 if [[ -n ${RCLONE_GDRIVE_CLIENT_ID:-} && -n ${RCLONE_GDRIVE_CLIENT_SECRET:-} && -n ${RCLONE_GDRIVE_TOKEN:-} ]]; then
-	run_direct
+	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from offload.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
 fi
 if ! command -v fnox >/dev/null 2>&1; then
 	export DOTFILES_OFFLOAD_FNOX_ERROR="fnox unavailable on PATH"
-	run_direct
+	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from offload.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
+fi
+if [[ ! -f ${fnox_cfg} ]]; then
+	export DOTFILES_OFFLOAD_FNOX_ERROR="missing fnox config ${fnox_cfg}"
+	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from offload.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
 fi
 
 tmp_dir="$(mktemp -d)"
-trap 'rm -rf "${tmp_dir:-}"' EXIT
 ran_marker="${tmp_dir}/ran"
 
 rc=0
@@ -57,7 +96,10 @@ rc=0
 fnox --non-interactive -c "${fnox_cfg}" -P gdrive --no-defaults exec -- \
 	bash -c 'touch "$1" && shift && exec "$@"' _ "${ran_marker}" \
 	"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from offload.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}" || rc=$?
-if [[ -e ${ran_marker} ]]; then
+ran=false
+[[ -e ${ran_marker} ]] && ran=true
+rm -rf "${tmp_dir}"
+if [[ ${ran} == "true" ]]; then
 	exit "${rc}"
 fi
 export DOTFILES_OFFLOAD_FNOX_ERROR="fnox exited ${rc}"

@@ -12,7 +12,7 @@ from typing import Annotated
 import cyclopts
 import orjson
 
-from dotfiles_py.generated.common.envelope_schema import CommonReturnCode
+from dotfiles_py.generated.common.envelope_schema import CommonReturnCode, ReturnEntry
 from dotfiles_py.generated.offload_policy_schema import OffloadHost, OffloadPolicy
 from dotfiles_py.generated.offload_report_schema import (
     OffloadActionStatus,
@@ -24,7 +24,7 @@ from dotfiles_py.generated.offload_report_schema import (
 )
 from dotfiles_py.logging import configure_logging, get_logger
 from dotfiles_py.time_ns import now_ns_pair
-from fleet.core import HostProbeError, Runner, default_runner
+from fleet.core import HostProbeError, Runner
 from offload import core
 
 JsonFlag = Annotated[bool, cyclopts.Parameter(name="--json", negative="")]
@@ -51,13 +51,11 @@ def _envelope_error(
     code: OffloadErrorCode,
     message: str,
     *,
+    ret_code: CommonReturnCode,
     host: OffloadHost | None = None,
     apply: bool = False,
-    ret_code: CommonReturnCode = CommonReturnCode.RET_SKIPPED,
 ) -> OffloadReportResponse:
     ts, ns = now_ns_pair()
-    from dotfiles_py.generated.common.envelope_schema import ReturnEntry
-
     return OffloadReportResponse(
         command=command,
         host=host,
@@ -78,6 +76,34 @@ def _setup_logging(state_root: Path | None) -> None:
         level=logging.WARNING,
         file_level=logging.INFO,
     )
+
+
+def _log_and_fail(
+    logger_name: str,
+    event: str,
+    *,
+    command: OffloadCommand,
+    code: OffloadErrorCode,
+    message: str,
+    ret_code: CommonReturnCode,
+    exit_code: int,
+    json_out: bool,
+    host: OffloadHost | None = None,
+    apply: bool = False,
+    stdout_line: str | None = None,
+    stderr_line: str | None = None,
+) -> int:
+    resp = _envelope_error(
+        command, code, message, ret_code=ret_code, host=host, apply=apply
+    )
+    get_logger(logger_name).info(event, response=resp)
+    if json_out:
+        _emit(resp.model_dump(mode="json"))
+    elif stdout_line is not None:
+        sys.stdout.write(stdout_line + "\n")
+    elif stderr_line is not None:
+        sys.stderr.write(stderr_line + "\n")
+    return exit_code
 
 
 def _render_actions(resp: OffloadReportResponse) -> list[str]:
@@ -114,72 +140,72 @@ def _execute_run(
     root: Path | None = None,
 ) -> int:
     _setup_logging(state_root)
-    active_runner = runner or default_runner
+    active_runner = runner or core.default_offload_runner
     active_now = now or datetime.now(UTC)
+    effective_apply = apply or scheduled
+
     try:
         loaded: OffloadPolicy = core.load_policy(policy)
     except ValueError as exc:
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.RUN,
-                    OffloadErrorCode.ERR_POLICY_INVALID,
-                    str(exc),
-                    apply=apply or scheduled,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:run: {exc}\n")
-        return 2
+        return _log_and_fail(
+            "offload.run",
+            "offload_run",
+            command=OffloadCommand.RUN,
+            code=OffloadErrorCode.ERR_POLICY_INVALID,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            apply=effective_apply,
+            stderr_line=f"offload:run: {exc}",
+        )
 
     try:
         host = core.detect_offload_host(
             active_runner, platform=platform, home=home, root=root
         )
     except HostProbeError as exc:
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.RUN,
-                    OffloadErrorCode.ERR_HOST_PROBE_FAILED,
-                    str(exc),
-                    apply=apply or scheduled,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"FAIL  offload:run: {exc}\n")
-        return 1
+        return _log_and_fail(
+            "offload.run",
+            "offload_run",
+            command=OffloadCommand.RUN,
+            code=OffloadErrorCode.ERR_HOST_PROBE_FAILED,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=1,
+            json_out=json_out,
+            apply=effective_apply,
+            stderr_line=f"FAIL  offload:run: {exc}",
+        )
 
     if host is None:
         msg = "this machine is not an offload fleet host (mac or pc)"
         if scheduled:
-            if json_out:
-                _emit(
-                    _envelope_error(
-                        OffloadCommand.RUN,
-                        OffloadErrorCode.ERR_HOST_UNSUPPORTED,
-                        msg,
-                        apply=True,
-                        ret_code=CommonReturnCode.RET_SKIPPED,
-                    ).model_dump(mode="json")
-                )
-            else:
-                sys.stdout.write(f"SKIP: offload:run --scheduled ({msg})\n")
-            return 0
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.RUN,
-                    OffloadErrorCode.ERR_HOST_UNSUPPORTED,
-                    msg,
-                    apply=apply,
-                ).model_dump(mode="json")
+            return _log_and_fail(
+                "offload.run",
+                "offload_run",
+                command=OffloadCommand.RUN,
+                code=OffloadErrorCode.ERR_HOST_UNSUPPORTED,
+                message=msg,
+                ret_code=CommonReturnCode.RET_SKIPPED,
+                exit_code=0,
+                json_out=json_out,
+                apply=effective_apply,
+                stdout_line=f"SKIP: offload:run --scheduled ({msg})",
             )
-        else:
-            sys.stderr.write(f"offload:run: {msg}\n")
-        return 2
+        return _log_and_fail(
+            "offload.run",
+            "offload_run",
+            command=OffloadCommand.RUN,
+            code=OffloadErrorCode.ERR_HOST_UNSUPPORTED,
+            message=msg,
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            apply=effective_apply,
+            stderr_line=f"offload:run: {msg}",
+        )
 
-    effective_apply = apply or scheduled
     try:
         resp = core.run_offload(
             loaded,
@@ -194,94 +220,88 @@ def _execute_run(
         )
     except core.CredentialsMissingError as exc:
         if scheduled:
-            if json_out:
-                _emit(
-                    _envelope_error(
-                        OffloadCommand.RUN,
-                        OffloadErrorCode.ERR_CREDENTIALS_MISSING,
-                        f"not provisioned: {exc}",
-                        host=host,
-                        apply=effective_apply,
-                        ret_code=CommonReturnCode.RET_SKIPPED,
-                    ).model_dump(mode="json")
-                )
-            else:
-                sys.stdout.write(
-                    f"SKIP: offload:run --scheduled (not provisioned: {exc})\n"
-                )
-            return 0
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.RUN,
-                    OffloadErrorCode.ERR_CREDENTIALS_MISSING,
-                    str(exc),
-                    host=host,
-                    apply=effective_apply,
-                ).model_dump(mode="json")
+            return _log_and_fail(
+                "offload.run",
+                "offload_run",
+                command=OffloadCommand.RUN,
+                code=OffloadErrorCode.ERR_CREDENTIALS_MISSING,
+                message=f"not provisioned: {exc}",
+                ret_code=CommonReturnCode.RET_SKIPPED,
+                exit_code=0,
+                json_out=json_out,
+                host=host,
+                apply=effective_apply,
+                stdout_line=f"SKIP: offload:run --scheduled (not provisioned: {exc})",
             )
-        else:
-            sys.stderr.write(
-                f"offload:run: {exc}; follow docs/offload.md to provision Google Drive OAuth secrets\n"
-            )
-        return 2
+        return _log_and_fail(
+            "offload.run",
+            "offload_run",
+            command=OffloadCommand.RUN,
+            code=OffloadErrorCode.ERR_CREDENTIALS_MISSING,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            host=host,
+            apply=effective_apply,
+            stderr_line=f"offload:run: {exc}; follow docs/offload.md to provision Google Drive OAuth secrets",
+        )
     except core.CredentialsInvalidError as exc:
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.RUN,
-                    OffloadErrorCode.ERR_CREDENTIALS_INVALID,
-                    str(exc),
-                    host=host,
-                    apply=effective_apply,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:run: invalid credentials: {exc}\n")
-        return 2
+        return _log_and_fail(
+            "offload.run",
+            "offload_run",
+            command=OffloadCommand.RUN,
+            code=OffloadErrorCode.ERR_CREDENTIALS_INVALID,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            host=host,
+            apply=effective_apply,
+            stderr_line=f"offload:run: invalid credentials: {exc}",
+        )
     except core.RunLockBusyError as exc:
         if scheduled:
-            if json_out:
-                _emit(
-                    _envelope_error(
-                        OffloadCommand.RUN,
-                        OffloadErrorCode.ERR_LOCK_BUSY,
-                        f"busy: {exc}",
-                        host=host,
-                        apply=effective_apply,
-                        ret_code=CommonReturnCode.RET_SKIPPED,
-                    ).model_dump(mode="json")
-                )
-            else:
-                sys.stdout.write(f"SKIP: offload:run --scheduled (busy: {exc})\n")
-            return 0
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.RUN,
-                    OffloadErrorCode.ERR_LOCK_BUSY,
-                    str(exc),
-                    host=host,
-                    apply=effective_apply,
-                ).model_dump(mode="json")
+            return _log_and_fail(
+                "offload.run",
+                "offload_run",
+                command=OffloadCommand.RUN,
+                code=OffloadErrorCode.ERR_LOCK_BUSY,
+                message=f"busy: {exc}",
+                ret_code=CommonReturnCode.RET_SKIPPED,
+                exit_code=0,
+                json_out=json_out,
+                host=host,
+                apply=effective_apply,
+                stdout_line=f"SKIP: offload:run --scheduled (busy: {exc})",
             )
-        else:
-            sys.stderr.write(f"offload:run: {exc}\n")
-        return 1
+        return _log_and_fail(
+            "offload.run",
+            "offload_run",
+            command=OffloadCommand.RUN,
+            code=OffloadErrorCode.ERR_LOCK_BUSY,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=1,
+            json_out=json_out,
+            host=host,
+            apply=effective_apply,
+            stderr_line=f"offload:run: {exc}",
+        )
     except ValueError as exc:
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.RUN,
-                    OffloadErrorCode.ERR_INVALID_INPUT,
-                    str(exc),
-                    host=host,
-                    apply=effective_apply,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:run: {exc}\n")
-        return 2
+        return _log_and_fail(
+            "offload.run",
+            "offload_run",
+            command=OffloadCommand.RUN,
+            code=OffloadErrorCode.ERR_INVALID_INPUT,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            host=host,
+            apply=effective_apply,
+            stderr_line=f"offload:run: {exc}",
+        )
 
     get_logger("offload.run").info("offload_run", response=resp)
     if json_out:
@@ -308,53 +328,54 @@ def _execute_verify(
     root: Path | None = None,
 ) -> int:
     _setup_logging(state_root)
-    active_runner = runner or default_runner
+    active_runner = runner or core.default_offload_runner
     active_now = now or datetime.now(UTC)
+
     try:
         loaded = core.load_policy(policy)
     except ValueError as exc:
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.VERIFY,
-                    OffloadErrorCode.ERR_POLICY_INVALID,
-                    str(exc),
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:verify: {exc}\n")
-        return 2
+        return _log_and_fail(
+            "offload.verify",
+            "offload_verify",
+            command=OffloadCommand.VERIFY,
+            code=OffloadErrorCode.ERR_POLICY_INVALID,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            stderr_line=f"offload:verify: {exc}",
+        )
 
     try:
         host = core.detect_offload_host(
             active_runner, platform=platform, home=home, root=root
         )
     except HostProbeError as exc:
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.VERIFY,
-                    OffloadErrorCode.ERR_HOST_PROBE_FAILED,
-                    str(exc),
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"FAIL  offload:verify: {exc}\n")
-        return 1
+        return _log_and_fail(
+            "offload.verify",
+            "offload_verify",
+            command=OffloadCommand.VERIFY,
+            code=OffloadErrorCode.ERR_HOST_PROBE_FAILED,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=1,
+            json_out=json_out,
+            stderr_line=f"FAIL  offload:verify: {exc}",
+        )
 
     if host is None:
         msg = "this machine is not an offload fleet host (mac or pc)"
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.VERIFY,
-                    OffloadErrorCode.ERR_HOST_UNSUPPORTED,
-                    msg,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:verify: {msg}\n")
-        return 2
+        return _log_and_fail(
+            "offload.verify",
+            "offload_verify",
+            command=OffloadCommand.VERIFY,
+            code=OffloadErrorCode.ERR_HOST_UNSUPPORTED,
+            message=msg,
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            stderr_line=f"offload:verify: {msg}",
+        )
 
     try:
         resp = core.verify_offload(
@@ -368,46 +389,44 @@ def _execute_verify(
             env=env,
         )
     except core.CredentialsMissingError as exc:
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.VERIFY,
-                    OffloadErrorCode.ERR_CREDENTIALS_MISSING,
-                    str(exc),
-                    host=host,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(
-                f"offload:verify: {exc}; follow docs/offload.md to provision Google Drive OAuth secrets\n"
-            )
-        return 2
+        return _log_and_fail(
+            "offload.verify",
+            "offload_verify",
+            command=OffloadCommand.VERIFY,
+            code=OffloadErrorCode.ERR_CREDENTIALS_MISSING,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            host=host,
+            stderr_line=f"offload:verify: {exc}; follow docs/offload.md to provision Google Drive OAuth secrets",
+        )
     except core.CredentialsInvalidError as exc:
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.VERIFY,
-                    OffloadErrorCode.ERR_CREDENTIALS_INVALID,
-                    str(exc),
-                    host=host,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:verify: invalid credentials: {exc}\n")
-        return 2
+        return _log_and_fail(
+            "offload.verify",
+            "offload_verify",
+            command=OffloadCommand.VERIFY,
+            code=OffloadErrorCode.ERR_CREDENTIALS_INVALID,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            host=host,
+            stderr_line=f"offload:verify: invalid credentials: {exc}",
+        )
     except ValueError as exc:
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.VERIFY,
-                    OffloadErrorCode.ERR_INVALID_INPUT,
-                    str(exc),
-                    host=host,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:verify: {exc}\n")
-        return 2
+        return _log_and_fail(
+            "offload.verify",
+            "offload_verify",
+            command=OffloadCommand.VERIFY,
+            code=OffloadErrorCode.ERR_INVALID_INPUT,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_PARTIAL,
+            exit_code=2,
+            json_out=json_out,
+            host=host,
+            stderr_line=f"offload:verify: {exc}",
+        )
 
     get_logger("offload.verify").info("offload_verify", response=resp)
     if json_out:
@@ -435,61 +454,62 @@ def _execute_quota(
     root: Path | None = None,
 ) -> int:
     _setup_logging(state_root)
-    active_runner = runner or default_runner
+    active_runner = runner or core.default_offload_runner
+
     try:
         loaded = core.load_policy(policy)
     except ValueError as exc:
-        if check:
-            sys.stdout.write(f"WARN  drive-quota: {exc}\n")
-            return 0
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.QUOTA,
-                    OffloadErrorCode.ERR_POLICY_INVALID,
-                    str(exc),
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:quota: {exc}\n")
-        return 2
+        return _log_and_fail(
+            "offload.quota",
+            "offload_quota",
+            command=OffloadCommand.QUOTA,
+            code=OffloadErrorCode.ERR_POLICY_INVALID,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_SKIPPED
+            if check
+            else CommonReturnCode.RET_PARTIAL,
+            exit_code=0 if check else 2,
+            json_out=json_out,
+            stdout_line=f"WARN  drive-quota: {exc}" if check else None,
+            stderr_line=None if check else f"offload:quota: {exc}",
+        )
 
     try:
         host = core.detect_offload_host(
             active_runner, platform=platform, home=home, root=root
         )
     except HostProbeError as exc:
-        if check:
-            sys.stdout.write(f"WARN  drive-quota: {exc}\n")
-            return 0
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.QUOTA,
-                    OffloadErrorCode.ERR_HOST_PROBE_FAILED,
-                    str(exc),
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"FAIL  offload:quota: {exc}\n")
-        return 1
+        return _log_and_fail(
+            "offload.quota",
+            "offload_quota",
+            command=OffloadCommand.QUOTA,
+            code=OffloadErrorCode.ERR_HOST_PROBE_FAILED,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_SKIPPED
+            if check
+            else CommonReturnCode.RET_PARTIAL,
+            exit_code=0 if check else 1,
+            json_out=json_out,
+            stdout_line=f"WARN  drive-quota: {exc}" if check else None,
+            stderr_line=None if check else f"FAIL  offload:quota: {exc}",
+        )
 
     if host is None:
         msg = "not an offload fleet host"
-        if check:
-            sys.stdout.write(f"SKIP: drive-quota ({msg})\n")
-            return 0
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.QUOTA,
-                    OffloadErrorCode.ERR_HOST_UNSUPPORTED,
-                    msg,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:quota: {msg}\n")
-        return 2
+        return _log_and_fail(
+            "offload.quota",
+            "offload_quota",
+            command=OffloadCommand.QUOTA,
+            code=OffloadErrorCode.ERR_HOST_UNSUPPORTED,
+            message=msg,
+            ret_code=CommonReturnCode.RET_SKIPPED
+            if check
+            else CommonReturnCode.RET_PARTIAL,
+            exit_code=0 if check else 2,
+            json_out=json_out,
+            stdout_line=f"SKIP: drive-quota ({msg})" if check else None,
+            stderr_line=None if check else f"offload:quota: {msg}",
+        )
 
     try:
         resp = core.quota_report(
@@ -502,62 +522,71 @@ def _execute_quota(
             now_s=now_s,
         )
     except core.CredentialsMissingError as exc:
-        if check:
-            sys.stdout.write(f"SKIP: drive-quota (not provisioned: {exc})\n")
-            return 0
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.QUOTA,
-                    OffloadErrorCode.ERR_CREDENTIALS_MISSING,
-                    str(exc),
-                    host=host,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(
-                f"offload:quota: {exc}; follow docs/offload.md to provision Google Drive OAuth secrets\n"
-            )
-        return 2
+        return _log_and_fail(
+            "offload.quota",
+            "offload_quota",
+            command=OffloadCommand.QUOTA,
+            code=OffloadErrorCode.ERR_CREDENTIALS_MISSING,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_SKIPPED
+            if check
+            else CommonReturnCode.RET_PARTIAL,
+            exit_code=0 if check else 2,
+            json_out=json_out,
+            host=host,
+            stdout_line=f"SKIP: drive-quota (not provisioned: {exc})"
+            if check
+            else None,
+            stderr_line=None
+            if check
+            else f"offload:quota: {exc}; follow docs/offload.md to provision Google Drive OAuth secrets",
+        )
     except core.CredentialsInvalidError as exc:
-        if check:
-            sys.stdout.write(f"WARN  drive-quota (credentials invalid: {exc})\n")
-            return 0
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.QUOTA,
-                    OffloadErrorCode.ERR_CREDENTIALS_INVALID,
-                    str(exc),
-                    host=host,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"offload:quota: invalid credentials: {exc}\n")
-        return 2
+        return _log_and_fail(
+            "offload.quota",
+            "offload_quota",
+            command=OffloadCommand.QUOTA,
+            code=OffloadErrorCode.ERR_CREDENTIALS_INVALID,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_SKIPPED
+            if check
+            else CommonReturnCode.RET_PARTIAL,
+            exit_code=0 if check else 2,
+            json_out=json_out,
+            host=host,
+            stdout_line=f"WARN  drive-quota (credentials invalid: {exc})"
+            if check
+            else None,
+            stderr_line=None if check else f"offload:quota: invalid credentials: {exc}",
+        )
     except RuntimeError as exc:
-        if check:
-            sys.stdout.write(f"SKIP: drive-quota (offline or probe error: {exc})\n")
-            return 0
-        if json_out:
-            _emit(
-                _envelope_error(
-                    OffloadCommand.QUOTA,
-                    OffloadErrorCode.ERR_QUOTA_FAILED,
-                    str(exc),
-                    host=host,
-                ).model_dump(mode="json")
-            )
-        else:
-            sys.stderr.write(f"FAIL  offload:quota: {exc}\n")
-        return 1
+        return _log_and_fail(
+            "offload.quota",
+            "offload_quota",
+            command=OffloadCommand.QUOTA,
+            code=OffloadErrorCode.ERR_QUOTA_FAILED,
+            message=str(exc),
+            ret_code=CommonReturnCode.RET_SKIPPED
+            if check
+            else CommonReturnCode.RET_PARTIAL,
+            exit_code=0 if check else 1,
+            json_out=json_out,
+            host=host,
+            stdout_line=f"SKIP: drive-quota (offline or probe error: {exc})"
+            if check
+            else None,
+            stderr_line=None if check else f"FAIL  offload:quota: {exc}",
+        )
 
     get_logger("offload.quota").info("offload_quota", response=resp)
     q = resp.quota
     assert q is not None
+    interactive_fail = not check and (
+        bool(resp.errors) or q.level is OffloadQuotaLevel.FAIL
+    )
     if json_out:
         _emit(resp.model_dump(mode="json"))
-        return 0
+        return 1 if interactive_fail else 0
     summary = (
         f"Google One: {_tib(q.pooled_used)} / {_tib(q.total)} ({q.used_percent:.1f}%)"
         f" · Drive {_tib(q.drive_used)} · Trash {_gib(q.trashed)} · Gmail+Photos {_gib(q.other)}"
@@ -568,7 +597,7 @@ def _execute_quota(
         sys.stdout.write(f"{prefix} drive-quota ({q.level.value}): {summary}\n")
         return 0
     sys.stdout.write(f"{q.level.value.upper():5} {summary}\n")
-    return 0
+    return 1 if interactive_fail else 0
 
 
 app = cyclopts.App(name="offload", version_flags=())

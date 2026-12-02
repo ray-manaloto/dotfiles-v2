@@ -99,11 +99,12 @@ references):
 
 2. Copy the Client Secret to clipboard and store it: `pbpaste | mise run secret:set RCLONE_GDRIVE_CLIENT_SECRET`
 
-3. Mint the headless OAuth token passing your own Client ID and Secret, copy the printed JSON token
-   blob to clipboard, and store it:
+3. Mint the headless OAuth token passing your own Client ID and Secret (uses `-P gdrive-client` so
+   `fnox` does not batch-require `RCLONE_GDRIVE_TOKEN` before it exists), copy the printed JSON
+   token blob to clipboard, and store it:
 
    ```sh
-   fnox --non-interactive -P gdrive --no-defaults exec -- sh -c 'rclone authorize "drive" "$RCLONE_GDRIVE_CLIENT_ID" "$RCLONE_GDRIVE_CLIENT_SECRET" --drive-scope drive.file'
+   fnox --non-interactive -c ~/.config/fnox/config.toml -P gdrive-client --no-defaults exec -- sh -c 'rclone authorize "drive" "$RCLONE_GDRIVE_CLIENT_ID" "$RCLONE_GDRIVE_CLIENT_SECRET" --drive-scope drive.file'
    ```
 
    Then: `pbpaste | mise run secret:set RCLONE_GDRIVE_TOKEN`
@@ -113,10 +114,21 @@ references):
 
 ## Restore
 
-Download an archive with an ephemeral config or `rclone copyto` and decrypt `.age` archives using the
-Keychain/Doppler age identity:
+Download an archive through `fnox` (`-P gdrive --no-defaults exec`) using an ephemeral `0600`
+`rclone.conf` (deleted on exit so refreshed tokens never fail to save and credentials never persist):
 
 ```sh
-rclone copyto "gdrive:Offload/mac/backups/<name>.tar.zst.age" "./<name>.tar.zst.age"
-age -d -i ~/.config/fnox/age.txt -o "./<name>.tar.zst" "./<name>.tar.zst.age"
+fnox --non-interactive -c ~/.config/fnox/config.toml -P gdrive --no-defaults exec -- sh -eu -c '
+  d="$(mktemp -d)" && chmod 700 "$d" && trap "rm -rf \"$d\"" EXIT
+  (umask 077 && printf "[gdrive]\ntype = drive\nscope = drive.file\nclient_id = %s\nclient_secret = %s\ntoken = %s\n" \
+    "$RCLONE_GDRIVE_CLIENT_ID" "$RCLONE_GDRIVE_CLIENT_SECRET" "$RCLONE_GDRIVE_TOKEN" >"$d/rclone.conf")
+  rclone copyto --config "$d/rclone.conf" --drive-scope drive.file "gdrive:Offload/mac/backups/<name>.tar.zst.age" "./<name>.tar.zst.age"
+'
+```
+
+Decrypt `.age` archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
+backed-up Doppler `AGE_PRIVATE_KEY`):
+
+```sh
+security find-generic-password -s dotfiles-fnox -a AGE_PRIVATE_KEY -w | age -d -i - -o "./<name>.tar.zst" "./<name>.tar.zst.age"
 ```
