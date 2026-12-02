@@ -950,7 +950,7 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
                 route="cmd:skills",
             )
         )
-    if ctx.seen is not None and not failed and proc.returncode == 0:
+    if ctx.seen is not None and not failed and (proc.returncode == 0 or live):
         ctx.seen.forget_missing(K.SKILL_LOCK.value, live)
     return items
 
