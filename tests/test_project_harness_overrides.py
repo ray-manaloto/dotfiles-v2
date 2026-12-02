@@ -840,3 +840,35 @@ def test_owner_list_with_an_empty_entry_is_invalid(
 ) -> None:
     monkeypatch.setenv(phc.OWNERS_ENV, "a,,b")
     assert phc.owned_owners() is None
+
+
+def test_every_effective_remote_url_counts_as_evidence(tmp_path: Path) -> None:
+    root = _project(tmp_path, {".mcp.json": {"mcpServers": {"brand-new": {}}}})
+    _with_remote(root, FOREIGN_URLS[0])
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "remote",
+            "set-url",
+            "--add",
+            "origin",
+            FOREIGN_URLS[1],
+        ],
+        check=True,
+    )
+    assert phc.is_owned(root) is False
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "config",
+            "url." + OWNED_URLS[1] + ".insteadOf",
+            FOREIGN_URLS[1],
+        ],
+        check=True,
+    )
+    assert phc.is_owned(root) is True, "an insteadOf rewrite to an owned URL is strict"
+    assert phc.remote_owner("https://github.com:" + "9" * 5000 + "/o/r") is None

@@ -709,7 +709,7 @@ def remote_owner(url: str) -> str | None:
     host = (match.group("host") or match.group("shost") or "").lower()
     owner = match.group("owner")
     port = re.search(r"://[^/]*:(\d+)/", url.strip())
-    if port and not 0 < int(port.group(1)) < 65536:
+    if port and not (len(port.group(1)) <= 5 and 0 < int(port.group(1)) < 65536):
         return None
     if match.group("repo") in {".", ".."} or any(c.isspace() for c in url.strip()):
         return None
@@ -759,6 +759,16 @@ def is_owned(root: Path, owners: set[str] | None = None) -> bool:
     if any(len(parts) < 2 for parts in records):
         return True
     urls = [parts[1] for parts in records]
+    # `remote -v` shows one URL per direction; `get-url --all` lists every effective one.
+    names = _git_lines(root, "remote")
+    if names is None:
+        return True
+    for name in names:
+        for extra in (("--all",), ("--push", "--all")):
+            more = _git_lines(root, "remote", "get-url", *extra, name)
+            if more is None or any(not u.strip() or u != u.strip() for u in more):
+                return True
+            urls += more
     if not urls:
         return True
     return any(
