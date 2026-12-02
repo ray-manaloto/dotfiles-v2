@@ -104,25 +104,16 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
   exit 1
 fi
 if [ "${1:-}" = rm ]; then
-  # Like Docker, removing a container that is already gone fails; serialize concurrent rm calls.
-  lock_dir="${SINGLETON_STATE}.lock"
-  i=0
-  while ! mkdir "$lock_dir" 2>/dev/null; do
-    [ "$i" -lt 500 ] || exit 92
-    sleep 0.01
-    i=$((i + 1))
-  done
-  trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  # Like Docker, removing a container that is already gone fails. Exactly one
+  # caller can claim an ID because mkdir is atomic: no lock, sleep or retry.
   [ -f "$SINGLETON_STATE" ] || exit 1
   IFS='|' read -r rm_id _ <"$SINGLETON_STATE"
   [ "$rm_id" = "${3:-}" ] || exit 1
+  mkdir "${SINGLETON_STATE}.claimed.${rm_id}" 2>/dev/null || exit 1
   tmp_state="${SINGLETON_STATE}.tmp.$$"
   printf 'none|false|false|\\n' >"$tmp_state"
   mv -f "$tmp_state" "$SINGLETON_STATE"
   printf '%s\\tREMOVED %s\\n' "${DOCKER_HOST:-desktop}" "${3:-}" >>"$DOCKER_LOG"
-  rmdir "$lock_dir" 2>/dev/null || true
   exit 0
 fi
 if [ "${1:-}" = run ] && [ "${2:-}" = --rm ]; then
