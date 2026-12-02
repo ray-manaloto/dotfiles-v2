@@ -5074,6 +5074,15 @@ def test_relock_covers_every_committed_env_lock() -> None:
     )
     assert "doctor_checks.py mise-lock-envs" in relock
     assert 'MISE_ENV="${env}"' in relock
+    # doctor_checks.py needs the repo's Python (>= 3.15 syntax); the runner's system python3 cannot parse it, and a
+    # process substitution would swallow that failure, so the helper runs through uv into a variable that must be non-empty.
+    assert (
+        "uv run --no-project --python '>=3.15' python -I -B tasks/py/doctor_checks.py mise-lock-envs"
+        in relock
+    )
+    assert 'envs="$(' in relock
+    assert '[[ -z "${envs}" ]]' in relock
+    assert "< <(" not in relock
     assert (
         "MISE_GLOBAL_CONFIG_FILE=" not in relock.split("Run the isolated relock", 1)[1]
     )

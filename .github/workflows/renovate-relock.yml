@@ -130,11 +130,18 @@ jobs:
           relock
           # One run per env: MISE_ENV selects the env lock (mise.container.lock, mise.pc.lock). The env list is read from
           # config.<env>.toml and the committed mise.<env>.lock files, so a new env is covered without editing this file.
+          # The helper is written for the repo's Python (>= 3.15); the runner's system python3 is older and cannot parse it,
+          # so run it through uv (installed above). Capture first so a failure aborts and an empty list fails closed.
+          envs="$(cd "${GITHUB_WORKSPACE}" && uv run --no-project --python '>=3.15' python -I -B tasks/py/doctor_checks.py mise-lock-envs)"
+          if [[ -z "${envs}" ]]; then
+            echo '::error::mise-lock-envs listed no environments; refusing to skip the env locks'
+            exit 1
+          fi
           while IFS= read -r env; do
             echo "::group::relock MISE_ENV=${env}"
             relock MISE_ENV="${env}"
             echo '::endgroup::'
-          done < <(cd "${GITHUB_WORKSPACE}" && python3 -I -B tasks/py/doctor_checks.py mise-lock-envs)
+          done <<< "${envs}"
           # The relocked tree must pass the same offline check CI runs, or nothing is pushed.
           env MISE_CONFIG_DIR="${cfg}" MISE_TRUSTED_CONFIG_PATHS="${cfg}" MISE_OFFLINE=1 \
             mise -C "${cfg}" lock --check --global
