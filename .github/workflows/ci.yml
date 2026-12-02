@@ -248,7 +248,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/apt-cache/archives/*.deb
-          key: buildkit-cache-v2-${{ matrix.arch }}-apt-main-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/**') }}
+          key: buildkit-cache-v2-${{ matrix.arch }}-apt-main-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config.container*.toml', 'unix/home/.config/mise/config.ubuntu-cache.toml', 'unix/home/.config/mise/assets/container/apt-snapshot.conf') }}
           restore-keys: |
             buildkit-cache-v2-${{ matrix.arch }}-apt-main-
 
@@ -257,7 +257,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/apt-cache-llvm/archives/*.deb
-          key: buildkit-cache-v2-${{ matrix.arch }}-apt-llvm-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/**') }}
+          key: buildkit-cache-v2-${{ matrix.arch }}-apt-llvm-${{ hashFiles('docker/ubuntu/Dockerfile') }}
           restore-keys: |
             buildkit-cache-v2-${{ matrix.arch }}-apt-llvm-
 
@@ -266,7 +266,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/mise-downloads/downloads-cas/**/*
-          key: buildkit-cache-v2-${{ matrix.arch }}-mise-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/**') }}
+          key: buildkit-cache-v2-${{ matrix.arch }}-mise-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
           restore-keys: |
             buildkit-cache-v2-${{ matrix.arch }}-mise-
 
@@ -275,7 +275,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/uv-cache/**/*
-          key: buildkit-cache-v2-${{ matrix.arch }}-uv-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/**') }}
+          key: buildkit-cache-v2-${{ matrix.arch }}-uv-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
           restore-keys: |
             buildkit-cache-v2-${{ matrix.arch }}-uv-
 
