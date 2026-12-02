@@ -6,12 +6,14 @@ import logging
 import os
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
 import cyclopts
 import orjson
 
+from deps_apt_pin.direct_run import run_direct
 from deps_apt_pin.resolver import (
     AptPinDockerError,
     AptPinKeyError,
@@ -35,10 +37,13 @@ from dotfiles_py.generated.deps_apt_pin_schema import (
     AptPinAction,
     AptPinErrorCode,
     AptPinErrorEntry,
+    AptPinGroupSelector,
     AptPinItem,
+    AptPinResolver,
     AptPinResponse,
     AptPinReturnCode,
     AptPinReturnEntry,
+    AptPinSnapshot,
     AptPinStatus,
     AptPinSummary,
 )
@@ -105,12 +110,19 @@ def _build_response(
     files_modified: int,
     items: list[AptPinItem],
     errors: list[AptPinErrorEntry],
+    resolver: AptPinResolver = AptPinResolver.DIRECT,
+    group: AptPinGroupSelector = AptPinGroupSelector.ALL,
+    installable_only: bool = False,
+    snapshot: AptPinSnapshot | None = None,
 ) -> AptPinResponse:
     ts, ns = now_ns_pair()
     current_cnt = sum(1 for i in items if i.status == AptPinStatus.CURRENT)
     updated_cnt = sum(1 for i in items if i.status == AptPinStatus.UPDATED)
     drifted_cnt = sum(
-        1 for i in items if i.status in {AptPinStatus.DRIFTED, AptPinStatus.SKEWED}
+        1
+        for i in items
+        if i.status
+        in {AptPinStatus.DRIFTED, AptPinStatus.SKEWED, AptPinStatus.UNAVAILABLE}
     )
     skewed_cnt = sum(
         1
@@ -124,7 +136,14 @@ def _build_response(
     if errors:
         rc = 2
         ret_code = AptPinReturnCode.RET_ERROR
-    elif check_only and any(i.action != AptPinAction.UNCHANGED for i in items):
+    elif check_only and (
+        any(i.status == AptPinStatus.UNAVAILABLE for i in items)
+        if installable_only
+        else any(
+            i.action != AptPinAction.UNCHANGED or i.status == AptPinStatus.UNAVAILABLE
+            for i in items
+        )
+    ):
         rc = 1
         ret_code = AptPinReturnCode.RET_DRIFT
     elif updated_cnt > 0:
@@ -162,6 +181,10 @@ def _build_response(
         timestamp_unix_ns=ns,
         errors=errors,
         returns=returns,
+        resolver=resolver,
+        group=group,
+        installable_only=installable_only,
+        snapshot=snapshot,
     )
 
 
@@ -174,6 +197,11 @@ def run_apt_pin(
     docker_context: str | None = None,
     no_cache: bool = False,
     allow_downgrade: bool = False,
+    resolver: AptPinResolver = AptPinResolver.DIRECT,
+    group: AptPinGroupSelector = AptPinGroupSelector.ALL,
+    indexes_dir: Path | None = None,
+    installable_only: bool = False,
+    max_snapshot_age: int | None = None,
 ) -> AptPinResponse:
     """Resolve and check or rewrite `apt:*` pins across container mise configs."""
     resolved_root = repo_root.resolve()
@@ -200,6 +228,9 @@ def run_apt_pin(
             repo_root=resolved_root,
             base_image=None,
             check_only=check_only,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
             apt_cache_used=False,
             files_checked=0,
             files_modified=0,
@@ -214,6 +245,9 @@ def run_apt_pin(
             repo_root=resolved_root,
             base_image=None,
             check_only=check_only,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
             apt_cache_used=False,
             files_checked=0,
             files_modified=0,
@@ -240,6 +274,9 @@ def run_apt_pin(
             repo_root=resolved_root,
             base_image=base_image,
             check_only=check_only,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
             apt_cache_used=False,
             files_checked=0,
             files_modified=0,
@@ -293,11 +330,73 @@ def run_apt_pin(
             repo_root=resolved_root,
             base_image=base_image,
             check_only=check_only,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
             apt_cache_used=False,
             files_checked=files_checked,
             files_modified=0,
             items=items,
             errors=errors,
+        )
+
+    if resolver == AptPinResolver.DIRECT:
+        outcome = run_direct(
+            resolved_root,
+            parsed_targets,
+            check_only=check_only,
+            group=group,
+            pkg_filter=pkg_filter,
+            file_filters=file_filters,
+            allow_downgrade=allow_downgrade,
+            indexes_dir=indexes_dir,
+        )
+        if max_snapshot_age is not None:
+            stale = _stale_snapshot(outcome.snapshot, max_snapshot_age)
+            if stale is not None:
+                outcome.errors.append(
+                    AptPinErrorEntry(
+                        code=AptPinErrorCode.ERR_SNAPSHOT_STALE, message=stale
+                    )
+                )
+        return _build_response(
+            repo_root=resolved_root,
+            base_image=base_image,
+            check_only=check_only,
+            apt_cache_used=False,
+            files_checked=files_checked,
+            files_modified=outcome.files_modified,
+            items=outcome.items,
+            errors=outcome.errors,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
+            snapshot=outcome.snapshot,
+        )
+    if (
+        group != AptPinGroupSelector.ALL
+        or indexes_dir is not None
+        or installable_only
+        or max_snapshot_age is not None
+    ):
+        errors.append(
+            AptPinErrorEntry(
+                code=AptPinErrorCode.ERR_INVALID_INPUT,
+                message="--group, --indexes, --fail-on gone and --max-snapshot-age need --resolver direct",
+            )
+        )
+        return _build_response(
+            repo_root=resolved_root,
+            base_image=base_image,
+            check_only=check_only,
+            apt_cache_used=False,
+            files_checked=files_checked,
+            files_modified=0,
+            items=items,
+            errors=errors,
+            resolver=resolver,
+            group=group,
+            installable_only=installable_only,
         )
 
     apt_cache_url = None if no_cache else probe_apt_cache_url()
@@ -371,6 +470,29 @@ def run_apt_pin(
         files_modified=files_modified,
         items=items,
         errors=errors,
+        resolver=resolver,
+        group=group,
+        installable_only=installable_only,
+    )
+
+
+def _stale_snapshot(snapshot: AptPinSnapshot | None, max_days: int) -> str | None:
+    """A snapshot pin freezes Ubuntu security fixes; report a missing, unreadable or too-old one."""
+    if snapshot is None or snapshot.current is None:
+        return "APT::Snapshot is missing or unreadable, so its age cannot be judged"
+    try:
+        stamp = datetime.strptime(snapshot.current, "%Y%m%dT%H%M%SZ").replace(
+            tzinfo=UTC
+        )
+    except ValueError:
+        return f"APT::Snapshot {snapshot.current} is not a valid UTC stamp"
+    elapsed = datetime.now(UTC) - stamp
+    age = f"{elapsed.days} days {elapsed.seconds // 3600} hours"
+    if elapsed <= timedelta(days=max_days):
+        return None
+    return (
+        f"APT::Snapshot {snapshot.current} is {age} old (> {max_days}); "
+        "Ubuntu security fixes are frozen until `mise run deps:apt-pin` moves it"
     )
 
 
@@ -403,6 +525,12 @@ def _emit_human(resp: AptPinResponse) -> None:
                 f"  [{item.status.value}/{item.action.value}] {item.file_path} "
                 f"{item.package}: {cur} -> {cand}{note_part}\n"
             )
+    if resp.snapshot is not None:
+        snap = resp.snapshot
+        sys.stdout.write(
+            f"  snapshot {snap.current or '-'} -> {snap.target or '-'} "
+            f"moved={snap.moved}{f' ({snap.note})' if snap.note else ''}\n"
+        )
     for err in resp.errors:
         sys.stderr.write(f"  [error:{err.code.value}] {err.message or ''}\n")
 
@@ -410,7 +538,7 @@ def _emit_human(resp: AptPinResponse) -> None:
 def _build_app() -> cyclopts.App:
     app = cyclopts.App(
         name="deps-apt-pin",
-        help="Resolve exact amd64/arm64 apt package pins inside throwaway ubuntu containers.",
+        help="Resolve exact amd64/arm64 apt package pins from verified archive indexes (or throwaway ubuntu containers).",
         version_flags=(),
     )
 
@@ -443,9 +571,26 @@ def _build_app() -> cyclopts.App:
         write_log: Annotated[
             bool, cyclopts.Parameter(name="--write-log", negative="")
         ] = False,
+        resolver: Annotated[
+            AptPinResolver | None, cyclopts.Parameter(name="--resolver")
+        ] = None,
+        group: Annotated[
+            AptPinGroupSelector, cyclopts.Parameter(name="--group")
+        ] = AptPinGroupSelector.ALL,
+        indexes: Annotated[Path | None, cyclopts.Parameter(name="--indexes")] = None,
+        fail_on: Annotated[str, cyclopts.Parameter(name="--fail-on")] = "drift",
+        max_snapshot_age: Annotated[
+            int | None, cyclopts.Parameter(name="--max-snapshot-age")
+        ] = None,
     ) -> int:
         """Resolve and check or update apt:* pins across config.container*.toml."""
         resolved_repo = (repo or Path.cwd()).resolve()
+        if resolver is None:
+            resolver = (
+                AptPinResolver.CONTAINER
+                if (docker_context or no_cache)
+                else AptPinResolver.DIRECT
+            )
         try:
             _configure_logging(state_dir, json_mode=json_out, write_log=write_log)
         except OSError as exc:
@@ -453,6 +598,9 @@ def _build_app() -> cyclopts.App:
                 repo_root=resolved_repo,
                 base_image=None,
                 check_only=check,
+                resolver=resolver,
+                group=group,
+                installable_only=fail_on == "gone",
                 apt_cache_used=False,
                 files_checked=0,
                 files_modified=0,
@@ -470,6 +618,40 @@ def _build_app() -> cyclopts.App:
                 _emit_human(err_resp)
             return err_resp.rc
 
+        input_error: str | None = None
+        if fail_on not in {"drift", "gone"}:
+            input_error = "--fail-on must be 'drift' or 'gone'"
+        elif not check and (fail_on != "drift" or max_snapshot_age is not None):
+            input_error = "--fail-on and --max-snapshot-age need --check"
+        elif max_snapshot_age is not None and max_snapshot_age < 0:
+            input_error = "--max-snapshot-age must be >= 0"
+        elif resolver == AptPinResolver.DIRECT and (docker_context or no_cache):
+            input_error = (
+                "--docker-context and --no-cache apply only to --resolver container"
+            )
+        if input_error is not None:
+            err_resp = _build_response(
+                repo_root=resolved_repo,
+                base_image=None,
+                check_only=check,
+                resolver=resolver,
+                group=group,
+                installable_only=fail_on == "gone",
+                apt_cache_used=False,
+                files_checked=0,
+                files_modified=0,
+                items=[],
+                errors=[
+                    AptPinErrorEntry(
+                        code=AptPinErrorCode.ERR_INVALID_INPUT, message=input_error
+                    )
+                ],
+            )
+            if json_out:
+                _emit_json(err_resp)
+            else:
+                _emit_human(err_resp)
+            return err_resp.rc
         resp = run_apt_pin(
             resolved_repo,
             check_only=check,
@@ -478,6 +660,11 @@ def _build_app() -> cyclopts.App:
             docker_context=docker_context,
             no_cache=no_cache,
             allow_downgrade=allow_downgrade,
+            resolver=resolver,
+            group=group,
+            indexes_dir=indexes.resolve() if indexes is not None else None,
+            installable_only=fail_on == "gone",
+            max_snapshot_age=max_snapshot_age,
         )
         logger.info(
             "deps_apt_pin_complete",
