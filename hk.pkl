@@ -467,6 +467,18 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
   }
+  // Static guard (repo scope, so pre-push depends only on the branch): the plugin-load allowlist matches its schema,
+  // every entry has a real upstream URL, and it names only plugins declared in reviewer-plugins.json.
+  ["plugin-load-allowlist"] = new Step {
+    glob =
+      List(
+        "schemas/plugin-load-allowlist.schema.json",
+        "unix/home/.config/mise/assets/plugin-load-allowlist.json",
+        "unix/home/.config/mise/assets/reviewer-plugins.json",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
+  }
   ["mcp-policy"] = new Step {
     glob =
       List(
@@ -506,8 +518,27 @@ local const pytestStep: Step = new Step {
     "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py suite"
 }
 
+// Live plugin load health (`claude plugin list --json` notes, the /plugins Errors tab; codex/agy where exposed).
+// Skips with a visible message on CI or when no harness CLI is on PATH; allowlisted notes print WARN. Runs in
+// `hk check`, post-commit (every commit) and, via pluginLoadHealthOnChange, pre-commit when plugin files change.
+local const pluginLoadHealth: Step = new Step {
+  check = "python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
+}
+local const pluginLoadHealthOnChange: Step = (pluginLoadHealth) {
+  glob =
+    List(
+      "schemas/plugin-load-allowlist.schema.json",
+      "unix/home/.config/mise/assets/plugin-load-allowlist.json",
+      "unix/home/.config/mise/assets/reviewer-plugins.json",
+      "unix/home/.config/mise/assets/codex/**",
+      "unix/home/.config/mise/lib/reviewer_plugins.py",
+      "tasks/py/doctor_checks.py",
+    )
+}
+
 local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
   ["pytest"] = pytestStep
+  ["plugin-load-health"] = pluginLoadHealth
 }
 
 // Pre-push parity (ledger prop-bdba92335bfb, prop-9d843b8f9c5b). pre-push does not inherit fastSteps, so a
@@ -527,6 +558,8 @@ local const prePushExcluded: Mapping<String, String> = new {
   ["betterleaks"] =
     "pre-push scans the pushed commits instead, via betterleaks-commits (push_leak_scan.py reads every pushed ref)"
   ["private-paths"] = "pre-push scans the outgoing commits instead, via private-paths-outgoing"
+  ["plugin-load-health"] =
+    "live host probe (claude, codex, agy CLIs): pre-push stays branch-only, so plugin-load-allowlist covers the committed allowlist at push and post-commit plus mise doctor project run the live check"
   ["hygiene"] =
     "whitespace, newline and symlink hygiene: pre-commit fixes it on commit and CI check --all gates it"
   ["oxfmt"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
@@ -644,6 +677,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["decisions-log"] = fastSteps["decisions-log"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
+  ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["freshness-repo"] = fastSteps["freshness-repo"]
   ["codegen-check"] = fastSteps["codegen-check"]
@@ -758,7 +792,7 @@ hooks {
   ["pre-commit"] {
     fix = true
     stash = "git"
-    steps = fastSteps
+    steps = (fastSteps) { ["plugin-load-health"] = pluginLoadHealthOnChange }
   }
   ["commit-msg"] {
     steps {
@@ -777,6 +811,9 @@ hooks {
         check = "python3 -I -B tasks/py/doctor_checks.py freshness --scope host --warn-only"
         output_summary = "combined"
       }
+      // Git ignores post-commit exit status: this step surfaces load notes right after every
+      // commit (visible, never blocking). `mise doctor project` is the blocking enforcer.
+      ["plugin-load-health"] = pluginLoadHealth
     }
   }
   ["pre-push"] {

@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../../../schemas/plugin-load-allowlist.schema.json",
+  "entries": [
+    {
+      "harness": "claude",
+      "plugin": "egm@egm",
+      "type": "folder-shadowed-by-manifest",
+      "component": "agents",
+      "upstream": "https://github.com/google/elephant-goldfish-model/issues/126",
+      "reason": "Intentional upstream layout (google/elephant-goldfish-model#126, closed COMPLETED): top-level agents/ holds unrestricted personas for other harnesses and .claude-plugin/agents/ holds the read-only Claude reviewers listed in the manifest. Dropping the manifest key would load the unrestricted personas (write tools), listing both folders registers every agent twice, and renaming agents/ breaks Antigravity. Never fix by editing the cached manifest."
+    }
+  ]
+}
