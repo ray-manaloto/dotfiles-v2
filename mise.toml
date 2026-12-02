@@ -113,31 +113,37 @@ run = "python3 -I -B tasks/py/decisions_log_check.py"
 
 [doctor.checks.decisions-log]
 description = "docs/decisions/decisions-log.md has unique D-ids, required fields and valid amends and supersedes refs"
+timeout = "60s"
 run = "python3 -I -B tasks/py/decisions_log_check.py"
 hint = "Fix the rows the check names in docs/decisions/decisions-log.md (see its 'How to add a ruling'). Details: `mise run doctor:explain decisions-log`."
 
 [doctor.checks.no-project-tools]
 description = "Project mise TOMLs declare zero [tools], no root mise.lock, and slim pyproject.toml"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
 hint = "Declare global tools in unix/home/.config/mise/config.toml and keep dev/lint CLI tools out of [project].dependencies. Details: `mise run doctor:explain no-project-tools`."
 
 [doctor.checks.py-deps-fresh]
 description = "Root .venv matches pyproject.toml and uv.lock via mise deps uv --explain"
+timeout = "60s"
 run = "mise deps uv --explain"
 hint = "Run 'mise deps uv' to sync .venv with uv.lock. Details: `mise run doctor:explain py-deps-fresh`."
 
 [doctor.checks.schema-first-ast]
 description = "No hand-written BaseModel/dataclass/Enum/TypedDict DTOs outside generated modules and tests"
+timeout = "60s"
 run = "python3 -I -B tasks/py/schema_first_ast.py"
 hint = "Declare DTOs and Enums in schemas/**/*.schema.json and run 'mise run py:codegen'. Details: `mise run doctor:explain schema-first-ast`."
 
 [doctor.checks.schema-contract-check]
 description = "All schemas/**/*.schema.json satisfy Draft 2020-12 and envelope contracts"
+timeout = "60s"
 run = "python3 -I -B tasks/py/schema_contract_check.py"
 hint = "Ensure every schema declares Draft 2020-12, additionalProperties: false, and envelope fields. Details: `mise run doctor:explain schema-contract-check`."
 
 [doctor.checks.mise-lock-integrity]
 description = "unix/home/.config/mise/mise.lock and locks/ match config.toml across all platforms"
+timeout = "60s"
 run = 'python3 -I -B tasks/py/doctor_checks.py mise-lock-integrity && MISE_OFFLINE=1 MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" mise -C unix/home/.config/mise lock --check --global'
 hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0644 lockfile permissions. Details: `mise run doctor:explain mise-lock-integrity`."
 
@@ -154,16 +160,19 @@ hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.conf
 
 [doctor.checks.host-option-a]
 description = "Strict Option A host parity, no-legacy-symlinks, roll-ownership, and dotfiles status"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py host-option-a --strict-host"
 hint = "Complete Issue #9 Option A host cutover (~/.config/mise -> dotfiles-v2/unix/home/.config/mise) and sync dotfiles. Details: `mise run doctor:explain host-option-a`."
 
 [doctor.checks.mise-doctor-clean]
 description = "Global mise doctor --json reports 0 errors and 0 warnings"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-doctor-clean"
 hint = "Inspect `mise -C ~ doctor --json` and eliminate any errors or PATH-ordering warnings. Details: `mise run doctor:explain mise-doctor-clean`."
 
 [doctor.checks.host-hygiene]
 description = "Host shims, command-wrappers, mise plugins, pitchfork daemons, vb, local bins, opencode.jsonc, config.local.toml, and skills parity are clean"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py host-hygiene"
 hint = "Run `mise run host:prune --apply` and `mise run bootstrap:skills` to clear stale host residue. Details: `mise run doctor:explain host-hygiene`."
 
@@ -188,12 +197,14 @@ hint = "Provision RCLONE_GDRIVE_* secrets per docs/offload.md or inspect `mise r
 
 [doctor.checks.uv-env-integrity]
 description = "uv lockfile, environment packages, and locked dry-run sync pass offline checks"
+timeout = "60s"
 depends = "py-deps-fresh"
 run = "uv lock --check --offline && uv pip check && uv sync --locked --offline --dry-run"
 hint = "Run `mise deps uv` and `uv lock` to reconcile pyproject.toml, uv.lock, and .venv. Details: `mise run doctor:explain uv-env-integrity`."
 
 [doctor.checks.jouet-rules]
 description = "All jouet rules and committed repository rules pass their fires/quiet examples"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
 hint = "Run `jouet rule test --all` and fix failing rule patterns or examples. Details: `mise run doctor:explain jouet-rules`."
 
@@ -206,21 +217,25 @@ hint = "Run `usage lint -W -q <task-file>` and fix any warnings or syntax errors
 
 [doctor.checks.pitchfork-config]
 description = "Committed pitchfork config parses cleanly via `pitchfork daemons --json`"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
 hint = "Validate `unix/home/.config/pitchfork/config.toml` with `pitchfork daemons --json`. Details: `mise run doctor:explain pitchfork-config`."
 
 [doctor.checks.dockerignore-secret-guard]
 description = ".dockerignore excludes *.local.*, __pycache__, *.pyc, and .DS_Store from Docker build context"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
 [doctor.checks.git-index-locks]
 description = "hk.pkl keeps GIT_OPTIONAL_LOCKS=0 for steps, and no worktree has a stale index.lock"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py git-index-locks"
 hint = "Keep `env { [\"GIT_OPTIONAL_LOCKS\"] = \"0\" }` at the top of hk.pkl (jdx/hk#1911). For a reported stale lock: confirm no git command runs in that worktree, then remove the named file. Details: `mise run doctor:explain git-index-locks`."
 
 [doctor.checks.main-checkout-on-main]
 description = "The main checkout (git common dir's worktree) is on branch main, not detached or on a wt/* branch; skipped in CI and repo scope"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-on-main"
 hint = "A detached or off-main main checkout breaks pr:land. From the main checkout, once no agent uses it, run `git switch main`; agents must never checkout/switch/reset there. Details: `mise run doctor:explain main-checkout-on-main`."
 
@@ -229,6 +244,7 @@ hint = "A detached or off-main main checkout breaks pr:land. From the main check
 # and in `mise run doctor:explain roadmap-drift`.
 [doctor.checks.roadmap-drift]
 description = "Warn-only: no ROADMAP.md \"Remaining:\" entry names a path or file task that already exists on main"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py roadmap-drift"
 
 # Warn-only like roadmap-drift (always exits 0, so mise hides the WARN lines): `pr:land` prints them before it triggers
@@ -254,6 +270,7 @@ hint = "Run `mise run api:spend` for each pool's spend and cap; `mise run api:st
 
 [doctor.checks.mise-version-parity]
 description = "Pinned mise versions match across Dockerfile, tasks/vm/up, tasks/pc/up, env:doctor, CI workflows, AGENTS.md, and configs"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
 hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version:, mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
 
@@ -265,16 +282,19 @@ hint = "Re-derive the pin with `packslip pin <packslip.sigstore.json of the mise
 
 [doctor.checks.config-hygiene]
 description = "mise configs and programs.json pass canonical registry, prerelease, wrapper, and [dotfiles] traversal hygiene checks"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py config-hygiene"
 hint = "Check `unix/home/.config/mise/config*.toml` and `unix/home/.config/herdr-app/programs.json` against Tier 1/2 hygiene rules. Details: `mise run doctor:explain config-hygiene`."
 
 [doctor.checks.container-apt-pins]
 description = "All apt:* entries in config.container*.toml use exact Debian version pins (never latest or wildcards)"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
 hint = "Replace non-exact apt:* values with exact pins via `mise run deps:apt-pin`; declare any missing p2996 build dep in config.container-cpp.toml [bootstrap.packages] first, and pin pypi:swig (os macos) in config.toml. Details: `mise run doctor:explain container-apt-pins`."
 
 [doctor.checks.no-repo-skills]
 description = "No duplicated repo-level .agents/skills or .claude/skills directories"
+timeout = "60s"
 # Only skill dirs are forbidden: Claude Code writes runtime state under .claude/ (e.g. scheduled_tasks.lock for
 # /ship and /steward watch timers), so forbidding all of .claude/ blocked every watch's pre-push.
 run = "test ! -e .agents/skills && test ! -e .claude/skills"
@@ -282,21 +302,25 @@ hint = "Remove .agents/skills/ and .claude/skills/ from the repository root; can
 
 [doctor.checks.pwf-root-mode]
 description = "Committed .mode pins autonomous mode for planning-with-files"
+timeout = "60s"
 run = 'test -f .mode && test "$(tr -d "[:space:]" < .mode)" = "autonomous"'
 hint = "Commit 'autonomous' in .mode at repository root. Details: `mise run doctor:explain pwf-root-mode`."
 
 [doctor.checks.hk-validate]
 description = "hk.pkl configuration evaluates cleanly with zero warnings"
+timeout = "60s"
 run = "hk validate --json --deny-warnings"
 hint = "Run 'hk validate --json --deny-warnings' to inspect hk.pkl errors or warnings. Details: `mise run doctor:explain hk-validate`."
 
 [doctor.checks.mise-task-validate]
 description = "All mise tasks validate cleanly"
+timeout = "60s"
 run = "mise task validate"
 hint = "Run 'mise task validate' to inspect task definition errors. Details: `mise run doctor:explain mise-task-validate`."
 
 [doctor.checks.pwf-worktree-plan]
 description = "Worktree PLAN_ID resolves and passes plan-doctor when set"
+timeout = "60s"
 run = '''
 if [ -z "${PLAN_ID:-}" ]; then
   exit 0
@@ -313,6 +337,7 @@ hint = "Run 'mise run worktree:new <slug>' or verify .planning/$PLAN_ID. Details
 
 [doctor.checks.agy-skill-cutoff]
 description = "Antigravity 24 KB skill cutoff hook and universal rule are valid and replace hardcoded last30days rule"
+timeout = "60s"
 run = '''
 test -x unix/home/.gemini/config/hooks/agy-skill-cutoff.py
 test -f unix/home/.gemini/config/rules/skill-cutoff-agy.md
@@ -323,6 +348,7 @@ hint = "Ensure unix/home/.gemini/config/hooks/agy-skill-cutoff.py is executable 
 
 [doctor.checks.agy-pwf-guard]
 description = "Antigravity PWF PreToolUse guard hook and hooks.json registration are valid"
+timeout = "60s"
 run = '''
 test -x unix/home/.gemini/config/hooks/agy-pwf-guard.py
 python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
@@ -331,6 +357,7 @@ hint = "Ensure unix/home/.gemini/config/hooks/agy-pwf-guard.py is executable, pa
 
 [doctor.checks.agy-interactive-questions]
 description = "Antigravity interactive-questions PreToolUse/Stop hook, rule, and hooks.json registration are valid"
+timeout = "60s"
 run = '''
 test -x unix/home/.gemini/config/hooks/agy-interactive-questions.py
 test -f unix/home/.gemini/config/rules/interactive-questions.md
@@ -340,6 +367,7 @@ hint = "Ensure unix/home/.gemini/config/hooks/agy-interactive-questions.py passe
 
 [doctor.checks.post-task-learn]
 description = "Antigravity post-task-learn Stop hook, skill, and hooks.json registration are valid"
+timeout = "60s"
 run = '''
 test -x unix/home/.gemini/config/hooks/post-task-learn.py
 test -f unix/home/.agents/skills/post-task-learn/SKILL.md
@@ -349,6 +377,7 @@ hint = "Ensure unix/home/.gemini/config/hooks/post-task-learn.py passes --self-c
 
 [doctor.checks.agy-history-fallback]
 description = "agy-history-fallback skill searches agy conversations and brain artifacts on a scratch fixture (#90)"
+timeout = "60s"
 run = '''
 test -f unix/home/.agents/skills/agy-history-fallback/SKILL.md
 py=python3
@@ -359,11 +388,13 @@ hint = "Fix unix/home/.agents/skills/agy-history-fallback/scripts/agy-history.py
 
 [doctor.checks.host-gemini-sync]
 description = "Local ~/.gemini/config/ hooks, rules, skills, and hooks.json match unix/home/.gemini/config/ and [dotfiles]"
+timeout = "60s"
 run = "sh tasks/py/host_check.sh mise run host:sync-gemini --check"
 hint = "Run 'mise run host:sync-gemini' to sync ~/.gemini/config/ hooks, rules, skills, and hooks.json on this host. Details: `mise run doctor:explain host-gemini-sync`."
 
 [doctor.checks.native-harnesses]
 description = "Global mise config blocks non-native AI harnesses and mise installs via disable_tools and auto_install_disable_tools"
+timeout = "60s"
 run = '''
 python3 - <<'PY'
 import tomllib
@@ -385,6 +416,7 @@ hint = "Keep claude, codex, agy, opencode, and mise in disable_tools and auto_in
 
 [doctor.checks.zcode-config]
 description = "Committed ZCode settings and AGENTS.md are registered in [dotfiles] and pass zcode doctor --json"
+timeout = "60s"
 run = '''
 test -f unix/home/.zcode/cli/setting.json
 python3 - <<'PY'
@@ -419,6 +451,7 @@ hint = "Keep unix/home/.zcode/cli/setting.json valid, registered in [dotfiles] w
 
 [doctor.checks.agy-code-review-guard]
 description = "Antigravity code-review PreToolUse guard hook, always-on protocol rule, and hooks.json registration are valid"
+timeout = "60s"
 run = '''
 test -x unix/home/.gemini/config/hooks/agy-code-review-guard.py
 test -f unix/home/.gemini/config/rules/code-review-protocol.md
@@ -428,6 +461,7 @@ hint = "Ensure unix/home/.gemini/config/hooks/agy-code-review-guard.py is execut
 
 [doctor.checks.agy-hc-send-guard]
 description = "Antigravity hc-send PreToolUse guard hook, always-on peer-messaging rule, and hooks.json registration are valid"
+timeout = "60s"
 run = '''
 test -x unix/home/.gemini/config/hooks/agy-hc-send-guard.py
 test -f unix/home/.gemini/config/rules/agy-peer-messaging.md
@@ -437,6 +471,7 @@ hint = "Ensure unix/home/.gemini/config/hooks/agy-hc-send-guard.py is executable
 
 [doctor.checks.heredoc-script-hint]
 description = "Non-blocking heredoc-script-hint PreToolUse hook (interpreter heredocs, dynamic and home-truncating redirects, procsub) passes --self-check and is registered for Antigravity, Claude, and Codex"
+timeout = "60s"
 run = '''
 python3 -I -B unix/home/.gemini/config/hooks/heredoc-script-hint.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
 grep -q 'heredoc-script-hint.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
@@ -447,6 +482,7 @@ hint = "Ensure unix/home/.gemini/config/hooks/heredoc-script-hint.py passes --se
 
 [doctor.checks.vercel-board-config]
 description = "jdx tools, @vercel/board, pitchfork config, bootstrap:skills, and canonical skills are valid"
+timeout = "60s"
 run = '''
 (test -f pitchfork.toml || test -f unix/home/.config/pitchfork/config.toml)
 test -x unix/home/.config/mise/tasks/bootstrap/skills
@@ -526,6 +562,7 @@ hint = "Ensure pitchfork config, jdx tools, npm:@vercel/board, bootstrap:skills,
 
 [doctor.checks.herdr-roll]
 description = "Clean-room herdr_roll engine tests and executable roll:* tasks pass validation"
+timeout = "60s"
 depends = "py-deps-fresh"
 run = '''
 for task in snapshot restart stop start verify self; do
@@ -538,12 +575,14 @@ hint = "Ensure unix/home/.config/mise/tasks/roll/* are executable, .venv is sync
 
 [doctor.checks.agy-learn-heal]
 description = "Self-healing agy-learn ledger and schemas pass read-only health check"
+timeout = "60s"
 depends = "py-deps-fresh"
 run = "sh tasks/py/host_check.sh mise run learn:heal --check --repo ."
 hint = "Inspect '$XDG_STATE_HOME/agy-learn/' via 'mise run learn:heal --check' and resolve any owing_learn or proposal bloat. Details: `mise run doctor:explain agy-learn-heal`."
 
 [doctor.checks.herdr-app-bundle]
 description = "macOS Herdr.app lives exclusively under /Applications/Herdr.app without duplicate ~/Applications/Herdr.app"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py herdr-app-bundle"
 hint = "Install Herdr.app cleanly at /Applications/Herdr.app and remove any duplicate ~/Applications/Herdr.app. Details: `mise run doctor:explain herdr-app-bundle`."
 
@@ -554,48 +593,57 @@ timeout = "65s"
 
 [doctor.checks.codex-hook-trust]
 description = "Audit live Codex hook trust, including project hooks visible from the current directory"
+timeout = "60s"
 depends = "py-deps-fresh"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-hook-trust"
 hint = "Inspect trust drift with `mise run codex:hook-trust --check --json`. Review changed user hooks before approving them in Codex /hooks. The `--repair` mode is for plugins."
 
 [doctor.checks.plugin-drift]
 description = "Warn-only: tracked plugins (planning-with-files) trail their latest upstream release"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py plugin-drift"
 hint = "Run `mise run plugins:update` (dry-run) then `--apply`; hook-code changes always need owner review (exit 3). Docs: docs/codex-hook-trust.md or the plugins:update section."
 
 [doctor.checks.foreign-agent-hooks]
 description = "No foreign agent hooks (Orca markers) in Claude, Codex, agy, or opencode configs"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py foreign-agent-hooks"
 hint = "Foreign app hooks reappeared. Preview with `mise run hooks:remove-foreign`, then `mise run hooks:remove-foreign --apply` (backs up to ~/dev/tmp/foreign-hook-removal/, moves opencode plugins to ~/.Trash). Denylist: unix/home/.config/mise/assets/foreign-agent-hooks.json."
 
 [doctor.checks.codex-marketplaces]
 description = "Codex uses only allowlisted Codex-native plugin marketplaces and the ChatGPT desktop Claude importer stays off"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-marketplaces"
 hint = "Allowlist: unix/home/.config/mise/assets/codex/marketplaces.json. Remove strays with `codex plugin remove <id>` / `codex plugin marketplace remove <name>`, keep ChatGPT desktop 'Keep imports in sync' off, and run `mise dot apply` to re-pin the import item types."
 
 [doctor.checks.mise-binary-integrity]
 description = "Compiled mise install binaries are hardened (0555/a-w) and dcg guardrails/hooks are configured"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-binary-integrity"
 hint = "Run `mise run host:harden-bins` and `mise -C unix/home/.config/mise install` to harden installs and configure dcg. Details: `mise run doctor:explain mise-binary-integrity`."
 
 [doctor.checks.agy-rc-health]
 description = "Antigravity CLI Remote Control guard and LaunchAgent health pass on macOS hosts"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py agy-rc-health"
 hint = "Inspect or heal Remote Control via `mise run host:agy-rc-guard`. Details: `mise run doctor:explain agy-rc-health`."
 
 [doctor.checks.pc-hub-config]
 description = "pc Hub Compose, Caddyfile, SearXNG, mac-agent, B1 zero-OTel or exact B2 telemetry allowlist (#285), and zero-CBM-HTTP invariants pass offline validation"
+timeout = "60s"
 depends = "py-deps-fresh"
 run = "mise run hub:doctor --offline"
 hint = "Inspect docker/pc-hub/{compose.yaml,Caddyfile,searxng/settings.yml} and docker/mac-agent/compose.yaml with `mise run hub:doctor --offline`. Details: `mise run doctor:explain pc-hub-config`."
 
 [doctor.checks.claude-ship-env]
 description = "Managed and live Claude settings never disable feature-flag fetching, /ship or /steward, and keep claude.ai connectors off (env, skillOverrides, disableBundledSkills, disableClaudeAiConnectors, shell env, active checkout venv)"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-ship-env"
 hint = "Remove the flagged env var / override; keep disableClaudeAiConnectors=true unless a connector is really needed; scope telemetry opt-outs to a single command. See docs/pr-shipping-protocol.md. Details: `mise run doctor:explain claude-ship-env`."
 
 [doctor.checks.claude-model-routing]
 description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Sonnet (env CLAUDE_CODE_SUBAGENT_MODEL)"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-model-routing"
 hint = "Set advisorModel=fable and env.CLAUDE_CODE_SUBAGENT_MODEL=sonnet in unix/home/.config/mise/assets/claude/settings-common.json, then `mise dot apply`. A subagent definition's own `model:` or the Agent tool's model parameter still wins over the env var. Details: `mise run doctor:explain claude-model-routing`."
 
@@ -702,11 +750,13 @@ hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscal
 
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"
 hint = "Follow the fix command in each diagnostic and record approved decisions in unix/home/.config/mise/assets/mcp-policy.json."
 
 [doctor.checks.skills-6harness-parity]
 description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Claude, ZCode, and Hermes"
+timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py skills-6harness-parity"
 hint = "Run `mise run bootstrap:skills` and keep canonical skills under unix/home/.agents/skills/. Details: `mise run doctor:explain skills-6harness-parity`."
 
