@@ -36,6 +36,21 @@ bootstrap_phase2() {
 	local expect_sha="$1"
 	shift
 	local -a dcmd=("$@")
+	local profile_dir="${root}/docker/ubuntu" profile_match
+	profile_match="$("${dcmd[@]}" container inspect --format '{{json .HostConfig}}' "${name}" |
+		jq -L "${profile_dir}" -r --slurpfile profile "${profile_dir}/seccomp.json" 'include "debugger-profile"; matches_debugger_runtime($profile)')" || return 1
+	case "${profile_match}" in
+	false)
+		# Lockstep handles exit 5 with one guarded container:up and a sync retry.
+		echo "container:sync: live debugger profile or capabilities differ; run mise run container:up --target ${target}" >&2
+		return 5
+		;;
+	true) ;;
+	*)
+		echo "container:sync: could not inspect the live debugger profile" >&2
+		return 1
+		;;
+	esac
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${name}" /bin/bash -euo pipefail -c '
 		# Docker Desktop bind mounts (virtiofs) keep the old dentry for a few seconds after the host

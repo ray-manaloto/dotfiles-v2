@@ -257,8 +257,11 @@ run_one_target() (
 	fi
 
 	if [[ -n ${container_name} ]]; then
-		cname="${container_name}"
-		"${dcmd[@]}" container inspect "${cname}" >/dev/null
+		cname="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${container_name}")"
+		if [[ ! ${cname} =~ ^[[:xdigit:]]{64}$ ]]; then
+			echo "cpp:cert [${label}]: failed to resolve container '${container_name}' to an immutable ID" >&2
+			exit 1
+		fi
 	else
 		"${dcmd[@]}" image inspect "${target_image}" >/dev/null
 		build_vol="dotfiles-v2-cpp-cert-build-${run_id}"
@@ -281,9 +284,9 @@ run_one_target() (
 	fi
 
 	img_base="$("${dcmd[@]}" inspect -f '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "${target_image:-$cname}" 2>/dev/null || true)"
-	local profile_matches
-	profile_matches="$("${dcmd[@]}" container inspect --format '{{json .HostConfig}}' "${cname}" |
-		jq -L "${root}/docker/ubuntu" -r --slurpfile profile "${root}/docker/ubuntu/seccomp.json" 'include "debugger-profile"; matches_debugger_profile($profile)')"
+	local runtime_matches
+	runtime_matches="$("${dcmd[@]}" container inspect --format '{{json .HostConfig}}' "${cname}" |
+		jq -L "${root}/docker/ubuntu" -r --slurpfile profile "${root}/docker/ubuntu/seccomp.json" 'include "debugger-profile"; matches_debugger_runtime($profile)')"
 
 	cert_tmp="$("${dcmd[@]}" exec -i "${cname}" mktemp -d /tmp/cpp-cert.XXXXXX </dev/null)"
 	COPYFILE_DISABLE=1 tar ${tar_xattr_flags[@]+"${tar_xattr_flags[@]}"} -C "${cert_dir}" -cf - . | "${dcmd[@]}" exec -i "${cname}" tar -C "${cert_tmp}" -xf -
@@ -294,7 +297,7 @@ run_one_target() (
 		-e PYTHONDONTWRITEBYTECODE=1
 		-e "EXPECT_DIGEST=${expect_digest}"
 		-e "IMAGE_BASE=${img_base}"
-		-e "SECCOMP_PROFILE_MATCH=${profile_matches}"
+		-e "DEBUGGER_RUNTIME_MATCH=${runtime_matches}"
 		-e "HOST_THREADS=${host_threads}"
 		-e "HOST_ARCH=${host_arch}"
 		-e "HOST_BINFMT_X86=${host_binfmt}"

@@ -171,9 +171,9 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
 def test_container_up_flags_and_recreate_without_privileged() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
     assert "--privileged" not in up_txt
-    assert up_txt.count("--ipc private") == 2
+    assert up_txt.count("--ipc private") == 3
+    assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 3
     for needle in (
-        '--security-opt "seccomp=${seccomp_profile}"',
         "--cap-add SYS_PTRACE",
         "--cap-add PERFMON",
         '-v "${name}-build:/build"',
@@ -267,6 +267,7 @@ def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
         ),
         (True, {"SecurityOpt": ['seccomp={"defaultAction":"SCMP_ACT_ALLOW"}']}, False),
         (True, {"CapAdd": ["SYS_ADMIN", "SYS_PTRACE", "PERFMON"]}, False),
+        (True, {"CapDrop": ["MKNOD"]}, False),
         (True, {"Privileged": True}, False),
         (True, {"PidMode": "host"}, False),
         (True, {"IpcMode": "host"}, False),
@@ -293,6 +294,89 @@ def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
             check=False,
         )
         assert proc.returncode == (0 if matches else 1), (cuda, override, proc.stderr)
+
+
+def test_debugger_runtime_predicate_rejects_absent_or_invalid_profile_reference(
+    tmp_path: Path,
+) -> None:
+    profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
+    host_config = {
+        "Privileged": False,
+        "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
+        "CapDrop": [],
+        "SecurityOpt": ["apparmor=unconfined"],
+    }
+    for reference in (
+        b"",
+        b"null\n",
+        b"[]\n",
+        b"false\n",
+        b"{}\n",
+        b'{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}\n',
+        b"{invalid\n",
+    ):
+        reference_path = tmp_path / "reference.json"
+        reference_path.write_bytes(reference)
+        proc = subprocess.run(
+            [
+                "jq",
+                "-L",
+                str(profile.parent),
+                "-e",
+                "--slurpfile",
+                "profile",
+                str(reference_path),
+                'include "debugger-profile"; matches_debugger_runtime($profile)',
+            ],
+            input=json.dumps(host_config),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode != 0, (reference, proc.stdout, proc.stderr)
+
+
+def test_debugger_runtime_predicate_requires_exact_hostconfig_policy() -> None:
+    profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
+    profile_json = profile.read_text(encoding="utf-8")
+    expected = {
+        "Privileged": False,
+        "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
+        "CapDrop": [],
+        "SecurityOpt": ["seccomp=" + profile_json],
+    }
+    cases = (
+        ({}, True),
+        ({"CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON", "CAP_SYS_ADMIN"]}, False),
+        ({"CapAdd": ["CAP_SYS_PTRACE"]}, False),
+        ({"CapDrop": ["MKNOD"]}, False),
+        ({"Privileged": True}, False),
+        ({"SecurityOpt": ["apparmor=unconfined"]}, False),
+        ({"SecurityOpt": ["seccomp=" + profile_json, "apparmor=unconfined"]}, False),
+        ({"SecurityOpt": ["seccomp={invalid"]}, False),
+    )
+    for override, matches in cases:
+        proc = subprocess.run(
+            [
+                "jq",
+                "-L",
+                str(profile.parent),
+                "-e",
+                "--slurpfile",
+                "profile",
+                str(profile),
+                'include "debugger-profile"; matches_debugger_runtime($profile)',
+            ],
+            input=json.dumps(expected | override),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == (0 if matches else 1), (
+            override,
+            proc.stdout,
+            proc.stderr,
+        )
 
 
 @pytest.mark.parametrize(
@@ -699,6 +783,7 @@ def _write_cert_docker_stub(
     capture_shipkit_tar: Path | None = None,
     context_name: str = "default",
     context_endpoint: str = "unix:///var/run/docker.sock",
+    container_id: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     argv_jsonl: Path | None = None,
     log_buildx_builder: bool = False,
 ) -> tuple[Path, Path]:
@@ -734,7 +819,15 @@ def _write_cert_docker_stub(
                 f'    elif [ "$2" = "inspect" ]; then echo "{context_endpoint}"; fi',
                 "    exit 0",
                 "    ;;",
-                "  buildx|image|container|volume|inspect|run) exit 0 ;;",
+                "  buildx|image|volume|inspect|run) exit 0 ;;",
+                "  container)",
+                '    if [ "$2" = "inspect" ]; then',
+                '      case "$*" in',
+                f'        *"{{{{.Id}}}}"*) echo "{container_id}" ;;',
+                '        *"{{{{json .HostConfig}}}}"*) echo "{}" ;;',
+                "      esac",
+                "    fi",
+                "    exit 0 ;;",
                 "  exec)",
                 '    for arg in "$@"; do :; done',
                 '    case "$*" in',
@@ -759,6 +852,40 @@ def _write_cert_docker_stub(
     )
     docker_stub.chmod(0o755)
     return fake_bin, log
+
+
+def test_cpp_cert_pins_named_container_to_immutable_id(tmp_path: Path) -> None:
+    container_id = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    fake_bin, log = _write_cert_docker_stub(tmp_path, container_id=container_id)
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(tmp_path),
+            "usage_target": "local",
+            "usage_container": "mutable-name",
+            "usage_only": "V2",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    commands = log.read_text(encoding="utf-8").splitlines()
+    resolve = "container inspect --format {{.Id}} mutable-name"
+    assert resolve in commands
+    assert sum("mutable-name" in command for command in commands) == 1, commands
+    assert any(
+        command == f"container inspect --format {{{{json .HostConfig}}}} {container_id}"
+        for command in commands
+    ), commands
+    assert any(
+        command.startswith(f"exec -i {container_id} mktemp -d /tmp/cpp-cert.")
+        for command in commands
+    ), commands
+    assert f"exec {container_id} rm -rf /tmp/cpp-cert.stub12" in commands, commands
+    assert not any(command.startswith("rm -f mutable-name") for command in commands)
 
 
 def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> None:

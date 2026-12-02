@@ -10,6 +10,7 @@ host="${usage_host:-pc}"
 smoke="${usage_smoke:-false}"
 name="dotfiles-v2"
 vm_name="dotfiles-v2-macos"
+profile_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docker/ubuntu" && pwd)"
 fail_count=0
 
 pass_row() {
@@ -185,7 +186,7 @@ check_container() {
 	shift 2
 	local -a dcmd=("$@")
 
-	local running privileged init_enabled secrets_rw env_c arch mise_ver link_target ts_bin tsd_bin missing_cnt hk_ver claude_out
+	local running init_enabled secrets_rw env_c arch mise_ver link_target ts_bin tsd_bin missing_cnt hk_ver claude_out
 	local want_ts_host="${name}-${label}" ts_json ts_state ts_host ts_ssh ts_dest ssh_out
 	running="$("${dcmd[@]}" container inspect --format '{{.State.Running}}' "${name}" 2>/dev/null || echo false)"
 	if [[ ${running} != "true" ]]; then
@@ -197,11 +198,12 @@ check_container() {
 	check_drift "${label}" "mise run container:sync --target ${label} --ref main" \
 		"$("${dcmd[@]}" exec "${name}" sh -c 'd=/workspace; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)"
 
-	privileged="$("${dcmd[@]}" container inspect --format '{{.HostConfig.Privileged}}' "${name}")"
-	if [[ ${privileged} != "false" ]]; then
-		fail_row "${label}" "Privileged=${privileged} (expected false)"
+	if ! "${dcmd[@]}" container inspect --format '{{json .HostConfig}}' "${name}" |
+		jq -L "${profile_dir}" -e --slurpfile profile "${profile_dir}/seccomp.json" 'include "debugger-profile"; matches_debugger_runtime($profile)' >/dev/null; then
+		fail_row "${label}" "cannot verify pinned debugger seccomp profile and capabilities; coordinate recreation with mise run container:up --target ${label}"
 		return
 	fi
+	pass_row "${label}" "pinned debugger seccomp profile, SYS_PTRACE and PERFMON verified"
 
 	init_enabled="$("${dcmd[@]}" container inspect --format '{{.HostConfig.Init}}' "${name}")"
 	if [[ ${init_enabled} != "true" ]]; then

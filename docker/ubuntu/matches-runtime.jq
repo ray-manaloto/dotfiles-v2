@@ -1,9 +1,7 @@
 include "debugger-profile";
-.Privileged == false
+matches_debugger_runtime($profile)
 and ((.PidMode // "") == "" and (.UsernsMode // "") == "" and ((.IpcMode // "") | . == "" or . == "private"))
-and ((.CapAdd // [] | map(ltrimstr("CAP_")) | sort) == ["PERFMON", "SYS_PTRACE"])
-and ((.CapDrop // []) == [] and (.Devices // []) == [] and (.DeviceCgroupRules // []) == [])
-and matches_debugger_profile($profile)
+and ((.Devices // []) == [] and (.DeviceCgroupRules // []) == [])
 and ((.DeviceRequests // []) |
   if $cuda then
     length == 1 and .[0].DeviceIDs == ["0"] and .[0].Count == 0

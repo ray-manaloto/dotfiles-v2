@@ -256,9 +256,16 @@ def test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit(lk: Env) -> N
     # Same pin again: no up. A guest below the floor exits 5: up once, then the sync is retried.
     (lk.fake / "calls").unlink()
     (lk.fake / "floor-vm").write_text("")
+    (lk.fake / "floor-ctr-pc").write_text(
+        ""
+    )  # The same exit means container policy drift.
     assert lk.run("run").returncode == 0
     vm = [c.split()[3] for c in lk.calls() if " vm:" in c]
     assert vm == ["vm:sync", "vm:up", "vm:sync"]
+    ctr = [
+        c.split()[3] for c in lk.calls() if "container:" in c and "--target pc " in c
+    ]
+    assert ctr == ["container:sync", "container:up", "container:sync"]
 
 
 @pytest.mark.parametrize("how", ["file", "env", "file-json"])

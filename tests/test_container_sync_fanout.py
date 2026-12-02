@@ -8,6 +8,7 @@ sequential implementation fails the handshake instead of passing by accident.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import shutil
@@ -31,7 +32,11 @@ pytestmark = pytest.mark.skipif(
 
 FAKE_DOCKER = """#!/bin/bash
 # DOCKER_HOST set => pc, otherwise mac (`docker --context desktop-linux`).
-case " $* " in *" exec "*) ;; *) exit 0 ;; esac
+case " $* " in
+  *" container inspect "*) cat "$FAKE_DIR/hostconfig.json"; exit $? ;;
+  *" exec "*) ;;
+  *) exit 0 ;;
+esac
 t=mac
 [ -n "${DOCKER_HOST:-}" ] && t=pc
 other=pc
@@ -110,6 +115,22 @@ class Rig:
         lib = proj / "unix/home/.config/mise/lib/fanout/report.sh"
         lib.parent.mkdir(parents=True)
         lib.write_text(FANOUT_LIB.read_text())
+        policy_dir = proj / "docker/ubuntu"
+        policy_dir.mkdir(parents=True)
+        for asset in ("seccomp.json", "debugger-profile.jq"):
+            shutil.copyfile(REPO / "docker/ubuntu" / asset, policy_dir / asset)
+        (self.dir / "hostconfig.json").write_text(
+            json.dumps(
+                {
+                    "Privileged": False,
+                    "CapAdd": ["CAP_PERFMON", "CAP_SYS_PTRACE"],
+                    "CapDrop": None,
+                    "SecurityOpt": [
+                        "seccomp=" + (policy_dir / "seccomp.json").read_text()
+                    ],
+                }
+            )
+        )
         _git("init", "-q", "-b", "main", cwd=proj)
         # mac leaf fetches/checks out inside $HOME/dev/containers/dotfiles-v2
         origin = tmp / "origin.git"
@@ -176,7 +197,7 @@ class Rig:
             start_new_session=True,
         )
 
-    def run(self, *extra: str) -> subprocess.CompletedProcess[str]:
+    def run(self, *extra: str, target: str = "all") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 "mise",
@@ -185,7 +206,7 @@ class Rig:
                 "run",
                 "container:sync",
                 "--target",
-                "all",
+                target,
                 "--ref",
                 "main",
                 *extra,
@@ -207,6 +228,23 @@ def rig(tmp_path: Path) -> Rig:
 
 def _combined(r: subprocess.CompletedProcess[str]) -> str:
     return r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("inspect_ok,expected_rc", [(True, 5), (False, 1)])
+def test_policy_drift_requests_recreation_only_after_inspect_succeeds(
+    rig: Rig, inspect_ok: bool, expected_rc: int
+) -> None:
+    config = rig.dir / "hostconfig.json"
+    if inspect_ok:
+        hostconfig = json.loads(config.read_text())
+        hostconfig["SecurityOpt"] = ["seccomp=unconfined"]
+        config.write_text(json.dumps(hostconfig))
+    else:
+        config.unlink()
+    r = rig.run(target="pc")
+    assert r.returncode == expected_rc, _combined(r)
+    assert ("container:up --target pc" in r.stderr) == inspect_ok
+    assert not (rig.dir / "exec-pc").exists()
 
 
 def test_all_runs_both_targets_concurrently_with_native_grouped_output(

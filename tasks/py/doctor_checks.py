@@ -6471,13 +6471,21 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
         up_txt = container_up_path.read_text(encoding="utf-8")
         if "--privileged" in up_txt:
             errors.append("cpp26-core: tasks/container/up must never use --privileged")
-        if (
-            "seccomp=unconfined" in up_txt
-            or up_txt.count('--security-opt "seccomp=${seccomp_profile}"') != 2
-        ):
+        if "seccomp=unconfined" in up_txt:
             errors.append(
-                "cpp26-core: both container:up targets must use the debugger seccomp profile"
+                "cpp26-core: container:up must use the pinned seccomp profile"
             )
+        for function in ("preflight_image", "up_pc", "up_mac"):
+            body = re.search(
+                rf"^{function}\(\) \{{\n(.*?)^\}}", up_txt, re.MULTILINE | re.DOTALL
+            )
+            if (
+                body is None
+                or '--security-opt "seccomp=${seccomp_profile}"' not in body[1]
+            ):
+                errors.append(
+                    f"cpp26-core: {function} must use the debugger seccomp profile"
+                )
         for needle in (
             'seccomp_profile="${root}/docker/ubuntu/seccomp.json"',
             "--cap-add SYS_PTRACE",
