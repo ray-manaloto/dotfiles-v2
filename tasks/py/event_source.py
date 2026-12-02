@@ -6,7 +6,7 @@ with no change to the producer:
 * tail the log: `tail -F "${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2/events/events.jsonl"` (one JSON object per line);
 * drop an executable into `${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles-v2/hooks/<event-type>.d/` (or `all.d/`). It runs
   once per event with the event JSON on stdin and `DOTFILES_EVENT_TYPE`, `DOTFILES_EVENT_ID`, `DOTFILES_EVENT_SUBJECT`
-  in its environment. A failing or slow hook (30 s limit) is logged and never blocks the producer or other hooks.
+  in its environment. A failing or slow hook (30 s limit; only its exit code is reported on stderr) never blocks the producer or other hooks.
 
 This module carries no consumer logic. CLI: `python3 -I -B event_source.py emit --type T --subject S [--data JSON]`.
 """

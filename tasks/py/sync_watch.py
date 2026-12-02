@@ -156,6 +156,7 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
                     sha,
                 ],
                 check=False,
+                timeout=120,
             )
             rc = done.returncode
             if rc == 0:
@@ -182,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     chosen = "force" if args.force else "fallback" if args.fallback else "event"
     try:
         return check(Path(args.root), args.ref, chosen, args.dry_run)
-    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         sys.stderr.write(f"sync:watch: {exc}\n")
         return 1
 
