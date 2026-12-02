@@ -34,7 +34,7 @@ class PluginLoadAllowlistEntry(BaseModel):
     upstream: Annotated[
         StrictStr,
         Field(
-            pattern="^https://github\\.com/[^/\\s]+/[^/\\s]+/(issues|pull|discussions)/[0-9]+$"
+            pattern="^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues|pull|discussions)/[0-9]+$"
         ),
     ]
     """

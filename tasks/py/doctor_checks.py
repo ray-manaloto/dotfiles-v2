@@ -5706,6 +5706,10 @@ def check_plugin_load_allowlist(
                 errors.append(
                     f"{where} ({entry['plugin']}) {name} must match {pattern}, got {value!r}"
                 )
+        if entry["type"] == "unknown" or entry["component"] in {"-", "?"}:
+            errors.append(
+                f"{where} must name a typed note; untyped diagnostics cannot be excused"
+            )
         # Claude and Codex ids are name@marketplace; agy lists a bare plugin name.
         if entry["harness"] in {"claude", "codex"} and "@" not in entry["plugin"]:
             errors.append(
@@ -5724,15 +5728,24 @@ def check_plugin_load_allowlist(
     return errors, entries
 
 
+def _redact_url_credentials(text: str) -> str:
+    return re.sub(r"(://)[^/\s@]+@", r"\1***@", text)
+
+
 def _plugin_json(argv: list[str], runner: Callable[..., Any]) -> tuple[Any, str | None]:
     """Run one harness listing; returns (parsed JSON, None) or (None, failure text)."""
     try:
-        proc = runner(argv, capture_output=True, text=True, timeout=60, check=False)
+        proc = runner(argv, capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return None, f"`{' '.join(argv)}` could not run: {exc}"
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip()[-200:]
+        tail = _redact_url_credentials(
+            (proc.stderr or proc.stdout or "").strip()[-200:]
+        )
         return None, f"`{' '.join(argv)}` exited {proc.returncode}: {tail}"
+    if "failed to list" in (proc.stderr or "").lower():
+        tail = _redact_url_credentials(proc.stderr.strip()[-200:])
+        return None, f"`{' '.join(argv)}` returned a partial inventory: {tail}"
     try:
         return json.loads(proc.stdout), None
     except ValueError as exc:
@@ -5768,6 +5781,7 @@ def _plugin_findings(
             )
         name = raw_id
         installed.add(name)
+        typed_count = {"noteDetails": 0, "errorDetails": 0}
         for key in ("noteDetails", *_PLUGIN_TYPED_KEYS):
             details = item.get(key)
             typed = (
@@ -5775,6 +5789,7 @@ def _plugin_findings(
                 if isinstance(details, list)
                 else []
             )
+            typed_count[key] = len(typed)
             for detail in typed:
                 kind = str(detail.get("type") or "unknown")
                 component = str(detail.get("component") or "?")
@@ -5790,12 +5805,9 @@ def _plugin_findings(
         # Text keys mirror their typed `*Details` list; only unmirrored text is a finding.
         for key in _PLUGIN_PROBLEM_KEYS:
             value = item.get(key)
-            mirrored = key in ("errors", "error") and any(
-                isinstance(item.get(k), list) and item.get(k)
-                for k in _PLUGIN_TYPED_KEYS
-            )
+            mirrored = key in ("errors", "error") and typed_count["errorDetails"] > 0
             if key == "notes":
-                mirrored = bool(item.get("noteDetails"))
+                mirrored = typed_count["noteDetails"] > 0
             if value and not mirrored:
                 findings.append(
                     {
@@ -5887,16 +5899,15 @@ def check_plugin_load_health(
         key = (entry["harness"], entry["plugin"], entry["type"], entry["component"])
         if key in seen_keys or entry["harness"] not in probed:
             continue
-        if entry["plugin"] in installed_by.get(entry["harness"], set()):
-            errors.append(
-                f"plugin-load-health: STALE allowlist entry {key}: the note no longer appears; "
-                f"remove it from {_PLUGIN_ALLOWLIST_PATH}"
-            )
-        else:
-            warnings.append(
-                f"plugin-load-health: WARN stale allowlist entry {key}: plugin is not installed "
-                "on this host"
-            )
+        # A shared allowlist outlives staggered upgrades, so staleness warns and never blocks.
+        reason = (
+            "the note no longer appears; remove the entry once every host has upgraded"
+            if entry["plugin"] in installed_by.get(entry["harness"], set())
+            else "plugin is not installed on this host"
+        )
+        warnings.append(
+            f"plugin-load-health: WARN stale allowlist entry {key}: {reason}"
+        )
     if not probed:
         return (
             errors,

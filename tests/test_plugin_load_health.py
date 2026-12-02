@@ -42,7 +42,7 @@ def _entry(**over: str) -> dict[str, str]:
 
 def _repo(tmp_path: Path, entries: list[dict[str, str]]) -> Path:
     assets = tmp_path / "unix/home/.config/mise/assets"
-    assets.mkdir(parents=True)
+    assets.mkdir(parents=True, exist_ok=True)
     (assets / "plugin-load-allowlist.json").write_text(
         json.dumps({"$schema": "x", "entries": entries}), encoding="utf-8"
     )
@@ -55,7 +55,7 @@ def _repo(tmp_path: Path, entries: list[dict[str, str]]) -> Path:
         ),
         encoding="utf-8",
     )
-    (tmp_path / "schemas").mkdir()
+    (tmp_path / "schemas").mkdir(exist_ok=True)
     (tmp_path / "schemas/plugin-load-allowlist.schema.json").write_text(
         (REPO / "schemas/plugin-load-allowlist.schema.json").read_text(
             encoding="utf-8"
@@ -112,16 +112,16 @@ def test_allowlisted_note_warns(tmp_path: Path, monkeypatch: Any) -> None:
     assert len(warnings) == 1 and UPSTREAM in warnings[0] and "WARN" in warnings[0]
 
 
-def test_stale_entry_for_installed_plugin_fails(
+def test_stale_entry_for_installed_plugin_warns(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    errors, _, _ = _run(
+    errors, warnings, _ = _run(
         _doctor(),
         _repo(tmp_path, [_entry()]),
         {"claude": [{"id": "egm@egm"}, CLEAN]},
         monkeypatch,
     )
-    assert any("STALE" in e and "egm@egm" in e for e in errors)
+    assert errors == [] and any("stale allowlist entry" in w for w in warnings)
 
 
 def test_stale_entry_for_absent_plugin_warns(tmp_path: Path, monkeypatch: Any) -> None:
@@ -292,3 +292,37 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
         check=False,
     )
     assert proc.returncode == 1 and "upstream" in proc.stderr
+
+
+def test_malformed_details_do_not_hide_text_diagnostics(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    item = {"id": "other@mkt", "notes": ["x"], "noteDetails": ["bad"]}
+    errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": [item]}, monkeypatch)
+    assert any("notes" in e for e in errors)
+
+
+def test_untyped_entries_are_rejected(tmp_path: Path) -> None:
+    errors, _ = _doctor().check_plugin_load_allowlist(
+        _repo(tmp_path, [_entry(type="unknown", component="-")])
+    )
+    assert any("typed note" in e for e in errors)
+
+
+def test_partial_catalog_and_credentials_redaction(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    partial = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"installed": []}),
+        stderr="Warning: failed to list remote marketplace plugins",
+    )
+    errors, _, _ = _run(
+        _doctor(), _repo(tmp_path, []), {"claude": partial}, monkeypatch
+    )
+    assert any("partial inventory" in e for e in errors)
+    leak = SimpleNamespace(
+        returncode=1, stdout="", stderr="clone https://user:tok@example.com/r failed"
+    )
+    errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": leak}, monkeypatch)
+    assert errors and all("tok" not in e for e in errors)
