@@ -22,13 +22,57 @@ defaults:
     shell: bash
 
 jobs:
+  policy:
+    name: Verify the runner policy
+    if: ${{ !inputs.canary }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      qualified: ${{ steps.verify.outputs.qualified }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the reusable workflow pin
+        id: verify
+        env:
+          POLICY_SHA: ${{ job.workflow_sha }}
+          QUALIFIED_SHA: ${{ vars.PC_GATE_RUNNER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          workflow=.github/workflows/pc-gates.yml
+          pin_in() {
+            local ref='ray-manaloto/dotfiles-v2/[.]github/workflows/pc-gates[.]yml@'
+            sed -nE -e "s~^    uses: ${ref}([0-9a-f]{40})( +#.*)?$~\\1~p" \
+              -e "s~^DOTFILES_WORKFLOW='${ref}([0-9a-f]{40})'$~\\1~p" "$1"
+          }
+          pin=$(pin_in .github/workflows/ci.yml)
+          [[ ${pin} =~ ^[0-9a-f]{40}$ && ${pin} == "${POLICY_SHA}" ]]
+          for source in .github/workflows/pc-runner-canary.yml unix/home/.config/mise/assets/pc/gha-slot; do
+            other_pin=$(pin_in "${source}")
+            [[ ${other_pin} == "${pin}" ]] || { echo "Workflow pin differs in ${source}" >&2; exit 1; }
+          done
+          # A shallow Actions checkout can lack the pinned commit, including after squash merges.
+          if ! blob=$(git rev-parse --verify --quiet "${pin}:${workflow}"); then
+            blob=$(gh api "repos/ray-manaloto/dotfiles-v2/contents/${workflow}?ref=${pin}" --jq .sha)
+          fi
+          [[ $(git hash-object "${workflow}") == "${blob}" ]] || { echo 'Update the pin to the reviewed workflow content.' >&2; exit 1; }
+          if [[ ${POLICY_SHA} == "${QUALIFIED_SHA}" ]]; then
+            echo 'qualified=true' >> "${GITHUB_OUTPUT}"
+          fi
+
   lint-and-test:
+    needs: policy
     name: Lint, Gates, and Tests
     outputs:
       passed: ${{ steps.pass.outputs.result }}
     if: ${{ !inputs.canary }}
     runs-on: &gate-runner >-
-      ${{ fromJSON(vars.PC_GATE_RUNNER == 'enabled' &&
+      ${{ fromJSON(needs.policy.outputs.qualified == 'true' &&
           github.repository_id == '1467938345' &&
           (github.actor_id == '1428022' || github.actor_id == '29139614') &&
           (github.triggering_actor == github.actor || github.triggering_actor == 'sortakool') &&
@@ -100,6 +144,7 @@ jobs:
         run: echo 'result=success' >> "${GITHUB_OUTPUT}"
 
   bootstrap-convergence:
+    needs: policy
     name: Bootstrap Convergence
     outputs:
       passed: ${{ steps.pass.outputs.result }}

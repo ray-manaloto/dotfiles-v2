@@ -2,3 +2,9 @@
 self-hosted-runner:
   labels:
     - dotfiles-v2-gates-v1
+paths:
+  .github/workflows/pc-gates.yml:
+    ignore:
+      # GitHub.com exposes job.workflow_sha on reusable-workflow steps.
+      # actionlint 1.7.12 lacks that property in its job context schema.
+      - 'property "workflow_sha" is not defined in object type \{check_run_id:'
