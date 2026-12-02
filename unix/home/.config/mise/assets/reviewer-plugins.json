@@ -1,27 +1,47 @@
 {
   "claude": {
     "marketplaces": {
+      "antigravity-for-claude-code": "yuting0624/antigravity-for-claude-code",
       "astral-sh": "astral-sh/claude-code-plugins",
+      "brentmitchell25": "brentmitchell25/mise-plugin",
+      "builder-skills": "BuilderIO/skills",
+      "caveman": "JuliusBrussee/caveman",
+      "claude-code-guide": "OriNachum/claude-code-guide",
+      "claude-code-lsps": "Piebald-AI/claude-code-lsps",
+      "claude-code-plugins": "anthropics/claude-code",
+      "claude-code-workflows": "wshobson/agents",
       "claude-community": "anthropics/claude-plugins-community",
       "claude-plugins-official": "anthropics/claude-plugins-official",
+      "cli-anything": "HKUDS/CLI-Anything",
       "dotfiles": "ray-manaloto/dotfiles",
       "egm": "google/elephant-goldfish-model",
+      "google-gemini": "sakibsadmanshajib/gemini-plugin-cc",
       "graphify": "Graphify-Labs/graphify-claude-plugin",
       "hyperresearch": "jordan-gibbs/hyperresearch",
+      "i-have-adhd": "ayghri/i-have-adhd",
+      "karpathy-skills": "forrestchang/andrej-karpathy-skills",
+      "knowledge-work-plugins": "anthropics/knowledge-work-plugins",
       "last30days-skill": "mvanhorn/last30days-skill",
       "mattpocock": "mattpocock/skills",
+      "obsidian-skills": "kepano/obsidian-skills",
+      "omc": "Yeachan-Heo/oh-my-claudecode",
       "openai-codex": "openai/codex-plugin-cc",
       "planning-with-files": "OthmanAdi/planning-with-files",
       "ray-manaloto-skills": "ray-manaloto/skills",
       "repowise": "repowise-dev/repowise",
-      "tokeneconomizer": "microsoft/TokenEconomizer"
+      "token-saver-marketplace": "ppgranger/token-saver",
+      "tokeneconomizer": "microsoft/TokenEconomizer",
+      "ultrapowers": "ennio-datatide/ultrapowers"
     },
     "plugins": [
       "astral@astral-sh",
       "clangd-lsp@claude-plugins-official",
       "code-modernization@claude-plugins-official",
+      "code-review@claude-plugins-official",
+      "code-simplifier@anthropic-plugin-directory",
       "coderabbit@claude-plugins-official",
       "codex@openai-codex",
+      "commit-commands@anthropic-plugin-directory",
       "egm@egm",
       "eli5@claude-community",
       "fleet-agents@ray-manaloto-skills",
@@ -34,9 +54,13 @@
       "next-steps@claude-community",
       "planning-with-files@planning-with-files",
       "plugin-dev@claude-plugins-official",
+      "project-artifact@anthropic-plugin-directory",
+      "pyright-lsp@claude-plugins-official",
       "repowise@repowise",
+      "skill-creator@anthropic-plugin-directory",
       "skills@ray-manaloto-skills",
       "tokeneconomizer@tokeneconomizer",
+      "typescript-lsp@claude-plugins-official",
       "typescript-native-lsp@dotfiles"
     ],
     "connected_mcps": [
@@ -52,13 +76,14 @@
       "graphify": "Graphify-Labs/graphify-codex-plugin",
       "greptile-plugin": "greptileai/skills",
       "hyperresearch": "jordan-gibbs/hyperresearch",
+      "i-have-adhd": "ayghri/i-have-adhd",
       "last30days-skill": "mvanhorn/last30days-skill",
       "mattpocock": "mattpocock/skills",
-      "planning-with-files": "OthmanAdi/planning-with-files@02cdda06fd378ef3287f8ef0d35fec4395040605",
+      "planning-with-files": "OthmanAdi/planning-with-files",
       "ray-manaloto-skills": "ray-manaloto/skills",
-      "repowise": "repowise-dev/repowise@9fd8d9b8b4c3bfcdc283f87cf9927bb370e30615",
+      "repowise": "repowise-dev/repowise",
       "skillopt": "microsoft/SkillOpt",
-      "tokeneconomizer": "microsoft/TokenEconomizer@f8112b1e5b37b4a64212025ca0fea182e3723f1a"
+      "tokeneconomizer": "microsoft/TokenEconomizer"
     },
     "plugins": [
       "coderabbit@openai-curated-remote",
@@ -99,7 +124,7 @@
     }
   },
   "opencode": {
-    "plugins": ["graphify-opencode@1.1.1"],
+    "plugins": ["graphify-opencode@latest"],
     "mcp_servers": ["repowise"]
   }
 }

@@ -51,3 +51,25 @@ Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview se
 > every change made must be lock-step sync'ed to the mac/vm/containers so we know it actually works
 
 Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview session mac~c1ff8969-1d71-437f-9b92-a17aa80dd50f, message 2638).
+
+## 2026-12-01 (D30, D31, D32)
+
+> all ai harnesses/market plugins/skills/tools/dependencies/clis/sdks/etc are at their latest versions
+> all work is bundled as modular skills that call modular mise task(s)
+> an absolute must for claude code is to have a claude code mod first solution
+
+Source: owner messages, 2026-12-01, relayed in the kb-lead-restore session and recorded 2026-12-02.
+
+## 2026-11-30 (D29)
+
+> every project uses dotfiles-v2 to setup its environment and each project runs on a container/vm
+
+Source: owner message, 2026-11-30, relayed in the kb-lead-restore session and recorded 2026-12-02.
+
+## 2026-12-02 (D33)
+
+> i dont want to overengineer this
+> what is the easiest way to just make sure we are always on latest
+> we will be rebuilding the dotfiles-v2 environment at least once a day
+
+Source: owner AskUserQuestion notes, 2026-12-02, relayed by the kb-lead-restore session.

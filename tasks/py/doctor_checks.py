@@ -3402,23 +3402,7 @@ def _codex_marketplace_policy_errors(
             errors.append(
                 f"codex-marketplaces: reviewer-plugins codex marketplace {name} is not allowlisted"
             )
-    # Codex hook approvals hash the whole plugin: a hook-bearing marketplace must be commit-pinned,
-    # or every upstream commit (even README-only) re-prompts "plugin contents changed".
-    for name in (policy.get("pinned") or {}).get("names") or []:
-        src = str(sources.get(name, ""))
-        pin = re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9a-f]{40}", src)
-        if not pin:
-            errors.append(
-                f"codex-marketplaces: hook-bearing marketplace {name} must be pinned as "
-                f"owner/repo@<40-hex commit> in reviewer-plugins.json (got {src or 'nothing'})"
-            )
-        elif f"https://github.com/{pin[1]}".lower() != (
-            str(allowed.get(name, "")).lower().removesuffix(".git").rstrip("/")
-        ):
-            errors.append(
-                f"codex-marketplaces: pinned marketplace {name} repo {pin[1]} != allowlisted "
-                f"{allowed.get(name) or 'nothing'}"
-            )
+    # D33: always latest, no commit pins; the sync updates every marketplace to its newest commit.
     for pid in codex.get("plugins") or []:
         if str(pid).split("@", 1)[-1] not in names:
             errors.append(
@@ -3473,27 +3457,6 @@ def _codex_live_marketplace_errors(
         elif name in allowed and norm(src) != norm(allowed[name]):
             errors.append(
                 f"codex-marketplaces: marketplace {name} source {src} != allowlisted {allowed[name]}"
-            )
-    sources = table(table(reviewer).get("codex")).get("marketplaces") or {}
-    live_mps = table(live.get("marketplaces"))
-    for name in (policy.get("pinned") or {}).get("names") or []:
-        want = str(sources.get(name, "")).rpartition("@")[2]
-        if not re.fullmatch(r"[0-9a-f]{40}", want):
-            continue  # the repo-scope check already reports an unpinned source
-        have = str(table(live_mps.get(name)).get("ref") or "")
-        uses = any(
-            pid.rpartition("@")[2] == name and table(spec).get("enabled") is not False
-            for pid, spec in table(live.get("plugins")).items()
-        )
-        if name not in live_mps and uses:
-            errors.append(
-                f"codex-marketplaces: enabled plugin from pinned marketplace {name} but the "
-                "marketplace is missing; run `mise run bootstrap:reviewer-plugins`"
-            )
-        elif name in live_mps and have != want:
-            errors.append(
-                f"codex-marketplaces: marketplace {name} at ref {have or 'unpinned'}, pinned {want}; "
-                "run `mise run bootstrap:reviewer-plugins`"
             )
     plugins = table(live.get("plugins"))
     for pid in sorted(plugins):
@@ -5493,6 +5456,74 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     return errors, "MCP policy checked against managed and live configurations"
 
 
+def _native_manifest_parity_errors(manifest: dict, mise_dir: Path) -> list[str]:
+    """D35: the imperative manifest and the native settings keys must declare the same set.
+
+    Claude `enabledPlugins` / `extraKnownMarketplaces` and Codex `[plugins]` / `[marketplaces]`
+    are what an interactive session reads; `bootstrap:reviewer-plugins` installs from the manifest.
+    """
+    errors: list[str] = []
+    try:
+        claude = json.loads(
+            (mise_dir / "assets/claude/settings-common.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        codex = tomllib.loads(
+            (mise_dir / "assets/codex/config-common.toml").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError) as exc:
+        return [f"reviewer-plugins: cannot read native fragments: {exc}"]
+    spec = manifest.get("claude", {})
+    enabled = {k for k, v in (claude.get("enabledPlugins") or {}).items() if v is True}
+    errors += [
+        f"reviewer-plugins: claude plugin {p} missing from settings-common.json enabledPlugins"
+        for p in spec.get("plugins", [])
+        if p not in enabled
+    ]
+    errors += [
+        f"reviewer-plugins: settings-common.json enables {p} but reviewer-plugins.json omits it"
+        for p in sorted(enabled - set(spec.get("plugins", [])))
+    ]
+    known = claude.get("extraKnownMarketplaces") or {}
+    for name, src in (spec.get("marketplaces") or {}).items():
+        entry = known.get(name) or {}
+        repo = ((entry.get("source") or {}) if isinstance(entry, dict) else {}).get(
+            "repo"
+        )
+        if repo != src:
+            errors.append(
+                f"reviewer-plugins: claude marketplace {name} ({src}) not declared in "
+                f"settings-common.json extraKnownMarketplaces (got {repo})"
+            )
+        elif entry.get("autoUpdate") is not True:
+            errors.append(
+                f"reviewer-plugins: claude marketplace {name} lacks autoUpdate true (D33)"
+            )
+    errors += [
+        f"reviewer-plugins: settings-common.json declares marketplace {n} but reviewer-plugins.json omits it"
+        for n in sorted(set(known) - set(spec.get("marketplaces") or {}))
+    ]
+    cspec = manifest.get("codex", {})
+    live_mps = codex.get("marketplaces") or {}
+    for name, src in (cspec.get("marketplaces") or {}).items():
+        have = str((live_mps.get(name) or {}).get("source", ""))
+        if have.removesuffix(".git").lower() != f"https://github.com/{src}".lower():
+            errors.append(
+                f"reviewer-plugins: codex marketplace {name} ({src}) not declared in "
+                f"config-common.toml [marketplaces] (got {have or 'nothing'})"
+            )
+    on = {
+        k for k, v in (codex.get("plugins") or {}).items() if v.get("enabled") is True
+    }
+    errors += [
+        f"reviewer-plugins: codex plugin {p} missing from config-common.toml [plugins]"
+        for p in cspec.get("plugins", [])
+        if p not in on
+    ]
+    return errors
+
+
 def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
     """Declared harness plugins are well-formed and checked wherever the CLI is installed."""
     errors: list[str] = []
@@ -5519,8 +5550,13 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
     pid_re = re.compile(r"[a-z0-9-]+@[a-z0-9-]+")
     # Marketplaces each harness ships built in; a Claude marketplace is never built in for Codex.
     builtin = {
-        "claude": {"claude-plugins-official"},
-        "codex": {"openai-bundled", "openai-curated", "openai-curated-remote"},
+        "claude": {"claude-plugins-official", "anthropic-plugin-directory"},
+        "codex": {
+            "openai-bundled",
+            "openai-curated",
+            "openai-curated-remote",
+            "openai-primary-runtime",
+        },
     }
     for harness in ("claude", "codex"):
         spec = manifest.get(harness, {})
@@ -5536,6 +5572,7 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
                 errors.append(
                     f"reviewer-plugins: {harness} plugin {pid} has no declared marketplace {mkt}"
                 )
+    errors.extend(_native_manifest_parity_errors(manifest, mise_dir))
     errors.extend(
         f"reviewer-plugins: {e}"
         for name, target in manifest.get("agy", {}).get("plugins", {}).items()

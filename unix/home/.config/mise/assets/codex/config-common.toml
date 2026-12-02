@@ -93,6 +93,55 @@ include_only = [
   "OTEL_LOG_RAW_API_BODIES",
 ]
 
+# D33/D35: native marketplaces and plugins, always latest (`codex plugin marketplace upgrade`).
+[marketplaces.egm]
+source_type = "git"
+source = "https://github.com/google/elephant-goldfish-model.git"
+
+[marketplaces.graphify]
+source_type = "git"
+source = "https://github.com/Graphify-Labs/graphify-codex-plugin.git"
+
+[marketplaces.greptile-plugin]
+source_type = "git"
+source = "https://github.com/greptileai/skills.git"
+
+[marketplaces.hyperresearch]
+source_type = "git"
+source = "https://github.com/jordan-gibbs/hyperresearch.git"
+
+[marketplaces.i-have-adhd]
+source_type = "git"
+source = "https://github.com/ayghri/i-have-adhd.git"
+
+[marketplaces.last30days-skill]
+source_type = "git"
+source = "https://github.com/mvanhorn/last30days-skill.git"
+
+[marketplaces.mattpocock]
+source_type = "git"
+source = "https://github.com/mattpocock/skills.git"
+
+[marketplaces.planning-with-files]
+source_type = "git"
+source = "https://github.com/OthmanAdi/planning-with-files.git"
+
+[marketplaces.ray-manaloto-skills]
+source_type = "git"
+source = "https://github.com/ray-manaloto/skills.git"
+
+[marketplaces.repowise]
+source_type = "git"
+source = "https://github.com/repowise-dev/repowise.git"
+
+[marketplaces.skillopt]
+source_type = "git"
+source = "https://github.com/microsoft/SkillOpt.git"
+
+[marketplaces.tokeneconomizer]
+source_type = "git"
+source = "https://github.com/microsoft/TokenEconomizer.git"
+
 # Use the canonical research skills and CLIs for these integrations.
 [plugins."context7@context7-marketplace"]
 enabled = false
@@ -102,6 +151,87 @@ enabled = false
 
 [plugins."apify@apify"]
 enabled = false
+
+[plugins."annotations-extensibility@openai-curated-remote"]
+enabled = true
+
+[plugins."browser@openai-bundled"]
+enabled = true
+
+[plugins."chrome@openai-bundled"]
+enabled = true
+
+[plugins."coderabbit@openai-curated"]
+enabled = true
+
+[plugins."coderabbit@openai-curated-remote"]
+enabled = true
+
+[plugins."codex-app-tools@openai-bundled"]
+enabled = true
+
+[plugins."codex-security@openai-curated"]
+enabled = true
+
+[plugins."codex@repowise"]
+enabled = true
+
+[plugins."computer-history@openai-bundled"]
+enabled = true
+
+[plugins."computer-use@openai-bundled"]
+enabled = true
+
+[plugins."egm@egm"]
+enabled = true
+
+[plugins."fleet-agents@ray-manaloto-skills"]
+enabled = true
+
+[plugins."graphify@graphify"]
+enabled = true
+
+[plugins."greptile@greptile-plugin"]
+enabled = true
+
+[plugins."hyperresearch@hyperresearch"]
+enabled = true
+
+[plugins."last30days@last30days-skill"]
+enabled = true
+
+[plugins."mattpocock-skills@mattpocock"]
+enabled = true
+
+[plugins."messages@openai-bundled"]
+enabled = true
+
+[plugins."openai-developers@openai-curated"]
+enabled = true
+
+[plugins."planning-with-files@planning-with-files"]
+enabled = true
+
+[plugins."record-and-replay@openai-bundled"]
+enabled = true
+
+[plugins."skillopt-sleep@skillopt"]
+enabled = true
+
+[plugins."skills@ray-manaloto-skills"]
+enabled = true
+
+[plugins."spreadsheets@openai-primary-runtime"]
+enabled = true
+
+[plugins."tokeneconomizer@tokeneconomizer"]
+enabled = true
+
+[plugins."unified-computer-use@openai-bundled"]
+enabled = true
+
+[plugins."visualize@openai-bundled"]
+enabled = true
 
 # Codex 0.172 requires a transport even for a disabled server.
 [mcp_servers.openaiDeveloperDocs]

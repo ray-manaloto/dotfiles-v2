@@ -626,7 +626,13 @@ def _sync_codex(
     refs = codex_marketplace_refs(home or Path.home())
     for name, src in _marketplaces(spec, host).items():
         base, want = split_ref(src)
-        if name in mps and not want:
+        # D33: a floating source follows the latest commit. Only a leftover live commit pin (from
+        # the pre-D33 manifest) needs the remove + re-add below to be lifted.
+        if (
+            name in mps
+            and not want
+            and (refs is None or not (refs.get(name) or ("", ""))[1])
+        ):
             continue
         if name in mps and refs is None:
             # Never re-point (remove + re-clone) on a config it could not read: fail closed.
@@ -650,7 +656,7 @@ def _sync_codex(
             rc, out = _run([codex, "plugin", "marketplace", "remove", name])
             log.append(
                 _result(
-                    f"codex marketplace remove {name} (ref {old or 'unpinned'} -> {want})",
+                    f"codex marketplace remove {name} (ref {old or 'unpinned'} -> {want or 'latest'})",
                     rc,
                     out,
                 )
@@ -719,6 +725,27 @@ def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
     return log
 
 
+def _update_claude(spec: dict, host: dict, claude: str) -> list[str]:
+    """D33: refresh every marketplace, then update each declared plugin that is installed."""
+    rc, out = _run([claude, "plugin", "marketplace", "update"], timeout=600)
+    log = [_result("claude marketplace update", rc, out)]
+    try:
+        installed, _mps = claude_state(claude)
+    except StateError as exc:
+        return [*log, f"{FAIL}claude plugin update: cannot read state: {exc}"]
+    for pid in spec.get("plugins", []):
+        if pid in installed and _applies(spec, pid, host):
+            rc, out = _run([claude, "plugin", "update", pid, "--scope", "user"])
+            log.append(_result(f"claude plugin update {pid}", rc, out))
+    return log
+
+
+def _update_codex(codex: str) -> list[str]:
+    """D33: fast-forward every Codex marketplace; installed plugins read from its checkout."""
+    rc, out = _run([codex, "plugin", "marketplace", "upgrade"], timeout=900)
+    return [_result("codex marketplace upgrade", rc, out)]
+
+
 def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]:
     log = [
         f"{FAIL}{harness}: {err}"
@@ -735,12 +762,21 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
         "codex": lambda *a: _sync_codex(*a, home=home),
         "agy": _sync_agy,
     }
+    updaters = {
+        "claude": _update_claude,
+        "codex": lambda _spec, _host, codex: _update_codex(codex),
+    }
     jobs: list[Callable[[], list[str]]] = []
     for name, state in states.items():
         if isinstance(state, StateError):
             log.append(f"{FAIL}cannot read {name} plugin state: {state}")
             continue
-        jobs.append(lambda n=name, st=state: syncers[n](manifest[n], host, bins[n], st))
+        jobs.append(
+            lambda n=name, st=state: (
+                syncers[n](manifest[n], host, bins[n], st)
+                + updaters.get(n, lambda *_: [])(manifest[n], host, bins[n])
+            )
+        )
     # Harnesses are independent; installs inside one harness stay sequential.
     with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
         for lines in pool.map(lambda job: job(), jobs):
