@@ -576,7 +576,6 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
                     route=route,
                 )
             since = None
-            cmp_route = None
             note = "clone trails the remote default branch"
             if repo:
                 try:
@@ -631,7 +630,7 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
                 note=f"{note}; {verdict.note}",
                 fix=fix,
                 behind_days=verdict.behind_days,
-                route=cmp_route or route,
+                route=route,
                 release_url=f"https://github.com/{repo}" if repo else None,
             )
         except RouteFailure as exc:
@@ -912,7 +911,7 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
                 K.SKILL_LOCK,
                 "skills check -g",
                 fp,
-                RouteFailure("cmd:skills", ln[:200]),
+                RouteFailure("cmd:skills", re.sub(r"://[^/@\s]+@", "://", ln)[:200]),
             )
         )
     if proc.returncode != 0 and not failed and "has an update" not in text:
