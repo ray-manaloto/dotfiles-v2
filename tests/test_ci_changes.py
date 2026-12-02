@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import textwrap
 from pathlib import Path
 
+import pytest
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parent.parent
 ci = load_module("ci_changes")
 pr_finish = load_module("pr_finish")
 WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+CI_SCRIPT = (ROOT / "tasks/py/ci_changes.py").read_text(encoding="utf-8")
 
 
 def test_docs_only_skips_everything_heavy():
@@ -172,3 +177,344 @@ def test_non_utf8_path_fails_open(monkeypatch, capsys):
     assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
     out = capsys.readouterr().out
     assert "docs_only=false" in out and "image=true" in out
+
+
+def _init_repo(tmp_path: Path):
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.email", "a@b.c")
+    git("config", "user.name", "t")
+    return git, env
+
+
+def _workflow_step_run(step_name: str) -> str:
+    lines = WORKFLOW.splitlines()
+    for idx, line in enumerate(lines):
+        if re.match(rf"^\s*- name:\s*{re.escape(step_name)}\s*$", line):
+            step_indent = len(line) - len(line.lstrip())
+            for j in range(idx + 1, len(lines)):
+                cur = lines[j]
+                if cur.strip() and (len(cur) - len(cur.lstrip())) <= step_indent:
+                    break
+                m_single = re.match(r"^(\s*)run:\s*(\S.*)$", cur)
+                if m_single and m_single.group(2) != "|":
+                    return m_single.group(2)
+                m_block = re.match(r"^(\s*)run:\s*\|\s*$", cur)
+                if m_block:
+                    run_indent = len(m_block.group(1))
+                    body: list[str] = []
+                    for k in range(j + 1, len(lines)):
+                        b = lines[k]
+                        if b.strip() and (len(b) - len(b.lstrip())) <= run_indent:
+                            break
+                        body.append(b)
+                    return textwrap.dedent("\n".join(body))
+    raise AssertionError(f"step {step_name!r} run block not found")
+
+
+def _job_block(job_id: str) -> str:
+    m = re.search(rf"^  {re.escape(job_id)}:\n(.*?)(?=^  \S|\Z)", WORKFLOW, re.M | re.S)
+    assert m is not None, f"job {job_id!r} not found"
+    return m.group(1)
+
+
+def _run_classify_step(
+    tmp_path: Path, env: dict[str, str], event_name: str, base_sha: str
+) -> dict[str, str]:
+    out_file = tmp_path / "github_output.txt"
+    out_file.write_text("", encoding="utf-8")
+    step_env = {
+        **env,
+        "EVENT_NAME": event_name,
+        "BASE_SHA": base_sha,
+        "GITHUB_OUTPUT": str(out_file),
+    }
+    subprocess.run(
+        ["bash", "-c", _workflow_step_run("Classify changed paths")],
+        cwd=tmp_path,
+        env=step_env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    parsed: dict[str, str] = {}
+    for line in out_file.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            parsed[k] = v
+    return parsed
+
+
+def test_classifier_forces_full_run_when_self_or_workflow_changed():
+    for p in (
+        "tasks/py/ci_changes.py",
+        ".github/workflows/ci.yml",
+    ):
+        r = ci.classify([p, "ROADMAP.md"])
+        assert r["docs_only"] is False and r["image"] is True, p
+
+
+def test_changes_step_runs_base_classifier_and_blocks_pr_tampering(tmp_path):
+    git, env = _init_repo(tmp_path)
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    (tmp_path / "docker/ubuntu").mkdir(parents=True)
+    (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
+    (tmp_path / ".github/workflows/ci.yml").write_text(WORKFLOW, encoding="utf-8")
+    (tmp_path / "docker/ubuntu/Dockerfile").write_text("FROM x\n", encoding="utf-8")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base_sha = git("rev-parse", "HEAD")
+
+    # Attacker PR modifies Dockerfile AND replaces PR classifier with always-skip stub.
+    (tmp_path / "docker/ubuntu/Dockerfile").write_text("FROM y\n", encoding="utf-8")
+    (tmp_path / "tasks/py/ci_changes.py").write_text(
+        "import os\nopen(os.environ['GITHUB_OUTPUT'],'a').write('docs_only=true\\nimage=false\\n')\n",
+        encoding="utf-8",
+    )
+    git("commit", "-qam", "tamper")
+
+    out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
+    assert out["docs_only"] == "false"
+    assert out["image"] == "true"
+
+
+def test_changes_step_forces_full_run_on_workflow_edit_only(tmp_path):
+    git, env = _init_repo(tmp_path)
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
+    (tmp_path / ".github/workflows/ci.yml").write_text(WORKFLOW, encoding="utf-8")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base_sha = git("rev-parse", "HEAD")
+
+    (tmp_path / ".github/workflows/ci.yml").write_text(
+        WORKFLOW + "\n# edit\n", encoding="utf-8"
+    )
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- note\n", encoding="utf-8")
+    git("commit", "-qam", "workflow edit")
+
+    out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
+    assert out["docs_only"] == "false"
+    assert out["image"] == "true"
+
+
+def test_changes_step_fails_open_when_classifier_missing_on_base(tmp_path):
+    git, env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base without classifier")
+    base_sha = git("rev-parse", "HEAD")
+
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / "tasks/py/ci_changes.py").write_text(
+        "import os\nopen(os.environ['GITHUB_OUTPUT'],'a').write('docs_only=true\\nimage=false\\n')\n",
+        encoding="utf-8",
+    )
+    git("add", "-A")
+    git("commit", "-qm", "add classifier")
+
+    out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
+    assert out["docs_only"] == "false"
+    assert out["image"] == "true"
+
+
+def test_changes_step_uses_base_classifier_for_light_docs_pr(tmp_path):
+    git, env = _init_repo(tmp_path)
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
+    (tmp_path / ".github/workflows/ci.yml").write_text(WORKFLOW, encoding="utf-8")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- [ ] task\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base_sha = git("rev-parse", "HEAD")
+
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- [x] task\n", encoding="utf-8")
+    git("commit", "-qam", "docs only")
+
+    out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
+    assert out["docs_only"] == "true"
+    assert out["image"] == "false"
+
+
+def test_changes_step_fails_open_on_dispatch_and_zero_base(tmp_path):
+    git, env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+
+    for event, base in (("workflow_dispatch", ""), ("push", "0" * 40)):
+        out = _run_classify_step(tmp_path, env, event, base)
+        assert out["docs_only"] == "false", (event, base)
+        assert out["image"] == "true", (event, base)
+
+
+def test_downstream_jobs_only_skip_when_changes_succeeded(tmp_path):
+    for job_id in ("lint-and-test", "bootstrap-convergence"):
+        job = _job_block(job_id)
+        assert (
+            "if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}"
+            in job
+        ), job_id
+    for job_id in ("image-build", "compose-config"):
+        job = _job_block(job_id)
+        assert (
+            "if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') }}"
+            in job
+        ), job_id
+
+    gate_script = _workflow_step_run(
+        "Require every image build and compose check to pass"
+    )
+    failed_changes = subprocess.run(
+        ["bash", "-c", gate_script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CHANGES": "failure",
+            "IMAGE": "",
+            "BUILD": "success",
+            "COMPOSE": "success",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert failed_changes.returncode != 0
+
+
+def test_root_markdown_plain_edit_stays_docs_only(tmp_path, monkeypatch):
+    git, _env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text(
+        "- [x] [#1](https://example.com/1)\n- [ ] plain item\n",
+        encoding="utf-8",
+    )
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "ROADMAP.md").write_text(
+        "- [x] [#1](https://example.com/1)\n- [x] plain item\n",
+        encoding="utf-8",
+    )
+    git("commit", "-qam", "check off plain item")
+
+    monkeypatch.chdir(tmp_path)
+    out_file = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
+    text = out_file.read_text(encoding="utf-8")
+    assert "docs_only=true" in text and "image=false" in text
+
+
+def test_root_markdown_deleting_link_stays_docs_only(tmp_path, monkeypatch):
+    git, _env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text(
+        "# Roadmap\n- [old](docs/old.md)\n- plain\n",
+        encoding="utf-8",
+    )
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- plain\n", encoding="utf-8")
+    git("commit", "-qam", "remove link")
+
+    monkeypatch.chdir(tmp_path)
+    out_file = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
+    text = out_file.read_text(encoding="utf-8")
+    assert "docs_only=true" in text and "image=false" in text
+
+
+def test_root_markdown_diff_markers_in_prose_stay_docs_only(tmp_path, monkeypatch):
+    git, _env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "ROADMAP.md").write_text(
+        "# Roadmap\n+++ plain heading\n@@ plain note\n",
+        encoding="utf-8",
+    )
+    git("commit", "-qam", "prose with markers")
+
+    monkeypatch.chdir(tmp_path)
+    out_file = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
+    text = out_file.read_text(encoding="utf-8")
+    assert "docs_only=true" in text and "image=false" in text
+
+
+@pytest.mark.parametrize(
+    "added_line",
+    [
+        "- see [guide](docs/broken.md)\n",
+        "- https://example.com/broken\n",
+        "- http://example.com/broken\n",
+        "[ref]: docs/broken.md\n",
+        "[ref]:\n  docs/broken.md\n",
+        "- <file:///tmp/broken>\n",
+        '- <a href="docs/broken.md">x</a>\n',
+    ],
+)
+def test_root_markdown_added_link_or_url_runs_lint(tmp_path, monkeypatch, added_line):
+    git, _env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n" + added_line, encoding="utf-8")
+    git("commit", "-qam", "add link")
+
+    monkeypatch.chdir(tmp_path)
+    out_file = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
+    text = out_file.read_text(encoding="utf-8")
+    assert "docs_only=false" in text and "image=false" in text
+
+
+def test_root_markdown_binary_diff_runs_lint(tmp_path, monkeypatch):
+    git, _env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "ROADMAP.md").write_bytes(b"# Roadmap\nbad\x00bytes\n")
+    git("commit", "-qam", "binary roadmap")
+
+    monkeypatch.chdir(tmp_path)
+    out_file = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
+    text = out_file.read_text(encoding="utf-8")
+    assert "docs_only=false" in text and "image=false" in text
+
+
+def test_diff_adds_links_chunks_large_path_lists(tmp_path, monkeypatch):
+    git, _env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "ROADMAP.md").write_text(
+        "# Roadmap\n- [x](docs/broken.md)\n", encoding="utf-8"
+    )
+    git("commit", "-qam", "add link")
+
+    monkeypatch.chdir(tmp_path)
+    many = [f"NOTE_{i:03d}.md" for i in range(250)] + ["ROADMAP.md"]
+    assert ci.classify(many, base="HEAD~1")["docs_only"] is False

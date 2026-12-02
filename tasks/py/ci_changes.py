@@ -11,12 +11,23 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 
 # Agent-instruction markdown is still reviewed; mirrors `paths:` in openai-pr-review.yml and
 # openai_ignores() in pr_finish.py (tests/test_ci_changes.py pins all three together).
 REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
+
+# Any edit to the classifier or workflow itself forces a full run.
+FULL_RUN_TRIGGERS = (".github/workflows/ci.yml", "tasks/py/ci_changes.py")
+
+# Added Markdown link/URL patterns on root *.md files that require CI link checks (lychee).
+LINK_RE = re.compile(
+    r"\]\(|https?://|http|://|mailto:|^\s*\[[^\]]+\]:(?:\s|$)|(?:href|src)\s*=",
+    re.IGNORECASE,
+)
+DIFF_PATH_CHUNK_SIZE = 200
 
 # Paths the Docker build context and the compose validation consume: the Dockerfile and its
 # context allowlist (.dockerignore: docker/ubuntu/Dockerfile + unix/home/.config/mise/**),
@@ -52,7 +63,47 @@ def is_image_trigger(path: str) -> bool:
     )
 
 
-def classify(paths: list) -> dict:
+def diff_adds_links(base: str, paths: list[str]) -> bool:
+    """Return True if any added line in ``paths`` contains a link/URL or is binary."""
+    for idx in range(0, len(paths), DIFF_PATH_CHUNK_SIZE):
+        chunk = paths[idx : idx + DIFF_PATH_CHUNK_SIZE]
+        raw = subprocess.run(
+            [
+                "git",
+                "--literal-pathspecs",
+                "-c",
+                "diff.noprefix=false",
+                "diff",
+                "-U0",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                base,
+                "HEAD",
+                "--",
+                *chunk,
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+        in_hunk = False
+        for line in raw.decode("utf-8", errors="replace").splitlines():
+            if line.startswith("diff --git "):
+                in_hunk = False
+            elif (
+                not in_hunk
+                and line.startswith("Binary files ")
+                and line.endswith(" differ")
+            ):
+                return True
+            elif line.startswith("@@ "):
+                in_hunk = True
+            elif in_hunk and line.startswith("+") and LINK_RE.search(line[1:]):
+                return True
+    return False
+
+
+def classify(paths: list[str], *, base: str | None = None) -> dict[str, object]:
     paths = [p for p in paths if p]
     if not paths:
         return {
@@ -60,7 +111,19 @@ def classify(paths: list) -> dict:
             "image": True,
             "reason": "empty diff, running everything",
         }
+    if any(p in FULL_RUN_TRIGGERS for p in paths):
+        return {
+            "docs_only": False,
+            "image": True,
+            "reason": "classifier or workflow changed, running everything",
+        }
     docs_only = all(is_light_docs(p) for p in paths)
+    if docs_only and base is not None and diff_adds_links(base, paths):
+        return {
+            "docs_only": False,
+            "image": False,
+            "reason": f"{len(paths)} root markdown file(s) with added links/URLs",
+        }
     image = (not docs_only) and any(is_image_trigger(p) for p in paths)
     return {
         "docs_only": docs_only,
@@ -69,7 +132,7 @@ def classify(paths: list) -> dict:
     }
 
 
-def changed_paths(base: str) -> list:
+def changed_paths(base: str) -> list[str]:
     out = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
         check=True,
@@ -79,19 +142,19 @@ def changed_paths(base: str) -> list:
     return out.split("\0")
 
 
-def main(argv: list | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--event", default="")
     ap.add_argument("--base", default="")
     args = ap.parse_args(argv)
-    result = {
+    result: dict[str, object] = {
         "docs_only": False,
         "image": True,
         "reason": f"event {args.event!r}: running everything",
     }
     if args.event in ("pull_request", "push") and args.base.strip("0"):
         try:
-            result = classify(changed_paths(args.base))
+            result = classify(changed_paths(args.base), base=args.base)
         except (subprocess.CalledProcessError, OSError, ValueError) as exc:
             result["reason"] = (
                 f"git diff failed ({type(exc).__name__}): running everything"
