@@ -5759,6 +5759,47 @@ def _plugin_json(
     return data, None, caveat
 
 
+# Known Claude `/plugins` wordings per note type. A text note is a verified rendering of a typed
+# detail only when it equals one of these (whitespace and case normalized); any other text stays
+# its own, non-allowlistable finding.
+_PLUGIN_NOTE_RENDERINGS = {
+    "folder-shadowed-by-manifest": (
+        'Default {component}/ folder is ignored because the manifest sets "{component}"'
+    ),
+}
+
+
+def _compile_note_renderings() -> dict[str, re.Pattern[str]]:
+    out: dict[str, re.Pattern[str]] = {}
+    for kind, template in _PLUGIN_NOTE_RENDERINGS.items():
+        pattern = re.escape(" ".join(template.split()).casefold())
+        placeholder = re.escape("{component}")
+        pattern = pattern.replace(placeholder, r"(?P<c>[a-z0-9_.-]+)", 1)
+        pattern = pattern.replace(placeholder, r"(?P=c)")
+        out[kind] = re.compile(pattern)
+    return out
+
+
+_PLUGIN_NOTE_PATTERNS = _compile_note_renderings()
+
+
+def _parse_known_note(text: Any) -> tuple[str, str] | None:
+    """(type, component) when `text` is exactly a known Claude rendering, else None."""
+    if not isinstance(text, str):
+        return None
+    normalized = " ".join(text.split()).casefold()
+    for kind, pattern in _PLUGIN_NOTE_PATTERNS.items():
+        match = pattern.fullmatch(normalized)
+        if match:
+            return kind, match.group("c")
+    return None
+
+
+def _plugin_show(value: Any, limit: int = 120) -> str:
+    """Harness-supplied text, made safe to print: credentials redacted, then truncated."""
+    return _redact_url_credentials(str(value))[:limit]
+
+
 def _plugin_findings(
     harness: str, data: Any
 ) -> tuple[set[str], list[dict[str, str]], str | None]:
@@ -5779,9 +5820,18 @@ def _plugin_findings(
                         "plugin": "(listing)",
                         "type": "unknown",
                         "component": "-",
-                        "text": _redact_url_credentials(
-                            f"{key}: {json.dumps(data[key])}"
-                        )[:200],
+                        "text": _plugin_show(f"{key}: {json.dumps(data[key])}", 200),
+                    }
+                )
+        for key in ("noteDetails", *_PLUGIN_TYPED_KEYS):
+            if data.get(key):
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": "(listing)",
+                        "type": "unknown",
+                        "component": "-",
+                        "text": f"{key}: listing-level diagnostics present",
                     }
                 )
         data = data.get("installed")
@@ -5835,38 +5885,40 @@ def _plugin_findings(
                         "plugin": name,
                         "type": kind,
                         "component": component,
-                        "text": f"{component}: {kind}",
+                        "text": _plugin_show(f"{component}: {kind}"),
                     }
                 )
-        # Text keys mirror their typed `*Details` list; only unmirrored text is a finding.
+        # A text note is deduped against a typed detail only when it is a verified rendering of
+        # it; a verified rendering with no typed twin becomes the same typed finding, so one
+        # allowlist entry covers both forms. Every other text stays an untyped finding.
         for key in _PLUGIN_PROBLEM_KEYS:
             value = item.get(key)
-            typed_for = {
-                "errors": "errorDetails",
-                "error": "errorDetails",
-                "notes": "noteDetails",
-            }.get(key)
-            # A typed entry accounts for the first text entry that names its component or
-            # type; every other text entry is a finding (order never hides one).
-            if isinstance(value, list):
-                value = list(value)
-                for detail in typed_by_key.get(typed_for or "", []):
-                    needles = [
-                        str(detail.get(k)).lower()
-                        for k in ("component", "type")
-                        if detail.get(k)
-                    ]
-                    hit = next(
-                        (
-                            i
-                            for i, text in enumerate(value)
-                            if isinstance(text, str)
-                            and any(n in text.lower() for n in needles)
-                        ),
-                        None,
+            if key == "notes" and isinstance(value, list):
+                pending = [
+                    (
+                        str(d.get("type") or "unknown"),
+                        str(d.get("component") or "(none)").casefold(),
                     )
-                    if hit is not None:
-                        del value[hit]
+                    for d in typed_by_key.get("noteDetails", [])
+                ]
+                leftover = []
+                for text in value:
+                    parsed = _parse_known_note(text)
+                    if parsed and parsed in pending:
+                        pending.remove(parsed)
+                    elif parsed:
+                        findings.append(
+                            {
+                                "harness": harness,
+                                "plugin": name,
+                                "type": parsed[0],
+                                "component": parsed[1],
+                                "text": _plugin_show(f"{parsed[1]}: {parsed[0]}"),
+                            }
+                        )
+                    else:
+                        leftover.append(text)
+                value = leftover
             if value:
                 findings.append(
                     {
@@ -5874,9 +5926,7 @@ def _plugin_findings(
                         "plugin": name,
                         "type": "unknown",
                         "component": "-",
-                        "text": _redact_url_credentials(f"{key}: {json.dumps(value)}")[
-                            :200
-                        ],
+                        "text": _plugin_show(f"{key}: {json.dumps(value)}", 200),
                     }
                 )
     return installed, findings, None
@@ -5949,13 +5999,14 @@ def check_plugin_load_health(
             if entry:
                 seen_keys.add(key)
                 warnings.append(
-                    f"plugin-load-health: WARN {harness} {finding['plugin']} "
-                    f"{finding['text']} (allowlisted: {entry['upstream']})"
+                    f"plugin-load-health: WARN {harness} {_plugin_show(finding['plugin'])} "
+                    f"{_plugin_show(finding['text'], 200)} (allowlisted: {entry['upstream']})"
                 )
             else:
                 errors.append(
-                    f"plugin-load-health: {harness} plugin {finding['plugin']} reports "
-                    f"{finding['text']}. Fix the plugin, or record an upstream-backed entry "
+                    f"plugin-load-health: {harness} plugin {_plugin_show(finding['plugin'])} "
+                    f"reports {_plugin_show(finding['text'], 200)}. Fix the plugin, or record "
+                    f"an upstream-backed entry "
                     f"in {_PLUGIN_ALLOWLIST_PATH}"
                 )
     for entry in allowed:

@@ -80,7 +80,7 @@ def _runner(payloads: dict[str, Any]):
 
 NOTE = {
     "id": "egm@egm",
-    "notes": ["Default agents/ folder is ignored"],
+    "notes": ['Default agents/ folder is ignored because the manifest sets "agents"'],
     "noteDetails": [{"type": "folder-shadowed-by-manifest", "component": "agents"}],
 }
 CLEAN = {"id": "other@mkt", "version": "1"}
@@ -183,7 +183,6 @@ def test_typed_error_details_match_by_type_and_component(
 ) -> None:
     item = {
         "id": "other@mkt",
-        "errors": ["hooks failed to load"],
         "errorDetails": [{"type": "hook-load-failed", "component": "hooks"}],
     }
     entry = _entry(plugin="other@mkt", type="hook-load-failed", component="hooks")
@@ -335,7 +334,13 @@ def test_partial_catalog_and_credentials_redaction(
 def test_surplus_text_beyond_typed_details_fails(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    item = {**NOTE, "notes": ["Default agents/ folder is ignored", "another problem"]}
+    item = {
+        **NOTE,
+        "notes": [
+            'Default agents/ folder is ignored because the manifest sets "agents"',
+            "another problem",
+        ],
+    }
     errors, warnings, _ = _run(
         _doctor(), _repo(tmp_path, [_entry()]), {"claude": [item]}, monkeypatch
     )
@@ -408,7 +413,10 @@ def test_untyped_note_before_typed_text_still_fails(
 ) -> None:
     item = {
         **NOTE,
-        "notes": ["another problem", "Default agents/ folder is ignored"],
+        "notes": [
+            "another problem",
+            'Default agents/ folder is ignored because the manifest sets "agents"',
+        ],
     }
     errors, warnings, _ = _run(
         _doctor(), _repo(tmp_path, [_entry()]), {"claude": [item]}, monkeypatch
@@ -433,3 +441,49 @@ def test_query_string_credentials_redacted_in_diagnostics(
     }
     errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": [item]}, monkeypatch)
     assert errors and all("abcdef" not in e for e in errors)
+
+
+def test_lookalike_text_is_not_swallowed(tmp_path: Path, monkeypatch: Any) -> None:
+    item = {**NOTE, "notes": ["agents failed to load: permission denied"]}
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [item]}, monkeypatch
+    )
+    assert len(warnings) == 1 and any("failed to load" in e for e in errors)
+
+
+def test_verified_rendering_duplicate_matches_same_entry(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    text = 'Default agents/ folder is ignored because the manifest sets "agents"'
+    only_text = {"id": "egm@egm", "notes": [text]}
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [only_text]}, monkeypatch
+    )
+    assert errors == [] and len(warnings) == 1
+    twin = {**NOTE, "notes": [text]}
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [twin]}, monkeypatch
+    )
+    assert errors == [] and len(warnings) == 1
+
+
+def test_top_level_details_cannot_be_allowlisted(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    payload = {"installed": [CLEAN], "errorDetails": [{"type": "x", "component": "y"}]}
+    errors, _, _ = _run(
+        _doctor(), _repo(tmp_path, []), {"claude": payload}, monkeypatch
+    )
+    assert any("listing-level" in e for e in errors)
+
+
+def test_harness_fields_are_redacted_in_output(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    secret = "https://u:" + "pw" + "@h.example/x?k=" + "tok" + "en"
+    item = {
+        "id": f"p@{secret}",
+        "noteDetails": [{"type": f"t-{secret}", "component": f"c-{secret}"}],
+    }
+    errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": [item]}, monkeypatch)
+    assert errors and all("pw@" not in e and "token" not in e for e in errors)
