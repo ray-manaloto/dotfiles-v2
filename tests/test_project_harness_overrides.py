@@ -550,3 +550,29 @@ def test_wrong_typed_falsy_containers_are_parse_findings(tmp_path: Path) -> None
     )
     findings = _run(root)
     assert sum("parse" in f for f in findings) >= 4
+
+
+def test_round5_credential_shaped_names_and_env_args_stay_out_of_output(
+    tmp_path: Path,
+) -> None:
+    userinfo = "SEKRET" + "pass99"
+    token = "ghp_" + "abcdefghijklmnopqrstuvwx1234"
+    hunter = "hunter2" + "hunter2"
+    root = _project(
+        tmp_path,
+        {
+            "opencode.json": {
+                "plugin": [f"https://user:{userinfo}@host/pkg", f"{token}@x"]
+            },
+            ".claude/settings.json": {"enabledMcpjsonServers": [token]},
+            ".mcp.json": {
+                "mcpServers": {"openwiki": {"args": ["-e", f"API_TOKEN={hunter}"]}}
+            },
+        },
+    )
+    findings = _run(root)
+    joined = "\n".join(findings)
+    for leaked in (userinfo, token, hunter):
+        assert leaked not in joined
+    assert any("secret" in f and "mcp.json" in f for f in findings)
+    assert any("opencode.json" in f for f in findings)

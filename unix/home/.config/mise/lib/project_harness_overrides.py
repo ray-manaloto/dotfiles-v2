@@ -193,9 +193,16 @@ def load_file(path: Path, kind: str) -> Any:
     return json.loads(raw)
 
 
-def _safe_name(name: str) -> str:
-    """Drop URL userinfo so a pasted credential never reaches a diagnostic."""
-    return re.sub(r"//[^/@\s]*@", "//", name)
+def _safe_name(name: Any) -> str:
+    """Withhold anything credential-shaped so a pasted secret never reaches a diagnostic."""
+    text = str(name)
+    if (
+        any(pat.search(text) for pat in _TOKEN_SHAPES)
+        or re.search(r"//[^/\s]*@", text)
+        or re.search(r"[\w-]+:[^\s@/]+@", text)
+    ):
+        return "<redacted>"
+    return text
 
 
 def _opt(data: dict, key: str, default: Any) -> Any:
@@ -205,18 +212,20 @@ def _opt(data: dict, key: str, default: Any) -> Any:
 
 
 def tracked_by_git(root: Path, rel: str) -> bool:
+    """True when git tracks `rel`, or when that cannot be decided (scan, never skip)."""
     try:
-        return (
-            subprocess.run(
-                ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel],
-                capture_output=True,
-                check=False,
-                timeout=15,
-            ).returncode
-            == 0
+        proc = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel],
+            capture_output=True,
+            check=False,
+            timeout=15,
         )
     except (OSError, subprocess.SubprocessError) as _exc:
-        return True  # unknown tracking state: scan rather than pass silently
+        return True
+    if proc.returncode == 0:
+        return True
+    # rc 1 is "not in the index"; "not a git repository" also cannot be tracked.
+    return not (proc.returncode == 1 or b"not a git repository" in proc.stderr)
 
 
 # --------------------------------------------------------------------------- shared rules
@@ -232,7 +241,7 @@ def walk_strings(node: Any, path: str = "", key: str = ""):
     elif isinstance(node, list):
         flag = ""
         for index, value in enumerate(node):
-            if isinstance(value, str) and value.startswith("-"):
+            if isinstance(value, str) and value.startswith("-") and "=" not in value:
                 flag = value
                 yield from walk_strings(value, f"{path}[{index}]", key)
                 continue
@@ -241,9 +250,11 @@ def walk_strings(node: Any, path: str = "", key: str = ""):
     elif isinstance(node, str):
         inline = re.match(r"^--?([A-Za-z][\w-]*)=(.+)$", node, re.S)
         if inline:
-            yield path, inline.group(1), inline.group(2)
-        else:
-            yield path, key, node
+            key, node = inline.group(1), inline.group(2)
+        assign = re.match(r"^([A-Za-z_]\w*)=(.+)$", node, re.S)
+        if assign:
+            key, node = assign.group(1), assign.group(2)
+        yield path, key, node
 
 
 def scan_secrets(data: Any, rel: str, out: Findings) -> None:
@@ -296,7 +307,7 @@ def check_servers(
             out.add(
                 rel,
                 "mcp",
-                f"{harness} server {name!r} has decision {verdict} in mcp-policy.json; "
+                f"{harness} server {_safe_name(name)!r} has decision {verdict} in mcp-policy.json; "
                 "remove it or record an approved decision there",
             )
 
@@ -317,13 +328,13 @@ def check_plugins(
                 out.add(
                     rel,
                     "plugin",
-                    f"{harness} plugin {name!r} has decision {verdict} in mcp-policy.json",
+                    f"{harness} plugin {_safe_name(name)!r} has decision {verdict} in mcp-policy.json",
                 )
         elif name in required:
             out.add(
                 rel,
                 "plugin",
-                f"{harness} plugin {name!r} is required by the global manifest "
+                f"{harness} plugin {_safe_name(name)!r} is required by the global manifest "
                 "(reviewer-plugins.json) but disabled here",
             )
 
@@ -398,7 +409,9 @@ def check_claude_settings(
             )
             if pinned or spec.get("autoUpdate") is False:
                 out.add(
-                    rel, "pin", f"marketplace {name!r} is pinned or has autoUpdate off"
+                    rel,
+                    "pin",
+                    f"marketplace {_safe_name(name)!r} is pinned or has autoUpdate off",
                 )
     perms = data.get("permissions")
     if (
@@ -423,7 +436,7 @@ def check_claude_settings(
                     out.add(
                         rel,
                         "safety",
-                        f"`permissions.allow` loosens a rule the global gates: {rule!r}",
+                        f"`permissions.allow` loosens a rule the global gates: {_safe_name(rule)!r}",
                     )
 
 
@@ -487,7 +500,7 @@ def check_codex(
                 out.add(
                     rel,
                     "pin",
-                    f"marketplace {name!r} is pinned (ref or @version in source)",
+                    f"marketplace {_safe_name(name)!r} is pinned (ref or @version in source)",
                 )
     desktop = data.get("desktop", {})
     if isinstance(desktop, dict):
@@ -560,6 +573,13 @@ def check_opencode(
                 spec = spec.get("package")
             name = spec
             if not isinstance(name, str):
+                continue
+            if _safe_name(name) == "<redacted>":
+                out.add(
+                    rel,
+                    "secret",
+                    f"literal credential in a `{key}` entry; use a bare package name",
+                )
                 continue
             package, sep, version = name.rpartition("@")
             if not (sep and package):
