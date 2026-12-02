@@ -412,11 +412,23 @@ def test_pc_offload_mode_rule_is_rejected(tmp_path: Path) -> None:
     core.load_policy(_make_policy_file(tmp_path, host="pc", mode="copy"))
 
 
-def test_source_dir_schema_pattern_rejects_escapes(tmp_path: Path) -> None:
-    for bad in ("../backups", "/abs", "~/x", "a/../b"):
-        policy_path = _make_policy_file(tmp_path, source_dir=bad)
-        with pytest.raises(ValueError):
-            core.load_policy(policy_path)
+def test_source_dir_schema_pattern_rejects_escapes() -> None:
+    from pydantic import ValidationError
+
+    from dotfiles_py.generated.offload_policy_schema import OffloadRule
+
+    base: dict[str, Any] = {
+        "id": "r",
+        "host": "mac",
+        "include_globs": ["*.zst"],
+        "min_age_days": 1,
+        "remote_prefix": "mac/r",
+        "mode": "copy",
+    }
+    for bad in ("../backups", "/abs", "~/x", "a/../b", "a/.."):
+        with pytest.raises(ValidationError):
+            OffloadRule(**base, source_dir=bad)
+    OffloadRule(**base, source_dir="ok/dir")
 
 
 def test_unreadable_receipt_ledger_stops_the_run(tmp_path: Path) -> None:
