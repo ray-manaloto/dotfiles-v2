@@ -303,6 +303,17 @@ def test_herdr_env_stats_mod_passes_herdr_check(tmp_path: Path) -> None:
     load = os.getloadavg()[0]
     cores = os.cpu_count() or 1
     assert not os.environ.get("CI") and load > 0.7 * cores, out
+    # CI runs on Linux and cannot give a verdict, so a change to the mod itself must get one here.
+    mod_rel = mod_dir.relative_to(REPO_ROOT).as_posix()
+    changed = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "diff", "--quiet", "origin/main", "--", mod_rel],
+        capture_output=True,
+        check=False,
+    )
+    assert changed.returncode == 0, (
+        f"{mod_rel} differs from origin/main (git rc {changed.returncode}), so herdr-app "
+        f"must evaluate it; re-run on a quieter Mac.\n{out}"
+    )
     # Never a silent pass: the mod was not evaluated. Warn (shown in the default summary), then skip.
     reason = (
         f"herdr-app checker parked in xpcproxy twice at load {load:.1f} on {cores} cores; "
