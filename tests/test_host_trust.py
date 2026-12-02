@@ -285,6 +285,3 @@ def test_existing_claude_state_is_never_truncated_by_the_placeholder_step(
     claude = json.loads(state.read_text(encoding="utf-8"))
     assert claude["keep"] == {"a": [1, 2, 3]}
     assert claude["projects"][str(repo)]["hasTrustDialogAccepted"] is True
-    # The exclusive-create step must leave no placeholder side effect on a read-only existing file.
-    state.chmod(0o444)
-    state.chmod(0o600)
