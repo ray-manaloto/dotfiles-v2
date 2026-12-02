@@ -33,6 +33,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from datetime import datetime
 from pathlib import Path
 
 OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
@@ -345,7 +346,7 @@ def pr_view(args, repo: str) -> dict:
             "-R",
             repo,
             "--json",
-            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files",
+            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files,commits",
         ]
     )
 
@@ -710,12 +711,46 @@ def read_jsonl(path: Path) -> list:
 DONE_OUTCOMES = frozenset({"proposed", "no_new_proposals", "applied"})
 
 
-def review_already_recorded(plan_key: str, plan_sha: str) -> bool:
+def iso_to_ns(stamp: str) -> int | None:
+    """An ISO-8601 instant (gh's `committedDate`) as unix nanoseconds, or None when unparsable."""
+    try:
+        moment = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
+    except ValueError, AttributeError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return int(moment.timestamp()) * 1_000_000_000 + moment.microsecond * 1000
+
+
+def first_commit_ns(view: dict) -> int | None:
+    """The PR's earliest commit time, exactly as shipkit's pr land reads it (min committedDate)."""
+    stamps = [
+        ns
+        for c in view.get("commits") or []
+        if isinstance(c, dict)
+        and isinstance(c.get("committedDate"), str)
+        and (ns := iso_to_ns(c["committedDate"])) is not None
+    ]
+    return min(stamps) if stamps else None
+
+
+def review_satisfies_land(plan_id: str, slug: str, since_ns: int | None) -> bool:
+    """The predicate of shipkit's has_review_for_land (src/lib/learn.cpp), which pr:land enforces.
+
+    A row counts only with the same plan_id (the slug when plan_id is empty), a finished outcome
+    and timestamp_unix_ns at or after the PR's first commit. plan_key and plan_sha256 do not count:
+    a row written without --plan-id/--worktree-slug is invisible to pr:land.
+    """
+    if since_ns is None or not (plan_id or slug):
+        return False
+    field, want = ("plan_id", plan_id) if plan_id else ("worktree_slug", slug)
     return any(
-        r.get("plan_key") == plan_key
-        and r.get("plan_sha256") == plan_sha
+        r.get(field) == want
         and isinstance(r.get("outcome"), str)
         and r.get("outcome") in DONE_OUTCOMES
+        and isinstance(r.get("timestamp_unix_ns"), int)
+        and not isinstance(r.get("timestamp_unix_ns"), bool)
+        and r["timestamp_unix_ns"] >= since_ns
         for r in read_jsonl(state_dir() / "reviews.jsonl")
     )
 
@@ -865,6 +900,14 @@ def finish(args) -> int:
         say("WARNING (a real run would refuse): " + msg)
     merged, view = check_pr(args, view, repo["name"])
     openai_note = ""
+    if first_commit_ns(view) is None:
+        msg = (
+            f"PR #{args.pr} has no usable commit timestamp, so pr:land's review window "
+            "cannot be computed; refusing before any merge or ledger write"
+        )
+        if not args.dry_run:
+            raise Fail(msg)
+        say("WARNING (a real run would refuse): " + msg)
     if not merged:
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
@@ -926,7 +969,8 @@ def finish(args) -> int:
                     f"cannot confirm the merge of {args.sha} into {args.base}; learn and land are pending"
                 )
 
-    recorded = review_already_recorded(plan_key, plan_sha)
+    since_ns = first_commit_ns(view)
+    recorded = review_satisfies_land(plan_id, slug, since_ns)
     ids = []
     for item in proposals:
         out = step(
@@ -943,7 +987,8 @@ def finish(args) -> int:
         ids.append(pid)
     if recorded:
         say(
-            "a review for this plan and sha256 is already recorded; not recording twice"
+            "a pr:land-satisfying review (plan_id, done outcome, since the first commit) "
+            "is already recorded; not recording twice"
         )
     else:
         outcome = "proposed" if proposals else "no_new_proposals"
@@ -967,6 +1012,16 @@ def finish(args) -> int:
             cwd=root,
             label=f"learn:record-review ({outcome})",
         )
+        if (
+            not args.dry_run
+            and since_ns is not None
+            and not review_satisfies_land(plan_id, slug, since_ns)
+        ):
+            raise Fail(
+                f"learn:record-review ran, but no review for PLAN_ID {plan_id} would satisfy "
+                f"pr:land (needs plan_id {plan_id}, a done outcome, timestamp since the "
+                f"first commit of #{args.pr}); not calling pr:land. The PR is already merged."
+            )
     if args.closes_proposal:
         msha = "<merge-sha>"
         if not args.dry_run:
