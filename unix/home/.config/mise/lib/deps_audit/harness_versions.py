@@ -14,6 +14,7 @@ zcode has no native installer (mise manages it and Renovate covers it), so it is
 from __future__ import annotations
 
 import json
+import os
 import platform
 import re
 import shutil
@@ -21,6 +22,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 
 HARNESSES = ("claude", "codex", "opencode", "agy")
 HTTP_TIMEOUT_S = 10
@@ -55,11 +57,16 @@ def parse_version(text: str | None) -> str | None:
     return m.group(1) if m else None
 
 
-def version_key(ver: str) -> tuple[tuple[int, ...], int, str]:
+def version_key(
+    ver: str,
+) -> tuple[tuple[int, ...], int, tuple[tuple[int, int, str], ...]]:
     """Sort key: numeric core, then release (1) above any pre-release (0)."""
     core, _, pre = ver.partition("-")
     nums = tuple(int(p) for p in core.split(".") if p.isdigit())
-    return (nums, 0 if pre else 1, pre)
+    pre_key = tuple(
+        (0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split(".") if p
+    )
+    return (nums, 0 if pre else 1, pre_key)
 
 
 def is_newer(latest: str | None, installed: str | None) -> bool:
@@ -123,9 +130,22 @@ def fetch_latest(tool: str, get: HttpGet = http_get) -> Latest | None:
     return None
 
 
+def _binary(tool: str) -> str | None:
+    """The binary `bootstrap:<tool>` installs (fixed path first), else the first on PATH."""
+    home = Path.home()
+    fixed = (
+        home / ".opencode" / "bin" / tool
+        if tool == "opencode"
+        else home / ".local" / "bin" / tool
+    )
+    if fixed.is_file() and os.access(fixed, os.X_OK):
+        return str(fixed)
+    return shutil.which(tool)
+
+
 def installed_version(tool: str, *, timeout: float = 5) -> str | None:
     """Version reported by `<tool> --version`, or None when the binary is absent or fails."""
-    exe = shutil.which(tool)
+    exe = _binary(tool)
     if not exe:
         return None
     try:
@@ -138,4 +158,4 @@ def installed_version(tool: str, *, timeout: float = 5) -> str | None:
         )
     except OSError, subprocess.SubprocessError:
         return None
-    return parse_version(out.splitlines()[0] if out else "")
+    return parse_version(out)

@@ -54,7 +54,14 @@ def state_path() -> Path:
 def load_state(path: Path) -> dict[str, str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
     except OSError, ValueError:
+        sys.stderr.write(
+            f"harness-watch: unreadable state {path}; kept as .corrupt, re-baselining\n"
+        )
+        with contextlib.suppress(OSError):
+            os.replace(path, path.with_suffix(".corrupt"))
         return {}
     if not isinstance(data, dict):
         return {}
@@ -116,6 +123,7 @@ def check_tool(
 ):
     """One tool: returns (messages, failed). Mutates `state` only when an announce was delivered."""
     msgs: list[str] = []
+    announce_failed = False
     latest = hv.fetch_latest(tool, get)
     if latest is None:
         return [f"{tool}: upstream lookup failed"], True
@@ -135,18 +143,24 @@ def check_tool(
             }
             msgs.append(f"{tool}: release {announced} -> {latest[0]}")
             if not dry_run:
-                if event_source is None:
-                    msgs.append(f"{tool}: event_source unavailable, not announced")
-                    return msgs, True
-                event_source.emit(EVENT_TYPE, tool, data)
-                state[tool] = latest[0]
-    failed = False
+                try:
+                    if event_source is None:
+                        raise OSError("event_source unavailable")
+                    event_source.emit(EVENT_TYPE, tool, data)
+                except OSError as exc:
+                    msgs.append(f"{tool}: not announced ({exc}); retried next run")
+                    announce_failed = True
+                else:
+                    state[tool] = latest[0]
+    failed = announce_failed
     if upgrade and current and hv.is_newer(latest[0], current):
         msgs.append(f"{tool}: upgrade {current} -> {latest[0]}")
         if not dry_run:
-            failed = run_upgrade(tool) != 0
-            if failed:
-                msgs.append(f"{tool}: upgrade failed")
+            upgrade_failed = run_upgrade(tool) != 0
+            after = installed(tool)
+            if upgrade_failed or hv.is_newer(latest[0], after):
+                msgs.append(f"{tool}: upgrade failed (still {after})")
+                failed = True
     elif current is None:
         msgs.append(f"{tool}: not installed, skipped upgrade")
     else:

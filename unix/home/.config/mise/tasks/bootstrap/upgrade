@@ -11,7 +11,7 @@ dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 lib="${dir}/../../lib/deps_audit"
 args=()
 # Only the Mac host announces, so pc and the VM do not repeat each event.
-if [[ "$(uname -s)" == "Darwin" && "$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)" != "1" ]]; then
+if [[ ${usage_scheduled:-false} == "true" && "$(uname -s)" == "Darwin" && "$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)" != "1" ]]; then
 	args+=(--emit)
 fi
 [[ ${usage_no_upgrade:-false} == "true" ]] && args+=(--no-upgrade)

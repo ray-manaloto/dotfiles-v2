@@ -229,3 +229,59 @@ def test_state_roundtrip_and_corrupt_state(tmp_path: Path) -> None:
     assert hw.load_state(p) == {"claude": "1.0.0"}
     p.write_text("not json")
     assert hw.load_state(p) == {}
+    assert (tmp_path / "s" / "state.corrupt").exists()
+
+
+def test_missing_event_source_still_upgrades_and_retries(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(hw, "run_upgrade", lambda t: calls.append(t) or 0)
+    state = {"claude": "2.1.300"}
+    _msgs, failed = hw.check_tool(
+        "claude",
+        state,
+        emit=True,
+        upgrade=True,
+        dry_run=False,
+        get=fake_get,
+        installed=lambda _t: "2.1.334" if calls else "2.1.331",
+        event_source=None,
+    )
+    assert failed and calls == ["claude"]
+    assert state["claude"] == "2.1.300"  # not advanced, so the next run retries
+
+
+def test_emit_oserror_is_contained(env: Path) -> None:
+    class Boom:
+        @staticmethod
+        def emit(*_a, **_k):
+            raise OSError("disk full")
+
+    state = {"claude": "2.1.300"}
+    _msgs, failed = hw.check_tool(
+        "claude",
+        state,
+        emit=True,
+        upgrade=False,
+        dry_run=False,
+        get=fake_get,
+        installed=lambda _t: "2.1.334",
+        event_source=Boom,
+    )
+    assert failed and state["claude"] == "2.1.300"
+
+
+def test_upgrade_that_leaves_old_version_is_a_failure(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        hw, "run_upgrade", lambda _t: 0
+    )  # installer swallowed its error
+    _msgs, failed = run({"claude": "2.1.334"}, installed="2.1.331", upgrade=True)
+    assert failed
+
+
+def test_prerelease_numeric_order() -> None:
+    assert hv.is_newer("1.0.0-beta.10", "1.0.0-beta.9")
+    assert not hv.is_newer("1.0.0-beta.9", "1.0.0-beta.10")

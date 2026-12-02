@@ -46,10 +46,3 @@ cron = { schedule = "0 23 */2 * * *", retrigger = "finish" }
 run = "mise -C ~ run bootstrap:upgrade --scheduled"
 mise = true
 cron = { schedule = "0 47 3 * * *", retrigger = "finish" }
-
-# Weekly container image refresh, Sundays 04:07: rebuilds the pinned ubuntu image (new apt and tool versions) and recreates the mac and pc
-# containers. Skipped where there is no docker or no checkout (the VM cannot run Docker).
-[daemons.container-refresh]
-run = "test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || ! command -v docker >/dev/null || mise -C ~/dev/github/ray-manaloto/dotfiles-v2 run container:up --target all"
-mise = true
-cron = { schedule = "0 7 4 * * 0", retrigger = "finish" }
