@@ -7,7 +7,7 @@ min_version = "2026.12.0"
 # this project config never duplicates project-scoped .agents/.claude skills.
 
 [env]
-PYTEST_XDIST_AUTO_NUM_WORKERS = "4"
+PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "4" }
 
 [vars]
 private_home = "{{ env.HOME }}"
@@ -40,7 +40,7 @@ run = [
 
 [tasks."py:test"]
 description = "Run full Python test suite via pytest-xdist in locked .venv"
-run = ["mise deps uv", "uv run --offline --locked pytest -n auto"]
+run = ["mise deps uv", "python3 -I -B tasks/py/local_gate_receipt.py suite"]
 
 [tasks."worktree:audit"]
 description = "Classify every worktree and local branch: merged, squash-merged, upstream-gone, local-only, behind (deletes nothing unless --prune-merged)"

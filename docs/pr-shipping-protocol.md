@@ -38,7 +38,17 @@ ambiguous and has produced live settings without owner approval.
 
 1. **Worktree**: `mise run worktree:new <slug>`; commit on `wt/<slug>`.
 2. **Gates on the exact head**, in order:
-   1. `hk check --all`, `DOTFILES_DOCTOR_SCOPE=repo mise doctor project`, `mise run py:test`.
+   1. Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. This runs
+      `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
+      and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
+      The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
+      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently.
+      During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
+      receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
+      override or a user configuration that disables required checks invalidates the receipt.
+      Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
+      pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
+      CI runs its own gates. A new commit or merge requires new evidence.
    2. An independent read-only subagent review of `git diff origin/main...HEAD` (no Agent tool, as in a fork, codex or
       agy: `mise run review:stage1 --head <sha> [--round N]` runs the headless `claude -p` reviewer and fails unless its
       report holds the block below); fix every CRITICAL, HIGH and MEDIUM finding,
@@ -127,9 +137,10 @@ ambiguous and has produced live settings without owner approval.
    - *Stale receipt after a merge*: when HEAD has no Stage 1 (or no Stage 2) receipt but an ancestor does, which is normal right after `git merge origin/main`, `pr:ship` refuses up front. When every commit after the receipt's head is a clean merge of `origin/main` (no merge-only conflict resolution), it prints the exact commands: bump the report's `head` (`perl -pi -e 's/<old>/<new>/g' <report>`), `--record --review-report <path> --summary '<recorded summary>'`, and `--verify --run '<recorded run>' [--red-run ...] --proof ...`, reusing what the receipt stored. When this branch has any non-merge commit (or a merge with its own changes) after the receipt's head, it prints no bump command and says a fresh review round is required, because a bumped `head` would attach the old verdict to unreviewed code. A docs-only branch the pre-push step passes is not refused.
    - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
    - *PR head lag after a push* (fixed; learn proposal `prop-1ee41ada06cc`): GitHub can still report the old PR head right after a push, which used to refuse with `#N head is X, expected Y`. `shipkit` 0.1.2 converges the head event-driven (`--head-wait`, accepts 1-600 s, default 60 s) and logs the wait; `tasks/pr/ship` passes `--head-wait 300` (override with `--head-wait <seconds>`) and refuses a `shipkit` that lacks the flag. A genuinely moved head (someone else pushed) still exits 3 after the wait. `pr:finish` and `pr:land` do not call `shipkit pr ship` and need no wait.
-4. **Wait** (inside `pr:ship`): read the required checks for the head commit, then
+4. **Wait** (inside `pr:ship`): a directly gated `mise run gate:slot -- mise run pr:ship` releases its lane when the push
+   succeeds, including when the remote branch is already up to date. Shipping reads the required checks for the head commit, runs
    `gh event listen --resource <PR> --event ...check_suite.status.changed.v1,...head.changed.v1,...state.changed.v1 --timeout 10m`,
-   then read state again. Events are not replayed, so state is always re-read after a wait or timeout. The task stops on a
+   then reads state again. Events are not replayed, so state is always re-read after a wait or timeout. The task stops on a
    red required check (exit 1), on a moved head (exit 3), after `--max-waits` (exit 2; re-run to resume), or when the GitHub
    API fails three times in a row (exit 4). It refuses up front (exit 3) when a workflow that produces a required check is
    `disabled_manually` or `disabled_inactivity` (such a check can never start), and a required check with no check run on the head
@@ -246,7 +257,7 @@ re-reads the base immediately before the request, but GitHub offers no atomic ex
 ## Shared gate slots
 
 Heavy gates (`hk check --all`, `py:test`, `mise doctor project`, `pr:ship`, `pr:finish`) share the host with every other
-agent, so each runs while holding one of three lanes: `mise run gate:slot [--timeout N] [--label X] -- <cmd> [args...]`.
+agent, so each runs while holding a lane: `mise run gate:slot [--timeout N] [--label X] -- <cmd> [args...]`.
 Do not write per-agent wrapper scripts. `gate:slot` is a thin facade (`tasks/gate/slot` maps the flags,
 `tasks/py/gate_slot.py` does the work) over an inherited kernel `flock`, the building block the research chose over
 home-built mkdir slots, `heavy`, `nlock`, `pueue` and mise lock pools (all of which admit a replacement while an orphaned
@@ -255,15 +266,49 @@ gate still runs after their launcher dies).
 - **Lanes:** `s1.lock`, `s2.lock`, `s3.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
   checkout). The default dir is never created by the task; an explicit `DOTFILES_GATE_SLOTS_DIR` is. Never unlink or
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
-- **Admission:** try `s1` when the 1-minute load is below 60, `s2` below 30, `s3` below 20 (start thresholds, not
-  calibrated), each with `flock(LOCK_EX | LOCK_NB)`. After acquiring, the load is read again; a lane that is no longer
-  eligible is closed at once, so a waiter never holds an ineligible lane. A refusal closes the descriptor and retries
-  after `DOTFILES_GATE_POLL` seconds (default 10) with 50% jitter, until `--timeout` (exit 75, the command never runs).
+- **Capacity:** the gate measures Mac performance cores (physical cores on Intel) or reserves half of Linux
+  `nproc` for gates, leaving room for the hub, embedding and runners. Allow one lane per two budgeted CPUs,
+  at least one and at most three. Each suite gets the integer share of the budget divided by the host lane limit
+  through `PYTEST_XDIST_AUTO_NUM_WORKERS`. Nested mise tasks preserve that share. Outside a gate the project defaults
+  to four workers. On the 8P+4E Mac this gives three lanes with two workers each.
+  On the 24-thread remote host it gives three with four workers each. The five runner containers in the organization's
+  shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers
+  coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
+- **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
+  The 1-minute load average is no longer a gate: it counts runnable threads whatever their nice level or QoS, so a
+  deprioritised multi-hour compiler build kept it near 130 on the 12-core Mac and starved every gate behind absolute
+  thresholds (60/30/20) that were never normalised per core (the #320 merge waited over 20 minutes). Admission is refused
+  only while a pressure signal is over its limit: Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`, 90) and
+  memory (`DOTFILES_GATE_PSI_MEM_MAX`, 25) from `/proc/pressure`, and the macOS `kern.memorystatus_vm_pressure_level`
+  (`DOTFILES_GATE_MEMLEVEL_MAX`, 4 = critical; level 2 "warn" is routine on a busy Mac). macOS also requires at
+  least 8% idle plus nice CPU time (`DOTFILES_GATE_CPU_AVAILABLE_MIN`, sampled from Mach CPU ticks at 200 ms intervals for up to two seconds).
+  The 8% floor reserves roughly one of the measured Mac's twelve cores. Linux PSI measures stalls across scheduling
+  priorities, so a low-priority task can still contribute. After acquiring, the signals are read again and a tripped lane is closed at once, so a
+  waiter never holds a lane while waiting. Retry after `DOTFILES_GATE_POLL` seconds (default 10) with 50% jitter.
+- **Never wait blindly:** a waiter prints, at once and then every `DOTFILES_GATE_STATUS_EVERY` seconds (60), why it waits
+  (the tripped signal or `all lanes busy`), the signal values, and what holds each lane with its age. The wait is bounded by
+  `--timeout N`, else `DOTFILES_GATE_MAX_WAIT` (default 1800 s; `0` tries once): on expiry the command never runs,
+  exit 75, and the message names the holders and the remediation.
+- **Deprioritise background builds:** start a configured host compiler build with `mise run bg:heavy -- cmake --build <build-dir>`. On macOS the task uses
+  `taskpolicy -b` plus nice 19. On Linux it requests a `systemd-run --user --scope` with minimal CPU/IO weight and a 25% soft memory limit.
+  Without a user systemd scope it uses nice 19 and adds `ionice -c3` when available.
+  Measured on the Mac host at load 117: `taskpolicy -b` (strict background QoS) did not run even `echo` within 100 s, so the
+  lead can select `DOTFILES_BG_QOS=utility` for a build that needs to make progress during sustained foreground work.
+- **Lead grant:** `mise run gate:slot --grant "<reason, 20+ chars>"` records a four-hour grant in
+  `<slots dir>/bypass-grants.jsonl`. A grant may waive the CPU threshold. Each use still acquires a lane and obeys
+  memory pressure limits and the worker budget. The gate records the lane, label, command, reason and expiry in
+  `<slots dir>/bypass.log` and prints the use on stderr. Agents share a local OS account. Only the lead is authorized
+  to issue a grant, and the lead reports each grant to the owner. The ledger records the OS account and reason.
+  `--status` shows the active grant. `--revoke` appends a revocation and preserves history. The detached lock-step
+  sync runner records failed admission in its normal receipt.
 - **Hold:** the winner marks the descriptor inheritable and `exec`s the command, so no launcher stays alive and the gate
   process itself owns the lock. The kernel frees the lane when the last process holding that open file description exits,
   including after `SIGKILL`. There is no owner token, no pid check and no reaping. Killing the launcher while gate work
   is still running keeps the lane busy for exactly as long as any inheriting descendant lives.
-- **Fail closed (exit 70):** an unreadable or non-finite load, a missing or inaccessible lock dir, or any open/flock error
+  A directly gated `pr:ship` holds the lane through local gates and the Git pre-push hook, then explicitly unlocks it on
+  successful push. Other worktrees can use the lane during the remote CI wait. A ship nested inside another gate keeps
+  the outer command's lane for its usual lifetime.
+- **Fail closed (exit 70):** an unreadable operating-system pressure signal, a missing or inaccessible lock dir, or any open/flock error
   other than "busy". A command that is not found exits 127 before taking a lane (a late exec failure: 127 not found, 126 not executable);
   a usage error exits 64 and a timeout 75.
 - **Status:** `mise run gate:slot --status` takes no lane and writes nothing (it never creates the lock dir): each lane is probed with a non-blocking shared `flock`, so

@@ -4163,28 +4163,29 @@ def _hk_user_config_error(pkl: str, env: Mapping[str, str]) -> str:
     return ""
 
 
-def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, str]:
-    """Return hooks["pre-push"].steps as evaluated by pkl, or (None, reason) when it cannot be read."""
-    pkl = shutil.which("pkl")
+def mutable_hk_override_error(repo_root: Path, env: Mapping[str, str]) -> str:
+    """Explain any mutable config that invalidates checks against the committed hk.pkl."""
+    pkl = shutil.which("pkl", path=env.get("PATH"))
     if pkl is None:
-        return None, "pkl is not on PATH (fail closed)"
-    # hk layers these over hk.pkl (a local override can add skip_steps; git config hk.skipSteps skips too),
-    # and the doctor evaluates hk.pkl alone, so their presence is refused.
+        return "pkl is not on PATH (fail closed)"
     shadows = [name for name in HK_SHADOW_CONFIGS if (repo_root / name).exists()]
     if shadows:
-        return None, f"{', '.join(shadows)} overrides hk.pkl (it can skip a gated step)"
-    skip_err = _git_hk_skip_error(repo_root)
-    if skip_err:
-        return None, skip_err
-    env_err = _hk_env_skip_error(os.environ)
-    if env_err:
-        return None, env_err
-    user_err = _hk_user_config_error(pkl, os.environ)
-    if user_err:
-        return None, user_err
+        return f"{', '.join(shadows)} overrides hk.pkl (it can skip a gated step)"
+    return (
+        _git_hk_skip_error(repo_root)
+        or _hk_env_skip_error(env)
+        or _hk_user_config_error(pkl, env)
+    )
+
+
+def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, str]:
+    """Return hooks["pre-push"].steps as evaluated by pkl, or (None, reason) when it cannot be read."""
+    override = mutable_hk_override_error(repo_root, os.environ)
+    if override:
+        return None, override
     try:
         out = subprocess.run(
-            [pkl, "eval", "-f", "json", str(repo_root / "hk.pkl")],
+            ["pkl", "eval", "-f", "json", str(repo_root / "hk.pkl")],
             capture_output=True,
             text=True,
             check=False,
