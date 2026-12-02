@@ -33,7 +33,9 @@ checkout, because the guest's token is leased for that one repository.
 The guest's `/workspace` (dotfiles-v2) moves to the verified commit only when it has no local edits,
 no local `mise.local.toml` and no commits the target lacks. Otherwise `container:up` stops before it
 replaces the guest, restarting the old guest so you can push or discard that work inside it;
-`--allow-drift` resets the workspace and discards it.
+`--allow-drift` skips these checks: the branch moves anyway (local commits then survive only in the
+guest's reflog), git keeps edits that do not conflict with the target and stops on ones that do, and a
+local `mise.local.toml` stays in place.
 
 Unattended jobs (`container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
 `dotfiles-v2` container, so they never recreate or change a project guest. Re-run
