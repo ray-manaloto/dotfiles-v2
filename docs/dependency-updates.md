@@ -217,28 +217,30 @@ preset's `test/assert-lookup.mjs` does.
 
 Mend-hosted Renovate cannot run `postUpgradeTasks`, and its `mise lock` runs without
 `uv`, so a bumped mise `pypi:` tool lands without its uv dependency graph
-(renovatebot/renovate#47884). `.github/workflows/renovate-relock.yml` closes that gap
-until the upstream fix ships:
+(renovatebot/renovate#47884). Two workflows close that gap until the upstream fix ships:
 
-- It runs on a `push` to `renovate/**` only when the sender is `renovate[bot]` (id
-  `29139614`), and skips a head commit already authored by `github-actions[bot]`, so its
-  own push cannot re-enter it.
-- Job `relock` has no secrets: it installs the pinned `uv`, runs the isolated
-  `mise lock --global` that the `mise-lock-fresh` doctor check also runs, requires
-  `mise lock --check --global` to pass, and uploads a patch of `mise.lock` and `locks/`.
-- Job `publish` (environment `renovate-relock`) accepts the patch only when every path is
-  `mise.lock` or a `locks/<tool>/<version>/<file>` sidecar and the branch tip is still the
-  relocked commit. It commits as `github-actions[bot]` and pushes. `gitIgnoredAuthors` in
-  `renovate.json5` lists that author so Renovate keeps updating the branch.
+- `.github/workflows/renovate-relock.yml` runs on a `push` to `renovate/**` only when the
+  sender is `renovate[bot]` (id `29139614`), and skips a head commit already authored by
+  `github-actions[bot]`, so its own push cannot re-enter it. It has no secrets and
+  `contents: read`: it installs the pinned `uv`, runs the isolated `mise lock --global`
+  that the `mise-lock-fresh` doctor check also runs, requires `mise lock --check --global`
+  to pass, and uploads a patch of `mise.lock` and `locks/`.
+- `.github/workflows/renovate-relock-publish.yml` is a `workflow_run` workflow, so it always
+  loads from the default branch. It runs only for a successful `push` run by `renovate[bot]`
+  on a `renovate/*` branch of this repository, downloads the patch, and accepts it only when
+  every path is `mise.lock` or a `locks/<tool>/<version>/<file>` sidecar. It commits as
+  `github-actions[bot]` and pushes with a lease on the relocked commit, so a branch that
+  moved or was rewound is never overwritten. `gitIgnoredAuthors` in `renovate.json5` lists
+  that author so Renovate keeps updating the branch.
 - Push token: set the environment variable `RENOVATE_RELOCK_APP_CLIENT_ID` and the
   environment secret `RENOVATE_RELOCK_APP_PRIVATE_KEY` (a GitHub App with only
   `contents: write` on this repository) in the `renovate-relock` environment, with
-  deployment branches limited to `renovate/**`. The push then starts the `pull_request`
-  checks. Without them the job pushes with `GITHUB_TOKEN`, which starts no workflow, and
-  dispatches `ci.yml` for the new commit instead.
-- Threat model: a `push` run uses the workflow file from the pushed commit, so anyone who
-  can push a `renovate/*` branch can edit the workflow there and reach the environment's
-  App key. Keep the App to `contents: write`, off every ruleset bypass list and without a
-  protected-branch push right, so it grants writers nothing they do not already have.
-- Remove the workflow, the environment and the `gitIgnoredAuthors` entry once
+  deployment branches limited to the default branch (the publish job runs on it, not on
+  `renovate/**`). The push then starts the `pull_request` checks. Without them the job pushes
+  with `GITHUB_TOKEN`, which starts no workflow, and dispatches `ci.yml` for the new commit.
+- Threat model: a branch writer can edit `renovate-relock.yml` on a `renovate/*` branch, but
+  that workflow holds no secret and its only output is a patch that the publish workflow
+  re-validates from the default branch. The App key is reachable only through the default
+  branch's publish workflow and the environment's branch rule.
+- Remove both workflows, the environment and the `gitIgnoredAuthors` entry once
   renovatebot/renovate#47884 ships.
