@@ -33,6 +33,7 @@ file except for the secret rule, which applies to it only when git tracks the fi
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -72,7 +73,7 @@ _TOKEN_SHAPES = (
     ),
 )
 _SECRET_KEY = re.compile(
-    r"(token|secret|passw(or)?d|api[_-]?key|authorization|credential|private[_-]?key)",
+    r"(token|secret|passw(or)?d|api[_-]?key|authorization|credentials?|private[_-]?key)s?$",
     re.I,
 )
 # Keys that name an env var or a helper command rather than hold the credential.
@@ -313,6 +314,11 @@ def check_plugins(
 # --------------------------------------------------------------------------- Claude
 
 
+def _norm_rule(rule: str) -> str:
+    """Collapse whitespace and treat the legacy `:*` prefix form as ` *`."""
+    return " ".join(rule.replace(":*", " *").split())
+
+
 def check_claude_settings(
     out: Findings,
     rel: str,
@@ -336,7 +342,8 @@ def check_claude_settings(
             check_servers(out, rel, rules, "claude", names)
         else:
             out.add(rel, "parse", "`enabledMcpjsonServers` must list strings")
-    if data.get("enableAllProjectMcpServers") is True:
+    shared = not rel.endswith("settings.local.json")  # local files are per-user consent
+    if shared and data.get("enableAllProjectMcpServers") is True:
         out.add(
             rel,
             "mcp",
@@ -377,14 +384,20 @@ def check_claude_settings(
                     rel, "pin", f"marketplace {name!r} is pinned or has autoUpdate off"
                 )
     perms = data.get("permissions")
-    if expect(out, rel, perms, dict, "permissions") and isinstance(perms, dict):
+    if (
+        shared
+        and expect(out, rel, perms, dict, "permissions")
+        and isinstance(perms, dict)
+    ):
         allow = perms.get("allow")
         if expect(out, rel, allow, list, "permissions.allow") and allow:
             baseline = common.get("permissions", {})
             gated = set(baseline.get("ask", [])) | set(baseline.get("deny", []))
+            gated_norm = {_norm_rule(g) for g in gated if isinstance(g, str)}
             for rule in allow:
                 if isinstance(rule, str) and (
-                    rule in gated or rule in {"*", "Bash", "Bash(*)", "Bash(**)"}
+                    rule in {"*", "Bash", "Bash(*)", "Bash(**)"}
+                    or any(fnmatch.fnmatchcase(g, _norm_rule(rule)) for g in gated_norm)
                 ):
                     out.add(
                         rel,
@@ -595,7 +608,7 @@ def check_project(root: Path) -> tuple[list[str], list[str]]:
         except OSError as exc:
             out.add(rel, "parse", f"cannot read ({type(exc).__name__})")
             continue
-        except ValueError as exc:  # JSONDecodeError and TOMLDecodeError are ValueErrors
+        except (ValueError, RecursionError) as exc:  # decode errors are ValueErrors
             out.add(rel, "parse", f"cannot parse ({type(exc).__name__})")
             continue
         try:
@@ -611,12 +624,15 @@ def check_project(root: Path) -> tuple[list[str], list[str]]:
                 check_agy_declarative(out, rel, data)
             elif handler == "opencode":
                 check_opencode(out, rel, data, rules)
-        except (AttributeError, TypeError, KeyError) as exc:
+        except (AttributeError, TypeError, KeyError, RecursionError) as exc:
             out.add(rel, "parse", f"unexpected structure ({type(exc).__name__})")
         if secret_mode == "always" or (
             secret_mode == "tracked" and tracked_by_git(root, rel)
         ):
-            scan_secrets(data, rel, out)
+            try:
+                scan_secrets(data, rel, out)
+            except RecursionError as exc:
+                out.add(rel, "parse", f"unexpected structure ({type(exc).__name__})")
     return out.lines, scanned
 
 

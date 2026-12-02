@@ -404,3 +404,64 @@ def test_home_directory_is_not_treated_as_a_project(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     assert phc.main([]) == 0
+
+
+def test_secret_key_rule_matches_credential_names_not_words_containing_them(
+    tmp_path: Path,
+) -> None:
+    root = _project(
+        tmp_path,
+        {
+            ".mcp.json": {
+                "mcpServers": {
+                    "openwiki": {
+                        "args": [
+                            "--auth-token-from",
+                            "keychain",
+                            "--tokenizer",
+                            "bert-base-uncased",
+                        ],
+                        "env": {
+                            "TOKENIZER": "bert-base-uncased",
+                            "SECRET_NAME": "my-secret-name",
+                        },
+                    }
+                }
+            }
+        },
+    )
+    assert not any("secret" in f for f in _run(root))
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash(claude plugin install:*)",
+        "Bash(claude plugin *)",
+        "Bash(claude  mcp add *)",
+        "Bash(claude mcp add *)",
+    ],
+)
+def test_allow_rules_that_cover_a_gated_rule_fail(tmp_path: Path, rule: str) -> None:
+    root = _project(
+        tmp_path, {".claude/settings.json": {"permissions": {"allow": [rule]}}}
+    )
+    assert _has(_run(root), "safety", "loosens")
+
+
+def test_pathological_nesting_is_a_finding_not_a_traceback(tmp_path: Path) -> None:
+    root = _project(tmp_path, {".mcp.json": "[" * 5000 + "]" * 5000})
+    assert _has(_run(root), "parse", ".mcp.json")
+
+
+def test_per_user_local_settings_may_widen_allow_rules(tmp_path: Path) -> None:
+    local = {
+        "enableAllProjectMcpServers": True,
+        "permissions": {"allow": ["Bash(claude plugin *)"]},
+    }
+    root = _project(tmp_path, {".claude/settings.local.json": local})
+    assert _run(root) == []
+    shared = _project(tmp_path / "s", {".claude/settings.json": local})
+    assert _has(_run(shared), "safety", "loosens") and _has(
+        _run(shared), "mcp", "enableAll"
+    )
