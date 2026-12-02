@@ -752,6 +752,30 @@ def find_procsub_program(command: str) -> bool:
     return bool(PROCSUB_PROGRAM_RE.search(_unquoted(command)))
 
 
+# A command word that is an expansion: `"$PY" -c ...`, `"$(mise which x)" ...`, `$(cmd) ...`.
+# Wrappers dcg looks through (env, sudo). Not if/!: dcg allows `if "$PY" -c ...`.
+_CMD_PREFIX = r"(?:(?:env|sudo)[ \t]+)*"
+DYNAMIC_LAUNCHER_RE = re.compile(
+    r"(?:^|[;&|(\n])[ \t]*" + _CMD_PREFIX + r"(?:"
+    r"\$[^\s;&|()$]*[ \t]+-(?:c|e|E|p|pe|ne|-eval|-command)(?=\s)"  # dynamic exe + inline-code flag
+    r")"
+)
+# `$(cmd) ...` or `"$(cmd)" ...` as the command word (raw text: `_unquoted` blanks quoted text).
+SUBST_LAUNCHER_RE = re.compile(r"(?:^|[;&|(\n])[ \t]*" + _CMD_PREFIX + r"\"?\$\(")
+
+
+def find_dynamic_launcher(command: str) -> bool:
+    """True when the command word is an expansion that dcg cannot resolve before running it.
+
+    dcg denies `PY=$(command -v python3); "$PY" -c ...` (heredoc.posix:inline-launcher-unverified)
+    and `"$(mise which tool)" args` (heredoc.shell:launcher-unverified).
+    """
+    return bool(
+        DYNAMIC_LAUNCHER_RE.search(_unquoted(command))
+        or SUBST_LAUNCHER_RE.search(_strip_heredoc_bodies(command))
+    )
+
+
 def _redirect_targets(command: str) -> list[tuple[str, bool] | None]:
     """Unquoted targets of truncating redirects (`>`, `>|`, `N>`, `&>`, `>&file`).
 
@@ -936,6 +960,18 @@ def procsub_hint_text(harness: str) -> str:
         "(`bash <(...)`, `source <(...)`). dcg blocks that form (heredoc.posix pipeline rules), "
         "and rewording rarely helps. Write the program to `<scratch-dir>/probe.sh` with "
         f"{WRITE_TOOL[harness]}, then run it by path. This is a non-blocking hint; the "
+        "command still goes through the normal guards."
+    )
+
+
+def launcher_hint_text(harness: str) -> str:
+    return (
+        f'{HOOK_KEY}: this command runs a program named by an expansion (`"$PY" -c ...`, '
+        '`"$(mise which x)" ...`). dcg blocks that form '
+        "(heredoc.posix:inline-launcher-unverified, heredoc.shell:launcher-unverified), and "
+        "rewording rarely helps. Write the executable literally (`python3 -c ...`), resolve its "
+        "path in an earlier separate command and paste the literal absolute path, or put the "
+        f"code in a script file with {WRITE_TOOL[harness]}. This is a non-blocking hint; the "
         "command still goes through the normal guards."
     )
 
@@ -1170,6 +1206,8 @@ def run_hook(raw: str, harness: str, event: str = "pre-tool-use") -> dict[str, A
             hint = procsub_hint_text(harness)
         elif find_dynamic_redirect(cmd):
             hint = redirect_hint_text(harness)
+        elif find_dynamic_launcher(cmd):
+            hint = launcher_hint_text(harness)
         else:
             found = find_home_truncate(cmd)
             if found:
@@ -1283,6 +1321,22 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     finally:
         shutil.rmtree(home, ignore_errors=True)
     checks.append("home_truncate_redirects_hinted")
+
+    for cmd in (
+        'PY=$(command -v python3); "$PY" -c "print(1)"',
+        '"$(mise which shipkit)" pr ship --help',
+        "$(command -v python3) -c 'print(1)'",
+        'cd /x && "$PY" -c "print(1)"',
+    ):
+        assert find_dynamic_launcher(cmd), cmd
+    for cmd in (
+        'python3 -c "print(1)"',
+        'x=$(command -v python3); echo "$x"',
+        'echo "$PY -c"',
+        'ls "$(pwd)"',
+    ):
+        assert not find_dynamic_launcher(cmd), cmd
+    checks.append("dynamic_launchers_hinted")
 
     if hooks_json_path is not None:
         _check_hooks_json(hooks_json_path)
