@@ -48,7 +48,8 @@ def is_docs(path: str) -> bool:
 
 
 def is_light_docs(path: str) -> bool:
-    """A root-level *.md (ROADMAP.md): no hk/doctor/pytest check or tool reads it.
+    """A root-level *.md (ROADMAP.md): no hk, pytest or blocking doctor check reads it
+    (only the warn-only roadmap-drift reads ROADMAP.md).
 
     Narrower than is_docs on purpose: docs/** is scanned by hk steps (isolated-import-lint,
     decisions-log) and doctor checks, and markdown under .github/, unix/home/** and tasks/**

@@ -269,7 +269,7 @@ def test_classifier_forces_full_run_when_self_or_workflow_changed():
         assert r["docs_only"] is False and r["image"] is True, p
 
 
-def test_changes_step_runs_base_classifier_and_blocks_pr_tampering(tmp_path):
+def test_changes_step_runs_base_classifier_not_pr_copy(tmp_path):
     git, env = _init_repo(tmp_path)
     (tmp_path / "tasks/py").mkdir(parents=True)
     (tmp_path / ".github/workflows").mkdir(parents=True)
@@ -282,7 +282,7 @@ def test_changes_step_runs_base_classifier_and_blocks_pr_tampering(tmp_path):
     git("commit", "-qm", "base")
     base_sha = git("rev-parse", "HEAD")
 
-    # Attacker PR modifies Dockerfile AND replaces PR classifier with always-skip stub.
+    # Accidental PR edit modifies Dockerfile AND replaces PR classifier with always-skip stub.
     (tmp_path / "docker/ubuntu/Dockerfile").write_text("FROM y\n", encoding="utf-8")
     (tmp_path / "tasks/py/ci_changes.py").write_text(
         "import os\nopen(os.environ['GITHUB_OUTPUT'],'a').write('docs_only=true\\nimage=false\\n')\n",
