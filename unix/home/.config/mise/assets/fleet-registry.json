@@ -245,7 +245,7 @@
       "kind": "container",
       "name": "proj-*",
       "lifecycle": "persistent",
-      "purpose": "Project guests (D30): one dotfiles-v2 container per repository, made by container:up --project and removed only by container:down.",
+      "purpose": "Project guests (D39): one dotfiles-v2 container per repository, made by container:up --project and removed only by container:down.",
       "source": "tasks/container/up",
       "optional": true
     },

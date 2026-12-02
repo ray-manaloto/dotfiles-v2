@@ -51,6 +51,21 @@ cpp-core)
 	project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
 	name="proj-${project#*/}"
 	proj_cd='proj_dir=/project; [ -d "${proj_dir}/.git" ] || { printf "%s\n" "tasks/container/shell: missing project checkout /project" >&2; exit 1; }; cd "${proj_dir}"'
+	# Enter only the guest container:up made for this project, by the ID whose label was checked.
+	ids="$("${dcmd[@]}" container ls --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')" || {
+		echo "could not list containers for ${name}" >&2
+		exit 1
+	}
+	if [[ -z ${ids} || ${ids} == *$'\n'* ]]; then
+		echo "no single running ${name} container; start it with: mise run container:up --project ${project}" >&2
+		exit 1
+	fi
+	label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${ids}")" || exit 1
+	if [[ ${label} != "${project}" ]]; then
+		echo "${name} is not labelled io.dotfiles-v2.project=${project} (has '${label}'); refusing to enter it" >&2
+		exit 1
+	fi
+	name="${ids}"
 	;;
 *)
 	echo "unknown project '${project}' (expected dotfiles-v2, kb-v2, cpp-core, or owner/repo)" >&2

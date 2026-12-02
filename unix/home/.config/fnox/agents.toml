@@ -74,7 +74,7 @@ contents = "write"
 pull_requests = "write"
 workflows = "write"
 
-# First project guest under D30 (docs/project-containers.md). Mints once the owner has created the
+# First project guest under D39 (docs/project-containers.md). Mints once the owner has created the
 # repository and added it to the ray-manaloto-agents installation.
 [leases.gh-agent-pipelines]
 type = "github-app"

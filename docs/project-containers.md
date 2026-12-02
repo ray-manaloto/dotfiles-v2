@@ -1,6 +1,6 @@
 # Project containers
 
-Every project other than dotfiles-v2 runs its agents inside its own dotfiles-v2 container on pc (D30).
+Every project other than dotfiles-v2 runs its agents inside its own dotfiles-v2 container on pc (D39).
 The environment (tools, harnesses, rules, skills) comes from dotfiles-v2; the project only brings its
 repository. The dotfiles-v2 container itself is unchanged by this.
 
@@ -60,6 +60,33 @@ as `dev`: `ssh dev@proj-<repo>-pc`, then `cd /project`. A Herdr tab for an agent
 ```sh
 herdr-app do tab.new --space <id> --name <repo> --folder ~ --argv '["ssh", "-t", "dev@proj-<repo>-pc", "cd /project && claude"]'
 ```
+
+## C++26 readiness (D45)
+
+Every new project is a C++26 project, and a project guest is ready only when all of these pass inside it,
+as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
+
+1. **Toolchain certification and shipkit acceptance.** From the Mac host, with a shipkit checkout:
+
+   ```sh
+   mise run cpp:cert --target pc --container proj-<repo> --shipkit ~/dev/github/ray-manaloto/shipkit
+   ```
+
+   It runs the cpp-cert probes in the running guest, then the shipkit C++26 preset build and ctest.
+
+2. **Reflection (clang-p2996):** `mise run container:shell --project ray-manaloto/<repo> 'mise -C /workspace run cpp:reflection'`.
+
+3. **The project's own checks** in `/project`:
+   `mise run container:shell --project ray-manaloto/<repo> 'hk check --all && mise doctor project'`.
+
+4. **An agent builds and tests it.** A headless Claude on subscription auth (never `--bare`) in a git
+   worktree of `/project`:
+
+   ```sh
+   mise run container:shell --project ray-manaloto/<repo> 'git worktree add -q /build/wt-ready HEAD && cd /build/wt-ready && claude -p --model haiku --effort low --no-session-persistence --output-format text "Configure, build and run ctest for this C++26 project with its CMake presets; report PASS or FAIL with the failing step" </dev/null'
+   ```
+
+A guest that fails any step is not ready for agents; fix the project or the environment in dotfiles-v2.
 
 ## Starting a new project
 

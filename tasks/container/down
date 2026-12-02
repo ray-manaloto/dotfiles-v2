@@ -53,9 +53,21 @@ else
 	echo "container:down: no container ${name}"
 fi
 
-# The guest's token folder (host-written copies only; register mints new ones next time).
-ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:register '${name}' --unregister" </dev/null
-echo "container:down: unregistered ${name} from agent-secrets"
+# The guest's token folder (host-written copies only; register mints new ones next time), only when it is
+# registered for this repository. Its `repo` file holds the slug, not a secret.
+if ! reg="$(ssh -o BatchMode=yes "${host}" "f=\"\${HOME}/.local/state/agent-secrets/${name}/repo\"; if [ -e \"\$f\" ]; then cat \"\$f\"; else echo '<absent>'; fi" </dev/null)"; then
+	echo "container:down: could not read the agent-secrets registration of ${name} on ${host}; it is left in place" >&2
+	exit 1
+fi
+if [[ ${reg} == "${project}" ]]; then
+	ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:register '${name}' --unregister" </dev/null
+	echo "container:down: unregistered ${name} from agent-secrets"
+elif [[ ${reg} == "<absent>" ]]; then
+	echo "container:down: ${name} has no agent-secrets registration"
+else
+	echo "container:down: ${name} is registered for '${reg}', not ${project}; registration left in place" >&2
+	exit 1
+fi
 
 if [[ ${usage_volumes:-false} == true ]]; then
 	incomplete=0

@@ -18,7 +18,7 @@ name="dotfiles-v2"
 codex_volume_format='{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}'
 repo_url="https://github.com/ray-manaloto/dotfiles-v2.git"
 slug_repo="ray-manaloto/dotfiles-v2"
-# Project guests (D30, docs/project-containers.md): the same image and dotfiles-v2 environment, one
+# Project guests (D39, docs/project-containers.md): the same image and dotfiles-v2 environment, one
 # container per repository. /workspace stays a dotfiles-v2 checkout (the mise config dir links into it);
 # the project is cloned inside the guest, with the guest's own token, into the proj-<repo>-project volume
 # at /project. Unattended jobs (container:sync, env:doctor, lock-step sync) address only dotfiles-v2.
@@ -238,7 +238,8 @@ ensure_project_checkout() {
 	[[ -n ${project_repo} ]] || return 0
 	# A new named volume mounts root-owned; hand only its top folder to dev.
 	# shellcheck disable=SC2016
-	"${dcmd[@]}" exec -u 0 "${name}" /bin/sh -euc '[ "$(stat -c %U /project)" = dev ] || chown dev:dev /project' </dev/null
+	# As root, never through the image PATH (its first entries are writable by dev).
+	"${dcmd[@]}" exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${name}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /project)" = dev ] || /usr/bin/chown dev:dev /project' </dev/null
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /project "${name}" /bin/bash -euo pipefail -c '
 		if [ -d /project/.git ]; then
@@ -274,13 +275,17 @@ ensure_project_volumes() {
 	local v label
 	[[ -n ${project_repo} ]] || return 0
 	for v in "${project_volumes[@]}"; do
-		if label="$("$@" volume inspect --format '{{index .Labels "io.dotfiles-v2.project"}}' "${name}-${v}" 2>/dev/null)"; then
-			if [[ ${label} != "${project_repo}" ]]; then
-				echo "container:up: volume ${name}-${v} is not labelled io.dotfiles-v2.project=${project_repo} (has '${label}'); refusing to attach it" >&2
-				return 1
-			fi
-		elif ! "$@" volume create --label "io.dotfiles-v2.project=${project_repo}" "${name}-${v}" >/dev/null; then
-			echo "container:up: could not create volume ${name}-${v}" >&2
+		# `volume create` on an existing name returns that volume unchanged, so the label is read back
+		# afterwards whichever way the volume came to exist.
+		if ! "$@" volume inspect "${name}-${v}" >/dev/null 2>&1; then
+			"$@" volume create --label "io.dotfiles-v2.project=${project_repo}" "${name}-${v}" >/dev/null || true
+		fi
+		if ! label="$("$@" volume inspect --format '{{index .Labels "io.dotfiles-v2.project"}}' "${name}-${v}")"; then
+			echo "container:up: could not create or inspect volume ${name}-${v}" >&2
+			return 1
+		fi
+		if [[ ${label} != "${project_repo}" ]]; then
+			echo "container:up: volume ${name}-${v} is not labelled io.dotfiles-v2.project=${project_repo} (has '${label}'); refusing to attach it" >&2
 			return 1
 		fi
 	done
@@ -486,6 +491,23 @@ up_pc() {
 	fi
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 	remote_dir="${remote_home}/dev/containers/${name}"
+	local checkout_owner="" new_checkout=0
+	if [[ -n ${project_repo} ]]; then
+		# The project's dotfiles-v2 checkout records its project in local git config; anything else at
+		# that path is never fetched, reset or marked.
+		checkout_owner="$(ssh -o BatchMode=yes "${host}" "if [ -e '${remote_dir}' ]; then git -C '${remote_dir}' config --local --get dotfiles-v2.project || echo '<unmarked>'; else echo '<new>'; fi" </dev/null)" || {
+			echo "container:up: could not check ${remote_dir} on ${host}; nothing changed" >&2
+			return 1
+		}
+		case "${checkout_owner}" in
+		"${project_repo}") ;;
+		"<new>") new_checkout=1 ;;
+		*)
+			echo "container:up: ${remote_dir} on ${host} is not this project's checkout (dotfiles-v2.project='${checkout_owner}'); nothing changed" >&2
+			return 1
+			;;
+		esac
+	fi
 
 	mkdir -p "${inventory_state_dir}"
 	# A project guest keeps its own build record so env:inventory still describes the dotfiles-v2 build.
@@ -510,9 +532,9 @@ up_pc() {
 
 	ssh -o BatchMode=yes "${host}" \
 		"mkdir -p '${remote_home}/dev/containers' && if [ -d '${remote_dir}/.git' ]; then git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' FETCH_HEAD; else git -c core.hooksPath=/dev/null clone -q -b '${ref}' '${repo_url}' '${remote_dir}'; fi && $(pin_workspace_cmd "${remote_dir}")"
-	if [[ -n ${project_repo} ]]; then
+	if ((new_checkout)); then
 		# container:down trashes this checkout only when it carries the same project.
-		ssh -o BatchMode=yes "${host}" "git -C '${remote_dir}' config dotfiles-v2.project '${project_repo}'"
+		ssh -o BatchMode=yes "${host}" "git -C '${remote_dir}' config --local dotfiles-v2.project '${project_repo}'" </dev/null
 	fi
 
 	keys="$(ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:register '${name}' '${slug_repo}'")" || {

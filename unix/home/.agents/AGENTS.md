@@ -18,7 +18,9 @@ hosts, Linux containers, and macOS VMs.
   distinguish **dispatched (receipt pending)** from **receipt confirmed**.
 - **Containers:** Always pass `-e container=docker`; never pass `--privileged`.
   Every project other than dotfiles-v2 runs its agents in its own dotfiles-v2 container on `pc`
-  (`mise run container:up --project owner/repo`) or the VM, never on a bare host (D30).
+  (`mise run container:up --project owner/repo`) or the VM, never on a bare host (D39).
+  Every new project is C++26; its guest is ready only after the C++26 readiness
+  checks in `docs/project-containers.md` pass inside it (D45).
 - **Pre-ship review:** Before pushing, merging into `main`/`master`, opening a
   pull request, or claiming completion on a non-documentation change, load the
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in

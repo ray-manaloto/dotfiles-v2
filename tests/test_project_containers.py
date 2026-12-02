@@ -1,4 +1,4 @@
-"""Project guests (D30): container:up --project naming and mounts, and the guest gh token wrapper."""
+"""Project guests (D39): container:up --project naming and mounts, and the guest gh token wrapper."""
 
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ printf '%s\\n' "$*" >>"$SSH_LOG"
 case "$*" in
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
+  *'--get dotfiles-v2.project'*) printf '%s\\n' "${CHECKOUT_OWNER:-<new>}" ;;
 esac
 exit 0
 """,
@@ -63,15 +64,23 @@ def _with_volume_stub(env: dict[str, str], volume_label: str = "") -> None:
         """#!/bin/sh
 case "$*" in
   *'volume inspect'*)
-    [ -n "${VOL_LABEL:-}" ] || exit 1
-    printf '%s\\n' "$VOL_LABEL"; exit 0 ;;
+    for vol; do :; done
+    if [ -n "${VOL_LABEL:-}" ]; then label="$VOL_LABEL"
+    elif label="$(sed -n "s|^$vol ||p" "$VOL_CREATED" 2>/dev/null)" && [ -n "$label" ]; then :
+    else exit 1; fi
+    case "$*" in *--format*) printf '%s\\n' "$label" ;; esac
+    exit 0 ;;
   *'volume create'*)
-    printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"; exit 0 ;;
+    printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"
+    for vol; do :; done
+    printf '%s %s\\n' "$vol" "${4#io.dotfiles-v2.project=}" >>"$VOL_CREATED"
+    exit 0 ;;
 esac
 exec "${0%/*}/docker-harness" "$@"
 """,
     )
     env["VOL_LABEL"] = volume_label
+    env["VOL_CREATED"] = str(tools / "volumes-created")
 
 
 def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
@@ -124,7 +133,8 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert "dotfiles-v2-" not in launch.replace("dotfiles-v2:", "")
     ssh_calls = ssh_log.read_text(encoding="utf-8")
     assert f"agents:register '{name}' 'ray-manaloto/cpp-core'" in ssh_calls
-    assert "config dotfiles-v2.project 'ray-manaloto/cpp-core'" in ssh_calls
+    # A new host checkout is marked as this project's (and only a new one).
+    assert "config --local dotfiles-v2.project 'ray-manaloto/cpp-core'" in ssh_calls
     assert "dotfiles-v2/.git" not in ssh_calls
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
     assert (state / f"buildx-{name}.metadata.json").is_file()
@@ -468,3 +478,49 @@ esac
     assert res.returncode == 1
     assert "volume proj-r-build is not labelled" in res.stderr
     assert "teardown of proj-r is incomplete" in res.stderr
+
+
+def test_project_up_refuses_a_host_checkout_it_does_not_own(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    ssh_log = _with_ssh_log(env, tmp_path)
+    _with_volume_stub(env)
+    res = _run_up(
+        {**env, "CHECKOUT_OWNER": "<unmarked>"},
+        target="pc",
+        project="ray-manaloto/cpp-core",
+    )
+    assert res.returncode != 0
+    assert "is not this project's checkout" in res.stderr
+    calls = ssh_log.read_text(encoding="utf-8")
+    assert "fetch" not in calls and "clone" not in calls
+    assert "agents:register" not in calls
+    assert not any("buildx build" in args for _, args in _records(log))
+
+
+def test_container_down_keeps_a_registration_for_another_repository(
+    tmp_path: Path,
+) -> None:
+    ssh_log = tmp_path / "ssh.log"
+    _write_executable(tmp_path / "docker", "#!/bin/sh\nexit 0\n")
+    _write_executable(
+        tmp_path / "ssh",
+        f"""#!/bin/sh
+printf '%s\\n' "$*" >>"{ssh_log}"
+case "$*" in *agent-secrets/proj-r/repo*) printf 'ray-manaloto/other\\n' ;; esac
+""",
+    )
+    res = subprocess.run(
+        ["/bin/bash", str(CONTAINER_DOWN)],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "usage_project": "ray-manaloto/r",
+            "usage_yes": "true",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert "registration left in place" in res.stderr
+    assert "--unregister" not in ssh_log.read_text(encoding="utf-8")
