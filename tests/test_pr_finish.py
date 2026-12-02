@@ -1076,3 +1076,30 @@ def test_missing_commit_times_stop_before_merge_and_ledger(tmp_path, commits):
     assert "no usable commit timestamp" in r.stderr
     assert "pr merge" not in f.log()
     assert "learn:record-review" not in f.log()
+
+
+def test_missing_commit_times_warn_and_continue_in_dry_run(tmp_path):
+    f = make_fx(tmp_path)
+    view = json.loads((f.fx / "view.json").read_text())
+    view["commits"] = []
+    f.put("view.json", view)
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert "WARNING (a real run would refuse):" in r.stdout
+    assert "no usable commit timestamp" in r.stdout
+    assert "would run: mise run learn:record-review" in r.stdout
+    assert not merged(f)
+
+
+def test_missing_commit_times_on_merged_pr_stop_before_ledger(tmp_path):
+    f = make_fx(tmp_path)
+    view = json.loads((f.fx / "view_merged.json").read_text())
+    view["commits"] = []
+    f.put("view_merged.json", view)
+    (f.fx / "merged").write_text("")
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1
+    assert "no usable commit timestamp" in r.stderr
+    assert "pr merge" not in f.log()
+    assert "learn:record-review" not in f.log()
+    assert "mise run pr:land" not in f.log()
