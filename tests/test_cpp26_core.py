@@ -838,6 +838,7 @@ def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
                 "CUDA_PATH": str(cuda_dir),
                 "OMP_CLANG": str(fake_clang),
                 "FAKE_RUN": run_line,
+                "LD_LIBRARY_PATH": "/poisoned",
             },
             capture_output=True,
             text=True,
@@ -870,11 +871,13 @@ def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
     assert re.search(r"A8\s+N/A\s+no NVIDIA GPU", no_gpu.stdout), no_gpu.stdout
     ok = run(
         gpu=True,
-        run_line="echo devices=1 initial_device=0 ran_on_host=0 value=42",
+        run_line="echo devices=1 initial_device=0 ran_on_host=0 value=42 ld=${LD_LIBRARY_PATH:-unset}",
         cuda_dir=cuda,
     )
     assert ok.returncode == 0, ok.stdout + ok.stderr
-    assert re.search(r"A8\s+PASS .*sm_75.*ran_on_host=0", ok.stdout), ok.stdout
+    assert re.search(r"A8\s+PASS .*sm_75.*ran_on_host=0.*ld=unset", ok.stdout), (
+        ok.stdout
+    )
     host = run(
         gpu=True,
         run_line="echo devices=0 initial_device=1 ran_on_host=1 value=42",

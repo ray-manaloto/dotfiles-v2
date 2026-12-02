@@ -287,7 +287,7 @@ if want A8; then
 		"${PROBE}/omp_offload.c" -o "${PROBE}/omp_offload" >"${PROBE}/omp_offload.log" 2>&1; then
 		res A8 FAIL "clang -fopenmp --offload-arch=${omp_arch} failed: $(tail -n 3 "${PROBE}/omp_offload.log")"
 	else
-		omp_out="$(OMP_TARGET_OFFLOAD=MANDATORY timeout 120 "${PROBE}/omp_offload" 2>&1)" && omp_rc=0 || omp_rc=$?
+		omp_out="$(env -u LD_LIBRARY_PATH OMP_TARGET_OFFLOAD=MANDATORY timeout 120 "${PROBE}/omp_offload" 2>&1)" && omp_rc=0 || omp_rc=$?
 		if [[ ${omp_rc} -eq 0 && ${omp_out} == *"ran_on_host=0"* ]]; then
 			res A8 PASS "OpenMP target region ran on the GPU (${omp_arch}, no LD_LIBRARY_PATH): ${omp_out}"
 		else
