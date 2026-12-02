@@ -32,7 +32,7 @@ editorconfig-checker = "4.0.2"
 fd = "10.5.2"
 fnox = { version = "1.50.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.75.0"
-"github:0xMassi/webclaw" = { version = "0.7.5", minimum_release_age = "0s" }
+"github:0xMassi/webclaw" = { version = "0.7.6", minimum_release_age = "0s" }
 # codebase-memory-mcp on every environment (mac host, pc host, mac/pc containers, Tart VM). Linux uses the portable
 # (static) tarball, the same asset pc's hub:up used to curl by hand. The agent hooks and MCP entries written by the
 # tool's own `install` command call ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp, so the postinstall keeps
@@ -72,10 +72,10 @@ node = "26.14.0"
 "npm:openwiki" = { version = "0.9.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.11.2", trust_policy_excludes = [
+"npm:renovate" = { version = "45.12.0", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
-"npm:skills" = { version = "1.9.1", minimum_release_age = "0s" }
+"npm:skills" = { version = "1.10.0", minimum_release_age = "0s" }
 "npm:zcode-app-cli" = { version = "4.0.0-50", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.7.1"
 oxfmt = "0.80.0"
