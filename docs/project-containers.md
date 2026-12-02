@@ -14,7 +14,7 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 | Piece | Project guest | dotfiles-v2 container |
 |---|---|---|
 | Container | `proj-<repo>` | `dotfiles-v2` |
-| Image tag | `dotfiles-v2:proj-<repo>` (or `--tag`) | `dotfiles-v2:dev` |
+| Image tag | `dotfiles-v2:proj-<repo>` (a `--tag` must be that or `dotfiles-v2:proj-<repo>_<suffix>`) | `dotfiles-v2:dev` |
 | `/workspace` | its own dotfiles-v2 checkout in volume `proj-<repo>-workspace`, cloned and updated only inside containers | `~/dev/containers/dotfiles-v2` on pc |
 | Project checkout | `/project`, volume `proj-<repo>-project`, cloned inside the guest | - |
 | Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale}` | `dotfiles-v2-*` |
@@ -25,7 +25,15 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 
 The same container rules apply: `-e container=docker`, never `--privileged`, the non-root `dev`
 user, the debugger seccomp profile, and `--restart unless-stopped`. `/project` is cloned only when the
-volume is empty; an existing checkout is never reset, because agents' work lives there.
+volume is empty; an existing checkout is never reset, because agents' work lives there. `container:up`
+stops with "/project is not a checkout of <https://github.com/><repo>" when that checkout's top level
+is not `/project` or its `origin` is another repository, and `container:shell` enters only such a
+checkout, because the guest's token is leased for that one repository.
+
+The guest's `/workspace` (dotfiles-v2) moves to the verified commit only when it has no local edits,
+no local `mise.local.toml` and no commits the target lacks. Otherwise `container:up` stops before it
+replaces the guest, restarting the old guest so you can push or discard that work inside it;
+`--allow-drift` resets the workspace and discards it.
 
 Unattended jobs (`container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
 `dotfiles-v2` container, so they never recreate or change a project guest. Re-run

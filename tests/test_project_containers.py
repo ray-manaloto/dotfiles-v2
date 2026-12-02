@@ -555,11 +555,17 @@ case "$*" in *agent-secrets/proj-r/repo*) printf 'ray-manaloto/other\\n' ;; esac
 
 def test_every_root_exec_in_container_up_uses_a_system_path() -> None:
     """Root must never resolve binaries through the image PATH, whose first folders dev can write."""
+    import re
+
+    root_user = re.compile(r"(?:\s-u\s*(?:0|root)\b|--user[= ](?:0|root)\b)")
+    tasks = CONTAINER_UP.parent
     lines = [
-        line
-        for line in CONTAINER_UP.read_text(encoding="utf-8").splitlines()
-        if " -u 0 " in line
+        (path.name, line)
+        for path in sorted(tasks.iterdir())
+        if path.is_file()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if root_user.search(line)
     ]
     assert lines
-    for line in lines:
-        assert "-u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin " in line, line
+    for name, line in lines:
+        assert "-u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin " in line, (name, line)

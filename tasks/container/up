@@ -57,9 +57,9 @@ tag="${usage_tag:-}"
 if [[ -z ${tag} ]]; then
 	tag="dotfiles-v2:dev"
 	[[ -z ${project_repo} ]] || tag="dotfiles-v2:${name}"
-elif [[ -n ${project_repo} && ${tag} != "dotfiles-v2:${name}" && ${tag} != "dotfiles-v2:${name}-"* ]]; then
+elif [[ -n ${project_repo} && ${tag} != "dotfiles-v2:${name}" && ${tag} != "dotfiles-v2:${name}_"* ]]; then
 	# A project build never retags dotfiles-v2:dev or another project's image.
-	echo "container:up: --tag for ${project_repo} must be dotfiles-v2:${name} or dotfiles-v2:${name}-<suffix>, got '${tag}'" >&2
+	echo "container:up: --tag for ${project_repo} must be dotfiles-v2:${name} or dotfiles-v2:${name}_<suffix>, got '${tag}'" >&2
 	exit 1
 fi
 root="$(git rev-parse --show-toplevel)"
@@ -351,11 +351,11 @@ sync_project_workspace() {
 			fi
 			[ "$5" = check ] && exit 0
 			g -C /workspace checkout -q -B "$2" "$target"
-		elif [ "$5" = check ]; then
-			exit 0
 		elif [ -n "$(ls -A /workspace)" ]; then
 			echo "container:up: /workspace volume is not empty and not a checkout" >&2
 			exit 1
+		elif [ "$5" = check ]; then
+			exit 0
 		else
 			g clone -q -b "$2" "$1" /workspace
 		fi
@@ -633,8 +633,22 @@ up_pc() {
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		if [[ -n ${project_repo} ]]; then
-			# Refuse local edits or commits while the old guest still runs, so the operator can enter it.
-			sync_project_workspace check "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+			# Stop the old guest so nothing writes /workspace between this check and the switch below, and
+			# start it again when the check refuses, so the operator can enter it to push or discard work.
+			local old_id old_cuda old_running
+			IFS='|' read -r old_id old_cuda old_running <<<"${existing_snapshot}"
+			if [[ ${old_id} != none && ${old_running} == true ]]; then
+				require_unchanged_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+				DOCKER_HOST="ssh://${host}" docker stop "${old_id}" >/dev/null || return 1
+				existing_snapshot="${old_id}|${old_cuda}|false"
+			fi
+			if ! sync_project_workspace check "${want_image}" env "DOCKER_HOST=ssh://${host}" docker; then
+				if [[ ${old_id} != none && ${old_running} == true ]]; then
+					DOCKER_HOST="ssh://${host}" docker start "${old_id}" >/dev/null ||
+						echo "container:up: could not restart ${name}; start it with: docker start ${old_id}" >&2
+				fi
+				return 1
+			fi
 		fi
 		remove_container_for_recreate "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		if [[ -n ${project_repo} ]]; then
