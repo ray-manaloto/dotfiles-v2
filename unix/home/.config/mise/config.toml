@@ -55,7 +55,7 @@ fzf = "0.75.0"
 ghalint = "1.6.0"
 github-cli = "2.106.0"
 hadolint = "2.15.1"
-hk = { version = "2.14.0", workflow = "release.yml", minimum_release_age = "0s" }
+hk = { version = "2.15.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
 jactionlint = { version = "2.7.0", minimum_release_age = "0s" }
 jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
