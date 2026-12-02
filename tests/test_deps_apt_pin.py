@@ -428,25 +428,31 @@ def test_guard_requires_p2996_build_deps_in_container_cpp(tmp_path: Path) -> Non
         ]
     )
     full = "[bootstrap.packages]\n" + "".join(
-        f'"apt:{d}" = "1.0-1"\n' for d in ("python3", *deps)
+        f'"apt:{d}" = "4.0-1"\n' for d in ("python3", *deps)
     )
     _write_min_repo(tmp_path, full, cfg_name="config.container-cpp.toml")
     assert doc.check_container_apt_pins(tmp_path) == []
     for missing in deps:
-        body = full.replace(f'"apt:{missing}" = "1.0-1"\n', "")
+        body = full.replace(f'"apt:{missing}" = "4.0-1"\n', "")
         _write_min_repo(tmp_path, body, cfg_name="config.container-cpp.toml")
         errs = doc.check_container_apt_pins(tmp_path)
         assert any(f"'apt:{missing}'" in e for e in errs), missing
     one_arch = full.replace(
-        '"apt:swig" = "1.0-1"\n',
-        '"apt:swig:amd64" = { version = "1.0-1", os = "linux/x64" }\n',
+        '"apt:swig" = "4.0-1"\n',
+        '"apt:swig:amd64" = { version = "4.5.0-3", os = "linux/x64" }\n',
     )
     _write_min_repo(tmp_path, one_arch, cfg_name="config.container-cpp.toml")
     assert any("'apt:swig'" in e for e in doc.check_container_apt_pins(tmp_path))
-    both = one_arch + '"apt:swig:arm64" = { version = "1.0-1", os = "linux/arm64" }\n'
-    _write_min_repo(tmp_path, both, cfg_name="config.container-cpp.toml")
+    arm64 = '"apt:swig:arm64" = { version = "2:10.0-1", os = "linux/arm64" }\n'
+    cpp = _write_min_repo(
+        tmp_path, one_arch + arm64, cfg_name="config.container-cpp.toml"
+    )
     assert doc.check_container_apt_pins(tmp_path) == []
-    mismatch = full.replace('"apt:python3" = "1.0-1"', '"apt:python3" = "3.14.7-3"')
+    for old_swig in ("3.0.12-2", "12:3.0.12-2"):
+        cpp.write_text(one_arch + arm64.replace("2:10.0-1", old_swig))
+        errors = doc.check_container_apt_pins(tmp_path)
+        assert len(errors) == 1 and "SWIG 4" in errors[0] and "arm64" in errors[0]
+    mismatch = full.replace('"apt:python3" = "4.0-1"', '"apt:python3" = "3.14.7-3"')
     _write_min_repo(tmp_path, mismatch, cfg_name="config.container-cpp.toml")
     assert any("must match" in e for e in doc.check_container_apt_pins(tmp_path))
 
@@ -473,7 +479,7 @@ def test_guard_compares_python_versions_per_arch(
 ) -> None:
     doc = _load_doctor_checks()
     base = "[bootstrap.packages]\n" + "".join(
-        f'"apt:{dep}" = "1"\n' for dep in doc._P2996_BUILD_DEPS if dep != "python3-dev"
+        f'"apt:{dep}" = "4"\n' for dep in doc._P2996_BUILD_DEPS if dep != "python3-dev"
     )
     plain_pkg = "python3" if split_pkg == "python3-dev" else "python3-dev"
     common = base + f'"apt:{plain_pkg}" = {{ version = "1" }}\n'
@@ -511,6 +517,7 @@ def test_guard_requires_p2996_host_tools_declared(tmp_path: Path) -> None:
         '[tools]\n"pypi:swig" = { version = "4.5", os = ["macos"] }\n',
         '[tools]\n"pypi:swig" = { version = "3.0.12", os = ["macos"] }\n',
         '[tools]\n"pypi:swig" = { version = 4, os = ["macos"] }\n',
+        '[tools]\n"pypi:swig" = { version = "4.5.1", os = ["macos", "linux"] }\n',
     ):
         cfg.write_text(body, encoding="utf-8")
         assert doc.check_p2996_host_tools(tmp_path), body
@@ -520,6 +527,8 @@ def test_guard_requires_p2996_host_tools_declared(tmp_path: Path) -> None:
             encoding="utf-8",
         )
         assert doc.check_p2996_host_tools(tmp_path) == []
+    cfg.write_text('[tools]\n"pypi:swig" = { version = "4.5.1", os = "macos" }\n')
+    assert doc.check_p2996_host_tools(tmp_path) == []
 
 
 def _extract_deb_match_strings(renovate_text: str) -> list[str]:

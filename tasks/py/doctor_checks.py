@@ -2697,8 +2697,9 @@ def _is_exact_apt_version(ver: str) -> bool:
 
 # LLDBConfig.cmake requires SWIG 4 or later for Python bindings. PyPI also
 # publishes post releases of the three-component SWIG release versions.
+_P2996_SWIG_MAJOR = r"(?:[4-9]|[1-9][0-9]+)"
 _P2996_SWIG_RELEASE = re.compile(
-    r"(?:[4-9]|[1-9][0-9]+)\.[0-9]+\.[0-9]+(?:\.post[0-9]+)?"
+    rf"{_P2996_SWIG_MAJOR}\.[0-9]+\.[0-9]+(?:\.post[0-9]+)?"
 )
 
 
@@ -2720,8 +2721,8 @@ def check_p2996_host_tools(repo_root: Path) -> list[str]:
         or not _P2996_SWIG_RELEASE.fullmatch(version)
     ):
         return [f"{prefix} must pin an exact SWIG 4 or later release for LLDB"]
-    if spec.get("os") != ["macos"]:
-        return [f'{prefix} must set os = ["macos"] (Linux gets it from apt)']
+    if spec.get("os") not in ("macos", ["macos"]):
+        return [f"{prefix} must be scoped to macOS only (Linux gets it from apt)"]
     return []
 
 
@@ -2739,6 +2740,14 @@ def _check_p2996_build_deps(packages: dict[str, Any], rel: str) -> list[str]:
                 )
             else:
                 versions[dep] = _tool_version(spec)
+        swig = versions.get("swig")
+        # The optional Debian epoch does not identify the upstream SWIG major.
+        if swig and not re.match(
+            rf"0*{_P2996_SWIG_MAJOR}(?![0-9])", swig.split(":", 1)[-1]
+        ):
+            errors.append(
+                f"container-apt-pins: {rel}: 'apt:swig' ({swig}) on {arch} must provide SWIG 4 or later for LLDB"
+            )
         runtime, dev = versions.get("python3"), versions.get("python3-dev")
         if runtime and dev and runtime != dev:
             errors.append(
