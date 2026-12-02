@@ -193,6 +193,17 @@ def load_file(path: Path, kind: str) -> Any:
     return json.loads(raw)
 
 
+def _safe_name(name: str) -> str:
+    """Drop URL userinfo so a pasted credential never reaches a diagnostic."""
+    return re.sub(r"//[^/@\s]*@", "//", name)
+
+
+def _opt(data: dict, key: str, default: Any) -> Any:
+    """Default only an absent or null key; keep wrong-typed values for validation."""
+    value = data.get(key)
+    return default if value is None else value
+
+
 def tracked_by_git(root: Path, rel: str) -> bool:
     try:
         return (
@@ -205,7 +216,7 @@ def tracked_by_git(root: Path, rel: str) -> bool:
             == 0
         )
     except (OSError, subprocess.SubprocessError) as _exc:
-        return False
+        return True  # unknown tracking state: scan rather than pass silently
 
 
 # --------------------------------------------------------------------------- shared rules
@@ -228,7 +239,11 @@ def walk_strings(node: Any, path: str = "", key: str = ""):
             yield from walk_strings(value, f"{path}[{index}]", flag or key)
             flag = ""
     elif isinstance(node, str):
-        yield path, key, node
+        inline = re.match(r"^--?([A-Za-z][\w-]*)=(.+)$", node, re.S)
+        if inline:
+            yield path, inline.group(1), inline.group(2)
+        else:
+            yield path, key, node
 
 
 def scan_secrets(data: Any, rel: str, out: Findings) -> None:
@@ -363,7 +378,7 @@ def check_claude_settings(
         )
     channel = data.get("autoUpdatesChannel")
     if channel is not None and channel != common.get("autoUpdatesChannel", "latest"):
-        out.add(rel, "pin", f"`autoUpdatesChannel` must be 'latest', not {channel!r}")
+        out.add(rel, "pin", "`autoUpdatesChannel` must be 'latest'")
     env = data.get("env")
     if expect(out, rel, env, dict, "env") and env:
         for var in ("DISABLE_AUTOUPDATER", "DISABLE_UPDATES", "DISABLE_AUTO_UPDATE"):
@@ -418,7 +433,7 @@ def check_mcp_json(
     if not isinstance(data, dict):
         out.add(rel, "parse", "top level must be a JSON object")
         return
-    servers = data.get("mcpServers") or {}
+    servers = _opt(data, "mcpServers", {})
     if not expect(out, rel, servers, dict, "mcpServers"):
         return
     active = []
@@ -446,7 +461,7 @@ def check_codex(
     if not isinstance(data, dict):
         out.add(rel, "parse", "top level must be a TOML table")
         return
-    servers = data.get("mcp_servers") or {}
+    servers = _opt(data, "mcp_servers", {})
     if expect(out, rel, servers, dict, "mcp_servers"):
         active = [
             n
@@ -454,7 +469,7 @@ def check_codex(
             if not (isinstance(s, dict) and s.get("enabled") is False)
         ]
         check_servers(out, rel, rules, "codex", active)
-    plugins = data.get("plugins") or {}
+    plugins = _opt(data, "plugins", {})
     if expect(out, rel, plugins, dict, "plugins"):
         states = {
             n: not (isinstance(s, dict) and s.get("enabled") is False)
@@ -462,7 +477,7 @@ def check_codex(
             if isinstance(s, dict)
         }
         check_plugins(out, rel, rules, manifest, "codex", states)
-    markets = data.get("marketplaces") or {}
+    markets = _opt(data, "marketplaces", {})
     if expect(out, rel, markets, dict, "marketplaces"):
         for name, spec in sorted(markets.items()):
             if not isinstance(spec, dict):
@@ -497,7 +512,7 @@ def check_agy_mcp(
     if not isinstance(data, dict):
         out.add(rel, "parse", "top level must be a JSON object")
         return
-    servers = data.get("mcpServers") or {}
+    servers = _opt(data, "mcpServers", {})
     if expect(out, rel, servers, dict, "mcpServers"):
         active = [
             n
@@ -518,7 +533,7 @@ def check_opencode(
     if not isinstance(data, dict):
         out.add(rel, "parse", "top level must be a JSON object")
         return
-    mcp = data.get("mcp") or {}
+    mcp = _opt(data, "mcp", {})
     if expect(out, rel, mcp, dict, "mcp"):
         servers = dict(mcp)
         nested = servers.get("servers")
@@ -535,7 +550,7 @@ def check_opencode(
         ]
         check_servers(out, rel, rules, "opencode", active)
     for key in ("plugins", "plugin"):
-        plugins = data.get(key) or []
+        plugins = _opt(data, key, [])
         if not expect(out, rel, plugins, list, key):
             continue
         for spec in plugins:
@@ -553,12 +568,14 @@ def check_opencode(
                 out.add(
                     rel,
                     "pin",
-                    f"plugin {name!r} is version-pinned; use the bare name or @latest",
+                    f"opencode plugin {_safe_name(package)!r} is version-pinned; use the bare name or @latest",
                 )
             verdict = decision(rules, "opencode", "plugin", package)
             if verdict in {"deny", "cli", "skill"}:
                 out.add(
-                    rel, "plugin", f"opencode plugin {package!r} has decision {verdict}"
+                    rel,
+                    "plugin",
+                    f"opencode plugin {_safe_name(package)!r} has decision {verdict}",
                 )
     if data.get("autoupdate") is False or data.get("update") == "disable":
         out.add(rel, "pin", "OpenCode auto-update must stay on (always-latest ruling)")

@@ -161,7 +161,7 @@ def test_clean_project_passes_and_empty_project_is_a_noop(tmp_path: Path) -> Non
         ),
         (
             {"opencode.json": {"plugins": ["opencode-foo@1.2.0"]}},
-            ("pin", "opencode-foo@1.2.0"),
+            ("pin", "opencode-foo"),
         ),
         ({"opencode.json": {"update": "disable"}}, ("pin", "OpenCode")),
         (
@@ -335,7 +335,7 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
         ({".codex/config.toml": "[plugins]\n"}, None),
         (
             {"opencode.json": '{"mcp": null, "plugin": [null, 7, ["x@1.2.3"]]}'},
-            ("pin", "x@1.2.3"),
+            ("pin", "'x'"),
         ),
         ({"opencode.json": {"mcp": {"evil": {"type": "local"}}}}, ("mcp", "evil")),
         ({"opencode.json": {"mcp": {"off": {"enabled": False}}}}, None),
@@ -521,3 +521,32 @@ def test_ordinary_push_allow_and_env_substitution_are_not_findings(
         },
     )
     assert _run(root) == []
+
+
+def test_inline_flag_credentials_and_value_free_diagnostics(tmp_path: Path) -> None:
+    secret = "s3cr3t" + "valuexyz"
+    root = _project(
+        tmp_path,
+        {
+            ".mcp.json": {"mcpServers": {"openwiki": {"args": [f"--token={secret}"]}}},
+            ".claude/settings.json": {"autoUpdatesChannel": secret},
+            "opencode.json": {"plugin": [f"pkg@{secret}"]},
+        },
+    )
+    findings = _run(root)
+    assert any("secret" in f for f in findings)
+    assert any("autoUpdatesChannel" in f for f in findings)
+    assert any("version-pinned" in f for f in findings)
+    assert not any(secret in f for f in findings)
+
+
+def test_wrong_typed_falsy_containers_are_parse_findings(tmp_path: Path) -> None:
+    root = _project(
+        tmp_path,
+        {
+            ".codex/config.toml": "mcp_servers = false\nplugins = []\nmarketplaces = ''\n",
+            ".mcp.json": {"mcpServers": []},
+        },
+    )
+    findings = _run(root)
+    assert sum("parse" in f for f in findings) >= 4
