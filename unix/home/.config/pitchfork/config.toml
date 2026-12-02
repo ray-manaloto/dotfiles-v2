@@ -10,3 +10,10 @@ general.mise = true
 run = "mise -C ~ run plugins:update --apply --scheduled"
 mise = true
 cron = { schedule = "0 17 3 * * *", retrigger = "finish" }
+
+# Daily disk reclaim at 04:41 with built-in prune tools, per the fleet registry (docs/fleet-registry.md).
+# `--scheduled` applies on this host only, never removes volumes, and skips inside dev containers.
+[daemons.host-reclaim]
+run = "mise -C ~ run host:reclaim --scheduled"
+mise = true
+cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
