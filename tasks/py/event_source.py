@@ -102,10 +102,10 @@ def run_hooks(event: dict) -> list[tuple[str, int]]:
         (f"{event['type']}.d", "all.d")
     ):  # an event named "all" must not run all.d twice
         folder = hooks_root() / sub
-        if not folder.is_dir():
-            continue
+        if not folder.is_dir() or folder.is_symlink() or folder.stat().st_mode & 0o022:
+            continue  # a group/world-writable hook directory lets anyone swap what we run
         for hook in sorted(folder.iterdir()):
-            if not (hook.is_file() and os.access(hook, os.X_OK)):
+            if hook.is_symlink() or not (hook.is_file() and os.access(hook, os.X_OK)):
                 continue
             if (
                 hook.stat().st_mode & 0o022

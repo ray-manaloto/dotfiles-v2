@@ -42,6 +42,10 @@ def public_url(root: Path) -> str:
     match = SSH_RE.match(url)
     if match:
         return f"https://{match.group('host')}/{match.group('path')}"
+    if url.startswith("https://") and "@" in url.split("/")[2]:
+        return (
+            "https://" + url.split("@", 1)[1]
+        )  # never send embedded credentials from a cron
     return url
 
 
@@ -52,13 +56,16 @@ def remote_sha(root: Path, ref: str) -> str:
         text=True,
         timeout=30,
         check=False,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env={
+            **os.environ,
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_GLOBAL": os.devnull,  # no url.insteadOf rewrites or credential helpers
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        },
     )
     sha = done.stdout.split("\t", 1)[0].strip()
     if done.returncode != 0 or not SHA_RE.match(sha):
-        raise RuntimeError(
-            f"git ls-remote origin {ref} failed (rc={done.returncode}): {done.stderr.strip()[:200]}"
-        )
+        raise RuntimeError(f"git ls-remote origin {ref} failed (rc={done.returncode})")
     return sha
 
 

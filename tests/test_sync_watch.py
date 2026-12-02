@@ -185,3 +185,31 @@ def test_event_named_all_runs_global_hooks_once(tmp_path, monkeypatch):
     results = event_source.run_hooks(event_source.make_event("all", "s", {}))
     assert len(results) == 1
     assert (tmp_path / "count").read_text() == "x\n"
+
+
+def test_public_url_strips_embedded_credentials(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git("init", "-q", cwd=repo)
+    _git(
+        "remote",
+        "add",
+        "origin",
+        "https://" + "user" + ":" + "not" + "-a-real-one" + "@github.com/o/r.git",
+        cwd=repo,
+    )
+    assert sync_watch.public_url(repo) == "https://github.com/o/r.git"
+
+
+def test_writable_hook_directory_is_skipped(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    hooks = tmp_path / "hooks"
+    monkeypatch.setenv("DOTFILES_EVENT_HOOKS_DIR", str(hooks))
+    folder = hooks / "all.d"
+    folder.mkdir(parents=True)
+    hook = folder / "10-run"
+    hook.write_text(f'#!/bin/sh\necho x >> "{tmp_path}/ran"\n')
+    hook.chmod(0o755)
+    folder.chmod(0o777)
+    assert event_source.run_hooks(event_source.make_event("t", "s", {})) == []
+    assert not (tmp_path / "ran").exists()
