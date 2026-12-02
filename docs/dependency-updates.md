@@ -102,13 +102,16 @@ re-add a rule the preset covers; change the preset instead.
 Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables below) — under
 `[bootstrap.packages]` in a `config.container*.toml` file.
 
-- LLVM 23 packages (`clang-23*`, `lld-23`, `llvm-23*`, `lldb-23`, `bolt-23`,
-  `libc++-23-dev`, `libfuzzer-23-dev`, `python3-lldb-23`, ...) resolve against
-  `apt.llvm.org` (SHA256 `InRelease`) under suite `llvm-toolchain-resolute-23`
-  (switch to `stonking` once `apt.llvm.org` publishes it) and update today as
-  one grouped `llvm-23` PR so lockstep `(= version)` dependencies bump together.
-  That suite is a daily snapshot (versions like `1:23.1.7~++2026...`), and old
-  pinned versions disappear from the index after snapshot rotation.
+- LLVM 23 (clang, clang-tidy, clang-format, clangd, lld, lldb, llvm-*, bolt, libc++,
+  compiler-rt, libomp) is not an apt pin any more. `apt.llvm.org` keeps only the
+  newest build of a suite, so exact pins expired in about a day and broke image
+  builds until the daily bump landed. The Dockerfile `llvm-tarball` stage installs
+  the official `llvmorg-<version>` release tarball to `/usr/lib/llvm-23`, verified
+  against a pinned sha256 per architecture (`LLVM_VER`, `LLVM_SHA256_AMD64`,
+  `LLVM_SHA256_ARM64` in
+  [`docker/ubuntu/Dockerfile`](../docker/ubuntu/Dockerfile); the sha256 is the
+  GitHub release asset digest). A release never disappears, so these pins do not
+  expire. To move to a new LLVM release, change the three `ARG`s together.
 - Ubuntu archive pins are skipped (`enabled: false` for the `deb` datasource) because
   the Ubuntu 26.10 archive `InRelease` is SHA512-only and the `deb` datasource
   cannot validate it yet
@@ -120,19 +123,11 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 
 ### Bump paths and `deps:apt-pin`
 
-- **LLVM (`apt.llvm.org`)**: Renovate's `deb` customManager handles daily/grouped
-  `llvm-23` updates directly. `minimumReleaseAge: "1 hour"` (matching mise's
-  global `minimum_release_age = "1h"`) and `minimumReleaseAgeBehaviour:
-  "timestamp-optional"` for `deb` are provided by the shared
-  `ray-manaloto/renovate-config` preset (not duplicated in
-  [`.github/renovate.json5`](../.github/renovate.json5)), so undated `deb`
-  entries without a release timestamp are not stalled indefinitely (undated
-  entries bypass the 1-hour wait).
 - **Ubuntu archive (`stonking`)**: Renovate skips Ubuntu archive lookups while
   [renovatebot/renovate#48216](https://github.com/renovatebot/renovate/pull/48216)
   (SHA512 `InRelease` support) is open, so **`mise run deps:apt-pin`** is the bump
   path, run daily by the [`apt-bump`](../.github/workflows/apt-bump.yml) workflow
-  (`check` job plus one bump pull request per group, `llvm` and `ubuntu`).
+  (`check` job plus one bump pull request per group; now only `ubuntu`).
   Once `#48216` ships, remove the Ubuntu-disabled `packageRules` entry in
   [`.github/renovate.json5`](../.github/renovate.json5) so Renovate can bump
   Ubuntu archive pins too. Ubuntu pins must keep moving together with
@@ -140,9 +135,10 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   the snapshot does not serve is reported `unavailable` by `--check`).
 - **How `deps:apt-pin` works (direct resolver, the default)**: it reads the
   `InRelease` and `Packages.xz` indexes of the Ubuntu archive (`stonking`,
-  `-updates`, `-security`; `main` and `universe`) and of `apt.llvm.org`, for both
-  `amd64` and `arm64`, over https only. Every index is verified against the
-  `InRelease` checksum (SHA512 for Ubuntu, SHA256 for llvm) and size. It picks
+  `-updates`, `-security`; `main` and `universe`), for both `amd64` and `arm64`,
+  over https only. Every index is verified against the `InRelease` checksum
+  (SHA512 for Ubuntu) and size. The resolver still understands an optional
+  `[bootstrap.apt.sources.llvm]` source (the `llvm` group); no config declares one now. It picks
   the newest version by dpkg ordering, never moves a pin backwards (unless
   `--allow-downgrade`), and rewrites only the pin versions. Every `InRelease` is
   first verified with `gpgv` against the pinned keyring (`ubuntu-keyring` for
@@ -190,7 +186,6 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 ```sh
 mise run deps:apt-pin --check              # exit non-zero on drift or non-exact pins
 mise run deps:apt-pin                      # update pins in place across amd64 & arm64
-mise run deps:apt-pin --group llvm --json  # LLVM pins only (Ubuntu pins move only with APT::Snapshot)
 mise run deps:apt-pin --group ubuntu      # one group; moves APT::Snapshot with the Ubuntu pins
 mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14  # what the daily workflow runs
 mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass pc:3142 cache

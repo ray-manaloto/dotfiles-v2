@@ -1,13 +1,16 @@
 FROM ghcr.io/jdx/mise:2026.12.0@sha256:ba22384217d0fd1272aa780aa2b227fb5d08478b1cdf3e9bc4a6558cd4fc3263 AS mise
 
-# Pre-extract clangd + LLVM resource headers from the pinned LLVM release tarball until
-# apt.llvm.org opens a Ubuntu 26.10 (stonking) suite without resolute libabsl skew.
-FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS clangd-extract
+# Install the LLVM 23 toolchain from the checksum-pinned official release tarball (llvm/llvm-project
+# GitHub release asset digests), not apt.llvm.org: that suite keeps only the newest build, so exact apt
+# pins expired in about a day. The tarball is trimmed to what the former apt packages provided (no
+# flang/MLIR/Fortran, static LLVM libraries or developer headers) and lands at /usr/lib/llvm-23, the
+# path the apt packages used, with versioned `<tool>-23` aliases in /usr/local/bin.
+FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS llvm-tarball
 
 ARG TARGETARCH
-ARG CLANGD_VER=23.1.6
-ARG CLANGD_SHA256_AMD64=59e14234f145927f982b50627e8bafaf2fca50151b7d973d6a0b40796ddcfe9a
-ARG CLANGD_SHA256_ARM64=be9ce7840a8f5273cb22305cc6227f737f05735d84df889dad0e123660902698
+ARG LLVM_VER=23.1.7
+ARG LLVM_SHA256_AMD64=bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0
+ARG LLVM_SHA256_ARM64=c857d14fc85529a275f37299592886b6e15054200c33694527a07f34fc216260
 
 ENV DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -15,22 +18,44 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY --from=mise /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 # hadolint ignore=DL3008
-RUN --mount=type=cache,id=apt-cache-clangd-${TARGETARCH},target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,id=apt-lib-clangd-${TARGETARCH},target=/var/lib/apt,sharing=locked \
+RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-llvm-${TARGETARCH},target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean \
     && apt-get update -o Acquire::Retries=5 \
     && apt-get install -y --no-install-recommends -o Acquire::Retries=5 ca-certificates curl zstd \
     && rm -rf /var/lib/apt/lists/* \
     && case "${TARGETARCH}" in \
-        amd64) t="LLVM-${CLANGD_VER}-Linux-X64" h="${CLANGD_SHA256_AMD64}" ;; \
-        arm64) t="LLVM-${CLANGD_VER}-Linux-ARM64" h="${CLANGD_SHA256_ARM64}" ;; \
+        amd64) t="LLVM-${LLVM_VER}-Linux-X64" h="${LLVM_SHA256_AMD64}" ;; \
+        arm64) t="LLVM-${LLVM_VER}-Linux-ARM64" h="${LLVM_SHA256_ARM64}" ;; \
         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && curl -fsSLo /tmp/llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-${CLANGD_VER}/${t}.tar.zst" \
+    && curl -fsSLo /tmp/llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/${t}.tar.zst" \
     && echo "${h}  /tmp/llvm.tar.zst" | sha256sum -c - \
-    && mkdir -p "/opt/llvm-${CLANGD_VER}" \
-    && zstd -dc --long=30 /tmp/llvm.tar.zst | tar -C "/opt/llvm-${CLANGD_VER}" --strip-components=1 -xf - "${t}/bin/clangd" "${t}/lib/clang" \
-    && rm -f /tmp/llvm.tar.zst
+    && mkdir -p /out/usr/lib/llvm-23 /out/usr/local/bin \
+    && zstd -dc --long=30 /tmp/llvm.tar.zst | tar -C /out/usr/lib/llvm-23 --strip-components=1 --no-wildcards-match-slash \
+        --exclude='*/bin/flang*' --exclude='*/bin/bbc' --exclude='*/bin/fir-*' --exclude='*/bin/f18-*' --exclude='*/bin/tco' \
+        --exclude='*/bin/mlir-*' --exclude='*/bin/tblgen-*' --exclude='*/bin/*-tblgen' --exclude='*/bin/clang-sycl-linker' \
+        --exclude='*/bin/clang-nvlink-wrapper' --exclude='*/bin/clang-repl' --exclude='*/bin/clang-ssaf-*' \
+        --exclude='*/bin/llvm-lto' --exclude='*/bin/llvm-lto2' --exclude='*/bin/llvm-reduce' --exclude='*/bin/llvm-ir2vec' \
+        --exclude='*/bin/llvm-dwarfutil' --exclude='*/bin/llvm-split' --exclude='*/bin/llvm-c-test' --exclude='*/bin/llvm-gsymutil' \
+        --exclude='*/bin/llvm-exegesis' --exclude='*/bin/llvm-jitlink' --exclude='*/bin/lldb-instr' \
+        --exclude='*/bin/clang-linker-wrapper' --exclude='*/bin/clang-extdef-mapping' --exclude='*/bin/dsymutil' \
+        --exclude='*/lib/libclang-cpp*' \
+        --exclude='*/lib/*.a' --exclude='*/lib/libMLIR*' --exclude='*/lib/libmlir*' --exclude='*/lib/libFortran*' \
+        --exclude='*/lib/libflang*' --exclude='*/lib/libFIR*' --exclude='*/lib/libHLFIR*' --exclude='*/lib/objects-RELEASE' \
+        --exclude='*/include/mlir*' --exclude='*/include/flang' --exclude='*/include/llvm' --exclude='*/include/llvm-c' \
+        --exclude='*/include/clang' --exclude='*/include/clang-c' --exclude='*/include/lld' --exclude='*/include/lldb' \
+        --exclude='*/include/polly' -xf - \
+    && rm -f /tmp/llvm.tar.zst \
+    && for f in /out/usr/lib/llvm-23/bin/*; do \
+        n="${f##*/}"; \
+        case "${n}" in *-23) continue ;; esac; \
+        ln -sfn "/usr/lib/llvm-23/bin/${n}" "/out/usr/local/bin/${n}-23"; \
+    done \
+    && mkdir -p /out/etc/ld.so.conf.d \
+    && { for d in /out/usr/lib/llvm-23/lib/*-unknown-linux-gnu /out/usr/lib/llvm-23/lib; do echo "${d#/out}"; done; } > /out/etc/ld.so.conf.d/llvm-23.conf \
+    && printf 'version=%s\nasset=%s.tar.zst\nsha256=%s\n' "${LLVM_VER}" "${t}" "${h}" > /out/usr/lib/llvm-23/.dotfiles-llvm-tarball \
+    && /out/usr/lib/llvm-23/bin/clang --version | head -1 | grep -F "clang version ${LLVM_VER%%.*}."
 
 FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd
 
@@ -39,7 +64,6 @@ LABEL org.opencontainers.image.base.digest="sha256:29ac5e68db830ab61b7d77c1ffdb7
 ARG DOTFILES_APT_CACHE=""
 ARG DOTFILES_V2_ROOT=/workspace
 ARG TARGETARCH
-ARG CLANGD_VER=23.1.6
 
 # ZCODE_CREDENTIAL_SECRET_FILE is a path inside a runtime volume, not a secret value.
 # hadolint ignore=DL3064
@@ -60,7 +84,9 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 COPY --from=mise /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=clangd-extract /opt/llvm-${CLANGD_VER} /opt/llvm-${CLANGD_VER}
+COPY --from=llvm-tarball /out/ /
+# The tarball keeps libc++/libc++abi/libunwind/libomp under lib/<triple>; register them like the apt packages did.
+RUN ldconfig
 
 # Phase 1a-cpp (root): heavy C++26 apt toolchain layer, isolated from container dotfile/dir edits.
 COPY unix/home/.config/mise/config.container-cpp.toml \
@@ -84,11 +110,9 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     && envs="container-cpp" \
     && if [ -n "${DOTFILES_APT_CACHE}" ]; then envs="${envs},ubuntu-cache"; fi \
     && mise -E "${envs}" bootstrap --only packages,files --yes \
-    && if [ ! -x /usr/lib/llvm-23/bin/clangd ]; then ln -sfn "/opt/llvm-${CLANGD_VER}/bin/clangd" /usr/local/bin/clangd; fi \
     && if [ -x /usr/bin/perf ]; then setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf; fi \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
-       /tmp/phase1-cpp /tmp/phase1-home /tmp/phase1-mise \
-    && if [ -f /etc/apt/sources.list.d/mise-llvm.sources ]; then sed -i 's|http://HTTPS///|https://|g' /etc/apt/sources.list.d/mise-llvm.sources; fi
+       /tmp/phase1-cpp /tmp/phase1-home /tmp/phase1-mise
 
 # Phase 1a-base (root): accounts, base tools, directories, and profile files.
 COPY unix/home/.config/mise/config.container-prune-ubuntu.toml \
@@ -116,8 +140,7 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     && if [ -n "${DOTFILES_APT_CACHE}" ]; then rm -f /etc/apt/sources.list.d/mise-*.sources && envs="${envs},ubuntu-cache"; fi \
     && mise -E "${envs}" bootstrap --only accounts,packages,files --yes \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
-       /tmp/phase1 /tmp/phase1-home /tmp/phase1-mise \
-    && if [ -f /etc/apt/sources.list.d/mise-llvm.sources ]; then sed -i 's|http://HTTPS///|https://|g' /etc/apt/sources.list.d/mise-llvm.sources; fi
+       /tmp/phase1 /tmp/phase1-home /tmp/phase1-mise
 
 USER 1000:1000
 
