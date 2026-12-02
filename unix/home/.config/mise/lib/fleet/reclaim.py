@@ -493,6 +493,22 @@ RECHECKED_IMAGE_SOURCES = frozenset(
 FRESH_VOLUME = timedelta(days=1)
 
 
+def _same_refs(current: set[str], planned: set[str]) -> bool:
+    """True when an image's references are what the plan saw. A digest-only pull is planned as
+    the bare repository; the engine may list it as `repo@sha256:...` (containerd store) or as no
+    tag at all (classic store), and both mean "unchanged"."""
+    names = {ref.split("@", 1)[0] for ref in current}
+    if names == planned:
+        return True
+    bare = {ref for ref in planned if ":" not in ref.rsplit("/", 1)[-1]}
+    return (
+        bool(bare)
+        and bare == planned
+        and names <= planned
+        and not any("@" not in ref for ref in current)
+    )
+
+
 def _recheck(action: ReclaimAction, runner: Runner, now: datetime) -> ReclaimAction:
     """Re-read the objects of a queued removal just before it runs and drop any whose state no
     longer matches the plan: an image whose tags changed (a persistent tag added since the
@@ -534,7 +550,9 @@ def _recheck(action: ReclaimAction, runner: Runner, now: datetime) -> ReclaimAct
                     "note": f"recheck failed: {err.strip()[:200]}",
                 }
             )
-        keep = [i for i in ids if i in now_tags and now_tags[i] == expected[i]]
+        keep = [
+            i for i in ids if i in now_tags and _same_refs(now_tags[i], expected[i])
+        ]
         prefix = argv[: cut + 1]
     elif (
         action.source is ReclaimSource.DOCKER_VOLUMES

@@ -420,8 +420,10 @@ def verify_docker_endpoint(target: Target, runner: Runner) -> None:
     got = out.strip()
     if rc != 0 or got != want:
         raise RuntimeError(
-            f"docker context {ctx} on {target.host.value} resolves to {got or err.strip()[:120]!r},"
-            f" not {want}"
+            f"docker context {ctx} on {target.host.value} resolves to {got!r}, not {want}"
+            if rc == 0
+            else f"docker context {ctx} on {target.host.value} cannot be inspected (rc={rc}): "
+            f"{err.strip()[:120]}"
         )
     rc, out, err = runner(
         target.argv([*target.docker(), "buildx", "inspect", ctx]), 30.0

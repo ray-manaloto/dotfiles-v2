@@ -1191,3 +1191,12 @@ def test_recheck_daemon_error_fails_instead_of_removing() -> None:
     (done,) = reclaim.apply_actions([action], runner, NOW)
     assert done.status is ReclaimStatus.FAILED
     assert not any("rmi" in c for c in runner.calls)
+
+
+def test_digest_only_image_counts_as_unchanged() -> None:
+    assert reclaim._same_refs({"searxng/searxng@sha256:a7fc"}, {"searxng/searxng"})
+    assert reclaim._same_refs(set(), {"searxng/searxng"})
+    # A real tag appearing after planning is a change.
+    assert not reclaim._same_refs({"searxng/searxng:keep"}, {"searxng/searxng"})
+    assert not reclaim._same_refs({"alpine:3.20", "alpine:keep"}, {"alpine:3.20"})
+    assert reclaim._same_refs({"alpine:3.20"}, {"alpine:3.20"})
