@@ -532,6 +532,16 @@ def test_diff_adds_links_chunks_large_path_lists(tmp_path, monkeypatch):
     assert ci.classify(many, base="HEAD~1")["docs_only"] is False
 
 
+def test_image_cache_only_exports_on_push_to_main():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    inputs = [line.strip() for line in workflow.splitlines()]
+    assert "cache-from: type=gha,scope=${{ matrix.scope }}" in inputs
+    assert [line for line in inputs if line.startswith("cache-to:")] == [
+        "cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
+        "&& format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"
+    ]
+
+
 def test_push_runs_never_cancel_each_other():
     """A skipped docs-only push must not supersede an unverified code push."""
     wf = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
