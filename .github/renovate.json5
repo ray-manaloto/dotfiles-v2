@@ -223,6 +223,38 @@
       automerge: false,
     },
     {
+      description: "HOLD agentsview: the pc hub's AgentsView daemon runs the long embedding build (docs/agentsview-hub.md), and a new release lands on pc through the lock-step sync; approve on the dashboard only with the owner's go-ahead.",
+      matchDepNames: ["github:kenn-io/agentsview"],
+      groupName: null,
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
+    {
+      description: "ollama is pinned in three places (config.pc.toml, tasks/hub/up ollama_ver, lib/pc_hub/config.py OLLAMA_VERSION) and Renovate bumps only the first, so its PR fails the pin-parity test: keep it out of the all-non-major group and never automerge it; bump the other two sites by hand on its branch.",
+      matchDepNames: ["ollama"],
+      groupName: null,
+      automerge: false,
+    },
+    {
+      description: "mise pypi tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/dependency-updates.md). Remove once #47884 ships in Mend-hosted Renovate.",
+      matchManagers: ["mise"],
+      matchDepNames: ["/^pypi:/"],
+      groupName: null,
+      automerge: false,
+    },
+    {
+      description: "Write mise GitHub-release versions without the tag's `v` (#401 wrote aube v2.11.2, agnix v0.62.1, openai-cli v1.58.5): mise's github backend stores the bare version in mise.lock, so a `v` pin fails the mise-lock-integrity gate. `v?` keeps tags that have no `v`.",
+      matchManagers: ["mise"],
+      matchDatasources: ["github-releases"],
+      extractVersion: "^v?(?<version>.+)$",
+    },
+    {
+      description: "No mise lockFileMaintenance: its `mise lock --bump` rewrites the shared locks/ sidecars (npm aube-lock.yaml, pypi uv.lock) without updating their digests in mise.lock, so every maintenance PR fails `mise install --locked` with `digest mismatch` (#402). pep621 (root uv.lock) maintenance stays on.",
+      matchManagers: ["mise"],
+      matchUpdateTypes: ["lockFileMaintenance"],
+      enabled: false,
+    },
+    {
       description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Remove this rule once #48216 ships in the Renovate release in use.",
       matchDatasources: ["deb"],
       enabled: false,
