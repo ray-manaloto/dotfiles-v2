@@ -76,6 +76,12 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         (
             "unix/home/.config/mise/config.container-cpp.toml",
             '"apt:make" = "',
+            '"apt:make:amd64" = { os = "linux/x64" }\n"apt:make" = "',
+            "'apt:make:amd64' must use plain exact string version pin (got None)",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            '"apt:make" = "',
             '"apt:libc++-dev" = "1:23.1.7-1"\n"apt:make" = "',
             "must not install apt LLVM package 'apt:libc++-dev'",
         ),
