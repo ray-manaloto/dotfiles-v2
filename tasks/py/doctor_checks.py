@@ -6259,8 +6259,9 @@ def check_freshness(
                 f"audit exited {proc.returncode}: {proc.stderr.strip()[:200]}"
             )
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
-        msg = f"freshness ({scope}): audit did not run: {exc}"
-        return ([], f"WARN {msg}") if warn_only else ([msg], "")
+        msg = f"freshness ({scope}): audit did not run via route cmd:deps-audit: {exc}"
+        # A slow or failed network lookup WARNs (D43); only the offline repo scope may FAIL.
+        return ([msg], "") if scope == "repo" and not warn_only else ([], f"WARN {msg}")
     items = [i for i in data.get("items") or [] if isinstance(i, dict)]
     # An item with status "error" and no severity is a probe that raised: never green.
     fails = [

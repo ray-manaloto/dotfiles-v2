@@ -1189,7 +1189,8 @@ def audit_dependencies(
 ) -> DepsAuditResponse:
     """Run a schema-first cross-OS audit across tools, OCI images, Python deps, hk, harnesses, and kb."""
     resolved_root = repo_root.resolve()
-    active_sources = sources or set(DepsAuditSourceKind)
+    # Networked plugin/skill freshness probes run only when asked for (--freshness-scope/--source).
+    active_sources = sources or (set(DepsAuditSourceKind) - set(FRESHNESS_HOST_KINDS))
     items: list[AuditItem] = []
     errors: list[DepsAuditErrorEntry] = []
 

@@ -772,7 +772,7 @@ hooks {
       ["host-sync-advisory"] {
         check = "python3 -I -B tasks/py/doctor_checks.py post-commit-advisory"
       }
-      // Live host staleness (plugins, marketplaces, skills). Warn-only and cached 6h: never blocks a commit.
+      // Live host staleness (plugins, marketplaces, skills). Warn-only; HTTP lookups are cached 6h, but git/CLI probes re-run, so it can take up to the audit timeout on a bad network.
       ["freshness-host"] {
         check = "python3 -I -B tasks/py/doctor_checks.py freshness --scope host --warn-only"
         output_summary = "combined"

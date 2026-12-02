@@ -84,7 +84,7 @@ upstream release, WARNs at 3 days or more, WARNs on a major bump or a failed rou
 FAILs on any project-scope plugin or a marketplace not refreshed for 14 days. Every finding
 prints its fix command. Thresholds and the allowlist live in
 `unix/home/.config/mise/assets/freshness.json`. The hk post-commit and post-merge hooks run
-the host scope warn-only; a commit is never blocked on a network fetch.
+the host scope warn-only; a failing check never blocks a commit, though the host probes (git ls-remote, skills, Codex and agy CLIs) are not cached and can add up to the 170 s audit timeout on a bad network.
 
 ## Residual risk
 

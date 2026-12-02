@@ -443,6 +443,10 @@ def make_item(
     release_url: str | None = None,
     compare_url: str | None = None,
 ) -> AuditItem:
+    if severity is FreshnessSeverity.OK and status is DepsAuditStatus.OUTDATED:
+        status = (
+            DepsAuditStatus.PINNED_HELD
+        )  # allowlisted: held on purpose, not outdated
     return AuditItem(
         name=name,
         source_kind=kind,
