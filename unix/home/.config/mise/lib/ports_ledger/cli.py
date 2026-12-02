@@ -197,9 +197,9 @@ def check_ledger(
                 f"{repo_root}: git ls-files failed; cannot confirm tracked locations",
             )
         )
-        tracked = frozenset()
-    for entry in ledger.entries:
-        errors.extend(_entry_findings(entry, repo_root, tracked))
+    else:
+        for entry in ledger.entries:
+            errors.extend(_entry_findings(entry, repo_root, tracked))
     return ledger, errors
 
 

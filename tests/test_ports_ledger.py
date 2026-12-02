@@ -97,3 +97,15 @@ def test_empty_entries_and_wire_type_violations_are_red(tmp_path: Path) -> None:
     ):
         ledger.write_text(json.dumps(doc))
         assert main(args) == 1
+
+
+def test_non_git_directory_reports_one_io_failure(tmp_path: Path, capsys) -> None:
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text(json.dumps({"version": 1, "entries": [_entry()]}))
+    assert main(["--repo", str(tmp_path), "--ledger", str(ledger), "--json"]) == 1
+    resp = json.loads(capsys.readouterr().out)
+    assert [e["code"] for e in resp["errors"]] == ["ERR_IO_FAILURE"]
+
+
+def test_duplicate_ids_are_red(tmp_path: Path) -> None:
+    assert main(_repo(tmp_path, [_entry(), _entry(feature="Other")])) == 1

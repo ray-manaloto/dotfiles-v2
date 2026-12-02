@@ -13,21 +13,7 @@
       "status": "ported",
       "location": "tasks/py/doctor_checks.py",
       "slug": null,
-      "notes": "Delivered by PR #304 (docs sweep plus the agents-config-links doctor check). Retire doc groups 2 (global mise tasks), 7 (agent rules and workflow skills) and 11 (python helpers) still have no recorded decision; see doc-drift-retire-groups.",
-      "verified": "2026-12-01"
-    },
-    {
-      "id": "doc-drift-retire-groups",
-      "feature": "Disposition rows for retire doc groups 2, 7 and 11",
-      "source": {
-        "repo": "dotfiles-v2",
-        "path": "n/a",
-        "sha": null
-      },
-      "status": "pending",
-      "location": null,
-      "slug": "doc-drift-retire-groups",
-      "notes": "Left over from the doc-drift sweep (PR #304): each group needs a ported/superseded/dropped row.",
+      "notes": "Delivered by PR #304 (docs sweep plus the agents-config-links doctor check). Retire doc groups 2 (global mise tasks), 7 (agent rules and workflow skills) and 11 (python helpers) still have no recorded decision; tracked in port-ledger-followups.",
       "verified": "2026-12-01"
     },
     {
