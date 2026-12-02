@@ -86,7 +86,7 @@ def out(line: str) -> None:
     sys.stdout.write(line + "\n")
 
 
-def die(code: int, msg: str) -> None:
+def die(code: int, msg: str) -> NoReturn:
     sys.stderr.write(f"gate:slot: {msg}\n")
     sys.exit(code)
 
