@@ -772,3 +772,58 @@ def test_doctor_runner_memory_budget_counts_only_declared_slots(
     else:
         with pytest.raises(ValueError, match=r"against the 32 GiB ghajobs\.slice"):
             pc_stack_doctor.runner_memory_budget()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("8g", 8 * 1024**3),
+        ("8GB", 8 * 1024**3),
+        ("1.5g", 3 * 1024**3 // 2),
+        ("512m", 512 * 1024**2),
+        ("1t", 1024**4),
+        ("1048576", 1048576),
+        ("64b", 64),
+    ],
+)
+def test_doctor_memory_bytes_follows_docker_units(
+    pc_stack_doctor: ModuleType, value: str, expected: int
+) -> None:
+    assert pc_stack_doctor.memory_bytes(value) == expected
+
+
+@pytest.mark.parametrize("value", ["", "0g", "-1g", "g", "8x", "8 g"])
+def test_doctor_memory_bytes_rejects_malformed_values(
+    pc_stack_doctor: ModuleType, value: str
+) -> None:
+    with pytest.raises(ValueError, match="unparsable"):
+        pc_stack_doctor.memory_bytes(value)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [[], {"slots": []}, {"slots": {"a": "8g"}}, {"defaults": [], "slots": {}}],
+)
+def test_doctor_runner_memory_budget_reports_malformed_config(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, config: object
+) -> None:
+    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(config))
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    with pytest.raises(ValueError, match="must be an object"):
+        pc_stack_doctor.runner_memory_budget()
+
+
+def test_doctor_runner_memory_budget_null_slot_memory_uses_default(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"defaults": {"memory": "8g"}, "slots": {"a": {"memory": None}}}
+
+    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        if args[0] == "sudo":
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(config))
+        return subprocess.CompletedProcess(args, 0, stdout="")
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    assert "1 enabled or active slots fit" in pc_stack_doctor.runner_memory_budget()

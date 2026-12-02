@@ -470,19 +470,25 @@ def fence_drops() -> str:
 
 
 def memory_bytes(value: str) -> int:
-    match = re.fullmatch(r"([1-9][0-9]*)([bkmg]?)", value.lower())
-    if match is None:
+    """Parse a docker --memory value (units.RAMInBytes: b, k/kb, m/mb, g/gb, t/tb, p/pb)."""
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([kmgtp]?b?)", value.strip().lower())
+    if match is None or float(match[1]) <= 0:
         raise ValueError(f"unparsable slot memory limit {value!r}")
-    return (
-        int(match[1]) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[match[2]]
-    )
+    unit = match[2][:1] if match[2] != "b" else ""
+    return int(float(match[1]) * 1024 ** ("kmgtp".find(unit) + 1 if unit else 0))
 
 
 def runner_memory_budget() -> str:
     config = json.loads(run("sudo", "-n", "cat", RUNNER_CONFIG).stdout)
-    default = config.get("defaults", {}).get("memory")
+    if not isinstance(config, dict) or not isinstance(config.get("slots"), dict):
+        raise ValueError(f"{RUNNER_CONFIG} must be an object with a slots object")
+    defaults = {} if config.get("defaults") is None else config["defaults"]
+    if not isinstance(defaults, dict):
+        raise ValueError(f"{RUNNER_CONFIG} defaults must be an object")
     total, names = 0, []
     for slot, settings in config["slots"].items():
+        if not isinstance(settings, dict):
+            raise ValueError(f"slot {slot} must be an object")
         unit = f"gha-slot@{slot}.service"
         # Enabled units return at boot and active ones hold memory now.
         if not any(
@@ -491,7 +497,8 @@ def runner_memory_budget() -> str:
             for state in ("is-enabled", "is-active")
         ):
             continue
-        limit = settings.get("memory", default)
+        # A null slot value falls back to the default, like gha-slot's jq `//`.
+        limit = settings.get("memory") or defaults.get("memory")
         if limit is None:
             raise ValueError(f"slot {slot} has no memory limit")
         total += memory_bytes(str(limit))
