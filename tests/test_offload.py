@@ -430,7 +430,8 @@ def test_receipt_write_failure_keeps_local_archive(
         env=_fake_env(),
     )
     assert f.exists()
-    assert resp.actions[0].status is not OffloadActionStatus.DELETED
+    assert resp.actions[0].status is OffloadActionStatus.VERIFIED
+    assert "receipt not saved" in (resp.actions[0].note or "")
     assert any(e.code is OffloadErrorCode.ERR_MANIFEST_FAILED for e in resp.errors)
 
 
