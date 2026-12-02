@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import resource
 import shutil
 import stat
@@ -14,6 +15,7 @@ import tomllib
 import warnings
 from pathlib import Path
 
+import pytest
 from tasks_py_loader import load_module
 
 from dotfiles_py.generated import (
@@ -348,6 +350,107 @@ def test_herdr_disk_tab_setup(tmp_path: Path) -> None:
     ]
 
 
+# herdr-app check spawns an isolated launchd checker job that must connect within 30s. On a
+# saturated Mac, launchd can leave the job parked in xpcproxy (spawned, never exited) past that
+# deadline, before the mod is evaluated. Only that exact signature counts as "never evaluated";
+# a worker that started and exited, or any verdict about the mod, stays a failure.
+_HERDR_PARKED_CHECKER = re.compile(
+    r"isolated checker failed: .*connect \(\d+ seconds, job spawned\): checker job did not "
+    r"connect before its deadline; state = xpcproxy; .*last exit code = \(never exited\)"
+)
+
+
+def herdr_check_parked(returncode: int, output: str) -> bool:
+    """True when herdr-app check failed only because its checker job never left xpcproxy.
+
+    Every non-blank output line must be the parked diagnostic, so a mod error printed
+    alongside it is reported instead of being retried or skipped.
+    """
+    lines = [line for line in output.splitlines() if line.strip()]
+    return (
+        returncode != 0
+        and bool(lines)
+        and all(_HERDR_PARKED_CHECKER.search(line) for line in lines)
+    )
+
+
+def test_herdr_check_parked_signature() -> None:
+    parked = (
+        "herdr-app: isolated checker failed: gui/501/dev.herdr.check.1.2: connect (30 seconds, "
+        "job spawned): checker job did not connect before its deadline; state = xpcproxy; "
+        "runs = 1; pid = 9; last exit code = (never exited)"
+    )
+    assert herdr_check_parked(1, parked)
+    assert not herdr_check_parked(0, parked)
+    crashed = parked.replace("state = xpcproxy", "state = exited").replace(
+        "(never exited)", "1"
+    )
+    assert not herdr_check_parked(1, crashed)
+    assert not herdr_check_parked(1, "herdr-app: mod env-stats: invalid place")
+    # A parked line next to a real mod error is a mod failure, never a retry or skip.
+    assert not herdr_check_parked(
+        1, "herdr-app: mod env-stats: invalid place\n" + parked
+    )
+    assert not herdr_check_parked(1, parked + "\nerror: mod.json: unknown key")
+    assert herdr_check_parked(1, "\n" + parked + "\n")
+
+
+@pytest.mark.skipif(
+    not (shutil.which("herdr-app") and sys.platform == "darwin"),
+    reason="herdr-app check needs herdr-app on macOS",
+)
+def test_herdr_env_stats_mod_passes_herdr_check(tmp_path: Path) -> None:
+    mod_dir = (
+        REPO_ROOT / "unix" / "home" / ".config" / "herdr-app" / "mods" / "env-stats"
+    )
+    chk_mod_dir = tmp_path / "herdr-check-env-stats"
+    shutil.copytree(mod_dir, chk_mod_dir)
+    out = ""
+    for _attempt in range(2):
+        chk = subprocess.run(
+            ["herdr-app", "check", str(chk_mod_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        out = chk.stderr + chk.stdout
+        if not herdr_check_parked(chk.returncode, out):
+            assert chk.returncode == 0, out
+            return
+    # Parked twice. Waive it only for an overloaded local run; under CI or normal load it fails.
+    load = os.getloadavg()[0]
+    cores = os.cpu_count() or 1
+    assert not os.environ.get("CI") and load > 0.7 * cores, out
+    # CI runs on Linux and cannot give a verdict, so a change to the mod itself must get one here.
+    mod_rel = mod_dir.relative_to(REPO_ROOT).as_posix()
+    changed = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "diff", "--quiet", "origin/main", "--", mod_rel],
+        capture_output=True,
+        check=False,
+    )
+    # copytree also copies untracked and ignored files, which `git diff` does not see.
+    extra = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "--others", "-z", "--", mod_rel],
+        capture_output=True,
+        check=False,
+    )
+    assert extra.returncode == 0 and not extra.stdout, (
+        f"{mod_rel} has untracked or ignored files (git rc {extra.returncode}), so "
+        f"herdr-app must evaluate it; re-run on a quieter Mac.\n{out}"
+    )
+    assert changed.returncode == 0, (
+        f"{mod_rel} differs from origin/main (git rc {changed.returncode}), so herdr-app "
+        f"must evaluate it; re-run on a quieter Mac.\n{out}"
+    )
+    # Never a silent pass: the mod was not evaluated. Warn (shown in the default summary), then skip.
+    reason = (
+        f"herdr-app checker parked in xpcproxy twice at load {load:.1f} on {cores} cores; "
+        f"mod not evaluated: {out.strip()[:200]}"
+    )
+    warnings.warn(reason, stacklevel=1)
+    pytest.skip(reason)
+
+
 def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     mod_dir = (
         REPO_ROOT / "unix" / "home" / ".config" / "herdr-app" / "mods" / "env-stats"
@@ -363,17 +466,6 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     assert 'run("pane.split"' in main_js
     assert '"env:top"' in main_js
     assert "WebView" not in main_js
-
-    if shutil.which("herdr-app") and sys.platform == "darwin":
-        chk_mod_dir = tmp_path / "herdr-check-env-stats"
-        shutil.copytree(mod_dir, chk_mod_dir)
-        chk = subprocess.run(
-            ["herdr-app", "check", str(chk_mod_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert chk.returncode == 0, chk.stderr + chk.stdout
 
     # Test bootstrap:herdr-mods offline using HERDR_USAGE_LIMITS_SRC fixture.
     fake_home = tmp_path / "home"
