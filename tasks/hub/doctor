@@ -58,6 +58,7 @@ import base64
 import json
 import os
 import re
+import stat
 import subprocess
 import urllib.error
 import urllib.request
@@ -90,6 +91,7 @@ def status_of(url, method="GET", headers=None, data=None):
 
 
 running = {line.partition("\t")[0] for line in ps_out.splitlines()}
+state_dir = os.path.expanduser("~/.local/state/pc-hub")
 if running & set(allowed):
     # B2 live surface: loopback-only publishing, authenticated ingest, identity-gated Grafana.
     for name in sorted(running & set(allowed)):
@@ -169,7 +171,6 @@ def docker_json(*args):
         return "error"
 
 
-state_dir = os.path.expanduser("~/.local/state/pc-hub")
 facts = {"containers": {}, "images": {}, "network_peers": {}, "listeners": None, "state_dir": state_dir, "caddyfile_sha256": None, "caddy_running_sha256": None, "inspect_errors": []}
 for name in sorted(allowed):
     doc = docker_json("inspect", name)
@@ -196,6 +197,58 @@ for name in sorted(allowed):
         "networks": {n: {"ip": (v or {}).get("IPAddress")} for n, v in (net.get("Networks") or {}).items()},
         "ports": net.get("Ports") or {},
     }
+
+if "pc-hub-lgtm" in running:
+    # Compare the actual read-only producer and hop bind mounts. Only read the expected regular files
+    # under the stack secret directory, and report credential names without returning their values.
+    def read_bound_secret(container, target, filename, label):
+        container_facts = facts["containers"].get(container)
+        mounts = (container_facts or {}).get("mounts") or []
+        source = next(
+            (
+                mount.get("source")
+                for mount in mounts
+                if mount.get("type") == "bind"
+                and mount.get("target") == target
+                and not mount.get("rw")
+            ),
+            None,
+        )
+        if not source:
+            errs.append(f"{label} credential mount is missing or unreadable")
+            return None
+        expected_source = os.path.join(state_dir, "telemetry-secrets", filename)
+        if os.path.abspath(source) != os.path.abspath(expected_source):
+            errs.append(f"{label} credential mount source is unexpected")
+            return None
+        try:
+            source_mode = os.lstat(expected_source).st_mode
+        except OSError:
+            errs.append(f"{label} credential file is missing or unreadable")
+            return None
+        if not stat.S_ISREG(source_mode):
+            errs.append(f"{label} credential file is not a regular file")
+            return None
+        try:
+            with open(expected_source, "rb") as fh:
+                value = fh.read().rstrip(b"\r\n")
+        except OSError:
+            errs.append(f"{label} credential file is missing or unreadable")
+            return None
+        if not value:
+            errs.append(f"{label} credential file is empty")
+            return None
+        return value
+
+    producer_token = read_bound_secret(
+        "pc-hub-otelcol", "/run/secrets/otel_ingest_token", "otel_ingest_token", "producer"
+    )
+    hop_token = read_bound_secret(
+        "pc-hub-lgtm", "/run/pc-hub-secrets/otel_hop_token", "otel_hop_token", "LGTM hop"
+    )
+    if producer_token is not None and hop_token is not None and producer_token == hop_token:
+        errs.append("LGTM hop credential must differ from the producer credential")
+
 for ref in sorted(set(allowed.values())):
     doc = docker_json("image", "inspect", ref)
     if isinstance(doc, list) and doc:

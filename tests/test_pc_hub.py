@@ -1906,7 +1906,7 @@ B2_DRIFT_CASES = {
     "front_exporter_auth_removed": (
         (
             "docker/pc-hub/otelcol/config.yaml",
-            "    endpoint: http://lgtm:4318\n    auth:\n      authenticator: bearertokenauth/ingest\n",
+            "    endpoint: http://lgtm:4318\n    auth:\n      authenticator: bearertokenauth/hop\n",
             "    endpoint: http://lgtm:4318\n",
         ),
         "missing required collector setting `endpoint: http://lgtm:4318",
@@ -1915,8 +1915,8 @@ B2_DRIFT_CASES = {
         (
             PC_COMPOSE_REL,
             "      - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro\n      - type: bind\n"
-            "        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token\n"
-            "        target: /run/pc-hub-secrets/otel_ingest_token\n        read_only: true\n"
+            "        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_hop_token\n"
+            "        target: /run/pc-hub-secrets/otel_hop_token\n        read_only: true\n"
             "        bind:\n          create_host_path: false\n",
             "      - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro\n",
         ),
@@ -2319,12 +2319,15 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         ("PC_HUB_OTEL_INGEST_TOKEN", "otel_ingest_token", "a1", 32),
         ("PC_HUB_GRAFANA_ADMIN_PASSWORD", "grafana_admin_password", "b2", 24),
         ("PC_HUB_GRAFANA_VIEWER_PASSWORD", "grafana_viewer_password", "c3", 24),
+        ("PC_HUB_OTEL_HOP_TOKEN", "otel_hop_token", "ef", 32),
     )
     names = {key: fill * n for key, _f, fill, n in spec}
     files = {key: file for key, file, _fill, _n in spec}
     admin, viewer = spec[1][0], spec[2][0]
     cases = {
         "good": (names, 0),
+        "missing_hop": ({k: v for k, v in names.items() if "HOP" not in k}, 1),
+        "equal_tokens": (dict(names, **{spec[3][0]: names[spec[0][0]]}), 1),
         "missing_token": ({k: v for k, v in names.items() if "INGEST" not in k}, 1),
         "empty_viewer": (dict(names, **{viewer: ""}), 1),
         "short_admin": (dict(names, **{admin: "x" * 31}), 1),
@@ -2332,6 +2335,8 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     }
     reason = {
         "missing_token": "is unset",
+        "missing_hop": "is unset",
+        "equal_tokens": "must differ",
         "empty_viewer": "is unset",
         "short_admin": "is 31 characters",
         "placeholder": "is a proxy placeholder",
@@ -2351,6 +2356,7 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         if want:
             assert "refusing B2" in res.stderr
             assert reason[name] in res.stderr, (name, res.stderr)
+            assert not list(secrets.iterdir())
         else:
             assert oct(secrets.stat().st_mode & 0o777) == "0o700"
             for key, file in files.items():
@@ -2393,6 +2399,7 @@ def test_hub_telemetry_fetch_uses_strict_fnox_profile() -> None:
     for name, secret in profile["secrets"].items():
         assert cfg["secrets"][name] == secret
     assert set(profile["secrets"]) == {
+        "PC_HUB_OTEL_HOP_TOKEN",
         "PC_HUB_OTEL_INGEST_TOKEN",
         "PC_HUB_GRAFANA_ADMIN_PASSWORD",
         "PC_HUB_GRAFANA_VIEWER_PASSWORD",
@@ -2416,6 +2423,8 @@ def _docker_env(extra: dict[str, str] | None = None) -> dict[str, str]:
 def _docker(
     *args: str, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
+    if args and args[0] == "run":
+        args = ("run", "-e", "container=docker", *args[1:])
     return subprocess.run(
         ["docker", *args],
         capture_output=True,
@@ -2429,14 +2438,23 @@ def _docker(
 def _otelcol_validate(
     cfg: Path, token: str | None, tmp_dir: Path
 ) -> subprocess.CompletedProcess[str]:
-    """Validate a collector config; `token` is mounted as the ingest token file (None = no file)."""
+    """Validate a collector config with synthetic ingest and downstream credential files."""
     mounts: list[str] = []
     if token is not None:
         token_file = tmp_dir / "otel_ingest_token"
         token_file.unlink(missing_ok=True)
         token_file.write_text(token, encoding="utf-8")
         token_file.chmod(0o444)
-        mounts = ["-v", f"{token_file}:/run/secrets/otel_ingest_token:ro"]
+        hop_file = tmp_dir / "otel_hop_token"
+        hop_file.unlink(missing_ok=True)
+        hop_file.write_text("fixture" + "-hop-" + "token", encoding="utf-8")
+        hop_file.chmod(0o444)
+        mounts = [
+            "-v",
+            f"{token_file}:/run/secrets/otel_ingest_token:ro",
+            "-v",
+            f"{hop_file}:/run/secrets/otel_hop_token:ro",
+        ]
     return _docker(
         "run",
         "--rm",
@@ -2534,6 +2552,7 @@ def test_three_signal_replay_masks_every_addressable_surface() -> None:
     report = json.loads(res.stdout)
     assert all(report["checks"].values()), report["checks"]
     assert report["ok"] is True and res.returncode == 0
+    assert report["hop_auth_status"] == {"producer_token": 401, "hop_token": 200}
     assert report["unexpected"] == [], report["unexpected"]
     # Every case, per field and per ingress variant (json `j`, protobuf `p`), has an explicit verdict:
     # the masked value and the retained controls are present, or the record was dropped on purpose.
@@ -2610,6 +2629,7 @@ def test_transform_error_fails_closed(
     )
     tag = f"pchub-terr-{os.getpid()}"
     env = _docker_env()
+    hop_file = replay.hop_token_file(tmp_path)
     if env.get("DOCKER_CONFIG"):
         monkeypatch.setenv("DOCKER_CONFIG", env["DOCKER_CONFIG"])
     try:
@@ -2622,6 +2642,8 @@ def test_transform_error_fails_closed(
             "lgtm",
             "--tmpfs",
             "/out",
+            "-v",
+            f"{hop_file}:/run/secrets/otel_hop_token:ro",
         )
         replay.start_collector(
             tag,
@@ -2631,6 +2653,8 @@ def test_transform_error_fails_closed(
             "127.0.0.1::4318",
             "-v",
             f"{replay.token_file(tmp_path)}:/run/secrets/otel_ingest_token:ro",
+            "-v",
+            f"{hop_file}:/run/secrets/otel_hop_token:ro",
         )
         port = replay.published_port(f"{tag}-front", 4318)
         replay.wait_ready(port, replay.TOKEN)
@@ -2672,8 +2696,9 @@ def test_lgtm_boots_with_committed_settings() -> None:
         and report["prometheus_value_after_restart"] == 5
     )
     assert report["prometheus_value_after_restore"] == 5
-    assert report["hop_probe_status"]["host_with_token"] == 200
-    assert report["hop_probe_status"]["host_no_token"] in (401, 403)
+    assert report["hop_probe_status"]["host_with_producer_token"] == 401
+    assert report["hop_probe_status"]["host_with_hop_token"] == 200
+    assert report["hop_probe_status"]["host_no_token"] == 401
 
 
 def test_qualify_workflow_is_separate_pinned_and_runs_the_boot_fixture() -> None:

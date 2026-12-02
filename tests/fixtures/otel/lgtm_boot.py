@@ -8,6 +8,7 @@ exit 0 only when every check passes.
 Credentials (D7):
 - no secret value appears in `docker inspect` of any container;
 - a missing, short, default or reused secret file makes a direct `compose up` fail closed;
+- the producer token is rejected (401) by the LGTM hop and the separate hop token is accepted;
 - anonymous and admin/admin Grafana logins are refused, the admin and read-only viewer logins work, and
   the viewer cannot write;
 - a rotated password reaches an existing Grafana database after a restart.
@@ -62,7 +63,12 @@ STACK = Path(
 )
 BACKEND_PORTS = (3100, 3200, 4040, 4317, 9090, 13133, 9096, 4418, 4417)
 VIEWER = "pc-hub-viewer"
-NAMES = ("otel_ingest_token", "grafana_admin_password", "grafana_viewer_password")
+NAMES = (
+    "otel_ingest_token",
+    "otel_hop_token",
+    "grafana_admin_password",
+    "grafana_viewer_password",
+)
 
 
 def http(
@@ -283,6 +289,7 @@ EXPECTED_CHECKS = frozenset(
         "default_admin_password_fails_closed",
         "empty_ingest_token_fails_closed",
         "reused_secret_fails_closed",
+        "shared_producer_and_hop_tokens_fail_closed",
         "lgtm_ready",
         "no_secret_in_docker_inspect",
         "no_secret_in_cmdline_environ_logs_or_config",
@@ -294,7 +301,8 @@ EXPECTED_CHECKS = frozenset(
         "probe_positive_control_sibling",
         "probe_positive_control_host",
         "backends_unreachable_from_siblings_and_host",
-        "hop_probe_positive_control_host",
+        "hop_rejects_producer_token",
+        "hop_accepts_dedicated_hop_token",
         "hop_refuses_unauthenticated_host_and_sibling",
         "unauthenticated_push_refused",
         "prometheus_delta_2_plus_3_is_5",
@@ -346,6 +354,8 @@ def post_from(network: str, image: str, url: str, token: str | None) -> int:
             "docker",
             "run",
             "--rm",
+            "-e",
+            "container=docker",
             "-i",
             "--network",
             network,
@@ -500,6 +510,10 @@ def run() -> dict:
         fails_closed(
             "reused_secret_fails_closed",
             {**values, "grafana_viewer_password": values["grafana_admin_password"]},
+        )
+        fails_closed(
+            "shared_producer_and_hop_tokens_fail_closed",
+            {**values, "otel_hop_token": values["otel_ingest_token"]},
         )
 
         clear_dir(secret_dir)
@@ -671,22 +685,25 @@ def run() -> dict:
         report["reachable_backends"] = reached
         checks["backends_unreachable_from_siblings_and_host"] = not reached
 
-        # #323 advisory F1: on native Linux the host routes straight to a bridge address, so the OTLP hop
-        # (which has no masking in front of it) must authenticate. Positive control first: the same probe,
-        # with the token, is accepted from the host, so a refusal below is the listener refusing and not the
-        # probe failing to connect. Then the same probe without it (and with a wrong one) must be refused,
-        # from the host and from a sibling.
+        # On native Linux the host routes straight to a bridge address, so the OTLP hop must authenticate.
+        # The producer credential must fail at this protected hop, while the dedicated hop credential must
+        # pass. This proves the producer cannot bypass the masking collector.
         hop_url = f"http://{hop_ip}:4318/v1/logs"
-        token_hop = values["otel_ingest_token"]
         hop = {
-            "host_with_token": post_from("host", image, hop_url, token_hop),
+            "host_with_producer_token": post_from(
+                "host", image, hop_url, values["otel_ingest_token"]
+            ),
+            "host_with_hop_token": post_from(
+                "host", image, hop_url, values["otel_hop_token"]
+            ),
             "host_no_token": post_from("host", image, hop_url, None),
             "host_wrong_token": post_from("host", image, hop_url, "x" * 64),
             "sibling_no_token": post_from(other, image, hop_url, None),
         }
         report["hop_probe_status"] = hop
         replay.docker("network", "rm", other, check=False)
-        checks["hop_probe_positive_control_host"] = hop["host_with_token"] == 200
+        checks["hop_rejects_producer_token"] = hop["host_with_producer_token"] == 401
+        checks["hop_accepts_dedicated_hop_token"] = hop["host_with_hop_token"] == 200
         checks["hop_refuses_unauthenticated_host_and_sibling"] = (
             hop["host_no_token"] in (401, 403)
             and hop["host_wrong_token"] in (401, 403)
@@ -807,7 +824,7 @@ def run() -> dict:
 
         # An existing database takes the rotated passwords on the next start.
         rotated = fresh_values()
-        write_secrets(secret_dir, {**values, **{k: rotated[k] for k in NAMES[1:]}})
+        write_secrets(secret_dir, {**values, **{k: rotated[k] for k in NAMES[2:]}})
         compose(project, stack, env, "restart", "lgtm")
         checks["lgtm_ready_after_rotation"] = wait_lgtm(lgtm)
         grafana = host_port(project, stack, env, 3000)

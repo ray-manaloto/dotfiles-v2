@@ -43,6 +43,7 @@ import mask_cases  # noqa: E402
 
 MARKER = mask_cases.MARKER
 TOKEN = "replay" + "-ingest-" + "token-not-real"
+HOP_TOKEN = "replay" + "-hop-" + "token-not-real"
 VARIANTS = ("j", "p")
 probe = mask_cases.probe
 
@@ -172,6 +173,8 @@ def post(port: int, path: str, body: bytes, *, token: str | None = TOKEN) -> int
 
 
 def docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    if args and args[0] == "run":
+        args = ("run", "-e", "container=docker", *args[1:])
     return subprocess.run(
         ["docker", *args], capture_output=True, text=True, check=check
     )
@@ -381,6 +384,15 @@ def token_file(directory: Path) -> Path:
     return path
 
 
+def hop_token_file(directory: Path) -> Path:
+    """Write the distinct synthetic downstream credential as a read-only secret file."""
+    path = directory / "otel_hop_token"
+    path.unlink(missing_ok=True)
+    path.write_text(HOP_TOKEN, encoding="utf-8")
+    path.chmod(0o444)
+    return path
+
+
 def start_collector(tag: str, role: str, config: Path, *extra: str) -> None:
     docker(
         "run",
@@ -416,8 +428,12 @@ def run(config: Path = CONFIG) -> dict:
             FIXTURES / "sink-config.yaml",
             "--network-alias",
             "lgtm",
+            "-p",
+            "127.0.0.1::4318",
             "-v",
             f"{out_dir}:/out",
+            "-v",
+            f"{hop_token_file(work)}:/run/secrets/otel_hop_token:ro",
         )
         start_collector(
             tag,
@@ -429,6 +445,8 @@ def run(config: Path = CONFIG) -> dict:
             "127.0.0.1::4318",
             "-v",
             f"{token_file(work)}:/run/secrets/otel_ingest_token:ro",
+            "-v",
+            f"{work / 'otel_hop_token'}:/run/secrets/otel_hop_token:ro",
         )
         start_collector(
             tag,
@@ -441,6 +459,18 @@ def run(config: Path = CONFIG) -> dict:
         )
         port = published_port(f"{tag}-front", 4318)
         client_port = published_port(f"{tag}-client", 4318)
+        sink_port = published_port(f"{tag}-sink", 4318)
+        if not sink_port:
+            raise RuntimeError("downstream auth fixture did not publish its probe port")
+        wait_ready(sink_port, HOP_TOKEN)
+        producer_at_hop = post(sink_port, "/v1/logs", b'{"resourceLogs":[]}')
+        hop_at_hop = post(
+            sink_port, "/v1/logs", b'{"resourceLogs":[]}', token=HOP_TOKEN
+        )
+        report["hop_auth_status"] = {
+            "producer_token": producer_at_hop,
+            "hop_token": hop_at_hop,
+        }
         wait_ready(port, TOKEN)
         wait_ready(client_port, None)
 
@@ -529,6 +559,8 @@ def run(config: Path = CONFIG) -> dict:
             ),
             "no_token_rejected": rejections["no_token"] == 401,
             "wrong_token_rejected": rejections["wrong_token"] == 401,
+            "producer_token_rejected_by_hop": producer_at_hop == 401,
+            "hop_token_accepted_by_hop": hop_at_hop == 200,
             "malformed_rejected": rejections["malformed"] == 400,
             "oversized_rejected": rejections["oversized"] in (400, 413),
         }

@@ -17,7 +17,11 @@ from pathlib import Path
 
 import pytest
 
-from pc_hub.config import OCCUPIED_PC_PORTS, validate_pc_hub_repo
+from pc_hub.config import (
+    LIVE_TELEMETRY_CONTAINERS,
+    OCCUPIED_PC_PORTS,
+    validate_pc_hub_repo,
+)
 
 DOCKER_FIXTURES = os.environ.get("PC_HUB_DOCKER_FIXTURES") == "1"
 needs_docker = pytest.mark.skipif(
@@ -41,6 +45,71 @@ SERVE_FRONT_DOOR = json.dumps(
         },
     }
 )
+
+
+def test_telemetry_guard_requires_four_distinct_named_credentials(
+    tmp_path: Path,
+) -> None:
+    guard = PC_HUB_DIR / "lgtm" / "guard.sh"
+    values = {
+        "otel_ingest_token": "fixture" + "-producer-" + "a1" * 20,
+        "otel_hop_token": "fixture" + "-hop-" + "b2" * 20,
+        "grafana_admin_password": "fixture" + "-admin-" + "c3" * 12,
+        "grafana_viewer_password": "fixture" + "-viewer-" + "d4" * 12,
+    }
+
+    def write_files(contents: dict[str, str]) -> list[Path]:
+        paths = []
+        for name, value in contents.items():
+            path = tmp_path / name
+            path.write_text(value, encoding="utf-8")
+            paths.append(path)
+        return paths
+
+    paths = write_files(values)
+    good = subprocess.run(
+        ["/bin/sh", str(guard), *(str(path) for path in paths)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert good.returncode == 0, good.stderr
+
+    same_token = dict(values, otel_hop_token=values["otel_ingest_token"])
+    duplicate = subprocess.run(
+        ["/bin/sh", str(guard), *(str(path) for path in write_files(same_token))],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert duplicate.returncode == 64
+    assert "reuses another secret's value" in duplicate.stderr
+
+    missing_hop = dict(values)
+    missing_hop.pop("otel_hop_token")
+    missing_paths = write_files(missing_hop)
+    missing_paths.append(tmp_path / "absent" / "otel_hop_token")
+    missing = subprocess.run(
+        ["/bin/sh", str(guard), *(str(path) for path in missing_paths)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert missing.returncode == 64
+    assert "otel_hop_token is missing or unreadable" in missing.stderr
+    for result in (good, duplicate, missing):
+        assert not any(
+            value in result.stdout + result.stderr for value in values.values()
+        )
+
+    wrong_count = subprocess.run(
+        ["/bin/sh", str(guard), *(str(path) for path in paths[:-1])],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert wrong_count.returncode == 64
+    assert "expected exactly four secret files" in wrong_count.stderr
 
 
 def _stub(path: Path, body: str) -> Path:
@@ -420,6 +489,106 @@ def test_doctor_rejects_offline_combined_with_expect(tmp_path: Path) -> None:
         check=False,
     )
     assert res.returncode == 2, res.stdout + res.stderr
+
+
+def test_live_doctor_rejects_equal_or_missing_hop_credential_without_echoing_values(
+    tmp_path: Path,
+) -> None:
+    doctor = (HUB_TASKS_DIR / "doctor").read_text(encoding="utf-8")
+    remote = doctor.split("python3 - <<'PY'\n", 1)[1].split("\nPY\nREMOTE_DOC", 1)[0]
+    home = tmp_path / "home"
+    secret_dir = home / ".local/state/pc-hub/telemetry-secrets"
+    secret_dir.mkdir(parents=True)
+    producer = "fixture" + "-producer-" + "e5" * 20
+    producer_path = secret_dir / "otel_ingest_token"
+    hop_path = secret_dir / "otel_hop_token"
+    producer_path.write_text(producer, encoding="utf-8")
+    hop_path.write_text(producer, encoding="utf-8")
+
+    mounts = {
+        "pc-hub-otelcol": [
+            {
+                "Destination": "/run/secrets/otel_ingest_token",
+                "Source": str(producer_path),
+                "Type": "bind",
+                "RW": False,
+            }
+        ],
+        "pc-hub-lgtm": [
+            {
+                "Destination": "/run/pc-hub-secrets/otel_hop_token",
+                "Source": str(hop_path),
+                "Type": "bind",
+                "RW": False,
+            }
+        ],
+    }
+    mount_data = tmp_path / "mounts.json"
+    mount_data.write_text(json.dumps(mounts), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+allowed = json.loads(os.environ["PC_HUB_TELEMETRY_ALLOWED"])
+mounts = json.load(open(os.environ["DOCKER_MOUNTS_FIXTURE"], encoding="utf-8"))
+if args[0] == "ps":
+    for name, image in allowed.items():
+        print(f"{name}\\t{image}")
+elif args[0] == "port":
+    print("4318/tcp -> 127.0.0.1:14318")
+elif args[0] == "inspect":
+    print(json.dumps([{"Mounts": mounts.get(args[-1], [])}]))
+elif args[0] in ("image", "network"):
+    print("[]")
+""",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    tailscale = bin_dir / "tailscale"
+    tailscale.write_text(
+        '#!/bin/sh\ncase "$1" in\n'
+        'serve) printf \'%s\\n\' \'{"TCP":{"443":{"HTTPS":true}},"Web":{"pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8880"}}}}}\' ;;\n'
+        "funnel) printf '%s\\n' '{}' ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    tailscale.chmod(0o755)
+    ss = bin_dir / "ss"
+    ss.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    ss.chmod(0o755)
+
+    def run_remote() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-c", remote],
+            env={
+                "HOME": str(home),
+                "PATH": f"{bin_dir}:{Path(sys.executable).parent}:{SAFE_PATH}",
+                "DOCKER_MOUNTS_FIXTURE": str(mount_data),
+                "PC_HUB_TELEMETRY_ALLOWED": json.dumps(LIVE_TELEMETRY_CONTAINERS),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    result = run_remote()
+    assert result.returncode == 0, result.stderr
+    assert (
+        "LGTM hop credential must differ from the producer credential" in result.stdout
+    )
+    assert producer not in result.stdout + result.stderr
+
+    hop_path.unlink()
+    missing = run_remote()
+    assert missing.returncode == 0, missing.stderr
+    assert "LGTM hop credential file is missing or unreadable" in missing.stdout
+    assert producer not in missing.stdout + missing.stderr
 
 
 # --- blocker 5: hub:status uses the parsed Serve allowlist -----------------------------------------

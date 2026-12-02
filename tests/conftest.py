@@ -28,7 +28,9 @@ _REAL_CACHE = os.environ.get("MISE_CACHE_DIR") or str(
 )
 
 
-def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit", "node")) -> list[str]:
+def _real_tool_dirs(
+    tools: tuple[str, ...] = ("shipkit", "node", "docker"),
+) -> list[str]:
     """Real install bin dirs for mise-managed tools the tests run by name.
 
     Under `mise run` these dirs come first on PATH; under plain hk they do not, and the mise shim

@@ -30,7 +30,7 @@ lib_dir="${repo_root}/unix/home/.config/mise/lib"
 if [[ ${dry_run} == "true" ]]; then
 	printf 'DRY-RUN hub:telemetry host=%s mode=%s caddy_port=%s\n' "${host}" "${mode}" "${caddy_port}"
 	if [[ ${mode} == "b2" ]]; then
-		printf '  1. Read the ingest token, Grafana admin and Viewer passwords from Doppler (config pc) via fnox on %s into 0400 files; refused if any is missing, a placeholder, default or < 32 chars\n' "${host}"
+		printf '  1. Read distinct ingest and hop tokens and Grafana admin and Viewer passwords from Doppler (config pc) via fnox on %s into 0400 files; refused if any is missing, a placeholder, default or < 32 chars\n' "${host}"
 		printf '  2. docker compose up -d lgtm (otel-lgtm 0.41.2) and wait until Grafana health answers\n'
 		printf '  3. docker compose up -d otelcol telemetry-gate (otelcol-contrib 0.166.0) and wait until the ingest gate answers 401 without a token\n'
 		printf '  4. Swap the active Caddyfile to the B2 variant, restart ONLY pc-hub-caddy, and verify the active routes; any failure restores B1 automatically\n'
@@ -67,21 +67,21 @@ fi
 # Telemetry B2 credentials (#285, owner decision D7) come from Doppler (project dotfiles, config pc), read on
 # pc through fnox's read-only service token and written as 0400 files in a 0700 directory. This is the ONE
 # sanctioned `fnox exec` consumer (agent rules deny it elsewhere): `fnox proxy run` hands the child
-# placeholders only, which is right for HTTP headers and wrong for writing files. The child reads the three
+# placeholders only, which is right for HTTP headers and wrong for writing files. The child reads the four
 # PC_HUB_* names from its environment (never argv), prints nothing, runs without `set -x`, and first unsets
 # every other inherited variable, so no other exec secret outlives its first line. They never enter
 # `.env`, compose, `docker inspect`, a command line or this Mac. An unreadable, empty or short value stops
 # hub:telemetry here; the compose `telemetry-guard` service repeats the check (default values, unsafe
 # characters, reuse) so a direct `docker compose --profile telemetry up` fails closed too.
-# The strict `hub-telemetry` profile (config.pc.toml) with --no-defaults keeps the fnox Doppler batch to these three
+# The strict `hub-telemetry` profile (config.pc.toml) with --no-defaults keeps the fnox Doppler batch to these four
 # names: fnox fetches every secret of a provider in one request, and one shared key absent from config pc would
-# otherwise fail the whole batch and leave all three unset.
+# otherwise fail the whole batch and leave all four unset.
 secrets_dir="${state_dir}/telemetry-secrets"
 # shellcheck disable=SC2016 # the script is expanded on pc, not here
 printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secrets_dir}" \
-	'for v in $(compgen -e); do case "${v}" in PATH|HOME|SECRETS_DIR|PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD|PC_HUB_GRAFANA_VIEWER_PASSWORD) ;; *) unset "${v}" 2>/dev/null || true ;; esac; done
+	'for v in $(compgen -e); do case "${v}" in PATH|HOME|SECRETS_DIR|PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_OTEL_HOP_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD|PC_HUB_GRAFANA_VIEWER_PASSWORD) ;; *) unset "${v}" 2>/dev/null || true ;; esac; done
 		umask 077; mkdir -p "${SECRETS_DIR}"; chmod 0700 "${SECRETS_DIR}"
-		pairs="otel_ingest_token/PC_HUB_OTEL_INGEST_TOKEN grafana_admin_password/PC_HUB_GRAFANA_ADMIN_PASSWORD grafana_viewer_password/PC_HUB_GRAFANA_VIEWER_PASSWORD"
+		pairs="otel_ingest_token/PC_HUB_OTEL_INGEST_TOKEN otel_hop_token/PC_HUB_OTEL_HOP_TOKEN grafana_admin_password/PC_HUB_GRAFANA_ADMIN_PASSWORD grafana_viewer_password/PC_HUB_GRAFANA_VIEWER_PASSWORD"
 		for pair in ${pairs}; do
 			key="${pair##*/}"; value="${!key-}"
 			if [[ -z ${value} ]]; then why="is unset or empty (Doppler config pc has no such name, or the fnox fetch failed)"
@@ -90,6 +90,9 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 			else why=""; fi
 			if [[ -n ${why} ]]; then echo "hub:telemetry: refusing B2: ${key} ${why}" >&2; exit 1; fi
 		done
+		if [[ ${PC_HUB_OTEL_HOP_TOKEN} == "${PC_HUB_OTEL_INGEST_TOKEN}" ]]; then
+			echo "hub:telemetry: refusing B2: ingest and hop tokens must differ" >&2; exit 1
+		fi
 		for pair in ${pairs}; do
 			file="${pair%%/*}"; key="${pair##*/}"; value="${!key-}"
 			# Rewrite in place: a bind-mounted file keeps its inode, so a restarted container sees the rotated value.
