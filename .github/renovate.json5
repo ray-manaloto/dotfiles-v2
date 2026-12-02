@@ -185,7 +185,7 @@
   packageRules: [
     {
       description: "LLVM tarball bumps need the LLVM_SHA256_* ARGs edited by hand: open the PR, never group or automerge it",
-      matchPackageNames: ["llvm"],
+      matchDepNames: ["llvm"],
       groupName: null,
       automerge: false,
     },

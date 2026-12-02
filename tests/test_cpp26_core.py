@@ -2157,3 +2157,74 @@ def test_apt_snapshot_age_warns_only_past_seven_days(tmp_path: Path) -> None:
     )
     path.write_text('APT::Snapshot "20261125T000000Z";\n', encoding="utf-8")
     assert "in the future" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]
+
+
+def _llvm_ldd_guard_script(root: Path) -> str:
+    """Return the Dockerfile's LLVM ldd guard RUN body, retargeted at a scratch root."""
+    text = (REPO_ROOT / "docker" / "ubuntu" / "Dockerfile").read_text(encoding="utf-8")
+    marker = "# Verify every dynamic ELF binary and shared library"
+    start = text.index(marker)
+    run = text.index("RUN ", start)
+    end = text.index("\n\n", run)
+    body = text[run + len("RUN ") : end].replace("\\\n", " ")
+    return body.replace("/usr/lib/llvm-23", f"{root}/llvm").replace("/tmp/", f"{root}/")
+
+
+def _run_llvm_ldd_guard(
+    tmp_path: Path, *, elfs: dict[str, bytes], ldd_out: str
+) -> subprocess.CompletedProcess[str]:
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    for name, script in {
+        "ldconfig": "exit 0",
+        "readelf": "echo '  DYNAMIC        0x0000'",
+        "ldd": f"printf '%s\\n' {json.dumps(ldd_out)}",
+    }.items():
+        stub = stubs / name
+        stub.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    for rel, data in elfs.items():
+        path = tmp_path / "llvm" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (tmp_path / "llvm" / "bin").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "llvm" / "lib").mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"}
+    return subprocess.run(
+        ["bash", "-o", "pipefail", "-c", _llvm_ldd_guard_script(tmp_path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+_ELF = b"\x7fELF" + b"\0" * 16
+
+
+def test_llvm_ldd_guard_passes_when_all_libraries_resolve(tmp_path: Path) -> None:
+    proc = _run_llvm_ldd_guard(
+        tmp_path,
+        elfs={"bin/clang": _ELF, "lib/libLLVM.so.23": _ELF},
+        ldd_out="\tlibc.so.6 => /lib/libc.so.6",
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_llvm_ldd_guard_fails_on_unresolved_library(tmp_path: Path) -> None:
+    proc = _run_llvm_ldd_guard(
+        tmp_path, elfs={"bin/lldb": _ELF}, ldd_out="\tlibncurses.so.6 => not found"
+    )
+    assert proc.returncode != 0
+    assert "unresolved shared libraries in the LLVM tarball" in proc.stderr
+    assert "libncurses.so.6" in proc.stderr
+
+
+def test_llvm_ldd_guard_fails_when_no_dynamic_elf_found(tmp_path: Path) -> None:
+    proc = _run_llvm_ldd_guard(
+        tmp_path,
+        elfs={"bin/notes.txt": b"text"},
+        ldd_out="\tlibc.so.6 => /lib/libc.so.6",
+    )
+    assert proc.returncode != 0
+    assert "no dynamic ELF files found" in proc.stderr

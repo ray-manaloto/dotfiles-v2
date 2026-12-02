@@ -128,7 +128,7 @@ RUN ldconfig \
         case "$phdrs" in *DYNAMIC*) ;; *) continue ;; esac; \
         checked=$((checked + 1)); \
         out="$(ldd "$f" 2>&1)" || { echo "ldd failed on $f: $out" >&2; exit 1; }; \
-        printf '%s\n' "$out" | awk -v f="$f" '/not found/ { print f ": " $0 }' >> /tmp/llvm-missing; \
+        printf '%s\n' "$out" | awk -v f="$f" '/not found/ { print f ": " $0 }' >> /tmp/llvm-missing || { echo "awk failed on $f" >&2; exit 1; }; \
     done < /tmp/llvm-files \
     && rm -f /tmp/llvm-files \
     && if [ "$checked" -eq 0 ]; then echo "no dynamic ELF files found under /usr/lib/llvm-23" >&2; exit 1; fi \
