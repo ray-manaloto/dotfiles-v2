@@ -34,11 +34,11 @@ def test_sync_updates_claude_marketplaces_then_each_installed_plugin(
 
     monkeypatch.setattr(lib, "_run", run)
     monkeypatch.setattr(
-        lib, "claude_state", lambda _c: ({"a@m", "b@m", "outside@m"}, {"m"})
+        lib, "claude_state", lambda _c: ({"a@m", "b@m", "outside@m"}, {"m", "personal"})
     )
     log = lib._update_claude({"plugins": ["a@m", "b@m", "absent@m"]}, {}, "claude")
     assert calls == [
-        "plugin marketplace update",
+        "plugin marketplace update m",
         "plugin update a@m --scope user",
         "plugin update b@m --scope user",
     ]
@@ -195,3 +195,17 @@ def test_parity_survives_wrong_shaped_native_settings(tmp_path) -> None:
     assert doc._native_manifest_parity_errors({}, tmp_path)
     (tmp_path / "assets/codex/config-common.toml").write_text("[plugins]\nfoo = true\n")
     assert doc._native_manifest_parity_errors({}, tmp_path)
+
+
+def test_parity_reports_malformed_marketplace_entry(tmp_path) -> None:
+    doc = _doctor()
+    (tmp_path / "assets/claude").mkdir(parents=True)
+    (tmp_path / "assets/codex").mkdir(parents=True)
+    (tmp_path / "assets/claude/settings-common.json").write_text(
+        '{"extraKnownMarketplaces": {"m": {"source": "github"}}}'
+    )
+    (tmp_path / "assets/codex/config-common.toml").write_text("")
+    errs = doc._native_manifest_parity_errors(
+        {"claude": {"marketplaces": {"m": "o/r"}}}, tmp_path
+    )
+    assert any("extraKnownMarketplaces.m" in e for e in errs)

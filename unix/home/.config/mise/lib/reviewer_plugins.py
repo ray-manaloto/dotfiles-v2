@@ -726,13 +726,22 @@ def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
 
 
 def _update_claude(spec: dict, host: dict, claude: str) -> list[str]:
-    """D33: refresh every marketplace, then update each declared plugin that is installed."""
-    rc, out = _run([claude, "plugin", "marketplace", "update"], timeout=600)
-    log = [_result("claude marketplace update", rc, out)]
+    """D33: refresh each declared marketplace, then update each declared plugin that is installed.
+
+    Only manifest-declared marketplaces are refreshed, so a user's personal marketplace cannot
+    fail the bootstrap.
+    """
     try:
-        installed, _mps = claude_state(claude)
+        installed, mps = claude_state(claude)
     except StateError as exc:
-        return [*log, f"{FAIL}claude plugin update: cannot read state: {exc}"]
+        return [f"{FAIL}claude plugin update: cannot read state: {exc}"]
+    declared = set(spec.get("marketplaces") or {}) | {
+        str(p).rpartition("@")[2] for p in spec.get("plugins", [])
+    }
+    log: list[str] = []
+    for name in sorted(declared & set(mps)):
+        rc, out = _run([claude, "plugin", "marketplace", "update", name], timeout=600)
+        log.append(_result(f"claude marketplace update {name}", rc, out))
     for pid in spec.get("plugins", []):
         if pid in installed and _applies(spec, pid, host):
             rc, out = _run([claude, "plugin", "update", pid, "--scope", "user"])

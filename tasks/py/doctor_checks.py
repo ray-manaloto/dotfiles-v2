@@ -5511,6 +5511,12 @@ def _native_manifest_parity_errors(manifest: dict, mise_dir: Path) -> list[str]:
         for p in sorted(enabled - set(spec.get("plugins", [])))
     ]
     known = claude.get("extraKnownMarketplaces") or {}
+    for name, entry in known.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("source"), dict):
+            return [
+                f"reviewer-plugins: settings-common.json extraKnownMarketplaces.{name} "
+                "must be an object with an object source"
+            ]
     for name, src in (spec.get("marketplaces") or {}).items():
         entry = known.get(name) or {}
         repo = ((entry.get("source") or {}) if isinstance(entry, dict) else {}).get(
