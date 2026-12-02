@@ -91,8 +91,8 @@ def decide(
         return emit_event, True
     return (
         emit_event,
-        sha != triggered,
-    )  # a failed trigger is retried by the next 5-minute check
+        sha != triggered or emit_event,
+    )  # a newly observed sha (even a rollback to an old one) or a failed trigger is retried by the next 5-minute check
 
 
 def write_state(path: Path, state: dict) -> None:
@@ -112,6 +112,7 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
             1 if mode == "force" else 0
         )  # an on-demand request must not report success unserved
     event = None
+    rc = 0
     try:
         sha = remote_sha(root, ref)
         state_path = edir / "sync-watch.json"
@@ -140,7 +141,6 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
                 write_state(state_path, state)
             except OSError as exc:
                 sys.stderr.write(f"sync:watch: could not record the event: {exc}\n")
-        rc = 0
         if trigger:
             lockstep = str(root / "tasks/py/lockstep_sync.py")
             done = subprocess.run(

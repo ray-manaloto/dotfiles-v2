@@ -23,6 +23,14 @@ A, B = "a" * 40, "b" * 40
     ("sha", "seen", "triggered", "good", "mode", "expected"),
     [
         (B, A, A, A, "event", (True, True)),  # main moved, not yet synced
+        (
+            A,
+            B,
+            A,
+            B,
+            "event",
+            (True, True),
+        ),  # rolled back to an old, already-triggered sha
         (B, B, B, A, "event", (False, False)),  # nothing new since the last check
         (B, B, A, A, "event", (False, True)),  # the last trigger failed: retried
         (
@@ -164,3 +172,16 @@ def test_public_url_rewrites_ssh_origin(tmp_path):
     _git("init", "-q", cwd=repo)
     _git("remote", "add", "origin", "git@github.com:o/r.git", cwd=repo)
     assert sync_watch.public_url(repo) == "https://github.com/o/r.git"
+
+
+def test_event_named_all_runs_global_hooks_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    hooks = tmp_path / "hooks"
+    monkeypatch.setenv("DOTFILES_EVENT_HOOKS_DIR", str(hooks))
+    (hooks / "all.d").mkdir(parents=True)
+    hook = hooks / "all.d" / "10-count"
+    hook.write_text(f'#!/bin/sh\necho x >> "{tmp_path}/count"\n')
+    hook.chmod(0o755)
+    results = event_source.run_hooks(event_source.make_event("all", "s", {}))
+    assert len(results) == 1
+    assert (tmp_path / "count").read_text() == "x\n"

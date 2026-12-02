@@ -98,7 +98,9 @@ def run_hooks(event: dict) -> list[tuple[str, int]]:
         "DOTFILES_EVENT_ID": event["id"],
         "DOTFILES_EVENT_SUBJECT": event["subject"],
     }
-    for sub in (f"{event['type']}.d", "all.d"):
+    for sub in dict.fromkeys(
+        (f"{event['type']}.d", "all.d")
+    ):  # an event named "all" must not run all.d twice
         folder = hooks_root() / sub
         if not folder.is_dir():
             continue
