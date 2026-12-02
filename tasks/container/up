@@ -278,8 +278,14 @@ project_lock_dir=""
 take_project_lock() {
 	[[ -n ${project_repo} ]] || return 0
 	project_lock_dir=".local/state/dotfiles-v2/project-locks/${name}"
-	if ! ssh -o BatchMode=yes "${host}" "mkdir -p .local/state/dotfiles-v2/project-locks && mkdir '${project_lock_dir}'" </dev/null; then
+	local rc=0
+	ssh -o BatchMode=yes "${host}" "mkdir -p .local/state/dotfiles-v2/project-locks && mkdir '${project_lock_dir}'" </dev/null || rc=$?
+	if ((rc == 255)); then
+		echo "container:up: could not reach ${host} over ssh; nothing changed" >&2
+	elif ((rc)); then
 		echo "container:up: another container:up or container:down holds ~/${project_lock_dir} on ${host}; if none is running, remove that folder" >&2
+	fi
+	if ((rc)); then
 		project_lock_dir=""
 		return 1
 	fi
@@ -303,6 +309,16 @@ sync_project_workspace() {
 	"${run[@]}" "${image}" /bin/bash -euo pipefail -c '
 		g() { git -c core.hooksPath=/dev/null "$@"; }
 		if [ -d /workspace/.git ]; then
+			# Phase 2 must read exactly the verified commit: refuse local edits and local mise overrides.
+			if [ "$4" != true ]; then
+				dirty="$(g -C /workspace status --porcelain --untracked-files=all)"
+				local_mise="$(g -C /workspace ls-files --others --ignored --exclude-standard -- "*mise.local.toml" "*mise.*.local.toml" "*.mise.local.toml")"
+				if [ -n "${dirty}${local_mise}" ]; then
+					echo "container:up: the guest /workspace has local changes; commit or discard them inside the guest, or pass --allow-drift:" >&2
+					printf "%s\n" "${dirty}" "${local_mise}" | sed "/^$/d" >&2
+					exit 1
+				fi
+			fi
 			g -C /workspace fetch -q origin "$2"
 			g -C /workspace checkout -q -B "$2" FETCH_HEAD
 		elif [ -n "$(ls -A /workspace)" ]; then
@@ -312,7 +328,7 @@ sync_project_workspace() {
 			g clone -q -b "$2" "$1" /workspace
 		fi
 		[ -z "$3" ] || g -C /workspace checkout -q -B "$2" "$3"
-	' bash "${repo_url}" "${ref}" "${workspace_sha}" </dev/null
+	' bash "${repo_url}" "${ref}" "${workspace_sha}" "${usage_allow_drift:-false}" </dev/null
 }
 
 ensure_project_volumes() {
@@ -522,8 +538,10 @@ up_pc() {
 		project_args=(-v "${name}-project:/project" --label "io.dotfiles-v2.project=${project_repo}")
 	fi
 	local cuda="${usage_cuda:-false}"
-	take_project_lock || return 1
-	trap 'release_project_lock; rm -rf "${profile_tmp_dir:-}"' EXIT
+	if [[ -n ${project_repo} ]]; then
+		take_project_lock || return 1
+		trap 'release_project_lock; rm -rf "${profile_tmp_dir:-}"' EXIT
+	fi
 	existing_snapshot="$(snapshot_container env "DOCKER_HOST=ssh://${host}" docker)" || return 1
 	IFS='|' read -r _ existing_cuda _ <<<"${existing_snapshot}"
 	require_project_owner "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
@@ -562,7 +580,7 @@ up_pc() {
 	rm -f "${iid_tmp}"
 
 	if [[ -n ${project_repo} ]]; then
-		sync_project_workspace "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		# Filled by sync_project_workspace below, only once preflight has passed.
 		project_args+=(-v "${name}-workspace:/workspace")
 	else
 		ssh -o BatchMode=yes "${host}" \
@@ -582,6 +600,9 @@ up_pc() {
 	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		if [[ -n ${project_repo} ]]; then
+			sync_project_workspace "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		fi
 		remove_container_for_recreate "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		DOCKER_HOST="ssh://${host}" docker run -d \
 			--init \
@@ -606,6 +627,9 @@ up_pc() {
 			-v "${name}-tailscale:/home/dev/.local/state/tailscale" \
 			"${want_image}" >/dev/null
 	else
+		if [[ -n ${project_repo} ]]; then
+			sync_project_workspace "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		fi
 		start_existing_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 	fi
 

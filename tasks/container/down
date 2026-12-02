@@ -24,7 +24,12 @@ dcmd=(env "DOCKER_HOST=ssh://${host}" docker)
 
 # The same per-project lock as container:up, so teardown never races a bring-up of this guest.
 lock=".local/state/dotfiles-v2/project-locks/${name}"
-if ! ssh -o BatchMode=yes "${host}" "mkdir -p .local/state/dotfiles-v2/project-locks && mkdir '${lock}'" </dev/null; then
+rc=0
+ssh -o BatchMode=yes "${host}" "mkdir -p .local/state/dotfiles-v2/project-locks && mkdir '${lock}'" </dev/null || rc=$?
+if ((rc == 255)); then
+	echo "container:down: could not reach ${host} over ssh; nothing changed" >&2
+	exit 1
+elif ((rc)); then
 	echo "container:down: another container:up or container:down holds ~/${lock} on ${host}; if none is running, remove that folder" >&2
 	exit 1
 fi

@@ -81,10 +81,10 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
    `mise run container:shell --project ray-manaloto/<repo> 'hk check --all && mise doctor project'`.
 
 4. **An agent builds and tests it.** A headless Claude on subscription auth (never `--bare`) in a git
-   worktree of `/project`:
+   throwaway git worktree of `/project` (a fresh path each attempt, removed afterwards):
 
    ```sh
-   mise run container:shell --project ray-manaloto/<repo> 'git worktree add -q /build/wt-ready HEAD && cd /build/wt-ready && claude -p --model haiku --effort low --no-session-persistence --output-format text "Configure, build and run ctest for this C++26 project with its CMake presets; report PASS or FAIL with the failing step" </dev/null'
+   mise run container:shell --project ray-manaloto/<repo> 'wt="$(mktemp -u /build/wt-ready.XXXXXX)" && git worktree add -q "$wt" HEAD && rc=0 && (cd "$wt" && claude -p --model haiku --effort low --no-session-persistence --output-format text "Configure, build and run ctest for this C++26 project with its CMake presets; report PASS or FAIL with the failing step" </dev/null) || rc=$?; git worktree remove --force "$wt"; exit "$rc"'
    ```
 
 A guest that fails any step is not ready for agents; fix the project or the environment in dotfiles-v2.
