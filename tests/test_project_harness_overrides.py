@@ -605,84 +605,179 @@ def test_round6_names_paths_and_header_args_never_leak(tmp_path: Path) -> None:
 
 # ------------------------------------------------------------------ owner scope
 
+OWNED_URLS = [
+    "https://github.com/ray-manaloto/dotfiles-v2.git",
+    "git@github.com:ray-manaloto/dotfiles-v2.git",
+    "ssh://git@github.com:22/Ray-Manaloto/dotfiles-v2",
+    "https://user@github.com/ray-manaloto/x/",
+]
+FOREIGN_URLS = [
+    "https://github.com/someone-else/repo.git",
+    "git@github.com:someone-else/repo.git",
+    "ssh://git@ssh.github.com:443/someone-else/repo",
+]
 
-def _with_remote(root: Path, url: str | None) -> Path:
+
+def _with_remote(root: Path, *urls: str) -> Path:
     subprocess.run(["git", "init", "-q", str(root)], check=True)
-    if url:
-        subprocess.run(
-            ["git", "-C", str(root), "remote", "add", "origin", url], check=True
-        )
+    for i, url in enumerate(urls):
+        name = "origin" if i == 0 else f"extra{i}"
+        subprocess.run(["git", "-C", str(root), "remote", "add", name, url], check=True)
     return root
 
 
-def _scoped(tmp_path: Path, url: str | None, server: str):
+def _scoped(tmp_path: Path, urls: tuple[str, ...], server: str):
     root = _project(tmp_path, {".mcp.json": {"mcpServers": {server: {}}}})
-    _with_remote(root, url)
+    _with_remote(root, *urls)
     findings, _, warnings = phc.check_project(root)
     return findings, warnings
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        None,
-        "https://github.com/ray-manaloto/dotfiles-v2.git",
-        "git@github.com:ray-manaloto/dotfiles-v2.git",
-        "ssh://git@github.com:22/Ray-Manaloto/dotfiles-v2",
-        "https://user@github.com/ray-manaloto/x/",
-    ],
-)
+@pytest.mark.parametrize("url", [None, *OWNED_URLS])
 def test_owned_checkouts_fail_on_unlisted_and_denied_servers(
     tmp_path: Path, url: str | None
 ) -> None:
     for server in ("brand-new", "claude-flow"):
-        findings, warnings = _scoped(tmp_path / server, url, server)
+        findings, warnings = _scoped(tmp_path / server, (url,) if url else (), server)
         assert _has(findings, "mcp", server), url
         assert warnings == []
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://github.com/someone-else/repo.git",
-        "git@github.com:someone-else/repo.git",
-        "ssh://git@host.example:2222/someone-else/repo",
-    ],
-)
+@pytest.mark.parametrize("url", FOREIGN_URLS)
 def test_foreign_checkouts_warn_but_do_not_fail(tmp_path: Path, url: str) -> None:
-    findings, warnings = _scoped(tmp_path / "u", url, "brand-new")
+    findings, warnings = _scoped(tmp_path / "u", (url,), "brand-new")
     assert findings == []
-    assert _has(warnings, "mcp", "brand-new", "another owner")
-    findings, warnings = _scoped(tmp_path / "d", url, "claude-flow")
+    assert _has(warnings, "mcp", "unlisted", "another owner")
+    findings, warnings = _scoped(tmp_path / "d", (url,), "claude-flow")
     assert findings == []
     assert _has(warnings, "claude-flow", "deny", "denies this server")
 
 
-def test_foreign_checkouts_still_fail_every_non_mcp_rule(tmp_path: Path) -> None:
-    root = _project(tmp_path, {".claude/settings.json": {"disableAllHooks": True}})
-    _with_remote(root, "https://github.com/someone-else/repo")
-    assert _has(_run(root), "safety")
+def test_unlisted_server_names_are_withheld_from_warnings(tmp_path: Path) -> None:
+    secret = "opaque" + "-" + "credential-value"
+    findings, warnings = _scoped(tmp_path, (FOREIGN_URLS[0],), secret)
+    assert findings == []
+    assert warnings and secret not in "\n".join(warnings)
+
+
+@pytest.mark.parametrize("server", ["context7", "exa"])
+def test_foreign_checkouts_still_fail_cli_and_skill_decisions(
+    tmp_path: Path, server: str
+) -> None:
+    root = _project(tmp_path, {".codex/config.toml": f"[mcp_servers.{server}]\n"})
+    _with_remote(root, FOREIGN_URLS[0])
+    findings, _, warnings = phc.check_project(root)
+    assert _has(findings, "mcp", server) and warnings == []
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {".claude/settings.json": {"disableAllHooks": True}},
+        {".codex/config.toml": 'mcp_servers = { a = "scalar" }\n'},
+        {".gemini/config/mcp_config.json": {"mcpServers": {"a": "scalar"}}},
+        {"opencode.json": {"mcp": {"a": ["list"]}}},
+    ],
+)
+def test_foreign_checkouts_still_fail_every_non_policy_rule(
+    tmp_path: Path, files: dict
+) -> None:
+    root = _project(tmp_path, files)
+    _with_remote(root, FOREIGN_URLS[0])
+    findings, _, _ = phc.check_project(root)
+    assert findings
+
+
+@pytest.mark.parametrize(
+    "urls",
+    [
+        (
+            FOREIGN_URLS[0],
+            OWNED_URLS[0],
+        ),  # a fork as origin, the owner's repo as upstream
+        ("https://gitlab.com/someone-else/repo.git",),  # untrusted host
+        ("https://github.com.evil.example/someone-else/repo",),  # lookalike host
+        ("https://github.com/someone%2Delse/repo",),  # encoded owner
+        ("ftp://github.com/someone-else/repo",),  # unsupported scheme
+        ("not a url",),
+    ],
+)
+def test_ambiguous_remote_evidence_stays_strict(
+    tmp_path: Path, urls: tuple[str, ...]
+) -> None:
+    findings, warnings = _scoped(tmp_path, urls, "brand-new")
+    assert _has(findings, "mcp") and warnings == []
+
+
+def test_push_url_and_subdirectory_checkouts_stay_strict(tmp_path: Path) -> None:
+    root = _project(tmp_path, {".mcp.json": {"mcpServers": {"brand-new": {}}}})
+    _with_remote(root, FOREIGN_URLS[0])
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            OWNED_URLS[0],
+        ],
+        check=True,
+    )
+    assert _has(_run(root), "mcp")
+    nested = _project(
+        tmp_path / "ancestor" / "child", {".mcp.json": {"mcpServers": {"x": {}}}}
+    )
+    _with_remote(tmp_path / "ancestor", FOREIGN_URLS[0])
+    assert _has(_run(nested), "mcp"), "a directory that is not the git root is strict"
 
 
 def test_owner_list_is_configurable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    url = "git@github.com:someone-else/repo.git"
-    monkeypatch.setenv(phc.OWNERS_ENV, "Someone-Else, ray-manaloto")
-    findings, warnings = _scoped(tmp_path, url, "brand-new")
+    monkeypatch.setenv(phc.OWNERS_ENV, "Someone-Else, other")
+    findings, warnings = _scoped(tmp_path / "a", (FOREIGN_URLS[1],), "brand-new")
     assert _has(findings, "mcp") and warnings == []
+    findings, warnings = _scoped(tmp_path / "b", (OWNED_URLS[0],), "brand-new")
+    assert findings == [] and _has(warnings, "mcp")
 
 
-def test_unparsable_remote_counts_as_owned() -> None:
-    assert phc.remote_owner("not a url") is None
+@pytest.mark.parametrize("value", ["", " ", ",", " , ,", "bad owner", "a/b"])
+def test_invalid_owner_list_fails_closed_without_echoing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv(phc.OWNERS_ENV, value)
+    findings, warnings = _scoped(tmp_path, (FOREIGN_URLS[0],), "brand-new")
+    assert _has(findings, phc.OWNERS_ENV) and _has(findings, "mcp")
+    assert warnings == []
+    if value.strip(" ,"):
+        assert value not in "\n".join(findings)
+
+
+def test_failed_git_lookup_stays_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _project(tmp_path, {".mcp.json": {"mcpServers": {"brand-new": {}}}})
+    _with_remote(root, FOREIGN_URLS[0])
+    monkeypatch.setattr(phc, "_git_lines", lambda *a, **k: None)
+    assert phc.is_owned(root) is True
+
+
+def test_remote_owner_parsing() -> None:
     assert phc.remote_owner("https://github.com/o/r.git") == "o"
-    assert phc.remote_owner("git@github.com:o/r") == "o"
+    assert phc.remote_owner("git@github.com:O/r") == "o"
+    assert phc.remote_owner("ssh://git@github.com:22/o/r/") == "o"
+    for bad in ("not a url", "https://gitlab.com/o/r", "https://github.com/a%2Fb/r"):
+        assert phc.remote_owner(bad) is None
 
 
-def test_main_prints_warnings_and_exits_zero_for_foreign(
+def test_main_prints_warnings_exits_zero_and_says_so(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = _project(tmp_path, {".mcp.json": {"mcpServers": {"brand-new": {}}}})
-    _with_remote(root, "https://github.com/someone-else/repo")
+    _with_remote(root, FOREIGN_URLS[0])
     assert phc.main(["--root", str(root)]) == 0
-    assert "WARN project-harness" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "WARN project-harness" in out
+    assert "have warnings above" in out and "agree with" not in out

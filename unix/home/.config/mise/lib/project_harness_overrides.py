@@ -48,6 +48,8 @@ except ImportError:  # pragma: no cover - exercised only on old interpreters
     tomllib = None  # type: ignore[assignment]
 
 PREFIX = "project-harness"
+# In another owner's checkout only these policy decisions warn; cli/skill still fail.
+WARN_DECISIONS = frozenset({"unlisted", "deny"})
 LIB_DIR = Path(__file__).resolve().parent
 ASSETS = LIB_DIR.parent / "assets"
 POLICY_PATH = ASSETS / "mcp-policy.json"
@@ -304,6 +306,13 @@ def expect(out: Findings, rel: str, value: Any, kind: type, where: str) -> bool:
     return False
 
 
+def tables_only(out: Findings, rel: str, servers: dict, where: str) -> None:
+    """A server definition that is not a table is a parse failure in every checkout."""
+    for name, spec in servers.items():
+        if not isinstance(spec, dict):
+            out.add(rel, "parse", f"`{where}.{name}` must be a table or object")
+
+
 def decision(
     rules: dict[tuple[str, str, str], str], harness: str, kind: str, name: str
 ) -> str:
@@ -317,20 +326,25 @@ def check_servers(
     harness: str,
     names: list[str],
 ) -> None:
-    for name in sorted(set(names)):
+    for index, name in enumerate(sorted(set(names)), 1):
         verdict = decision(rules, harness, "server", name)
         if verdict != "keep":
+            warn = not out.owned and verdict in WARN_DECISIONS
             note = ""
-            if not out.owned:
+            shown = repr(_safe_name(name))
+            if warn:
                 note = "; warning only because this checkout belongs to another owner"
                 if verdict == "deny":
                     note += " (the dotfiles-v2 policy denies this server)"
+                if verdict == "unlisted":
+                    # An unlisted name is untrusted text that may be a pasted credential.
+                    shown = f"#{index} (name withheld; see the file)"
             out.add(
                 rel,
                 "mcp",
-                f"{harness} server {_safe_name(name)!r} has decision {verdict} in mcp-policy.json; "
+                f"{harness} server {shown} has decision {verdict} in mcp-policy.json; "
                 f"remove it or record an approved decision there{note}",
-                warn=not out.owned,
+                warn=warn,
             )
 
 
@@ -498,10 +512,11 @@ def check_codex(
         return
     servers = _opt(data, "mcp_servers", {})
     if expect(out, rel, servers, dict, "mcp_servers"):
+        tables_only(out, rel, servers, "mcp_servers")
         active = [
             n
             for n, s in servers.items()
-            if not (isinstance(s, dict) and s.get("enabled") is False)
+            if isinstance(s, dict) and s.get("enabled") is not False
         ]
         check_servers(out, rel, rules, "codex", active)
     plugins = _opt(data, "plugins", {})
@@ -549,10 +564,11 @@ def check_agy_mcp(
         return
     servers = _opt(data, "mcpServers", {})
     if expect(out, rel, servers, dict, "mcpServers"):
+        tables_only(out, rel, servers, "mcpServers")
         active = [
             n
             for n, s in servers.items()
-            if not (isinstance(s, dict) and s.get("disabled") is True)
+            if isinstance(s, dict) and s.get("disabled") is not True
         ]
         check_servers(out, rel, rules, "agy", active)
 
@@ -575,13 +591,13 @@ def check_opencode(
         if isinstance(nested, dict) and not {"type", "command", "url"} & set(nested):
             del servers["servers"]
             servers.update(nested)
+        tables_only(out, rel, servers, "mcp")
         active = [
             n
             for n, spec in servers.items()
-            if not (
-                isinstance(spec, dict)
-                and (spec.get("disabled") is True or spec.get("enabled") is False)
-            )
+            if isinstance(spec, dict)
+            and spec.get("disabled") is not True
+            and spec.get("enabled") is not False
         ]
         check_servers(out, rel, rules, "opencode", active)
     for key in ("plugins", "plugin"):
@@ -646,58 +662,99 @@ FILES: list[tuple[str, str, str, str]] = [
 
 OWNERS_ENV = "PROJECT_HARNESS_OWNED_OWNERS"
 DEFAULT_OWNERS = ("ray-manaloto",)
+_OWNER_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+TRUSTED_HOSTS = frozenset({"github.com", "www.github.com", "ssh.github.com"})
 
 
-def owned_owners() -> set[str]:
-    """GitHub owners whose checkouts get the strict MCP rule (env comma list overrides)."""
+def owned_owners() -> set[str] | None:
+    """GitHub owners that get the strict MCP rule; None when the env setting is invalid."""
     raw = os.environ.get(OWNERS_ENV)
-    if raw is None or not raw.strip():
+    if raw is None:
         return {o.lower() for o in DEFAULT_OWNERS}
-    return {o.strip().lower() for o in raw.split(",") if o.strip()}
+    names = [o.strip() for o in raw.split(",") if o.strip()]
+    if not names or not all(_OWNER_NAME.match(n) for n in names):
+        return None
+    return {n.lower() for n in names}
 
 
-_REMOTE_OWNER = re.compile(
-    r"^(?:[a-z][a-z0-9+.-]*://(?:[^/@]*@)?[^/:]+(?::\d+)?/|(?:[^/@:]+@)?[^/:]+:/?)"
+_REMOTE = re.compile(
+    r"^(?:(?P<scheme>[a-z][a-z0-9+.-]*)://(?:[^/@]*@)?(?P<host>[^/:@]+)(?::\d+)?/"
+    r"|(?:[^/@:]+@)?(?P<shost>[^/:@]+):/?)"
     r"(?P<owner>[^/]+)/[^/]+?(?:\.git)?/?$",
     re.IGNORECASE,
 )
 
 
 def remote_owner(url: str) -> str | None:
-    """Owner segment of an https, ssh or scp-style git remote URL; None when unparsable."""
-    match = _REMOTE_OWNER.match(url.strip())
-    return match.group("owner").lower() if match else None
+    """Owner of a GitHub https/ssh/scp remote; None when unparsable, untrusted or odd."""
+    match = _REMOTE.match(url.strip())
+    if not match:
+        return None
+    scheme = (match.group("scheme") or "ssh").lower()
+    host = (match.group("host") or match.group("shost") or "").lower()
+    owner = match.group("owner")
+    if scheme not in {"https", "http", "ssh", "git"} or host not in TRUSTED_HOSTS:
+        return None
+    return owner.lower() if _OWNER_NAME.match(owner) else None
+
+
+def _git_lines(root: Path, *args: str) -> list[str] | None:
+    """Output lines of a git command, or None when it failed (never raises)."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as _exc:
+        return None
+    return proc.stdout.splitlines() if proc.returncode == 0 else None
 
 
 def is_owned(root: Path, owners: set[str] | None = None) -> bool:
-    """True for the owner's checkout: an owner-listed remote, or no remote at all.
+    """False only when every remote URL is a GitHub URL of a non-listed owner.
 
-    An unparsable remote counts as owned (fail closed)."""
+    Strict (owned) when there is no remote, when any remote URL, fetch or push, stored or
+    effective, is the owner's or cannot be classified, when git fails, or when the
+    directory is not itself the git top level (it would inherit an ancestor's remote)."""
     owners = owned_owners() if owners is None else owners
-    try:
-        lines = subprocess.run(
-            ["git", "-C", str(root), "remote", "-v"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15,
-        ).stdout.splitlines()
-    except (OSError, subprocess.SubprocessError) as _exc:
+    if not owners:
         return True
-    remotes: dict[str, str] = {}
-    for line in lines:
-        parts = line.split()
-        if len(parts) >= 2 and parts[0] not in remotes:
-            remotes[parts[0]] = parts[1]
-    if not remotes:
+    top = _git_lines(root, "rev-parse", "--show-toplevel")
+    if top is None:
+        return True  # not a repository (or git failed): no remote evidence
+    if not top or os.path.realpath(top[0]) != os.path.realpath(root):
         return True
-    owner = remote_owner(remotes.get("origin") or next(iter(remotes.values())))
-    return owner is None or owner in owners
+    verbose = _git_lines(root, "remote", "-v")
+    stored = _git_lines(root, "config", "--get-regexp", r"^remote\..*\.(push)?url$")
+    if verbose is None:
+        return True
+    urls = [parts[1] for parts in (ln.split() for ln in verbose) if len(parts) >= 2]
+    urls += [
+        parts[1]
+        for parts in (ln.split(None, 1) for ln in stored or [])
+        if len(parts) == 2
+    ]
+    if not urls:
+        return True
+    return any(
+        (remote_owner(u) or "") in owners or remote_owner(u) is None for u in urls
+    )
 
 
 def check_project(root: Path) -> tuple[list[str], list[str], list[str]]:
     """Return (findings, scanned relative paths, warnings)."""
-    out = Findings(owned=is_owned(root))
+    owners = owned_owners()
+    out = Findings(owned=is_owned(root, owners))
+    if owners is None:
+        out.add(
+            "-",
+            "environment",
+            f"{OWNERS_ENV} holds no valid GitHub owner names; unset it or list owners",
+        )
     present = [spec for spec in FILES if (root / spec[0]).is_file()]
     real_root = os.path.realpath(root)
     if not present:
@@ -801,7 +858,11 @@ def main(argv: list[str] | None = None) -> int:
     if findings:
         sys.stderr.write("\n".join(findings) + "\n")
         return 1
-    if scanned:
+    if scanned and warnings:
+        sys.stdout.write(
+            f"{PREFIX}: {', '.join(scanned)} have warnings above (another owner's checkout); no failures\n"
+        )
+    elif scanned:
         sys.stdout.write(
             f"{PREFIX}: {', '.join(scanned)} agree with the dotfiles-v2 global baseline\n"
         )
