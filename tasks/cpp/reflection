@@ -7,8 +7,9 @@ tool="packslip:github.com/ray-manaloto/toolchains/clang-p2996"
 export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_OFFLINE=1
 mise_config_dir="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/mise}"
 managed_config="${mise_config_dir}/config.clang-p2996.toml"
-config=(mise -C "${HOME}" -E clang-p2996)
-if ! version="$("${config[@]}" config get --file "${managed_config}" 'tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996".version')"; then
+# Select only this global profile and evaluate it outside any home project.
+# This keeps local overrides from hiding even a correctly installed pin.
+if ! version="$(mise -C / config get --file "${managed_config}" 'tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996".version')"; then
 	echo "clang-p2996: cannot read the managed pin from ${managed_config}" >&2
 	exit 1
 fi
@@ -17,9 +18,8 @@ if [[ -z ${version} || ${version} == '[none]' ]]; then
 	exit 1
 fi
 
-# `mise where tool@version` accepts prefixes. Select the exact installed row
-# instead; its install_path also supports draft artifacts registered by `mise link`.
-if ! installed="$("${config[@]}" ls --installed --json "${tool}")"; then
+# Match the exact installed row because `mise where` also accepts prefixes.
+if ! installed="$(MISE_GLOBAL_CONFIG_FILE="${managed_config}" mise -C / ls --installed --json "${tool}")"; then
 	echo "clang-p2996@${version}: cannot read installed-version metadata" >&2
 	exit 1
 fi
@@ -28,8 +28,7 @@ prefix="$(jq -r --arg pin "${version}" '
   | if length == 1 then .[0] else empty end
 ' <<<"${installed}")"
 if [[ -z ${prefix} ]]; then
-	versions="$(jq -r '[.[] | .version + (if .installed then "" else " (missing)" end)] | join(" ")' <<<"${installed}")"
-	echo "clang-p2996@${version}: exact pinned installation unavailable (installed: ${versions:-none})" >&2
+	echo "clang-p2996@${version}: exact pinned installation unavailable or ambiguous" >&2
 	exit 1
 fi
 cxx="${prefix}/.mise-bins/clang++"
