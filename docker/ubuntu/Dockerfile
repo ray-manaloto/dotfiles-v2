@@ -78,7 +78,7 @@ ENV container=docker \
     MISE_ENV=container \
     MISE_YES=1 \
     MISE_TRUSTED_CONFIG_PATHS=${DOTFILES_V2_ROOT}:/workspace:/home/dev/.config/mise \
-    PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/lib/llvm-23/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/lib/llvm-23/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

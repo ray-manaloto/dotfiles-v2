@@ -27,7 +27,8 @@ if [ -d /usr/lib/llvm-23/bin ]; then
 	_df_prepend_path /usr/lib/llvm-23/bin
 fi
 _df_prepend_path /usr/local/bin
-for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims; do
+# The agent-secrets gh wrapper goes first: it reads the rotating guest GitHub token at each call.
+for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims /home/dev/.config/agent-secrets/bin; do
 	_df_prepend_path "${_df_p}"
 done
 unset _df_p _df_new _df_old
