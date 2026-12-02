@@ -92,6 +92,12 @@ def _build_app() -> cyclopts.App:
     ) -> int:
         """Inspect Codex hooks visible from one cwd, repair plugin hook trust, or list stale sessions."""
         _ = check
+        if repair and stale_sessions:
+            sys.stderr.write(
+                "codex-trust: --repair and --stale-sessions are mutually exclusive; "
+                "--repair already prints the restart list\n"
+            )
+            return 2
         _configure_logging(json_mode=json_out, mutating=repair)
         if stale_sessions:
             resp = list_stale_sessions(cwd=cwd, codex_home=codex_home)
@@ -136,6 +142,12 @@ def _build_app() -> cyclopts.App:
     ) -> int:
         """Run every configured Codex and Claude hook with sample payloads and check its contract."""
         _configure_logging(json_mode=json_out)
+        bad = sorted({h for h in harness or [] if h not in ("codex", "claude")})
+        if bad:
+            sys.stderr.write(
+                f"codex-trust: unknown harness {bad}; use codex or claude\n"
+            )
+            return 2
         resp = probe_hooks(
             harnesses=tuple(harness) if harness else ("codex", "claude"),
             codex_home=codex_home,

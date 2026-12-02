@@ -25,6 +25,26 @@ started earlier fail their hooks until restarted.
 - `--repair` re-trusts plugin hooks, prunes orphans and prunes benign legacy
   baselines, then prints the restart list. Run it on the live host only.
 
+## Probe and restart-list guarantees
+
+- Plugin hook drift: `--repair` accepts the installed bundle hash as-is, so confirm the
+  bundle is the pinned, reviewed version first (`codex:plugin-update <plugin>` prints the
+  hook-surface diff). `--repair` and `--stale-sessions` are mutually exclusive.
+- Probe launch mirrors the harness: Codex hooks run under `$SHELL -lc` (fallback `/bin/sh`),
+  Claude hooks under `/bin/sh -c`, in a per-hook scratch directory with
+  `CLAUDE_PROJECT_DIR`, `CODEX_HOME` and `CLAUDE_CONFIG_DIR` set explicitly.
+- Hook environments drop Codex's non-inheritable variables and any name containing
+  KEY, SECRET, TOKEN, PASSWORD or CREDENTIAL (and `FNOX_*`, `DOPPLER_*`).
+- Probe errors and JSON never echo hook stdout, stderr or command text.
+- Incomplete `hooks/list` discovery, malformed Claude settings, an unknown `--harness` and
+  an explicit invalid `CODEX_HOME` all fail closed. Claude `disableAllHooks` and
+  `allowManagedHooksOnly`, non-command Codex handlers, and matchers that select no sample
+  tool are reported as unprobed.
+- The restart cutoff is stored per Codex home, only moves forward, is recorded before optional
+  post-processing, and is not advanced by an identical `plugin-update` reapply. A failed `ps`
+  or an unreadable marker is an error, not an empty list. Stale sessions list only the
+  current user's Codex processes (home provenance is not visible to `ps`), with no argv.
+
 ## Live probe
 
 `codex:hook-probe` covers every Codex hook (from the `hooks/list` RPC, including

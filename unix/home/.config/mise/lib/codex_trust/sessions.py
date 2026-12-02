@@ -11,6 +11,7 @@ that started before that moment.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
@@ -29,6 +30,11 @@ from dotfiles_py.logging import get_logger
 _LOG = get_logger(__name__)
 
 PsRunner = Callable[[], str]
+
+
+class SessionScanError(RuntimeError):
+    """The stale-session scan could not complete (ps failed or the cutoff marker is invalid)."""
+
 
 _TUI_SUBCOMMANDS = frozenset({"resume", "fork"})
 _EXEC_SUBCOMMANDS = frozenset({"exec", "e"})
@@ -81,11 +87,17 @@ def state_dir() -> Path:
     return base / "codex-trust"
 
 
-def trust_changed_path() -> Path:
-    return state_dir() / "trust-changed-at.json"
+def trust_changed_path(codex_home: Path | None = None) -> Path:
+    """Return the cutoff marker path; each Codex home has its own marker."""
+    if codex_home is None:
+        return state_dir() / "trust-changed-at.json"
+    digest = hashlib.sha256(str(codex_home).encode("utf-8")).hexdigest()[:12]
+    return state_dir() / f"trust-changed-at-{digest}.json"
 
 
-def record_trust_change(reason: str, *, now_ns: int | None = None) -> None:
+def record_trust_change(
+    reason: str, *, now_ns: int | None = None, codex_home: Path | None = None
+) -> None:
     """Persist the moment hook trust changed so running sessions can be flagged stale.
 
     The stored cutoff only moves forward: overlapping trust-changing commands run
@@ -93,11 +105,11 @@ def record_trust_change(reason: str, *, now_ns: int | None = None) -> None:
     so an earlier command finishing last cannot hide sessions from the restart list.
     """
     ns = now_ns if now_ns is not None else time.time_ns()
-    path = trust_changed_path()
+    path = trust_changed_path(codex_home)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.parent / ".trust-changed.lock", "a+", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        stored = read_trust_changed_ns()
+        stored = read_trust_changed_ns(codex_home)
         if stored is not None and stored >= ns:
             return
         payload = {"trust_changed_at_ns": ns, "reason": reason}
@@ -113,14 +125,31 @@ def record_trust_change(reason: str, *, now_ns: int | None = None) -> None:
             raise
 
 
-def read_trust_changed_ns() -> int | None:
-    """Return the recorded trust-change time in epoch ns, or None when never recorded."""
+def read_trust_changed_ns(
+    codex_home: Path | None = None, *, strict: bool = False
+) -> int | None:
+    """Return the recorded trust-change time in epoch ns, or None when never recorded.
+
+    With *strict*, an existing but unreadable or malformed marker raises
+    `SessionScanError` instead of reading as "never recorded".
+    """
+    path = trust_changed_path(codex_home)
     try:
-        data = json.loads(trust_changed_path().read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         value = data.get("trust_changed_at_ns")
-    except OSError, ValueError, AttributeError:
+    except FileNotFoundError:
         return None
-    return value if isinstance(value, int) and value > 0 else None
+    except OSError, ValueError, AttributeError:
+        if strict:
+            raise SessionScanError(
+                f"trust-change marker {path.name} is unreadable"
+            ) from None
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    if strict:
+        raise SessionScanError(f"trust-change marker {path.name} is malformed")
+    return None
 
 
 def iso_local(epoch_ns: int) -> str:
@@ -133,7 +162,7 @@ def iso_local(epoch_ns: int) -> str:
 
 def _default_ps() -> str:
     proc = subprocess.run(
-        ["ps", "-axww", "-o", "pid,ppid,lstart,command"],
+        ["ps", "-xww", "-o", "pid,ppid,lstart,command"],  # own-user processes only
         env={**os.environ, "LC_ALL": "C", "LANG": "C"},
         capture_output=True,
         text=True,
@@ -141,6 +170,8 @@ def _default_ps() -> str:
         timeout=10,
         check=False,
     )
+    if proc.returncode != 0:
+        raise SessionScanError(f"ps exited {proc.returncode}")
     return proc.stdout
 
 
@@ -212,19 +243,23 @@ def find_stale_sessions(
 ) -> list[CodexStaleSession]:
     """List running Codex processes that started before *changed_ns*.
 
-    Returns an empty list when no trust change is recorded or `ps` is unavailable.
+    Returns an empty list when no trust change is recorded; raises `SessionScanError`
+    when `ps` fails, so an incomplete scan is never reported as "no stale sessions".
+    Process home provenance is not visible to `ps`, so every own-user Codex process
+    that predates the change is listed.
     """
     if changed_ns is None:
         return []
     runner = ps_runner or _default_ps
     try:
         output = runner()
+    except SessionScanError:
+        raise
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-        _LOG.warning("stale-session scan skipped: ps failed: %s", exc)
-        return []
+        raise SessionScanError(f"ps failed: {type(exc).__name__}") from exc
     stale: list[CodexStaleSession] = []
     # `ps` lstart has one-second resolution; a process started in the same second is not stale.
-    for pid, started_ns, kind, command in parse_ps(
+    for pid, started_ns, kind, _command in parse_ps(
         output, own_pid=own_pid or os.getpid()
     ):
         if started_ns + 1_000_000_000 <= changed_ns:
@@ -233,7 +268,7 @@ def find_stale_sessions(
                     pid=pid,
                     kind=kind,
                     started_at=iso_local(started_ns),
-                    command=command[:200],
+                    command="codex",  # never expose argv: prompts and config can be inline
                 )
             )
     return sorted(stale, key=lambda s: s.pid)

@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ from codex_trust.rpc import (
 )
 from codex_trust.sessions import (
     PsRunner,
+    SessionScanError,
     find_stale_sessions,
     iso_local,
     read_trust_changed_ns,
@@ -464,15 +465,27 @@ def _with_restart_list(
     changed: bool,
     reason: str,
     ps_runner: PsRunner | None,
+    marker_errors: Sequence[CodexTrustErrorEntry] | None = None,
 ) -> CodexTrustResponse:
     """Record a trust change when *changed*, then attach stale sessions and the restart return."""
+    home = Path(resp.codex_home) if resp.codex_home else None
+    scan_errors: list[CodexTrustErrorEntry] = list(marker_errors or [])
     if changed:
-        try:
-            record_trust_change(reason)
-        except OSError as exc:
-            _LOG.warning("could not record trust change time: %s", exc)
-    changed_ns = read_trust_changed_ns()
-    stale = find_stale_sessions(changed_ns, ps_runner=ps_runner)
+        marker = _record_change(reason, home)
+        if marker is not None:
+            scan_errors.append(marker)
+    stale: list[Any] = []
+    changed_ns: int | None = None
+    try:
+        changed_ns = read_trust_changed_ns(home, strict=True)
+        stale = find_stale_sessions(changed_ns, ps_runner=ps_runner)
+    except SessionScanError as exc:
+        scan_errors.append(
+            CodexTrustErrorEntry(
+                code=CodexTrustErrorCode.ERR_IO_FAILURE,
+                message=f"stale-session scan incomplete: {exc}. Fix: rerun `mise run codex:hook-trust --stale-sessions`",
+            )
+        )
     returns = list(resp.returns)
     if stale:
         returns = [r for r in returns if r.code != CodexTrustReturnCode.RET_NO_CHANGES]
@@ -487,8 +500,22 @@ def _with_restart_list(
             "stale_sessions": stale,
             "trust_changed_at": iso_local(changed_ns) if changed_ns else None,
             "returns": returns,
+            "errors": [*resp.errors, *scan_errors],
+            "rc": 1 if scan_errors else resp.rc,
         }
     )
+
+
+def _record_change(reason: str, home: Path | None) -> CodexTrustErrorEntry | None:
+    """Persist the restart cutoff; return a typed error instead of swallowing a failure."""
+    try:
+        record_trust_change(reason, codex_home=home)
+    except OSError as exc:
+        return CodexTrustErrorEntry(
+            code=CodexTrustErrorCode.ERR_IO_FAILURE,
+            message=f"could not record the trust-change time: {type(exc).__name__}. Fix: check the codex-trust state directory is writable",
+        )
+    return None
 
 
 def _is_repo_managed_user_hook(
@@ -1644,6 +1671,11 @@ def update_plugin(
         # Additive installation preserving old cached version directories
         plugin_cache_dir.mkdir(parents=True, exist_ok=True)
         live_dest = plugin_cache_dir / new_version
+        identical_reapply = (
+            live_dest.is_dir()
+            and old_ref == new_sha
+            and plugin_content_hash(live_dest) == bundle_hash
+        )
         if live_dest.exists():
             # Replace only the target new_version dir if re-applying same version; never delete old_version
             staging_tmp = plugin_cache_dir / f".tmp-{new_version}-{os.getpid()}"
@@ -1703,6 +1735,14 @@ def update_plugin(
                 ],
             )
 
+        # Record the restart cutoff as soon as trust is committed, before optional cleanup
+        # and sync can fail or time out; a no-op reapply changes no effective hooks.
+        marker_err = (
+            None
+            if identical_reapply
+            else _record_change(f"plugin-update {plugin_id}", resolved_home)
+        )
+
         # Clean stale legacy baseline if superseded by trusted_content_hash
         leg = legacy_trust_path(config_path, plugin_id)
         legacy_pruned: list[str] = []
@@ -1758,9 +1798,10 @@ def update_plugin(
         )
         return _with_restart_list(
             updated,
-            changed=True,
-            reason=f"plugin-update {plugin_id}",
+            changed=False,
+            reason="",
             ps_runner=ps_runner,
+            marker_errors=[marker_err] if marker_err else None,
         )
 
 

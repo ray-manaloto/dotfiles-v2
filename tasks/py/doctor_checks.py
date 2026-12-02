@@ -3198,7 +3198,13 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
     home = Path.home()
     if _live_host_skipped():
         return [], _skip_reason("live Codex hook trust not verified")
-    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+    explicit_home = (os.environ.get("CODEX_HOME") or "").strip()
+    codex_home = Path(explicit_home or home / ".codex").expanduser()
+    if explicit_home and not (codex_home / "config.toml").is_file():
+        return [
+            "codex-hook-trust: CODEX_HOME is set but is not a Codex home (no config.toml). "
+            "Fix: unset CODEX_HOME or point it at the Codex home directory"
+        ], ""
     if not (codex_home / "config.toml").is_file():
         return [], "live Codex hook trust not verified: no config.toml"
     if not shutil.which("codex"):
@@ -3234,8 +3240,10 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         )
         if any(k in e.upper() for e in errors for k in repairable):
             errors.append(
-                "fix: run `mise run codex:hook-trust --repair` (plugin hooks only; review changed user hooks in Codex /hooks), "
-                "then restart the Codex sessions it lists (docs/codex-hook-trust.md)"
+                "fix: first confirm the changed plugin bundle matches the pinned, reviewed version "
+                "(`mise run codex:plugin-update <plugin>` shows the hook-surface diff; --repair accepts the installed hash as-is), "
+                "then run `mise run codex:hook-trust --repair` (plugin hooks only; review changed user hooks in Codex /hooks) "
+                "and restart the Codex sessions it lists (docs/codex-hook-trust.md)"
             )
         else:
             errors.append(
@@ -3274,7 +3282,13 @@ def check_codex_hook_probe(repo_root: Path) -> tuple[list[str], str]:
     if _live_host_skipped():
         return [], _skip_reason("live hook runtime not probed")
     home = Path.home()
-    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+    explicit_home = (os.environ.get("CODEX_HOME") or "").strip()
+    codex_home = Path(explicit_home or home / ".codex").expanduser()
+    if explicit_home and not codex_home.is_dir():
+        return [
+            "codex-hook-probe: CODEX_HOME is set but is not a directory. "
+            "Fix: unset CODEX_HOME or point it at the Codex home directory"
+        ], ""
     claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
     has_codex = codex_home.is_dir() and shutil.which("codex") is not None
     has_claude = (claude_home / "settings.json").is_file()

@@ -30,6 +30,11 @@ from dotfiles_py.generated import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _claude_binary_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("codex_trust.probe._claude_installed", lambda: True)
+
+
 def _doctor_module() -> Any:
     spec = importlib.util.spec_from_file_location(
         "doctor_checks_under_test", REPO_ROOT / "tasks" / "py" / "doctor_checks.py"
@@ -220,10 +225,10 @@ def test_list_stale_sessions_reads_state_file(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     now = time.time()
     out = _ps_line(77, 1, now - 3600, "codex --no-daemon")
-    assert read_trust_changed_ns() is None
+    assert read_trust_changed_ns(tmp_path.resolve()) is None
     quiet = list_stale_sessions(codex_home=tmp_path, ps_runner=lambda: out)
     assert quiet.stale_sessions == []
-    record_trust_change("test", now_ns=int(now * 1e9))
+    record_trust_change("test", now_ns=int(now * 1e9), codex_home=tmp_path.resolve())
     resp = list_stale_sessions(codex_home=tmp_path, ps_runner=lambda: out)
     assert [s.pid for s in resp.stale_sessions] == [77]
     assert resp.rc == 0
@@ -347,18 +352,19 @@ def test_repair_records_trust_change_and_lists_restart_pids(
         cwd=tmp_path, codex_home=codex_home, client=client, ps_runner=lambda: ps_out
     )
     assert resp.applied is True and key in resp.repaired_keys
-    assert read_trust_changed_ns() is not None
+    home = codex_home.resolve()
+    assert read_trust_changed_ns(home) is not None
     assert sorted(s.pid for s in resp.stale_sessions) == [501, 502]
     assert any(
         r.code is CodexTrustReturnCode.RET_RESTART_SESSIONS for r in resp.returns
     )
     # A no-op repair must not move the trust-changed timestamp.
-    before = read_trust_changed_ns()
+    before = read_trust_changed_ns(home)
     again = repair_hook_trust(
         cwd=tmp_path, codex_home=codex_home, client=client, ps_runner=lambda: ""
     )
     assert again.applied is False
-    assert read_trust_changed_ns() == before
+    assert read_trust_changed_ns(home) == before
 
 
 # --- review round 1 regressions ------------------------------------------------------------
@@ -487,3 +493,309 @@ def test_record_trust_change_never_moves_cutoff_backwards(
     assert read_trust_changed_ns() == 2_000_000_000_000
     record_trust_change("newer", now_ns=3_000_000_000_000)
     assert read_trust_changed_ns() == 3_000_000_000_000
+
+
+# --- Codex review round (N1-N20, S1-S4) ------------------------------------------------------
+
+
+def _capture_hook(tmp_path: Path, out_name: str = "stdin.json") -> tuple[str, Path]:
+    out = tmp_path / out_name
+    return f"cat > {out}", out
+
+
+def test_probe_payload_uses_wire_event_name_and_required_fields(tmp_path: Path) -> None:
+    cmd, out = _capture_hook(tmp_path)
+    resp = _probe_claude(tmp_path, _one_hook("PreToolUse", cmd, matcher="Bash"))
+    assert resp.rc == 0
+    payload = json.loads(out.read_text())
+    assert payload["hook_event_name"] == "PreToolUse"
+    assert payload["model"] and payload["turn_id"]
+
+
+def test_probe_mcp_matcher_uses_a_matching_tool_name(tmp_path: Path) -> None:
+    cmd, out = _capture_hook(tmp_path)
+    resp = _probe_claude(tmp_path, _one_hook("PreToolUse", cmd, matcher="mcp__.*"))
+    assert resp.rc == 0
+    assert json.loads(out.read_text())["tool_name"].startswith("mcp__")
+
+
+def test_probe_skips_when_matcher_selects_no_sample_tool(tmp_path: Path) -> None:
+    resp = _probe_claude(tmp_path, _one_hook("PreToolUse", "exit 1", matcher="^Nope$"))
+    assert resp.rc == 0 and resp.hooks_probed == 0
+
+
+def test_probe_honours_disable_all_hooks(tmp_path: Path) -> None:
+    home = _claude_home(tmp_path, _one_hook("Stop", "exit 1"))
+    (home / "settings.json").write_text(
+        json.dumps(
+            {
+                "disableAllHooks": True,
+                **json.loads((home / "settings.json").read_text()),
+            }
+        )
+    )
+    resp = probe_hooks(
+        harnesses=("claude",), codex_home=tmp_path / "x", claude_home=home
+    )
+    assert resp.rc == 0 and resp.hooks_probed == 0
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"hooks": []},
+        {"hooks": {"Stop": {"hooks": []}}},
+        {"hooks": {"Stop": ["bad"]}},
+        {"hooks": {"Stop": [{"hooks": "bad"}]}},
+        {"hooks": {"Stop": [{"hooks": ["bad"]}]}},
+        [],
+    ],
+)
+def test_probe_rejects_malformed_claude_settings(tmp_path: Path, settings: Any) -> None:
+    home = tmp_path / "claude"
+    home.mkdir()
+    (home / "settings.json").write_text(json.dumps(settings))
+    resp = probe_hooks(
+        harnesses=("claude",), codex_home=tmp_path / "x", claude_home=home
+    )
+    assert resp.rc == 1
+    assert resp.errors[0].code is ProbeErrorCode.ERR_CONFIG_UNREADABLE
+
+
+def test_probe_codex_discovery_errors_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codex_trust import probe as probe_mod
+
+    class _Client:
+        def __init__(self, codex_home: Path) -> None: ...
+
+        def hooks_list(self, cwd: Path) -> dict[str, Any]:
+            return {
+                "data": [
+                    {"cwd": str(cwd), "hooks": [], "errors": [{"message": "boom"}]}
+                ]
+            }
+
+    monkeypatch.setattr(probe_mod, "CodexAppServerClient", _Client)
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    monkeypatch.setattr(probe_mod.shutil, "which", lambda _n: "/bin/codex")
+    resp = probe_hooks(
+        harnesses=("codex",), codex_home=codex_home, claude_home=tmp_path / "x"
+    )
+    assert resp.rc == 1
+    assert resp.errors[0].code is ProbeErrorCode.ERR_RPC_FAILED
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        '{"hookSpecificOutput": "oops"}',
+        '{"hookSpecificOutput": {}}',
+        '{"decision": "maybe"}',
+        '{"continue": "yes"}',
+        '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": 3}}',
+    ],
+)
+def test_probe_rejects_invalid_event_contract(tmp_path: Path, stdout: str) -> None:
+    resp = _probe_claude(
+        tmp_path, _one_hook("PreToolUse", f"echo '{stdout}'", matcher="Bash")
+    )
+    assert resp.errors and resp.errors[0].code is ProbeErrorCode.ERR_BAD_CONTRACT
+
+
+def test_probe_accepts_plain_text_subagent_start(tmp_path: Path) -> None:
+    resp = _probe_claude(tmp_path, _one_hook("SubagentStart", "echo 'context text'"))
+    assert resp.rc == 0
+
+
+def test_probe_hooks_do_not_inherit_credential_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROBE_TEST_API_TOKEN", "x")
+    monkeypatch.setenv("OPENAI_IDENTITY_TOKEN_FILE", "x")
+    resp = _probe_claude(
+        tmp_path,
+        _one_hook(
+            "Stop",
+            '[ -z "$PROBE_TEST_API_TOKEN" ] && [ -z "$OPENAI_IDENTITY_TOKEN_FILE" ]',
+        ),
+    )
+    assert resp.rc == 0, [e.message for e in resp.errors]
+
+
+def test_probe_hooks_get_scratch_project_dir_and_resolved_homes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/definitely/the/live/project")
+    out = tmp_path / "env.txt"
+    cmd = f'printf "%s\\n%s\\n%s\\n" "$CLAUDE_PROJECT_DIR" "$CLAUDE_CONFIG_DIR" "$PWD" > {out}'
+    home = _claude_home(tmp_path, _one_hook("Stop", cmd))
+    resp = probe_hooks(
+        harnesses=("claude",), codex_home=tmp_path / "x", claude_home=home
+    )
+    assert resp.rc == 0
+    proj, conf, pwd = out.read_text().splitlines()
+    assert proj != "/definitely/the/live/project"
+    assert Path(proj).resolve() == Path(pwd).resolve()
+    assert conf == str(home)
+
+
+def test_probe_errors_never_echo_hook_output_or_command(tmp_path: Path) -> None:
+    marker = "SECRETMARKER" + "VALUE"
+    resp = _probe_claude(tmp_path, _one_hook("Stop", f"echo {marker} >&2; exit 3"))
+    blob = resp.model_dump_json()
+    assert marker not in blob and resp.rc == 1
+    (tmp_path / "second").mkdir()
+    resp = _probe_claude(
+        tmp_path / "second", _one_hook("PreToolUse", f"echo {marker}", matcher="Bash")
+    )
+    assert marker not in resp.model_dump_json() and resp.rc == 1
+
+
+def test_probe_survives_undecodable_output(tmp_path: Path) -> None:
+    resp = _probe_claude(
+        tmp_path,
+        {
+            **_one_hook("Stop", "printf '\\377\\376'"),
+            **_one_hook("SessionEnd", "true"),
+        },
+    )
+    assert resp.hooks_probed == 2
+
+
+def test_probe_rejects_unknown_harness_name(tmp_path: Path) -> None:
+    resp = probe_hooks(harnesses=("clade",), codex_home=tmp_path, claude_home=tmp_path)
+    assert resp.rc == 1
+    assert resp.errors[0].code is ProbeErrorCode.ERR_CONFIG_UNREADABLE
+
+
+def test_probe_requested_claude_without_binary_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("codex_trust.probe._claude_installed", lambda: False)
+    home = _claude_home(tmp_path, _one_hook("Stop", "true"))
+    explicit = probe_hooks(
+        harnesses=("claude",),
+        codex_home=tmp_path / "x",
+        claude_home=home,
+        require_harnesses=True,
+    )
+    assert explicit.rc == 1
+    default = probe_hooks(
+        harnesses=("claude",), codex_home=tmp_path / "x", claude_home=home
+    )
+    assert default.rc == 0 and default.hooks_probed == 0
+
+
+def test_probe_skips_non_command_codex_handlers(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    rows = [
+        {
+            "key": "mcp-hook",
+            "eventName": "preToolUse",
+            "handlerType": "mcp",
+            "enabled": True,
+            "trustStatus": "trusted",
+        }
+    ]
+    resp = probe_hooks(
+        harnesses=("codex",),
+        codex_home=codex_home,
+        claude_home=tmp_path / "x",
+        codex_rows=lambda _h, _c: rows,
+    )
+    assert resp.rc == 0 and resp.hooks_probed == 0
+
+
+def test_cutoff_is_scoped_per_codex_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    a, b = tmp_path / "a", tmp_path / "b"
+    record_trust_change("a", now_ns=5_000_000_000, codex_home=a)
+    assert read_trust_changed_ns(a) == 5_000_000_000
+    assert read_trust_changed_ns(b) is None
+
+
+def test_stale_scan_reports_incomplete_when_ps_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codex_trust.sessions import SessionScanError
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    home = (tmp_path / "codex").resolve()
+    record_trust_change("t", now_ns=int(time.time() * 1e9), codex_home=home)
+
+    def boom() -> str:
+        raise SessionScanError("ps exited 1")
+
+    resp = list_stale_sessions(codex_home=home, ps_runner=boom)
+    assert resp.rc == 1
+    assert "incomplete" in (resp.errors[0].message or "")
+
+
+def test_corrupt_cutoff_marker_is_a_failure_not_an_empty_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    home = (tmp_path / "codex").resolve()
+    from codex_trust.sessions import trust_changed_path
+
+    p = trust_changed_path(home)
+    p.parent.mkdir(parents=True)
+    p.write_text("{not json")
+    resp = list_stale_sessions(codex_home=home, ps_runner=lambda: "")
+    assert resp.rc == 1
+
+
+def test_stale_session_output_omits_command_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    home = (tmp_path / "codex").resolve()
+    now = time.time()
+    record_trust_change("t", now_ns=int(now * 1e9), codex_home=home)
+    out = _ps_line(77, 1, now - 3600, "codex --no-daemon inline-prompt-text")
+    resp = list_stale_sessions(codex_home=home, ps_runner=lambda: out)
+    assert "inline-prompt-text" not in resp.model_dump_json()
+
+
+def test_cli_rejects_repair_with_stale_sessions_and_unknown_harness(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from codex_trust.cli import main
+
+    for argv in (
+        ["hook-trust", "--repair", "--stale-sessions"],
+        ["hook-probe", "--harness", "clade"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 2
+
+
+def test_probe_pool_is_bounded_by_workers(tmp_path: Path) -> None:
+    hooks = {"Stop": [{"hooks": [{"type": "command", "command": "true"}] * 6}]}
+    resp = _probe_claude(tmp_path, hooks, workers=2)
+    assert resp.hooks_probed == 6 and resp.rc == 0
+
+
+def test_doctor_fails_for_explicit_invalid_codex_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doctor = _doctor_module()
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing-home"))
+    errs, _ = doctor.check_codex_hook_trust(REPO_ROOT)
+    assert errs and "CODEX_HOME" in errs[0]
+    errs, _ = doctor.check_codex_hook_probe(REPO_ROOT)
+    assert errs and "CODEX_HOME" in errs[0]
+    # an unset CODEX_HOME on a host without a Codex home still skips
+    monkeypatch.delenv("CODEX_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    errs, _ = doctor.check_codex_hook_trust(REPO_ROOT)
+    assert errs == []
