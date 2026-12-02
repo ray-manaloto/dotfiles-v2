@@ -824,6 +824,14 @@ def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
     fake_clang.chmod(0o755)
     arch = bin_dir / "nvptx-arch"
 
+    smi = bin_dir / "nvidia-smi"
+
+    def set_smi(works: bool) -> None:
+        body = "echo GPU 0: fake" if works else "exit 1"
+        smi.write_text("#!/bin/sh\n" + body + "\n")
+        smi.chmod(0o755)
+
+    set_smi(False)
     nv_none = tmp_path / "dev-none"
     nv_none.mkdir()
     nv_present = tmp_path / "dev-nvidia"
@@ -847,7 +855,7 @@ def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
             ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "A8"],
             cwd=tmp_path,
             env={
-                "PATH": "/usr/bin:/bin",
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
                 "HOME": str(tmp_path),
                 "CUDA_PATH": str(cuda_dir),
                 "OMP_CLANG": str(fake_clang),
@@ -884,6 +892,13 @@ def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
     no_gpu = run(gpu=False, run_line="exit 0", cuda_dir=cuda)
     assert no_gpu.returncode == 0, no_gpu.stdout + no_gpu.stderr
     assert re.search(r"A8\s+N/A\s+no NVIDIA GPU", no_gpu.stdout), no_gpu.stdout
+    set_smi(True)
+    smi_only = run(gpu=False, run_line="exit 0", cuda_dir=cuda)
+    set_smi(False)
+    assert smi_only.returncode == 1, smi_only.stdout + smi_only.stderr
+    assert re.search(r"A8\s+FAIL NVIDIA device present", smi_only.stdout), (
+        smi_only.stdout
+    )
     broken_gpu = run(gpu=False, run_line="exit 0", cuda_dir=cuda, nv_dir=nv_present)
     assert broken_gpu.returncode == 1, broken_gpu.stdout + broken_gpu.stderr
     assert re.search(
