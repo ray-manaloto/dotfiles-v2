@@ -54,9 +54,9 @@ as empty.
 
 ## pitchfork at login
 
-The pitchfork supervisor runs the daily `plugins-update` and `host-reclaim` crons (pc runs
-`host-reclaim` from the `host-reclaim-timer` systemd user unit in `config.pc.toml` instead; see
-`docs/fleet-registry.md`). (Boards are hosted only on pc, as
+The pitchfork supervisor runs the daily `plugins-update`, `host-reclaim`, and `drive-offload` crons
+(`pc` runs `host-reclaim` and `drive-offload` from systemd user timers in `config.pc.toml` instead;
+see `docs/fleet-registry.md` and `docs/offload.md`). (Boards are hosted only on pc, as
 the `dev.mise.vercel-board` unit `hub:up` installs; no board runs on the Mac host or the VM.) Before 2026-11-28 nothing started the supervisor after a reboot, so the
 cron only fired if a shell happened to have started it. It is now the
 `dev.mise.pitchfork-supervisor` LaunchAgent in `config.macos.toml`.

@@ -17,3 +17,10 @@ cron = { schedule = "0 17 3 * * *", retrigger = "finish" }
 run = "mise -C ~ run host:reclaim --scheduled"
 mise = true
 cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
+
+# Daily cold-data offload to Google Drive at 05:11 (6-field cron, docs/offload.md).
+# `--scheduled` runs on Mac/pc fleet hosts only, skips dev containers/VM and unprovisioned creds, and verifies checksums before any delete.
+[daemons.drive-offload]
+run = "mise -C ~ run offload:run --apply --scheduled"
+mise = true
+cron = { schedule = "0 11 5 * * *", retrigger = "finish" }

@@ -1,0 +1,38 @@
+{
+  "$schema": "../../../../../schemas/offload_policy.schema.json",
+  "age_recipient": "age16djrq9gc4kgdaxve0lua75q97qed6g858ec4s830hpry6nx8qalqns0x8d",
+  "remote_name": "gdrive",
+  "remote_root": "Offload",
+  "limits": {
+    "max_transfer": "700G",
+    "tps_limit": 10,
+    "tps_burst": 10,
+    "drive_chunk_size": "64M",
+    "quota_warn_percent": 80,
+    "quota_fail_percent": 92
+  },
+  "rules": [
+    {
+      "id": "mac-backups",
+      "host": "mac",
+      "source_dir": "dev/github/ray-manaloto/_backups",
+      "include_globs": ["*.tar.zst", "*.tar.zst.age", "*.bundle", "*.tar.gz", "*.zip"],
+      "exclude_globs": ["*.part", "*.tmp"],
+      "min_age_days": 14,
+      "remote_prefix": "mac/backups",
+      "mode": "offload",
+      "encryption": "age"
+    },
+    {
+      "id": "pc-backups",
+      "host": "pc",
+      "source_dir": "backups",
+      "include_globs": ["*.tar.zst", "*.tar.zst.age", "*.bundle", "*.tar.gz", "*.zip"],
+      "exclude_globs": ["*.part", "*.tmp"],
+      "min_age_days": 14,
+      "remote_prefix": "pc/backups",
+      "mode": "copy",
+      "encryption": "age"
+    }
+  ]
+}
