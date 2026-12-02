@@ -321,6 +321,23 @@ on_boot_sec = "45min"
 on_unit_active_sec = "1d"
 unit = "drive-offload"
 
+# Daily harness upgrade (docs/harness-upgrades.md). pc has no pitchfork supervisor, so a systemd user timer runs it; only the Mac host announces releases.
+[bootstrap.linux.systemd.units.harness-upgrade]
+description = "Upgrade claude, codex, opencode and agy to latest (bootstrap:upgrade --scheduled)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run bootstrap:upgrade --scheduled"
+working_directory = "~"
+environment = { PATH = "%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.harness-upgrade-timer]
+description = "Run harness-upgrade once a day"
+on_boot_sec = "20min"
+on_unit_active_sec = "1d"
+unit = "harness-upgrade"
+
+
 [dotfiles]
 "~/.bashrc/dotfiles-v2" = { line = '[ -r "${HOME}/.config/dotfiles-v2/pc-env.sh" ] && . "${HOME}/.config/dotfiles-v2/pc-env.sh"', position = "prepend" }
 "~/.config/dotfiles-v2/pc-env.sh/mise-env" = { line = "export MISE_ENV=linux,pc" }
