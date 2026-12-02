@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/port_ledger.schema.json",
+  "title": "PortLedgerModels",
+  "$ref": "#/$defs/PortLedger",
+  "description": "Schema-first models for the port ledger (docs/port-ledger.json), which records every prior-art feature from the sunset repositories and where it lives in dotfiles-v2, plus the typed response of `ports:check`. 'Port' means porting a feature, not a network port.",
+  "$defs": {
+    "PortStatus": {
+      "type": "string",
+      "description": "Disposition of a prior-art feature in dotfiles-v2.",
+      "enum": ["ported", "superseded", "dropped", "pending"]
+    },
+    "PortSourceRepo": {
+      "type": "string",
+      "description": "Repository the feature was found in.",
+      "enum": [
+        "cpp-standard",
+        "dotfiles",
+        "dotfiles-legacy",
+        "knowledge-base",
+        "knowledge-base-v2",
+        "dotfiles-v2",
+        "other"
+      ]
+    },
+    "PortSource": {
+      "type": "object",
+      "description": "Where the prior-art feature lives in its source repository.",
+      "additionalProperties": false,
+      "required": ["repo", "path"],
+      "properties": {
+        "repo": {
+          "$ref": "#/$defs/PortSourceRepo"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Source path (or paths, comma separated) inside the source repository; n/a when the feature has no single file."
+        },
+        "sha": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{7,40}$",
+          "default": null,
+          "description": "Source commit that introduced or last shaped the feature, when known."
+        }
+      }
+    },
+    "PortLedgerEntry": {
+      "type": "object",
+      "description": "One prior-art feature and its disposition. ported/superseded entries name a dotfiles-v2 location that must exist; pending entries name the worktree slug that will port them; dropped entries explain why in notes.",
+      "additionalProperties": false,
+      "required": ["id", "feature", "source", "status", "notes"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "description": "Stable unique kebab-case identifier."
+        },
+        "feature": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Human-readable feature name."
+        },
+        "source": {
+          "$ref": "#/$defs/PortSource"
+        },
+        "status": {
+          "$ref": "#/$defs/PortStatus"
+        },
+        "location": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "pattern": "\\S",
+          "default": null,
+          "description": "Repository-relative path in dotfiles-v2 where the feature lives now (required for ported and superseded)."
+        },
+        "slug": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "pattern": "\\S",
+          "default": null,
+          "description": "Worktree slug or pull request reference that ports or ported the feature (required for pending)."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Why this status, what is left, and the evidence (required reason for dropped)."
+        },
+        "verified": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "default": null,
+          "description": "Date (YYYY-MM-DD) the status was last checked against the live repository; null means seeded from a report and not yet re-verified."
+        }
+      }
+    },
+    "PortLedger": {
+      "type": "object",
+      "description": "The tracked ledger document (docs/port-ledger.json).",
+      "additionalProperties": false,
+      "required": ["version", "entries"],
+      "properties": {
+        "$schema": {
+          "type": "string",
+          "description": "Schema reference header, ignored at runtime."
+        },
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/PortLedgerEntry"
+          }
+        }
+      }
+    },
+    "PortsCheckErrorCode": {
+      "type": "string",
+      "description": "Closed domain error codes for ports:check.",
+      "enum": [
+        "ERR_UNKNOWN",
+        "ERR_IO_FAILURE",
+        "ERR_SCHEMA_INVALID",
+        "ERR_DUPLICATE",
+        "ERR_MISSING_LOCATION",
+        "ERR_INCOMPLETE_ENTRY"
+      ]
+    },
+    "PortsCheckReturnCode": {
+      "type": "string",
+      "description": "Closed domain return codes for ports:check.",
+      "enum": ["RET_OK", "RET_FINDINGS"]
+    },
+    "PortsCheckErrorEntry": {
+      "type": "object",
+      "description": "Typed ports:check finding.",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/PortsCheckErrorCode"
+        },
+        "message": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "detail": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "default": null
+        }
+      }
+    },
+    "PortsCheckReturnEntry": {
+      "type": "object",
+      "description": "Typed ports:check return entry.",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/PortsCheckReturnCode"
+        },
+        "message": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "detail": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "default": null
+        }
+      }
+    },
+    "PortsCheckCounts": {
+      "type": "object",
+      "description": "Ledger entry counts by status.",
+      "additionalProperties": false,
+      "required": ["ported", "superseded", "dropped", "pending", "total"],
+      "properties": {
+        "ported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "superseded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dropped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "PortsCheckResponse": {
+      "type": "object",
+      "description": "Top-level typed response for `mise run ports:check`.",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "ledger_path",
+        "warn_only",
+        "rc",
+        "counts",
+        "timestamp",
+        "timestamp_unix_ns",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ledger_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "warn_only": {
+          "type": "boolean"
+        },
+        "rc": {
+          "type": "integer"
+        },
+        "counts": {
+          "$ref": "#/$defs/PortsCheckCounts"
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortsCheckErrorEntry"
+          },
+          "default": []
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortsCheckReturnEntry"
+          },
+          "default": []
+        }
+      }
+    }
+  }
+}
