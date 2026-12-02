@@ -228,19 +228,23 @@ Mend-hosted Renovate cannot run `postUpgradeTasks`, and its `mise lock` runs wit
 - `.github/workflows/renovate-relock-publish.yml` is a `workflow_run` workflow, so it always
   loads from the default branch. It runs only for a successful `push` run by `renovate[bot]`
   on a `renovate/*` branch of this repository, downloads the patch, and accepts it only when
-  every path is `mise.lock` or a `locks/<tool>/<version>/<file>` sidecar. It commits as
+  every path is `mise.lock` or a `locks/<tool>/<version>/<file>` sidecar
+  (`aube-lock.yaml`, `package.json`, `uv.lock` or `pyproject.toml`). It commits as
   `github-actions[bot]` and pushes with a lease on the relocked commit, so a branch that
   moved or was rewound is never overwritten. `gitIgnoredAuthors` in `renovate.json5` lists
   that author so Renovate keeps updating the branch.
 - Push token: set the environment variable `RENOVATE_RELOCK_APP_CLIENT_ID` and the
   environment secret `RENOVATE_RELOCK_APP_PRIVATE_KEY` (a GitHub App with only
   `contents: write` on this repository) in the `renovate-relock` environment, with
-  deployment branches limited to the default branch (the publish job runs on it, not on
-  `renovate/**`). The push then starts the `pull_request` checks. Without them the job pushes
+  deployment branches limited to the default branch (required: without it any pushed branch
+  could declare the environment and read the key; the publish job runs on the default branch,
+  not on `renovate/**`). The push then starts the `pull_request` checks. Without them the job pushes
   with `GITHUB_TOKEN`, which starts no workflow, and dispatches `ci.yml` for the new commit.
 - Threat model: a branch writer can edit `renovate-relock.yml` on a `renovate/*` branch, but
   that workflow holds no secret and its only output is a patch that the publish workflow
-  re-validates from the default branch. The App key is reachable only through the default
+  re-validates from the default branch (it also publishes only when the branch's
+  `renovate-relock.yml` equals the default branch's copy, so a branch that bumps an action
+  pin in that file is skipped until it is updated). The App key is reachable only through the default
   branch's publish workflow and the environment's branch rule.
 - Remove both workflows, the environment and the `gitIgnoredAuthors` entry once
   renovatebot/renovate#47884 ships.

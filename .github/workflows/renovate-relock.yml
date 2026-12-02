@@ -16,8 +16,8 @@
 #                                cannot be edited from a branch, so a writer cannot reach the App key by pushing a
 #                                renovate/* branch with a modified workflow.
 #
-# Loop safety: this job runs only for pushes whose sender is renovate[bot] (immutable id), never for the relock push,
-# and it also skips a head commit already authored by the relock identity.
+# Loop safety: this job runs only for pushes whose sender is renovate[bot] (immutable id; this check only saves compute, the
+# authenticated gate is in the publish workflow), never for the relock push, and it also skips a head commit already authored by the relock identity.
 #
 # Remove both workflows, the renovate-relock environment and the gitIgnoredAuthors entry when
 # renovatebot/renovate#47884 ships.
@@ -42,7 +42,7 @@ defaults:
 jobs:
   relock:
     name: Relock mise.lock and sidecars
-    # 29139614 is the id of renovate[bot]; the id cannot be spoofed the way a login can.
+    # 29139614 is the id of renovate[bot]. A branch can edit this check, so it only saves compute; publish re-checks it.
     if: ${{ github.event.sender.id == 29139614 && !github.event.deleted }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30

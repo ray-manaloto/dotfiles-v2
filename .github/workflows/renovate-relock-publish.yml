@@ -2,7 +2,8 @@
 #
 # A workflow_run workflow always loads from the default branch, so this file and the renovate-relock environment's App
 # key cannot be reached by pushing a renovate/* branch with an edited workflow. The triggering run's actor id is
-# GitHub-supplied and unforgeable, and the patch is accepted only through the path allowlist below. The environment
+# GitHub-supplied and unforgeable and is the authenticated gate; the patch is published only when the branch's relock
+# workflow equals the default branch's copy, and then only through the path allowlist below. The environment
 # renovate-relock must restrict deployment branches to the default branch (not renovate/**): this job runs on it.
 #
 # Push token: the GitHub App in the environment (variable RENOVATE_RELOCK_APP_CLIENT_ID and secret
@@ -54,6 +55,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # startsWith() in the job condition is case-insensitive and a ref may hold characters that break the API path.
+          if [[ ! "${BRANCH}" =~ ^renovate/[A-Za-z0-9._/-]+$ ]]; then
+            echo '::error::unexpected branch name'
+            exit 1
+          fi
           found="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts" \
             --jq '[.artifacts[] | select(.name == "relock-patch" and (.expired | not))] | length')"
           if [[ "${found}" == '0' ]]; then
@@ -71,8 +77,28 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
-      - name: Accept only lock files
+      # The relock job runs the workflow file of the pushed branch, so a branch that edits it (a Renovate bump of an action
+      # pin, or a writer) could emit any lock content. Publish only what the default branch's copy of that file produced.
+      - name: Require the default-branch relock workflow
+        id: trusted
         if: ${{ steps.patch.outputs.present == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          wf=.github/workflows/renovate-relock.yml
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/${GITHUB_REPOSITORY}/contents/${wf}?ref=${DEFAULT_BRANCH}" > "${RUNNER_TEMP}/default-relock.yml"
+          if cmp -s "${RUNNER_TEMP}/default-relock.yml" "${wf}"; then
+            echo 'same=true' >> "${GITHUB_OUTPUT}"
+          else
+            echo "::notice::${wf} on ${BRANCH} differs from ${DEFAULT_BRANCH}; not publishing. Update the branch from ${DEFAULT_BRANCH}."
+            echo 'same=false' >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Accept only lock files
+        if: ${{ steps.trusted.outputs.same == 'true' }}
         env:
           PATCH: ${{ runner.temp }}/patch/relock.patch
         run: |
@@ -100,16 +126,16 @@ jobs:
             echo '::error::the relock patch has a path containing a newline'
             exit 1
           fi
-          if grep -Evq '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+)$' "${RUNNER_TEMP}/paths.txt"; then
+          if grep -Evq '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/(aube-lock\.yaml|package\.json|uv\.lock|pyproject\.toml))$' "${RUNNER_TEMP}/paths.txt"; then
             echo '::error::the relock patch touches a path outside mise.lock and locks/:'
-            grep -Ev '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+)$' "${RUNNER_TEMP}/paths.txt"
+            grep -Ev '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/(aube-lock\.yaml|package\.json|uv\.lock|pyproject\.toml))$' "${RUNNER_TEMP}/paths.txt"
             exit 1
           fi
           cat "${RUNNER_TEMP}/paths.txt"
 
       - name: Check App configuration
         id: app-config
-        if: ${{ steps.patch.outputs.present == 'true' }}
+        if: ${{ steps.trusted.outputs.same == 'true' }}
         env:
           APP_CLIENT_ID: ${{ vars.RENOVATE_RELOCK_APP_CLIENT_ID }}
           APP_KEY: ${{ secrets.RENOVATE_RELOCK_APP_PRIVATE_KEY }}
@@ -125,7 +151,7 @@ jobs:
 
       - name: Mint a repository-scoped push token
         id: app-token
-        if: ${{ steps.patch.outputs.present == 'true' && steps.app-config.outputs.present == 'yes' }}
+        if: ${{ steps.trusted.outputs.same == 'true' && steps.app-config.outputs.present == 'yes' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
         with:
           client-id: ${{ vars.RENOVATE_RELOCK_APP_CLIENT_ID }}
@@ -133,7 +159,7 @@ jobs:
           permission-contents: write
 
       - name: Commit and push if the branch has not moved
-        if: ${{ steps.patch.outputs.present == 'true' }}
+        if: ${{ steps.trusted.outputs.same == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
