@@ -109,3 +109,17 @@ def test_non_git_directory_reports_one_io_failure(tmp_path: Path, capsys) -> Non
 
 def test_duplicate_ids_are_red(tmp_path: Path) -> None:
     assert main(_repo(tmp_path, [_entry(), _entry(feature="Other")])) == 1
+
+
+def test_non_array_entries_is_red_not_a_crash(tmp_path: Path) -> None:
+    args = _repo(tmp_path, [_entry()])
+    Path(args[3]).write_text(json.dumps({"version": 1, "entries": 1}))
+    assert main(args) == 1
+    assert main([*args, "--warn-only"]) == 0
+
+
+def test_directory_with_all_tracked_files_deleted_is_red(tmp_path: Path) -> None:
+    args = _repo(tmp_path, [_entry(location="pkg")])
+    assert main(args) == 0
+    (tmp_path / "pkg" / "a.py").unlink()
+    assert main(args) == 1

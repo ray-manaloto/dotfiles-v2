@@ -69,11 +69,14 @@ def _location_problem(
         if pure.is_absolute() or ".." in pure.parts:
             return f"{raw!r} must be repository-relative without '..'"
         rel = pure.as_posix()
-        if rel not in tracked and not any(t.startswith(rel + "/") for t in tracked):
+        below = [t for t in tracked if t.startswith(rel + "/")]
+        if rel not in tracked and not below:
             return f"{raw!r} is not a tracked file or directory"
         target = repo_root / pure
         if not target.exists():
             return f"{raw!r} does not exist"
+        if rel not in tracked and not any((repo_root / t).exists() for t in below):
+            return f"{raw!r} has no tracked file left on disk"
         if not target.resolve().is_relative_to(root):
             return f"{raw!r} resolves outside the repository"
     return None
@@ -148,7 +151,11 @@ def _wire_problems(doc: object) -> list[str]:
     version = doc.get("version")
     if isinstance(version, bool) or not isinstance(version, int):
         out.append("version: must be the integer 1")
-    for i, entry in enumerate(doc.get("entries") or []):
+    entries = doc.get("entries")
+    if not isinstance(entries, list):
+        out.append("entries: must be an array")
+        entries = []
+    for i, entry in enumerate(entries):
         if not isinstance(entry, dict):
             continue
         for key in ("location", "slug", "verified"):
