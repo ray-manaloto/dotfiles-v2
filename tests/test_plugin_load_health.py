@@ -529,3 +529,19 @@ def test_undeclared_plugin_value_is_not_echoed(tmp_path: Path) -> None:
         _repo(tmp_path, [_entry(plugin=bad)])
     )
     assert errors and all("pw@" not in e and "token" not in e for e in errors)
+
+
+def test_empty_dict_details_fail_closed(tmp_path: Path, monkeypatch: Any) -> None:
+    item = {"id": "egm@egm", "noteDetails": {}}
+    errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": [item]}, monkeypatch)
+    assert any("unrecognised shape" in e for e in errors)
+
+
+def test_invalid_allowlist_excuses_nothing(tmp_path: Path, monkeypatch: Any) -> None:
+    bad = "https://u:" + "pw" + "@h.example/x"
+    entry = _entry(upstream=bad)
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [entry]), {"claude": [NOTE]}, monkeypatch
+    )
+    blob = "\n".join([*errors, *warnings])
+    assert "pw@" not in blob and any("folder-shadowed" in e for e in errors)

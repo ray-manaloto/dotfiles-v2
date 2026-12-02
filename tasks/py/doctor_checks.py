@@ -5863,7 +5863,7 @@ def _plugin_findings(
             )
             typed_count[key] = len(typed)
             typed_by_key[key] = typed
-            malformed = bool(details) and (
+            malformed = details not in (None, []) and (
                 not isinstance(details, list) or len(typed) != len(details)
             )
             if malformed:
@@ -5956,6 +5956,9 @@ def check_plugin_load_health(
     the exception no longer applies; a warning when the plugin is not installed on this host).
     """
     errors, allowed = check_plugin_load_allowlist(repo_root)
+    if errors:
+        # An invalid allowlist never excuses anything and its values are never printed.
+        allowed = []
     if _live_host_skipped():
         return errors, [], _skip_reason("live plugin load state not probed")
     probes = {
