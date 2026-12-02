@@ -25,7 +25,7 @@
     "PluginLoadAllowlistEntry": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["harness", "plugin", "type", "upstream", "reason"],
+      "required": ["harness", "plugin", "type", "component", "upstream", "reason"],
       "properties": {
         "harness": {
           "$ref": "#/$defs/PluginLoadHarness"
@@ -39,6 +39,11 @@
           "type": "string",
           "minLength": 1,
           "description": "noteDetails[].type, for example folder-shadowed-by-manifest."
+        },
+        "component": {
+          "type": "string",
+          "minLength": 1,
+          "description": "noteDetails[].component the exception covers, for example agents. A note on any other component is not excused."
         },
         "upstream": {
           "type": "string",

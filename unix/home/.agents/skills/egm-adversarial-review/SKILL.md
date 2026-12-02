@@ -11,7 +11,7 @@ Execute isolated, read-only adversarial reviews based on `google/elephant-goldfi
 
 Prepend this metadata header to every EGM review report so Ring 0–3 re-reviews remain bounded and selective:
 
-- `harness_rev`: short git SHA of `unix/home/{.agents,.claude,.codex,.gemini,.config/mise/assets}` + active CLI version (`claude --version`, `codex --version`, or `agy --version`) + `egm_rev` (the installed EGM plugin version read at run time: `claude plugin list --json` entry `egm@egm`, `codex plugin list --json` entry `egm@egm`, or `agy plugin list --json` entry `egm`; never a hard-coded sha).
+- `harness_rev`: short git SHA of `unix/home/{.agents,.claude,.codex,.gemini,.config/mise/assets}` + active CLI version (`claude --version`, `codex --version`, or `agy --version`) + `egm_rev` (the installed EGM plugin version plus its source revision, read at run time: `claude plugin list --json` entry `egm@egm` with its `gitCommitSha` from `installed_plugins.json` in the Claude plugins directory, `codex plugin list --json` entry `egm@egm`, or `agy plugin list --json` entry `egm`; when no source sha is exposed, append a content digest of the installed plugin directory, since reviewer code can change without a version bump; never a hard-coded sha).
 - **Selective re-review triggers (do NOT blanket re-run):** Re-run an LLM adversarial review only when **(a)** the model family or effort routing changes, **(b)** a sandbox, isolation, or tool-access boundary changes, or **(c)** core `AGENTS.md` / EGM rubric standards change materially. Routine tweaks are verified by deterministic `hk`, `mise doctor project`, and behavioral checks.
 
 ## 2. Tiered Model / Effort Routing (Spare Flagship Quotas)

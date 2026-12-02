@@ -27,6 +27,10 @@ class PluginLoadAllowlistEntry(BaseModel):
     """
     noteDetails[].type, for example folder-shadowed-by-manifest.
     """
+    component: Annotated[StrictStr, Field(min_length=1)]
+    """
+    noteDetails[].component the exception covers, for example agents. A note on any other component is not excused.
+    """
     upstream: Annotated[
         StrictStr,
         Field(

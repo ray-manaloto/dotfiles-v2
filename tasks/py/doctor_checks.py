@@ -5636,14 +5636,9 @@ _PLUGIN_ALLOWLIST_SCHEMA = "schemas/plugin-load-allowlist.schema.json"
 _PLUGIN_HARNESSES = frozenset({"claude", "codex", "agy"})
 # Keys a harness plugin listing may use to report a load problem. Claude reports `notes` and
 # `noteDetails`; codex and agy listings expose none today, so the scan is a forward guard.
-_PLUGIN_PROBLEM_KEYS = (
-    "errors",
-    "error",
-    "errorDetails",
-    "warnings",
-    "warning",
-    "loadErrors",
-)
+_PLUGIN_PROBLEM_KEYS = ("errors", "error", "warnings", "warning", "loadErrors", "notes")
+# Typed diagnostics (type, component) that mirror the text keys above.
+_PLUGIN_TYPED_KEYS = ("errorDetails",)
 
 
 def check_plugin_load_allowlist(
@@ -5677,7 +5672,7 @@ def check_plugin_load_allowlist(
     except (OSError, ValueError, AttributeError, TypeError) as exc:
         errors.append(f"{label}: cannot read reviewer-plugins.json: {exc}")
     entries: list[dict[str, str]] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str]] = set()
     try:
         schema = json.loads(
             (repo_root / _PLUGIN_ALLOWLIST_SCHEMA).read_text(encoding="utf-8")
@@ -5716,7 +5711,7 @@ def check_plugin_load_allowlist(
             errors.append(
                 f"{where} plugin must be name@marketplace for {entry['harness']}"
             )
-        key = (entry["harness"], entry["plugin"], entry["type"])
+        key = (entry["harness"], entry["plugin"], entry["type"], entry["component"])
         if key in seen:
             errors.append(f"{where} duplicates {key}")
         seen.add(key)
@@ -5749,8 +5744,9 @@ def _plugin_findings(
 ) -> tuple[set[str], list[dict[str, str]], str | None]:
     """Installed plugin ids, one finding per load note or error, and a shape failure if any.
 
-    A zero-exit listing that is not a list (or an object with an `installed` list) is a shape
-    failure, never an empty inventory: a clean verdict must come from a recognised payload.
+    A zero-exit listing that is not a list (or an object with an `installed` list), or a row
+    without a usable id, is a shape failure, never an empty inventory: a clean verdict must
+    come from a recognised payload.
     """
     if isinstance(data, dict):
         data = data.get("installed")
@@ -5759,49 +5755,75 @@ def _plugin_findings(
     installed: set[str] = set()
     findings: list[dict[str, str]] = []
     for item in data:
-        if not isinstance(item, dict):
+        raw_id = (
+            item.get("id") or item.get("pluginId") or item.get("name")
+            if isinstance(item, dict)
+            else None
+        )
+        if not isinstance(raw_id, str) or not raw_id.strip():
             return (
                 set(),
                 [],
                 f"unrecognised {harness} plugin listing entry: {item!r:.80}",
             )
-        name = str(item.get("id") or item.get("pluginId") or item.get("name") or "?")
+        name = raw_id
         installed.add(name)
-        details = item.get("noteDetails")
-        typed = (
-            [d for d in details if isinstance(d, dict)]
-            if isinstance(details, list)
-            else []
-        )
-        for detail in typed:
-            findings.append(
-                {
-                    "harness": harness,
-                    "plugin": name,
-                    "type": str(detail.get("type") or "unknown"),
-                    "text": f"{detail.get('component', '?')}: {detail.get('type', 'unknown')}",
-                }
+        for key in ("noteDetails", *_PLUGIN_TYPED_KEYS):
+            details = item.get(key)
+            typed = (
+                [d for d in details if isinstance(d, dict)]
+                if isinstance(details, list)
+                else []
             )
-        # Untyped notes duplicate noteDetails when both exist; error keys are always independent.
-        keys = _PLUGIN_PROBLEM_KEYS if typed else (*_PLUGIN_PROBLEM_KEYS, "notes")
-        for key in keys:
+            for detail in typed:
+                kind = str(detail.get("type") or "unknown")
+                component = str(detail.get("component") or "?")
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": name,
+                        "type": kind,
+                        "component": component,
+                        "text": f"{component}: {kind}",
+                    }
+                )
+        # Text keys mirror their typed `*Details` list; only unmirrored text is a finding.
+        for key in _PLUGIN_PROBLEM_KEYS:
             value = item.get(key)
-            if value:
+            mirrored = key in ("errors", "error") and any(
+                isinstance(item.get(k), list) and item.get(k)
+                for k in _PLUGIN_TYPED_KEYS
+            )
+            if key == "notes":
+                mirrored = bool(item.get("noteDetails"))
+            if value and not mirrored:
                 findings.append(
                     {
                         "harness": harness,
                         "plugin": name,
                         "type": "unknown",
+                        "component": "-",
                         "text": f"{key}: {json.dumps(value)[:200]}",
                     }
                 )
     return installed, findings, None
 
 
+def _plugin_harness_bin(repo_root: Path) -> Callable[[str], str | None]:
+    """Resolve a harness CLI the way reviewer-plugins does: native Claude first, dead shims out."""
+    try:
+        lib = _load_reviewer_plugins_lib(repo_root)
+        resolver = lib._bin
+        home = Path.home()
+        return lambda name: resolver(name, home)
+    except ImportError, AttributeError, OSError, SyntaxError:
+        return shutil.which
+
+
 def check_plugin_load_health(
     repo_root: Path,
     *,
-    which: Callable[[str], str | None] = shutil.which,
+    which: Callable[[str], str | None] | None = None,
     runner: Callable[..., Any] = subprocess.run,
 ) -> tuple[list[str], list[str], str]:
     """Live: fail on any harness plugin load note or error not covered by the allowlist.
@@ -5818,16 +5840,18 @@ def check_plugin_load_health(
         "codex": ["codex", "plugin", "list", "--json"],
         "agy": ["agy", "plugin", "list", "--json"],
     }
+    resolve = which or _plugin_harness_bin(repo_root)
     warnings: list[str] = []
-    seen_keys: set[tuple[str, str, str]] = set()
+    seen_keys: set[tuple[str, str, str, str]] = set()
     installed_by: dict[str, set[str]] = {}
     probed: list[str] = []
     skipped: list[str] = []
     for harness, argv in probes.items():
-        if not which(argv[0]):
+        binary = resolve(argv[0])
+        if not binary:
             skipped.append(harness)
             continue
-        data, failure = _plugin_json(argv, runner)
+        data, failure = _plugin_json([binary, *argv[1:]], runner)
         if failure:
             errors.append(f"plugin-load-health: {harness}: {failure}")
             continue
@@ -5838,9 +5862,13 @@ def check_plugin_load_health(
         probed.append(harness)
         installed_by[harness] = installed
         for finding in findings:
-            key = (harness, finding["plugin"], finding["type"])
+            key = (harness, finding["plugin"], finding["type"], finding["component"])
             entry = next(
-                (e for e in allowed if (e["harness"], e["plugin"], e["type"]) == key),
+                (
+                    e
+                    for e in allowed
+                    if (e["harness"], e["plugin"], e["type"], e["component"]) == key
+                ),
                 None,
             )
             if entry:
@@ -5856,7 +5884,7 @@ def check_plugin_load_health(
                     f"in {_PLUGIN_ALLOWLIST_PATH}"
                 )
     for entry in allowed:
-        key = (entry["harness"], entry["plugin"], entry["type"])
+        key = (entry["harness"], entry["plugin"], entry["type"], entry["component"])
         if key in seen_keys or entry["harness"] not in probed:
             continue
         if entry["plugin"] in installed_by.get(entry["harness"], set()):

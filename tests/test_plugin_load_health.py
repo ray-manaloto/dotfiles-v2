@@ -32,6 +32,7 @@ def _entry(**over: str) -> dict[str, str]:
         "harness": "claude",
         "plugin": "egm@egm",
         "type": "folder-shadowed-by-manifest",
+        "component": "agents",
         "upstream": UPSTREAM,
         "reason": "intentional upstream layout",
     }
@@ -66,9 +67,10 @@ def _repo(tmp_path: Path, entries: list[dict[str, str]]) -> Path:
 
 def _runner(payloads: dict[str, Any]):
     def run(argv: list[str], **_: Any) -> Any:
-        if argv[0] not in payloads:
+        name = Path(argv[0]).name
+        if name not in payloads:
             raise AssertionError(f"unexpected probe {argv}")
-        payload = payloads[argv[0]]
+        payload = payloads[name]
         if isinstance(payload, SimpleNamespace):
             return payload
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
@@ -163,6 +165,37 @@ def test_error_key_without_note_details_fails(tmp_path: Path, monkeypatch: Any) 
         monkeypatch,
     )
     assert any("other@mkt" in e for e in errors)
+
+
+def test_allowlist_is_scoped_to_its_component(tmp_path: Path, monkeypatch: Any) -> None:
+    skills = {
+        "id": "egm@egm",
+        "noteDetails": [{"type": "folder-shadowed-by-manifest", "component": "skills"}],
+    }
+    errors, _, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [skills]}, monkeypatch
+    )
+    assert any("skills: folder-shadowed-by-manifest" in e for e in errors)
+
+
+def test_typed_error_details_match_by_type_and_component(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    item = {
+        "id": "other@mkt",
+        "errors": ["hooks failed to load"],
+        "errorDetails": [{"type": "hook-load-failed", "component": "hooks"}],
+    }
+    entry = _entry(plugin="other@mkt", type="hook-load-failed", component="hooks")
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [entry]), {"claude": [item]}, monkeypatch
+    )
+    assert errors == [] and len(warnings) == 1
+    (tmp_path / "unix/home/.config/mise/assets/plugin-load-allowlist.json").write_text(
+        json.dumps({"$schema": "x", "entries": []}), encoding="utf-8"
+    )
+    errors, _, _ = _run(_doctor(), tmp_path, {"claude": [item]}, monkeypatch)
+    assert any("hooks: hook-load-failed" in e for e in errors)
 
 
 def test_error_next_to_allowlisted_note_still_fails(
