@@ -79,9 +79,9 @@ node = "26.14.0"
 "npm:zcode-app-cli" = { version = "4.0.0-50", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.7.1"
 oxfmt = "0.80.0"
+# The linux builds need libxml2.so.16 (Ubuntu 26.10); they are pinned in config.container.toml because
+# the ubuntu-24.04 CI runners cannot install them (packslip refuses a missing host library).
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
-  "linux/x64",
-  "linux/arm64",
   "macos/arm64",
 ] }
 "packslip:grafana/flint" = "0.22.15"

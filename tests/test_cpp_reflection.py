@@ -39,7 +39,7 @@ def _write_compiler(prefix: Path, result: int, exit_status: int = 0) -> None:
 
 
 def _mise_fixture(
-    tmp_path: Path, *, xdg_config: bool = False
+    tmp_path: Path, *, xdg_config: bool = False, config_file: str = "config.toml"
 ) -> tuple[dict[str, str], Path]:
     mise = shutil.which("mise")
     jq = shutil.which("jq")
@@ -52,7 +52,7 @@ def _mise_fixture(
     config_dir = config_base / "mise" if xdg_config else config_base
     data_dir = tmp_path / "data"
     config_dir.mkdir(parents=True)
-    managed_config = config_dir / "config.toml"
+    managed_config = config_dir / config_file
     managed_config.write_text(
         f'[tools."{TOOL}"]\nversion = "{PIN}"\n', encoding="utf-8"
     )
@@ -187,3 +187,26 @@ def test_reflection_reports_a_failing_program(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert f"clang-p2996@{PIN}: the compiled reflection program failed" in result.stderr
     assert "reflection returned" not in result.stdout
+
+
+def test_reflection_reads_the_container_pin(tmp_path: Path) -> None:
+    env, _ = _mise_fixture(tmp_path, config_file="config.container.toml")
+    home = Path(env["HOME"])
+    exact = tmp_path / "native-exact"
+    _write_compiler(exact, 42)
+    _link(env, home, exact, PIN)
+
+    result = _run_probe(env, home)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"clang-p2996@{PIN}: reflection returned 42\n"
+
+
+def test_reflection_reports_a_missing_pin(tmp_path: Path) -> None:
+    env, managed = _mise_fixture(tmp_path)
+    managed.write_text("[tools]\n", encoding="utf-8")
+
+    result = _run_probe(env, Path(env["HOME"]))
+
+    assert result.returncode == 1
+    assert "no pin for this platform" in result.stderr
