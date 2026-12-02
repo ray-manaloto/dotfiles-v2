@@ -43,7 +43,9 @@ ambiguous and has produced live settings without owner approval.
       and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
       for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently.
-      During shipping, shipkit captures the commit before invoking the local gates, which reuse a matching combined receipt.
+      During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
+      receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
+      override or a user configuration that disables required checks invalidates the receipt.
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
       CI runs its own gates. A new commit or merge requires new evidence.

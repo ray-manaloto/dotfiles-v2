@@ -62,7 +62,7 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
   says, and never point `DOTFILES_GATE_SLOTS_DIR` at that mkdir directory.
 - Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
   `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
-  The shipping callback and pre-push reuse the receipt for that clean commit. Targeted `py:test` commands
+  The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
   can still run independently. CI runs its own checks.
 - Run shipping directly as `mise run gate:slot -- mise run pr:ship [flags]`. The lane covers local work and pre-push
   hooks. A successful push frees it before the remote CI wait.

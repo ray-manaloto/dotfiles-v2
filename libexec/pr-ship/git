@@ -36,6 +36,7 @@ def real_git_environment() -> tuple[str, dict[str, str]]:
         "DOTFILES_PR_SHIP_BRANCH",
         "DOTFILES_PR_SHIP_REAL_GIT",
         "DOTFILES_PR_SHIP_ADAPTER_DIR",
+        "DOTFILES_PR_SHIP_ORIGINAL_PATH",
     ):
         env.pop(name, None)
     return real_git, env
@@ -66,7 +67,7 @@ def release_inherited_lane() -> bool:
     if fd < 3:
         return False
     base = Path(
-        os.environ.get("DOTFILES_GATE_SLOTS_DIR", "~/dev/tmp/gate-slots")
+        os.environ.get("DOTFILES_GATE_SLOTS_DIR") or "~/dev/tmp/gate-slots"
     ).expanduser()
     try:
         held = os.fstat(fd)

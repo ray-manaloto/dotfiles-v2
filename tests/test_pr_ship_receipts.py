@@ -170,6 +170,7 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
         "#!/bin/sh\n"
         'printf "%s\\n" "$PWD" >> "$HK_CWD_LOG"\n'
         'case " $* " in\n'
+        '  *" config get exclude --json "*) printf "%s\\n" "${HK_EXCLUDES:-[]}" ;;\n'
         '  *" --plan "*) if [ -n "$HK_MUTATE_ON_PLAN" ]; then printf changed > "$HK_MUTATE_ON_PLAN"; fi; cat "$HK_PLAN_FIXTURE" ;;\n'
         '  *) cat "$JUNIT_FIXTURE" > "$4" ;;\n'
         "esac\n"
@@ -197,21 +198,27 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
         "PATH": f"{tools}:{repo.env['PATH']}",
         "JUNIT_FIXTURE": str(junit),
         "HK_PLAN_FIXTURE": str(plan),
+        "HK_EXCLUDES": "[]",
         "HK_CWD_LOG": str(tmp_path / "hk-cwd"),
         "DOCTOR_CWD_LOG": str(tmp_path / "doctor-cwd"),
         "DOCTOR_RESULT": "fail",
         "CI": "",
     }
+    env.pop("HK")
 
-    def call(mode: str, refs: str = "") -> int:
+    def run(mode: str, refs: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), mode],
             cwd=repo.work,
             env=env,
             text=True,
+            capture_output=True,
             input=refs,
             check=False,
-        ).returncode
+        )
+
+    def call(mode: str, refs: str = "") -> int:
+        return run(mode, refs).returncode
 
     uv = tools / "uv"
     count = tmp_path / "pytest-runs"
@@ -247,10 +254,13 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
             {"name": "pytest", "status": "included", "reasons": []},
         ],
     }
-    plan.write_text(json.dumps(skipped_plan))
-    assert call("run") != 0 and call("check") != 0
-    plan.write_text(json.dumps(env_plan))
     env["DOCTOR_RESULT"] = "pass"
+    plan.write_text(json.dumps(skipped_plan))
+    excluded_plan = run("run")
+    assert excluded_plan.returncode != 0
+    assert "hk plan excludes required checks ruff" in excluded_plan.stderr
+    assert call("check") != 0
+    plan.write_text(json.dumps(env_plan))
     plan.write_text(
         json.dumps(
             {
@@ -312,7 +322,61 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     head = repo.git("rev-parse", "HEAD")
     assert call("push", f"refs/heads/demo {head} refs/heads/demo {head}\n") == 0
     assert call("push", "") != 0 and call("push", "malformed\n") != 0
+
+    # Effective file exclusions invalidate receipts even when hk still lists each step as included.
+    env["HK_EXCLUDES"] = '["one.py"]'
+    excluded_files = run("run")
+    assert excluded_files.returncode != 0
+    assert "effective exclude setting filters files" in excluded_files.stderr
+    assert call("check") != 0
+    assert call("push", f"refs/heads/demo {head} refs/heads/demo {head}\n") != 0
+    env["HK_EXCLUDES"] = "[]"
+
+    # A doctor-rejected ignored override added after qualification cannot reuse the cached receipt.
+    (repo.work / ".git/info/exclude").write_text("hk.local.pkl\n")
+    (repo.work / "hk.local.pkl").write_text("local override\n")
+    assert repo.git("status", "--porcelain") == ""
+    shadowed = run("run")
+    assert shadowed.returncode != 0
+    assert "hk.local.pkl overrides hk.pkl" in shadowed.stderr
+    assert call("check") != 0
+    assert call("push", f"refs/heads/demo {head} refs/heads/demo {head}\n") != 0
+    (repo.work / "hk.local.pkl").unlink()
+    assert call("check") == 0
+
+    user_hk = tmp_path / "user-hk.json"
+    pkl = tools / "pkl"
+    pkl.write_text('#!/bin/sh\ncat "$HK_USER_CONFIG_RESULT"\n')
+    pkl.chmod(0o755)
+    user_config_dir = Path(repo.env["HOME"]) / "hk-config"
+    user_config_dir.mkdir(parents=True)
+    (user_config_dir / "config.pkl").write_text("fixture\n")
+    env["HK_CONFIG_DIR"] = str(user_config_dir)
+    env["HK_USER_CONFIG_RESULT"] = str(user_hk)
+    for config, expected in (
+        ('{"env":{"UNSAFE":"1"}}', "sets env"),
+        ('{"defaults":{"exclude":"one.py"}}', "sets defaults"),
+    ):
+        user_hk.write_text(config)
+        invalidated = run("check")
+        assert invalidated.returncode != 0
+        assert expected in invalidated.stderr
+    assert call("push", f"refs/heads/demo {head} refs/heads/demo {head}\n") != 0
+    (user_config_dir / "config.pkl").unlink()
+    env.pop("HK_CONFIG_DIR")
+    env.pop("HK_USER_CONFIG_RESULT")
+    assert call("check") == 0
+
     env["CI"] = "true"
+    assert call("check") != 0
+    env["CI"] = ""
+    assert call("check") == 0
+    untracked = repo.work / "new-untracked.txt"
+    untracked.write_text("untracked\n")
+    assert call("check") != 0
+    untracked.unlink()
+    assert call("check") == 0
+    repo.commit("new-head.txt", "new head\n")
     assert call("check") != 0
 
 

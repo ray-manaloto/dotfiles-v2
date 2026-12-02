@@ -4427,8 +4427,35 @@ def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
         case = tmp_path / name
         case.mkdir()
         cmd, env = _pr_ship_sandbox(case, "")
+        work = Path(env["_WORK"])
+        helper = Path(__file__).resolve().parents[1] / "tasks/py/local_gate_receipt.py"
+        helper_target = work / "tasks/py/local_gate_receipt.py"
+        helper_target.parent.mkdir(parents=True)
+        helper_target.write_bytes(helper.read_bytes())
+        doctor_checks = helper_target.with_name("doctor_checks.py")
+        doctor_checks.write_bytes(helper.with_name("doctor_checks.py").read_bytes())
+        subprocess.run(["git", "-C", str(work), "config", "user.name", "t"], check=True)
+        subprocess.run(
+            ["git", "-C", str(work), "config", "user.email", "t@example.invalid"],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(work),
+                "add",
+                "tasks/py/local_gate_receipt.py",
+                "tasks/py/doctor_checks.py",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(work), "commit", "-q", "-m", "add receipt helper"],
+            check=True,
+        )
         head = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=env["_WORK"], text=True
+            ["git", "rev-parse", "HEAD"], cwd=work, text=True
         ).strip()
         receipt = Path(
             subprocess.check_output(
@@ -4439,11 +4466,38 @@ def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
                     "--git-path",
                     "dotfiles-local-gates-v2",
                 ],
-                cwd=env["_WORK"],
+                cwd=work,
                 text=True,
             ).strip()
         )
         receipt.write_text(head + "\n", encoding="ascii")
+        gate_bin = case / "gate-bin"
+        gate_bin.mkdir()
+        hk_stub = gate_bin / "hk"
+        hk_stub.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            "  \"config get exclude --json\") echo '[]' ;;\n"
+            '  "check --all --plan --json") echo \'{"steps":[]}\' ;;\n'
+            "  *) exit 2 ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        hk_stub.chmod(0o755)
+        env["PATH"] = f"{gate_bin}:{env['PATH']}"
+        env.pop("HK", None)
+        env.pop(
+            "CI", None
+        )  # Model a local ship even when the outer suite runs on Actions.
+        check = subprocess.run(
+            ["python3", "-I", "-B", "tasks/py/local_gate_receipt.py", "check"],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert check.returncode == 0, check.stdout + check.stderr
 
         fake_bin = _fake_shipkit(case, with_head_wait=True)
         env["PATH"] = f"{fake_bin}:{env['PATH']}"
@@ -4511,7 +4565,8 @@ def test_pr_ship_releases_own_lane_after_real_push_before_ci_wait(tmp_path) -> N
     hook.write_text(
         f'#!/bin/sh\ntest -z "${{DOTFILES_GATE_SHIP_HELD:-}}" || exit 4\n'
         f'test -z "${{DOTFILES_PR_SHIPKIT_PID:-}}" || exit 5\n'
-        f"git rev-parse HEAD >/dev/null\nprintf ran > '{hook_marker}'\n",
+        f'test -z "${{DOTFILES_PR_SHIP_ORIGINAL_PATH:-}}" || exit 6\n'
+        f"set -e\ngit rev-parse HEAD >/dev/null\nprintf ran > '{hook_marker}'\n",
         encoding="utf-8",
     )
     hook.chmod(0o755)
@@ -4592,11 +4647,101 @@ def test_pr_ship_releases_own_lane_after_real_push_before_ci_wait(tmp_path) -> N
     assert "READY #7" in proc.stdout
 
 
+def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -> None:
+    """Gate callbacks and their subprocesses must not inherit Git adapter controls."""
+    fake_bin = tmp_path / "original-bin"
+    fake_bin.mkdir()
+    python_stub = fake_bin / "python3"
+    original_path = f"{fake_bin}:{os.environ['PATH']}"
+    python_stub.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        f"if os.environ.get('PATH') != {original_path!r}: raise SystemExit(1)\n"
+        "if os.environ.get('DOTFILES_GATE_HELD') != 's2:123': raise SystemExit(2)\n"
+        "for name in ('DOTFILES_GATE_SHIP_HELD', 'DOTFILES_PR_SHIPKIT_PID', "
+        "'DOTFILES_PR_SHIP_REAL_GIT', 'DOTFILES_PR_SHIP_ADAPTER_DIR', "
+        "'DOTFILES_PR_SHIP_ORIGINAL_PATH'):\n"
+        "    if name in os.environ: raise SystemExit(3)\n"
+        "sys.stdout.write('callback environment restored\\n')\n",
+        encoding="utf-8",
+    )
+    python_stub.chmod(0o755)
+    adapter_path = str(tmp_path / "adapter")
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{adapter_path}:{original_path}",
+            "DOTFILES_PR_SHIP_ORIGINAL_PATH": original_path,
+            "DOTFILES_GATE_HELD": "s2:123",
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_PR_SHIPKIT_PID": "456",
+            "DOTFILES_PR_SHIP_REAL_GIT": "/tmp/real-git",
+            "DOTFILES_PR_SHIP_ADAPTER_DIR": adapter_path,
+        }
+    )
+    task = Path(__file__).resolve().parents[1] / "tasks/pr/ship-gates"
+    proc = subprocess.run(
+        ["bash", str(task)],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout == "callback environment restored\n"
+
+
+def test_pr_ship_git_adapter_maps_signal_to_shell_exit_status(tmp_path) -> None:
+    """A signal-killed real Git child keeps the conventional 128+signal status."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    _cmd, env = _pr_ship_sandbox(ship_case, "")
+    work = Path(env["_WORK"])
+    adapter_dir = Path(__file__).resolve().parents[1] / "libexec/pr-ship"
+    fake_git = tmp_path / "signal-git"
+    fake_git.write_text(
+        "#!/usr/bin/env python3\nimport os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n",
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
+    observed = tmp_path / "git-status"
+    script = tmp_path / "invoke-adapter.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        "export DOTFILES_PR_SHIPKIT_PID=$$\n"
+        f"export DOTFILES_PR_SHIP_REPO='{work}'\n"
+        "export DOTFILES_PR_SHIP_BRANCH=wt/demo\n"
+        f"export DOTFILES_PR_SHIP_REAL_GIT='{fake_git}'\n"
+        f"export DOTFILES_PR_SHIP_ADAPTER_DIR='{adapter_dir}'\n"
+        f"export PATH='{adapter_dir}':\"$PATH\"\n"
+        f"git -C '{work}' push origin HEAD:refs/heads/wt/demo\n"
+        "status=$?\n"
+        f"printf '%s' \"$status\" > '{observed}'\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["bash", str(script)],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert observed.read_text(encoding="ascii") == "143"
+
+
 def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
     """A successful up-to-date Git push is still the release boundary."""
     ship_case = tmp_path / "ship"
     ship_case.mkdir()
-    fd, slots = _ship_gate_lane(tmp_path)
+    slots = tmp_path / "dev" / "tmp" / "gate-slots"
+    slots.mkdir(parents=True)
+    lock_path = slots / "s1.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     cmd, env = _pr_ship_sandbox(
         ship_case,
         "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
@@ -4610,7 +4755,8 @@ def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
         {
             "DOTFILES_GATE_SHIP_HELD": "1",
             "DOTFILES_GATE_HELD": f"s1:{fd}",
-            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "DOTFILES_GATE_SLOTS_DIR": "",
+            "HOME": str(tmp_path),
             "usage_max_waits": "1",
         }
     )

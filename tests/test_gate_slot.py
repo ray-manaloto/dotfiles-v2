@@ -155,48 +155,56 @@ def test_hardware_worker_budget(
 
 
 @pytest.mark.parametrize(
-    ("inherited", "ncpus", "expected"), [("2", "8", "2"), (None, "12", "4")]
+    ("gated", "ncpus", "inherited", "expected"),
+    [
+        (False, "", None, "4"),
+        (True, "12", None, "4"),
+        (True, "8", None, "2"),
+        (True, "12", "2", "2"),
+    ],
 )
-def test_worker_budget_survives_nested_mise_task(
-    tmp_path: Path, inherited: str | None, ncpus: str, expected: str
+def test_repository_worker_default_gated_and_ungated(
+    tmp_path: Path, gated: bool, ncpus: str, inherited: str | None, expected: str
 ) -> None:
     mise = shutil.which("mise")
     if not mise:
         pytest.skip("mise is not installed")
-    project = tmp_path / "nested-task"
-    (project / "tasks").mkdir(parents=True)
-    (project / "mise.toml").write_text(
-        '[env]\nPYTEST_XDIST_AUTO_NUM_WORKERS = { default = "4" }\n'
-        '[tasks.worker-probe]\nrun = "printenv PYTEST_XDIST_AUTO_NUM_WORKERS"\n'
-    )
-    env = env_for(
-        tmp_path / "slots",
-        5,
-        DOTFILES_GATE_NCPU=ncpus,
-        DOTFILES_GATE_LANE_COUNT="3",
-    )
-    env["MISE_TRUSTED_CONFIG_PATHS"] = str(project / "mise.toml")
+    # Start clean so a parent pytest/gate worker setting cannot bias the
+    # supposedly uncapped repository-default case.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("usage_", "DOTFILES_GATE", "PLAN_ID"))
+    }
+    env.pop("PYTEST_XDIST_AUTO_NUM_WORKERS", None)
+    env.update(MISE_AUTO_INSTALL="0", MISE_NOT_FOUND_AUTO_INSTALL="0")
     if inherited is not None:
         env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = inherited
-    else:
-        env.pop("PYTEST_XDIST_AUTO_NUM_WORKERS", None)
-    result = gate(
-        tmp_path / "slots",
-        5,
-        "--",
+    command = [
         mise,
         "--cd",
-        str(project),
-        "run",
-        "--quiet",
-        "worker-probe",
-        **{
-            k: v
-            for k, v in env.items()
-            if k.startswith("DOTFILES_GATE")
-            or k.startswith("MISE_")
-            or k == "PYTEST_XDIST_AUTO_NUM_WORKERS"
-        },
+        str(ROOT),
+        "exec",
+        "--",
+        "printenv",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    ]
+    if gated:
+        env.update(
+            DOTFILES_GATE_SLOTS_DIR=str(tmp_path / "slots"),
+            DOTFILES_GATE_LOAD="5",
+            DOTFILES_GATE_POLL="0.1",
+            DOTFILES_GATE_PSI_CPU="1",
+            DOTFILES_GATE_PSI_MEM="1",
+            DOTFILES_GATE_MEMPRESSURE="1",
+            DOTFILES_GATE_CPU_AVAILABLE="50",
+            DOTFILES_GATE_MAX_WAIT="1",
+            DOTFILES_GATE_NCPU=ncpus,
+            DOTFILES_GATE_LANE_COUNT="3",
+        )
+        command = [*GATE, "--", *command]
+    result = subprocess.run(
+        command, env=env, capture_output=True, text=True, timeout=60
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected
@@ -430,6 +438,89 @@ def test_grant_needs_a_real_reason(tmp_path: Path) -> None:
     assert not (tmp_path / "slots" / "bypass-grants.jsonl").exists()
 
 
+def test_explicit_empty_grant_conflicts_with_status_and_command(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    status = gate(slots, 5, "--status", "--grant", "")
+    assert status.returncode == 64
+    assert "--status cannot be combined" in status.stderr
+
+    marker = tmp_path / "command-ran"
+    command = (
+        sys.executable,
+        "-I",
+        "-c",
+        "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()",
+        str(marker),
+    )
+    result = gate(slots, 5, "--grant", "", "--", *command)
+    assert result.returncode == 64
+    assert not marker.exists()
+    assert not (slots / "bypass-grants.jsonl").exists()
+
+
+def test_blocked_grant_audit_append_times_out_and_releases_lane(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    audit_path = slots / "bypass.log"
+    with audit_path.open("a+b") as audit:
+        fcntl.flock(audit.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        proc = spawn(
+            slots,
+            99,
+            "--timeout",
+            "1.5",
+            "--",
+            "true",
+            DOTFILES_GATE_PSI_CPU="99",
+        )
+        wait_for(lambda: busy(slots / "s1.lock"), "grant-audited lane")
+        stdout, stderr = proc.communicate(timeout=4)
+
+    assert proc.returncode == 75, (stdout, stderr)
+    assert "timed out waiting to append bypass.log" in stderr
+    assert not busy(slots / "s1.lock")
+
+
+def test_grant_expiry_while_audit_append_waits_prevents_command(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    ledger = slots / "bypass-grants.jsonl"
+    record = json.loads(ledger.read_text().splitlines()[-1])
+    record["expires_epoch"] = time.time() + 2.0
+    record["expires_at"] = time.strftime(
+        "%Y-%m-%dT%H:%M:%S%z", time.localtime(record["expires_epoch"])
+    )
+    ledger.write_text(json.dumps(record) + "\n")
+
+    marker = tmp_path / "command-ran"
+    audit_path = slots / "bypass.log"
+    with audit_path.open("a+b") as audit:
+        fcntl.flock(audit.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        proc = spawn(
+            slots,
+            99,
+            "--timeout",
+            "5",
+            "--",
+            sys.executable,
+            "-I",
+            "-c",
+            "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()",
+            str(marker),
+            DOTFILES_GATE_PSI_CPU="99",
+        )
+        wait_for(lambda: busy(slots / "s1.lock"), "grant-audited lane")
+        time.sleep(2.3)
+        fcntl.flock(audit.fileno(), fcntl.LOCK_UN)
+        stdout, stderr = proc.communicate(timeout=4)
+
+    assert proc.returncode == 75, (stdout, stderr)
+    assert "grant expired or changed" in stderr
+    assert not marker.exists()
+    assert not busy(slots / "s1.lock")
+
+
 def test_damaged_latest_record_cancels_older_grant(tmp_path: Path) -> None:
     slots = tmp_path / "slots"
     assert gate(slots, 5, *grant_args()).returncode == 0
@@ -451,7 +542,7 @@ def test_new_grant_delimits_a_damaged_trailing_record(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     records = ledger.read_bytes().splitlines()
     assert len(records) == 3
-    assert records[1] == b'{"revoked_at":'
+    assert records[1] == b'{"revoked_at":#'
     assert (
         json.loads(records[2])["reason"]
         == "lead grant: recover torn ledger entry safely"
@@ -460,6 +551,29 @@ def test_new_grant_delimits_a_damaged_trailing_record(tmp_path: Path) -> None:
         slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_PSI_CPU="99"
     )
     assert admitted.returncode == 0 and "grant" in admitted.stderr
+
+
+def test_repairing_unterminated_grant_never_reauthorizes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    ledger = slots / "bypass-grants.jsonl"
+    ledger.write_bytes(ledger.read_bytes()[:-1])
+    mod = load_module("gate_slot")
+    real_write = os.write
+
+    def interrupt_after_repair(fd: int, data: bytes | memoryview) -> int:
+        if data in (b"#", b"\n"):
+            return real_write(fd, data)
+        raise OSError("simulated stop before successor grant")
+
+    monkeypatch.setattr(mod.os, "write", interrupt_after_repair)
+    with pytest.raises(SystemExit) as exc:
+        mod.append_line(ledger, json.dumps({"reason": "successor grant"}))
+    assert exc.value.code == 70
+    assert ledger.read_bytes().endswith(b"#\n")
+    assert mod.active_grant(slots) is None
 
 
 def test_grant_expiry_is_timezone_independent(tmp_path: Path) -> None:
@@ -815,6 +929,83 @@ def test_wrapper_maps_usage_variables(tmp_path: Path) -> None:
     assert status.returncode == 0 and "slots dir:" in status.stdout
 
 
+def test_wrapper_preserves_an_explicit_empty_grant(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    marker = tmp_path / "command-ran"
+    usage_cmd = shlex.join(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()",
+            str(marker),
+        ]
+    )
+    result = subprocess.run(
+        ["bash", str(WRAPPER)],
+        env=env_for(slots, 5, usage_grant="", usage_cmd=usage_cmd),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 64
+    assert not marker.exists()
+    assert not (slots / "bypass-grants.jsonl").exists()
+
+
+@pytest.mark.skipif(shutil.which("mise") is None, reason="mise is not installed")
+def test_mise_does_not_erase_an_explicit_empty_grant(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    marker = tmp_path / "command-ran"
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("usage_", "DOTFILES_GATE", "PLAN_ID"))
+    }
+    env.update(
+        DOTFILES_GATE_SLOTS_DIR=str(slots),
+        DOTFILES_GATE_LOAD="5",
+        DOTFILES_GATE_POLL="0.1",
+        DOTFILES_GATE_PSI_CPU="1",
+        DOTFILES_GATE_PSI_MEM="1",
+        DOTFILES_GATE_MEMPRESSURE="1",
+        DOTFILES_GATE_CPU_AVAILABLE="50",
+        DOTFILES_GATE_MAX_WAIT="1",
+        DOTFILES_GATE_NCPU="12",
+        MISE_AUTO_INSTALL="0",
+        MISE_NOT_FOUND_AUTO_INSTALL="0",
+    )
+
+    def run_task(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                shutil.which("mise") or "mise",
+                "--cd",
+                str(ROOT),
+                "run",
+                "gate:slot",
+                *args,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    result = run_task("--grant", "", "--", "touch", str(marker))
+    assert result.returncode != 0, result.stdout
+    assert not marker.exists()
+    assert not (slots / "bypass-grants.jsonl").exists()
+
+    ordinary = run_task("--", "touch", str(marker))
+    assert ordinary.returncode == 0, ordinary.stderr
+    assert marker.exists()
+
+
 def test_sigterm_reaches_the_gate_and_lane_frees_only_after_the_family_drains(
     tmp_path: Path,
 ) -> None:
@@ -874,6 +1065,24 @@ def test_status_does_not_create_an_explicit_missing_dir(tmp_path: Path) -> None:
     res = gate(slots, 5, "--status")
     assert res.returncode == 70
     assert not slots.exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(("--grant", "lead authorized this bypass"), id="grant"),
+        pytest.param(("--revoke",), id="revoke"),
+    ],
+)
+def test_status_rejects_mutating_modes_before_dispatch(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    result = gate(slots, 5, "--status", *args)
+    assert result.returncode == 64
+    assert "--status cannot be combined" in result.stderr
+    assert not (slots / "bypass-grants.jsonl").exists()
 
 
 @pytest.mark.parametrize(

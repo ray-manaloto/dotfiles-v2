@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -125,6 +126,30 @@ def validate_hk_plan(env: dict[str, str], repo_root: Path) -> None:
         )
 
 
+def validate_mutable_hk_inputs(env: dict[str, str], repo_root: Path) -> None:
+    source = Path(__file__).resolve().with_name("doctor_checks.py")
+    doctor = runpy.run_path(str(source))
+    override_error = doctor["mutable_hk_override_error"](repo_root, env)
+    if override_error:
+        sys.exit("Unsafe mutable hk configuration: " + override_error)
+    result = subprocess.run(
+        ["hk", "config", "get", "exclude", "--json"],
+        env=env,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    excludes = json.loads(result.stdout)
+    if not isinstance(excludes, list):
+        sys.exit("hk effective exclude setting is not a list; fail closed.")
+    if excludes:
+        sys.exit(
+            "hk effective exclude setting filters files from required checks. "
+            "No local gates receipt may be reused or issued."
+        )
+
+
 def run_gates(receipt: Path, repo_root: Path) -> int:
     with receipt.with_suffix(".lock").open("a") as lock:
         try:
@@ -149,6 +174,7 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
         ):
             if env.get(key):
                 sys.exit(f"Unset {key} before qualifying the full local gates.")
+        validate_mutable_hk_inputs(env, repo_root)
         validate_hk_plan(env, repo_root)
         if matches(receipt, head):
             if clean_head(repo_root) != head:
@@ -223,10 +249,16 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
     head = clean_head(repo_root)
     if not matches(receipt, head):
         return 1
+    refs: list[list[str]] | None = None
     if mode == "push":
         refs = [line.split() for line in sys.stdin]
         if not refs or any(len(ref) != 4 or ref[1] != head for ref in refs):
             return 1
+    env = os.environ.copy()
+    validate_mutable_hk_inputs(env, repo_root)
+    validate_hk_plan(env, repo_root)
+    if clean_head(repo_root) != head:
+        return 1
     sys.stdout.write(f"Using successful local gates for {head}.\n")
     return 0
 

@@ -298,17 +298,44 @@ def stamp(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(epoch))
 
 
-def append_line(path: Path, text: str) -> None:
+def append_line(path: Path, text: str, *, deadline: float | None = None) -> None:
     try:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if deadline is None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            die(
+                                EX_TIMEOUT,
+                                f"timed out waiting to append {path.name}; the command was not run. "
+                                "Remediation: retry with a longer `--timeout` or inspect the audit writer.",
+                            )
+                        time.sleep(min(0.05, remaining))
             size = os.fstat(fd).st_size
             if size and os.pread(fd, 1, size - 1) != b"\n":
-                os.write(fd, b"\n")
+                # Keep an unterminated, otherwise-valid grant invalid even if this
+                # process stops after repairing its delimiter but before appending.
+                if os.write(fd, b"#") != 1:
+                    raise OSError(
+                        "short write while invalidating an unterminated audit record"
+                    )
+                if os.write(fd, b"\n") != 1:
+                    raise OSError(
+                        "short write while delimiting an unterminated audit record"
+                    )
             payload = memoryview((text + "\n").encode())
             while payload:
-                payload = payload[os.write(fd, payload) :]
+                written = os.write(fd, payload)
+                if written <= 0:
+                    raise OSError("short write while appending audit record")
+                payload = payload[written:]
         finally:
             os.close(fd)
     except OSError as exc:
@@ -609,7 +636,7 @@ class UsageParser(argparse.ArgumentParser):
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = UsageParser(prog="gate_slot.py", add_help=True)
     parser.add_argument("--status", action="store_true")
-    parser.add_argument("--grant", default="", metavar="REASON")
+    parser.add_argument("--grant", default=None, metavar="REASON")
     parser.add_argument("--revoke", action="store_true")
     parser.add_argument("--timeout", type=float, default=None)
     parser.add_argument("--label", default="")
@@ -670,13 +697,17 @@ def direct_ship_invocation(cmd: list[str]) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
+    if args.status and (args.grant is not None or args.revoke or args.cmd):
+        die(
+            EX_USAGE, "--status cannot be combined with --grant, --revoke, or a command"
+        )
     base = lock_dir(create=not args.status)
     if args.status:
         return status(base)
-    if args.grant or args.revoke:
-        if args.cmd or (args.grant and args.revoke):
+    if args.grant is not None or args.revoke:
+        if args.cmd or (args.grant is not None and args.revoke):
             die(EX_USAGE, "--grant and --revoke take no command and exclude each other")
-        return grant(base, args.grant) if args.grant else revoke(base)
+        return grant(base, args.grant) if args.grant is not None else revoke(base)
     if not args.cmd:
         die(
             EX_USAGE,
@@ -694,9 +725,9 @@ def main(argv: list[str] | None = None) -> int:
     max_wait = (
         args.timeout
         if args.timeout is not None
-        else env_float("DOTFILES_GATE_MAX_WAIT", DEFAULT_MAX_WAIT)
+        else (env_float("DOTFILES_GATE_MAX_WAIT", DEFAULT_MAX_WAIT) or 0.0)
     )
-    deadline = time.monotonic() + (max_wait or 0.0)
+    deadline = time.monotonic() + max_wait
     try:
         poll = float(os.environ.get("DOTFILES_GATE_POLL", "10") or "10")
     except ValueError:
@@ -715,11 +746,30 @@ def main(argv: list[str] | None = None) -> int:
         or f"{os.environ.get('USER', 'agent')}@{Path.cwd().name}"
     )
     if gnt is not None:
-        append_line(
-            base / BYPASS_LOG,
-            f"{stamp(time.time())} pid={os.getpid()} lane={lane} who={clean(label, 80)} "
-            f"cmd={clean(os.path.basename(args.cmd[0]))} grant_expires={clean(gnt['expires_at'], 40)} reason={clean(gnt['reason'], 120)}",
-        )
+        try:
+            append_line(
+                base / BYPASS_LOG,
+                f"{stamp(time.time())} pid={os.getpid()} lane={lane} who={clean(label, 80)} "
+                f"cmd={clean(os.path.basename(args.cmd[0]))} grant_expires={clean(gnt['expires_at'], 40)} reason={clean(gnt['reason'], 120)}",
+                deadline=deadline,
+            )
+        except BaseException:
+            os.close(fd)
+            raise
+        if active_grant(base) != gnt:
+            os.close(fd)
+            die(
+                EX_TIMEOUT,
+                "the lead CPU grant expired or changed while recording its audit entry; "
+                "the command was not run. Remediation: request a current logged `--grant`.",
+            )
+        if max_wait > 0 and time.monotonic() >= deadline:
+            os.close(fd)
+            die(
+                EX_TIMEOUT,
+                "the admission timeout expired while recording the grant audit entry; "
+                "the command was not run. Remediation: retry with a longer `--timeout`.",
+            )
         sys.stderr.write(
             f"gate:slot: holding {lane} under a lead CPU pressure grant until {clean(gnt['expires_at'], 40)} ({clean(gnt['reason'], 120)})\n"
         )

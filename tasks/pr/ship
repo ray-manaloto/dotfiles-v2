@@ -61,10 +61,6 @@ args+=(--head-wait "${usage_head_wait:-300}")
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
 
-# The hk pre-push `review-receipts` step refuses a wt/* push that does not come from here
-# or lacks this head's review-report and Stage 2 receipts.
-export DOTFILES_PR_SHIP=1
-
 # Shipkit 0.1.2 has no post-push callback. On a direct gate:slot-owned ship invocation,
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
 # execing real Git (so hooks and nested Git calls remain untouched) and releases this inherited
@@ -87,10 +83,12 @@ if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^(s1|s2|s3
 		DOTFILES_PR_SHIP_BRANCH=${branch}
 		DOTFILES_PR_SHIP_REAL_GIT=${real_git}
 		DOTFILES_PR_SHIP_ADAPTER_DIR=${adapter_dir}
+		DOTFILES_PR_SHIP_ORIGINAL_PATH=${PATH}
 		PATH="${adapter_dir}:${PATH}"
 		export DOTFILES_PR_SHIPKIT_PID DOTFILES_PR_SHIP_REPO DOTFILES_PR_SHIP_BRANCH
-		export DOTFILES_PR_SHIP_REAL_GIT DOTFILES_PR_SHIP_ADAPTER_DIR PATH
+		export DOTFILES_PR_SHIP_REAL_GIT DOTFILES_PR_SHIP_ADAPTER_DIR
+		export DOTFILES_PR_SHIP_ORIGINAL_PATH PATH
 	fi
 fi
 
-exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}
+DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}
