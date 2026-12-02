@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import logging
+import subprocess
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -26,6 +28,7 @@ from dotfiles_py.generated.port_ledger_schema import (
     PortsCheckReturnEntry,
     PortStatus,
 )
+from dotfiles_py.logging import configure_logging, get_logger
 from dotfiles_py.time_ns import now_ns_pair
 
 DEFAULT_LEDGER = "docs/port-ledger.json"
@@ -37,25 +40,52 @@ def _err(
     return PortsCheckErrorEntry(code=code, message=message, detail=detail or None)
 
 
-def _location_problem(repo_root: Path, location: str) -> str | None:
-    """Return why *location* is unusable, or None when every listed path exists."""
+def _tracked_files(repo_root: Path) -> frozenset[str] | None:
+    """Return the repository's tracked paths, or None when git cannot list them."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "-z"],
+            check=True,
+            capture_output=True,
+        ).stdout
+    except OSError, subprocess.CalledProcessError:
+        return None
+    return frozenset(p for p in out.decode("utf-8", "surrogateescape").split("\0") if p)
+
+
+def _location_problem(
+    repo_root: Path, location: str, tracked: frozenset[str]
+) -> str | None:
+    """Return why *location* is unusable, or None when every listed path is tracked.
+
+    A path counts when it is a tracked file or a directory holding tracked files; a
+    symlink counts only when it is tracked and its target stays inside the repository.
+    """
+    root = repo_root.resolve()
     for raw in (part.strip() for part in location.split(",")):
         if not raw:
             return "empty path in location"
         pure = PurePosixPath(raw)
         if pure.is_absolute() or ".." in pure.parts:
             return f"{raw!r} must be repository-relative without '..'"
-        if not (repo_root / pure).exists():
+        rel = pure.as_posix()
+        if rel not in tracked and not any(t.startswith(rel + "/") for t in tracked):
+            return f"{raw!r} is not a tracked file or directory"
+        target = repo_root / pure
+        if not target.exists():
             return f"{raw!r} does not exist"
+        if not target.resolve().is_relative_to(root):
+            return f"{raw!r} resolves outside the repository"
     return None
 
 
 def _entry_findings(
-    entry: PortLedgerEntry, repo_root: Path
+    entry: PortLedgerEntry, repo_root: Path, tracked: frozenset[str]
 ) -> list[PortsCheckErrorEntry]:
     out: list[PortsCheckErrorEntry] = []
     if entry.status in {PortStatus.PORTED, PortStatus.SUPERSEDED}:
-        if not entry.location:
+        location = (entry.location or "").strip()
+        if not location:
             out.append(
                 _err(
                     PortsCheckErrorCode.ERR_INCOMPLETE_ENTRY,
@@ -64,17 +94,17 @@ def _entry_findings(
                 )
             )
         else:
-            problem = _location_problem(repo_root, entry.location)
+            problem = _location_problem(repo_root, location, tracked)
             if problem:
                 out.append(
                     _err(
                         PortsCheckErrorCode.ERR_MISSING_LOCATION,
                         f"{entry.id}: {entry.status.value} location {problem}",
                         id=entry.id,
-                        location=entry.location,
+                        location=location,
                     )
                 )
-    elif entry.status is PortStatus.PENDING and not entry.slug:
+    elif entry.status is PortStatus.PENDING and not (entry.slug or "").strip():
         out.append(
             _err(
                 PortsCheckErrorCode.ERR_INCOMPLETE_ENTRY,
@@ -106,6 +136,31 @@ def _duplicate_findings(
     return out
 
 
+def _wire_problems(doc: object) -> list[str]:
+    """Reject documents the model would accept but the wire schema forbids."""
+    if not isinstance(doc, dict):
+        return ["document must be a JSON object"]
+    out: list[str] = []
+    if "field_schema" in doc:
+        out.append("field_schema: internal model name; use the '$schema' key")
+    if "$schema" in doc and not isinstance(doc["$schema"], str):
+        out.append("$schema: must be a string")
+    version = doc.get("version")
+    if isinstance(version, bool) or not isinstance(version, int):
+        out.append("version: must be the integer 1")
+    for i, entry in enumerate(doc.get("entries") or []):
+        if not isinstance(entry, dict):
+            continue
+        for key in ("location", "slug", "verified"):
+            if (
+                key in entry
+                and entry[key] is not None
+                and not isinstance(entry[key], str)
+            ):
+                out.append(f"entries.{i}.{key}: must be a string or null")
+    return out
+
+
 def check_ledger(
     repo_root: Path, ledger_path: Path
 ) -> tuple[PortLedger | None, list[PortsCheckErrorEntry]]:
@@ -115,7 +170,16 @@ def check_ledger(
     except OSError as exc:
         return None, [_err(PortsCheckErrorCode.ERR_IO_FAILURE, f"{ledger_path}: {exc}")]
     try:
-        ledger = PortLedger.model_validate_json(raw)
+        doc = orjson.loads(raw)
+    except orjson.JSONDecodeError as exc:
+        return None, [
+            _err(PortsCheckErrorCode.ERR_SCHEMA_INVALID, f"invalid JSON: {exc}")
+        ]
+    wire = _wire_problems(doc)
+    if wire:
+        return None, [_err(PortsCheckErrorCode.ERR_SCHEMA_INVALID, m) for m in wire]
+    try:
+        ledger = PortLedger.model_validate(doc, strict=False)
     except ValidationError as exc:
         return None, [
             _err(
@@ -125,8 +189,17 @@ def check_ledger(
             for e in exc.errors()
         ]
     errors = _duplicate_findings(ledger.entries)
+    tracked = _tracked_files(repo_root)
+    if tracked is None:
+        errors.append(
+            _err(
+                PortsCheckErrorCode.ERR_IO_FAILURE,
+                f"{repo_root}: git ls-files failed; cannot confirm tracked locations",
+            )
+        )
+        tracked = frozenset()
     for entry in ledger.entries:
-        errors.extend(_entry_findings(entry, repo_root))
+        errors.extend(_entry_findings(entry, repo_root, tracked))
     return ledger, errors
 
 
@@ -164,6 +237,16 @@ def build_response(
         errors=errors,
         returns=[PortsCheckReturnEntry(code=code)],
     )
+
+
+def _log_findings(resp: PortsCheckResponse) -> None:
+    """Send findings to the shared dual-sink logger on stderr; stdout stays pure JSON."""
+    if not resp.errors:
+        return
+    configure_logging(level=logging.WARNING, console_stream=sys.stderr, colors=False)
+    log = get_logger("ports_ledger")
+    for err in resp.errors:
+        log.warning("ports_check_finding", code=err.code.value, message=err.message)
 
 
 def _emit_json(resp: PortsCheckResponse) -> None:
@@ -216,7 +299,11 @@ def _build_app() -> cyclopts.App:
             ledger=parsed,
             errors=errors,
         )
-        (_emit_json if json_out else _emit_human)(resp)
+        if json_out:
+            _log_findings(resp)
+            _emit_json(resp)
+        else:
+            _emit_human(resp)
         return resp.rc
 
     return app

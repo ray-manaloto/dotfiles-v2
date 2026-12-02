@@ -27,6 +27,8 @@ fi
 
 if [[ ! -x ${venv_py} ]]; then
 	echo "ports:check: missing .venv/bin/python; run 'mise deps uv'" >&2
+	# --json consumers parse stdout, so an unavailable checker must fail closed, never exit 0 with empty output.
+	[[ ${usage_json:-false} == "true" ]] && exit 2
 	# Advisory mode must not turn an unbootstrapped checkout into a hard failure.
 	[[ ${usage_warn_only:-false} == "true" ]] && exit 0
 	exit 1

@@ -42,7 +42,7 @@ class PortSource(BaseModel):
         frozen=True,
     )
     repo: PortSourceRepo
-    path: Annotated[StrictStr, Field(min_length=1)]
+    path: Annotated[StrictStr, Field(min_length=1, pattern="\\S")]
     """
     Source path (or paths, comma separated) inside the source repository; n/a when the feature has no single file.
     """
@@ -66,21 +66,21 @@ class PortLedgerEntry(BaseModel):
     """
     Stable unique kebab-case identifier.
     """
-    feature: Annotated[StrictStr, Field(min_length=1)]
+    feature: Annotated[StrictStr, Field(min_length=1, pattern="\\S")]
     """
     Human-readable feature name.
     """
     source: PortSource
     status: PortStatus
-    location: Annotated[StrictStr | None, Field(min_length=1)] = None
+    location: Annotated[StrictStr | None, Field(min_length=1, pattern="\\S")] = None
     """
     Repository-relative path in dotfiles-v2 where the feature lives now (required for ported and superseded).
     """
-    slug: Annotated[StrictStr | None, Field(min_length=1)] = None
+    slug: Annotated[StrictStr | None, Field(min_length=1, pattern="\\S")] = None
     """
     Worktree slug or pull request reference that ports or ported the feature (required for pending).
     """
-    notes: Annotated[StrictStr, Field(min_length=1)]
+    notes: Annotated[StrictStr, Field(min_length=1, pattern="\\S")]
     """
     Why this status, what is left, and the evidence (required reason for dropped).
     """
@@ -107,7 +107,7 @@ class PortLedger(BaseModel):
     Schema reference header, ignored at runtime.
     """
     version: Literal[1]
-    entries: list[PortLedgerEntry]
+    entries: Annotated[list[PortLedgerEntry], Field(min_length=1)]
 
 
 class PortsCheckErrorCode(StrEnum):

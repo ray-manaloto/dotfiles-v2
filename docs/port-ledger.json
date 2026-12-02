@@ -10,11 +10,25 @@
         "path": "n/a",
         "sha": null
       },
+      "status": "ported",
+      "location": "tasks/py/doctor_checks.py",
+      "slug": null,
+      "notes": "Delivered by PR #304 (docs sweep plus the agents-config-links doctor check). Retire doc groups 2 (global mise tasks), 7 (agent rules and workflow skills) and 11 (python helpers) still have no recorded decision; see doc-drift-retire-groups.",
+      "verified": "2026-12-01"
+    },
+    {
+      "id": "doc-drift-retire-groups",
+      "feature": "Disposition rows for retire doc groups 2, 7 and 11",
+      "source": {
+        "repo": "dotfiles-v2",
+        "path": "n/a",
+        "sha": null
+      },
       "status": "pending",
       "location": null,
-      "slug": "docs-drift-sweep",
-      "notes": "Wave 0. 18 doc findings: AGENTS.md pointers, ROADMAP.md:6,134, dependency-updates.md:36,52,134-136, gemini rules, find-docs ctx7 version.",
-      "verified": "2026-11-30"
+      "slug": "doc-drift-retire-groups",
+      "notes": "Left over from the doc-drift sweep (PR #304): each group needs a ported/superseded/dropped row.",
+      "verified": "2026-12-01"
     },
     {
       "id": "rules-control-arm",
@@ -32,7 +46,21 @@
     },
     {
       "id": "rules-research-first-then-ask",
-      "feature": "Research routes first then ask; scriptPath rule; verbatim report persistence; retire-superseded-code clause",
+      "feature": "Research routes first, then ask the owner (rule clause)",
+      "source": {
+        "repo": "dotfiles",
+        "path": "AGENTS.md:17-20; knowledge-base agent-report-persistence.md; kb-tool-review.js:12-20",
+        "sha": null
+      },
+      "status": "ported",
+      "location": "unix/home/.agents/AGENTS.md",
+      "slug": null,
+      "notes": "Delivered: the Research gate and error resolution bullet in unix/home/.agents/AGENTS.md requires every route before an owner question and decision-log citation. Remaining clauses are tracked in rules-research-residual.",
+      "verified": "2026-12-01"
+    },
+    {
+      "id": "rules-research-residual",
+      "feature": "scriptPath rule, verbatim report persistence and retire-superseded-code clause",
       "source": {
         "repo": "dotfiles",
         "path": "AGENTS.md:17-20; knowledge-base agent-report-persistence.md; kb-tool-review.js:12-20",
@@ -41,8 +69,8 @@
       "status": "pending",
       "location": null,
       "slug": "rules-research-bullets",
-      "notes": "Wave 0, same PR as rules-control-arm. Rule lives only in private memory today.",
-      "verified": "2026-11-30"
+      "notes": "Wave 0, same PR as rules-control-arm. These three clauses are not in unix/home/.agents/AGENTS.md yet.",
+      "verified": "2026-12-01"
     },
     {
       "id": "decisions-log",
@@ -52,11 +80,11 @@
         "path": "decisions-log.md; knowledge-base docs/direction/*-ray-directives.md; dotfiles docs/adr/0001,0003",
         "sha": null
       },
-      "status": "pending",
-      "location": null,
-      "slug": "decisions-log",
-      "notes": "Wave 0. D8 and D10 already cited at ROADMAP.md:99,104. D-ids unverified (critic: decision logs not read end to end).",
-      "verified": "2026-11-30"
+      "status": "ported",
+      "location": "docs/decisions/decisions-log.md,docs/decisions/owner-directives.md",
+      "slug": null,
+      "notes": "Delivered by PR #314 (tracked log, directive ledger, decisions:check). D-ids imported from cpp-standard were not re-verified end to end.",
+      "verified": "2026-12-01"
     },
     {
       "id": "runner-admission-policy",
@@ -108,11 +136,25 @@
         "path": "apt-bump.yml, D165, D173; legacy refresh.yml:208-248, apt_liveness.py, standing_issue.py",
         "sha": null
       },
+      "status": "ported",
+      "location": ".github/workflows/apt-bump.yml",
+      "slug": null,
+      "notes": "Delivered: daily cron (line 19), snapshot-age freshness check (line 77) and per-group bump PRs for llvm and ubuntu (line 93). The liveness standing issue is tracked separately in apt-liveness-standing-issue.",
+      "verified": "2026-12-01"
+    },
+    {
+      "id": "apt-liveness-standing-issue",
+      "feature": "Apt-pin liveness standing issue",
+      "source": {
+        "repo": "cpp-standard",
+        "path": "legacy refresh.yml:208-248, apt_liveness.py, standing_issue.py",
+        "sha": null
+      },
       "status": "pending",
       "location": null,
-      "slug": "apt-pin-schedule",
-      "notes": "Wave 1. Only cron today is health.yml weekly; LLVM stays on Renovate.",
-      "verified": "2026-11-30"
+      "slug": "apt-liveness-standing-issue",
+      "notes": "Split from apt-pin-schedule when the schedule landed; opens and closes one standing issue on stale or gone pins.",
+      "verified": "2026-12-01"
     },
     {
       "id": "deps-apt-pin-skill",
@@ -124,8 +166,8 @@
       },
       "status": "pending",
       "location": null,
-      "slug": "apt-pin-schedule",
-      "notes": "Wave 1, same PR as apt-pin-schedule.",
+      "slug": "deps-apt-pin-skill",
+      "notes": "Wave 1; the scheduled workflow it wraps is delivered (apt-pin-schedule).",
       "verified": "2026-11-30"
     },
     {
@@ -494,7 +536,7 @@
     },
     {
       "id": "harness-parity",
-      "feature": "Claude pwf and interactive-question guard parity, pr:notify, stage1 --research-file/--fan-out, gate:local DAG",
+      "feature": "Claude pwf and interactive-question guard parity (umbrella)",
       "source": {
         "repo": "dotfiles-v2",
         "path": "agy-pwf-guard.py; agy-workflow-gap Wave 1-2",
@@ -503,7 +545,7 @@
       "status": "pending",
       "location": null,
       "slug": "harness-parity",
-      "notes": "Wave 3.",
+      "notes": "Umbrella only. Stage 1 flags, pr:notify and the gate DAG are implemented by gap-stage1-research-fanout, gap-pr-notify and gap-gate-dedup-land-order; none is assigned to this slug.",
       "verified": null
     },
     {
@@ -626,11 +668,11 @@
         "path": "agy-workflow-gap slug history-tooling-refresh",
         "sha": null
       },
-      "status": "pending",
-      "location": null,
-      "slug": "history-tooling-refresh",
-      "notes": "From agy-workflow-gap Wave 3; re-verify before building.",
-      "verified": null
+      "status": "ported",
+      "location": "unix/home/.agents/skills/agy-history-fallback/SKILL.md",
+      "slug": null,
+      "notes": "Delivered by PR #304: the skill now states the pc AgentsView hub indexes antigravity-cli sessions and keeps the on-disk fallback for agy-only artifacts.",
+      "verified": "2026-12-01"
     },
     {
       "id": "renovate-shared-preset",
@@ -671,7 +713,7 @@
       "status": "ported",
       "location": "tasks/deps/apt-pin",
       "slug": null,
-      "notes": "Scheduling remains pending (apt-pin-schedule).",
+      "notes": "Scheduling delivered (apt-pin-schedule); the liveness standing issue remains (apt-liveness-standing-issue).",
       "verified": "2026-11-30"
     },
     {
