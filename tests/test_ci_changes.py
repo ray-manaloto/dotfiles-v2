@@ -234,7 +234,11 @@ def _job_block(job_id: str) -> str:
 
 
 def _run_classify_step(
-    tmp_path: Path, env: dict[str, str], event_name: str, base_sha: str
+    tmp_path: Path,
+    env: dict[str, str],
+    event_name: str,
+    base_sha: str,
+    base_ref: str = "main",
 ) -> dict[str, str]:
     out_file = tmp_path / "github_output.txt"
     out_file.write_text("", encoding="utf-8")
@@ -242,6 +246,7 @@ def _run_classify_step(
         **env,
         "EVENT_NAME": event_name,
         "BASE_SHA": base_sha,
+        "BASE_REF": base_ref,
         "GITHUB_OUTPUT": str(out_file),
     }
     subprocess.run(
@@ -468,6 +473,8 @@ def test_root_markdown_diff_markers_in_prose_stay_docs_only(tmp_path, monkeypatc
         "- https://example.com/broken\n",
         "- http://example.com/broken\n",
         "[ref]: docs/broken.md\n",
+        "[ref]:docs/broken.md\n",
+        "[ref]:<./broken.md>\n",
         "[ref]:\n  docs/broken.md\n",
         "- <file:///tmp/broken>\n",
         '- <a href="docs/broken.md">x</a>\n',
@@ -526,3 +533,60 @@ def test_push_runs_never_cancel_each_other():
     block = wf.split("concurrency:", 1)[1].split("\ndefaults:", 1)[0]
     assert "github.event_name == 'push' && github.sha" in block
     assert "cancel-in-progress: ${{ github.event_name != 'push' }}" in block
+
+
+def test_root_markdown_multiline_destination_edit_runs_lint(tmp_path, monkeypatch):
+    git, _env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text(
+        "# Roadmap\n- [ ] item\n[guide](\n  docs/existing.md\n)\n", encoding="utf-8"
+    )
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "ROADMAP.md").write_text(
+        "# Roadmap\n- [ ] item\n[guide](\n  docs/broken.md\n)\n", encoding="utf-8"
+    )
+    git("commit", "-qam", "change destination only")
+
+    monkeypatch.chdir(tmp_path)
+    out_file = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
+    assert "docs_only=false" in out_file.read_text(encoding="utf-8")
+
+
+def test_root_markdown_checkbox_beside_multiline_link_stays_docs_only(
+    tmp_path, monkeypatch
+):
+    git, _env = _init_repo(tmp_path)
+    body = "# Roadmap\n[guide](\n  docs/existing.md\n)\n- [ ] item\n"
+    (tmp_path / "ROADMAP.md").write_text(body, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "ROADMAP.md").write_text(
+        body.replace("- [ ] item", "- [x] item"), encoding="utf-8"
+    )
+    git("commit", "-qam", "check item")
+
+    monkeypatch.chdir(tmp_path)
+    out_file = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
+    assert "docs_only=true" in out_file.read_text(encoding="utf-8")
+
+
+def test_changes_step_runs_everything_for_stacked_pr_base(tmp_path):
+    git, env = _init_repo(tmp_path)
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- [ ] task\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base_sha = git("rev-parse", "HEAD")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- [x] task\n", encoding="utf-8")
+    git("commit", "-qam", "docs only")
+
+    out = _run_classify_step(
+        tmp_path, env, "pull_request", base_sha, base_ref="wt/parent"
+    )
+    assert out["docs_only"] == "false"
+    assert out["image"] == "true"

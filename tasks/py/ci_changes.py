@@ -24,9 +24,12 @@ FULL_RUN_TRIGGERS = (".github/workflows/ci.yml", "tasks/py/ci_changes.py")
 
 # Added Markdown link/URL patterns on root *.md files that require CI link checks (lychee).
 LINK_RE = re.compile(
-    r"\]\(|https?://|http|://|mailto:|^\s*\[[^\]]+\]:(?:\s|$)|(?:href|src)\s*=",
+    r"\]\(|https?://|http|://|mailto:|^\s*\[[^\]]+\]:|(?:href|src)\s*=",
     re.IGNORECASE,
 )
+# A line that opens a link destination continued on the next line: `[text](` or `[ref]:`.
+# An added line right after one is a destination even though it matches nothing above.
+OPEN_DEST_RE = re.compile(r"\]\(\s*$|^\s*\[[^\]]+\]:\s*$")
 DIFF_PATH_CHUNK_SIZE = 200
 
 # Paths the Docker build context and the compose validation consume: the Dockerfile and its
@@ -77,7 +80,7 @@ def diff_adds_links(base: str, paths: list[str]) -> bool:
                 "-c",
                 "diff.noprefix=false",
                 "diff",
-                "-U0",
+                "-U1",
                 "--no-renames",
                 "--no-ext-diff",
                 "--no-textconv",
@@ -90,9 +93,11 @@ def diff_adds_links(base: str, paths: list[str]) -> bool:
             capture_output=True,
         ).stdout
         in_hunk = False
+        prev_new: str | None = None  # previous line of the new file inside this hunk
         for line in raw.decode("utf-8", errors="replace").splitlines():
             if line.startswith("diff --git "):
                 in_hunk = False
+                prev_new = None
             elif (
                 not in_hunk
                 and line.startswith("Binary files ")
@@ -101,8 +106,16 @@ def diff_adds_links(base: str, paths: list[str]) -> bool:
                 return True
             elif line.startswith("@@ "):
                 in_hunk = True
-            elif in_hunk and line.startswith("+") and LINK_RE.search(line[1:]):
-                return True
+                prev_new = None
+            elif in_hunk and line[:1] in (" ", "+", "-"):
+                text = line[1:]
+                if line[0] == "+" and (
+                    LINK_RE.search(text)
+                    or (prev_new is not None and OPEN_DEST_RE.search(prev_new))
+                ):
+                    return True
+                if line[0] != "-":
+                    prev_new = text
     return False
 
 

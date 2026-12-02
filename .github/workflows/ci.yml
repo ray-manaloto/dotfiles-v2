@@ -52,6 +52,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
 
@@ -66,6 +67,11 @@ jobs:
 
           if [[ "${EVENT_NAME}" != "pull_request" && "${EVENT_NAME}" != "push" ]] || [[ -z "${BASE_SHA//0/}" ]]; then
             write_fail_open "event or missing base: running everything"
+          fi
+
+          # Stacked PRs (base wt/*) always run everything: pr:finish accepts only passing checks there.
+          if [[ "${EVENT_NAME}" == "pull_request" && "${BASE_REF:-}" != "main" ]]; then
+            write_fail_open "non-main base: running everything"
           fi
 
           if ! meta_diff="$(git --literal-pathspecs diff --name-only --no-renames "${BASE_SHA}" HEAD -- .github/workflows/ci.yml tasks/py/ci_changes.py)"; then
