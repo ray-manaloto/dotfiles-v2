@@ -2716,7 +2716,11 @@ def check_p2996_host_tools(repo_root: Path) -> list[str]:
             errors.append(
                 f"p2996-host-tools: {rel}: p2996 build tool {tool!r} is not declared in [tools]; `mise prune` would remove it"
             )
-        elif not isinstance(spec, dict) or "version" not in spec:
+        elif (
+            not isinstance(spec, dict)
+            or not isinstance(version := spec.get("version"), str)
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.post[0-9]+)?", version)
+        ):
             errors.append(
                 f'p2996-host-tools: {rel}: {tool!r} must be an inline table with an exact version and os = ["macos"]'
             )
@@ -2727,16 +2731,36 @@ def check_p2996_host_tools(repo_root: Path) -> list[str]:
     return errors
 
 
+def _check_p2996_build_deps(packages: dict[str, Any], rel: str) -> list[str]:
+    errors: list[str] = []
+    for arch in _APT_ARCH_OS:
+        versions = {}
+        for dep in ("python3", *_P2996_BUILD_DEPS):
+            key = f"apt:{dep}"
+            spec = packages.get(key, packages.get(f"{key}:{arch}"))
+            if spec is None:
+                errors.append(
+                    f"container-apt-pins: {rel}: missing clang-p2996 build dep {key!r} for {arch}; "
+                    "declare it in [bootstrap.packages] before running `mise run deps:apt-pin`"
+                )
+            else:
+                versions[dep] = _tool_version(spec)
+        runtime, dev = versions.get("python3"), versions.get("python3-dev")
+        if runtime and dev and runtime != dev:
+            errors.append(
+                f"container-apt-pins: {rel}: 'apt:python3-dev' ({dev}) must match 'apt:python3' ({runtime}) on {arch}"
+            )
+    return errors
+
+
 def check_container_apt_pins(repo_root: Path) -> list[str]:
     """Fail if any `apt:*` entry in `config.container*.toml` uses `latest` or non-exact values."""
     mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
     cfg_files = sorted(mise_dir.glob("config.container*.toml"))
-    if not cfg_files:
-        return [
-            "container-apt-pins: no unix/home/.config/mise/config.container*.toml files found"
-        ]
-
+    cpp_cfg = mise_dir / "config.container-cpp.toml"
     errors: list[str] = []
+    if cpp_cfg not in cfg_files:
+        errors.append(f"container-apt-pins: missing {cpp_cfg.relative_to(repo_root)}")
     for cfg_file in cfg_files:
         rel = cfg_file.relative_to(repo_root).as_posix()
         try:
@@ -2745,14 +2769,12 @@ def check_container_apt_pins(repo_root: Path) -> list[str]:
             errors.append(f"container-apt-pins: {rel}: invalid TOML ({exc})")
             continue
 
-        bootstrap = cfg_data.get("bootstrap")
-        if bootstrap is None:
-            continue
+        bootstrap = cfg_data.get("bootstrap", {})
         if not isinstance(bootstrap, dict):
             errors.append(f"container-apt-pins: {rel}: [bootstrap] must be a table")
             continue
         packages = bootstrap.get("packages")
-        if packages is None:
+        if packages is None and cfg_file != cpp_cfg:
             continue
         if not isinstance(packages, dict):
             errors.append(
@@ -2811,23 +2833,8 @@ def check_container_apt_pins(repo_root: Path) -> list[str]:
                     f"container-apt-pins: {rel}: unsupported declaration type for {key!r}"
                 )
 
-        if cfg_file.name == "config.container-cpp.toml":
-            errors.extend(
-                f"container-apt-pins: {rel}: missing clang-p2996 build dep 'apt:{dep}'; run `mise run deps:apt-pin`"
-                for dep in _P2996_BUILD_DEPS
-                if None not in seen_pkg_arches.get(dep, set())
-                and not {"amd64", "arm64"} <= seen_pkg_arches.get(dep, set())
-            )
-            py_ver = packages.get("apt:python3")
-            dev_ver = packages.get("apt:python3-dev")
-            if (
-                isinstance(py_ver, str)
-                and isinstance(dev_ver, str)
-                and py_ver != dev_ver
-            ):
-                errors.append(
-                    f"container-apt-pins: {rel}: 'apt:python3-dev' ({dev_ver}) must match 'apt:python3' ({py_ver})"
-                )
+        if cfg_file == cpp_cfg:
+            errors.extend(_check_p2996_build_deps(packages, rel))
 
         for pkg, arches in sorted(seen_pkg_arches.items()):
             if None in arches and len(arches) > 1:

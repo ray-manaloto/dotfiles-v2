@@ -380,6 +380,11 @@ def test_guard_check_container_apt_pins_rejects_bad_and_accepts_exact(
     # Valid plain + arch-split fixture passes.
     _write_min_repo(
         tmp_path,
+        (REPO_ROOT / "unix/home/.config/mise/config.container-cpp.toml").read_text(),
+        cfg_name="config.container-cpp.toml",
+    )
+    _write_min_repo(
+        tmp_path,
         "[bootstrap.packages]\n"
         '"apt:curl" = "8.20.0-2ubuntu11.1"\n'
         '"apt:gcc-16:amd64" = { version = "16.2.0-3ubuntu1+b1", os = "linux/x64" }\n'
@@ -422,7 +427,9 @@ def test_guard_requires_p2996_build_deps_in_container_cpp(tmp_path: Path) -> Non
             "libffi-dev",
         ]
     )
-    full = "[bootstrap.packages]\n" + "".join(f'"apt:{d}" = "1.0-1"\n' for d in deps)
+    full = "[bootstrap.packages]\n" + "".join(
+        f'"apt:{d}" = "1.0-1"\n' for d in ("python3", *deps)
+    )
     _write_min_repo(tmp_path, full, cfg_name="config.container-cpp.toml")
     assert doc.check_container_apt_pins(tmp_path) == []
     for missing in deps:
@@ -439,9 +446,56 @@ def test_guard_requires_p2996_build_deps_in_container_cpp(tmp_path: Path) -> Non
     both = one_arch + '"apt:swig:arm64" = { version = "1.0-1", os = "linux/arm64" }\n'
     _write_min_repo(tmp_path, both, cfg_name="config.container-cpp.toml")
     assert doc.check_container_apt_pins(tmp_path) == []
-    mismatch = full + '"apt:python3" = "3.14.7-3"\n'
+    mismatch = full.replace('"apt:python3" = "1.0-1"', '"apt:python3" = "3.14.7-3"')
     _write_min_repo(tmp_path, mismatch, cfg_name="config.container-cpp.toml")
     assert any("must match" in e for e in doc.check_container_apt_pins(tmp_path))
+
+
+def test_guard_requires_cpp_overlay_and_package_table(tmp_path: Path) -> None:
+    doc = _load_doctor_checks()
+    _write_min_repo(tmp_path, "[bootstrap]\n")
+    assert any(
+        "config.container-cpp.toml" in e for e in doc.check_container_apt_pins(tmp_path)
+    )
+    for empty in ("", "[bootstrap]\n"):
+        _write_min_repo(tmp_path, empty, cfg_name="config.container-cpp.toml")
+        errors = doc.check_container_apt_pins(tmp_path)
+        assert any(
+            "config.container-cpp.toml" in e and "[bootstrap.packages]" in e
+            for e in errors
+        )
+        assert all("config.container.toml" not in e for e in errors)
+
+
+@pytest.mark.parametrize("split_pkg", ["python3", "python3-dev"])
+def test_guard_compares_python_versions_per_arch(
+    tmp_path: Path, split_pkg: str
+) -> None:
+    doc = _load_doctor_checks()
+    base = "[bootstrap.packages]\n" + "".join(
+        f'"apt:{dep}" = "1"\n' for dep in doc._P2996_BUILD_DEPS if dep != "python3-dev"
+    )
+    plain_pkg = "python3" if split_pkg == "python3-dev" else "python3-dev"
+    common = base + f'"apt:{plain_pkg}" = {{ version = "1" }}\n'
+    amd64 = f'"apt:{split_pkg}:amd64" = {{ version = "1", os = "linux/x64" }}\n'
+    arm64 = f'"apt:{split_pkg}:arm64" = {{ version = "2", os = ["linux/arm64"] }}\n'
+    path = _write_min_repo(
+        tmp_path, common + amd64 + arm64, cfg_name="config.container-cpp.toml"
+    )
+    errors = doc.check_container_apt_pins(tmp_path)
+    assert len(errors) == 1 and "must match" in errors[0] and "arm64" in errors[0]
+    path.write_text(common + amd64)
+    errors = doc.check_container_apt_pins(tmp_path)
+    assert (
+        len(errors) == 1 and f"'apt:{split_pkg}'" in errors[0] and "arm64" in errors[0]
+    )
+    path.write_text(
+        base
+        + amd64
+        + arm64
+        + (amd64 + arm64).replace(f"apt:{split_pkg}:", f"apt:{plain_pkg}:")
+    )
+    assert doc.check_container_apt_pins(tmp_path) == []
 
 
 def test_guard_requires_p2996_host_tools_declared(tmp_path: Path) -> None:
@@ -453,6 +507,9 @@ def test_guard_requires_p2996_host_tools_declared(tmp_path: Path) -> None:
         "[tools]\n",
         '[tools]\n"pypi:swig" = "4.5.1"\n',
         '[tools]\n"pypi:swig" = { version = "4.5.1" }\n',
+        '[tools]\n"pypi:swig" = { version = "latest", os = ["macos"] }\n',
+        '[tools]\n"pypi:swig" = { version = "4.5", os = ["macos"] }\n',
+        '[tools]\n"pypi:swig" = { version = 4, os = ["macos"] }\n',
     ):
         cfg.write_text(body, encoding="utf-8")
         assert doc.check_p2996_host_tools(tmp_path), body
