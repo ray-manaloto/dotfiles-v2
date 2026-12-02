@@ -4,6 +4,10 @@
 [tool_alias]
 tailscale = "http:tailscale"
 
+# `http:tailscale` is container-only; keep the backend allowlist scoped here.
+[settings]
+enable_backends = ["core", "aqua", "github", "http", "npm", "packslip", "pypi"]
+
 [tools]
 
 # Keep this version equal to the macOS pin in config.toml; the reflection probe reads either file.
@@ -12,17 +16,18 @@ tailscale = "http:tailscale"
   "linux/arm64",
 ] }
 
-[tools.tailscale]
+# Keep the explicit backend in the tool key; lock checks match that identity.
+[tools."http:tailscale"]
 version = "1.106.3"
 os = ["linux"]
 
-[tools.tailscale.platforms.linux-arm64]
+[tools."http:tailscale".platforms.linux-arm64]
 url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
 checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz.sha256"
 format = "tar.gz"
 strip_components = 1
 
-[tools.tailscale.platforms.linux-x64]
+[tools."http:tailscale".platforms.linux-x64]
 url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"
 checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz.sha256"
 format = "tar.gz"

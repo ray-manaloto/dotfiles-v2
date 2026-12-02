@@ -29,7 +29,7 @@ def isolated_env() -> dict[str, str]:
 def test_privacy_scan_modes(tmp_path: Path) -> None:
     pattern = "/home/fixture-user/"
     env = isolated_env() | {"PRIVATE_PATTERNS": pattern}
-    for key in ("usage_file", "usage_outgoing"):
+    for key in ("usage_file", "usage_outgoing", "HK_FROM_REF", "HK_TO_REF"):
         env.pop(key, None)
 
     def scan(*, stdin: bytes = b"", **args: str) -> subprocess.CompletedProcess[bytes]:
@@ -71,6 +71,7 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     git("init", "--bare", "-q", str(remote))
     git("remote", "add", "origin", str(remote))
     git("push", "-q", "origin", "HEAD:refs/heads/main")
+    base = git("rev-parse", "HEAD")
     name = "two words"
     path = tmp_path / name
     path.write_bytes(b"\0line one\n" + pattern.encode())
@@ -85,6 +86,13 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     path.unlink()
     assert scan(usage_file=f"'{name}'").returncode == 1
     assert scan().returncode == 1
+    staged_blob = git("rev-parse", f":{name}")
+    replacement_blob = tmp_path / "replacement-blob"
+    replacement_blob.write_text("clean replacement")
+    replacement_oid = git("hash-object", "-w", replacement_blob.name)
+    git("replace", staged_blob, replacement_oid)
+    assert scan().returncode == 1
+    git("replace", "-d", staged_blob)
     assert scan(usage_file="missing-file").returncode == 2
 
     # A pushed SHA is scanned according to this invocation's ref updates, not any remote-tracking refs.
@@ -100,7 +108,42 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     assert rejected.returncode == 1
     assert pattern.encode() not in rejected.stderr
     assert b"fixture" not in rejected.stderr
-    assert scan(usage_outgoing="true").returncode == 2
+    git("replace", head, base)
+    replaced_commit = scan(
+        stdin=push,
+        usage_outgoing="true",
+        usage_hook_args=f"origin {remote}",
+    )
+    assert replaced_commit.returncode == 1
+    git("replace", "-d", head)
+    git("update-ref", "-d", "refs/remotes/origin/private")
+    # Standalone usage with no hook parameters retains the legacy unpushed-ref scan.
+    assert scan(usage_outgoing="true").returncode == 1
+    assert (
+        scan(
+            usage_outgoing="true",
+            usage_hook_args=f"origin {remote}",
+            HK_FROM_REF=base,
+            HK_TO_REF=head,
+        ).returncode
+        == 2
+    )
+    assert (
+        scan(
+            usage_outgoing="true",
+            HK_FROM_REF=base,
+            HK_TO_REF=head,
+        ).returncode
+        == 1
+    )
+    assert (
+        scan(
+            usage_outgoing="true",
+            HK_FROM_REF=head,
+            HK_TO_REF=head,
+        ).returncode
+        == 0
+    )
     deletion = f"(delete) {'0' * 40} refs/heads/feature {head}\n".encode()
     assert (
         scan(
@@ -118,6 +161,56 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
             usage_hook_args=f"origin {remote}",
         ).returncode
         == 0
+    )
+
+    # A tag annotation can publish private text while its commit is already on
+    # the target, leaving the commit range empty.
+    git("tag", "-a", "private-note", base, "-m", f"annotation {pattern}")
+    tag_oid = git("rev-parse", "refs/tags/private-note")
+    tag_update = (
+        f"refs/tags/private-note {tag_oid} refs/tags/private-note {'0' * 40}\n"
+    ).encode()
+    assert (
+        scan(
+            stdin=tag_update,
+            usage_outgoing="true",
+            usage_hook_args=f"origin {remote}",
+        ).returncode
+        == 1
+    )
+
+    # Non-commit tag targets are published data too, including blobs below trees.
+    blob = tmp_path / "private-blob"
+    blob.write_bytes(b"payload " + pattern.encode())
+    blob_oid = git("hash-object", "-w", blob.name)
+    git("update-ref", "refs/tags/private-blob", blob_oid)
+    blob_update = (
+        f"refs/tags/private-blob {blob_oid} refs/tags/private-blob {'0' * 40}\n"
+    ).encode()
+    assert (
+        scan(
+            stdin=blob_update,
+            usage_outgoing="true",
+            usage_hook_args=f"origin {remote}",
+        ).returncode
+        == 1
+    )
+
+    tree_file = tmp_path / "tree-private-file"
+    tree_file.write_bytes(b"payload " + pattern.encode())
+    git("add", "--", tree_file.name)
+    tree_oid = git("write-tree")
+    git("update-ref", "refs/tags/private-tree", tree_oid)
+    tree_update = (
+        f"refs/tags/private-tree {tree_oid} refs/tags/private-tree {'0' * 40}\n"
+    ).encode()
+    assert (
+        scan(
+            stdin=tree_update,
+            usage_outgoing="true",
+            usage_hook_args=f"origin {remote}",
+        ).returncode
+        == 1
     )
 
     binary = tmp_path / "payload.bin"
@@ -189,21 +282,18 @@ def test_mise_task_passes_prepush_stdin_and_remote_to_scanner(tmp_path: Path) ->
     env = isolated_env() | {
         "HOME": "/home/fixture-user",
         "USER": "fixture-user",
-        "MISE_HOME": str(Path.home() / ".local/share/mise"),
         "GIT_DIR": str(tmp_path / ".git"),
         "GIT_WORK_TREE": str(tmp_path),
     }
 
-    def task(stdin: bytes) -> subprocess.CompletedProcess[bytes]:
+    def task(
+        stdin: bytes, *, hook_args: bool = True
+    ) -> subprocess.CompletedProcess[bytes]:
+        command = [mise, "run", "privacy:scan", "--outgoing"]
+        if hook_args:
+            command.extend(["--hook-args", f"origin {remote}"])
         return subprocess.run(
-            [
-                mise,
-                "run",
-                "privacy:scan",
-                "--outgoing",
-                "--hook-args",
-                f"origin {remote}",
-            ],
+            command,
             cwd=repo,
             env=env,
             input=stdin,
@@ -222,3 +312,9 @@ def test_mise_task_passes_prepush_stdin_and_remote_to_scanner(tmp_path: Path) ->
     )
     deletion = f"(delete) {'0' * 40} refs/heads/topic {head}\n".encode()
     assert task(deletion).returncode == 0
+    base = git("rev-parse", "HEAD^")
+    env.update({"HK_FROM_REF": base, "HK_TO_REF": head})
+    assert task(b"", hook_args=False).returncode == 1
+    env["HK_FROM_REF"] = head
+    env["HK_TO_REF"] = head
+    assert task(b"", hook_args=False).returncode == 0

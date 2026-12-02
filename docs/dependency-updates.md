@@ -94,8 +94,12 @@ re-add a rule the preset covers; change the preset instead.
   unavailable; `allowedVersions` keeps the `>= 1.104.4` floor. The container
   pin is separately configured against Tailscale's `release-candidate` track
   with explicit `http:tailscale` URLs. The dependency audit reads that track
-  from the configured URLs and checks its latest amd64/arm64 tarballs, so it
-  does not compare a release-candidate pin against stale stable-track results.
+  only when the configured amd64 and arm64 URLs name the same channel and
+  pinned version. It matches archive links exactly and requires successful
+  availability checks for both architecture tarballs before reporting an
+  update. A transport failure or ambiguous channel is `unknown`; an older
+  channel version is not reported as an update. This avoids comparing a
+  release-candidate pin against stale stable-track results.
   This does not change Renovate's stable-track hold policy; revisit that policy
   separately if Renovate should manage the container's release-candidate pin.
 - `minimumReleaseAge` is `1 hour` (the preset, matching mise's global

@@ -392,7 +392,7 @@ def test_agentsview_wrapper_routes_when_configured_and_passes_through_otherwise(
 ) -> None:
     fake_home = tmp_path / "home"
     data_dir = fake_home / ".local" / "share" / "mise"
-    install_dir = data_dir / "installs" / "github-kenn-io-agentsview" / "0.48.0"
+    install_dir = data_dir / "installs" / "github-kenn-io-agentsview" / "0.49.1"
     install_dir.mkdir(parents=True)
     bin_stub = tmp_path / "bin"
     bin_stub.mkdir()
@@ -483,7 +483,7 @@ def test_proxy_wrappers_clear_fnox_proxy_on_native_tailscale(
 ) -> None:
     fake_home = tmp_path / "home"
     data_dir = fake_home / ".local" / "share" / "mise"
-    av_install_dir = data_dir / "installs" / "github-kenn-io-agentsview" / "0.48.0"
+    av_install_dir = data_dir / "installs" / "github-kenn-io-agentsview" / "0.49.1"
     av_install_dir.mkdir(parents=True)
     vb_bin_dir = (
         data_dir / "installs" / "npm-vercel-board" / "latest" / "node_modules" / ".bin"
@@ -653,7 +653,7 @@ def test_hub_up_script_invariants() -> None:
 
     # pc host lacks ~/.config/mise/config.toml so agentsview is symlinked via mise where and vb is installed via npm --prefix.
     assert (
-        'mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@0.48.0"' in up_text
+        'mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@0.49.1"' in up_text
     )
     assert (
         'ln -sfn "${av_dir}/agentsview" "${REMOTE_HOME}/.local/bin/agentsview"'

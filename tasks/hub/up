@@ -272,8 +272,8 @@ if [[ ! -x ${cbm_bin} ]] || ! grep -Eq "not a dynamic|statically linked" <<<"${c
 	mv -f "${cbm_bin}.new" "${cbm_bin}"
 fi
 if [[ ! -x "${REMOTE_HOME}/.local/bin/agentsview" ]]; then
-	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:kenn-io/agentsview@0.48.0" >/dev/null
-	av_dir="$(mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@0.48.0")"
+	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:kenn-io/agentsview@0.49.1" >/dev/null
+	av_dir="$(mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@0.49.1")"
 	if [[ ! -x "${av_dir}/agentsview" ]]; then
 		echo "hub:up: missing agentsview binary in ${av_dir}" >&2
 		exit 1

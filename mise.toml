@@ -89,11 +89,11 @@ description = "Check AgentsView skill installation and fallback behavior in a sc
 run = "python3 -I -B tasks/py/doctor_bootstrap_skills.py"
 
 [tasks."privacy:scan"]
-description = "Refuse this machine's home path in tracked files, given files, or commits this push will publish"
+description = "Refuse private paths in tracked files, given files, or outgoing commits"
 env = { PRIVATE_PATTERNS = "{{ vars.private_home }}\n/Users/{{ vars.private_user }}/\n/home/{{ vars.private_user }}/" }
 usage = '''
-flag "--outgoing" help="Scan every commit this pre-push update will publish"
-flag "--hook-args <hook_args>" help="pre-push remote name and URL (passed by hk)"
+flag "--outgoing" help="Scan outgoing commits; without hook input use HK range or unpushed refs"
+flag "--hook-args <hook_args>" help="Pre-push remote name and URL (passed by hk with hook stdin)"
 arg "[file]" var=#true help="Files to scan; default every tracked file"
 '''
 run = "python3 -I -B tasks/py/privacy_scan.py"

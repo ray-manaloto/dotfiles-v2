@@ -20,12 +20,12 @@ def fake_git(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scan, "server_oids", lambda remote: [C, D])
 
 
-def line(local: str, remote: str, ref: str = "refs/heads/x") -> str:
-    return f"{ref} {local} {ref} {remote}"
+def line(local: str, remote: str, ref: str = "refs/heads/x") -> bytes:
+    return f"{ref} {local} {ref} {remote}".encode()
 
 
 def test_every_pushed_ref_is_a_tip_and_new_refs_use_server_oids() -> None:
-    stdin = "\n".join([line(A, Z40), line(B, E, "refs/heads/y")])
+    stdin = b"\n".join([line(A, Z40), line(B, E, "refs/heads/y")])
     assert scan.push_log_opts(stdin, "url") == [A, B, "--not", E, C]
 
 
@@ -41,7 +41,7 @@ def test_delete_only_push_publishes_nothing() -> None:
 
 
 def test_delete_is_skipped_but_other_refs_are_scanned() -> None:
-    stdin = "\n".join([line(Z40, E), line(A, Z40, "refs/heads/y")])
+    stdin = b"\n".join([line(Z40, E), line(A, Z40, "refs/heads/y")])
     assert scan.push_log_opts(stdin, "url") == [A, "--not", C]
 
 
@@ -66,14 +66,39 @@ def test_sha256_zero_oid_is_a_delete() -> None:
 
 def test_malformed_hook_line_fails_closed() -> None:
     with pytest.raises(ValueError):
-        scan.push_log_opts("refs/heads/x " + A, "url")
+        scan.push_log_opts(("refs/heads/x " + A).encode(), "url")
+
+
+def test_hook_parser_preserves_utf8_and_non_utf8_ref_names() -> None:
+    # Git's field delimiters are ASCII spaces and LF. NBSP is a valid ref byte
+    # sequence and must not be treated as whitespace while parsing the fields.
+    refs = ["refs/heads/café release".encode(), b"refs/heads/bad-\xff-name"]
+    stdin = b"\n".join(
+        ref + b" " + A.encode() + b" " + ref + b" " + Z40.encode() for ref in refs
+    )
+    assert [record[0] for record in scan.parse_push_records(stdin)] == refs
+    assert scan.push_log_opts(stdin, "url") == [A, "--not", C]
+
+
+def test_hook_parser_rejects_empty_fields_and_non_hex_object_ids() -> None:
+    for stdin in (
+        b"refs/heads/x  " + A.encode() + b" " + Z40.encode(),
+        b"refs/heads/x " + b"g" * 40 + b" refs/heads/x " + Z40.encode(),
+    ):
+        with pytest.raises(ValueError):
+            scan.parse_push_records(stdin)
 
 
 def test_hook_stdin_read_error_blocks_the_push(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     class BrokenInput:
-        def read(self) -> str:
+        buffer = None
+
+        def __init__(self) -> None:
+            self.buffer = self
+
+        def read(self) -> bytes:
             raise OSError("input unavailable")
 
     monkeypatch.setattr(scan.sys, "stdin", BrokenInput())
@@ -88,9 +113,9 @@ def test_large_revision_set_uses_stdin_then_bounded_scans(
     opts = [*commits, "--not", C]
     calls: list[tuple[list[str], dict[str, object]]] = []
 
-    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         calls.append((command, kwargs))
-        stdout = "\n".join(commits) if command[0] == "git" else ""
+        stdout = "\n".join(commits).encode() if command[0] == "git" else b""
         return subprocess.CompletedProcess(command, 0, stdout)
 
     monkeypatch.setattr(scan, "MAX_LOG_OPTS_BYTES", 1)
@@ -98,8 +123,11 @@ def test_large_revision_set_uses_stdin_then_bounded_scans(
     assert scan.scan_with_betterleaks(opts) == 0
     command, kwargs = calls[0]
     assert command == ["git", "rev-list", "--stdin"]
-    assert kwargs["input"] == "\n".join(opts) + "\n"
+    assert kwargs["input"] == ("\n".join(opts) + "\n").encode()
     assert kwargs["check"] is True
+    env = kwargs.get("env")
+    assert isinstance(env, dict)
+    assert env.get("GIT_NO_REPLACE_OBJECTS") == "1"
     assert [cmd[-1] for cmd, _ in calls[1:]] == [
         "--log-opts=--no-walk " + " ".join(commits[:1000]),
         "--log-opts=--no-walk " + commits[-1],
@@ -123,8 +151,8 @@ def test_ls_remote_error_never_echoes_url_credentials(
 ) -> None:
     class Failed:
         returncode = 128
-        stdout = ""
-        stderr = f"fatal: unable to access '{URL}/'"
+        stdout = b""
+        stderr = f"fatal: unable to access '{URL}/'".encode()
 
     monkeypatch.undo()  # drop the fake server_oids so the real one runs
     monkeypatch.setattr(scan.subprocess, "run", lambda *a, **k: Failed())

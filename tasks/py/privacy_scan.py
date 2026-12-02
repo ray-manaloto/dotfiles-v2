@@ -49,8 +49,8 @@ def tracked() -> dict[str, str]:
 
     Read as bytes: text mode turns a \\r in a name into \\n and stops on a name that is not UTF-8.
     """
-    listed = subprocess.run(
-        ["git", "ls-files", "-z", "--stage"], capture_output=True, check=True
+    listed = push_leak_scan.run_git(
+        ["ls-files", "-z", "--stage"], capture_output=True, check=True
     ).stdout
     entries = [entry.split(b"\t", 1) for entry in listed.split(b"\0")[:-1]]
     return {
@@ -60,15 +60,87 @@ def tracked() -> dict[str, str]:
     }
 
 
-def pushed_commits(stdin: bytes, hook_args: str) -> set[str]:
+def pushed_commits(
+    stdin: bytes,
+    hook_args: str,
+    *,
+    from_ref: str = "",
+    to_ref: str = "",
+) -> set[str]:
     """Resolve commits with the same target-aware range logic as push_leak_scan.py."""
     if not stdin.strip():
-        raise ValueError("no pre-push ref updates received")
+        if hook_args:
+            raise ValueError("pre-push hook input is missing")
+        if from_ref or to_ref:
+            opts = push_leak_scan.range_log_opts(from_ref, to_ref)
+        else:
+            # Preserve the interactive standalone mode: inspect commits on local
+            # branches and tags that are not reachable from configured remotes.
+            opts = ["--branches", "--tags", "--not", "--remotes"]
+        resolved = push_leak_scan.run_git(
+            ["rev-list", "--stdin"],
+            input=("\n".join(opts) + "\n").encode("ascii"),
+            capture_output=True,
+            check=True,
+        )
+        return set(resolved.stdout.decode("ascii").splitlines())
     words = hook_args.split(maxsplit=1)
     if len(words) < 2:
         raise ValueError("missing pre-push remote name and URL")
-    commits = push_leak_scan.pushed_commits(stdin.decode("ascii"), words[1])
+    commits = push_leak_scan.pushed_commits(stdin, words[1])
     return commits or set()
+
+
+def pushed_noncommit_objects(stdin: bytes) -> dict[str, bytes]:
+    """Read newly pushed tag annotations and non-commit ref targets.
+
+    Commit diffs cover files changed by commits. Git's commit walk does not cover
+    a newly published tag annotation or a blob/tree ref, so inspect those objects
+    directly. Annotated tags may point at another tag or a non-commit object.
+    """
+    records = push_leak_scan.parse_push_records(stdin)
+    found: dict[str, bytes] = {}
+    for _local_ref, local_oid, _remote_ref, remote_oid in records:
+        local_id = local_oid.decode("ascii")
+        if push_leak_scan.is_zero(local_id) or local_id == remote_oid.decode("ascii"):
+            continue
+        pending = [local_id]
+        while pending:
+            oid = pending.pop()
+            if oid in found:
+                continue
+            kind = push_leak_scan.run_git(
+                ["cat-file", "-t", oid], capture_output=True, check=True
+            ).stdout.strip()
+            if kind == b"commit":
+                continue
+            if kind not in {b"tag", b"tree", b"blob"}:
+                raise ValueError(f"unsupported outgoing object type for {oid[:12]}")
+            data = push_leak_scan.run_git(
+                ["cat-file", kind.decode("ascii"), oid],
+                capture_output=True,
+                check=True,
+            ).stdout
+            found[oid] = data
+            if kind == b"tag":
+                header = data.split(b"\n\n", 1)[0].splitlines()
+                targets = [line[7:] for line in header if line.startswith(b"object ")]
+                if len(targets) != 1:
+                    raise ValueError(f"malformed annotated tag object {oid[:12]}")
+                pending.append(targets[0].decode("ascii"))
+            elif kind == b"tree":
+                entries = push_leak_scan.run_git(
+                    ["ls-tree", "-r", "-z", "--full-tree", oid],
+                    capture_output=True,
+                    check=True,
+                ).stdout
+                for entry in entries.split(b"\0"):
+                    if entry:
+                        metadata, _name = entry.split(b"\t", 1)
+                        _mode, object_kind, object_oid = metadata.split(b" ", 2)
+                        if object_kind != b"commit":
+                            pending.append(object_oid.decode("ascii"))
+    return found
 
 
 def privacy_scan(
@@ -89,15 +161,22 @@ def privacy_scan(
     found: list[str] = []
     if outgoing:
         try:
-            commits = pushed_commits(pre_push, hook_args)
+            commits = pushed_commits(
+                pre_push,
+                hook_args,
+                from_ref=os.environ.get("HK_FROM_REF", ""),
+                to_ref=os.environ.get("HK_TO_REF", ""),
+            )
+            noncommit_objects = (
+                pushed_noncommit_objects(pre_push) if pre_push.strip() else {}
+            )
         except (ValueError, UnicodeDecodeError, subprocess.CalledProcessError) as error:
             sys.stderr.write("privacy:scan: cannot determine pushed commits\n")
             raise SystemExit(2) from error
         for commit in commits:
             # git show prints the patch too, so a path added or removed in the diff counts.
-            shown = subprocess.run(
+            shown = push_leak_scan.run_git(
                 [
-                    "git",
                     "show",
                     "--patch",
                     "--text",
@@ -113,14 +192,19 @@ def privacy_scan(
             ).stdout
             if any(p in shown for p in patterns):
                 found.append(f"commit {commit[:12]} holds a private path")
+        for oid, data in noncommit_objects.items():
+            if any(p in data for p in patterns):
+                found.append(f"object {oid[:12]} holds a private path")
     else:
         staged = tracked()
         # A partial commit can publish different bytes than those currently on disk.
         changed = {
             os.fsdecode(name)
-            for name in subprocess.check_output(
-                ["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]
-            ).split(b"\0")
+            for name in push_leak_scan.run_git(
+                ["diff", "--cached", "--name-only", "--no-renames", "-z"],
+                capture_output=True,
+                check=True,
+            ).stdout.split(b"\0")
             if name
         }
         for name in given(files) if files else staged:
@@ -144,9 +228,11 @@ def privacy_scan(
             if index_name in staged and (
                 index_name in changed or not path.is_file() or path.is_symlink()
             ):
-                data = subprocess.check_output(
-                    ["git", "cat-file", "blob", staged[index_name]]
-                )
+                data = push_leak_scan.run_git(
+                    ["cat-file", "blob", staged[index_name]],
+                    capture_output=True,
+                    check=True,
+                ).stdout
                 lines.update(leaks(data, patterns))
             found.extend(f"file:{n} holds a private path" for n in sorted(lines))
     if found:
@@ -163,6 +249,8 @@ if __name__ == "__main__":
         os.environ["PRIVATE_PATTERNS"],
         os.environ.get("usage_file", ""),  # noqa: SIM112 - mise argument
         outgoing=outgoing,
-        pre_push=sys.stdin.buffer.read() if outgoing else b"",
+        pre_push=(
+            sys.stdin.buffer.read() if outgoing and not sys.stdin.isatty() else b""
+        ),
         hook_args=os.environ.get("usage_hook_args", ""),  # noqa: SIM112 - mise argument
     )

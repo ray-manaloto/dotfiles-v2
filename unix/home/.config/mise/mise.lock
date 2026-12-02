@@ -1088,13 +1088,13 @@ url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-arm64.tar.gz"
 
 [[tools."npm:@vercel/board"]]
 version = "0.57.0"
-aube = { path = "locks/npm-vercel-board/0.57.0", digest = "sha256:68602b5f84b558498321a0af4d2762d19e7bff2d170676e8c9bdfd3ed376170b" }
+aube = { path = "locks/npm-vercel-board/0.57.0", digest = "sha256:c377d3203d7b2fea1ad92d5043fb4d0dd47f14e8144803fe78ecc878c128d016" }
 backend = "npm:@vercel/board"
 specifiers = ["0.57.0"]
 
 [[tools."npm:apify-cli"]]
 version = "1.14.0"
-aube = { path = "locks/npm-apify-cli/1.14.0", digest = "sha256:e19fc65ba40cebdff93e8afed73de1d74226969c6d3e66718ec8f48013ac03ee" }
+aube = { path = "locks/npm-apify-cli/1.14.0", digest = "sha256:972a0b5af1009e22ff163d32a6d078579367ba9a0caf88c552e1d9b92a07c4ea" }
 backend = "npm:apify-cli"
 specifiers = ["1.14.0"]
 
@@ -1112,7 +1112,7 @@ specifiers = ["1.30.0"]
 
 [[tools."npm:openwiki"]]
 version = "0.9.0"
-aube = { path = "locks/npm-openwiki/0.9.0~db21a3e0", digest = "sha256:0b2dfb32e509d7dd11625205819a5bd7262d3d13ef8423aea9e1c70663031e16" }
+aube = { path = "locks/npm-openwiki/0.9.0~db21a3e0", digest = "sha256:db343118e44fc45212b73c6b48c1d99ee864884eeadda8d96c6253c091e39c81" }
 backend = "npm:openwiki"
 specifiers = ["0.9.0"]
 
