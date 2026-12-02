@@ -623,11 +623,30 @@ def verify_remote_sha256(
 def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     line = orjson.dumps(payload) + b"\n"
+    existed = path.exists()
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "ab") as fh:
         fh.write(line)
         fh.flush()
-        os.fsync(fh.fileno())
+        _durable_sync(fh.fileno())
+    if not existed:
+        dfd = os.open(path.parent, os.O_RDONLY)
+        try:
+            _durable_sync(dfd)
+        finally:
+            os.close(dfd)
+
+
+def _durable_sync(fd: int) -> None:
+    """fsync, upgraded to F_FULLFSYNC on macOS where plain fsync does not flush the drive cache."""
+    full = getattr(fcntl, "F_FULLFSYNC", None)
+    if full is not None:
+        try:
+            fcntl.fcntl(fd, full)
+            return
+        except OSError:
+            pass
+    os.fsync(fd)
 
 
 def _load_upload_receipts(uploads_path: Path) -> dict[tuple[str, str], str]:
