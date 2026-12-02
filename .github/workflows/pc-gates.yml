@@ -51,7 +51,10 @@ jobs:
               -e "s~^DOTFILES_WORKFLOW='${ref}([0-9a-f]{40})'$~\\1~p" "$1"
           }
           pin=$(pin_in .github/workflows/ci.yml)
-          [[ ${pin} =~ ^[0-9a-f]{40}$ && ${pin} == "${POLICY_SHA}" ]]
+          if [[ ! ${pin} =~ ^[0-9a-f]{40}$ || ${pin} != "${POLICY_SHA}" ]]; then
+            echo 'The CI caller must pin the running reusable workflow SHA.' >&2
+            exit 1
+          fi
           for source in .github/workflows/pc-runner-canary.yml unix/home/.config/mise/assets/pc/gha-slot; do
             other_pin=$(pin_in "${source}")
             [[ ${other_pin} == "${pin}" ]] || { echo "Workflow pin differs in ${source}" >&2; exit 1; }
