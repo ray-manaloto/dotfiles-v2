@@ -8,12 +8,27 @@ import re
 import shutil
 import tempfile
 import tomllib
+import uuid
+import warnings
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 _LOCK_FILE = re.compile(r"mise(?:\.[A-Za-z0-9_-]+)?\.lock\Z")
 _SHA256 = re.compile(r"sha256:([0-9a-f]{64})\Z")
 _VERSION_DIR = re.compile(r"(?P<version>.+?)(?:~[0-9a-f]{8})?\Z")
+_GIT_COMMIT = re.compile(r"[0-9a-f]{40}\Z")
+
+
+def _requires_uv_sidecar(entry: dict[str, Any]) -> bool:
+    """Only registry PyPI releases have uv graphs; Git pins are immutable refs."""
+    backend = entry.get("backend")
+    version = entry.get("version")
+    return (
+        isinstance(backend, str)
+        and backend.startswith("pypi:")
+        and not (isinstance(version, str) and _GIT_COMMIT.fullmatch(version))
+    )
 
 
 def _relative_lock_path(raw: Any, version: str, kind: str) -> PurePosixPath:
@@ -70,7 +85,7 @@ def _lock_refs(config_dir: Path) -> list[dict[str, str]]:
                     "aube"
                     if backend.startswith("npm:")
                     else "uv"
-                    if backend.startswith("pypi:")
+                    if _requires_uv_sidecar(entry)
                     else None
                 )
                 if required_kind and required_kind not in entry:
@@ -208,16 +223,40 @@ def _copy_directory(source: Path, destination: Path) -> None:
                 temp.unlink(missing_ok=True)
 
 
+def _retired_staging_parent(config_dir: Path) -> Path:
+    """Find an ignored same-filesystem staging parent for retired lock graphs."""
+    config_root = config_dir.resolve(strict=True)
+    for ancestor in (config_dir, *config_dir.parents):
+        planning = ancestor / ".planning"
+        if planning.is_dir() and not planning.is_symlink():
+            candidate = planning.resolve(strict=True)
+            if candidate.stat().st_dev == config_root.stat().st_dev:
+                return candidate
+        if (ancestor / ".git").exists():
+            if planning.exists() or planning.is_symlink():
+                raise ValueError("refusing unusable repository .planning staging path")
+            planning.mkdir(mode=0o700)
+            candidate = planning.resolve(strict=True)
+            if candidate.stat().st_dev == config_root.stat().st_dev:
+                return candidate
+            planning.rmdir()
+            raise ValueError("repository .planning is on a different filesystem")
+    # Unit fixtures use standalone temporary directories without a repository
+    # or ignored .planning area. Keeping their staging path beside the fixture
+    # still guarantees same-filesystem rename semantics.
+    return config_dir
+
+
 def publish_sidecars(
     target_config: Path, scratch_config: Path, selected_tools: set[str]
-) -> None:
+) -> tuple[list[str], list[str]]:
     """Copy selected lock sidecars from the resolved scratch config to the target.
 
     Lock entries are the authority for old/new version directories. Only sidecar
     files under those selected directories may differ between the scratch tree
     and the target. Digests in each selected lock entry are verified before any
-    target mutation. Old selected directories are removed only after no new lock
-    references them.
+    target mutation. New directories are staged before their lock is published;
+    callers remove the returned obsolete directories only after replacing locks.
     """
     target_config = Path(target_config)
     scratch_config = Path(scratch_config)
@@ -228,7 +267,7 @@ def publish_sidecars(
     if target_config.is_symlink() or scratch_config.is_symlink():
         raise ValueError("refusing linked mise config directory")
     if not selected_tools:
-        return
+        return [], []
 
     old_refs = _lock_refs(target_config)
     new_refs = _lock_refs(scratch_config)
@@ -287,13 +326,119 @@ def publish_sidecars(
                 + ", ".join(sorted(owners))
             )
 
-    # Stage all updates only after the complete plan and every digest passed.
-    for directory in sorted(new_dirs):
-        source = _directory(scratch_config, directory)
-        destination = _directory(target_config, directory)
-        _copy_directory(source, destination)
+    # Never modify a directory still named by the old lock. Sidecars are
+    # content-addressed and a changed digest at the same path would make an
+    # interrupted publication break the currently published lock.
+    for directory in old_dirs & new_dirs:
+        old_content = {
+            path: data for path, data in old_files.items() if _under(path, directory)
+        }
+        new_content = {
+            path: data for path, data in new_files.items() if _under(path, directory)
+        }
+        if old_content != new_content:
+            raise ValueError(
+                f"refusing in-place change to sidecar still referenced by old lock: {directory}"
+            )
 
-    for directory in sorted(delete_dirs):
+    # New directories are not referenced by the live lock yet. If copying any
+    # of them fails, remove every planned new path so rollback does not mistake
+    # partially copied files for unrelated state.
+    created_dirs = sorted(
+        directory
+        for directory in new_dirs - old_dirs
+        if not _directory(target_config, directory).exists()
+    )
+    try:
+        for directory in sorted(new_dirs):
+            source = _directory(scratch_config, directory)
+            destination = _directory(target_config, directory)
+            if directory in old_dirs:
+                continue
+            _copy_directory(source, destination)
+    except BaseException:
+        for directory in created_dirs:
+            path = _directory(target_config, directory)
+            if path.exists():
+                shutil.rmtree(path)
+        raise
+
+    return sorted(delete_dirs), created_dirs
+
+
+def cleanup_old_sidecars(target_config: Path, directories: list[str]) -> None:
+    """Retire obsolete graphs after replacement locks have been published.
+
+    First move every obsolete graph out of its lock path. If any move fails,
+    restore the moves already made and let the caller roll the lock publication
+    back. Once all moves succeed the replacement lock graph is live; failure to
+    remove a retired graph is only a cleanup warning and must not make the
+    caller restore the old locks after their graphs have been retired.
+    """
+    referenced = {ref["path"] for ref in _lock_refs(target_config)}
+    retired: list[tuple[Path, Path]] = []
+    staging_root: Path | None = None
+    try:
+        for directory in sorted(set(directories)):
+            if directory in referenced:
+                raise ValueError(
+                    f"cannot remove sidecar still referenced by a published lock: {directory}"
+                )
+            path = _directory(target_config, directory)
+            if not path.exists():
+                continue
+            # Keep the move on the same filesystem so this step is atomic.
+            if staging_root is None:
+                staging_root = Path(
+                    tempfile.mkdtemp(
+                        prefix="deps-bulk-retired-",
+                        dir=_retired_staging_parent(target_config),
+                    )
+                )
+            staged = staging_root / uuid.uuid4().hex
+            retired.append((path, staged))
+            os.replace(path, staged)
+    except BaseException as exc:
+        restore_errors: list[OSError] = []
+        for original, staged in reversed(retired):
+            try:
+                if staged.exists():
+                    original.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(staged, original)
+            except OSError as restore_exc:
+                restore_errors.append(restore_exc)
+        if staging_root is not None:
+            with suppress(OSError):
+                staging_root.rmdir()
+        if restore_errors:
+            exc.add_note(
+                "could not restore every retired sidecar: "
+                + "; ".join(str(error) for error in restore_errors)
+            )
+        raise
+
+    # All active old paths are now safely retired. Removing these private
+    # staging directories cannot affect the newly published lock graph.
+    if staging_root is not None:
+        try:
+            shutil.rmtree(staging_root)
+        except OSError:
+            warnings.warn(
+                "mise replacement locks were published, but an obsolete sidecar "
+                "could not be fully removed",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+
+def discard_staged_sidecars(target_config: Path, directories: list[str]) -> None:
+    """Remove new graphs after restoring every lock to its prepublish bytes."""
+    referenced = {ref["path"] for ref in _lock_refs(target_config)}
+    for directory in sorted(set(directories)):
+        if directory in referenced:
+            raise ValueError(
+                f"cannot discard sidecar still referenced by a published lock: {directory}"
+            )
         path = _directory(target_config, directory)
         if path.exists():
             shutil.rmtree(path)

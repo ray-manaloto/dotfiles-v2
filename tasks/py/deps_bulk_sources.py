@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -100,11 +101,33 @@ def _uv_items(repo: Path) -> list[dict[str, Any]]:
                 "reason": "uv package audit could not complete",
             }
         )
-    rows.extend(_uv_lock_items(repo, pyproject))
+    direct_updates = [
+        row
+        for row in rows
+        if row.get("source") == "uv-package"
+        and row.get("status") == "outdated"
+        and isinstance(row.get("old"), str)
+        and isinstance(row.get("new"), str)
+    ]
+    if direct_updates:
+        closure = hashlib.sha256(
+            json.dumps(
+                sorted((row["name"], row["new"]) for row in direct_updates),
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()[:16]
+        for row in direct_updates:
+            row["required_group"] = f"uv-closure-{closure}"
+    rows.extend(_uv_lock_items(repo, pyproject, direct_updates=direct_updates))
     return rows
 
 
-def _uv_lock_items(repo: Path, pyproject: dict[str, Any]) -> list[dict[str, Any]]:
+def _uv_lock_items(
+    repo: Path,
+    pyproject: dict[str, Any],
+    *,
+    direct_updates: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     lockfile = repo / "uv.lock"
     if not lockfile.is_file():
         return []
@@ -115,6 +138,66 @@ def _uv_lock_items(repo: Path, pyproject: dict[str, Any]) -> list[dict[str, Any]
             source = repo / filename
             (scratch / filename).write_bytes(source.read_bytes())
         env = _uv_env(scratch, scratch)
+        updates = direct_updates or []
+        for row in updates:
+            package = row.get("name")
+            version = row.get("new")
+            if not isinstance(package, str) or not isinstance(version, str):
+                continue
+            if not re.fullmatch(r"\d[\w.+!-]*", version):
+                return [
+                    _error_row(
+                        "uv-lock",
+                        "uv lock discovery",
+                        "uv.lock",
+                        f"uv direct candidate for {package} is not an exact version",
+                    )
+                ]
+            requirement = package
+            extras = row.get("extras")
+            if isinstance(extras, str) and extras:
+                requirement += f"[{extras}]"
+            requirement += f"=={version}"
+            command = [
+                "uv",
+                "add",
+                "--no-sync",
+                "--bounds",
+                "exact",
+            ]
+            group = row.get("group")
+            if isinstance(group, str) and group:
+                command.extend(["--group", group])
+            command.append(requirement)
+            try:
+                process = subprocess.run(
+                    command,
+                    cwd=scratch,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=_COMMAND_TIMEOUT_SECONDS,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                return [
+                    _error_row(
+                        "uv-lock",
+                        "uv lock discovery",
+                        "uv.lock",
+                        f"uv direct candidate closure could not run ({type(exc).__name__})",
+                    )
+                ]
+            if process.returncode:
+                return [
+                    _error_row(
+                        "uv-lock",
+                        "uv lock discovery",
+                        "uv.lock",
+                        f"uv direct candidate closure exited {process.returncode}",
+                    )
+                ]
         command = ["uv", "lock", "--upgrade", "--no-progress"]
         try:
             process = subprocess.run(
@@ -145,10 +228,10 @@ def _uv_lock_items(repo: Path, pyproject: dict[str, Any]) -> list[dict[str, Any]
                     f"uv lock --upgrade exited {process.returncode}",
                 )
             ]
-        old_packages = _locked_versions(
+        old_packages = _locked_records(
             tomllib.loads(lockfile.read_text(encoding="utf-8"))
         )
-        new_packages = _locked_versions(
+        new_packages = _locked_records(
             tomllib.loads((scratch / "uv.lock").read_text(encoding="utf-8"))
         )
 
@@ -156,22 +239,47 @@ def _uv_lock_items(repo: Path, pyproject: dict[str, Any]) -> list[dict[str, Any]
     for name in sorted(old_packages.keys() | new_packages.keys()):
         if _normalize_name(name) in direct_names:
             continue
-        old_versions = old_packages.get(name, set())
-        new_versions = new_packages.get(name, set())
-        if old_versions == new_versions:
-            continue
-        if not old_versions or not new_versions:
+        old_records = old_packages.get(_normalize_name(name), [])
+        new_records = new_packages.get(_normalize_name(name), [])
+        old_by_identity = {
+            _uv_record_identity(record): record for record in old_records
+        }
+        new_by_identity = {
+            _uv_record_identity(record): record for record in new_records
+        }
+        if (
+            not old_records
+            or not new_records
+            or len(old_by_identity) != len(old_records)
+            or len(new_by_identity) != len(new_records)
+            or old_by_identity.keys() != new_by_identity.keys()
+        ):
             rows.append(
                 _error_row(
                     "uv-lock",
                     f"uv lock dependency {name}",
                     "uv.lock",
-                    "uv resolver added or removed a package; review the lock change explicitly",
+                    "uv resolver changed package source or marker identities; review the lock change explicitly",
                 )
             )
             continue
+        changed_records = [
+            (old_by_identity[key], new_by_identity[key])
+            for key in old_by_identity
+            if old_by_identity[key]["version"] != new_by_identity[key]["version"]
+        ]
+        if not changed_records:
+            continue
+        old_versions = {before["version"] for before, _after in changed_records}
+        new_versions = {after["version"] for _before, after in changed_records}
         old = ", ".join(sorted(old_versions)) or None
         new = ", ".join(sorted(new_versions)) or None
+        old_public = [_public_uv_record(before) for before, _after in changed_records]
+        new_public = [_public_uv_record(after) for _before, after in changed_records]
+        required_by = sorted(
+            str(row["name"]) for row in updates if isinstance(row.get("name"), str)
+        )
+        closure = updates[0].get("required_group") if updates else None
         rows.append(
             {
                 "name": name,
@@ -182,9 +290,65 @@ def _uv_lock_items(repo: Path, pyproject: dict[str, Any]) -> list[dict[str, Any]
                 "url": f"https://pypi.org/project/{name}/",
                 "status": "outdated",
                 "source_status": "outdated",
+                "version_records_old": old_public,
+                "version_records_new": new_public,
+                **(
+                    {"required_group": closure, "required_by": required_by}
+                    if required_by and isinstance(closure, str)
+                    else {}
+                ),
             }
         )
     return rows
+
+
+def _locked_records(lockfile: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Return marker and source aware records for uv lock packages."""
+    packages: dict[str, list[dict[str, Any]]] = {}
+    for package in lockfile.get("package", []):
+        if not isinstance(package, dict):
+            continue
+        name = package.get("name")
+        version = package.get("version")
+        if not isinstance(name, str) or not isinstance(version, str):
+            continue
+        packages.setdefault(_normalize_name(name), []).append(
+            {
+                "version": version,
+                "marker": package.get("marker")
+                if isinstance(package.get("marker"), str)
+                else None,
+                "source_id": _uv_source_id(package.get("source")),
+                "requires_python": package.get("requires-python")
+                if isinstance(package.get("requires-python"), str)
+                else None,
+            }
+        )
+    return packages
+
+
+def _uv_source_id(source: Any) -> str | None:
+    if not isinstance(source, dict) or not source:
+        return None
+    canonical = json.dumps(source, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _uv_record_identity(record: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        record.get("marker"),
+        record.get("source_id"),
+        record.get("requires_python"),
+    )
+
+
+def _public_uv_record(record: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "version": record["version"],
+        "marker": record.get("marker"),
+        "source_id": record.get("source_id"),
+        "requires_python": record.get("requires_python"),
+    }
 
 
 def _direct_uv_names(pyproject: dict[str, Any]) -> set[str]:
@@ -252,17 +416,31 @@ def _uv_lock_snapshot(repo: Path) -> dict[str, set[str]]:
 
 
 def _uv_env(repo: Path, scratch: Path) -> dict[str, str]:
-    """Isolate uv's project, home, cache and managed installs while keeping transport."""
+    """Isolate resolver config while retaining explicit registry and transport inputs."""
     env = _env()
+    uv_passthrough = {
+        key: env[key]
+        for key in (
+            "UV_DEFAULT_INDEX",
+            "UV_EXTRA_INDEX_URL",
+            "UV_FIND_LINKS",
+            "UV_INDEX",
+            "UV_INDEX_URL",
+            "UV_NATIVE_TLS",
+        )
+        if key in env
+    }
     for key in tuple(env):
         if key.startswith("UV_"):
             env.pop(key)
+    env.update(uv_passthrough)
     home = scratch / "home"
     home.mkdir(parents=True, exist_ok=True)
     env.update(
         {
             "HOME": str(home),
             "XDG_CACHE_HOME": str(scratch / "xdg-cache"),
+            "XDG_CONFIG_HOME": str(scratch / "xdg-config"),
             "UV_PROJECT": str(repo.resolve()),
             "UV_CACHE_DIR": str(scratch / "uv-cache"),
             "UV_PROJECT_ENVIRONMENT": str(scratch / ".venv"),
@@ -272,6 +450,7 @@ def _uv_env(repo: Path, scratch: Path) -> dict[str, str]:
             "UV_PYTHON_DOWNLOADS": "never",
             "MISE_DATA_DIR": str(scratch / "mise-data"),
             "MISE_CONFIG_DIR": str(scratch / "mise-config"),
+            "MISE_SYSTEM_CONFIG_DIR": str(scratch / "mise-system-config"),
         }
     )
     return env
@@ -346,11 +525,144 @@ def _record_map(records: dict[str, list[str]]) -> dict[str, list[str]]:
     return {name: sorted(values) for name, values in normalized.items()}
 
 
+def _selected_uv_project(
+    before: dict[str, Any],
+    selected: dict[str, tuple[str, set[str], Any, str, str | None]],
+) -> dict[str, Any]:
+    """Return the exact pyproject value expected after selected direct updates."""
+    expected = json.loads(json.dumps(before))
+    for package, versions, group, extras, old_version in selected.values():
+        if group is _NO_PROJECT_REQUIREMENT:
+            continue
+        if len(versions) != 1 or not old_version:
+            raise RuntimeError(
+                f"uv direct update has an ambiguous requirement for {package}"
+            )
+        dependencies = (
+            expected.setdefault("project", {}).setdefault("dependencies", [])
+            if group is None
+            else expected.setdefault("dependency-groups", {}).setdefault(group, [])
+        )
+        matches: list[tuple[int, re.Match[str]]] = []
+        for index, dependency in enumerate(dependencies):
+            if not isinstance(dependency, str):
+                continue
+            match = _REQUIREMENT.match(dependency)
+            if (
+                match
+                and _normalize_name(match.group("name")) == _normalize_name(package)
+                and _normalize_name(match.group("extras") or "")
+                == _normalize_name(extras)
+                and match.group("version") == old_version
+            ):
+                matches.append((index, match))
+        if len(matches) != 1:
+            raise RuntimeError(
+                f"uv project has no unique exact old requirement for {package}"
+            )
+        index, match = matches[0]
+        dependency = dependencies[index]
+        dependencies[index] = (
+            dependency[: match.start("version")]
+            + next(iter(versions))
+            + dependency[match.end("version") :]
+        )
+    return expected
+
+
+def _expected_virtual_record(
+    before_record: dict[str, Any],
+    selected: dict[str, tuple[str, set[str], Any, str, str | None]],
+    before_pyproject: dict[str, Any],
+) -> dict[str, Any]:
+    expected = json.loads(json.dumps(before_record))
+    for package, versions, group, extras, old_version in selected.values():
+        if group is _NO_PROJECT_REQUIREMENT:
+            continue
+        if len(versions) != 1 or not old_version:
+            raise RuntimeError(f"uv virtual requirement is ambiguous for {package}")
+        metadata = expected.get("metadata", {})
+        if group is None:
+            groups: list[list[Any]] = [metadata.get("requires-dist", [])]
+        else:
+            requires_dev = metadata.get("requires-dev", {})
+            if not isinstance(requires_dev, dict):
+                raise RuntimeError(
+                    "uv virtual project development metadata is malformed"
+                )
+            affected = _dependency_groups_including(before_pyproject, str(group))
+            groups = [
+                entries
+                for name, entries in requires_dev.items()
+                if name in affected and isinstance(entries, list)
+            ]
+        for entries in groups:
+            matches = [
+                entry
+                for entry in entries
+                if isinstance(entry, dict)
+                and _normalize_name(str(entry.get("name") or ""))
+                == _normalize_name(package)
+                and _normalize_name(",".join(entry.get("extras", [])))
+                == _normalize_name(extras)
+                and entry.get("specifier") == f"=={old_version}"
+            ]
+            if len(matches) != 1:
+                raise RuntimeError(
+                    f"uv lock virtual metadata has no unique exact old requirement for {package}"
+                )
+            matches[0]["specifier"] = f"=={next(iter(versions))}"
+    return expected
+
+
+def _dependency_groups_including(
+    pyproject: dict[str, Any], selected_group: str
+) -> set[str]:
+    """Return groups that include the selected group, directly or transitively."""
+    definitions = pyproject.get("dependency-groups", {})
+    if not isinstance(definitions, dict):
+        return {selected_group}
+    includes: dict[str, set[str]] = {}
+    for name, entries in definitions.items():
+        if not isinstance(name, str) or not isinstance(entries, list):
+            continue
+        includes[name] = {
+            entry["include-group"]
+            for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("include-group"), str)
+        }
+    affected = {selected_group}
+    changed = True
+    while changed:
+        changed = False
+        for name, included in includes.items():
+            if name not in affected and included.intersection(affected):
+                affected.add(name)
+                changed = True
+    return affected
+
+
+def _virtual_record(repo: Path, project_name: str) -> dict[str, Any]:
+    data = tomllib.loads((repo / "uv.lock").read_text(encoding="utf-8"))
+    matches = [
+        package
+        for package in data.get("package", [])
+        if isinstance(package, dict)
+        and _normalize_name(str(package.get("name") or "")) == project_name
+        and isinstance(package.get("source"), dict)
+        and package["source"].get("virtual") == "."
+    ]
+    if len(matches) != 1:
+        raise RuntimeError("uv lock has no unique virtual project record")
+    return matches[0]
+
+
 def _validate_uv_transaction(
     repo: Path,
     before_records: dict[str, list[str]],
     before_metadata: dict[str, Any],
-    selected: dict[str, tuple[str, set[str], str | None, str]],
+    before_pyproject: dict[str, Any],
+    selected: dict[str, tuple[str, set[str], Any, str, str | None]],
 ) -> None:
     after_records, after_versions = _uv_lock_state(repo)
     normalized_selected = {
@@ -364,6 +676,7 @@ def _validate_uv_transaction(
         expected,
         group,
         extras,
+        _old_version,
     ) in normalized_selected.items():
         actual = normalized_after.get(normalized_name, set())
         if actual != expected:
@@ -384,6 +697,13 @@ def _validate_uv_transaction(
                 f"uv update did not record the exact selected version for {package}"
             )
 
+    expected_project = _selected_uv_project(before_pyproject, selected)
+    actual_project = tomllib.loads(
+        (repo / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    if actual_project != expected_project:
+        raise RuntimeError("uv update changed unselected project requirements")
+
     before = _record_map(before_records)
     after = _record_map(after_records)
     changed = {
@@ -391,11 +711,43 @@ def _validate_uv_transaction(
         for name in before.keys() | after.keys()
         if before.get(name) != after.get(name) and name not in normalized_selected
     }
+    project_name = _normalize_name(
+        str(before_pyproject.get("project", {}).get("name") or "")
+    )
+    if project_name in changed:
+        expected_virtual = _expected_virtual_record(
+            _virtual_record_from_records(before_records, project_name),
+            selected,
+            before_pyproject,
+        )
+        actual_virtual = _virtual_record(repo, project_name)
+        if actual_virtual != expected_virtual:
+            raise RuntimeError(
+                "uv update changed unrelated virtual project lock metadata"
+            )
+        changed.remove(project_name)
     if changed:
         names = ", ".join(sorted(changed))
         raise RuntimeError(f"uv update changed collateral lock records: {names}")
     if _uv_lock_metadata(repo) != before_metadata:
         raise RuntimeError("uv update changed collateral lock metadata")
+
+
+def _virtual_record_from_records(
+    records: dict[str, list[str]], project_name: str
+) -> dict[str, Any]:
+    matches: list[dict[str, Any]] = []
+    for name, package_records in records.items():
+        if _normalize_name(name) != project_name:
+            continue
+        for record in package_records:
+            package = json.loads(record)
+            source = package.get("source")
+            if isinstance(source, dict) and source.get("virtual") == ".":
+                matches.append(package)
+    if len(matches) != 1:
+        raise RuntimeError("uv lock has no unique virtual project record")
+    return matches[0]
 
 
 _NO_PROJECT_REQUIREMENT = object()
@@ -406,8 +758,8 @@ def apply_group(repo_root: Path, rows: list[dict[str, Any]]) -> None:
     root = repo_root.resolve()
     if not rows:
         return
-    selected: dict[str, tuple[str, set[str], Any, str]] = {}
-    direct_rows: list[tuple[str, str, str | None, str]] = []
+    selected: dict[str, tuple[str, set[str], Any, str, str | None]] = {}
+    direct_rows: list[tuple[str, str, str | None, str, str]] = []
     upgrade_names: list[str] = []
     for row in rows:
         source = row.get("source")
@@ -437,20 +789,26 @@ def apply_group(repo_root: Path, rows: list[dict[str, Any]]) -> None:
                 )
             group = str(row["group"]) if row.get("group") else None
             extras = str(row.get("extras") or "")
-            direct_rows.append((package, next(iter(expected)), group, extras))
-        selected[package] = (package, expected, group, extras)
+            old_version = str(row.get("old") or "")
+            direct_rows.append(
+                (package, next(iter(expected)), group, extras, old_version)
+            )
+        else:
+            old_version = None
+        selected[package] = (package, expected, group, extras, old_version)
         upgrade_names.append(package)
 
     before_records, _before_versions = _uv_lock_state(root)
     before_metadata = _uv_lock_metadata(root)
-    for package, version, group, extras in direct_rows:
+    before_pyproject = tomllib.loads(
+        (root / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    for package, version, group, extras, _old_version in direct_rows:
         requirement = package + (f"[{extras}]" if extras else "") + f"=={version}"
         command = [
             "uv",
             "add",
-            "--frozen",
             "--no-sync",
-            "--no-install-project",
             "--bounds",
             "exact",
         ]
@@ -471,7 +829,9 @@ def apply_group(repo_root: Path, rows: list[dict[str, Any]]) -> None:
             ],
         ],
     )
-    _validate_uv_transaction(root, before_records, before_metadata, selected)
+    _validate_uv_transaction(
+        root, before_records, before_metadata, before_pyproject, selected
+    )
 
 
 _REQUIREMENT = re.compile(
@@ -531,8 +891,10 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
             or not item["file_path"]
             or not isinstance(item.get("package"), str)
             or not item["package"]
+            or not isinstance(item.get("status"), str)
             or item.get("status")
             not in {"current", "updated", "drifted", "skewed", "error", "unavailable"}
+            or not isinstance(item.get("action"), str)
             or item.get("action")
             not in {
                 "unchanged",
@@ -546,7 +908,11 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
             continue
         status = item["status"]
         action = item["action"]
-        group = item.get("group") or "ubuntu"
+        raw_group = item.get("group")
+        if raw_group is not None and not isinstance(raw_group, str):
+            malformed = True
+            continue
+        group = raw_group or "ubuntu"
         if group not in {"ubuntu", "llvm"}:
             malformed = True
             continue
@@ -673,7 +1039,6 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                 )
             )
     if strategy == "container":
-        resolver_status = "observed" if ubuntu_members else "unknown"
         rows.append(
             {
                 "name": "apt-pin resolver",
@@ -682,8 +1047,8 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                 "new": None,
                 "location": "Ubuntu archive indexes",
                 "url": None,
-                "status": resolver_status,
-                "source_status": resolver_status,
+                "status": "unknown",
+                "source_status": "unknown",
                 "verification": strategy,
                 "note": strategy_note,
                 "reason": (
@@ -706,6 +1071,18 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _ubuntu_host_keyring() -> Path:
+    override = os.environ.get("DEPS_APT_PIN_KEYRING_UBUNTU")
+    if not override:
+        return _UBUNTU_HOST_KEYRING
+    ring = Path(override)
+    if not ring.is_absolute() or not ring.is_file():
+        raise ResolverInfrastructureError(
+            "DEPS_APT_PIN_KEYRING_UBUNTU must name an existing absolute keyring file"
+        )
+    return ring
+
+
 def _run_apt_check(
     repo: Path, resolver: str, *, group: str | None = None
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any] | None, str, str | None]:
@@ -713,7 +1090,7 @@ def _run_apt_check(
         process, payload = _run_apt_check_command(repo, resolver, group=group)
         return process, payload, resolver, None
 
-    host_keyring = _UBUNTU_HOST_KEYRING
+    host_keyring = _ubuntu_host_keyring()
     if host_keyring.is_file():
         process, payload = _run_apt_check_command(
             repo, "direct", host_keyring, group=group
@@ -973,19 +1350,14 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                 }
             )
 
-    issues, error = _gh_json(
+    issue, error = _gh_json(
         repo,
         [
             "issue",
-            "list",
-            "--state",
-            "open",
-            "--search",
-            'in:title "Dependency Dashboard"',
-            "--limit",
-            "1000",
+            "view",
+            str(_DASHBOARD_ISSUE_NUMBER),
             "--json",
-            "number,title,url,body",
+            "number,title,url,body,state",
         ],
     )
     if error:
@@ -997,54 +1369,36 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                 error,
             )
         )
-    elif not isinstance(issues, list):
+    elif not isinstance(issue, dict):
         rows.append(
             _error_row(
                 "renovate-dashboard",
                 "dependency dashboard",
                 "renovate-dashboard",
-                "gh returned an invalid issue list",
+                "gh returned no definitive dashboard issue record",
             )
         )
     else:
-        if len(issues) >= 1000:
+        if (
+            issue.get("number") != _DASHBOARD_ISSUE_NUMBER
+            or not isinstance(issue.get("title"), str)
+            or issue.get("title", "").strip().casefold() != "dependency dashboard"
+            or issue.get("url") != _DASHBOARD_ISSUE_URL
+            or issue.get("state") != "OPEN"
+            or not isinstance(issue.get("body"), str)
+        ):
             rows.append(
                 _error_row(
                     "renovate-dashboard",
                     "dependency dashboard",
                     "renovate-dashboard",
-                    "gh issue list reached the 1000-item limit; inventory may be truncated",
+                    "gh issue view did not confirm the canonical open Dependency Dashboard #279",
                 )
             )
-        for issue in issues:
-            if (
-                not isinstance(issue, dict)
-                or not isinstance(issue.get("number"), int)
-                or not isinstance(issue.get("title"), str)
-                or not isinstance(issue.get("url"), str)
-                or not isinstance(issue.get("body"), str)
-            ):
-                rows.append(
-                    _error_row(
-                        "renovate-dashboard",
-                        "dependency dashboard",
-                        "renovate-dashboard",
-                        "gh returned a malformed dashboard issue",
-                    )
-                )
-                continue
-            if issue["title"].strip().casefold() != "dependency dashboard":
-                rows.append(
-                    _error_row(
-                        "renovate-dashboard",
-                        "dependency dashboard",
-                        "renovate-dashboard",
-                        "search result did not identify the Dependency Dashboard",
-                    )
-                )
-                continue
+        else:
             body = issue["body"]
             awaiting_approval = False
+            parsed_entries = 0
             for line in body.splitlines():
                 heading = re.match(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$", line)
                 if heading:
@@ -1061,6 +1415,7 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                 match = _DASHBOARD_CHECKBOX.match(line.strip())
                 if not match:
                     continue
+                parsed_entries += 1
                 checked, entry = match.groups()
                 entry = _DASHBOARD_HTML_COMMENT.sub("", entry).strip()
                 if not entry or _DASHBOARD_CONTROL_ENTRY.match(entry):
@@ -1091,10 +1446,21 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                         ),
                     }
                 )
+            if parsed_entries == 0:
+                rows.append(
+                    _error_row(
+                        "renovate-dashboard",
+                        "dependency dashboard",
+                        "renovate-dashboard",
+                        "canonical Dependency Dashboard #279 contained no definitive checklist entries",
+                    )
+                )
     return rows
 
 
 _DASHBOARD_CHECKBOX = re.compile(r"^\s*-\s*\[([ xX])\]\s+(.+?)\s*$")
+_DASHBOARD_ISSUE_NUMBER = 279
+_DASHBOARD_ISSUE_URL = "https://github.com/ray-manaloto/dotfiles-v2/issues/279"
 _DASHBOARD_HTML_COMMENT = re.compile(r"<!--.*?-->")
 _DASHBOARD_CONTROL_COMMENT = re.compile(r"(?:manual job|rebase-all)", re.IGNORECASE)
 _DASHBOARD_CONTROL_ENTRY = re.compile(
@@ -1203,7 +1569,7 @@ def apply(repo_root: Path, row: dict[str, Any]) -> None:
 
 
 def _run_ubuntu_apt_update(repo: Path, command: list[str]) -> None:
-    host_keyring = _UBUNTU_HOST_KEYRING
+    host_keyring = _ubuntu_host_keyring()
     if host_keyring.is_file():
         _run_update(
             repo,
@@ -1216,7 +1582,7 @@ def _run_ubuntu_apt_update(repo: Path, command: list[str]) -> None:
         keyring = Path(temporary) / "ubuntu-archive-keyring.gpg"
         extraction_error = _extract_ubuntu_keyring(repo, keyring)
         if extraction_error:
-            raise RuntimeError(
+            raise ResolverInfrastructureError(
                 f"signed Ubuntu apt update cannot run: {extraction_error}"
             )
         _run_update(
@@ -1263,6 +1629,10 @@ def _verify_apt_row(repo: Path, row: dict[str, Any]) -> None:
             + (f": {note}" if note else f" (exit {process.returncode})")
         )
     if process.returncode != 0:
+        if _resolver_infrastructure_failure(process.returncode, process.stderr):
+            raise ResolverInfrastructureError(
+                f"signed apt resolver infrastructure failed with exit code {process.returncode}"
+            )
         raise RuntimeError(
             f"signed apt verification exited {process.returncode}; selected group is not current"
         )
@@ -1355,15 +1725,29 @@ def _run_update(
             check=False,
         )
     if process.returncode:
-        if command[0] == "uv" and (
-            process.returncode in {70, 75, 126, 127}
-            or process.returncode < 0
-            or re.search(
-                r"(?i)(proxy|certificate|tls|timed?\s*out|connection|network|dns|name resolution)",
-                process.stderr,
-            )
+        if command[0] == "uv" and _resolver_infrastructure_failure(
+            process.returncode, process.stderr
         ):
             raise ResolverInfrastructureError(
                 f"uv resolver infrastructure failed with exit code {process.returncode}"
             )
+        if command[:3] == [
+            "mise",
+            "run",
+            "deps:apt-pin",
+        ] and _resolver_infrastructure_failure(process.returncode, process.stderr):
+            raise ResolverInfrastructureError(
+                f"apt-pin resolver infrastructure failed with exit code {process.returncode}"
+            )
         raise RuntimeError(f"{command[0]} update exited {process.returncode}")
+
+
+def _resolver_infrastructure_failure(returncode: int, stderr: str) -> bool:
+    return bool(
+        returncode in {70, 75, 126, 127}
+        or returncode < 0
+        or re.search(
+            r"(?i)(proxy|certificate|tls|timed?\s*out|connection|network|dns|name resolution|temporary failure|could not resolve|rate limit)",
+            stderr,
+        )
+    )

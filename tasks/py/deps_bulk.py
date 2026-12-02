@@ -5,13 +5,16 @@ import argparse
 import html
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 import tomllib
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,7 +25,7 @@ import deps_bulk_policy as policy
 import deps_bulk_sources as other_sources
 
 
-def command(root, *args, capture=False, data=None):
+def command(root, *args, capture=False, data=None, environment=None):
     # The invoking mise task exports its project and venv. Resolve the new
     # worktree's settings afresh, including its planning-with-files PLAN_ID.
     env = {k: v for k, v in os.environ.items() if not k.startswith("usage_")}
@@ -44,15 +47,35 @@ def command(root, *args, capture=False, data=None):
         MISE_NOT_FOUND_AUTO_INSTALL="0",
         DOTFILES_DOCTOR_SCOPE="repo",
     )
-    return subprocess.run(
+    if environment:
+        env.update(environment)
+    if capture or data is not None:
+        result = subprocess.run(
+            args,
+            cwd=root,
+            env=env,
+            input=data,
+            stdin=subprocess.DEVNULL if data is None else None,
+            capture_output=True,
+        )
+        for line in result.stderr.splitlines():
+            print(policy.safe_reason(os.fsdecode(line)) or "", file=sys.stderr)
+        result.check_returncode()
+        return result.stdout
+    with subprocess.Popen(
         args,
         cwd=root,
         env=env,
-        input=data,
-        stdin=subprocess.DEVNULL if data is None else None,
-        stdout=subprocess.PIPE if capture else None,
-        check=True,
-    ).stdout
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    ) as child:
+        assert child.stdout is not None
+        for line in child.stdout:
+            print(policy.safe_reason(line.decode(errors="replace")) or "", flush=True)
+        if code := child.wait():
+            raise subprocess.CalledProcessError(code, args)
+    return None
 
 
 def git_paths(root, *args):
@@ -77,14 +100,11 @@ def new_worktree(root, base):
         try:
             command(root, "mise", "run", "worktree:new", "--base", base, slug)
         except subprocess.CalledProcessError:
-            # Retry only if another run won this exact random branch name.
-            try:
-                command(root, "git", "show-ref", "--verify", "--quiet", branch_ref)
-            except subprocess.CalledProcessError as exc:
-                if exc.returncode == 1:
-                    raise
-                raise
-            continue
+            # A ref appearing after our preflight check does not prove that
+            # this was a collision: worktree:new may have created it and then
+            # failed while setting up the checkout. Preserve that failure and
+            # its partial state for inspection instead of trying another name.
+            raise
         listing = command(
             root, "git", "worktree", "list", "--porcelain", "-z", capture=True
         )
@@ -163,7 +183,141 @@ def verify_snapshot(root, snapshot):
     return current
 
 
+@contextmanager
+def _normalized_discovery_environment(root):
+    """Prevent ambient Git index overrides and trust this private checkout."""
+    keys = (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OPTIONAL_LOCKS",
+        "MISE_TRUSTED_CONFIG_PATHS",
+    )
+    previous = {key: os.environ.get(key) for key in keys}
+    for key in keys[:4]:
+        os.environ.pop(key, None)
+    os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+    trusted = [str(Path(root).resolve())]
+    trusted.extend(
+        path
+        for path in (previous["MISE_TRUSTED_CONFIG_PATHS"] or "").split(os.pathsep)
+        if path and path not in trusted
+    )
+    os.environ["MISE_TRUSTED_CONFIG_PATHS"] = os.pathsep.join(trusted)
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+@contextmanager
+def _immutable_source_checkout(root, base, output):
+    """Expose a clean private clone of base for apply-time discovery."""
+    with TemporaryDirectory(prefix="source-", dir=output) as directory:
+        checkout = Path(directory) / "checkout"
+        try:
+            remote = (
+                command(
+                    root, "git", "config", "--get", "remote.origin.url", capture=True
+                )
+                .decode()
+                .strip()
+            )
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1:
+                raise
+            remote = ""
+        command(
+            root,
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--no-checkout",
+            str(root),
+            str(checkout),
+            capture=True,
+        )
+        if remote:
+            command(
+                checkout,
+                "git",
+                "remote",
+                "set-url",
+                "origin",
+                remote,
+                capture=True,
+            )
+        command(
+            checkout,
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "checkout",
+            "--detach",
+            base,
+            capture=True,
+        )
+        if (
+            command(
+                checkout,
+                "git",
+                "rev-parse",
+                "--verify",
+                "HEAD",
+                capture=True,
+            )
+            .decode()
+            .strip()
+            != base
+        ):
+            raise RuntimeError(
+                "private discovery checkout does not match source commit"
+            )
+        if command(checkout, "git", "status", "--porcelain", capture=True):
+            raise RuntimeError("private discovery checkout is not clean")
+        with _normalized_discovery_environment(checkout):
+            source_snapshot = snapshot_source(checkout)
+            yield checkout
+            verify_snapshot(checkout, source_snapshot)
+
+
 def gates(root):
+    if (root / "uv.lock").is_file():
+        # The earlier hk and doctor gates inspect the venv. Sync the current
+        # trial (or the restored baseline) before asking either gate to run.
+        venv = root / ".venv"
+        if venv.is_symlink():
+            raise other_sources.ResolverInfrastructureError(
+                "Refusing to sync a worktree with a symlinked Python environment"
+            )
+        try:
+            command(
+                root,
+                "mise",
+                "run",
+                "gate:slot",
+                "--",
+                "mise",
+                "deps",
+                "uv",
+                environment={
+                    "UV_PROJECT_ENVIRONMENT": str(venv),
+                    "UV_PROJECT": str(root),
+                    "UV_PYTHON_DOWNLOADS": "never",
+                },
+            )
+        except subprocess.CalledProcessError as exc:
+            raise other_sources.ResolverInfrastructureError(
+                f"Cannot synchronize the verification environment (exit {exc.returncode})"
+            ) from exc
     for args in (
         ("hk", "check", "--all"),
         ("mise", "doctor", "project"),
@@ -336,6 +490,52 @@ def rollback(root, baseline_tree=None, owned_paths=None):
         )
 
 
+def release_reference(item, delta_url=None):
+    if delta_url:
+        return f"(<{delta_url}>)"
+    url = policy.safe_url(item.get("url"))
+    if not url:
+        return "(release link unavailable)"
+    parsed = urlsplit(url)
+    path = parsed.path.rstrip("/")
+    version = str(item.get("new") or "")
+    github_index = re.fullmatch(r"/([\w.-]+/[\w.-]+)/releases", path)
+    if (
+        parsed.hostname == "github.com"
+        and github_index
+        and re.fullmatch(r"[\w.+-]+", version)
+    ):
+        repo = github_index[1]
+        for tag in dict.fromkeys([version, "v" + version.removeprefix("v")]):
+            try:
+                release = pins.gh(f"repos/{repo}/releases/tags/{quote(tag, safe='')}")
+            except OSError, subprocess.SubprocessError, ValueError:
+                continue
+            if isinstance(release, dict) and release.get("tag_name") == tag:
+                exact = f"https://github.com/{repo}/releases/tag/{quote(tag, safe='')}"
+                if policy.safe_url(release.get("html_url")) == exact:
+                    return f"(<{exact}>)"
+    if parsed.hostname == "github.com" and re.search(
+        r"/(?:releases/tag|commit|compare)/[^/]+$", path
+    ):
+        return f"(<{url}>)"
+    if (
+        parsed.hostname == "pypi.org"
+        and re.fullmatch(r"/project/[\w.-]+", path)
+        and re.fullmatch(r"\d[\w.+!-]*", version)
+    ):
+        return f"(<https://pypi.org{path}/{quote(version, safe='')}/>)"
+    if (
+        parsed.hostname in {"npmjs.com", "www.npmjs.com"}
+        and re.fullmatch(r"/package/(?:@[\w.-]+/)?[\w.-]+", path)
+        and re.fullmatch(r"\d[\w.+-]*", version)
+    ):
+        return f"(<https://www.npmjs.com{path}/v/{quote(version, safe='')}>)"
+    if version and path.endswith("/" + quote(version, safe="")):
+        return f"(<{url}>)"
+    return f"(version-specific notes unavailable, package reference <{url}>)"
+
+
 def pr_body(root, rows):
     entries = json.loads(
         (root / "unix/home/.config/mise/assets/release-review-tools.json").read_text()
@@ -346,7 +546,7 @@ def pr_body(root, rows):
     for row in rows:
         if row["status"] != "applied":
             continue
-        url = policy.safe_url(row.get("url"))
+        delta_url = None
         if row["name"] in tools:
             try:
                 raw = command(
@@ -365,7 +565,7 @@ def pr_body(root, rows):
                 for item in items:
                     for release in item["releases"]:
                         if release["version"] == row["new"]:
-                            url = policy.safe_url(release["url"]) or url
+                            delta_url = policy.safe_url(release["url"])
             except subprocess.CalledProcessError, KeyError, ValueError:
                 print(
                     f"Release delta unavailable for {row['name']}; using discovery link.",
@@ -375,10 +575,9 @@ def pr_body(root, rows):
             label = " ".join(
                 html.escape(str(item[k])).replace("\n", " ") for k in ("name", "old")
             )
-            link = url if item is row else policy.safe_url(item.get("url")) or url
             lines.append(
                 f"- {label} → {html.escape(item['new'])} "
-                + (f"(<{link}>)" if link else "(release link unavailable)")
+                + release_reference(item, delta_url if item is row else None)
             )
         if row.get("reason"):
             lines.append(f"  {html.escape(row['reason'])}")
@@ -393,6 +592,34 @@ def pr_body(root, rows):
     if not dropped:
         lines.append("None.")
     return "\n".join(lines) + "\n"
+
+
+def _discover_candidates(root):
+    """Discover all adapters against one caller-selected source checkout."""
+    candidates = []
+    adapters = {}
+    for module in (mise_tools, other_sources, pins):
+        try:
+            discovered = module.discover(root)
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            subprocess.SubprocessError,
+        ) as exc:
+            discovered = [
+                dict(
+                    name=module.__name__,
+                    source="discovery",
+                    status="error",
+                    reason=str(exc),
+                )
+            ]
+        for row in discovered:
+            candidates.append(row)
+            adapters[row["source"]] = module
+    return candidates, adapters
 
 
 class WorktreeIdentityChanged(RuntimeError):
@@ -411,6 +638,7 @@ def _infrastructure_error(exc):
     typed = tuple(
         candidate
         for candidate in (
+            getattr(mise_tools, "MiseInfrastructureError", None),
             getattr(fixups, "PrerequisiteUnavailable", None),
             getattr(other_sources, "ResolverInfrastructureError", None),
         )
@@ -431,6 +659,47 @@ def _failure_reason(target, exc):
     return (
         str(exc).replace(str(target), "<worktree>").replace(str(Path.home()), "<home>")
     )
+
+
+def _bisect_units(rows):
+    """Split rows without separating uv candidates from one resolver closure."""
+    units = []
+    by_key = {}
+    for row in rows:
+        if row.get("source") in {"uv-package", "uv-lock"}:
+            group = row.get("required_group")
+            key = (
+                ("uv-group", group)
+                if isinstance(group, str) and group
+                else (
+                    "uv-row",
+                    id(row),
+                )
+            )
+        else:
+            key = ("row", id(row))
+        if key not in by_key:
+            by_key[key] = []
+            units.append(by_key[key])
+        by_key[key].append(row)
+    if len(units) < 2:
+        return None
+    middle = len(units) // 2
+    return (
+        [row for unit in units[:middle] for row in unit],
+        [row for unit in units[middle:] for row in unit],
+    )
+
+
+def _bisect_pending(pending):
+    split = _bisect_units([row for row, _ in pending])
+    if split is None:
+        return None
+    halves = []
+    for selected_rows in split:
+        selected_ids = {id(row) for row in selected_rows}
+        halves.append([item for item in pending if id(item[0]) in selected_ids])
+    return halves
 
 
 def _apply_unit(target, rows, adapters, baseline, identity, save):
@@ -487,9 +756,15 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
         if len(rows) > 1 and all(
             row.get("source") in {"uv-package", "uv-lock"} for row in rows
         ):
-            middle = len(rows) // 2
+            split = _bisect_units(rows)
+            if split is None:
+                reason = _failure_reason(target, exc)
+                for row in rows:
+                    row.update(status="dropped", reason=reason)
+                save()
+                return []
             accepted = []
-            for half in (rows[:middle], rows[middle:]):
+            for half in split:
                 half_baseline = (
                     command(target, "git", "write-tree", capture=True).decode().strip()
                 )
@@ -510,7 +785,7 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
     return [(row, notes_by_row[id(row)]) for row in rows]
 
 
-def apply_group(target, group, adapters, save):
+def apply_group(target, group, adapters, save, progress=None):
     """Apply owned transactions, verify their combined tree, and bisect bad sets."""
     before = command(target, "git", "write-tree", capture=True).decode().strip()
     identity = branch_identity(target)
@@ -559,8 +834,18 @@ def apply_group(target, group, adapters, save):
                     expected_identity=identity,
                 )
         _check_branch(target, identity)
+        tested_tree = (
+            command(target, "git", "write-tree", capture=True).decode().strip()
+        )
+        if progress is not None:
+            progress(phase="verifying", index_tree=tested_tree)
         gates(target)
         _check_branch(target, identity)
+        after_gates_tree = (
+            command(target, "git", "write-tree", capture=True).decode().strip()
+        )
+        if after_gates_tree != tested_tree:
+            raise RuntimeError("verification changed the staged dependency tree")
         changed = _changed_since(target, before)
         owned_after = set().union(
             *(_row_owned_paths(target, row) for row, _ in pending)
@@ -588,6 +873,13 @@ def apply_group(target, group, adapters, save):
             *(_row_owned_paths(target, row) for row, _ in pending)
         )
         rollback(target, before, owned_before | owned_after)
+        if progress is not None:
+            progress(
+                phase="applying",
+                index_tree=command(target, "git", "write-tree", capture=True)
+                .decode()
+                .strip(),
+            )
         if _infrastructure_error(exc):
             raise
         if len(pending) == 1:
@@ -605,9 +897,24 @@ def apply_group(target, group, adapters, save):
             )
             save()
         else:
-            middle = len(pending) // 2
-            for half in (pending[:middle], pending[middle:]):
-                apply_group(target, [row for row, _ in half], adapters, save)
+            halves = _bisect_pending(pending)
+            if halves is None:
+                gates(
+                    target
+                )  # Do not blame an atomic resolver closure on a broken baseline.
+                reason = _failure_reason(target, exc)
+                for row, _ in pending:
+                    row.update(status="dropped", reason=reason)
+                save()
+            else:
+                for half in halves:
+                    apply_group(
+                        target,
+                        [row for row, _ in half],
+                        adapters,
+                        save,
+                        progress=progress,
+                    )
     except BaseException:
         _check_branch(target, identity)
         owned_after = set().union(
@@ -616,6 +923,11 @@ def apply_group(target, group, adapters, save):
         rollback(target, before, owned_before | owned_after)
         raise
     else:
+        accepted_tree = (
+            command(target, "git", "write-tree", capture=True).decode().strip()
+        )
+        if progress is not None:
+            progress(phase="applying", index_tree=accepted_tree)
         for row, notes in pending:
             row.update(status="applied", reason=" ".join(notes))
         save()
@@ -645,38 +957,29 @@ def execute(root, args):
                 f"Cannot establish the source snapshot. See {summary}", file=sys.stderr
             )
             return 2
-    candidates = []
-    adapters = {}
-    for module in (mise_tools, other_sources, pins):
-        try:
-            discovered = module.discover(root)
-        except (
-            OSError,
-            RuntimeError,
-            ValueError,
-            KeyError,
-            subprocess.SubprocessError,
-        ) as exc:
-            discovered = [
-                dict(
-                    name=module.__name__,
-                    source="discovery",
-                    status="error",
-                    reason=str(exc),
-                )
-            ]
-        for row in discovered:
-            candidates.append(row)
-            adapters[row["source"]] = module
     try:
-        rows = policy.plan(
-            root,
-            candidates,
-            args.only,
-            args.exclude,
-            args.include_majors,
-            args.include_held,
-        )
+        if args.apply:
+            with _immutable_source_checkout(root, base, output) as discovery_root:
+                candidates, adapters = _discover_candidates(discovery_root)
+                rows = policy.plan(
+                    discovery_root,
+                    candidates,
+                    args.only,
+                    args.exclude,
+                    args.include_majors,
+                    args.include_held,
+                )
+        else:
+            with _normalized_discovery_environment(root):
+                candidates, adapters = _discover_candidates(root)
+                rows = policy.plan(
+                    root,
+                    candidates,
+                    args.only,
+                    args.exclude,
+                    args.include_majors,
+                    args.include_held,
+                )
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         policy.write_summary(summary, [], started, run_error=str(exc), execution=state)
         print(f"Dependency policy could not be read. See {summary}", file=sys.stderr)
@@ -734,16 +1037,25 @@ def apply_selected(
         raise RuntimeError(
             "The newly created worktree no longer matches the planned branch"
         )
-    record(phase="applying", branch=branch, head=base)
+    initial_tree = command(target, "git", "write-tree", capture=True).decode().strip()
+    record(phase="applying", branch=branch, head=base, index_tree=initial_tree)
     print(f"Applying in {target}", flush=True)
-    apply_group(target, selected, adapters, record)
-    body = output / "pr-body.md"
-    body.write_text(pr_body(target, rows))
+    apply_group(target, selected, adapters, record, progress=record)
     if not any(row["status"] == "applied" for row in rows):
         raise RuntimeError("No selected upgrades passed verification")
-    if branch_identity(target) != identity or any(modified(target)):
+    approved_tree = command(target, "git", "write-tree", capture=True).decode().strip()
+    if state.get("index_tree") not in {None, approved_tree}:
+        raise RuntimeError("accepted dependency tree changed after verification")
+    record(phase="pending-commit", index_tree=approved_tree)
+    body = output / "pr-body.md"
+    body.write_text(pr_body(target, rows))
+    current_tree = command(target, "git", "write-tree", capture=True).decode().strip()
+    if (
+        branch_identity(target) != identity
+        or current_tree != approved_tree
+        or any(modified(target))
+    ):
         raise RuntimeError("The verified dependency branch changed before commit")
-    verified_tree = command(target, "git", "write-tree", capture=True).decode().strip()
     command(target, "git", "commit", "-m", "chore(deps): update selected dependencies")
     committed = snapshot_source(target)
     head = committed["head"]
@@ -755,7 +1067,7 @@ def apply_selected(
     if (
         committed["branch"] != branch
         or committed["status"]
-        or lineage != [base, verified_tree]
+        or lineage != [base, approved_tree]
     ):
         raise RuntimeError(
             "Dependency commit does not match the verified branch, parent and tree"

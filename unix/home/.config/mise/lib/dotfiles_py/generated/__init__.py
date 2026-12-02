@@ -116,6 +116,8 @@ from .deps_bulk_schema import (
     ExecutionState,
     GateStatus,
     Status,
+    VerificationStrategy,
+    VersionRecord,
 )
 from .deps_release_delta_schema import (
     DepsReleaseDeltaModels,
@@ -650,6 +652,8 @@ __all__ = [
     "ToolPinSource",
     "TrackedPlugin",
     "UpstreamRef",
+    "VerificationStrategy",
+    "VersionRecord",
     "WatchedIssue",
     "WatchedIssues",
     "WatchedState",

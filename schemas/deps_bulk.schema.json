@@ -47,12 +47,13 @@
     "ExecutionState": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["phase", "base", "head", "branch", "gate", "ship"],
+      "required": ["phase", "base", "head", "branch", "index_tree", "gate", "ship"],
       "properties": {
         "phase": { "anyOf": [{ "$ref": "#/$defs/ExecutionPhase" }, { "type": "null" }] },
         "base": { "type": ["string", "null"] },
         "head": { "type": ["string", "null"] },
         "branch": { "type": ["string", "null"] },
+        "index_tree": { "type": ["string", "null"] },
         "gate": { "$ref": "#/$defs/GateStatus" },
         "ship": { "$ref": "#/$defs/GateStatus" }
       }
@@ -64,6 +65,8 @@
         "preflight",
         "created",
         "applying",
+        "pending-commit",
+        "verifying",
         "committed",
         "verified",
         "shipping",
@@ -101,6 +104,26 @@
     "MemberCandidateKind": {
       "anyOf": [{ "$ref": "#/$defs/CandidateKind" }, { "type": "null" }]
     },
+    "VerificationStrategy": {
+      "type": ["string", "null"],
+      "enum": ["direct", "container", null]
+    },
+    "VersionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "source_id": { "type": ["string", "null"] },
+        "requires_python": { "type": ["string", "null"] },
+        "marker": { "type": ["string", "null"] }
+      }
+    },
+    "RequiredDependencyName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
     "DependencyItem": {
       "type": "object",
       "additionalProperties": false,
@@ -117,6 +140,27 @@
         "datasource": { "type": ["string", "null"] },
         "package_name": { "type": ["string", "null"] },
         "update_type": { "type": ["string", "null"] },
+        "config_request": { "type": ["string", "null"] },
+        "resolved_version": { "type": ["string", "null"] },
+        "bump_request": { "type": ["string", "null"] },
+        "version_semantics": { "type": ["string", "null"] },
+        "snapshot_current": { "type": ["string", "null"] },
+        "snapshot_target": { "type": ["string", "null"] },
+        "verification": { "$ref": "#/$defs/VerificationStrategy" },
+        "version_records_old": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/VersionRecord" }
+        },
+        "version_records_new": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/VersionRecord" }
+        },
+        "required_group": { "type": "string", "minLength": 1 },
+        "required_by": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/RequiredDependencyName" }
+        },
         "status": { "$ref": "#/$defs/Status" },
         "reason": { "type": ["string", "null"] },
         "source_status": { "type": ["string", "null"] },
@@ -148,7 +192,28 @@
         "manager": { "type": ["string", "null"] },
         "datasource": { "type": ["string", "null"] },
         "package_name": { "type": ["string", "null"] },
-        "update_type": { "type": ["string", "null"] }
+        "update_type": { "type": ["string", "null"] },
+        "config_request": { "type": ["string", "null"] },
+        "resolved_version": { "type": ["string", "null"] },
+        "bump_request": { "type": ["string", "null"] },
+        "version_semantics": { "type": ["string", "null"] },
+        "snapshot_current": { "type": ["string", "null"] },
+        "snapshot_target": { "type": ["string", "null"] },
+        "verification": { "$ref": "#/$defs/VerificationStrategy" },
+        "version_records_old": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/VersionRecord" }
+        },
+        "version_records_new": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/VersionRecord" }
+        },
+        "required_group": { "type": "string", "minLength": 1 },
+        "required_by": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/RequiredDependencyName" }
+        }
       }
     }
   }

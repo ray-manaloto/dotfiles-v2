@@ -22,6 +22,16 @@ ACTION_USE = re.compile(
 RELEASE_PAGE_SIZE = 100
 RELEASE_PAGE_LIMIT = 10
 REGISTRY_PAGE_LIMIT = 10
+_GIT_ENV_KEYS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+
+
+def _git_env():
+    """Match coordinator Git calls instead of inheriting caller index overrides."""
+    env = os.environ.copy()
+    for key in _GIT_ENV_KEYS:
+        env.pop(key, None)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    return env
 
 
 def pattern(expr):
@@ -29,7 +39,9 @@ def pattern(expr):
 
 
 def sites(root):
-    paths = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).split(b"\0")
+    paths = subprocess.check_output(
+        ["git", "ls-files", "-z"], cwd=root, env=_git_env()
+    ).split(b"\0")
     files = [os.fsdecode(p) for p in paths if p]
     managers = list(policy.read_config(root)["customManagers"])
     # These native Renovate manager pins move with the regex-managed mise sites.
@@ -335,15 +347,72 @@ def resolve(group):
 
 def replacements(site, new, metadata):
     match = site["match"]
+    metadata = _site_metadata(site, metadata)
     if "currentValue" in match.groupdict():
         yield (*match.span("currentValue"), new)
     if "currentDigest" in match.groupdict():
-        if site["kind"] == "github-release-attachments":
-            key = "darwin-arm64" if site["location"] == "tasks/vm/up" else "linux-x64"
-        else:
-            key = "digest"
+        key = _digest_key(site)
         if key in metadata:
             yield (*match.span("currentDigest"), metadata[key])
+
+
+def _digest_key(site):
+    if site["kind"] == "github-release-attachments":
+        return "darwin-arm64" if site["location"] == "tasks/vm/up" else "linux-x64"
+    return "digest"
+
+
+def _site_metadata(site, metadata):
+    """Select metadata resolved for this exact site from a coordinated row."""
+    if not isinstance(metadata, dict):
+        return {}
+    entries = metadata.get("by_site")
+    if not isinstance(entries, list):
+        return metadata
+    identity = _site_identity(site)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        entry_identity = entry.get("identity")
+        if (
+            isinstance(entry_identity, (tuple, list))
+            and tuple(entry_identity) == identity
+            and isinstance(entry.get("metadata"), dict)
+        ):
+            return entry["metadata"]
+    return {}
+
+
+def _site_identity(site):
+    match = site["match"]
+    return (
+        site["location"],
+        site["kind"],
+        site["repo"],
+        site.get("branch") or "",
+        site.get("extract") or "",
+        site.get("versioning") or "",
+        match.group(0),
+    )
+
+
+def _resolver_groups(group):
+    groups = {}
+    for site in group:
+        key = (
+            site["kind"],
+            site["repo"],
+            site.get("branch"),
+            site.get("extract"),
+            site.get("versioning"),
+        )
+        groups.setdefault(key, []).append(site)
+    return [
+        sorted(groups[key], key=_site_identity)
+        for key in sorted(
+            groups, key=lambda item: tuple(str(part or "") for part in item)
+        )
+    ]
 
 
 def discover(root):
@@ -351,7 +420,8 @@ def discover(root):
     for site in sites(root):
         groups.setdefault((site["name"], site["old"]), []).append(site)
     rows = []
-    for (name, old), group in groups.items():
+    for (name, old), group in sorted(groups.items()):
+        group = sorted(group, key=_site_identity)
         row = dict(
             name=name,
             old=old,
@@ -367,28 +437,90 @@ def discover(root):
             ),
         )
         try:
-            new, url, metadata = resolve(group)
+            resolutions = []
+            by_site = []
+            for resolver_group in _resolver_groups(group):
+                new, url, metadata = resolve(resolver_group)
+                resolutions.append((resolver_group[0]["kind"], new, url))
+                for site in resolver_group:
+                    by_site.append(
+                        {
+                            "identity": _site_identity(site),
+                            "metadata": metadata,
+                        }
+                    )
+            targets = {new for _, new, _ in resolutions}
+            if len(targets) != 1:
+                detail = ", ".join(f"{kind}={new}" for kind, new, _ in resolutions)
+                raise ValueError(
+                    f"coordinated pin datasources disagree on target version: {detail}"
+                )
+            new = next(iter(targets))
+            metadata = {"by_site": by_site}
+            # Prefer an exact release link when a coordinated group includes one.
+            url = next(
+                (
+                    resolved_url
+                    for kind, _, resolved_url in resolutions
+                    if kind != "docker" and resolved_url
+                ),
+                next(
+                    (
+                        resolved_url
+                        for _, _, resolved_url in resolutions
+                        if resolved_url
+                    ),
+                    "",
+                ),
+            )
+            replacements_by_site = [
+                (site, *replacement)
+                for site in group
+                for replacement in replacements(site, new, {"by_site": by_site})
+            ]
             changed = any(
-                s["match"].string[a:b] != value
-                for s in group
-                for a, b, value in replacements(s, new, metadata)
+                site["match"].string[start:end] != value
+                for site, start, end, value in replacements_by_site
             )
             if changed:
-                # Retagged actions and images can change without a release version
-                # change. Report the immutable references that will actually move.
                 old_ref = old
                 new_ref = new
-                if old == new and "digest" in metadata:
-                    old_ref = ", ".join(
-                        sorted(
-                            {
-                                s["match"].group("currentDigest")
-                                for s in group
-                                if s["match"].groupdict().get("currentDigest")
-                            }
-                        )
+                version_changed = any(
+                    site["match"].groupdict().get("currentValue") is not None
+                    and any(
+                        start == site["match"].span("currentValue")[0]
+                        and site["match"].string[start:end] != value
+                        for candidate, start, end, value in replacements_by_site
+                        if candidate is site
                     )
-                    new_ref = metadata["digest"]
+                    for site in group
+                )
+                if not version_changed:
+                    digest_updates = []
+                    for site in group:
+                        digest = site["match"].groupdict().get("currentDigest")
+                        if digest is None:
+                            continue
+                        site_metadata = _site_metadata(site, metadata)
+                        key = _digest_key(site)
+                        new_digest = site_metadata.get(key)
+                        if isinstance(new_digest, str) and new_digest != digest:
+                            digest_updates.append((digest, new_digest))
+                else:
+                    digest_updates = []
+                if digest_updates:
+                    old_ref = ", ".join(
+                        sorted({old_digest for old_digest, _ in digest_updates})
+                    )
+                    new_ref = ", ".join(
+                        sorted({new_digest for _, new_digest in digest_updates})
+                    )
+                update_type = (
+                    "digest"
+                    if not version_changed
+                    or any(kind == "git-refs" for kind, _, _ in resolutions)
+                    else ""
+                )
                 rows.append(
                     dict(
                         row,
@@ -398,10 +530,12 @@ def discover(root):
                         new_pin=new,
                         url=url,
                         metadata=metadata,
-                        datasource=group[0]["kind"],
-                        update_type="digest"
-                        if group[0]["kind"] == "git-refs" or old == new
-                        else "",
+                        datasource=(
+                            resolutions[0][0]
+                            if len(resolutions) == 1
+                            else "coordinated"
+                        ),
+                        update_type=update_type,
                     )
                 )
         except (
@@ -424,7 +558,9 @@ def discover(root):
 
 def _unsupported_action_rows(root):
     """Report external workflow refs outside the immutable SHA format we resolve."""
-    paths = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).split(b"\0")
+    paths = subprocess.check_output(
+        ["git", "ls-files", "-z"], cwd=root, env=_git_env()
+    ).split(b"\0")
     rows = []
     for raw in paths:
         if not raw:

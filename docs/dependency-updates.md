@@ -70,9 +70,17 @@ requires for that exact commit. If the receipt gate stops the first
 `--apply --ship` run, keep the printed worktree and PR body, complete the
 receipt steps in the [shipping protocol](pr-shipping-protocol.md#steps), then
 resume from that same worktree with `MISE_YES=1 mise run gate:slot -- mise run pr:ship --title "chore(deps): update selected dependencies" --body-file <printed-pr-body-path> </dev/null`.
-Each `--apply` starts a new batch. Use the branch and commit in the JSON summary
-to retry verification or shipping for an existing batch. Incomplete discovery
-exits before the task creates a worktree. Majors require
+Each `--apply` starts a new batch. If a run stops in `pending-commit`, do not
+start another batch. The JSON summary records the existing `branch`, expected
+parent `head`, and accepted `index_tree`. In that worktree, confirm
+`git rev-parse HEAD` equals `head`, `git symbolic-ref --short HEAD` equals
+`branch`, and `git write-tree` equals `index_tree` before retrying the commit:
+`git -C <worktree> commit -m "chore(deps): update selected dependencies"`.
+Afterward, confirm the commit has parent `head` and tree `index_tree` before
+running `mise run gate:slot -- mise run pr:ship-gates` from that worktree.
+Afterward, use the saved branch and PR body for shipping. If any identity
+differs, stop and inspect that worktree; do not apply the batch again.
+Incomplete discovery exits before the task creates a worktree. Majors require
 `--include-majors`. Select a held dependency with `--only <name>`, or include
 all held dependencies with `--include-held`. When selecting a new mise version,
 first run `mise self-update <version>` if the host binary is older.

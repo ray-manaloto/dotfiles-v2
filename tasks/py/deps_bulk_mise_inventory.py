@@ -18,6 +18,7 @@ _CONFIG_FILE = re.compile(r"config(?:\.([A-Za-z0-9_-]+))?\.toml\Z")
 _LOCK_FILE = re.compile(r"mise(?:\.([A-Za-z0-9_-]+))?\.lock\Z")
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _VERSION_PARTS = re.compile(r"^[v=\s]*(\d+(?:\.\d+)*)(.*)$")
+_DATE_VERSION = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _IMMUTABLE_CPP_STANDARD = "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"
 
 
@@ -45,17 +46,40 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
             raise ValueError(f"invalid tools table in {config.name}")
         for raw_name, spec in tools.items():
             name = str(raw_name)
-            request = (
-                str(spec.get("version") or "")
-                if isinstance(spec, dict)
-                else str(spec or "")
-            )
+            if isinstance(spec, dict):
+                request_value = spec.get("version", "")
+                if not isinstance(request_value, str):
+                    raise ValueError(
+                        f"invalid version request for {name} in {config.name}"
+                    )
+                request = request_value
+            elif isinstance(spec, str):
+                request = spec
+            else:
+                raise ValueError(f"invalid tool request for {name} in {config.name}")
             os_scope = spec.get("os", []) if isinstance(spec, dict) else []
-            if not isinstance(os_scope, list):
-                os_scope = []
+            if isinstance(os_scope, str):
+                os_scope = [os_scope]
+            if not isinstance(os_scope, list) or any(
+                not isinstance(value, str) for value in os_scope
+            ):
+                raise ValueError(f"invalid os restriction for {name} in {config.name}")
             platform_scope = spec.get("platforms", {}) if isinstance(spec, dict) else {}
-            if not isinstance(platform_scope, dict):
-                platform_scope = {}
+            if not isinstance(platform_scope, dict) or any(
+                not isinstance(value, str) for value in platform_scope
+            ):
+                raise ValueError(
+                    f"invalid platforms restriction for {name} in {config.name}"
+                )
+            arch_scope = spec.get("arch", []) if isinstance(spec, dict) else []
+            if isinstance(arch_scope, str):
+                arch_scope = [arch_scope]
+            if not isinstance(arch_scope, list) or any(
+                not isinstance(value, str) for value in arch_scope
+            ):
+                raise ValueError(
+                    f"invalid arch restriction for {name} in {config.name}"
+                )
             records.setdefault(
                 f"{env_name}\0{name}",
                 {
@@ -64,6 +88,7 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
                     "request": request,
                     "location": str(CONFIG_RELATIVE / config.name),
                     "os": [str(value) for value in os_scope],
+                    "arch": [str(value) for value in arch_scope],
                     "platforms": [str(value) for value in platform_scope],
                     "config_file": config.name,
                     "lock_version": "",
@@ -128,9 +153,14 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
 
 
 def _major(old: str, new: str) -> bool:
+    # vcpkg and several GitHub releases use calendar dates as their versions.
+    if _DATE_VERSION.fullmatch(old) and _DATE_VERSION.fullmatch(new):
+        return False
     old_match = re.match(r"^v?(\d+)\.", old)
     new_match = re.match(r"^v?(\d+)\.", new)
-    return bool(old_match and new_match and old_match[1] != new_match[1])
+    if old_match and new_match:
+        return old_match[1] != new_match[1]
+    return not _same_version(old, new)
 
 
 def _same_version(old: str, new: str) -> bool:
@@ -172,6 +202,9 @@ def _is_host_only(record: dict[str, Any], host_os: str) -> bool:
         return normalized in (host_platform, host_os)
 
     if scopes and not any(matches(str(scope)) for scope in scopes):
+        return True
+    arch_scopes = {_normalize_platform(str(value)) for value in record.get("arch", [])}
+    if arch_scopes and host_arch not in arch_scopes:
         return True
     platforms = record.get("platforms", [])
     platform_names = {_normalize_platform(str(value)) for value in platforms}
@@ -231,16 +264,55 @@ def _query_environment(
             env,
         ):
             for record in records:
-                scopes = record.get("os", [])
                 host_os = _host_os()
-                if (
-                    not scopes
-                    or any(str(scope).split("/", 1)[0] == host_os for scope in scopes)
-                    or not record.get("config_file")
-                ):
+                if not _is_host_only(record, host_os) or not record.get("config_file"):
                     continue
                 config_path = scratch / str(record["config_file"])
-                key = f"tools.{json.dumps(record['name'])}.os"
+                key_prefix = f"tools.{json.dumps(record['name'])}"
+                arch_scopes = record.get("arch", [])
+                if arch_scopes and _host_arch() not in {
+                    _normalize_platform(str(value)) for value in arch_scopes
+                }:
+                    arch_key = f"{key_prefix}.arch"
+                    arch_command = [
+                        mise_bin,
+                        "config",
+                        "set",
+                        "--file",
+                        str(config_path),
+                        "--append",
+                        arch_key,
+                        _host_arch(),
+                    ]
+                    try:
+                        arch_process = subprocess.run(
+                            arch_command,
+                            cwd=scratch,
+                            env=env,
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                            check=False,
+                        )
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        return (
+                            [],
+                            f"cannot widen isolated mise arch selector ({type(exc).__name__})",
+                        )
+                    if arch_process.returncode:
+                        return (
+                            [],
+                            "mise config set could not widen isolated arch selector",
+                        )
+                if record.get("platforms") and _normalize_platform(
+                    f"{_host_os()}/{_host_arch()}"
+                ) not in {
+                    _normalize_platform(str(value)) for value in record["platforms"]
+                }:
+                    return [], "cannot safely widen isolated mise platforms restriction"
+                os_key = f"{key_prefix}.os"
+                os_value = f"{host_os}/{_host_arch()}"
                 command = [
                     mise_bin,
                     "config",
@@ -248,8 +320,8 @@ def _query_environment(
                     "--file",
                     str(config_path),
                     "--append",
-                    key,
-                    host_os,
+                    os_key,
+                    os_value,
                 ]
                 try:
                     process = subprocess.run(
@@ -306,12 +378,24 @@ def _query_environment(
                 for name, item in payload.items():
                     if not isinstance(item, dict):
                         return [], f"mise outdated entry for {name} is not an object"
-                    requested = str(item.get("requested") or "")
-                    current = str(item.get("current") or "")
-                    latest = str(item.get("latest") or "")
-                    bump_request = str(item.get("bump") or "")
+                    for field in ("requested", "current", "latest", "bump"):
+                        value = item.get(field)
+                        if value is not None and not isinstance(value, str):
+                            return (
+                                [],
+                                f"mise outdated entry for {name} has invalid {field}",
+                            )
+                    requested = item.get("requested") or ""
+                    current = item.get("current") or ""
+                    latest = item.get("latest") or ""
+                    bump_request = item.get("bump") or ""
                     old = requested or current
-                    if not latest or not old or _same_version(old, latest):
+                    if not latest or not old:
+                        return (
+                            [],
+                            f"mise outdated entry for {name} is missing old or latest",
+                        )
+                    if _same_version(old, latest):
                         continue
                     source = item.get("source")
                     location = (
@@ -436,6 +520,15 @@ def reconcile(
         if row.get("source") == "mise-tool"
         and row.get("status") in {"candidate", "selected", "applied"}
     }
+    existing.update(
+        (
+            str(row.get("name", "")),
+            str(row.get("environment", "")),
+            "observed",
+        )
+        for row in rows
+        if row.get("source") == "mise-tool" and row.get("status") == "observed"
+    )
     grouped: dict[str, list[dict[str, Any]]] = {}
     host_os = _host_os()
     for record in records:
@@ -448,10 +541,28 @@ def reconcile(
             continue
         env_name = str(record["environment"])
         if env_name and record.get("config_file") == "config.toml":
-            # The base config owns this inherited request; the base scan queries
-            # it once and relock/apply later covers its environment lock scopes.
-            continue
-        if not record.get("config_file") or _is_host_only(record, host_os):
+            # Only supplement an inherited request when the owner-level scan did
+            # not produce it; the row remains attached to the base config owner.
+            pass
+        if not record.get("config_file"):
+            identity = (record["name"], env_name, "observed")
+            if identity not in existing:
+                rows.append(
+                    {
+                        "name": record["name"],
+                        "source": "mise-tool",
+                        "old": record["request"] or record["lock_version"],
+                        "new": record["request"] or record["lock_version"],
+                        "location": record["lock_location"],
+                        "environment": env_name,
+                        "url": "",
+                        "status": "observed",
+                        "source_status": "observed",
+                        "reason": "lock-only mise request has no config owner and cannot be updated",
+                    }
+                )
+                existing.add(identity)
+        elif _is_host_only(record, host_os):
             grouped.setdefault(env_name, []).append(record)
 
     supplements: list[dict[str, Any]] = []
@@ -467,9 +578,15 @@ def reconcile(
         missing = [
             record
             for record in env_records
-            if (record["name"], env_name, "") not in existing
-            and (record["name"], env_name, "in-range") not in existing
-            and (record["name"], env_name, "bump") not in existing
+            if all(
+                (record["name"], owner_env, kind) not in existing
+                for owner_env in (
+                    {"", env_name}
+                    if record.get("config_file") == "config.toml" and env_name
+                    else {env_name}
+                )
+                for kind in ("", "in-range", "bump")
+            )
         ]
         if not missing:
             continue
@@ -497,6 +614,10 @@ def reconcile(
             record = by_name.get(str(row["name"]))
             if record is None:
                 continue
+            if record.get("config_file") == "config.toml":
+                # The base file owns this inherited request. relock() expands
+                # the owner to all lock scopes that inherit it.
+                row["environment"] = ""
             row["location"] = record["location"]
             row["url"] = _release_url(str(record.get("backend") or ""), row["name"])
             identity = (row["name"], env_name, row["candidate_kind"])

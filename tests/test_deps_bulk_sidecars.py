@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -74,8 +75,15 @@ def test_publish_copies_selected_aube_and_uv_dirs_and_removes_only_old_selected(
         _entry("npm:kept", "3.0.0", "aube", keep_dir, keep_digest),
     )
 
-    sidecars.publish_sidecars(target, scratch, {"npm:tool", "pypi:tool"})
+    obsolete, _created = sidecars.publish_sidecars(
+        target, scratch, {"npm:tool", "pypi:tool"}
+    )
 
+    assert (target / npm_old).exists()
+    assert (target / py_old).exists()
+    assert (target / npm_new / "aube-lock.yaml").read_text() == "name: new npm\n"
+    shutil.copyfile(scratch / "mise.lock", target / "mise.lock")
+    sidecars.cleanup_old_sidecars(target, obsolete)
     assert not (target / npm_old).exists()
     assert not (target / py_old).exists()
     assert (target / npm_new / "aube-lock.yaml").read_text() == "name: new npm\n"
@@ -161,6 +169,143 @@ def test_publish_rejects_lock_entries_missing_required_sidecar_reference(
         ValueError, match=f"missing required {required} sidecar metadata"
     ):
         sidecars._lock_refs(config)
+
+
+def test_git_backed_pypi_pin_does_not_require_a_uv_sidecar(tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    commit = "6eec09e90f98d53190662fef4519432c840fde71"
+    _locks(
+        config,
+        f'[[tools."pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"]]\n'
+        f'version = "{commit}"\n'
+        'backend = "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"\n'
+        f'specifiers = ["{commit}"]\n',
+    )
+
+    assert sidecars._lock_refs(config) == []
+
+
+def test_git_backed_pypi_entry_survives_unrelated_uv_publication(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    target.mkdir()
+    py_old = "locks/pypi-ruff/0.15.1"
+    py_new = "locks/pypi-ruff/0.15.2"
+    old_digest = _sidecar(target, "uv", py_old, 'version = 1\nname = "old"\n')
+    _sidecar(scratch, "uv", py_new, 'version = 1\nname = "new"\n')
+    new_digest = hashlib.sha256((scratch / py_new / "uv.lock").read_bytes()).hexdigest()
+    commit = "6eec09e90f98d53190662fef4519432c840fde71"
+    git_pin = (
+        '[[tools."pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"]]\n'
+        f'version = "{commit}"\n'
+        'backend = "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"\n'
+        f'specifiers = ["{commit}"]\n'
+    )
+    _locks(
+        target,
+        _entry("pypi:ruff", "0.15.1", "uv", py_old, old_digest),
+        git_pin,
+    )
+    _locks(
+        scratch,
+        _entry("pypi:ruff", "0.15.2", "uv", py_new, f"sha256:{new_digest}"),
+        git_pin,
+    )
+
+    obsolete, _created = sidecars.publish_sidecars(target, scratch, {"pypi:ruff"})
+
+    assert (target / py_old).exists()
+    assert (target / py_new / "uv.lock").exists()
+    shutil.copyfile(scratch / "mise.lock", target / "mise.lock")
+    sidecars.cleanup_old_sidecars(target, obsolete)
+    assert not (target / py_old).exists()
+    lock_text = (target / "mise.lock").read_text()
+    assert f'version = "{commit}"' in lock_text
+    assert f'specifiers = ["{commit}"]' in lock_text
+
+
+def test_publish_rolls_back_partially_copied_new_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    npm_old, py_old, _ = _seed_old(target, scratch)
+    npm_new = "locks/npm-tool/1.1.0"
+    py_new = "locks/pypi-tool/2.1.0~22222222"
+    npm_digest = _sidecar(scratch, "aube", npm_new, "name: new npm\n")
+    py_digest = _sidecar(scratch, "uv", py_new, 'version = 1\nname = "new py"\n')
+    keep_digest = _sidecar(scratch, "aube", "locks/npm-kept/3.0.0", "name: kept\n")
+    _locks(
+        scratch,
+        _entry("npm:tool", "1.1.0", "aube", npm_new, npm_digest),
+        _entry("pypi:tool", "2.1.0", "uv", py_new, py_digest),
+        _entry("npm:kept", "3.0.0", "aube", "locks/npm-kept/3.0.0", keep_digest),
+    )
+    original = sidecars._copy_directory
+    calls = 0
+
+    def fail_after_copy(source: Path, destination: Path) -> None:
+        nonlocal calls
+        calls += 1
+        original(source, destination)
+        if calls == 2:
+            raise OSError("copy failed")
+
+    monkeypatch.setattr(sidecars, "_copy_directory", fail_after_copy)
+    with pytest.raises(OSError, match="copy failed"):
+        sidecars.publish_sidecars(target, scratch, {"npm:tool", "pypi:tool"})
+
+    assert (target / npm_old).exists()
+    assert (target / py_old).exists()
+    assert not (target / npm_new).exists()
+    assert not (target / py_new).exists()
+
+
+def test_retired_graph_cleanup_failure_stays_in_ignored_planning_area(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text(".planning/\n")
+    planning = repo / ".planning"
+    planning.mkdir()
+    target = repo / "unix/home/.config/mise"
+    target.mkdir(parents=True)
+    (target / "mise.lock").write_text("lockfile_version = 5\n")
+    old_directory = target / "locks/npm-tool/1.0.0"
+    old_directory.mkdir(parents=True)
+    (old_directory / "aube-lock.yaml").write_text("old graph\n")
+    original_rmtree = shutil.rmtree
+
+    def fail_retired_cleanup(path: str | Path) -> None:
+        if Path(path).parent == planning:
+            raise OSError("injected retired graph cleanup failure")
+        original_rmtree(path)
+
+    monkeypatch.setattr(shutil, "rmtree", fail_retired_cleanup)
+    with pytest.warns(RuntimeWarning, match="replacement locks were published"):
+        sidecars.cleanup_old_sidecars(target, ["locks/npm-tool/1.0.0"])
+
+    retired = list(planning.glob("deps-bulk-retired-*"))
+    assert len(retired) == 1
+    assert len(list(retired[0].iterdir())) == 1
+    assert next(retired[0].iterdir()).joinpath("aube-lock.yaml").read_text() == (
+        "old graph\n"
+    )
+    relative = retired[0].relative_to(repo).as_posix()
+    subprocess.run(["git", "check-ignore", "-q", relative], cwd=repo, check=True)
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert relative not in untracked.splitlines()
 
 
 def test_publish_accepts_aube_version_directory_with_hash_suffix(

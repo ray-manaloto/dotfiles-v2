@@ -17,6 +17,7 @@ SHA = "a" * 40
 NEXT_SHA = "b" * 40
 DIGEST = "sha256:" + "1" * 64
 NEXT_DIGEST = "sha256:" + "2" * 64
+REPO = Path(__file__).resolve().parents[1]
 
 
 def test_retag_preserves_release_and_reports_both_commits(tmp_path, monkeypatch):
@@ -89,6 +90,133 @@ def _manager(pattern: str, match: str, **values: str) -> dict:
         "matchStrings": [match],
         **values,
     }
+
+
+def _repo_with_real_mise_pin_sites(tmp_path, monkeypatch):
+    source_sites = list(pins.sites(REPO))
+    release_sites = [
+        site
+        for site in source_sites
+        if site["name"] == "mise"
+        and site["kind"] == "github-releases"
+        and site["location"] == "tasks/pc/up"
+    ]
+    docker_sites = [
+        site
+        for site in source_sites
+        if site["name"] == "mise"
+        and site["kind"] == "docker"
+        and site["location"] == "docker/ubuntu/Dockerfile"
+    ]
+    common_versions = {site["old"] for site in release_sites} & {
+        site["old"] for site in docker_sites
+    }
+    assert common_versions
+    old_version = sorted(common_versions, key=pins.version_key)[-1]
+    selected = [
+        site for site in [*release_sites, *docker_sites] if site["old"] == old_version
+    ]
+    assert {site["kind"] for site in selected} == {"github-releases", "docker"}
+    config = pins.policy.read_config(REPO)
+    root = _repo(tmp_path, monkeypatch, config["customManagers"])
+    monkeypatch.setattr(pins.policy, "read_config", lambda _root: config)
+    for site in selected:
+        _track(root, site["location"], site["match"].group(0) + "\n")
+    return root, selected, old_version
+
+
+@pytest.mark.parametrize(
+    "digest_only",
+    [False, True],
+)
+@pytest.mark.parametrize("reverse_sites", [False, True])
+def test_real_mise_pin_group_resolves_release_and_registry_independently(
+    tmp_path,
+    monkeypatch,
+    digest_only,
+    reverse_sites,
+):
+    root, selected, old_version = _repo_with_real_mise_pin_sites(tmp_path, monkeypatch)
+    version_parts = [int(part) for part in old_version.split(".")]
+    version_parts[-1] += 1
+    bumped_version = ".".join(map(str, version_parts))
+    release_version = old_version if digest_only else bumped_version
+    registry_tags = [old_version] if digest_only else [old_version, bumped_version]
+    original_sites = pins.sites
+    if reverse_sites:
+        monkeypatch.setattr(
+            pins,
+            "sites",
+            lambda repo: list(reversed(list(original_sites(repo)))),
+        )
+    new_digest = "sha256:" + "c" * 64
+    resolved_images = []
+    registry_images = []
+
+    monkeypatch.setattr(
+        pins,
+        "gh",
+        lambda path: (
+            [
+                {
+                    "draft": False,
+                    "prerelease": False,
+                    "tag_name": f"v{release_version}",
+                    "assets": [],
+                }
+            ]
+            if path.startswith("repos/jdx/mise/releases?")
+            else pytest.fail(f"unexpected GitHub request: {path}")
+        ),
+    )
+    monkeypatch.setattr(
+        pins,
+        "_registry_tags",
+        lambda image: registry_images.append(image) or registry_tags,
+    )
+    monkeypatch.setattr(
+        pins,
+        "image_digest",
+        lambda image: resolved_images.append(image) or new_digest,
+    )
+
+    (row,) = pins.discover(root)
+
+    assert row["name"] == "mise"
+    assert row["owned_paths"] == ["docker/ubuntu/Dockerfile", "tasks/pc/up"]
+    assert row["new_pin"] == release_version
+    assert registry_images == ["ghcr.io/jdx/mise"]
+    assert resolved_images == [f"ghcr.io/jdx/mise:{release_version}"]
+    if digest_only:
+        original_docker = next(site for site in selected if site["kind"] == "docker")
+        assert row["update_type"] == "digest"
+        assert row["old"] == original_docker["match"].group("currentDigest")
+        assert row["new"] == new_digest
+    else:
+        assert row["new"] == release_version
+
+    pins.apply(root, row)
+
+    dockerfile = (root / "docker/ubuntu/Dockerfile").read_text()
+    assert f"ghcr.io/jdx/mise:{release_version}@{new_digest}" in dockerfile
+    assert f'MISE_VER="{release_version}"' in (root / "tasks/pc/up").read_text()
+
+
+def test_pin_discovery_ignores_ambient_git_repository_and_index_overrides(
+    tmp_path, monkeypatch
+):
+    root = _repo(tmp_path, monkeypatch, [])
+    _track(root, ".github/workflows/ci.yml", "steps:\n  - uses: actions/checkout@v4\n")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "not-a-repository"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "another-tree"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "empty-index"))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(tmp_path / "common-directory"))
+
+    (row,) = pins.discover(root)
+
+    assert row["name"] == "actions/checkout"
+    assert row["status"] == "error"
+    assert "unsupported GitHub Action reference" in row["reason"]
 
 
 def test_sites_discovers_regex_and_actions_managers_with_captured_pins(

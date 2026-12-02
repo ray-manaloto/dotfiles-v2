@@ -11,6 +11,22 @@ from tasks_py_loader import load_module
 deps_bulk_sources = load_module("deps_bulk_sources")
 
 
+@pytest.fixture(autouse=True)
+def isolate_apt_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DEPS_APT_PIN_KEYRING_UBUNTU", raising=False)
+
+
+def test_apt_respects_the_direct_resolvers_keyring_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ring = tmp_path / "ubuntu.gpg"
+    monkeypatch.setenv("DEPS_APT_PIN_KEYRING_UBUNTU", str(ring))
+    with pytest.raises(deps_bulk_sources.ResolverInfrastructureError):
+        deps_bulk_sources._ubuntu_host_keyring()
+    ring.touch()
+    assert deps_bulk_sources._ubuntu_host_keyring() == ring
+
+
 def test_json_payload_ignores_mise_task_preamble() -> None:
     payload = deps_bulk_sources._json_payload(
         '[deps:apt-pin] $ task --check\n{\n  "items": [],\n  "errors": []\n}\n'
@@ -160,8 +176,115 @@ def test_apt_discovery_falls_back_to_container_when_host_keyring_is_missing(
     assert aggregate["status"] == aggregate["source_status"] == "unknown"
     assert "exact Ubuntu pin discovery is incomplete" in aggregate["reason"]
     resolver = next(row for row in rows if row["name"] == "apt-pin resolver")
+    assert resolver["status"] == "unknown"
     assert "read-only apt-pin resolver observation" in resolver["reason"]
     assert "APT::Snapshot" in resolver["reason"]
+
+
+def test_current_container_fallback_remains_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "items": [
+            {
+                "file_path": "config.container.toml",
+                "package": "curl",
+                "current_amd64": "2",
+                "current_arm64": "2",
+                "candidate_amd64": "2",
+                "candidate_arm64": "2",
+                "status": "current",
+                "action": "unchanged",
+                "group": "ubuntu",
+            }
+        ],
+        "errors": [],
+    }
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_run_apt_check",
+        lambda *_args: (
+            subprocess.CompletedProcess(["mise"], 0, json.dumps(payload), ""),
+            payload,
+            "container",
+            "signed resolver unavailable",
+        ),
+    )
+
+    rows = deps_bulk_sources._apt_items(Path("/repo"))
+
+    assert not any(row["name"] == "apt:ubuntu" for row in rows)
+    resolver = next(row for row in rows if row["name"] == "apt-pin resolver")
+    assert resolver["status"] == "unknown"
+    assert "snapshot" in resolver["reason"].casefold()
+
+
+def test_malformed_apt_status_and_action_types_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "items": [
+            {
+                "file_path": "config.container.toml",
+                "package": "curl",
+                "status": [],
+                "action": {},
+                "group": "ubuntu",
+            }
+        ],
+        "errors": [],
+    }
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_run_apt_check",
+        lambda *_args: (
+            subprocess.CompletedProcess(["mise"], 0, "", ""),
+            payload,
+            "direct",
+            None,
+        ),
+    )
+
+    rows = deps_bulk_sources._apt_items(Path("/repo"))
+
+    assert any(
+        row["status"] == "error" and "malformed item" in row["reason"] for row in rows
+    )
+
+
+def test_malformed_apt_group_type_is_reported_without_crashing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "items": [
+            {
+                "file_path": "config.container.toml",
+                "package": "curl",
+                "current_amd64": "1",
+                "candidate_amd64": "2",
+                "status": "drifted",
+                "action": "update",
+                "group": [],
+            }
+        ],
+        "errors": [],
+    }
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_run_apt_check",
+        lambda *_args, **_kwargs: (
+            subprocess.CompletedProcess(["mise"], 0, "", ""),
+            payload,
+            "direct",
+            None,
+        ),
+    )
+
+    rows = deps_bulk_sources._apt_items(Path("/repo"))
+
+    assert any(
+        row["status"] == "error" and "malformed item" in row["reason"] for row in rows
+    )
 
 
 def test_direct_apt_check_extracts_keyring_from_pinned_ubuntu_image(
@@ -562,14 +685,123 @@ def test_uv_lock_discovery_uses_isolated_scratch_and_lists_transitive_changes(
     assert (tmp_path / "uv.lock").read_text(encoding="utf-8") == old_lock
 
 
+def test_uv_lock_discovery_pins_direct_candidates_before_transitive_closure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["direct-pkg==1.0"]\n', encoding="utf-8"
+    )
+    (tmp_path / "uv.lock").write_text(
+        "version = 1\nrevision = 3\n"
+        '[[package]]\nname = "direct-pkg"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n\n'
+        '[[package]]\nname = "transitive-pkg"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n',
+        encoding="utf-8",
+    )
+    direct = {
+        "name": "direct-pkg",
+        "source": "uv-package",
+        "old": "1.0",
+        "new": "1.1",
+        "status": "outdated",
+        "group": None,
+        "extras": "",
+        "required_group": "uv-closure-test",
+    }
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        scratch = Path(kwargs["cwd"])
+        if command[1] == "add":
+            (scratch / "pyproject.toml").write_text(
+                '[project]\ndependencies = ["direct-pkg==1.1"]\n', encoding="utf-8"
+            )
+        else:
+            (scratch / "uv.lock").write_text(
+                "version = 1\nrevision = 3\n"
+                '[[package]]\nname = "direct-pkg"\nversion = "1.1"\nsource = { registry = "https://pypi.org/simple" }\n\n'
+                '[[package]]\nname = "transitive-pkg"\nversion = "2.0"\nsource = { registry = "https://pypi.org/simple" }\n',
+                encoding="utf-8",
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(deps_bulk_sources.subprocess, "run", run)
+    rows = deps_bulk_sources._uv_lock_items(
+        tmp_path,
+        {"project": {"dependencies": ["direct-pkg==1.0"]}},
+        direct_updates=[direct],
+    )
+
+    assert calls[0][-1] == "direct-pkg==1.1"
+    assert calls[1][1:4] == ["lock", "--upgrade", "--no-progress"]
+    assert [(row["name"], row["old"], row["new"]) for row in rows] == [
+        ("transitive-pkg", "1.0", "2.0")
+    ]
+    assert rows[0]["required_by"] == ["direct-pkg"]
+    assert rows[0]["required_group"] == direct["required_group"]
+
+
+def test_uv_lock_discovery_pairs_major_versions_by_marker_and_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'fixture'\n", encoding="utf-8"
+    )
+    (tmp_path / "uv.lock").write_text(
+        "version = 1\nrevision = 3\n"
+        '[[package]]\nname = "marker-pkg"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\nmarker = "sys_platform == \'linux\'"\n\n'
+        '[[package]]\nname = "marker-pkg"\nversion = "2.1"\nsource = { registry = "https://pypi.org/simple" }\nmarker = "sys_platform == \'win32\'"\n',
+        encoding="utf-8",
+    )
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        (Path(kwargs["cwd"]) / "uv.lock").write_text(
+            "version = 1\nrevision = 3\n"
+            '[[package]]\nname = "marker-pkg"\nversion = "1.1"\nsource = { registry = "https://pypi.org/simple" }\nmarker = "sys_platform == \'linux\'"\n\n'
+            '[[package]]\nname = "marker-pkg"\nversion = "2.2"\nsource = { registry = "https://pypi.org/simple" }\nmarker = "sys_platform == \'win32\'"\n',
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(deps_bulk_sources.subprocess, "run", run)
+    rows = deps_bulk_sources._uv_lock_items(tmp_path, {"project": {"name": "fixture"}})
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["version_records_old"] == [
+        {
+            "version": "1.0",
+            "marker": "sys_platform == 'linux'",
+            "source_id": deps_bulk_sources._uv_source_id(
+                {"registry": "https://pypi.org/simple"}
+            ),
+            "requires_python": None,
+        },
+        {
+            "version": "2.1",
+            "marker": "sys_platform == 'win32'",
+            "source_id": deps_bulk_sources._uv_source_id(
+                {"registry": "https://pypi.org/simple"}
+            ),
+            "requires_python": None,
+        },
+    ]
+    assert [record["version"] for record in row["version_records_new"]] == [
+        "1.1",
+        "2.2",
+    ]
+
+
 def test_uv_apply_environment_replaces_uv_paths_and_preserves_transport(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("UV_PROJECT", "/outside/project")
     monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", "/outside/python")
     monkeypatch.setenv("UV_INDEX_URL", "https://outside.invalid/simple")
+    monkeypatch.setenv("UV_NATIVE_TLS", "1")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:8080")
     monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/managed/certs.pem")
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/outside/config")
 
     env = deps_bulk_sources._uv_env(tmp_path, tmp_path / "scratch")
     scratch = tmp_path / "scratch"
@@ -577,11 +809,44 @@ def test_uv_apply_environment_replaces_uv_paths_and_preserves_transport(
     assert env["UV_PROJECT"] == str(tmp_path.resolve())
     assert env["UV_PYTHON_INSTALL_DIR"] == str(scratch / "uv-python")
     assert env["UV_PROJECT_ENVIRONMENT"] == str(scratch / ".venv")
-    assert "UV_INDEX_URL" not in env
+    assert env["UV_INDEX_URL"] == "https://outside.invalid/simple"
+    assert env["UV_NATIVE_TLS"] == "1"
     assert env["UV_PYTHON_DOWNLOADS"] == "never"
     assert env["HOME"] == str(scratch / "home")
+    assert env["XDG_CONFIG_HOME"] == str(scratch / "xdg-config")
+    assert env["MISE_SYSTEM_CONFIG_DIR"] == str(scratch / "mise-system-config")
     assert env["HTTPS_PROXY"] == "http://proxy.invalid:8080"
     assert env["NODE_EXTRA_CA_CERTS"] == "/managed/certs.pem"
+
+
+def test_uv_apply_classifies_command_launch_failure_as_infrastructure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        deps_bulk_sources.subprocess,
+        "run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(["uv"], 127, "", ""),
+    )
+
+    with pytest.raises(deps_bulk_sources.ResolverInfrastructureError):
+        deps_bulk_sources._run_update(tmp_path, ["uv", "lock"])
+
+
+def test_apt_apply_classifies_transient_resolver_failure_as_infrastructure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        deps_bulk_sources.subprocess,
+        "run",
+        lambda *args, **_kwargs: subprocess.CompletedProcess(
+            args[0], 1, "", "temporary failure resolving archive.ubuntu.com"
+        ),
+    )
+
+    with pytest.raises(deps_bulk_sources.ResolverInfrastructureError):
+        deps_bulk_sources._run_update(
+            tmp_path, ["mise", "run", "deps:apt-pin", "--group", "ubuntu"]
+        )
 
 
 def test_dashboard_checked_and_unchecked_rows_are_observations(
@@ -597,22 +862,22 @@ def test_dashboard_checked_and_unchecked_rows_are_observations(
                     "headRefName": "renovate/curl-8.x",
                 }
             ], None
-        return [
-            {
-                "number": 17,
-                "title": "Dependency Dashboard",
-                "url": "https://example.invalid/17",
-                "body": (
-                    "- [x] Update package <!-- renovate: datasource=github-tags -->\n"
-                    "- [ ] Hold another package\n"
-                    "### Awaiting Approval\n"
-                    "- [ ] Pending dependency\n"
-                    "- [ ] <!-- manual job --> Lock file maintenance\n"
-                    "- [ ] <!-- rebase-all -->\n"
-                    "- [ ] Rebase all open PRs\n"
-                ),
-            }
-        ], None
+        assert args[:3] == ["issue", "view", "279"]
+        return {
+            "number": 279,
+            "title": "Dependency Dashboard",
+            "url": "https://github.com/ray-manaloto/dotfiles-v2/issues/279",
+            "state": "OPEN",
+            "body": (
+                "- [x] Update package <!-- renovate: datasource=github-tags -->\n"
+                "- [ ] Hold another package\n"
+                "### Awaiting Approval\n"
+                "- [ ] Pending dependency\n"
+                "- [ ] <!-- manual job --> Lock file maintenance\n"
+                "- [ ] <!-- rebase-all -->\n"
+                "- [ ] Rebase all open PRs\n"
+            ),
+        }, None
 
     monkeypatch.setattr(deps_bulk_sources, "_gh_json", gh_json)
 
@@ -639,7 +904,7 @@ def test_dashboard_source_wrong_shape_is_an_explicit_error_row(
     def gh_json(_repo: Path, args: list[str]) -> tuple[Any, str | None]:
         if args[0] == "pr":
             return ({"not": "a list"} if kind == "pr" else []), None
-        return ({"not": "a list"} if kind == "issue" else []), None
+        return ({"not": "an issue record"} if kind == "issue" else []), None
 
     monkeypatch.setattr(deps_bulk_sources, "_gh_json", gh_json)
 
@@ -648,25 +913,28 @@ def test_dashboard_source_wrong_shape_is_an_explicit_error_row(
     assert any(
         row["source"] == ("renovate-pr" if kind == "pr" else "renovate-dashboard")
         and row["status"] == "error"
-        and "invalid" in row["reason"]
+        and (
+            "invalid" in row["reason"]
+            or "definitive" in row["reason"]
+            or "canonical" in row["reason"]
+        )
         for row in rows
     )
 
 
-def test_dashboard_rejects_search_results_without_dashboard_identity(
+def test_dashboard_rejects_noncanonical_issue_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def gh_json(_repo: Path, args: list[str]) -> tuple[Any, str | None]:
         if args[0] == "pr":
             return [], None
-        return [
-            {
-                "number": 18,
-                "title": "Some other issue",
-                "url": "https://example.invalid/18",
-                "body": "- [x] Do not treat this as an approval",
-            }
-        ], None
+        return {
+            "number": 279,
+            "title": "Dependency Dashboard",
+            "url": "https://example.invalid/279",
+            "state": "OPEN",
+            "body": "- [x] Do not treat this as an approval",
+        }, None
 
     monkeypatch.setattr(deps_bulk_sources, "_gh_json", gh_json)
 
@@ -675,21 +943,19 @@ def test_dashboard_rejects_search_results_without_dashboard_identity(
     assert len(rows) == 1
     assert rows[0]["source"] == "renovate-dashboard"
     assert rows[0]["status"] == "error"
-    assert "did not identify" in rows[0]["reason"]
+    assert "canonical open Dependency Dashboard #279" in rows[0]["reason"]
 
 
-def test_dashboard_reports_inventory_at_limit_as_truncated(
+def test_renovate_pr_reports_inventory_at_limit_as_truncated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def gh_json(_repo: Path, args: list[str]) -> tuple[Any, str | None]:
-        if args[0] == "pr":
-            return [], None
         return [
             {
                 "number": number,
-                "title": "Dependency Dashboard",
+                "title": f"chore(deps): update example to {number}",
                 "url": f"https://example.invalid/{number}",
-                "body": "",
+                "headRefName": f"renovate/example-{number}",
             }
             for number in range(1000)
         ], None
@@ -698,10 +964,77 @@ def test_dashboard_reports_inventory_at_limit_as_truncated(
 
     rows = deps_bulk_sources._renovate_rows(Path("/repo"))
 
+    assert any(
+        row["source"] == "renovate-pr"
+        and row["status"] == "error"
+        and "may be truncated" in row["reason"]
+        for row in rows
+    )
+
+
+def test_dashboard_queries_and_accepts_canonical_issue_279(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def gh_json(_repo: Path, args: list[str]) -> tuple[Any, str | None]:
+        calls.append(args)
+        if args[0] == "pr":
+            return [], None
+        return {
+            "number": 279,
+            "title": "Dependency Dashboard",
+            "url": "https://github.com/ray-manaloto/dotfiles-v2/issues/279",
+            "state": "OPEN",
+            "body": "- [ ] pending",
+        }, None
+
+    monkeypatch.setattr(deps_bulk_sources, "_gh_json", gh_json)
+    rows = deps_bulk_sources._renovate_rows(Path("/repo"))
+
+    assert calls[1][:3] == ["issue", "view", "279"]
+    assert rows[0]["name"] == "pending"
+    assert rows[0]["status"] == "observed"
+
+
+def test_dashboard_empty_issue_result_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_gh_json",
+        lambda _repo, args: ([], None) if args[0] == "pr" else (None, None),
+    )
+
+    rows = deps_bulk_sources._renovate_rows(Path("/repo"))
+
     assert len(rows) == 1
     assert rows[0]["source"] == "renovate-dashboard"
     assert rows[0]["status"] == "error"
-    assert "may be truncated" in rows[0]["reason"]
+
+
+def test_dashboard_with_canonical_identity_but_no_checklist_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def gh_json(_repo: Path, args: list[str]) -> tuple[Any, str | None]:
+        if args[0] == "pr":
+            return [], None
+        return {
+            "number": 279,
+            "title": "Dependency Dashboard",
+            "url": "https://github.com/ray-manaloto/dotfiles-v2/issues/279",
+            "state": "OPEN",
+            "body": "## Dependency Dashboard\n\nNo body data was returned.",
+        }, None
+
+    monkeypatch.setattr(deps_bulk_sources, "_gh_json", gh_json)
+
+    rows = deps_bulk_sources._renovate_rows(Path("/repo"))
+
+    assert len(rows) == 1
+    assert rows[0]["source"] == "renovate-dashboard"
+    assert rows[0]["status"] == "error"
+    assert "no definitive checklist entries" in rows[0]["reason"]
 
 
 def _write_uv_project(tmp_path: Path, *, direct: str, lock_packages: str) -> None:
@@ -761,9 +1094,7 @@ def test_uv_apply_uses_group_and_never_syncs(
     assert captured == [
         "uv",
         "add",
-        "--frozen",
         "--no-sync",
-        "--no-install-project",
         "--bounds",
         "exact",
         "--group",
@@ -815,7 +1146,9 @@ def test_uv_package_apply_fails_when_lock_changes_collateral_packages(
 
     def run(repo: Path, _command: list[str]) -> None:
         (repo / "pyproject.toml").write_text(
-            '[project]\ndependencies = ["pytest==9.2.0"]\n', encoding="utf-8"
+            '[project]\ndependencies = ["pytest==9.2.0"]\n'
+            '[dependency-groups]\ntest = ["pytest==9.1.0"]\n',
+            encoding="utf-8",
         )
         (repo / "uv.lock").write_text(
             "version = 1\nrevision = 3\n"
@@ -920,7 +1253,9 @@ def test_uv_apply_group_rejects_unselected_full_lock_record_changes(
 
     def run(repo: Path, _command: list[str]) -> None:
         (repo / "pyproject.toml").write_text(
-            '[project]\ndependencies = ["pytest==9.2.0"]\n', encoding="utf-8"
+            '[project]\ndependencies = ["pytest==9.2.0"]\n'
+            '[dependency-groups]\ntest = ["pytest==9.1.0"]\n',
+            encoding="utf-8",
         )
         (repo / "uv.lock").write_text(
             "version = 1\nrevision = 3\n"
@@ -940,6 +1275,152 @@ def test_uv_apply_group_rejects_unselected_full_lock_record_changes(
                     "name": "pytest",
                     "old": "9.1.0",
                     "new": "9.2.0",
+                    "status": "selected",
+                    "source_status": "outdated",
+                }
+            ],
+        )
+
+
+def test_uv_apply_allows_selected_specifier_in_real_virtual_lock_shape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "dotfiles-v2"\nversion = "0.1.0"\n'
+        'dependencies = ["cyclopts==5.6.0", "filelock==4.3.2"]\n',
+        encoding="utf-8",
+    )
+    lock_prefix = (
+        "version = 1\nrevision = 5\n\n"
+        '[[package]]\nname = "cyclopts"\nversion = "5.6.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n\n'
+        '[[package]]\nname = "dotfiles-v2"\nversion = "0.1.0"\n'
+        'source = { virtual = "." }\n'
+        'dependencies = [{ name = "cyclopts" }, { name = "filelock" }]\n\n'
+        "[package.metadata]\nrequires-dist = [\n"
+        '    { name = "cyclopts", specifier = "==5.6.0" },\n'
+        '    { name = "filelock", specifier = "==4.3.2" },\n'
+        "]\n"
+    )
+    (tmp_path / "uv.lock").write_text(
+        lock_prefix,
+        encoding="utf-8",
+    )
+
+    def run(repo: Path, _command: list[str]) -> None:
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname = "dotfiles-v2"\nversion = "0.1.0"\n'
+            'dependencies = ["cyclopts==5.7.0", "filelock==4.3.2"]\n',
+            encoding="utf-8",
+        )
+        (repo / "uv.lock").write_text(
+            lock_prefix.replace("cyclopts==5.6.0", "cyclopts==5.7.0")
+            .replace('version = "5.6.0"', 'version = "5.7.0"')
+            .replace('specifier = "==5.6.0"', 'specifier = "==5.7.0"'),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(deps_bulk_sources, "_run_update", run)
+
+    deps_bulk_sources.apply_group(
+        tmp_path,
+        [
+            {
+                "source": "uv-package",
+                "name": "cyclopts",
+                "old": "5.6.0",
+                "new": "5.7.0",
+                "status": "selected",
+                "source_status": "outdated",
+            }
+        ],
+    )
+
+
+def test_uv_virtual_metadata_tracks_transitive_dependency_group_includes() -> None:
+    before = {
+        "metadata": {
+            "requires-dev": {
+                "dev": [{"name": "ty", "specifier": "==0.0.115"}],
+                "lint": [{"name": "ty", "specifier": "==0.0.115"}],
+                "test": [],
+            }
+        }
+    }
+    project = {
+        "dependency-groups": {
+            "dev": [{"include-group": "lint"}, {"include-group": "test"}],
+            "lint": ["ty==0.0.115"],
+            "test": [],
+        }
+    }
+    expected = deps_bulk_sources._expected_virtual_record(
+        before,
+        {"ty": ("ty", {"1.0.0"}, "lint", "", "0.0.115")},
+        project,
+    )
+
+    assert expected["metadata"]["requires-dev"]["dev"] == [
+        {"name": "ty", "specifier": "==1.0.0"}
+    ]
+    assert expected["metadata"]["requires-dev"]["lint"] == [
+        {"name": "ty", "specifier": "==1.0.0"}
+    ]
+    assert expected["metadata"]["requires-dev"]["test"] == []
+
+
+def test_uv_apply_rejects_unselected_virtual_requirement_metadata_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "dotfiles-v2"\nversion = "0.1.0"\n'
+        'dependencies = ["cyclopts==5.6.0", "filelock==4.3.2"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "uv.lock").write_text(
+        "version = 1\nrevision = 5\n\n"
+        '[[package]]\nname = "cyclopts"\nversion = "5.6.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n\n'
+        '[[package]]\nname = "dotfiles-v2"\nversion = "0.1.0"\n'
+        'source = { virtual = "." }\n'
+        'dependencies = [{ name = "cyclopts" }, { name = "filelock" }]\n\n'
+        "[package.metadata]\nrequires-dist = [\n"
+        '    { name = "cyclopts", specifier = "==5.6.0" },\n'
+        '    { name = "filelock", specifier = "==4.3.2" },\n'
+        "]\n",
+        encoding="utf-8",
+    )
+
+    def run(repo: Path, _command: list[str]) -> None:
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname = "dotfiles-v2"\nversion = "0.1.0"\n'
+            'dependencies = ["cyclopts==5.7.0", "filelock==4.3.2"]\n',
+            encoding="utf-8",
+        )
+        (repo / "uv.lock").write_text(
+            "version = 1\nrevision = 5\n\n"
+            '[[package]]\nname = "cyclopts"\nversion = "5.7.0"\n'
+            'source = { registry = "https://pypi.org/simple" }\n\n'
+            '[[package]]\nname = "dotfiles-v2"\nversion = "0.1.0"\n'
+            'source = { virtual = "." }\n'
+            'dependencies = [{ name = "cyclopts" }]\n\n'
+            "[package.metadata]\nrequires-dist = [\n"
+            '    { name = "cyclopts", specifier = "==5.7.0" },\n'
+            "]\n",
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(deps_bulk_sources, "_run_update", run)
+
+    with pytest.raises(RuntimeError, match="unrelated virtual project lock metadata"):
+        deps_bulk_sources.apply_group(
+            tmp_path,
+            [
+                {
+                    "source": "uv-package",
+                    "name": "cyclopts",
+                    "old": "5.6.0",
+                    "new": "5.7.0",
                     "status": "selected",
                     "source_status": "outdated",
                 }

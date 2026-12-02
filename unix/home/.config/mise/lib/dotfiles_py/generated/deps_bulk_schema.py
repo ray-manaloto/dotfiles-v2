@@ -3,7 +3,15 @@
 from enum import Enum, StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
+)
 
 from .common import envelope_schema
 
@@ -13,6 +21,8 @@ class ExecutionPhase(StrEnum):
     PREFLIGHT = "preflight"
     CREATED = "created"
     APPLYING = "applying"
+    PENDING_COMMIT = "pending-commit"
+    VERIFYING = "verifying"
     COMMITTED = "committed"
     VERIFIED = "verified"
     SHIPPING = "shipping"
@@ -47,6 +57,24 @@ class CandidateKind(StrEnum):
     BUMP = "bump"
 
 
+class VerificationStrategy(Enum):
+    DIRECT = "direct"
+    CONTAINER = "container"
+    NONE_TYPE_NONE = None
+
+
+class VersionRecord(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    version: Annotated[StrictStr, Field(min_length=1)]
+    source_id: StrictStr | None = None
+    requires_python: StrictStr | None = None
+    marker: StrictStr | None = None
+
+
 class DependencyMember(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -69,6 +97,22 @@ class DependencyMember(BaseModel):
     datasource: StrictStr | None = None
     package_name: StrictStr | None = None
     update_type: StrictStr | None = None
+    config_request: StrictStr | None = None
+    resolved_version: StrictStr | None = None
+    bump_request: StrictStr | None = None
+    version_semantics: StrictStr | None = None
+    snapshot_current: StrictStr | None = None
+    snapshot_target: StrictStr | None = None
+    verification: VerificationStrategy | None = None
+    version_records_old: list[VersionRecord] | None = None
+    version_records_new: list[VersionRecord] | None = None
+    required_group: Annotated[StrictStr | None, Field(min_length=1)] = None
+    required_by: (
+        list[
+            Annotated[str, StringConstraints(min_length=1, max_length=200, strict=True)]
+        ]
+        | None
+    ) = None
 
 
 class ExecutionState(BaseModel):
@@ -81,6 +125,7 @@ class ExecutionState(BaseModel):
     base: StrictStr | None
     head: StrictStr | None
     branch: StrictStr | None
+    index_tree: StrictStr | None
     gate: GateStatus
     ship: GateStatus
 
@@ -102,6 +147,22 @@ class DependencyItem(BaseModel):
     datasource: StrictStr | None = None
     package_name: StrictStr | None = None
     update_type: StrictStr | None = None
+    config_request: StrictStr | None = None
+    resolved_version: StrictStr | None = None
+    bump_request: StrictStr | None = None
+    version_semantics: StrictStr | None = None
+    snapshot_current: StrictStr | None = None
+    snapshot_target: StrictStr | None = None
+    verification: VerificationStrategy | None = None
+    version_records_old: list[VersionRecord] | None = None
+    version_records_new: list[VersionRecord] | None = None
+    required_group: Annotated[StrictStr | None, Field(min_length=1)] = None
+    required_by: (
+        list[
+            Annotated[str, StringConstraints(min_length=1, max_length=200, strict=True)]
+        ]
+        | None
+    ) = None
     status: Status
     reason: StrictStr | None = None
     source_status: StrictStr | None = None

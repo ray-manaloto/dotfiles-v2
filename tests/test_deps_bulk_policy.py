@@ -185,6 +185,92 @@ def test_major_policy_ignores_debian_epoch_and_checks_all_uv_lock_versions(
     assert "major updates" in planned[1]["reason"]
 
 
+def test_major_policy_respects_backend_and_marker_aware_adapter_results(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    rows = [
+        {
+            "name": "vcpkg",
+            "source": "mise-tool",
+            "old": "2026-10-29",
+            "new": "2027-01-05",
+            "major": False,
+        },
+        {
+            "name": "multi-marker",
+            "source": "uv-lock",
+            "old": "1.0.0, 1.1.0, 2.1.0",
+            "new": "2.2.0, 1.2.0, 2.3.0",
+            "major": True,
+        },
+    ]
+
+    planned = deps_bulk_policy.plan(root, rows, [], [], False, False)
+
+    assert [row["status"] for row in planned] == ["selected", "skipped"]
+    assert "major updates" in planned[1]["reason"]
+
+
+def test_major_policy_compares_uv_versions_by_marker_and_source_identity(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    marker = "python_version < '3.12'"
+    source_a = "a" * 64
+    rows = [
+        {
+            "name": "multi-marker",
+            "source": "uv-lock",
+            "old": "1.0.0, 1.1.0, 2.1.0",
+            "new": "2.2.0, 1.2.0, 2.3.0",
+            "version_records_old": [
+                {"version": "1.0.0", "marker": marker, "source_id": source_a},
+                {
+                    "version": "1.1.0",
+                    "marker": "python_version >= '3.12'",
+                    "source_id": source_a,
+                },
+                {"version": "2.1.0", "marker": marker, "source_id": "b" * 64},
+            ],
+            "version_records_new": [
+                {"version": "2.2.0", "marker": marker, "source_id": source_a},
+                {
+                    "version": "1.2.0",
+                    "marker": "python_version >= '3.12'",
+                    "source_id": source_a,
+                },
+                {"version": "2.3.0", "marker": marker, "source_id": "b" * 64},
+            ],
+        },
+        {
+            "name": "unmatched-source",
+            "source": "uv-lock",
+            "old": "1.0.0",
+            "new": "1.1.0",
+            "version_records_old": [
+                {"version": "1.0.0", "marker": marker, "source_id": source_a}
+            ],
+            "version_records_new": [
+                {"version": "1.1.0", "marker": marker, "source_id": "c" * 64}
+            ],
+        },
+        {
+            "name": "unknown-source",
+            "source": "uv-lock",
+            "old": "1.0.0",
+            "new": "1.1.0",
+            "version_records_old": [{"version": "1.0.0", "marker": marker}],
+            "version_records_new": [{"version": "1.1.0", "marker": marker}],
+        },
+    ]
+
+    planned = deps_bulk_policy.plan(root, rows, [], [], False, False)
+
+    assert [row["status"] for row in planned] == ["skipped", "skipped", "skipped"]
+    assert all("major updates" in row["reason"] for row in planned)
+
+
 def test_only_and_exclude_accept_unprefixed_adapter_aliases(tmp_path: Path) -> None:
     root = _project(
         tmp_path,
@@ -528,16 +614,52 @@ def test_plan_prints_each_typed_aggregate_member(
                 "status": "selected",
                 "location": "config.container.toml",
                 "members": [
-                    {"name": "apt:curl", "old": "amd64=1.2.3", "new": "amd64=1.2.4"},
+                    {
+                        "name": "apt:curl",
+                        "old": "amd64=1.2.3",
+                        "new": "amd64=1.2.4",
+                        "location": "config.container.toml",
+                    },
                     {"name": "apt:git", "old": "arm64=2.3.4", "new": "arm64=3.0.0"},
+                    {
+                        "name": "apt:curl",
+                        "old": "arm64=1.2.2",
+                        "new": "arm64=1.2.4",
+                        "location": "config.vm.toml",
+                    },
                 ],
             }
         ]
     )
 
     output = capsys.readouterr().out
-    assert "member: apt:curl  amd64=1.2.3 → amd64=1.2.4" in output
+    assert (
+        "member: apt:curl  amd64=1.2.3 → amd64=1.2.4  [config.container.toml]" in output
+    )
     assert "member: apt:git  arm64=2.3.4 → arm64=3.0.0" in output
+    assert "member: apt:curl  arm64=1.2.2 → arm64=1.2.4  [config.vm.toml]" in output
+
+
+def test_plan_redacts_home_relative_paths_and_synthetic_secrets(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    deps_bulk_policy.print_plan(
+        [
+            {
+                "name": "apt:curl",
+                "old": "1.2.3",
+                "new": "1.2.4",
+                "status": "failed",
+                "reason": "~/.config/example/lock token=synthetic-secret-value",
+            }
+        ]
+    )
+
+    output = capsys.readouterr().out
+    assert "~/.config" not in output
+    assert "synthetic-secret-value" not in output
+    assert "[path omitted]" in output
+    assert "[secret omitted]" in output
 
 
 def test_public_outputs_sanitize_reasons_and_allowlist_release_links(
@@ -550,7 +672,8 @@ def test_public_outputs_sanitize_reasons_and_allowlist_release_links(
         "new": "1.1.0",
         "status": "failed",
         "reason": (
-            "resolver failed for /Users/alice/.cache/private\n"
+            "resolver failed for /Users/alice/.cache/private; also ~/.config/example/lockfile "
+            "and $HOME/.config/secret\x00\n"
             "https://build-user:synthetic-secret@registry.example/path?token=synthetic-query\x1b[31m"
             "Bearer synthetic-bearer"
         ),
@@ -567,6 +690,9 @@ def test_public_outputs_sanitize_reasons_and_allowlist_release_links(
     assert "synthetic-query" not in serialized
     assert "synthetic-bearer" not in serialized
     assert "/Users/alice" not in serialized
+    assert "~/.config" not in serialized
+    assert "$HOME" not in serialized
+    assert "\x00" not in serialized
     assert summary["items"][0]["url"] == "https://github.com/org/repo/releases"
     assert "registry.example" not in summary["items"][0]["reason"]
     assert deps_bulk_policy.safe_url("https://example.invalid/release") is None
@@ -583,23 +709,65 @@ def test_summary_preserves_execution_and_typed_member_identity(tmp_path: Path) -
                 "new": "apt:curl: amd64=1.1",
                 "status": "selected",
                 "environment": "container",
+                "snapshot_current": "20261201T000000Z",
+                "snapshot_target": "20261202T000000Z",
+                "verification": "direct",
                 "members": [
                     {
                         "name": "apt:curl",
                         "source": "apt-pin",
                         "old": "amd64=1.0",
                         "new": "amd64=1.1",
+                        "location": "config.container.toml",
                         "status": "selected",
                     }
                 ],
-            }
+            },
+            {
+                "name": "mise:node",
+                "source": "mise-tool",
+                "old": "24",
+                "new": "24.1.0",
+                "status": "selected",
+                "config_request": "24",
+                "resolved_version": "24.1.0",
+                "bump_request": "24.1",
+                "version_semantics": "numeric",
+            },
+            {
+                "name": "multi-marker",
+                "source": "uv-lock",
+                "old": "1.0.0, 2.1.0",
+                "new": "1.1.0, 2.2.0",
+                "status": "selected",
+                "major": True,
+                "required_group": "uv-closure-42",
+                "required_by": ["direct-pkg", "another-pkg", 42],
+                "version_records_old": [
+                    {
+                        "version": "1.0.0",
+                        "marker": "python_version < '3.12'",
+                        "requires_python": ">=3.11",
+                        "source_id": "a" * 64,
+                    }
+                ],
+                "version_records_new": [
+                    {
+                        "version": "1.1.0",
+                        "marker": "python_version < '3.12'",
+                        "requires_python": ">=3.11",
+                        "source_id": "a" * 64,
+                    }
+                ],
+            },
         ],
         "20261202T120000.000000001-0600",
         execution={
-            "phase": "verified",
+            "phase": "pending-commit",
             "base": "a" * 40,
             "head": "b" * 40,
             "branch": "wt/deps-bulk-2026-12-02-1",
+            "index_tree": "c" * 40,
             "gate": "passed",
             "ship": "not-run",
             "private": "not public",
@@ -607,15 +775,25 @@ def test_summary_preserves_execution_and_typed_member_identity(tmp_path: Path) -
     )
 
     assert summary["execution"] == {
-        "phase": "verified",
+        "phase": "pending-commit",
         "base": "a" * 40,
         "head": "b" * 40,
         "branch": "wt/deps-bulk-2026-12-02-1",
+        "index_tree": "c" * 40,
         "gate": "passed",
         "ship": "not-run",
     }
     assert summary["items"][0]["environment"] == "container"
     assert summary["items"][0]["members"][0]["source"] == "apt-pin"
+    assert summary["items"][0]["snapshot_target"] == "20261202T000000Z"
+    assert summary["items"][0]["verification"] == "direct"
+    assert summary["items"][0]["members"][0]["location"] == "config.container.toml"
+    assert summary["items"][1]["config_request"] == "24"
+    assert summary["items"][1]["resolved_version"] == "24.1.0"
+    assert summary["items"][1]["bump_request"] == "24.1"
+    assert summary["items"][2]["version_records_old"][0]["source_id"] == "a" * 64
+    assert summary["items"][2]["required_group"] == "uv-closure-42"
+    assert summary["items"][2]["required_by"] == ["direct-pkg", "another-pkg"]
 
 
 def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
@@ -640,9 +818,50 @@ def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
                 "source_status": "outdated",
                 "major": False,
                 "candidate_kind": "in-range",
+                "config_request": "24",
+                "resolved_version": "24.1.0",
+                "bump_request": "24.1",
+                "version_semantics": "numeric",
+                "snapshot_current": "20261201T000000Z",
+                "snapshot_target": "20261202T000000Z",
+                "verification": "direct",
+                "required_group": "uv-closure-test",
+                "required_by": ["direct-pkg"],
+                "version_records_old": [
+                    {
+                        "version": "1.0.0",
+                        "marker": "python_version < '3.12'",
+                        "requires_python": ">=3.11",
+                        "source_id": "a" * 64,
+                    }
+                ],
+                "version_records_new": [
+                    {
+                        "version": "1.1.0",
+                        "marker": "python_version < '3.12'",
+                        "requires_python": ">=3.11",
+                        "source_id": "a" * 64,
+                    }
+                ],
+                "members": [
+                    {
+                        "name": "apt:curl",
+                        "location": "config.container.toml",
+                        "verification": "direct",
+                    }
+                ],
             }
         ],
         "20261202T120000.000000001-0600",
+        execution={
+            "phase": "verifying",
+            "base": "a" * 40,
+            "head": "b" * 40,
+            "branch": "wt/deps-bulk-test",
+            "index_tree": "c" * 40,
+            "gate": "running",
+            "ship": "not-run",
+        },
     )
 
     registry = referencing.Registry().with_resource(

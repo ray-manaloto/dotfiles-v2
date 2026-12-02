@@ -168,6 +168,7 @@ def test_reconcile_overwrites_mutable_candidate_for_immutable_git_sha(
 
     assert rows[0]["status"] == rows[0]["source_status"] == "observed"
     assert rows[0]["old"] == rows[0]["new"] == CPP_SHA
+    assert len([row for row in rows if row["name"] == CPP_TOOL]) == 1
     assert not any(
         row["name"] == CPP_TOOL and row["status"] == "candidate" for row in rows
     )
@@ -238,6 +239,104 @@ def test_inventory_host_filter_normalizes_os_and_arch_aliases(
         )
         is True
     )
+    assert (
+        inventory._is_host_only(
+            {"os": [], "arch": ["arm64"], "platforms": [], "environment": ""},
+            "macos",
+        )
+        is True
+    )
+    assert (
+        inventory._is_host_only(
+            {"os": [], "arch": [], "platforms": ["linux-arm64"], "environment": ""},
+            "macos",
+        )
+        is True
+    )
+
+
+def test_inventory_major_policy_excludes_date_tag_transitions() -> None:
+    assert inventory._major("2026-10-29", "2027-01-05") is False
+    assert inventory._major("unknown-tag", "next-tag") is True
+
+
+def test_arch_only_restriction_is_widened_for_supplemental_query(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = _root(tmp_path)
+    config = root / inventory.CONFIG_RELATIVE / "config.pc.toml"
+    config.write_text('[tools]\nollama = { version = "0.40.18", arch = ["arm64"] }\n')
+    monkeypatch.setattr(inventory, "_host_os", lambda: "linux")
+    monkeypatch.setattr(inventory, "_host_arch", lambda: "x64")
+    fake = _fake_mise(tmp_path)
+
+    rows = inventory.reconcile(root, [], str(fake), mise._isolated_config)
+
+    assert any(row["name"] == "ollama" and row["status"] == "candidate" for row in rows)
+    calls = [
+        json.loads(line)
+        for line in fake.with_suffix(fake.suffix + ".calls").read_text().splitlines()
+    ]
+    config_args = [call["args"] for call in calls if call["args"][0] == "config"]
+    assert any('tools."ollama".arch' in args for args in config_args)
+    assert any('tools."ollama".os' in args for args in config_args)
+
+
+def test_inventory_rejects_missing_outdated_versions_as_incomplete(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    config = root / inventory.CONFIG_RELATIVE
+    (config / "config.container.toml").write_text(
+        '[tools]\ntailscale = { version = "1.104.7", os = ["linux"] }\n'
+    )
+    fake = tmp_path / "mise-incomplete"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "if sys.argv[1] == 'config': raise SystemExit(0)\n"
+        "print(json.dumps({'tailscale': {'requested': '1.104.7', 'latest': None}}))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+
+    rows = inventory.reconcile(root, [], str(fake), mise._isolated_config)
+
+    errors = [row for row in rows if row["status"] == "error"]
+    assert any("missing old or latest" in row["reason"] for row in errors)
+
+
+def test_reconcile_inherits_supplemental_candidate_at_config_owner(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = _root(tmp_path)
+    config = root / inventory.CONFIG_RELATIVE
+    (config / "config.toml").write_text(
+        '[tools]\npython = { version = "3.14", os = ["windows"] }\n'
+    )
+    (config / "mise.pc.lock").write_text(
+        '[[tools.python]]\nversion = "3.14.2"\nbackend = "aqua:python/cpython"\n'
+    )
+    monkeypatch.setattr(inventory, "_host_os", lambda: "linux")
+    fake = tmp_path / "mise-python"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "if sys.argv[1] == 'config': raise SystemExit(0)\n"
+        "bump = '--bump' in sys.argv\n"
+        "print(json.dumps({'python': {'requested': '3.14', 'latest': '3.15.0' if bump else '3.14.9', 'bump': '3.15' if bump else None}}))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+
+    rows = inventory.reconcile(root, [], str(fake), mise._isolated_config)
+
+    candidates = [
+        row for row in rows if row["name"] == "python" and row["status"] == "candidate"
+    ]
+    assert candidates
+    assert all(row["environment"] == "" for row in candidates)
+    assert all(row["location"].endswith("config.toml") for row in candidates)
 
 
 def test_declared_environments_and_bootstrap_packages_are_observed(
@@ -295,6 +394,22 @@ def test_reconcile_surfaces_query_failures_instead_of_silently_dropping(
     assert all("token=" not in row["reason"] for row in errors)
     assert any("original discovery failure" in row["reason"] for row in errors)
     assert any(row["status"] == "observed" and row["name"] == CPP_TOOL for row in rows)
+
+
+def test_reconcile_marks_lock_only_tool_unsupported(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    config = root / inventory.CONFIG_RELATIVE
+    (config / "mise.pc.lock").write_text(
+        '[[tools.ghost]]\nversion = "1.2.3"\nbackend = "aqua:example/ghost"\n'
+    )
+    fake = _fake_mise(tmp_path)
+
+    rows = inventory.reconcile(root, [], str(fake), mise._isolated_config)
+
+    ghost = [row for row in rows if row["name"] == "ghost"]
+    assert len(ghost) == 1
+    assert ghost[0]["status"] == ghost[0]["source_status"] == "observed"
+    assert "no config owner" in ghost[0]["reason"]
 
 
 def test_reconcile_reports_malformed_lock_tool_records_as_errors(

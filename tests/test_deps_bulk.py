@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -270,12 +271,209 @@ def test_new_worktree_allocates_distinct_date_prefixed_branches(tmp_path, monkey
     )
 
 
+def test_new_worktree_does_not_retry_a_failed_setup_that_created_its_ref(
+    tmp_path, monkeypatch
+):
+    _git_repo(tmp_path, {"README": "base\n"})
+    original_command = bulk.command
+    calls = []
+
+    def run(root, *args, **kwargs):
+        if args[:3] == ("mise", "run", "worktree:new"):
+            slug = args[-1]
+            calls.append(slug)
+            subprocess.run(
+                [
+                    "git",
+                    "branch",
+                    f"wt/{slug}",
+                    args[-2],
+                ],
+                cwd=tmp_path,
+                check=True,
+            )
+            raise subprocess.CalledProcessError(1, args)
+        return original_command(root, *args, **kwargs)
+
+    monkeypatch.setattr(bulk, "command", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        bulk.new_worktree(tmp_path, bulk.branch_identity(tmp_path)["head"])
+    assert len(calls) == 1
+
+
+def test_uv_bisection_keeps_required_resolver_closure_together():
+    direct = dict(source="uv-package", name="root", required_group="closure-a")
+    transitive = dict(source="uv-lock", name="leaf", required_group="closure-a")
+    independent = dict(source="uv-package", name="other", required_group="closure-b")
+    plain = dict(source="apt-pin", name="curl")
+
+    left, right = bulk._bisect_units([direct, transitive, independent, plain])
+
+    assert {id(row) for row in left} == {id(direct), id(transitive)}
+    assert {id(row) for row in right} == {id(independent), id(plain)}
+    assert bulk._bisect_units([direct, transitive]) is None
+
+
+def test_apply_discovery_uses_a_private_checkout_of_the_planned_commit(
+    tmp_path, monkeypatch
+):
+    _git_repo(tmp_path, {".gitignore": ".planning/\n", "source.txt": "committed\n"})
+    base = bulk.branch_identity(tmp_path)["head"]
+    roots = []
+
+    def discover(root):
+        roots.append(root.resolve())
+        assert bulk.branch_identity(root)["head"] == base
+        assert not bulk.modified(root)[0] and not bulk.modified(root)[1]
+        return []
+
+    planned_roots = []
+
+    def plan(root, candidates, *args):
+        planned_roots.append(root.resolve())
+        assert bulk.branch_identity(root)["head"] == base
+        return []
+
+    monkeypatch.setattr(
+        bulk.mise_tools,
+        "discover",
+        discover,
+    )
+    monkeypatch.setattr(bulk.other_sources, "discover", lambda root: [])
+    monkeypatch.setattr(bulk.pins, "discover", lambda root: [])
+    monkeypatch.setattr(bulk.policy, "plan", plan)
+    args = SimpleNamespace(
+        apply=True,
+        only=[],
+        exclude=[],
+        include_majors=False,
+        include_held=False,
+    )
+
+    assert bulk.execute(tmp_path, args) == 0
+    assert roots and roots[0] != tmp_path.resolve()
+    assert planned_roots == roots
+
+
+def test_gate_cannot_change_the_staged_tree_after_it_was_tested(tmp_path, monkeypatch):
+    pin = tmp_path / "pin.txt"
+    _git_repo(tmp_path, {pin.name: "base\n"})
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    gate_calls = 0
+
+    def gate(root):
+        nonlocal gate_calls
+        gate_calls += 1
+        if gate_calls == 1:
+            pin.write_text("gate changed staged input\n")
+            subprocess.run(["git", "add", "--", pin.name], cwd=root, check=True)
+
+    monkeypatch.setattr(bulk, "gates", gate)
+    row = dict(name="demo", source="fixture", location=pin.name, status="selected")
+    phases = []
+    bulk.apply_group(
+        tmp_path,
+        [row],
+        {
+            "fixture": SimpleNamespace(
+                apply=lambda root, selected: pin.write_text("candidate\n")
+            )
+        },
+        lambda: None,
+        progress=lambda **updates: phases.append(updates),
+    )
+
+    assert row["status"] == "dropped"
+    assert "staged dependency tree" in row["reason"]
+    assert pin.read_text() == "base\n"
+    assert phases[0]["phase"] == "verifying"
+    assert phases[-1]["phase"] == "applying"
+
+
+def test_commit_hook_failure_leaves_a_durable_exact_retry_point(tmp_path, monkeypatch):
+    _git_repo(tmp_path, {"pin.txt": "base\n"})
+    base = bulk.branch_identity(tmp_path)["head"]
+    target = tmp_path / ".planning" / "retry-target"
+
+    def allocate(root, requested_base):
+        subprocess.run(
+            [
+                "git",
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt/deps-bulk-test",
+                str(target),
+                requested_base,
+            ],
+            cwd=root,
+            check=True,
+        )
+        return target
+
+    monkeypatch.setattr(bulk, "new_worktree", allocate)
+    monkeypatch.setattr(bulk.fixups, "preflight", lambda *args: None)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    monkeypatch.setattr(bulk, "gates", lambda *args: None)
+    monkeypatch.setattr(bulk, "pr_body", lambda *args: "review\n")
+    original_command = bulk.command
+
+    def fail_commit(root, *args, **kwargs):
+        if args[:2] == ("git", "commit"):
+            raise subprocess.CalledProcessError(1, args)
+        return original_command(root, *args, **kwargs)
+
+    monkeypatch.setattr(bulk, "command", fail_commit)
+    row = dict(
+        name="demo",
+        source="fixture",
+        old="1",
+        new="2",
+        location="pin.txt",
+        status="selected",
+    )
+    rows = [row]
+    summary = tmp_path / "summary.json"
+    state = {"phase": "discovery", "base": base, "gate": "not-run", "ship": "not-run"}
+
+    with pytest.raises(subprocess.CalledProcessError):
+        bulk.apply_selected(
+            tmp_path,
+            None,
+            base,
+            rows,
+            rows,
+            {
+                "fixture": SimpleNamespace(
+                    apply=lambda root, row: (root / "pin.txt").write_text("new\n")
+                )
+            },
+            tmp_path,
+            summary,
+            "",
+            state,
+        )
+
+    report = json.loads(summary.read_text())
+    execution = report["execution"]
+    assert execution["phase"] == "pending-commit"
+    assert execution["branch"] == "wt/deps-bulk-test"
+    assert execution["head"] == base
+    assert (
+        execution["index_tree"]
+        == original_command(target, "git", "write-tree", capture=True).decode().strip()
+    )
+
+
 def test_command_resolves_mise_config_from_command_worktree(tmp_path, monkeypatch):
     captured = {}
 
     def run(*args, **kwargs):
         captured.update(kwargs)
-        return SimpleNamespace(stdout=b"ok")
+        return subprocess.CompletedProcess([], 0, stdout=b"ok", stderr=b"")
 
     monkeypatch.setenv("MISE_CONFIG_DIR", "/stale/source/config")
     monkeypatch.setattr(bulk.subprocess, "run", run)
@@ -317,7 +515,71 @@ def test_pr_body_lists_each_applied_ubuntu_pin(tmp_path):
         tmp_path, [dict(name="apt:ubuntu", status="applied", members=members)]
     )
     for member in members:
-        assert f"{member['name']} 1.0 → 1.1 (<{member['url']}>)" in body
+        assert (
+            f"{member['name']} 1.0 → 1.1 (version-specific notes unavailable, package reference <{member['url']}>)"
+            in body
+        )
+
+
+def test_versioned_release_records_and_unlinked_group_members(tmp_path):
+    tools = tmp_path / "unix/home/.config/mise/assets/release-review-tools.json"
+    tools.parent.mkdir(parents=True)
+    tools.write_text('{"tools":[]}')
+    row = dict(
+        name="group",
+        status="applied",
+        url="https://github.com/jdx/mise/releases",
+        members=[
+            dict(
+                name="sample",
+                old="1.1",
+                new="1.2",
+                url="https://pypi.org/project/sample/",
+            ),
+            dict(name="empty", old="2", new="3"),
+        ],
+    )
+    body = bulk.pr_body(tmp_path, [row])
+    assert "sample 1.1 → 1.2 (<https://pypi.org/project/sample/1.2/>)" in body
+    assert "empty 2 → 3 (release link unavailable)" in body
+
+
+def test_gates_sync_the_trial_environment_first(tmp_path, monkeypatch):
+    (tmp_path / "uv.lock").write_text("version = 1")
+    calls = []
+    monkeypatch.setattr(
+        bulk, "command", lambda root, *args, **kwargs: calls.append((args, kwargs))
+    )
+    bulk.gates(tmp_path)
+    assert calls[0][0] == ("mise", "run", "gate:slot", "--", "mise", "deps", "uv")
+    assert calls[0][1]["environment"]["UV_PROJECT_ENVIRONMENT"] == str(
+        tmp_path / ".venv"
+    )
+    assert calls[1][0][-3:] == ("hk", "check", "--all")
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_child_diagnostic_is_sanitized_before_display(tmp_path, capsys, capture):
+    import sys
+
+    secret = "example" + "-private-value"
+    code = "import sys; print('token=' + sys.argv[1], file=sys.stderr)"
+    bulk.command(tmp_path, sys.executable, "-c", code, secret, capture=capture)
+    out, err = capsys.readouterr()
+    assert secret not in out + err and "omitted" in out + err
+
+
+def test_generic_release_index_uses_verified_tag(monkeypatch):
+    url = "https://github.com/org/tool/releases"
+
+    def release(path):
+        if path.endswith("/v1.2"):
+            return {"tag_name": "v1.2", "html_url": url + "/tag/v1.2"}
+        raise subprocess.CalledProcessError(1, ["gh"])
+
+    monkeypatch.setattr(bulk.pins, "gh", release)
+    assert bulk.release_reference({"url": url, "new": "1.2"}) == f"(<{url}/tag/v1.2>)"
+    assert "notes unavailable" in bulk.release_reference({"url": url, "new": "2.0"})
 
 
 def test_pr_body_prefers_release_delta_for_selected_version(tmp_path, monkeypatch):
@@ -358,6 +620,9 @@ def test_dropped_group_reports_members_without_private_diagnostics(tmp_path):
 
 
 def test_incomplete_source_stops_apply_before_branch_creation(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        bulk, "_immutable_source_checkout", lambda root, base, output: nullcontext(root)
+    )
     monkeypatch.setattr(
         bulk, "snapshot_source", lambda root: {"status": b"", "head": "ab" * 20}
     )
@@ -435,7 +700,7 @@ def test_empty_or_dropped_apply_never_commits_or_ships(tmp_path, monkeypatch, se
 
     monkeypatch.setattr(bulk, "new_worktree", allocate)
 
-    def drop(target, rows, adapters, save):
+    def drop(target, rows, adapters, save, progress=None):
         rows[0].update(status="dropped", reason="fixture verification failure")
         save()
 

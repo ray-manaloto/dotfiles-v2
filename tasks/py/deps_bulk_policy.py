@@ -19,7 +19,8 @@ _APT_ARCH_VERSION = re.compile(r"(?:^|[,;]\s*)(amd64|arm64)=([^,;\s]+)", re.IGNO
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 _URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'\x00-\x1f]+", re.IGNORECASE)
 _ABSOLUTE_PATH = re.compile(
-    r"(?<![\w])(?:/(?:Users|home|private|tmp|var/tmp)/[^\s,;:'\"<>]+|[A-Za-z]:\\[^\s,;:'\"<>]+)"
+    r"(?<![\w])(?:~(?:[/\\][^\s,;:'\"<>]*)?|\$HOME(?:[/\\][^\s,;:'\"<>]*)?|"
+    r"/(?:[^\s,;:'\"<>]+)|[A-Za-z]:\\[^\s,;:'\"<>]+)"
 )
 _SECRET_VALUE = re.compile(
     r"(?i)\b(?:authorization|token|password|passwd|secret|api[_-]?key)\b\s*[:=]\s*[^\s,;]+|"
@@ -327,17 +328,76 @@ def _is_major(row: dict[str, Any]) -> bool:
                 if member.get("source_status", member.get("status"))
                 in {None, "outdated", "drifted", "skewed"}
             )
-    if row.get("source") == "uv-lock":
-        old_versions, new_versions = (
-            _version_set(row.get("old")),
-            _version_set(row.get("new")),
-        )
-        old_changed = old_versions - new_versions
-        new_changed = new_versions - old_versions
-        old_majors = {_version_major(version) for version in old_changed} - {None}
-        new_majors = {_version_major(version) for version in new_changed} - {None}
-        if old_majors and new_majors:
-            return old_majors != new_majors
+    source = row.get("source")
+    if source == "uv-lock":
+        # The display columns flatten records from distinct PEP 508 markers and
+        # package sources. Compare like with like; if the adapters cannot prove
+        # that the relevant records align, require explicit opt-in.
+        old_records = row.get("version_records_old")
+        new_records = row.get("version_records_new")
+        if isinstance(old_records, list) and isinstance(new_records, list):
+
+            def identity(record: Any) -> tuple[str, str, str] | None:
+                if not isinstance(record, dict):
+                    return None
+                marker = record.get("marker")
+                source_id = record.get("source_id")
+                requires_python = record.get("requires_python")
+                if not all(
+                    value is None or isinstance(value, str)
+                    for value in (marker, source_id, requires_python)
+                ):
+                    return None
+                if not isinstance(source_id, str) or not source_id:
+                    return None
+                return (marker or "", source_id or "", requires_python or "")
+
+            old_by_identity = {identity(item): item for item in old_records}
+            new_by_identity = {identity(item): item for item in new_records}
+            if (
+                old_records
+                and new_records
+                and len(old_by_identity) == len(old_records)
+                and len(new_by_identity) == len(new_records)
+                and None not in old_by_identity
+                and None not in new_by_identity
+                and old_by_identity.keys() == new_by_identity.keys()
+            ):
+                for key in old_by_identity:
+                    old_version = old_by_identity[key].get("version")
+                    new_version = new_by_identity[key].get("version")
+                    if not isinstance(old_version, str) or not isinstance(
+                        new_version, str
+                    ):
+                        return True
+                    if old_version == new_version:
+                        continue
+                    old_major = _version_major(old_version)
+                    new_major = _version_major(new_version)
+                    if old_major is None or new_major is None:
+                        return True
+                    if old_major != new_major:
+                        return True
+                return False
+            # A missing, duplicate, or unmatched identity means the update set
+            # changed in a way this selector cannot safely classify.
+            return True
+        # Legacy rows without marker/source records cannot establish that all
+        # variants retained their majors.
+        return True
+    if source == "mise-tool":
+        if isinstance(row.get("major"), bool):
+            return row["major"]
+        semantics = str(row.get("version_semantics") or "").casefold()
+        old, new = str(row.get("old") or ""), str(row.get("new") or "")
+        if old == new:
+            return False
+        if semantics in {"calendar", "date", "calendar-date"}:
+            return False
+        old_major, new_major = _version_major(old), _version_major(new)
+        if old_major is None or new_major is None:
+            return True
+        return old_major != new_major
     if isinstance(row.get("major"), bool) and row["major"]:
         return True
     # An adapter's `major: false` is not authoritative when it describes only
@@ -539,13 +599,28 @@ def print_plan(rows: list[dict[str, Any]]) -> None:
         )
         members = row.get("members")
         if isinstance(members, list):
+            locations_by_name: dict[str, set[str]] = {}
+            for member in members:
+                if not isinstance(member, dict):
+                    continue
+                member_name = str(member.get("name", "")).casefold()
+                location = member.get("location")
+                if member_name and isinstance(location, str) and location:
+                    locations_by_name.setdefault(member_name, set()).add(location)
             for member in members:
                 if not isinstance(member, dict):
                     continue
                 member_name = _clean_public_text(member.get("name", ""), limit=200)
                 old = _clean_public_text(member.get("old", ""), limit=400)
                 new = _clean_public_text(member.get("new", ""), limit=400)
-                print(f"    member: {member_name}  {old} → {new}")
+                locations = locations_by_name.get(member_name.casefold(), set())
+                location = member.get("location")
+                suffix = (
+                    f"  [{_clean_public_text(location, limit=200)}]"
+                    if len(locations) > 1 and isinstance(location, str) and location
+                    else ""
+                )
+                print(f"    member: {member_name}  {old} → {new}{suffix}")
         reason = row.get("reason")
         if reason and row.get("status") != "selected":
             print(f"  reason: {clipped(safe_reason(reason), 160)}")
@@ -597,8 +672,12 @@ def safe_url(value: Any) -> str | None:
     except ValueError:
         return None
     netloc = hostname + (f":{port}" if port and port != 443 else "")
-    safe_path = _clean_public_text(parsed.path, limit=500)
-    if "[" in safe_path or "]" in safe_path:
+    safe_path = parsed.path
+    if (
+        len(safe_path) > 500
+        or _SECRET_VALUE.search(safe_path)
+        or not all(char.isprintable() for char in safe_path)
+    ):
         return None
     return urlunsplit(("https", netloc, safe_path, "", ""))
 
@@ -620,7 +699,48 @@ _PUBLIC_ROW_FIELDS = (
     "datasource",
     "package_name",
     "update_type",
+    "config_request",
+    "resolved_version",
+    "bump_request",
+    "snapshot_current",
+    "snapshot_target",
+    "verification",
+    "version_semantics",
+    "version_records_old",
+    "version_records_new",
+    "required_group",
+    "required_by",
 )
+
+
+def _public_version_records(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    records = []
+    for record in value:
+        if not isinstance(record, dict) or not isinstance(record.get("version"), str):
+            continue
+        records.append(
+            {
+                key: _clean_public_text(record[key], limit=500)
+                if isinstance(record.get(key), str)
+                else None
+                for key in ("version", "source_id", "requires_python", "marker")
+                if key in record
+            }
+        )
+    return records
+
+
+def _public_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [
+        cleaned
+        for item in value
+        if isinstance(item, str)
+        if (cleaned := _clean_public_text(item, limit=200))
+    ]
 
 
 def _public_member(member: dict[str, Any]) -> dict[str, Any]:
@@ -633,6 +753,10 @@ def _public_member(member: dict[str, Any]) -> dict[str, Any]:
             public[key] = safe_url(value)
         elif key == "reason":
             public[key] = safe_reason(value)
+        elif key in {"version_records_old", "version_records_new"}:
+            public[key] = _public_version_records(value)
+        elif key == "required_by":
+            public[key] = _public_string_list(value)
         elif isinstance(value, str):
             public[key] = _clean_public_text(value)
         elif value is None or isinstance(value, bool):
@@ -711,7 +835,15 @@ def write_summary(
         ],
     }
     if execution is not None:
-        allowed = {"phase", "base", "head", "branch", "gate", "ship"}
+        allowed = {
+            "phase",
+            "base",
+            "head",
+            "branch",
+            "index_tree",
+            "gate",
+            "ship",
+        }
         summary["execution"] = {
             key: _clean_public_text(execution[key], limit=160)
             if isinstance(execution.get(key), str)

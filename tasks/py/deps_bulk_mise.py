@@ -16,6 +16,12 @@ from pathlib import Path
 from typing import Any
 
 CONFIG_RELATIVE = Path("unix/home/.config/mise")
+
+
+class MiseInfrastructureError(RuntimeError):
+    """A mise resolver process could not complete because its runtime failed."""
+
+
 _CHILD_ENV_ALLOWLIST = {
     "PATH",
     "MISE_GITHUB_TOKEN",
@@ -74,7 +80,8 @@ def _isolated_environment(
     data_dir = scratch_root / "data"
     cache_dir = scratch_root / "cache"
     state_dir = scratch_root / "state"
-    for directory in (data_dir, cache_dir, state_dir):
+    system_config_dir = scratch_root / "system-config"
+    for directory in (data_dir, cache_dir, state_dir, system_config_dir):
         directory.mkdir()
     child_env = {
         key: value for key, value in os.environ.items() if key in _CHILD_ENV_ALLOWLIST
@@ -88,6 +95,7 @@ def _isolated_environment(
         MISE_DATA_DIR=str(data_dir),
         MISE_CACHE_DIR=str(cache_dir),
         MISE_STATE_DIR=str(state_dir),
+        MISE_SYSTEM_CONFIG_DIR=str(system_config_dir),
         MISE_TRUSTED_CONFIG_PATHS=str(scratch_config),
         MISE_AUTO_INSTALL="0",
         MISE_NOT_FOUND_AUTO_INSTALL="0",
@@ -262,8 +270,8 @@ def discover(root: Path, mise_bin: str = "mise") -> list[dict[str, Any]]:
         prior = unique.get(key)
         if prior is None or (
             row.get("environment") == prior.get("environment")
-            and row.get("requires_bump")
-            and not prior.get("requires_bump")
+            and prior.get("requires_bump")
+            and not row.get("requires_bump")
         ):
             unique[key] = row
     result = list(unique.values())
@@ -346,14 +354,20 @@ def _string_value(value: Any) -> str:
     return str(value) if value is not None else ""
 
 
-_VERSION_PREFIX = re.compile(r"^[v=\s]*(\d+)")
 _VERSION_PARTS = re.compile(r"^[v=\s]*([0-9]+(?:\.[0-9]+)*)(.*)$")
+_DATE_VERSION = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _is_major_version(old: str, new: str) -> bool:
-    old_match = _VERSION_PREFIX.match(old)
-    new_match = _VERSION_PREFIX.match(new)
-    return bool(old_match and new_match and old_match.group(1) != new_match.group(1))
+    if _DATE_VERSION.fullmatch(old) and _DATE_VERSION.fullmatch(new):
+        return False
+    old_match = _VERSION_PARTS.fullmatch(old)
+    new_match = _VERSION_PARTS.fullmatch(new)
+    if old_match and new_match:
+        return (
+            old_match.group(1).split(".", 1)[0] != new_match.group(1).split(".", 1)[0]
+        )
+    return old != new
 
 
 def _same_version(old: str, new: str) -> bool:
@@ -372,15 +386,8 @@ def _same_version(old: str, new: str) -> bool:
     )
 
 
-def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
-    """Apply one exact request with mise lock, without installing the tool."""
-    if row.get("source") != "mise-tool" or row.get("status") == "error":
-        raise ValueError("apply expects a successful mise-tool candidate row")
-    name = row.get("name")
-    if not isinstance(name, str) or not name:
-        raise ValueError("mise candidate has no tool name")
-    env_name = row.get("environment", "")
-    relative_config = _config_relative_for_row(row)
+def _request_targets(row: dict[str, Any]) -> tuple[str, str, str]:
+    """Return the config selector and exact lock version for one row."""
     resolved_version = row.get("resolved_version") or row.get("new")
     if not isinstance(resolved_version, str) or not resolved_version:
         raise ValueError("mise candidate has no exact target version")
@@ -396,6 +403,19 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
     )
     if not target_request:
         raise ValueError("mise candidate has no config request selector")
+    return config_request, target_request, resolved_version
+
+
+def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
+    """Apply one exact request with mise lock, without installing the tool."""
+    if row.get("source") != "mise-tool" or row.get("status") == "error":
+        raise ValueError("apply expects a successful mise-tool candidate row")
+    name = row.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError("mise candidate has no tool name")
+    env_name = row.get("environment", "")
+    relative_config = _config_relative_for_row(row)
+    config_request, target_request, resolved_version = _request_targets(row)
     command = [mise_bin, "lock", "--global", f"{name}@{target_request}"]
     config_dir = root / CONFIG_RELATIVE
     if not config_dir.is_dir():
@@ -421,18 +441,25 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
                 current_request,
                 child_env,
             )
-        result = subprocess.run(
-            command,
-            cwd=scratch_config,
-            env=child_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                command,
+                cwd=scratch_config,
+                env=child_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise MiseInfrastructureError(
+                f"mise lock failed for {name} ({type(exc).__name__})"
+            ) from exc
         if result.returncode != 0:
-            raise RuntimeError(f"mise lock exited {result.returncode} for {name}")
+            raise MiseInfrastructureError(
+                f"mise lock failed for {name} (exit {result.returncode})"
+            )
         after = _managed_config_files(scratch_config)
         if _requested_version(scratch_pin, name) != target_request:
             raise RuntimeError(f"mise config did not retain {name}@{target_request}")
@@ -446,6 +473,7 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
             after,
             {name: resolved_version},
             selected_requests={name: target_request},
+            planned_scopes={str(env_name or "")},
         )
 
 
@@ -633,19 +661,16 @@ def _assert_locked_version(
     entries = entry if isinstance(entry, list) else [entry]
     if not entries or any(not isinstance(item, dict) for item in entries):
         raise RuntimeError(f"{lock_path.name} has malformed entries for {tool}")
-    versions = {item.get("version") for item in entries}
-    if versions != {expected}:
+    config_path = _effective_config_path(config_dir, env_name, tool)
+    request = _requested_version(config_path, tool)
+    selected_index = _selected_lock_index(entries, request, lock_path.name, tool)
+    selected = entries[selected_index]
+    if selected.get("version") != expected:
         raise RuntimeError(f"{lock_path.name} does not lock {tool}@{expected}")
     expected_platforms = _expected_platforms(config_dir, env_name, tool)
     if expected_platforms is not None:
-        actual_platforms: set[str] = set()
-        for item in entries:
-            platforms = item.get("platforms", {})
-            if not isinstance(platforms, dict):
-                raise RuntimeError(
-                    f"{lock_path.name} has malformed platforms for {tool}"
-                )
-            actual_platforms.update(platforms)
+        platforms = _lock_platforms(selected, lock_path.name, tool)
+        actual_platforms = {_normalize_platform(value) for value in platforms}
         missing = expected_platforms - actual_platforms
         unexpected = actual_platforms - expected_platforms
         if missing or unexpected:
@@ -658,14 +683,20 @@ def _assert_locked_version(
                 f"{lock_path.name} platform coverage for {tool} is incomplete: "
                 + "; ".join(details)
             )
-    backend = next(
-        (
-            item.get("backend")
-            for item in entries
-            if isinstance(item.get("backend"), str)
-        ),
-        "",
-    )
+        backend = selected.get("backend")
+        if not isinstance(backend, str) or not backend:
+            raise RuntimeError(f"{lock_path.name} has no backend metadata for {tool}")
+        for platform in expected_platforms:
+            metadata = next(
+                (
+                    value
+                    for name, value in platforms.items()
+                    if _normalize_platform(name) == platform
+                ),
+                None,
+            )
+            _assert_platform_artifact(lock_path.name, tool, backend, platform, metadata)
+    backend = selected.get("backend", "")
     required_sidecar = (
         "aube"
         if backend.startswith("npm:")
@@ -673,10 +704,75 @@ def _assert_locked_version(
         if backend.startswith("pypi:")
         else None
     )
-    if required_sidecar and any(required_sidecar not in item for item in entries):
+    if required_sidecar and required_sidecar not in selected:
         raise RuntimeError(
             f"{lock_path.name} is missing required {required_sidecar} sidecar metadata for {tool}"
         )
+
+
+def _selected_lock_index(
+    entries: list[dict[str, Any]], request: str, lock_name: str, tool: str
+) -> int:
+    """Select a lock record by the exact configured specifier, not tool name."""
+    matches: list[int] = []
+    for index, entry in enumerate(entries):
+        specifiers = entry.get("specifiers")
+        if isinstance(specifiers, list) and all(
+            isinstance(value, str) for value in specifiers
+        ):
+            if request in specifiers:
+                matches.append(index)
+        elif isinstance(specifiers, str) and specifiers == request:
+            matches.append(index)
+    if not matches and len(entries) == 1:
+        return 0
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"{lock_name} cannot identify the configured {tool}@{request} lock record"
+        )
+    return matches[0]
+
+
+def _assert_platform_artifact(
+    lock_name: str,
+    tool: str,
+    backend: str,
+    platform: str,
+    metadata: Any,
+) -> None:
+    if not isinstance(metadata, dict):
+        raise RuntimeError(
+            f"{lock_name} is missing {backend} artifact metadata for {tool} on {platform}"
+        )
+    checksum = metadata.get("checksum")
+    url = metadata.get("url")
+    if (
+        not isinstance(checksum, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", checksum)
+        or not isinstance(url, str)
+        or not url.startswith("https://")
+    ):
+        raise RuntimeError(
+            f"{lock_name} has incomplete {backend} artifact metadata for {tool} on {platform}"
+        )
+
+
+def _lock_platforms(entry: dict[str, Any], lock_name: str, tool: str) -> dict[str, Any]:
+    """Read mise's flattened `platforms.NAME` keys and nested fixture form."""
+    raw = entry.get("platforms", {})
+    if not isinstance(raw, dict):
+        raise RuntimeError(f"{lock_name} has malformed platforms for {tool}")
+    platforms = dict(raw)
+    for key, metadata in entry.items():
+        if not key.startswith("platforms."):
+            continue
+        platform = key.removeprefix("platforms.")
+        if not platform or platform in platforms:
+            raise RuntimeError(f"{lock_name} has malformed platforms for {tool}")
+        platforms[platform] = metadata
+    if any(not isinstance(metadata, dict) for metadata in platforms.values()):
+        raise RuntimeError(f"{lock_name} has malformed platforms for {tool}")
+    return platforms
 
 
 def _expected_platforms(config_dir: Path, env_name: str, tool: str) -> set[str] | None:
@@ -687,20 +783,19 @@ def _expected_platforms(config_dir: Path, env_name: str, tool: str) -> set[str] 
     """
     base = config_dir / "config.toml"
     env_config = config_dir / f"config.{env_name}.toml" if env_name else None
-    documents: list[dict[str, Any]] = []
+    platform_value: Any = None
     for path in (base, env_config):
         if path is None or not path.is_file():
             continue
         try:
-            documents.append(tomllib.loads(path.read_text(encoding="utf-8")))
+            document = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError) as exc:
             raise RuntimeError(f"cannot inspect {path.name}: {exc}") from exc
-    if not documents:
-        return None
-    platform_value: Any = None
-    for document in documents:
-        if "lockfile_platforms" in document:
-            platform_value = document["lockfile_platforms"]
+        settings = document.get("settings", {})
+        if settings is not None and not isinstance(settings, dict):
+            raise RuntimeError(f"settings table is malformed in {path.name}")
+        if isinstance(settings, dict) and "lockfile_platforms" in settings:
+            platform_value = settings["lockfile_platforms"]
     if platform_value is None:
         return None
     if not isinstance(platform_value, list) or any(
@@ -804,6 +899,7 @@ def _publish_lock_changes(
     after: dict[Path, bytes],
     selected_versions: dict[str, str],
     selected_requests: dict[str, str] | None = None,
+    planned_scopes: set[str] | None = None,
 ) -> None:
     """Publish only selected config/lock changes and their immutable sidecars."""
     selected_tools = set(selected_versions)
@@ -854,6 +950,15 @@ def _publish_lock_changes(
                         f"mise config does not request {name}@{version} in {relative.name}"
                     )
         elif _LOCK_FILE.fullmatch(relative.name):
+            scope = (
+                relative.name[len("mise.") : -len(".lock")]
+                if relative.name.startswith("mise.")
+                else ""
+            )
+            if planned_scopes is not None and scope not in planned_scopes:
+                raise RuntimeError(
+                    f"mise lock changed unplanned scope {scope or 'default'} in {relative.name}"
+                )
             old_doc = (
                 tomllib.loads(before[relative].decode("utf-8"))
                 if relative in before
@@ -895,12 +1000,19 @@ def _publish_lock_changes(
             for tool in changed_tools & selected_tools:
                 entry = new_tools[tool]
                 entries = entry if isinstance(entry, list) else [entry]
-                versions = {
-                    item.get("version")
-                    for item in entries
-                    if isinstance(item, dict) and isinstance(item.get("version"), str)
-                }
-                if selected_versions[tool] not in versions:
+                if any(not isinstance(item, dict) for item in entries):
+                    raise RuntimeError(
+                        f"mise lock has malformed entries for {tool} in {relative.name}"
+                    )
+                requested_values = selected_requests or selected_versions
+                target_request = requested_values[tool]
+                new_selected_index = _selected_lock_index(
+                    entries, target_request, relative.name, tool
+                )
+                if (
+                    entries[new_selected_index].get("version")
+                    != selected_versions[tool]
+                ):
                     raise RuntimeError(
                         f"mise lock {relative.name} does not contain "
                         f"{tool}@{selected_versions[tool]}"
@@ -911,6 +1023,32 @@ def _publish_lock_changes(
                 )
                 new_entries = entry if isinstance(entry, list) else [entry]
                 if old_entries and all(isinstance(item, dict) for item in old_entries):
+                    old_config = _config_for_lock(relative, before)
+                    old_request = _request_from_files(before, old_config, tool)
+                    if old_request is not None:
+                        old_selected_index = _selected_lock_index(
+                            old_entries, old_request, relative.name, tool
+                        )
+                    elif len(old_entries) == 1:
+                        old_selected_index = 0
+                    else:
+                        raise RuntimeError(
+                            f"cannot identify previous {tool} lock record in {relative.name}"
+                        )
+                    old_unselected = [
+                        item
+                        for index, item in enumerate(old_entries)
+                        if index != old_selected_index
+                    ]
+                    new_unselected = [
+                        item
+                        for index, item in enumerate(entries)
+                        if index != new_selected_index
+                    ]
+                    if old_unselected != new_unselected:
+                        raise RuntimeError(
+                            f"mise lock changed unselected {tool} records in {relative.name}"
+                        )
                     old_backends = {item.get("backend") for item in old_entries}
                     new_backends = {
                         item.get("backend")
@@ -931,6 +1069,9 @@ def _publish_lock_changes(
                         raise RuntimeError(
                             f"mise lock changed options metadata for {tool} in {relative.name}"
                         )
+    obsolete_sidecars: list[str] = []
+    created_sidecars: list[str] = []
+    sidecar_publisher: Any | None = None
     if changed:
         try:
             import deps_bulk_sidecars
@@ -945,11 +1086,60 @@ def _publish_lock_changes(
                 raise RuntimeError("mise sidecar publisher is unavailable") from None
             deps_bulk_sidecars = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(deps_bulk_sidecars)
-        deps_bulk_sidecars.publish_sidecars(config_dir, scratch_config, selected_tools)
-    for relative, content in changed.items():
-        destination = config_dir / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(content)
+        obsolete_sidecars, created_sidecars = deps_bulk_sidecars.publish_sidecars(
+            config_dir, scratch_config, selected_tools
+        )
+        sidecar_publisher = deps_bulk_sidecars
+    try:
+        for relative, content in changed.items():
+            destination = config_dir / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(destination, content)
+        if sidecar_publisher is not None:
+            sidecar_publisher.cleanup_old_sidecars(config_dir, obsolete_sidecars)
+    except BaseException as publish_error:
+        # A lock/config replacement or an obsolete-graph staging failure must
+        # not leave the trial pointing at a partial lock graph. Restore every
+        # managed file first, then discard only sidecars created by this call.
+        restore_errors: list[OSError] = []
+        for relative in reversed(list(changed)):
+            destination = config_dir / relative
+            try:
+                if relative in before:
+                    _atomic_write(destination, before[relative])
+                else:
+                    destination.unlink(missing_ok=True)
+            except OSError as restore_error:
+                restore_errors.append(restore_error)
+        if not restore_errors and sidecar_publisher is not None:
+            try:
+                sidecar_publisher.discard_staged_sidecars(config_dir, created_sidecars)
+            except OSError as cleanup_error:
+                restore_errors.append(cleanup_error)
+        if restore_errors:
+            publish_error.add_note(
+                "publication rollback was incomplete: "
+                + "; ".join(str(error) for error in restore_errors)
+            )
+        raise
+
+
+def _atomic_write(path: Path, content: bytes) -> None:
+    """Replace a managed file atomically so an interrupted publish stays readable."""
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=".deps-bulk-", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, path.stat().st_mode & 0o777 if path.exists() else 0o644)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _config_projection(
@@ -970,8 +1160,33 @@ def _config_projection(
     return projected
 
 
+def _config_for_lock(lock_path: Path, files: dict[Path, bytes]) -> Path:
+    env_name = (
+        lock_path.name[len("mise.") : -len(".lock")]
+        if lock_path.name.startswith("mise.")
+        else ""
+    )
+    scoped = Path(f"config.{env_name}.toml") if env_name else Path("config.toml")
+    return scoped if scoped in files else Path("config.toml")
+
+
+def _request_from_files(
+    files: dict[Path, bytes], config_path: Path, tool: str
+) -> str | None:
+    content = files.get(config_path)
+    if content is None:
+        return None
+    document = tomllib.loads(content.decode("utf-8"))
+    tools = document.get("tools", {})
+    if not isinstance(tools, dict) or tool not in tools:
+        return None
+    value = tools[tool]
+    request = value.get("version") if isinstance(value, dict) else value
+    return request if isinstance(request, str) else None
+
+
 def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> None:
-    """Reconcile selected exact versions using targeted, non-installing locks."""
+    """Reconcile selected requests and verify exact resolved lock versions."""
     selected_rows = [
         row
         for row in rows
@@ -981,12 +1196,10 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
     if not selected_rows:
         return
     config_dir = root / CONFIG_RELATIVE
-    scopes: dict[tuple[str, str], set[str]] = {}
+    scopes: dict[tuple[str, str], set[tuple[str, str]]] = {}
     for row in selected_rows:
         name = str(row["name"])
-        version = str(row.get("new") or "")
-        if not version:
-            continue
+        _, target_request, resolved_version = _request_targets(row)
         location = Path(str(row.get("location") or CONFIG_RELATIVE / "config.toml"))
         if location.parent != CONFIG_RELATIVE:
             raise RuntimeError(f"unexpected mise config location: {location}")
@@ -1013,26 +1226,29 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
                         ) from exc
                     if name in overridden_tools:
                         continue
-            scopes.setdefault((env_name, name), set()).add(version)
+            scopes.setdefault((env_name, name), set()).add(
+                (target_request, resolved_version)
+            )
 
     with _isolated_config(config_dir, "", "deps-bulk-relock-") as (
         scratch_config,
         child_env,
     ):
-        for (env_name, tool), versions in sorted(scopes.items()):
-            if len(versions) != 1:
+        for (env_name, tool), targets in sorted(scopes.items()):
+            if len(targets) != 1:
                 raise RuntimeError(
-                    f"selected rows disagree on the exact {tool} version for "
-                    f"{env_name or 'default'}: {', '.join(sorted(versions))}"
+                    f"selected rows disagree on the request or resolved {tool} "
+                    f"target for {env_name or 'default'}: "
+                    f"{', '.join(map(str, sorted(targets)))}"
                 )
             child_env.pop("MISE_ENV", None)
             if env_name:
                 child_env["MISE_ENV"] = env_name
-            version = next(iter(versions))
+            target_request, resolved_version = next(iter(targets))
             before = _managed_config_files(scratch_config)
             try:
                 process = subprocess.run(
-                    [mise_bin, "lock", "--global", f"{tool}@{version}"],
+                    [mise_bin, "lock", "--global", f"{tool}@{target_request}"],
                     cwd=scratch_config,
                     env=child_env,
                     stdin=subprocess.DEVNULL,
@@ -1042,20 +1258,26 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError) as exc:
-                raise RuntimeError(
+                raise MiseInfrastructureError(
                     f"mise targeted lock failed for {tool} ({type(exc).__name__})"
                 ) from exc
             if process.returncode != 0:
-                raise RuntimeError(
+                raise MiseInfrastructureError(
                     f"mise targeted lock failed for {tool} (exit {process.returncode})"
                 )
             after = _managed_config_files(scratch_config)
             pin_path = _effective_config_path(scratch_config, env_name, tool)
-            if _requested_version(pin_path, tool) != version:
+            if _requested_version(pin_path, tool) != target_request:
                 raise RuntimeError(
-                    f"mise config did not retain {tool}@{version} in {pin_path.name}"
+                    f"mise config did not retain {tool}@{target_request} in {pin_path.name}"
                 )
-            _assert_locked_version(scratch_config, env_name, tool, version)
+            _assert_locked_version(scratch_config, env_name, tool, resolved_version)
             _publish_lock_changes(
-                config_dir, scratch_config, before, after, {tool: version}
+                config_dir,
+                scratch_config,
+                before,
+                after,
+                {tool: resolved_version},
+                selected_requests={tool: target_request},
+                planned_scopes={env_name},
             )
