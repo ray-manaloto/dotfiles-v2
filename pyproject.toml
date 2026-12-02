@@ -4,9 +4,9 @@ version = "0.1.0"
 description = "Clean-room mise-managed dotfiles, herdr_roll, and schema-first Python automation"
 requires-python = ">=3.15"
 dependencies = [
-  "cyclopts==5.5.3",
+  "cyclopts==5.6.0",
   "filelock==4.3.2",
-  "openai-agents==0.26.1",
+  "openai-agents==0.26.2",
   "orjson==3.13.0",
   "psutil==7.2.2",
   "pydantic==2.14.4",

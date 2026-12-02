@@ -41,7 +41,7 @@ re-add a rule the preset covers; change the preset instead.
 | Surface | Manager |
 | --- | --- |
 | mise `[tools]` in `unix/home/.config/mise/config*.toml` | built-in `mise` |
-| `mise*.lock` | built-in `mise` (locked versions; `lockFileMaintenance` runs `mise lock`) |
+| `mise*.lock` | built-in `mise` (locked versions; its `lockFileMaintenance` is disabled, see below) |
 | `docker/**` base images with digests, compose files | built-in `dockerfile`, `docker-compose` |
 | GitHub Actions and runner images | built-in `github-actions` |
 | `pyproject.toml` / `uv.lock` | built-in `pep621` |
@@ -69,6 +69,27 @@ re-add a rule the preset covers; change the preset instead.
   `hk-config` commit pins in `hk.pkl`, which track a mutable `main` tip, by a local rule
   because their git-refs package name is a URL) also wait for dashboard approval and
   never automerge. `lockFileMaintenance` age is `null` in the preset.
+- `github:kenn-io/agentsview` is held on the dashboard: the pc hub's AgentsView daemon
+  runs the long embedding build, so a new release waits for the owner's go-ahead.
+- `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`,
+  `tasks/hub/up` (`ollama_ver`) and `lib/pc_hub/config.py` (`OLLAMA_VERSION`), and
+  Renovate bumps only the first, so bump the other two on its branch.
+- mise `pypi:*` tools get their own PR and never automerge while
+  [renovatebot/renovate#47884](https://github.com/renovatebot/renovate/pull/47884) is
+  open: Renovate runs `mise lock` without `uv`, so mise skips the tool's uv dependency
+  graph (a warning, exit 0), prunes the old `locks/pypi-*` sidecar, and CI fails with
+  `pypi:<tool> has no uv dependency graph; run mise lock`. To land one, relock its
+  branch with `uv` on `PATH`:
+  `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global`,
+  then stage the new `locks/pypi-<tool>/<version>~*` directory. Mend-hosted Renovate
+  cannot run `postUpgradeTasks`, so this stays manual until #47884 ships.
+- mise `lockFileMaintenance` is disabled: its maintenance PR (#402) changed the
+  `locks/` sidecars while leaving `mise.lock`, which records their digests, untouched,
+  and `mise install --locked` failed with `digest mismatch`. Refresh sidecars with a
+  local `mise lock --global` instead. `pep621` maintenance of the root `uv.lock` stays on.
+- `rebaseWhen` is `conflicted`: Renovate rebases a branch only when it conflicts. The
+  default (`auto`) force-pushed each Renovate PR about 15 times in 6 hours, and every
+  push cancelled the in-flight CI run (`cancel-in-progress` in `ci.yml`).
 - `tailscale` is held on the dashboard while its release asset 404s on
   `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
 - `minimumReleaseAge` is `1 hour` (the preset, matching mise's global

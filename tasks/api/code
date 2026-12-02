@@ -18,7 +18,7 @@ if [[ ! -x ${venv_py} ]]; then
 fi
 
 caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
-abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "${caller_cwd}" "$1" ;; esac }
+abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "${caller_cwd}" "$1" ;; esac; }
 cmd=("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from responses_agent.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}")
 cmd+=(--worktree "$(abspath "${usage_worktree:?}")" --prompt-file "$(abspath "${usage_prompt_file:?}")" --files "${usage_files:?}")
 
