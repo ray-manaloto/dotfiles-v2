@@ -6372,23 +6372,13 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             else:
                 apt_cfg = bootstrap.get("apt")
                 sources = apt_cfg.get("sources") if isinstance(apt_cfg, dict) else None
-                llvm_src = sources.get("llvm") if isinstance(sources, dict) else None
-                if not isinstance(llvm_src, dict):
+                if isinstance(sources, dict) and (
+                    "llvm" in sources or "apt.llvm.org" in str(sources)
+                ):
                     errors.append(
-                        "cpp26-core: config.container-cpp.toml missing [bootstrap.apt.sources.llvm]"
+                        "cpp26-core: config.container-cpp.toml must not add an apt.llvm.org source "
+                        "(LLVM 23 comes from the Dockerfile llvm-tarball stage)"
                     )
-                else:
-                    if (
-                        llvm_src.get("fingerprint")
-                        != "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
-                    ):
-                        errors.append(
-                            "cpp26-core: config.container-cpp.toml LLVM fingerprint mismatch"
-                        )
-                    if "apt.llvm.org/" not in str(llvm_src.get("uris", "")):
-                        errors.append(
-                            "cpp26-core: config.container-cpp.toml LLVM source uris must target apt.llvm.org"
-                        )
                 pkgs = bootstrap.get("packages")
                 if not isinstance(pkgs, dict):
                     errors.append(
@@ -6435,26 +6425,19 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                             errors.append(
                                 f"cpp26-core: config.container-cpp.toml missing Ubuntu package {key!r}"
                             )
-                    required_llvm = (
-                        "bolt-23",
-                        "clang-23",
-                        "clang-format-23",
-                        "clang-tidy-23",
-                        "clang-tools-23",
-                        "libc++-23-dev",
-                        "libc++abi-23-dev",
-                        "libclang-rt-23-dev",
-                        "libfuzzer-23-dev",
-                        "libomp-23-dev",
-                        "lld-23",
-                        "lldb-23",
-                        "llvm-23",
-                        "llvm-23-tools",
-                        "python3-lldb-23",
-                    )
-                    for pkg in required_llvm:
-                        key = f"apt:{pkg}"
-                        ver = pkgs.get(key)
+                    for key in pkgs:
+                        if re.search(r"-23(-|$|:)", key) or re.match(
+                            r"apt:(clang|lld|lldb|llvm|libclang|libomp|bolt|libc\+\+|python3-lldb|libllvm|libfuzzer)",
+                            key,
+                        ):
+                            errors.append(
+                                f"cpp26-core: config.container-cpp.toml must not install apt LLVM package {key!r} "
+                                "(the llvm-tarball stage owns the toolchain)"
+                            )
+                    for key, raw in pkgs.items():
+                        # A pin is an exact string or an inline table whose
+                        # `version` is an exact string (`os` is arch metadata).
+                        ver = raw.get("version") if isinstance(raw, dict) else raw
                         if (
                             not isinstance(ver, str)
                             or ver != ver.strip()
@@ -6475,7 +6458,6 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "/etc/apt/apt.conf.d/39-apt-cache-proxy",
             "/etc/apt/apt.conf.d/40-apt-cache-routes",
             'Acquire::https::Proxy "DIRECT";',
-            "http://HTTPS///apt.llvm.org/",
             'Acquire::Snapshots::URI::Origin::Ubuntu "http://HTTPS///snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";',
             "Acquire::Snapshots::URI::Host::security.ubuntu.com",
         ):
@@ -6483,7 +6465,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                 errors.append(
                     f"cpp26-core: config.ubuntu-cache.toml missing {needle!r}"
                 )
-        for banned in ('Acquire::By-Hash "no"', 'APT::Snapshot "'):
+        for banned in ('Acquire::By-Hash "no"', 'APT::Snapshot "', "apt.llvm.org"):
             if banned in cache_txt:
                 errors.append(
                     f"cpp26-core: config.ubuntu-cache.toml must not set {banned!r}"
@@ -6510,14 +6492,23 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             errors.append(
                 "cpp26-core: Dockerfile org.opencontainers.image.base.digest label missing or mismatches final FROM digest"
             )
+        for arch_var in ("LLVM_SHA256_AMD64", "LLVM_SHA256_ARM64"):
+            if not re.search(rf"^ARG {arch_var}=[a-f0-9]{{64}}$", df_txt, re.MULTILINE):
+                errors.append(
+                    f"cpp26-core: Dockerfile {arch_var} must be a 64-hex sha256"
+                )
         for needle in (
-            "AS clangd-extract",
-            "CLANGD_SHA256_AMD64=",
-            "CLANGD_SHA256_ARM64=",
+            "AS llvm-tarball",
+            "LLVM_SHA256_AMD64=",
+            "LLVM_SHA256_ARM64=",
+            "sha256sum -c -",
             ".tar.zst",
+            "COPY --from=llvm-tarball /out/ /",
+            "/out/etc/ld.so.conf.d/llvm-23.conf",
+            "RUN ldconfig",
+            "unresolved shared libraries in the LLVM tarball:",
             "/etc/apt/sources.list.d/mise-*.sources",
             "setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf",
-            "sed -i 's|http://HTTPS///|https://|g' /etc/apt/sources.list.d/mise-llvm.sources",
             "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
             "/usr/lib/llvm-23/bin",
             "find /tmp/phase1b/locks -type f -exec chmod 0644",
