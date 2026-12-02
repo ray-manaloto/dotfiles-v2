@@ -10,30 +10,39 @@ mise_config_dir="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/mise}"
 # (its linux builds need libxml2.so.16, which the ubuntu-24.04 CI runners lack).
 # Read each file on its own and evaluate it outside any home project, so local
 # overrides cannot hide even a correctly installed pin.
-version="" managed_config=""
+version="" prefix=""
 for candidate in "${mise_config_dir}/config.toml" "${mise_config_dir}/config.container.toml"; do
 	[[ -f ${candidate} ]] || continue
-	found="$(mise -C / config get --file "${candidate}" 'tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996".version' 2>/dev/null || true)"
-	if [[ -n ${found} && ${found} != '[none]' ]]; then
-		version="${found}"
-		managed_config="${candidate}"
-		break
+	pin_key='tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996".version'
+	if ! found="$(mise -C / config get --file "${candidate}" "${pin_key}" 2>/dev/null)"; then
+		# A file without the pin is fine (the other file may hold it); an unreadable file is not.
+		diag="$(mise -C / config get --file "${candidate}" "${pin_key}" 2>&1 || true)"
+		[[ ${diag} == *'Key not found'* ]] && continue
+		echo "clang-p2996: cannot read the pin from ${candidate}: ${diag}" >&2
+		exit 1
 	fi
+	[[ -n ${found} && ${found} != '[none]' ]] || continue
+	if [[ -n ${version} && ${found} != "${version}" ]]; then
+		echo "clang-p2996: config.toml pins ${version} but ${candidate##*/} pins ${found}" >&2
+		exit 1
+	fi
+	version="${found}"
+	[[ -z ${prefix} ]] || continue
+	# Match the exact installed row because `mise where` also accepts prefixes. A pin whose
+	# os list excludes this host yields no row, so keep looking in the next file.
+	if ! installed="$(MISE_GLOBAL_CONFIG_FILE="${candidate}" mise -C / ls --installed --json "${tool}")"; then
+		echo "clang-p2996@${version}: cannot read installed-version metadata" >&2
+		exit 1
+	fi
+	prefix="$(jq -r --arg pin "${version}" '
+	  [.[] | select(.version == $pin and .installed == true) | .install_path]
+	  | if length == 1 then .[0] else empty end
+	' <<<"${installed}")"
 done
 if [[ -z ${version} ]]; then
-	echo "clang-p2996: no pin for this platform in ${mise_config_dir}/config.toml or config.container.toml" >&2
+	echo "clang-p2996: no pin in ${mise_config_dir}/config.toml or config.container.toml" >&2
 	exit 1
 fi
-
-# Match the exact installed row because `mise where` also accepts prefixes.
-if ! installed="$(MISE_GLOBAL_CONFIG_FILE="${managed_config}" mise -C / ls --installed --json "${tool}")"; then
-	echo "clang-p2996@${version}: cannot read installed-version metadata" >&2
-	exit 1
-fi
-prefix="$(jq -r --arg pin "${version}" '
-  [.[] | select(.version == $pin and .installed == true) | .install_path]
-  | if length == 1 then .[0] else empty end
-' <<<"${installed}")"
 if [[ -z ${prefix} ]]; then
 	echo "clang-p2996@${version}: exact pinned installation unavailable or ambiguous" >&2
 	exit 1

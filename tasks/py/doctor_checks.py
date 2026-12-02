@@ -170,9 +170,9 @@ def _tool_os_list(spec: Any) -> list[str] | None:
     if isinstance(spec, dict):
         os_val = spec.get("os")
         if isinstance(os_val, list):
-            return [str(x).lower() for x in os_val]
+            return [str(x).lower().split("/")[0] for x in os_val]
         if isinstance(os_val, str):
-            return [os_val.lower()]
+            return [os_val.lower().split("/")[0]]
     return None
 
 

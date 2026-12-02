@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -209,4 +210,45 @@ def test_reflection_reports_a_missing_pin(tmp_path: Path) -> None:
     result = _run_probe(env, Path(env["HOME"]))
 
     assert result.returncode == 1
-    assert "no pin for this platform" in result.stderr
+    assert "no pin in" in result.stderr
+
+
+def test_reflection_skips_a_pin_whose_os_excludes_this_host(tmp_path: Path) -> None:
+    env, managed = _mise_fixture(tmp_path, config_file="config.container.toml")
+    config_dir = managed.parent
+    (config_dir / "config.toml").write_text(
+        f'[tools."{TOOL}"]\nversion = "{PIN}"\nos = ["windows/x64"]\n',
+        encoding="utf-8",
+    )
+    home = Path(env["HOME"])
+    exact = tmp_path / "native-exact"
+    _write_compiler(exact, 42)
+    _link(env, home, exact, PIN)
+
+    result = _run_probe(env, home)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"clang-p2996@{PIN}: reflection returned 42\n"
+
+
+def test_reflection_rejects_disagreeing_pins(tmp_path: Path) -> None:
+    env, managed = _mise_fixture(tmp_path)
+    (managed.parent / "config.container.toml").write_text(
+        f'[tools."{TOOL}"]\nversion = "{PIN}.2"\n', encoding="utf-8"
+    )
+
+    result = _run_probe(env, Path(env["HOME"]))
+
+    assert result.returncode == 1
+    assert "config.container.toml pins" in result.stderr
+
+
+def test_repo_pins_agree_across_config_files() -> None:
+    mise_dir = REPO / "unix" / "home" / ".config" / "mise"
+    pins = {
+        name: tomllib.loads((mise_dir / name).read_text(encoding="utf-8"))["tools"][
+            TOOL
+        ]["version"]
+        for name in ("config.toml", "config.container.toml")
+    }
+    assert set(pins.values()) == {PIN}, pins
