@@ -129,5 +129,7 @@ fi
 /usr/local/bin/mise bootstrap --from "$repo" --from-dir "$checkout" \
 	--config-dir unix/home/.config/mise --only dotfiles,tools,task --force-dotfiles --yes </dev/null
 [[ -L $config && $config -ef $target ]]
+# Trust the checkout once for agy, Codex and Claude Code, so pc never asks per folder.
+/usr/local/bin/mise -C "$HOME" run -q host:trust </dev/null
 /usr/local/bin/mise -C "$checkout" deps uv </dev/null
 REMOTE

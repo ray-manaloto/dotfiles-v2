@@ -268,6 +268,11 @@ from .pc_hub_schema import (
     PcHubTarget,
     PcHubValidationOutcome,
 )
+from .plugin_load_allowlist_schema import (
+    PluginLoadAllowlist,
+    PluginLoadAllowlistEntry,
+    PluginLoadHarness,
+)
 from .plugins_tracked_schema import PluginsTracked, TrackedPlugin
 from .plugins_update_schema import (
     PluginsUpdateErrorCode,
@@ -552,6 +557,9 @@ __all__ = [
     "PcHubTarget",
     "PcHubValidationOutcome",
     "Pin",
+    "PluginLoadAllowlist",
+    "PluginLoadAllowlistEntry",
+    "PluginLoadHarness",
     "PluginUpdateResult",
     "PluginsTracked",
     "PluginsUpdateErrorCode",
