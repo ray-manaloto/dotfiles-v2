@@ -1,8 +1,0 @@
-#:schema https://mise.jdx.dev/schema/mise.json
-# Staged in the clang-p2996 environment while the release is a draft. Locked
-# installs require promotion to config.toml and a generated three-platform lock
-# after the signed release is public.
-[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"]
-version = "21.20261103.0"
-workflow = "publish.yml@refs/heads/main"
-os = ["linux/x64", "linux/arm64", "macos/arm64"]
