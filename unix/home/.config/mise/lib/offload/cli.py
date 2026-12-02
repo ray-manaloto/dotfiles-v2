@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import cyclopts
 import orjson
@@ -142,7 +143,7 @@ def _execute_run(
     _setup_logging(state_root)
     active_runner = runner or core.default_offload_runner
     active_now = now or datetime.now(UTC)
-    effective_apply = apply or scheduled
+    effective_apply = apply
 
     try:
         loaded: OffloadPolicy = core.load_policy(policy)
@@ -219,7 +220,12 @@ def _execute_run(
             env=env,
         )
     except core.CredentialsMissingError as exc:
-        if scheduled:
+        fnox_failed = (
+            (os.environ if env is None else env)
+            .get("DOTFILES_OFFLOAD_FNOX_ERROR", "")
+            .startswith("fnox exited")
+        )
+        if scheduled and not fnox_failed:
             return _log_and_fail(
                 "offload.run",
                 "offload_run",
@@ -439,7 +445,18 @@ def _execute_verify(
     return 1 if has_failure else 0
 
 
-def _execute_quota(
+def _execute_quota(**kwargs: Any) -> int:
+    """Run the quota command; `--check` never exits non-zero on local I/O errors."""
+    try:
+        return _execute_quota_inner(**kwargs)
+    except OSError as exc:
+        if kwargs.get("check"):
+            sys.stdout.write(f"WARN  drive-quota (local error: {exc})\n")
+            return 0
+        raise
+
+
+def _execute_quota_inner(
     *,
     refresh: bool = False,
     check: bool = False,
@@ -559,7 +576,7 @@ def _execute_quota(
             else None,
             stderr_line=None if check else f"offload:quota: invalid credentials: {exc}",
         )
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         return _log_and_fail(
             "offload.quota",
             "offload_quota",

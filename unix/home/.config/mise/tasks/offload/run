@@ -2,7 +2,7 @@
 #MISE description="Plan or apply verified 3-stage cold-archive offload to Google Drive via rclone and age (dry-run by default)"
 #USAGE flag "--rule <id>" help="Filter to a single rule id from offload-policy.json"
 #USAGE flag "--apply" help="Encrypt (when age enabled), upload, verify checksums, and delete aged offload-rule files"
-#USAGE flag "--scheduled" help="Scheduled run: apply on Mac/pc fleet hosts only; skips non-fleet hosts, unprovisioned creds, or busy locks with exit 0"
+#USAGE flag "--scheduled" help="Scheduled run (pair with --apply): fleet hosts only; skips non-fleet hosts, unprovisioned creds, or busy locks with exit 0"
 #USAGE flag "--json" help="Emit schema-validated OffloadReportResponse JSON"
 #USAGE flag "--policy <path>" help="Policy file (default: ~/.config/mise/assets/offload-policy.json)"
 set -euo pipefail

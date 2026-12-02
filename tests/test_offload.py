@@ -15,6 +15,7 @@ import tomllib
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -404,6 +405,44 @@ def test_missing_credentials_skip_scheduled_and_fail_interactive(
     assert "docs/offload.md" in capsys.readouterr().err
 
 
+def test_scheduled_fnox_failure_is_not_a_green_skip(tmp_path: Path) -> None:
+    policy_path = _make_policy_file(tmp_path)
+    common: dict[str, Any] = {
+        "runner": FakeRunner(),
+        "home": tmp_path,
+        "state_root": tmp_path / "state",
+        "platform": "darwin",
+        "now": NOW,
+    }
+    argv = ["--apply", "--scheduled", "--policy", str(policy_path)]
+    rc_unprovisioned = cli.run_main(
+        argv, env={"DOTFILES_OFFLOAD_FNOX_ERROR": "fnox unavailable on PATH"}, **common
+    )
+    assert rc_unprovisioned == 0
+    rc_fnox_failed = cli.run_main(
+        argv, env={"DOTFILES_OFFLOAD_FNOX_ERROR": "fnox exited 1"}, **common
+    )
+    assert rc_fnox_failed == 2
+
+
+def test_scheduled_without_apply_is_dry_run(tmp_path: Path) -> None:
+    policy_path = _make_policy_file(tmp_path, mode="offload", min_age_days=1)
+    archive = _write_archive(tmp_path / "backups/a.tar.zst", b"x", age_days=5)
+    runner = FakeRunner()
+    rc = cli.run_main(
+        ["--scheduled", "--policy", str(policy_path)],
+        runner=runner,
+        env=_fake_env(),
+        home=tmp_path,
+        state_root=tmp_path / "state",
+        platform="darwin",
+        now=NOW,
+    )
+    assert rc == 0
+    assert archive.exists()
+    assert not any(c[:2] == ["rclone", "copyto"] for c in runner.calls)
+
+
 def test_empty_client_id_refused_and_never_falls_back(tmp_path: Path) -> None:
     env = _fake_env()
     env["RCLONE_GDRIVE_CLIENT_ID"] = "   "
@@ -787,6 +826,9 @@ def test_flock_busy_skips_scheduled_and_fails_interactive(
     ("used", "other", "expected_level"),
     [
         (100, 100, OffloadQuotaLevel.OK),  # 20%
+        (400, 390, OffloadQuotaLevel.OK),  # 79%
+        (500, 410, OffloadQuotaLevel.WARN),  # 91%
+        (500, 420, OffloadQuotaLevel.FAIL),  # 92% (fail threshold)
         (500, 300, OffloadQuotaLevel.WARN),  # 80%
         (600, 350, OffloadQuotaLevel.FAIL),  # 95%
     ],
@@ -1064,6 +1106,33 @@ def test_lsjson_rejects_dir_and_non_hex_sha256(tmp_path: Path) -> None:
     assert not ok_hex
     assert sha_hex is None
     assert note_hex == "rclone hashsum sha256 produced no digest"
+
+    def present_runner(argv: Sequence[str], timeout: float) -> tuple[int, str, str]:
+        del argv, timeout
+        return (
+            0,
+            json.dumps([{"Name": "x.tar.zst", "Hashes": {"sha256": "a" * 64}}]),
+            "",
+        )
+
+    ok_none, _, note_none = core.verify_remote_sha256(
+        present_runner,
+        conf,
+        "gdrive:Offload/mac/backups/x.tar.zst",
+        None,  # ty: ignore[invalid-argument-type]
+    )
+    assert not ok_none
+    assert "no expected digest" in (note_none or "")
+
+
+def test_ctime_change_is_detected_by_toctou_guard(tmp_path: Path) -> None:
+    f = _write_archive(tmp_path / "backups/c.tar.zst", b"data", age_days=5)
+    policy = core.load_policy(_make_policy_file(tmp_path, min_age_days=1))
+    (cand,) = core.plan_candidates(policy, OffloadHost.MAC, NOW, home=tmp_path)
+    assert core._check_candidate_unchanged(cand) is None
+    cand.ctime_ns -= 1
+    assert core._check_candidate_unchanged(cand) is not None
+    assert f.exists()
 
 
 def test_quota_check_warns_on_invalid_credentials(tmp_path: Path, capsys) -> None:
@@ -1550,6 +1619,7 @@ def test_age_failure_cleans_up_temp_and_manifest_hashes_differ(
     for flag in (
         "--drive-scope",
         "drive.file",
+        "--immutable",
         "--max-transfer",
         "--tpslimit",
     ):

@@ -183,7 +183,7 @@ hint = "Declare the workload in unix/home/.config/mise/assets/fleet-registry.jso
 [doctor.checks.drive-quota]
 description = "Warn-only, always passes: Google One pooled quota via offload:quota --check (skipped when unprovisioned, offline, or in repo scope)"
 run = "sh tasks/py/host_check.sh mise run offload:quota --check"
-timeout = "60s"
+timeout = "150s"
 hint = "Provision RCLONE_GDRIVE_* secrets per docs/offload.md or inspect `mise run offload:quota --refresh`. Details: `mise run doctor:explain drive-quota`."
 
 [doctor.checks.uv-env-integrity]

@@ -98,6 +98,7 @@ class Candidate:
         bytes_size: int,
         mtime_ns: int,
         inode: int,
+        ctime_ns: int,
         age_days: float,
         encrypt_with_age: bool,
     ) -> None:
@@ -108,6 +109,7 @@ class Candidate:
         self.bytes = bytes_size
         self.mtime_ns = mtime_ns
         self.inode = inode
+        self.ctime_ns = ctime_ns
         self.age_days = age_days
         self.encrypt_with_age = encrypt_with_age
 
@@ -471,6 +473,7 @@ def plan_candidates(
                     bytes_size=int(st.st_size),
                     mtime_ns=int(st.st_mtime_ns),
                     inode=int(st.st_ino),
+                    ctime_ns=int(st.st_ctime_ns),
                     age_days=age_days,
                     encrypt_with_age=encrypt_with_age,
                 )
@@ -534,7 +537,7 @@ def verify_remote_sha256(
     runner: Runner,
     conf_path: Path,
     remote_full: str,
-    expected_sha256: str | None,
+    expected_sha256: str,
 ) -> tuple[bool, str | None, str | None]:
     """Verify remote file hash via `rclone lsjson --stat --hash`, falling back to `rclone hashsum sha256 --download`.
 
@@ -598,7 +601,13 @@ def verify_remote_sha256(
             return False, None, "rclone hashsum sha256 produced no digest"
         remote_sha = matching_digests[0]
 
-    if expected_sha256 is not None and remote_sha != expected_sha256.lower():
+    if expected_sha256 is None:
+        return (
+            False,
+            remote_sha,
+            "no expected digest supplied; refusing to treat presence as verified",
+        )
+    if remote_sha != expected_sha256.lower():
         return (
             False,
             remote_sha,
@@ -679,6 +688,7 @@ def _upload_flags(policy: OffloadPolicy) -> list[str]:
     limits = policy.limits
     return [
         "--checksum",
+        "--immutable",
         "--drive-stop-on-upload-limit",
         "--max-transfer",
         limits.max_transfer,
@@ -705,6 +715,7 @@ def _check_candidate_unchanged(cand: Candidate) -> str | None:
         or int(cur.st_size) != cand.bytes
         or int(cur.st_mtime_ns) != cand.mtime_ns
         or int(cur.st_ino) != cand.inode
+        or int(cur.st_ctime_ns) != cand.ctime_ns
     ):
         return "TOCTOU check failed: source file changed after planning; keeping local copy"
     return None
@@ -1425,7 +1436,14 @@ def fetch_quota(
                             "level": _quota_level(q.used_percent, policy),
                         }
                     )
-        except OSError, orjson.JSONDecodeError, KeyError, TypeError, ValueError:
+        except (
+            OSError,
+            orjson.JSONDecodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ):
             pass
 
     client_id, client_secret, token = load_credentials(env)

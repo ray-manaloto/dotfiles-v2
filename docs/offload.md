@@ -34,7 +34,7 @@ enforces three strict stages per candidate file:
    against the expected local SHA-256 (falling back to `rclone hashsum sha256 --download` only if
    Drive omits `sha256`). Any missing file or checksum mismatch marks the file `failed` and **never
    deletes** the local copy.
-3. **Stage C (TOCTOU-Guarded Delete):** Delete occurs **only** when `--apply` (or `--scheduled`) is
+3. **Stage C (TOCTOU-Guarded Delete):** Delete occurs **only** when `--apply` is
    set, `mode == "offload"`, Stage B verified the remote hash, and `mtime` age is at least
    `min_age_days`:
    - Re-`lstat` the source file and confirm `(size, mtime_ns, inode)` matches Stage A.
@@ -48,6 +48,16 @@ written into an ephemeral `0700` temp directory (`0600` `rclone.conf`) that is d
 Empty or placeholder `client_id` values are refused; `rclone`'s shared `client_id` is never used.
 An exclusive `fcntl.flock` lock (`$XDG_STATE_HOME/dotfiles-v2/offload/run.lock`) prevents
 overlapping runs.
+
+## Accepted Risks (D28)
+
+- A Mac `offload` delete relies on one verified Google Drive copy; no second copy on `pc` is required.
+  The Drive copy then depends on the Google account and, for `.age` archives, on the age key.
+- The age private key is backed up in Doppler and the macOS Keychain only. There is no offline-backup
+  gate, so losing both makes every `.age` archive unrecoverable.
+- `restic` snapshots and `rclone-crypt` are deferred follow-ups; this tier is `rclone` copy plus verify.
+- Uploads use `rclone copyto --immutable`: a same-named remote object is never overwritten, so a
+  regenerated archive with a previously offloaded name fails closed instead of replacing the only copy.
 
 ## Commands
 
