@@ -22,6 +22,9 @@
     automerge: true,
     schedule: ["before 6am"],
   },
+  // Commits by this author do not count as manual edits: the renovate-relock-publish workflow commits the relocked mise.lock
+  // and sidecars to renovate/* branches as github-actions[bot], and Renovate must keep rebasing and updating them.
+  gitIgnoredAuthors: ["41898282+github-actions[bot]@users.noreply.github.com"],
   customManagers: [
     {
       customType: "regex",

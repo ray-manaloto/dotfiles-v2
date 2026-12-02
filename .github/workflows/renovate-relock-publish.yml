@@ -1,0 +1,194 @@
+# Publish the relocked lock files to a renovate/* branch (second half of renovate-relock.yml, which explains the split).
+#
+# A workflow_run workflow always loads from the default branch, so this file and the renovate-relock environment's App
+# key cannot be reached by pushing a renovate/* branch with an edited workflow. The triggering run's actor id is
+# GitHub-supplied and unforgeable and is the authenticated gate; the patch is published only when the branch's relock
+# workflow equals the default branch's copy, and then only through the path allowlist below. The environment
+# renovate-relock must restrict deployment branches to the default branch (not renovate/**): this job runs on it.
+#
+# Push token: the GitHub App in the environment (variable RENOVATE_RELOCK_APP_CLIENT_ID and secret
+# RENOVATE_RELOCK_APP_PRIVATE_KEY, contents: write only) so the push starts the pull_request checks. Without the App
+# the job falls back to GITHUB_TOKEN, which starts no workflow, and dispatches ci.yml on the branch for the new commit,
+# the same fallback openai-pr-autofix.yml uses.
+name: renovate-relock-publish
+
+on:
+  workflow_run:  # zizmor: ignore[dangerous-triggers] Loads the default branch; the branch only supplies an allowlisted patch.
+    workflows: [renovate-relock]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: renovate-relock-publish-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: Commit and push the relocked files
+    # 29139614 is the id of renovate[bot]; workflow_run.actor is whoever pushed the triggering commit, and an id cannot
+    # be spoofed the way a login can. A repository from a fork never qualifies.
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && (github.event.workflow_run.path == '.github/workflows/renovate-relock.yml'
+      || startsWith(github.event.workflow_run.path, '.github/workflows/renovate-relock.yml@'))
+      && github.event.workflow_run.actor.id == 29139614
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && startsWith(github.event.workflow_run.head_branch, 'renovate/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: renovate-relock
+    permissions:
+      contents: write  # fallback push with GITHUB_TOKEN when the App is not configured
+      actions: write  # read the relock artifact; dispatch ci.yml for a fallback GITHUB_TOKEN push
+    env:
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Download the patch, if the relock produced one
+        id: patch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # startsWith() in the job condition is case-insensitive and a ref may hold characters that break the API path.
+          if [[ ! "${BRANCH}" =~ ^renovate/[A-Za-z0-9._/-]+$ ]]; then
+            echo '::error::unexpected branch name'
+            exit 1
+          fi
+          found="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts" \
+            --jq '[.artifacts[] | select(.name == "relock-patch" and (.expired | not))] | length')"
+          if [[ "${found}" == '0' ]]; then
+            echo '::notice::The relock run uploaded no patch (lock files already consistent or relock skipped).'
+            echo 'present=false' >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          gh run download "${RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name relock-patch --dir "${RUNNER_TEMP}/patch"
+          echo 'present=true' >> "${GITHUB_OUTPUT}"
+
+      - name: Check out the relocked commit
+        if: ${{ steps.patch.outputs.present == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      # The relock job runs the workflow file of the pushed branch, so a branch that edits it (a Renovate bump of an action
+      # pin, or a writer) could emit any lock content. Publish only when the branch carries the default branch's copy of
+      # that file, so the unmodified relock procedure ran (the renovate[bot] actor id above is the authentication).
+      - name: Require the default-branch relock workflow
+        id: trusted
+        if: ${{ steps.patch.outputs.present == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          wf=.github/workflows/renovate-relock.yml
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' -f ref="${DEFAULT_BRANCH}" \
+            "repos/${GITHUB_REPOSITORY}/contents/${wf}" > "${RUNNER_TEMP}/default-relock.yml"
+          if cmp -s "${RUNNER_TEMP}/default-relock.yml" "${wf}"; then
+            echo 'same=true' >> "${GITHUB_OUTPUT}"
+          else
+            echo "::warning::${wf} on ${BRANCH} differs from ${DEFAULT_BRANCH}; not publishing."
+            echo "Not published: ${wf} on \`${BRANCH}\` differs from \`${DEFAULT_BRANCH}\`. Rebase the branch from the Renovate dashboard so it picks up the current workflow." >> "${GITHUB_STEP_SUMMARY}"
+            echo 'same=false' >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Accept only lock files
+        if: ${{ steps.trusted.outputs.same == 'true' }}
+        env:
+          PATCH: ${{ runner.temp }}/patch/relock.patch
+        run: |
+          set -euo pipefail
+          if [[ "$(wc -c < "${PATCH}")" -gt 5000000 ]]; then
+            echo '::error::the relock patch is larger than 5 MB'
+            exit 1
+          fi
+          # Allowlist, not denylist: only plain 100644 files, no renames, copies, mode changes or gitlinks.
+          # No `grep -q` on the right of a pipe: under pipefail its early exit SIGPIPEs the writer and hides the match.
+          bad_modes="$(grep -E '^((new|deleted) file mode|index [0-9a-f]+\.\.[0-9a-f]+ )' "${PATCH}" \
+            | grep -Ev '(^(new|deleted) file mode 100644$|^index [0-9a-f]+\.\.[0-9a-f]+( 100644)?$)' || true)"
+          if grep -Eq '^(old mode|new mode|rename |copy |similarity |Subproject commit)' "${PATCH}" || [[ -n "${bad_modes}" ]]; then
+            echo '::error::the relock patch changes a mode, a symlink, a gitlink or a path name'
+            exit 1
+          fi
+          git apply --check "${PATCH}"
+          # -z keeps the path whole (a space or tab in it must not hide the tail from the allowlist below).
+          git apply --numstat -z "${PATCH}" | tr '\0' '\n' | cut -f3- > "${RUNNER_TEMP}/paths.txt"
+          test -s "${RUNNER_TEMP}/paths.txt"
+          # One output line per patched file; a path with a newline in it would split into lines that each look valid.
+          files="$(git apply --numstat -z "${PATCH}" | tr -cd '\0' | wc -c)"
+          lines="$(wc -l < "${RUNNER_TEMP}/paths.txt")"
+          if [[ "${files//[[:space:]]/}" != "${lines//[[:space:]]/}" ]]; then
+            echo '::error::the relock patch has a path containing a newline'
+            exit 1
+          fi
+          if grep -Evq '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/(aube-lock\.yaml|package\.json|uv\.lock|pyproject\.toml))$' "${RUNNER_TEMP}/paths.txt"; then
+            echo '::error::the relock patch touches a path outside mise.lock and locks/:'
+            grep -Ev '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/(aube-lock\.yaml|package\.json|uv\.lock|pyproject\.toml))$' "${RUNNER_TEMP}/paths.txt"
+            exit 1
+          fi
+          cat "${RUNNER_TEMP}/paths.txt"
+
+      - name: Check App configuration
+        id: app-config
+        if: ${{ steps.trusted.outputs.same == 'true' }}
+        env:
+          APP_CLIENT_ID: ${{ vars.RENOVATE_RELOCK_APP_CLIENT_ID }}
+          APP_KEY: ${{ secrets.RENOVATE_RELOCK_APP_PRIVATE_KEY }}
+        run: |
+          if [[ -n "${APP_CLIENT_ID}" && -n "${APP_KEY}" ]]; then
+            echo 'present=yes' >> "${GITHUB_OUTPUT}"
+          elif [[ -n "${APP_CLIENT_ID}" || -n "${APP_KEY}" ]]; then
+            echo '::error::Configure both RENOVATE_RELOCK_APP_CLIENT_ID and RENOVATE_RELOCK_APP_PRIVATE_KEY.'
+            exit 1
+          else
+            echo '::notice::No relock App configured; pushing with GITHUB_TOKEN and dispatching CI.'
+          fi
+
+      - name: Mint a repository-scoped push token
+        id: app-token
+        if: ${{ steps.trusted.outputs.same == 'true' && steps.app-config.outputs.present == 'yes' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.RENOVATE_RELOCK_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_RELOCK_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Commit and push if the branch has not moved
+        if: ${{ steps.trusted.outputs.same == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          PATCH: ${{ runner.temp }}/patch/relock.patch
+        run: |
+          set -euo pipefail
+          tip="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" --jq .object.sha)"
+          if [[ "${tip}" != "${HEAD_SHA}" ]]; then
+            echo "::notice::${BRANCH} moved to ${tip}; the run for that push relocks it, so this one stops."
+            exit 0
+          fi
+          git -c core.hooksPath=/dev/null apply --index "${PATCH}"
+          git -c core.hooksPath=/dev/null \
+            -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m 'chore(deps): relock mise.lock and sidecars' -m "Relock-Of: ${HEAD_SHA}"
+          sha="$(git rev-parse HEAD)"
+          url="https://github.com/${GITHUB_REPOSITORY}.git"
+          # The lease makes the push atomic with the tip check above: if the branch moved or was rewound to an ancestor in
+          # between, the push is rejected instead of restoring commits Renovate removed. The commit descends from HEAD_SHA.
+          GH_TOKEN="${APP_TOKEN:-${GH_TOKEN}}" git -c core.hooksPath=/dev/null -c credential.helper= \
+            -c 'credential.helper=!gh auth git-credential' \
+            push --force-with-lease="refs/heads/${BRANCH}:${HEAD_SHA}" "${url}" "HEAD:refs/heads/${BRANCH}"
+          echo "Pushed ${sha} to ${BRANCH}."
+          if [[ -z "${APP_TOKEN}" ]]; then
+            # A GITHUB_TOKEN push starts no workflow; run CI for the new commit explicitly.
+            gh workflow run ci.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}" -f "expected_sha=${sha}"
+          fi
