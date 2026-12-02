@@ -22,7 +22,7 @@ def matches_debugger_profile($profile):
 def matches_debugger_runtime($profile):
   (.Privileged == false)
   and ((.CapAdd | type) == "array")
-  and ((.CapAdd | sort) == ["CAP_PERFMON", "CAP_SYS_PTRACE"])
+  and ((.CapAdd | map(ltrimstr("CAP_")) | sort) == ["PERFMON", "SYS_PTRACE"])
   and (
     .CapDrop == null
     or ((.CapDrop | type) == "array" and (.CapDrop | length) == 0)

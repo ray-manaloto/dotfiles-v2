@@ -501,3 +501,35 @@ def test_host_with_unsafe_characters_is_rejected(rig: Rig) -> None:
     assert r.returncode == 1, _combined(r)
     assert "invalid ssh host" in r.stderr
     assert not (rig.dir / "exec-pc").exists()
+
+
+@pytest.mark.parametrize(
+    "caps", [["SYS_PTRACE", "PERFMON"], ["CAP_PERFMON", "CAP_SYS_PTRACE"]]
+)
+def test_runtime_predicate_accepts_prefixed_and_bare_capability_names(
+    caps: list[str],
+) -> None:
+    profile = REPO / "docker/ubuntu/seccomp.json"
+    hostconfig = {
+        "Privileged": False,
+        "CapAdd": caps,
+        "CapDrop": None,
+        "SecurityOpt": ["seccomp=" + profile.read_text()],
+    }
+    out = subprocess.run(
+        [
+            "jq",
+            "-L",
+            str(REPO / "docker/ubuntu"),
+            "-r",
+            "--slurpfile",
+            "profile",
+            str(profile),
+            'include "debugger-profile"; matches_debugger_runtime($profile)',
+        ],
+        input=json.dumps(hostconfig),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip() == "true"
