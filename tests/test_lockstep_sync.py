@@ -133,8 +133,10 @@ class Env:
         plugins = self.root / "unix/home/.config/mise/lib/reviewer_plugins.py"
         plugins.parent.mkdir(parents=True)
         plugins.write_text(
-            "import os, pathlib\npathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n"
-            "if __name__ != '__main__':  # plugin parity loads the real helpers from --root\n"
+            "import os, pathlib\n"
+            "if __name__ == '__main__':\n"
+            "    pathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n"
+            "else:  # plugin parity loads the real helpers from --root\n"
             f"    exec(compile(open({str(REAL_LIB)!r}).read(), {str(REAL_LIB)!r}, 'exec'))\n",
             encoding="utf-8",
         )

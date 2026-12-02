@@ -43,6 +43,9 @@ from dotfiles_py.generated import (
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
 
+# Remote Codex catalogs the unfiltered `codex plugin list` omits (mirrors reviewer_plugins.CODEX_REMOTE_MARKETPLACES).
+CODEX_REMOTE_MARKETPLACES = ("openai-curated-remote",)
+
 type CommandRunner = Callable[
     [list[str], float, dict[str, str] | None], tuple[int, str, str]
 ]
@@ -1101,58 +1104,57 @@ def _probe_harnesses(
     cx_plugins: list[HarnessPluginEntry] = []
     cx_mcps: list[HarnessMcpEntry] = []
     if cx_installed:
-        rc_cxp, out_cxp, err_cxp = run_target(
-            ["codex", "plugin", "list", "--json"], 15.0
-        )
-        if rc_cxp != 0:
-            _record_probe_failure(
-                errors, "codex plugin list --json", rc_cxp, err_cxp or out_cxp
-            )
-        else:
+        # The unfiltered list omits the remote catalogs, so read each of those by name too.
+        cx_lists: list[dict] = []
+        for mp_args in ([], *(["-m", mp] for mp in CODEX_REMOTE_MARKETPLACES)):
+            cx_cmd = ["codex", "plugin", "list", *mp_args, "--json"]
+            cx_label = " ".join(cx_cmd)
+            rc_cxp, out_cxp, err_cxp = run_target(cx_cmd, 15.0)
+            if rc_cxp != 0:
+                _record_probe_failure(errors, cx_label, rc_cxp, err_cxp or out_cxp)
+                continue
             cxp_parsed = _parse_json_output(out_cxp)
             if not isinstance(cxp_parsed, dict):
-                _record_probe_failure(
-                    errors, "codex plugin list --json", rc_cxp, "expected JSON object"
+                _record_probe_failure(errors, cx_label, rc_cxp, "expected JSON object")
+                continue
+            cx_lists.append(cxp_parsed)
+        cx_seen: set[str] = set()
+        for cxp_parsed in cx_lists:
+            for p in cxp_parsed.get("installed") or []:
+                if not isinstance(p, dict):
+                    continue
+                pid = str(p.get("pluginId") or p.get("name") or "").strip()
+                if not pid or pid in cx_seen:
+                    continue
+                cx_seen.add(pid)
+                src = p.get("source")
+                install_path = (
+                    str(src["path"])
+                    if isinstance(src, dict) and src.get("path") is not None
+                    else None
                 )
-            else:
-                for p in cxp_parsed.get("installed") or []:
-                    if not isinstance(p, dict):
-                        continue
-                    pid = str(p.get("pluginId") or p.get("name") or "").strip()
-                    if not pid:
-                        continue
-                    src = p.get("source")
-                    install_path = (
-                        str(src["path"])
-                        if isinstance(src, dict) and src.get("path") is not None
-                        else None
+                cx_plugins.append(
+                    HarnessPluginEntry(
+                        id=pid,
+                        name=(str(p["name"]) if p.get("name") is not None else None),
+                        version=(
+                            str(p["version"]) if p.get("version") is not None else None
+                        ),
+                        marketplace=(
+                            str(p["marketplaceName"])
+                            if p.get("marketplaceName") is not None
+                            else None
+                        ),
+                        enabled=bool(p.get("enabled", False)),
+                        installed=(
+                            bool(p["installed"])
+                            if isinstance(p.get("installed"), bool)
+                            else None
+                        ),
+                        install_path=install_path,
                     )
-                    cx_plugins.append(
-                        HarnessPluginEntry(
-                            id=pid,
-                            name=(
-                                str(p["name"]) if p.get("name") is not None else None
-                            ),
-                            version=(
-                                str(p["version"])
-                                if p.get("version") is not None
-                                else None
-                            ),
-                            marketplace=(
-                                str(p["marketplaceName"])
-                                if p.get("marketplaceName") is not None
-                                else None
-                            ),
-                            enabled=bool(p.get("enabled", False)),
-                            installed=(
-                                bool(p["installed"])
-                                if isinstance(p.get("installed"), bool)
-                                else None
-                            ),
-                            install_path=install_path,
-                        )
-                    )
-                cx_plugins.sort(key=lambda e: (e.id, e.version or ""))
+                )
+        cx_plugins.sort(key=lambda e: (e.id, e.version or ""))
 
         rc_cxm, out_cxm, err_cxm = run_target(["codex", "mcp", "list", "--json"], 15.0)
         if rc_cxm != 0:

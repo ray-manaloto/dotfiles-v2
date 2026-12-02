@@ -185,3 +185,36 @@ def test_malformed_inventory_entries_are_input_errors(tmp_path: Path) -> None:
         check=False,
     )
     assert done.returncode == 1 and "cannot read inputs" in done.stdout
+
+
+def test_inventory_errors_are_input_errors(tmp_path: Path) -> None:
+    """Probe errors (response- or target-level) make the inventory untrustworthy: fail closed."""
+    for doc in (
+        {"inventories": [_inv("host", [])], "errors": [{"message": "probe failed"}]},
+        {
+            "inventories": [
+                {
+                    **_inv("host", []),
+                    "errors": [{"message": "codex catalog unreadable"}],
+                }
+            ]
+        },
+    ):
+        inv = tmp_path / "inv.json"
+        inv.write_text(json.dumps(doc), encoding="utf-8")
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(SCRIPT),
+                "--root",
+                str(ROOT),
+                "--inventory-file",
+                str(inv),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 1 and "env:inventory reported errors" in done.stdout

@@ -99,6 +99,19 @@ def drift(manifest: dict, lib, inventories: list[dict]) -> list[str]:
     return lines
 
 
+def checked_inventories(doc: dict) -> list[dict]:
+    """The inventories of one env:inventory response; probe errors make the data untrustworthy."""
+    bad = [str(e.get("message") or e)[:120] for e in doc.get("errors") or []]
+    for inv in doc["inventories"]:
+        bad += [
+            f"{inv.get('target')}: {str(e.get('message') or e)[:120]}"
+            for e in inv.get("errors") or []
+        ]
+    if bad:
+        raise ValueError("env:inventory reported errors: " + "; ".join(bad[:5]))
+    return doc["inventories"]
+
+
 def _inventory(root: Path, target: str) -> list[dict]:
     proc = subprocess.run(
         ["mise", "-C", str(root), "run", "env:inventory", "--target", target, "--json"],
@@ -110,7 +123,7 @@ def _inventory(root: Path, target: str) -> list[dict]:
     )
     if proc.returncode != 0:
         raise ValueError(f"env:inventory --target {target} exited {proc.returncode}")
-    return json.loads(proc.stdout)["inventories"]
+    return checked_inventories(json.loads(proc.stdout))
 
 
 def collect(root: Path) -> list[dict]:
@@ -133,7 +146,9 @@ def main(argv: list[str] | None = None) -> int:
             args.root / "unix/home/.config/mise/assets/reviewer-plugins.json"
         )
         inventories = (
-            json.loads(args.inventory_file.read_text(encoding="utf-8"))["inventories"]
+            checked_inventories(
+                json.loads(args.inventory_file.read_text(encoding="utf-8"))
+            )
             if args.inventory_file
             else collect(args.root)
         )

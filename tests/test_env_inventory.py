@@ -207,6 +207,31 @@ def _fake_runner_factory(
         if exe == "codex":
             if "--version" in tool_cmd:
                 return 0, "codex-cli 0.172.0\n", ""
+            if tool_cmd[1:6] == [
+                "plugin",
+                "list",
+                "-m",
+                "openai-curated-remote",
+                "--json",
+            ]:
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "installed": [
+                                {
+                                    "pluginId": "coderabbit@openai-curated-remote",
+                                    "name": "coderabbit",
+                                    "marketplaceName": "openai-curated-remote",
+                                    "version": "1.0.0",
+                                    "installed": True,
+                                    "enabled": True,
+                                }
+                            ]
+                        }
+                    ),
+                    "",
+                )
             if tool_cmd[1:4] == ["plugin", "list", "--json"]:
                 return (
                     0,
@@ -983,3 +1008,38 @@ def test_pc_host_target_probes_the_machine_over_ssh_and_fails_closed(
             assert inv.harnesses.agy.plugins
         else:
             assert any(e.code.value == "ERR_TARGET_UNREACHABLE" for e in inv.errors)
+
+
+def test_codex_remote_catalog_plugins_are_inventoried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+
+    def run(failing: set[str]):
+        runner, _ = _fake_runner_factory(
+            home_dir=fake_home, alive_targets={"host"}, failing_cmds=failing
+        )
+        ctx = build_privacy_context(
+            ssh_host="pc",
+            runner=runner,
+            extra_homes=[str(fake_home)],
+            extra_users=["alice"],
+        )
+        resp = collect_inventory(
+            requested_target="host",
+            write_repo=False,
+            repo_root=tmp_path / "repo",
+            state_dir=tmp_path / "state",
+            runner=runner,
+            privacy_ctx=ctx,
+        )
+        return resp.inventories[0]
+
+    inv = run(set())
+    ids = {p.id for p in inv.harnesses.codex.plugins}
+    assert "coderabbit@openai-curated-remote" in ids
+    assert "documents@openai-primary-runtime" in ids
+    broken = run({"codex plugin list -m openai-curated-remote --json"})
+    assert any("openai-curated-remote" in e.message for e in broken.errors)
