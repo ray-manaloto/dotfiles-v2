@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -73,6 +74,9 @@ def _fake_runner_factory(
         for pat in corrupt:
             if pat in cmd_str:
                 return 0, "{not-valid-json", ""
+
+        if exe == "true":
+            return 0, "", ""
 
         if exe == "uname":
             if prefix_home == "/home/dev":
@@ -267,6 +271,12 @@ def _fake_runner_factory(
             return ssh_host_reply
         if argv[:2] == ["scutil", "--get"]:
             return 0, "Alice-MacBook-Pro\n", ""
+
+        # The pc machine itself over ssh (`pc-host` target): remote string is a shlex-joined login-shell exec.
+        if argv[:1] == ["ssh"] and "BatchMode=yes" in argv:
+            if "pc-host" not in alive:
+                return 255, "", "ssh: connect to host pc: no route"
+            return _harness_and_mise(shlex.split(argv[-1])[4:], "/home/dev")
 
         # PC or MAC docker commands
         if "docker" in argv:
@@ -947,3 +957,29 @@ def test_parallel_container_up_and_env_doctor_and_buildx_flags() -> None:
         "[[ ${fail_count} -eq 0 ]]",
     ):
         assert required in env_doctor, f"Missing {required!r} in tasks/env/doctor"
+
+
+def test_pc_host_target_probes_the_machine_over_ssh_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+    for alive, reachable in (({"pc-host"}, True), (set(), False)):
+        runner, invoked = _fake_runner_factory(home_dir=fake_home, alive_targets=alive)
+        resp = collect_inventory(
+            requested_target="pc-host",
+            repo_root=tmp_path,
+            state_dir=tmp_path / f"state-{reachable}",
+            runner=runner,
+        )
+        inv = resp.inventories[0]
+        assert inv.target.value == "pc-host"
+        assert inv.reachable is reachable
+        assert any(
+            a[:1] == ["ssh"] and "BatchMode=yes" in a and "-n" in a for a in invoked
+        )
+        if reachable:
+            assert inv.harnesses.agy.plugins
+        else:
+            assert any(e.code.value == "ERR_TARGET_UNREACHABLE" for e in inv.errors)

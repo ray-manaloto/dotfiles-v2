@@ -27,7 +27,7 @@ import json, pathlib
 m = json.loads(pathlib.Path(REPO_MANIFEST).read_text())
 def h(ids): return {"installed": True, "plugins": [{"id": i, "version": "1"} for i in ids]}
 hs = {"claude": h(m["claude"]["plugins"]), "codex": h(m["codex"]["plugins"]), "agy": h(m["agy"]["plugins"])}
-print(json.dumps({"inventories": [{"target": t, "reachable": True, "harnesses": hs} for t in ("host", "vm", "mac", "pc")]}))
+print(json.dumps({"inventories": [{"target": t, "reachable": True, "harnesses": hs} for t in ("host", "vm", "mac", "pc", "pc-host")]}))
 """.replace(
     "REPO_MANIFEST",
     repr(
@@ -887,3 +887,10 @@ def test_plugin_drift_after_a_clean_sync_fails_the_receipt(lk: Env) -> None:
     assert receipt["status"] == "failed"
     assert receipt["error"].startswith("plugin parity drift:")
     assert {r["status"] for r in receipt["targets"].values()} == {"ok"}
+
+
+def test_parity_failure_is_printed_with_the_log_path(lk: Env) -> None:
+    (lk.fake / "parity-drift").write_text("")
+    proc = lk.run("run")
+    assert "sync:all: ERROR plugin parity drift:" in proc.stdout
+    assert "plugin-parity.log" in proc.stdout

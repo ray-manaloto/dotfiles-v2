@@ -6,6 +6,7 @@ import getpass
 import os
 import platform
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -946,6 +947,21 @@ def _probe_version_cmd(
     return bool(ver), ver
 
 
+def _pc_host_argv(ssh_host: str, cmd: list[str]) -> list[str]:
+    """`ssh <alias> bash -lc 'exec "$@"' bash <cmd>` so the login PATH finds the harness CLIs."""
+    remote = shlex.join(["bash", "-lc", 'exec "$@"', "bash", *cmd])
+    return [
+        "ssh",
+        "-n",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        ssh_host,
+        remote,
+    ]
+
+
 def _probe_harnesses(
     target: InventoryTargetKind,
     run_target: Callable[[list[str], float], tuple[int, str, str]],
@@ -1384,6 +1400,50 @@ def _collect_target_inventory_with_discovered(
                         else InventoryReturnCode.RET_SKIPPED
                     ),
                     message=f"{target.value} container unreachable",
+                )
+            )
+
+    elif target is InventoryTargetKind.PC_HOST:
+        # The pc machine itself (not its container), probed over `ssh <alias>` like the guests.
+        rc_ph, _, err_ph = active_runner(_pc_host_argv(ssh_host, ["true"]), 10.0, None)
+        if rc_ph == 0:
+            reachable = True
+
+            def run_pc_host(cmd: list[str], timeout: float) -> tuple[int, str, str]:
+                return active_runner(_pc_host_argv(ssh_host, cmd), timeout, None)
+
+            rc_home, out_home, _ = run_pc_host(["printenv", "HOME"], 10.0)
+            target_home = out_home.strip() if rc_home == 0 and out_home.strip() else ""
+            if target_home:
+                extra_homes.append(target_home)
+                extra_users.append(Path(target_home).name)
+            os_name = "linux"
+            rc_un, out_un, _ = run_pc_host(["uname", "-m"], 10.0)
+            if rc_un == 0 and out_un.strip():
+                arch = _normalize_container_arch(out_un.strip())
+            mise_inv = _probe_mise(run_pc_host, target_home, errors)
+            harnesses = _probe_harnesses(target, run_pc_host, target_home, errors)
+            returns.append(
+                InventoryReturnEntry(
+                    code=(
+                        InventoryReturnCode.RET_PARTIAL
+                        if errors
+                        else InventoryReturnCode.RET_OK
+                    ),
+                    message="collected pc-host inventory",
+                )
+            )
+        else:
+            errors.append(
+                InventoryErrorEntry(
+                    code=InventoryErrorCode.ERR_TARGET_UNREACHABLE,
+                    message=f"pc host unreachable over ssh: {err_ph.strip()[:200] or 'no route'}",
+                )
+            )
+            returns.append(
+                InventoryReturnEntry(
+                    code=InventoryReturnCode.RET_SKIPPED,
+                    message="pc-host unreachable",
                 )
             )
 

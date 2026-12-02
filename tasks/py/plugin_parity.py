@@ -24,8 +24,15 @@ TARGET_HOSTS = {
     "vm": {"os": "macos", "arch": "arm64", "env": "vm"},
     "mac": {"os": "linux", "arch": "arm64", "env": "container"},
     "pc": {"os": "linux", "arch": "amd64", "env": "container"},
+    "pc-host": {"os": "linux", "arch": "amd64", "env": "host"},
 }
-LABELS = {"host": "mac-host", "vm": "vm", "mac": "ctr-mac", "pc": "ctr-pc"}
+LABELS = {
+    "host": "mac-host",
+    "vm": "vm",
+    "mac": "ctr-mac",
+    "pc": "ctr-pc",
+    "pc-host": "pc-host",
+}
 
 
 REPO = Path(__file__).resolve().parents[2]  # the checkout this script runs from
@@ -93,9 +100,9 @@ def drift(manifest: dict, lib, inventories: list[dict]) -> list[str]:
     return lines
 
 
-def collect(root: Path) -> list[dict]:
+def _inventory(root: Path, target: str) -> list[dict]:
     proc = subprocess.run(
-        ["mise", "-C", str(root), "run", "env:inventory", "--target", "all", "--json"],
+        ["mise", "-C", str(root), "run", "env:inventory", "--target", target, "--json"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -103,8 +110,15 @@ def collect(root: Path) -> list[dict]:
         check=False,
     )
     if proc.returncode != 0:
-        raise ValueError(f"env:inventory exited {proc.returncode}")
+        raise ValueError(f"env:inventory --target {target} exited {proc.returncode}")
     return json.loads(proc.stdout)["inventories"]
+
+
+def collect(root: Path) -> list[dict]:
+    """The four standard inventory targets plus the pc machine itself (`pc-host`, over ssh)."""
+    by_target = {i["target"]: i for i in _inventory(root, "all")}
+    by_target.update({i["target"]: i for i in _inventory(root, "pc-host")})
+    return list(by_target.values())
 
 
 def main(argv: list[str] | None = None) -> int:

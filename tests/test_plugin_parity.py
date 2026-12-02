@@ -52,6 +52,7 @@ def _fleet(**over: Sequence[tuple[str, str | None]]) -> list[dict]:
         "vm": [("egm", "0.2.0"), ("macos-only", "1")],
         "mac": [("egm", "0.2.0")],
         "pc": [("egm", "0.2.0")],
+        "pc-host": [("egm", "0.2.0")],
     }
     base.update(over)
     return [_inv(t, p) for t, p in base.items()]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Collect sanitized schema-first native environment inventory for host, pc, mac, vm, or all"
-#USAGE flag "--target <target>" default="host" help="Target environment: host, pc, mac, vm, or all"
+#USAGE flag "--target <target>" default="host" help="Target environment: host, pc, mac, vm, all, or pc-host (the pc machine over ssh; not part of all)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
 #USAGE flag "--tag <tag>" default="dotfiles-v2:dev" help="Docker image tag for container inspection"
 #USAGE flag "--write-repo" help="Write sanitized inventory/latest.<target>.json and append history.jsonl"

@@ -81,6 +81,7 @@ PIN_SOURCES = (
 )
 HERE = Path(__file__).resolve()
 PARITY = HERE.parent / "plugin_parity.py"
+PARITY_TIMEOUT_S = 1500  # two env:inventory collections of up to 600 s each, plus slack
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -469,6 +470,10 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
     out.write(
         f"sync:all: {receipt['status'].upper()} sha={receipt['sha'][:12]} run={receipt['run_id']}\n"
     )
+    if receipt.get("error"):
+        out.write(f"sync:all: ERROR {receipt['error']}\n")
+        if run_dir is not None and (run_dir / "plugin-parity.log").exists():
+            out.write(f"sync:all: full parity log: {run_dir / 'plugin-parity.log'}\n")
     if receipt["status"] == "synced-unverified":
         out.write(
             f"sync:all: WARNING main moved to {receipt['synced_sha'][:12]} during the run; targets may run it "
@@ -606,17 +611,25 @@ def cmd_run(args: argparse.Namespace) -> int:
         r["status"] == "ok" for r in ordered.values()
     ):
         # Every target synced to the latest plugins; they must now agree with the Mac host.
-        parity = subprocess.run(
-            [sys.executable, "-I", "-B", str(PARITY), "--root", str(root)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        (run_dir / "plugin-parity.log").write_text(parity.stdout, encoding="utf-8")
-        if parity.returncode != 0:
+        try:
+            parity = subprocess.run(
+                [sys.executable, "-I", "-B", str(PARITY), "--root", str(root)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=PARITY_TIMEOUT_S,
+                check=False,
+            )
+            parity_out, parity_rc = parity.stdout, parity.returncode
+        except subprocess.TimeoutExpired:
+            parity_out, parity_rc = (
+                f"plugin parity timed out after {PARITY_TIMEOUT_S}s\n",
+                1,
+            )
+        (run_dir / "plugin-parity.log").write_text(parity_out, encoding="utf-8")
+        if parity_rc != 0:
             parity_error = "plugin parity drift: " + "; ".join(
-                parity.stdout.strip().splitlines()[:8]
+                parity_out.strip().splitlines()[:8]
             )
     receipt = make_receipt(
         run_id,

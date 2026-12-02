@@ -215,6 +215,8 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
 - **Plugins stay on latest:** every sync reinstalls each declared agy plugin (nothing is pinned). After an all-target run
   with every target `ok`, `tasks/py/plugin_parity.py` compares the claude, codex and agy `env:inventory` plugin sets: a
   declared plugin missing on a target, an uninventoried target, or a version different from the Mac host's fails the receipt.
+  The targets are the Mac host, the vm, both containers and the pc machine itself (`env:inventory --target pc-host`, over
+  `ssh pc`; unreachable fails closed). A failure prints the error and the `plugin-parity.log` path in the sync summary.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
   syncs (the running one plus one against the latest `main`). It runs under `mise run gate:slot --label lockstep-sync --`
