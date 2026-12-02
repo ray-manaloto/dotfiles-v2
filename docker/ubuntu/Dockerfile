@@ -196,8 +196,66 @@ RUN export HOME=/tmp/cuda-home MISE_CONFIG_DIR=/tmp MISE_TRUSTED_CONFIG_PATHS=/t
     && cp -R "$runtime/include" "$dest/" && cp -R "$compiler/include/." "$dest/include/" \
     && cp "$compiler/LICENSE" "$dest/LICENSE.nvcc" && cp "$runtime/LICENSE" "$dest/LICENSE.cudart"
 
+# OpenMP GPU offload runtimes for the pc-cuda target. No package manager ships an NVPTX device runtime for
+# LLVM 23 and the release tarball omits libomptarget/libLLVMOffload/libomptarget-nvptx.bc, so build only the
+# runtimes (the Gentoo/Rust-bootstrap/Spack pattern) from the matching llvm-project source with the tarball's own
+# clang: pass 1 builds the host side (libomp, libomptarget, libLLVMOffload, CUDA plugin), pass 2 builds the
+# nvptx64 device runtime (libomptarget-nvptx.bc). The unfiltered tarball is extracted at /usr/lib/llvm-23 (the
+# final path, so rpaths match) and discarded; only the installed runtimes and the two linker wrappers the
+# trimmed tarball excludes land in /offload-out. The CUDA plugin dlopens libcuda at run time, so building needs
+# no CUDA toolkit or GPU. Version, asset and tarball sha256 come from the llvm-tarball provenance marker, so
+# only LLVM_SRC_SHA256 (the llvm-project-<ver>.src.tar.xz GitHub release asset digest) needs bumping with LLVM_VER.
+FROM llvm-tarball AS offload-runtimes
+ARG TARGETARCH
+ARG LLVM_SRC_SHA256=dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN [ "${TARGETARCH}" = amd64 ] || { echo "offload-runtimes: pc-cuda is amd64-only" >&2; exit 1; }
+# hadolint ignore=DL3008
+RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-llvm-${TARGETARCH},target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+    && apt-get update -o Acquire::Retries=5 \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
+        cmake ninja-build g++ libc6-dev python3 xz-utils zlib1g-dev libzstd-dev libxml2-dev \
+    && rm -rf /var/lib/apt/lists/*
+# hadolint ignore=SC2086
+RUN prov=/out/usr/lib/llvm-23/.dotfiles-llvm-tarball \
+    && ver="$(sed -n 's/^version=//p' "${prov}")" asset="$(sed -n 's/^asset=//p' "${prov}")" sha="$(sed -n 's/^sha256=//p' "${prov}")" \
+    && curl -fsSLo /tmp/llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-${ver}/${asset}" \
+    && echo "${sha}  /tmp/llvm.tar.zst" | sha256sum -c - \
+    && curl -fsSLo /tmp/src.tar.xz "https://github.com/llvm/llvm-project/releases/download/llvmorg-${ver}/llvm-project-${ver}.src.tar.xz" \
+    && echo "${LLVM_SRC_SHA256}  /tmp/src.tar.xz" | sha256sum -c - \
+    && mkdir -p /usr/lib/llvm-23 /src \
+    && zstd -dc --long=30 /tmp/llvm.tar.zst | tar -C /usr/lib/llvm-23 --strip-components=1 -xf - \
+    && tar -C /src --strip-components=1 -xJf /tmp/src.tar.xz \
+    && rm -f /tmp/llvm.tar.zst /tmp/src.tar.xz \
+    && common="-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/lib/llvm-23/bin/clang -DCMAKE_CXX_COMPILER=/usr/lib/llvm-23/bin/clang++ \
+        -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm -DClang_DIR=/usr/lib/llvm-23/lib/cmake/clang -DCMAKE_INSTALL_PREFIX=/usr/lib/llvm-23 \
+        -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON -DLLVM_INCLUDE_TESTS=OFF -DLLVM_ENABLE_ASSERTIONS=OFF" \
+    && cmake -S /src/runtimes -B /tmp/b-host ${common} -DLLVM_ENABLE_RUNTIMES="openmp;offload" -DLIBOMPTARGET_PLUGINS_TO_BUILD="host;cuda" \
+    && cmake --build /tmp/b-host \
+    && DESTDIR=/offload-out cmake --install /tmp/b-host \
+    && cmake -S /src/runtimes -B /tmp/b-dev ${common} -DLLVM_ENABLE_RUNTIMES=openmp -DLLVM_DEFAULT_TARGET_TRIPLE=nvptx64-nvidia-cuda \
+    && cmake --build /tmp/b-dev \
+    && DESTDIR=/offload-out cmake --install /tmp/b-dev \
+    && for w in clang-linker-wrapper clang-nvlink-wrapper; do install -D "/usr/lib/llvm-23/bin/${w}" "/offload-out/usr/lib/llvm-23/bin/${w}"; done \
+    && for f in lib/x86_64-unknown-linux-gnu/libomptarget.so.23.1 lib/x86_64-unknown-linux-gnu/libomp.so lib/nvptx64-nvidia-cuda/libomptarget-nvptx.bc bin/clang-linker-wrapper bin/clang-nvlink-wrapper; do \
+        test -s "/offload-out/usr/lib/llvm-23/${f}" || { echo "offload-runtimes: missing ${f}" >&2; exit 1; }; \
+    done \
+    && rm -rf /usr/lib/llvm-23 /src /tmp/b-host /tmp/b-dev
+
 FROM development AS pc-cuda
 LABEL io.dotfiles-v2.cuda="true"
 COPY --from=cuda-extract --chown=0:0 /tmp/cuda-12.9 /opt/cuda-12.9
+COPY --from=offload-runtimes --chown=0:0 /offload-out/ /
+# Same unresolved-library guard as the trimmed tarball, over the ELF files the offload stage added (ldconfig needs root).
+USER 0:0
+RUN ldconfig \
+    && d=/usr/lib/llvm-23 \
+    && for f in "${d}/bin/clang-linker-wrapper" "${d}/bin/clang-nvlink-wrapper" "${d}"/lib/x86_64-unknown-linux-gnu/{libomp.so,libomptarget.so.23.1,libLLVMOffload.so.23.1,libompd.so,libarcher.so}; do \
+        out="$(ldd "${f}" 2>&1)" || { echo "ldd failed on ${f}: ${out}" >&2; exit 1; }; \
+        case "${out}" in *'not found'*) echo "unresolved shared libraries in the offload runtimes:" >&2; echo "${f}: ${out}" >&2; exit 1 ;; esac; \
+    done
+USER 1000:1000
 
 FROM development AS standard

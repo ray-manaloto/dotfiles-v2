@@ -28,7 +28,7 @@
   customManagers: [
     {
       customType: "regex",
-      description: "Tracks LLVM_VER in the Dockerfile llvm-tarball stage (23.x only); the PR is not automerged because the per-arch sha256 ARGs must be updated by hand",
+      description: "Tracks LLVM_VER in the Dockerfile llvm-tarball stage (23.x only); the PR is not automerged because the per-arch sha256 ARGs and LLVM_SRC_SHA256 must be updated by hand",
       managerFilePatterns: ["/^docker\\/ubuntu\\/Dockerfile$/"],
       datasourceTemplate: "github-releases",
       depNameTemplate: "llvm",
@@ -191,7 +191,7 @@
   ],
   packageRules: [
     {
-      description: "LLVM tarball bumps need the LLVM_SHA256_* ARGs edited by hand: open the PR, never group or automerge it",
+      description: "LLVM tarball bumps need the LLVM_SHA256_* and LLVM_SRC_SHA256 ARGs edited by hand: open the PR, never group or automerge it",
       matchDepNames: ["llvm"],
       groupName: null,
       automerge: false,
