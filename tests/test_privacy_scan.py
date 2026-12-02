@@ -49,7 +49,10 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     assert f"{name}:2 holds a private path" in given.stderr
     assert scan().returncode == 0
     git("add", "--", name)
+    path.write_text("clean working copy")
+    assert scan(usage_file=f"'{name}'").returncode == 1
     path.unlink()
+    assert scan(usage_file=f"'{name}'").returncode == 1
     assert scan().returncode == 1
     git("commit", "-qm", f"fixture {pattern}")
     assert scan(usage_outgoing="true").returncode == 1

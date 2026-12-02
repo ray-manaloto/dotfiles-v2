@@ -82,22 +82,26 @@ def privacy_scan(pattern_text: str, files: str, *, outgoing: bool) -> None:
                 ).rstrip("\n")
                 found.append(f"commit {summary} holds a private path")
     else:
-        staged = {} if files else tracked()
+        staged = tracked()
+        # A partial commit can publish different bytes than those currently on disk.
+        changed = {
+            os.fsdecode(name)
+            for name in subprocess.check_output(
+                ["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]
+            ).split(b"\0")
+            if name
+        }
         for name in given(files) if files else staged:
-            if Path(name).is_file():
-                data = Path(name).read_bytes()
-            elif name in staged:
-                # Gone from the working tree, or a name this disk refuses (macOS one not in UTF-8): read what git holds.
-                data = subprocess.run(
-                    ["git", "cat-file", "blob", staged[name]],
-                    capture_output=True,
-                    check=True,
-                ).stdout
-            else:
-                continue
-            found.extend(
-                f"{name}:{n} holds a private path" for n in leaks(data, patterns)
-            )
+            path = Path(name)
+            index_name = os.path.relpath(path)
+            exists = path.is_file()
+            lines = set(leaks(path.read_bytes(), patterns)) if exists else set()
+            if index_name in staged and (index_name in changed or not exists):
+                data = subprocess.check_output(
+                    ["git", "cat-file", "blob", staged[index_name]]
+                )
+                lines.update(leaks(data, patterns))
+            found.extend(f"{name}:{n} holds a private path" for n in sorted(lines))
     if found:
         # Bytes, so a name that is not UTF-8 is printed as git stores it.
         sys.stderr.flush()
