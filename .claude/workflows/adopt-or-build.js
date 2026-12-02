@@ -461,7 +461,8 @@ const CANDIDATE = {
     repo: { type: "string" },
     commit: {
       type: "string",
-      description: 'commit or version read; "unread" if the source was not read',
+      description:
+        'full 40-hex commit sha from git rev-parse HEAD; "unread" if the source was not read',
     },
     licence: { type: "string" },
     maintained: { type: "string" },
@@ -502,7 +503,7 @@ Owner decisions already settled (do not re-propose rejected options):
 ${decText}
 ${A.knownPriorArt ? `\nPrior evidence (read first; do not redo it): ${A.knownPriorArt}\n` : ""}
 Rules:
-- Read source, not READMEs: clone or reuse a mirror at a pinned commit under ${RUN_DIR}/mirrors/<name> (git clone --filter=blob:none, record the commit). Cite file:line@commit for every meets/partial.
+- Read source, not READMEs: clone or reuse a mirror at a pinned commit under ${RUN_DIR}/mirrors/<name> (git clone --filter=blob:none, record the full 40-hex sha from git rev-parse HEAD). Cite file:line@commit for every meets/partial.
 - "unknown" is an honest answer; never mark meets without a citation.
 - Read-only study: install nothing, change no plugin or ~/.claude / ~/.codex config, make no GitHub writes. Put in needsOwnerOk what a real trial would need.
 - ${ROUTE_RULES}`;
