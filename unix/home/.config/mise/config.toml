@@ -543,7 +543,7 @@ timeout = "15s"
 [doctor.checks.project-harness-overrides]
 description = "This project's harness config (.claude/settings*.json, .mcp.json, .codex/config.toml, agy and OpenCode project files) agrees with the dotfiles-v2 global baseline"
 run = 'python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/project_harness_overrides.py"'
-hint = "Fix the file each diagnostic names. Servers need an approved decision in unix/home/.config/mise/assets/mcp-policy.json; never pin plugins or versions, disable hooks, or commit literal credentials. Rules: unix/home/.config/mise/lib/project_harness_overrides.py."
+hint = "Fix the file each diagnostic names. Servers need an approved decision in unix/home/.config/mise/assets/mcp-policy.json; never pin plugins or versions, disable hooks, or commit literal credentials. In checkouts owned by another GitHub owner, unlisted or denied MCP servers only warn; owners are PROJECT_HARNESS_OWNED_OWNERS (comma list, default ray-manaloto) and a repo with no remote counts as yours. Rules: unix/home/.config/mise/lib/project_harness_overrides.py."
 timeout = "30s"
 
 [doctor.checks.gh-ssh]

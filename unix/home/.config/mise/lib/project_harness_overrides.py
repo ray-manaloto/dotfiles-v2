@@ -92,14 +92,17 @@ class ToolingError(Exception):
 
 
 class Findings:
-    def __init__(self) -> None:
+    def __init__(self, owned: bool = True) -> None:
         self.lines: list[str] = []
-
-    def add(self, rel: str, rule: str, detail: str) -> None:
-        detail = _redact(detail)  # last line of defence for every diagnostic
-        self.lines.append(
-            f"{PREFIX}: {rel}: {rule}: {detail}; fix with `${{EDITOR:-vi}} {rel}`"
+        self.warnings: list[str] = []
+        self.owned = (
+            owned  # False: another owner's checkout, so MCP policy findings warn
         )
+
+    def add(self, rel: str, rule: str, detail: str, warn: bool = False) -> None:
+        detail = _redact(detail)  # last line of defence for every diagnostic
+        text = f"{PREFIX}: {rel}: {rule}: {detail}; fix with `${{EDITOR:-vi}} {rel}`"
+        (self.warnings if warn else self.lines).append(text)
 
 
 # --------------------------------------------------------------------------- baseline
@@ -317,11 +320,17 @@ def check_servers(
     for name in sorted(set(names)):
         verdict = decision(rules, harness, "server", name)
         if verdict != "keep":
+            note = ""
+            if not out.owned:
+                note = "; warning only because this checkout belongs to another owner"
+                if verdict == "deny":
+                    note += " (the dotfiles-v2 policy denies this server)"
             out.add(
                 rel,
                 "mcp",
                 f"{harness} server {_safe_name(name)!r} has decision {verdict} in mcp-policy.json; "
-                "remove it or record an approved decision there",
+                f"remove it or record an approved decision there{note}",
+                warn=not out.owned,
             )
 
 
@@ -635,20 +644,75 @@ FILES: list[tuple[str, str, str, str]] = [
 ]
 
 
-def check_project(root: Path) -> tuple[list[str], list[str]]:
-    """Return (findings, scanned relative paths)."""
-    out = Findings()
+OWNERS_ENV = "PROJECT_HARNESS_OWNED_OWNERS"
+DEFAULT_OWNERS = ("ray-manaloto",)
+
+
+def owned_owners() -> set[str]:
+    """GitHub owners whose checkouts get the strict MCP rule (env comma list overrides)."""
+    raw = os.environ.get(OWNERS_ENV)
+    if raw is None or not raw.strip():
+        return {o.lower() for o in DEFAULT_OWNERS}
+    return {o.strip().lower() for o in raw.split(",") if o.strip()}
+
+
+_REMOTE_OWNER = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*://(?:[^/@]*@)?[^/:]+(?::\d+)?/|(?:[^/@:]+@)?[^/:]+:/?)"
+    r"(?P<owner>[^/]+)/[^/]+?(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+
+
+def remote_owner(url: str) -> str | None:
+    """Owner segment of an https, ssh or scp-style git remote URL; None when unparsable."""
+    match = _REMOTE_OWNER.match(url.strip())
+    return match.group("owner").lower() if match else None
+
+
+def is_owned(root: Path, owners: set[str] | None = None) -> bool:
+    """True for the owner's checkout: an owner-listed remote, or no remote at all.
+
+    An unparsable remote counts as owned (fail closed)."""
+    owners = owned_owners() if owners is None else owners
+    try:
+        lines = subprocess.run(
+            ["git", "-C", str(root), "remote", "-v"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        ).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError) as _exc:
+        return True
+    remotes: dict[str, str] = {}
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] not in remotes:
+            remotes[parts[0]] = parts[1]
+    if not remotes:
+        return True
+    owner = remote_owner(remotes.get("origin") or next(iter(remotes.values())))
+    return owner is None or owner in owners
+
+
+def check_project(root: Path) -> tuple[list[str], list[str], list[str]]:
+    """Return (findings, scanned relative paths, warnings)."""
+    out = Findings(owned=is_owned(root))
     present = [spec for spec in FILES if (root / spec[0]).is_file()]
     real_root = os.path.realpath(root)
     if not present:
-        return [], []
+        return [], [], []
     try:
         rules, common, manifest = load_baseline()
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return [
-            f"{PREFIX}: cannot read the dotfiles-v2 baseline under {ASSETS} "
-            f"({type(exc).__name__}); run `mise dot apply`"
-        ], []
+        return (
+            [
+                f"{PREFIX}: cannot read the dotfiles-v2 baseline under {ASSETS} "
+                f"({type(exc).__name__}); run `mise dot apply`"
+            ],
+            [],
+            [],
+        )
     scanned: list[str] = []
     for rel, kind, handler, secret_mode in present:
         scanned.append(rel)
@@ -689,7 +753,7 @@ def check_project(root: Path) -> tuple[list[str], list[str]]:
                 scan_secrets(data, rel, out)
             except RecursionError as exc:
                 out.add(rel, "parse", f"unexpected structure ({type(exc).__name__})")
-    return out.lines, scanned
+    return out.lines, scanned, out.warnings
 
 
 def project_root(start: Path) -> Path:
@@ -725,10 +789,15 @@ def main(argv: list[str] | None = None) -> int:
         roots = [r for r in roots if r.resolve() != home]
     findings: list[str] = []
     scanned: list[str] = []
+    warnings: list[str] = []
     for root in roots:
-        lines, seen = check_project(root)
+        lines, seen, warned = check_project(root)
         findings += lines
         scanned += seen
+        warnings += warned
+    if warnings:
+        # Another owner's checkout: report, but do not fail.
+        sys.stdout.write("\n".join(f"WARN {w}" for w in warnings) + "\n")
     if findings:
         sys.stderr.write("\n".join(findings) + "\n")
         return 1
