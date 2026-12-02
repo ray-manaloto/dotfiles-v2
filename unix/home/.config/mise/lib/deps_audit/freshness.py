@@ -64,6 +64,12 @@ _GIT_REPO_ENV = frozenset(
 )
 
 
+def scrub(text: str) -> str:
+    """Drop URL userinfo, query strings and fragments from diagnostic text."""
+    text = re.sub(r"://[^/@\s]+@", "://", text)
+    return re.sub(r"[?#][^\s]*", "", text)
+
+
 def run_cmd(argv: Sequence[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
     """Run *argv* without a shell and without stdin; a missing binary raises RouteFailure.
 
@@ -83,9 +89,7 @@ def run_cmd(argv: Sequence[str], timeout: int = 30) -> subprocess.CompletedProce
             env=env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise RouteFailure(
-            f"cmd:{argv[0]}", re.sub(r"://[^/@\s]+@", "://", str(exc))[:200]
-        ) from exc
+        raise RouteFailure(f"cmd:{argv[0]}", scrub(str(exc))[:200]) from exc
 
 
 class LookupCache:

@@ -650,11 +650,53 @@ def test_skill_lock_reports_upstream_updates_even_when_command_exits_nonzero(
             return _cp("[]")
         return _cp(out, rc=1)
 
+    for name in ("cli-anything", "devcontainer-setup"):
+        (tmp_path / ".agents" / "skills" / name).mkdir(parents=True)
     items = fs.audit_skill_lock(make_ctx(tmp_path, run=run))
     assert [i.name for i in items] == ["cli-anything", "devcontainer-setup"]
     assert all(
         i.severity is SEV.WARN and i.fix_command == "skills update -g" for i in items
     )
+
+
+def test_skill_lock_missing_skill_is_local_drift_not_a_release(tmp_path: Path) -> None:
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["mise", "skills"]:
+            return _cp("[]")
+        return _cp("Checking skills from source: a/b\n↑ gone has an update\n", rc=1)
+
+    (item,) = fs.audit_skill_lock(make_ctx(tmp_path, run=run))
+    assert item.severity is SEV.WARN and "missing on disk" in (item.note or "")
+    assert item.fix_command == "mise run bootstrap:skills"
+
+
+def test_skill_lock_incomplete_scan_warns_and_keeps_observations(
+    tmp_path: Path,
+) -> None:
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["mise", "skills"]:
+            return _cp("[]")
+        return _cp(
+            "Checking skills from source: a/b\nx is no longer in this download\n",
+            rc=1,
+        )
+
+    items = fs.audit_skill_lock(make_ctx(tmp_path, run=run))
+    assert items and all(i.severity is SEV.WARN for i in items)
+    assert "no longer in this download" in (items[0].note or "")
+
+
+def test_scrub_removes_userinfo_and_query_strings() -> None:
+    out = freshness.scrub("fetch https://u:p@h.example/x.zip?sig=abc&t=1#frag failed")
+    assert "sig" not in out and "u:p" not in out and "frag" not in out
+
+
+def test_unreadable_marketplace_registry_warns(tmp_path: Path) -> None:
+    reg = tmp_path / ".claude" / "plugins" / "known_marketplaces.json"
+    reg.parent.mkdir(parents=True)
+    reg.write_text("{not json")
+    (item,) = fs.audit_marketplace_age(make_ctx(tmp_path))
+    assert item.severity is SEV.WARN and "unreadable" in (item.note or "")
 
 
 def test_skill_lock_command_failure_warns(tmp_path: Path) -> None:

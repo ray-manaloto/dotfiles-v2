@@ -26,6 +26,7 @@ from deps_audit.freshness import (
     judge_behind,
     make_item,
     parse_ts,
+    scrub,
     whole_days,
 )
 from dotfiles_py.generated.deps_audit_schema import (
@@ -280,7 +281,11 @@ def _installed_claude(ctx: Ctx) -> tuple[Path, dict[str, list[dict[str, Any]]]]:
 def _known_marketplaces(ctx: Ctx) -> tuple[Path, dict[str, dict[str, Any]]]:
     path = ctx.home / ".claude" / "plugins" / "known_marketplaces.json"
     doc = _read_json(path)
-    return path, doc if isinstance(doc, dict) else {}
+    if not isinstance(doc, dict):
+        if path.exists():
+            raise RouteFailure(f"file:{path.name}", "registry unreadable or malformed")
+        return path, {}
+    return path, doc
 
 
 def audit_claude_plugins(ctx: Ctx) -> list[AuditItem]:
@@ -298,7 +303,17 @@ def audit_claude_plugins(ctx: Ctx) -> list[AuditItem]:
                 exc,
             )
         ]
-    _, known = _known_marketplaces(ctx)
+    try:
+        _, known = _known_marketplaces(ctx)
+    except RouteFailure as exc:
+        return [
+            failure_item(
+                K.CLAUDE_PLUGIN,
+                "known_marketplaces.json",
+                "~/.claude/plugins/known_marketplaces.json",
+                exc,
+            )
+        ]
     fp = str(inst_path)
     catalogs: dict[str, Any] = {}
 
@@ -363,7 +378,7 @@ def audit_claude_plugins(ctx: Ctx) -> list[AuditItem]:
                     # Not in the local clone: try the conventional ./<name> directory.
                     entry = {"name": name, "source": f"./{name}"}
                 up = _claude_upstream(ctx, repo, entry)
-                return _grade_versioned(
+                graded = _grade_versioned(
                     ctx,
                     K.CLAUDE_PLUGIN,
                     pid,
@@ -374,6 +389,15 @@ def audit_claude_plugins(ctx: Ctx) -> list[AuditItem]:
                     installed_at=parse_ts(str(user.get("lastUpdated") or "")),
                     installed_commit=str(user.get("gitCommitSha") or "") or None,
                 )
+                if pid in ctx.gated_claude and graded.severity != SEV.OK:
+                    # plugins:update installs the latest release tag, not the default-branch manifest.
+                    graded = graded.model_copy(
+                        update={
+                            "note": f"{graded.note or ''} (if plugins:update reports nothing to apply, "
+                            "the manifest is ahead of the latest release tag: wait for the release)".strip()
+                        }
+                    )
+                return graded
             except RouteFailure as exc:
                 return failure_item(K.CLAUDE_PLUGIN, pid, fp, exc)
 
@@ -459,7 +483,17 @@ def audit_claude_project_scope(ctx: Ctx) -> list[AuditItem]:
 
 def audit_marketplace_age(ctx: Ctx) -> list[AuditItem]:
     """Marketplace clones that have not refreshed: `claude plugin update` trusts the clone."""
-    path, known = _known_marketplaces(ctx)
+    try:
+        path, known = _known_marketplaces(ctx)
+    except RouteFailure as exc:
+        return [
+            failure_item(
+                K.MARKETPLACE_AGE,
+                "known_marketplaces.json",
+                "~/.claude/plugins/known_marketplaces.json",
+                exc,
+            )
+        ]
     items: list[AuditItem] = []
     for mp, meta in sorted(known.items()):
         src = meta.get("source")
@@ -557,11 +591,7 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
             if remote.returncode != 0 or not remote.stdout.strip():
                 raise RouteFailure(
                     route,
-                    re.sub(
-                        r"://[^/@\s]+@",
-                        "://",
-                        (remote.stderr or "ls-remote failed").strip(),
-                    )[:200],
+                    scrub((remote.stderr or "ls-remote failed").strip())[:200],
                 )
             remote_sha = remote.stdout.split()[0]
             if remote_sha == local_sha:
@@ -899,14 +929,14 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
         if proc.returncode != 0 and "Checking skills from source" not in text:
             raise RouteFailure(
                 "cmd:skills",
-                re.sub(r"://[^/@\s]+@", "://", (proc.stderr or text).strip())[:200],
+                scrub((proc.stderr or text).strip())[:200],
             )
     except RouteFailure as exc:
         return [*items, failure_item(K.SKILL_LOCK, "skills check -g", fp, exc)]
     failed = [
         ln.strip()
         for ln in text.splitlines() + (proc.stderr or "").splitlines()
-        if re.search(r"failed to check", ln, re.IGNORECASE)
+        if re.search(r"failed to check|no longer in this download", ln, re.IGNORECASE)
     ]
     for ln in failed:
         items.append(
@@ -914,7 +944,7 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
                 K.SKILL_LOCK,
                 "skills check -g",
                 fp,
-                RouteFailure("cmd:skills", re.sub(r"://[^/@\s]+@", "://", ln)[:200]),
+                RouteFailure("cmd:skills", scrub(ln)[:200]),
             )
         )
     if proc.returncode != 0 and not failed and "has an update" not in text:
@@ -934,6 +964,21 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
         if not m:
             continue
         live.add(f"{K.SKILL_LOCK.value}:{m.group(1)}")
+        if not (ctx.home / ".agents" / "skills" / m.group(1)).exists():
+            # The CLI also prints "has an update" for a locked skill missing on disk: local drift, no age clock.
+            items.append(
+                make_item(
+                    K.SKILL_LOCK,
+                    m.group(1),
+                    fp,
+                    status=S.OUTDATED,
+                    severity=SEV.WARN,
+                    note="locked skill is missing on disk (local drift, not a newer release)",
+                    fix="mise run bootstrap:skills",
+                    route="cmd:skills",
+                )
+            )
+            continue
         verdict = judge_behind(
             ctx,
             f"{K.SKILL_LOCK.value}:{m.group(1)}",
