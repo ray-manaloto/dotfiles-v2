@@ -10,6 +10,12 @@ tailscale = { version = "1.104.7", os = ["linux"] }
   "linux/arm64",
 ] }
 
+# `mise activate`, `mise x` and `mise run` put every tool's bin dir at the front of PATH, and the clang-p2996
+# install lists unversioned clang, clang++, clangd and lldb. `env._.path` entries go ahead of tool paths (the
+# macOS config relies on the same order for Homebrew LLVM), so LLVM 23 keeps the unversioned names there too.
+[env._]
+path = ["/usr/lib/llvm-23/bin"]
+
 [bootstrap.packages]
 "apt:ca-certificates" = "20261130ubuntu0.26.10.1"
 "apt:curl" = "8.20.0-2ubuntu11.1"

@@ -319,12 +319,20 @@ fi
 
 if want B2; then
 	bad=""
-	for t in gcc-16 g++-16 clang clang++ lldb clangd; do
+	for t in gcc-16 g++-16 clang clang++ lldb clangd clang-format clang-tidy lldb-dap llvm-bolt opt; do
 		c="$(command -v "${t}" || true)"
 		p=""
 		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
 		[[ -n ${p} && (${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/*) ]] ||
 			bad="${bad} ${t}->${p:-missing}"
+	done
+	# `mise x`, `mise run` and `mise activate` prepend tool bin dirs (clang-p2996 lists unversioned names);
+	# LLVM 23 must still own them there (config.container.toml env._.path).
+	for t in clang clang++ clang-format clang-tidy clangd lldb lldb-dap llvm-bolt opt; do
+		c="$(mise x -- sh -c "command -v ${t}" 2>/dev/null || true)"
+		p=""
+		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
+		[[ ${p} == /usr/lib/llvm-23/* ]] || bad="${bad} mise-x:${t}->${p:-missing}"
 	done
 	for t in cc c++ gcc g++; do
 		c="$(command -v "${t}" || true)"
@@ -434,8 +442,8 @@ else
 
 	if want C4; then
 		# clang-scan-deps locates libc++ relative to the compiler path it is given, so the libc++ lane uses
-		# the real LLVM path; a /usr/local/bin/clang++-23 symlink makes it look in /usr/local/include/c++/v1.
-		a="$(cmake_probe /usr/lib/llvm-23/bin/clang++ c4 -stdlib=libc++ || true)"
+		# the real LLVM bin dir of ${L}; a /usr/local/bin/clang++-23 symlink makes it look in /usr/local/include/c++/v1.
+		a="$(cmake_probe "$(dirname "$(readlink -f "$(command -v "${L}")")")/clang++" c4 -stdlib=libc++ || true)"
 		b="$(cmake_probe "${L}" c4b || true)"
 		u="$(cmake_probe clang++ c4u -stdlib=libc++ || true)"
 		[[ ${a} == *"import std ok"* && ${b} == *"import std ok"* && ${u} == *"import std ok"* ]] &&

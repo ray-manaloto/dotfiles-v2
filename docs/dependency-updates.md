@@ -141,17 +141,25 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   same PR, with a fourth digest from the same release page.
 - C++ compiler lanes (every project container): (1) GCC 16 with P2996 (primary,
   `g++-16`); (2) the pinned `clang-p2996` packslip tool (Bloomberg LLVM 21 fork:
-  reflection, IWYU, flang), reached through `mise run cpp:reflection`,
-  `"$(mise which --tool packslip:github.com/ray-manaloto/toolchains/clang-p2996 clang++)"`
-  (the full path, so the PATH order never matters); (3) official LLVM 23 plus libc++, which owns
-  the unversioned `clang`, `clang++`, `clangd`, `clang-tidy`, `clang-format`, `lldb`
-  names (`/usr/lib/llvm-23/bin`). The packslip archive lists unversioned bin names,
-  which a consumer cannot rename, so `shims.exclude` in `config.toml` keeps the p2996
-  shims for `clang`, `clang++`, `clang-format`, `clang-tidy`, `clangd`, `lldb`,
-  `lldb-dap`, `llvm-bolt` and `opt` off `PATH`; mise still installs the tool and its
-  unique `include-what-you-use`, `flang` and `mlir-opt` shims remain. On the Mac host
-  the shims directory already sits behind Homebrew LLVM and Apple clang, so nothing
-  changes there. `cpp:cert` probes B2, C1, C4, E2 and H2 catch a regression.
+  reflection, IWYU, flang), reached through `mise run cpp:reflection` (run it from the
+  dotfiles checkout, or `mise -C <checkout> run cpp:reflection`) or by full path with
+  `"$(mise which --tool packslip:github.com/ray-manaloto/toolchains/clang-p2996 clang++)"`;
+  (3) official LLVM 23 plus libc++, which owns the unversioned `clang`, `clang++`,
+  `clangd`, `clang-tidy`, `clang-format` and `lldb` names (`/usr/lib/llvm-23/bin`).
+  The packslip archive lists unversioned bin names, which a consumer cannot rename, so
+  two native controls keep LLVM 23 in front. In `config.toml`, `shims.exclude` keeps the
+  p2996 shims for `clang`, `clang++`, `clang-format`, `clang-tidy`, `clangd`, `lldb`,
+  `lldb-dap`, `llvm-bolt` and `opt` out of `/opt/mise/shims` (shim-only shells such as
+  non-login SSH and agents). In `config.container.toml`, `env._.path` puts
+  `/usr/lib/llvm-23/bin` ahead of tool bin dirs for `mise activate`, `mise x` and
+  `mise run` (the macOS config uses the same ordering for Homebrew LLVM). mise still
+  installs the tool, and its unique `include-what-you-use`, `flang` and `mlir-opt`
+  shims remain. A container that already has the old shims needs
+  `mise reshim` as `dev` (a fresh image or `container:sync` regenerates them). On the Mac
+  host the shims directory already sits behind Homebrew LLVM and Apple clang; the one
+  visible change is `llvm-bolt`, an ELF tool the macOS toolchain cannot use anyway.
+  `cpp:cert` probes B2 (including the `mise x` ordering), C1, C4, E2 and H2 catch a
+  regression.
 - Ubuntu archive pins are skipped (`enabled: false` for the `deb` datasource) because
   the Ubuntu 26.10 archive `InRelease` is SHA512-only and the `deb` datasource
   cannot validate it yet

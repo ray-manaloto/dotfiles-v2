@@ -560,7 +560,8 @@ disable_update_warning = true
 # The clang-p2996 tool (reflection lane; config.container.toml pins linux, this file macOS) must never own an
 # unversioned LLVM name: official LLVM 23 (/usr/lib/llvm-23/bin in containers, Homebrew/Apple on the Mac)
 # owns clang, clang++, clangd, clang-tidy, clang-format, lldb, lldb-dap, opt and llvm-bolt. mise still installs
-# the tool and `mise x`, `mise which --tool` and `mise run cpp:reflection` reach it; its unique names
+# the tool and `mise which --tool` and `mise run cpp:reflection` reach it (containers also order
+# /usr/lib/llvm-23/bin first via env._.path in config.container.toml); its unique names
 # (include-what-you-use, flang, mlir-opt) keep their shims. Keep this one list: a later config layer replaces it.
 shims.exclude = [
   "agentsview",
