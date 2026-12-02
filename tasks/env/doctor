@@ -10,7 +10,6 @@ host="${usage_host:-pc}"
 smoke="${usage_smoke:-false}"
 name="dotfiles-v2"
 vm_name="dotfiles-v2-macos"
-profile_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docker/ubuntu" && pwd)"
 fail_count=0
 
 pass_row() {
@@ -230,6 +229,8 @@ check_container() {
 	check_drift "${label}" "mise run container:sync --target ${label} --ref main" \
 		"$("${dcmd[@]}" exec "${name}" sh -c 'd=/workspace; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)"
 
+	local profile_dir
+	profile_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docker/ubuntu" && pwd)"
 	if ! python3 -I -B "${profile_dir}/../../tasks/py/debugger_profile.py" --validate "${profile_dir}/seccomp.json"; then
 		fail_row "${label}" "cannot verify the reference debugger policy in this checkout"
 		return
