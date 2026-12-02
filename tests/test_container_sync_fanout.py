@@ -8,6 +8,7 @@ sequential implementation fails the handshake instead of passing by accident.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import shutil
@@ -31,7 +32,16 @@ pytestmark = pytest.mark.skipif(
 
 FAKE_DOCKER = """#!/bin/bash
 # DOCKER_HOST set => pc, otherwise mac (`docker --context desktop-linux`).
-case " $* " in *" exec "*) ;; *) exit 0 ;; esac
+case " $* " in
+  *" container inspect "*)
+    case " $* " in
+      *" {{.Id}} "*) printf "%s\n" "fake-container-id-1"; exit 0 ;;
+    esac
+    [ -z "$FAKE_REQUIRE_ID" ] || case " $* " in *" fake-container-id-1"*) ;; *) exit 1 ;; esac
+    cat "$FAKE_DIR/hostconfig.json"; exit $? ;;
+  *" exec "*) ;;
+  *) exit 0 ;;
+esac
 t=mac
 [ -n "${DOCKER_HOST:-}" ] && t=pc
 other=pc
@@ -57,8 +67,8 @@ exit 0
 
 FAKE_SSH = """#!/bin/bash
 echo "$*" >> "$FAKE_DIR/ssh"
-case "$*" in *printf*) printf '%s' /remote/dev/containers/dotfiles-v2 ;; esac
-exit 0
+export HOME="$FAKE_DIR/pc-home"
+exec /bin/bash -c "$4"
 """
 
 FAKE_UNAME = """#!/bin/bash
@@ -110,6 +120,29 @@ class Rig:
         lib = proj / "unix/home/.config/mise/lib/fanout/report.sh"
         lib.parent.mkdir(parents=True)
         lib.write_text(FANOUT_LIB.read_text())
+        policy_dir = proj / "docker/ubuntu"
+        policy_dir.mkdir(parents=True)
+        for asset in ("seccomp.json", "debugger-profile.jq"):
+            shutil.copyfile(REPO / "docker/ubuntu" / asset, policy_dir / asset)
+        verifier = Path("tasks/py/debugger_profile.py")
+        (proj / verifier.parent).mkdir(parents=True)
+        shutil.copyfile(REPO / verifier, proj / verifier)
+        (self.dir / "hostconfig.json").write_text(
+            json.dumps(
+                {
+                    "Config": {"Labels": {}},
+                    "HostConfig": {
+                        "Privileged": False,
+                        "CapAdd": ["CAP_PERFMON", "CAP_SYS_PTRACE"],
+                        "CapDrop": None,
+                        "IpcMode": "private",
+                        "SecurityOpt": [
+                            "seccomp=" + (policy_dir / "seccomp.json").read_text()
+                        ],
+                    },
+                }
+            )
+        )
         _git("init", "-q", "-b", "main", cwd=proj)
         # mac leaf fetches/checks out inside $HOME/dev/containers/dotfiles-v2
         origin = tmp / "origin.git"
@@ -120,7 +153,12 @@ class Rig:
         seed.mkdir()
         _git("init", "-q", "-b", "main", cwd=seed)
         (seed / "f").write_text("x")
-        _git("add", "f", cwd=seed)
+        self.seed = seed
+        (seed / "docker/ubuntu").mkdir(parents=True)
+        shutil.copyfile(
+            policy_dir / "seccomp.json", seed / "docker/ubuntu/seccomp.json"
+        )
+        _git("add", "f", "docker/ubuntu/seccomp.json", cwd=seed)
         _git(
             "-c",
             "user.name=t",
@@ -139,6 +177,7 @@ class Rig:
             check=True,
             env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"},
         )
+        shutil.copytree(clone_parent, self.dir / "pc-home/dev/containers")
         bin_dir = tmp / "bin"
         _exe(bin_dir / "docker", FAKE_DOCKER)
         _exe(bin_dir / "ssh", FAKE_SSH)
@@ -149,6 +188,7 @@ class Rig:
             "HOME": str(home),
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "FAKE_DIR": str(self.dir),
+            "FAKE_REQUIRE_ID": "1",
             "MISE_TRUSTED_CONFIG_PATHS": str(proj),
             "MISE_YES": "1",
             "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -176,7 +216,7 @@ class Rig:
             start_new_session=True,
         )
 
-    def run(self, *extra: str) -> subprocess.CompletedProcess[str]:
+    def run(self, *extra: str, target: str = "all") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 "mise",
@@ -185,7 +225,7 @@ class Rig:
                 "run",
                 "container:sync",
                 "--target",
-                "all",
+                target,
                 "--ref",
                 "main",
                 *extra,
@@ -207,6 +247,79 @@ def rig(tmp_path: Path) -> Rig:
 
 def _combined(r: subprocess.CompletedProcess[str]) -> str:
     return r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("inspect_ok,expected_rc", [(True, 5), (False, 1)])
+def test_policy_drift_requests_recreation_only_after_inspect_succeeds(
+    rig: Rig, inspect_ok: bool, expected_rc: int
+) -> None:
+    config = rig.dir / "hostconfig.json"
+    if inspect_ok:
+        hostconfig = json.loads(config.read_text())
+        hostconfig["HostConfig"]["SecurityOpt"] = ["seccomp=unconfined"]
+        config.write_text(json.dumps(hostconfig))
+    else:
+        config.unlink()
+    r = rig.run(target="pc")
+    assert r.returncode == expected_rc, _combined(r)
+    assert ("container:up --target pc" in r.stderr) == inspect_ok
+    assert not (rig.dir / "exec-pc").exists()
+
+
+def test_sync_detects_namespace_drift_and_rejects_a_bad_reference(rig: Rig) -> None:
+    inspect_path = rig.dir / "hostconfig.json"
+    container = json.loads(inspect_path.read_text())
+    container["HostConfig"]["IpcMode"] = "host"
+    inspect_path.write_text(json.dumps(container))
+    drift = rig.run(target="pc")
+    assert drift.returncode == 5 and "container:up --target pc" in drift.stderr
+    (rig.proj / "docker/ubuntu/seccomp.json").write_text("{}")
+    (rig.dir / "ssh").unlink()
+    invalid = rig.run(target="pc")
+    assert invalid.returncode == 1 and "container:up" not in invalid.stderr
+    assert not (rig.dir / "ssh").exists()
+    assert not (rig.dir / "exec-pc").exists()
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_sync_validates_selected_revision_before_checkout(
+    rig: Rig, target: str
+) -> None:
+    accepted = subprocess.check_output(
+        ["git", "-C", rig.seed, "rev-parse", "HEAD"], text=True
+    ).strip()
+    (rig.seed / "docker/ubuntu/seccomp.json").write_text("{}")
+    _git("add", "docker/ubuntu/seccomp.json", cwd=rig.seed)
+    _git(
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qm",
+        "different policy",
+        cwd=rig.seed,
+    )
+    _git("push", "-q", str(rig.seed.parent / "origin.git"), "main", cwd=rig.seed)
+    rejected = rig.run(target=target)
+    assert (
+        rejected.returncode == 1
+        and "different or missing debugger policy" in rejected.stderr
+    )
+    assert not (rig.dir / f"exec-{target}").exists()
+    dest_home = Path(rig.env["HOME"]) if target == "mac" else rig.dir / "pc-home"
+    checkout = dest_home / "dev/containers/dotfiles-v2"
+    assert (
+        subprocess.check_output(
+            ["git", "-C", checkout, "rev-parse", "HEAD"], text=True
+        ).strip()
+        == accepted
+    )
+    unknown = rig.run("--sha", "f" * 40, target=target)
+    assert unknown.returncode == 3 and "not on origin/main" in unknown.stderr
+    (rig.dir / ("started-mac" if target == "pc" else "started-pc")).touch()
+    pinned = rig.run("--sha", accepted, target=target)
+    assert pinned.returncode == 0, _combined(pinned)
 
 
 def test_all_runs_both_targets_concurrently_with_native_grouped_output(
@@ -377,7 +490,7 @@ def test_host_and_ref_are_forwarded_to_the_leaves(rig: Rig) -> None:
     assert r.returncode == 0, _combined(r)
     ssh_log = (rig.dir / "ssh").read_text()
     assert "pcbox" in ssh_log
-    assert "origin 'main'" in ssh_log
+    assert "bash -se -- 'main'" in ssh_log
 
 
 def test_mise_rc_nonzero_with_clean_report_still_fails_and_says_why(
@@ -394,3 +507,42 @@ def test_host_with_unsafe_characters_is_rejected(rig: Rig) -> None:
     assert r.returncode == 1, _combined(r)
     assert "invalid ssh host" in r.stderr
     assert not (rig.dir / "exec-pc").exists()
+
+
+@pytest.mark.parametrize(
+    "caps", [["SYS_PTRACE", "PERFMON"], ["CAP_PERFMON", "CAP_SYS_PTRACE"]]
+)
+def test_runtime_predicate_accepts_prefixed_and_bare_capability_names(
+    caps: list[str],
+) -> None:
+    profile = REPO / "docker/ubuntu/seccomp.json"
+    hostconfig = {
+        "Privileged": False,
+        "CapAdd": caps,
+        "CapDrop": None,
+        "SecurityOpt": ["seccomp=" + profile.read_text()],
+    }
+    out = subprocess.run(
+        [
+            "jq",
+            "-L",
+            str(REPO / "docker/ubuntu"),
+            "-r",
+            "--slurpfile",
+            "profile",
+            str(profile),
+            'include "debugger-profile"; matches_debugger_runtime($profile)',
+        ],
+        input=json.dumps(hostconfig),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip() == "true"
+
+
+def test_profile_check_and_bootstrap_use_one_resolved_container_id(rig: Rig) -> None:
+    # The fake refuses a HostConfig inspect by name (FAKE_REQUIRE_ID), so the check
+    # must use the resolved ID, and the exec must target that same ID.
+    rig.run(target="pc")  # the fake exec waits for a sibling, so only the call matters
+    assert "fake-container-id-1" in (rig.dir / "exec-pc").read_text()
