@@ -2695,40 +2695,34 @@ def _is_exact_apt_version(ver: str) -> bool:
     return not (not sep and ":" in upstream)
 
 
-# Host (macOS) build tools the clang-p2996 darwin recipe calls, declared in the user-global mise
-# config so `mise prune` keeps them. The Linux image gets swig from apt (`_P2996_BUILD_DEPS`).
-_P2996_HOST_TOOLS = ("pypi:swig",)
+# LLDBConfig.cmake requires SWIG 4 or later for Python bindings. PyPI also
+# publishes post releases of the three-component SWIG release versions.
+_P2996_SWIG_RELEASE = re.compile(
+    r"(?:[4-9]|[1-9][0-9]+)\.[0-9]+\.[0-9]+(?:\.post[0-9]+)?"
+)
 
 
 def check_p2996_host_tools(repo_root: Path) -> list[str]:
-    """Fail if a macOS p2996 build tool is undeclared (or not macOS-scoped) in the global mise config."""
+    """Require a macOS-scoped SWIG release compatible with the p2996 LLDB build."""
     rel = "unix/home/.config/mise/config.toml"
     try:
         data = tomllib.loads((repo_root / rel).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return [f"p2996-host-tools: {rel}: unreadable ({exc})"]
     tools = data.get("tools")
-    tools = tools if isinstance(tools, dict) else {}
-    errors: list[str] = []
-    for tool in _P2996_HOST_TOOLS:
-        spec = tools.get(tool)
-        if spec is None:
-            errors.append(
-                f"p2996-host-tools: {rel}: p2996 build tool {tool!r} is not declared in [tools]; `mise prune` would remove it"
-            )
-        elif (
-            not isinstance(spec, dict)
-            or not isinstance(version := spec.get("version"), str)
-            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.post[0-9]+)?", version)
-        ):
-            errors.append(
-                f'p2996-host-tools: {rel}: {tool!r} must be an inline table with an exact version and os = ["macos"]'
-            )
-        elif spec.get("os") != ["macos"]:
-            errors.append(
-                f'p2996-host-tools: {rel}: {tool!r} must set os = ["macos"] (Linux gets it from apt)'
-            )
-    return errors
+    spec = tools.get("pypi:swig") if isinstance(tools, dict) else None
+    prefix = f"p2996-host-tools: {rel}: 'pypi:swig'"
+    if spec is None:
+        return [f"{prefix} is not declared in [tools]; `mise prune` would remove it"]
+    if (
+        not isinstance(spec, dict)
+        or not isinstance(version := spec.get("version"), str)
+        or not _P2996_SWIG_RELEASE.fullmatch(version)
+    ):
+        return [f"{prefix} must pin an exact SWIG 4 or later release for LLDB"]
+    if spec.get("os") != ["macos"]:
+        return [f'{prefix} must set os = ["macos"] (Linux gets it from apt)']
+    return []
 
 
 def _check_p2996_build_deps(packages: dict[str, Any], rel: str) -> list[str]:

@@ -509,15 +509,17 @@ def test_guard_requires_p2996_host_tools_declared(tmp_path: Path) -> None:
         '[tools]\n"pypi:swig" = { version = "4.5.1" }\n',
         '[tools]\n"pypi:swig" = { version = "latest", os = ["macos"] }\n',
         '[tools]\n"pypi:swig" = { version = "4.5", os = ["macos"] }\n',
+        '[tools]\n"pypi:swig" = { version = "3.0.12", os = ["macos"] }\n',
         '[tools]\n"pypi:swig" = { version = 4, os = ["macos"] }\n',
     ):
         cfg.write_text(body, encoding="utf-8")
         assert doc.check_p2996_host_tools(tmp_path), body
-    cfg.write_text(
-        '[tools]\n"pypi:swig" = { version = "4.5.1", os = ["macos"] }\n',
-        encoding="utf-8",
-    )
-    assert doc.check_p2996_host_tools(tmp_path) == []
+    for version in ("4.0.0", "4.5.1.post1", "10.0.0"):
+        cfg.write_text(
+            f'[tools]\n"pypi:swig" = {{ version = "{version}", os = ["macos"] }}\n',
+            encoding="utf-8",
+        )
+        assert doc.check_p2996_host_tools(tmp_path) == []
 
 
 def _extract_deb_match_strings(renovate_text: str) -> list[str]:
