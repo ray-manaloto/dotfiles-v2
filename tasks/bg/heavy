@@ -20,6 +20,8 @@ if ! python3 -I -B -c 'import os, shlex, sys; sys.stdout.write("\0".join(shlex.s
 fi
 cmd=()
 while IFS= read -r -d "" word; do cmd+=("$word"); done <"$parsed"
+rm -f "$parsed"
+trap - EXIT
 if ((${#cmd[@]} == 0)); then
 	echo "bg:heavy: no command given after parsing" >&2
 	exit 64
