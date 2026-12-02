@@ -798,6 +798,8 @@ hooks {
       ["host-sync-advisory"] {
         check = "python3 -I -B tasks/py/doctor_checks.py post-commit-advisory"
       }
+      // Git ignores post-commit exit status: this step surfaces load notes right after every
+      // commit (visible, never blocking). `mise doctor project` is the blocking enforcer.
       ["plugin-load-health"] = pluginLoadHealth
     }
   }

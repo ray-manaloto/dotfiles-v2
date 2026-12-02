@@ -5732,24 +5732,29 @@ def _redact_url_credentials(text: str) -> str:
     return re.sub(r"(://)[^/\s@]+@", r"\1***@", text)
 
 
-def _plugin_json(argv: list[str], runner: Callable[..., Any]) -> tuple[Any, str | None]:
+def _plugin_json(
+    argv: list[str], runner: Callable[..., Any]
+) -> tuple[Any, str | None, str | None]:
     """Run one harness listing; returns (parsed JSON, None) or (None, failure text)."""
     try:
         proc = runner(argv, capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-        return None, f"`{' '.join(argv)}` could not run: {exc}"
+        return None, f"`{' '.join(argv)}` could not run: {exc}", None
     if proc.returncode != 0:
-        tail = _redact_url_credentials(
-            (proc.stderr or proc.stdout or "").strip()[-200:]
-        )
-        return None, f"`{' '.join(argv)}` exited {proc.returncode}: {tail}"
-    if "failed to list" in (proc.stderr or "").lower():
-        tail = _redact_url_credentials(proc.stderr.strip()[-200:])
-        return None, f"`{' '.join(argv)}` returned a partial inventory: {tail}"
+        tail = _redact_url_credentials((proc.stderr or proc.stdout or "").strip())[
+            -200:
+        ]
+        return None, f"`{' '.join(argv)}` exited {proc.returncode}: {tail}", None
     try:
-        return json.loads(proc.stdout), None
+        data = json.loads(proc.stdout)
     except ValueError as exc:
-        return None, f"`{' '.join(argv)}` printed invalid JSON: {exc}"
+        return None, f"`{' '.join(argv)}` printed invalid JSON: {exc}", None
+    caveat = None
+    if "failed to list" in (proc.stderr or "").lower():
+        # The local inventory parsed fine; only the remote catalog is unverified.
+        tail = _redact_url_credentials(proc.stderr.strip())[-200:]
+        caveat = f"`{' '.join(argv)}` remote catalog unverified: {tail}"
+    return data, None, caveat
 
 
 def _plugin_findings(
@@ -5792,7 +5797,7 @@ def _plugin_findings(
             typed_count[key] = len(typed)
             for detail in typed:
                 kind = str(detail.get("type") or "unknown")
-                component = str(detail.get("component") or "?")
+                component = str(detail.get("component") or "(none)")
                 findings.append(
                     {
                         "harness": harness,
@@ -5805,10 +5810,18 @@ def _plugin_findings(
         # Text keys mirror their typed `*Details` list; only unmirrored text is a finding.
         for key in _PLUGIN_PROBLEM_KEYS:
             value = item.get(key)
-            mirrored = key in ("errors", "error") and typed_count["errorDetails"] > 0
-            if key == "notes":
-                mirrored = typed_count["noteDetails"] > 0
-            if value and not mirrored:
+            typed_for = {
+                "errors": "errorDetails",
+                "error": "errorDetails",
+                "notes": "noteDetails",
+            }.get(key)
+            covered = typed_count.get(typed_for or "", 0)
+            # A typed entry accounts for exactly one text entry; surplus text is a finding.
+            if isinstance(value, list):
+                value = value[covered:]
+            elif covered:
+                value = None
+            if value:
                 findings.append(
                     {
                         "harness": harness,
@@ -5863,7 +5876,9 @@ def check_plugin_load_health(
         if not binary:
             skipped.append(harness)
             continue
-        data, failure = _plugin_json([binary, *argv[1:]], runner)
+        data, failure, caveat = _plugin_json([binary, *argv[1:]], runner)
+        if caveat:
+            warnings.append(f"plugin-load-health: WARN {harness}: {caveat}")
         if failure:
             errors.append(f"plugin-load-health: {harness}: {failure}")
             continue
@@ -5914,7 +5929,14 @@ def check_plugin_load_health(
             warnings,
             "SKIP: no plugin harness CLI (claude, codex, agy) on PATH",
         )
+    if "claude" in skipped:
+        warnings.append(
+            "plugin-load-health: WARN claude not on PATH; the harness with load-note data was not probed"
+        )
     note = f"; skipped (not on PATH): {', '.join(skipped)}" if skipped else ""
+    if "claude" in probed:
+        # `claude plugin list --json` omits orphaned-marketplace diagnostics; say so explicitly.
+        note += "; claude diagnostics without a listing row (orphaned marketplaces) are not covered"
     return (
         errors,
         warnings,

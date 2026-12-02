@@ -320,9 +320,65 @@ def test_partial_catalog_and_credentials_redaction(
     errors, _, _ = _run(
         _doctor(), _repo(tmp_path, []), {"claude": partial}, monkeypatch
     )
-    assert any("partial inventory" in e for e in errors)
+    assert not errors
+    _, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, []), {"claude": partial}, monkeypatch
+    )
+    assert any("remote catalog unverified" in w for w in warnings)
     leak = SimpleNamespace(
         returncode=1, stdout="", stderr="clone https://user:tok@example.com/r failed"
     )
     errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": leak}, monkeypatch)
     assert errors and all("tok" not in e for e in errors)
+
+
+def test_surplus_text_beyond_typed_details_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    item = {**NOTE, "notes": ["Default agents/ folder is ignored", "another problem"]}
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [item]}, monkeypatch
+    )
+    assert len(warnings) == 1 and any("another problem" in e for e in errors)
+
+
+def test_missing_claude_cli_warns(tmp_path: Path, monkeypatch: Any) -> None:
+    _, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, []), {"codex": {"installed": []}}, monkeypatch
+    )
+    assert any("claude not on PATH" in w for w in warnings)
+
+
+def test_agy_allowlist_validates_against_real_manifest(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, [_entry(harness="agy", plugin="egm")])
+    real = REPO / "unix/home/.config/mise/assets/reviewer-plugins.json"
+    (repo / "unix/home/.config/mise/assets/reviewer-plugins.json").write_text(
+        real.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    errors, _ = _doctor().check_plugin_load_allowlist(repo)
+    assert errors == []
+
+
+def test_componentless_typed_note_can_be_allowlisted(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    item = {
+        "id": "egm@egm",
+        "noteDetails": [{"type": "plugin-agent-setting-deprecated"}],
+    }
+    entry = _entry(
+        plugin="egm@egm", type="plugin-agent-setting-deprecated", component="(none)"
+    )
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [entry]), {"claude": [item]}, monkeypatch
+    )
+    assert errors == [] and len(warnings) == 1
+
+
+def test_credentials_redacted_before_truncation(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    secret_url = "https://user:" + "s" * 300 + "@example.com/r"
+    leak = SimpleNamespace(returncode=1, stdout="", stderr=secret_url)
+    errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": leak}, monkeypatch)
+    assert errors and all("sss" not in e for e in errors)
