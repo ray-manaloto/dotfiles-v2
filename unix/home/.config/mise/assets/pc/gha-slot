@@ -78,6 +78,7 @@ load_slot() {
   # to the shared default group. Never inherit a shared group for marked slots.
   if [[ "${SLOT,,}" == dotfiles-v2 || "${REPO,,}" == dotfiles-v2 || "$has_group" == true ]]; then
     [[ "$OWNER/$REPO" == ray-manaloto/dotfiles-v2 && "$SCOPE" == org ]] || die "dotfiles-v2 requires its dedicated organization group"
+    [[ "$MAXMIN" =~ ^[1-9][0-9]{0,4}$ ]] || die "dotfiles-v2 requires a positive idle timeout in minutes"
     GROUP_ID=$(jq -er --arg s "$SLOT" '.slots[$s].group_id | numbers | select(. == floor and . > 1)' "$CONF") || die "dotfiles-v2 requires --group-id for its dedicated group"
   elif [[ ",${LABELS,,}," == *,dotfiles-v2-gates-v1,* ]]; then
     die "dotfiles-v2-gates-v1 is reserved for the dotfiles-v2 repository"
@@ -263,12 +264,39 @@ warm() {
       else echo "warm: the repo has no mise config; nothing to install"; fi'
 }
 
+wait_for_runner() {
+  local cid=$1 rc=0
+  timeout "$((MAXMIN * 60))" docker wait "$cid" || rc=$?
+  case "$rc" in
+    0) return ;;
+    124) ;;
+    *) die "docker wait failed for $SLOT (exit $rc)" ;;
+  esac
+  if [[ "$REPO" != dotfiles-v2 ]]; then
+    echo "gha-slot $SLOT: runner exceeded its ${MAXMIN}-minute lifetime; recycling" >&2
+    return
+  fi
+  if docker exec "$cid" sh -c 'mkdir "${HOME:?}/.pc-gate-admission"'; then
+    echo "gha-slot $SLOT: retiring idle runner" >&2
+    return
+  fi
+  # An admitted job gets its full 25-minute workflow budget plus a minute to
+  # publish the result. If the container just exited, docker wait returns now.
+  rc=0
+  timeout --kill-after=5s 26m docker wait "$cid" || rc=$?
+  case "$rc" in
+    0) ;;
+    124|137) echo "gha-slot $SLOT: job exceeded its cleanup deadline; recycling" >&2 ;;
+    *) die "docker wait failed for admitted job in $SLOT (exit $rc)" ;;
+  esac
+}
+
 once() {
   load_slot "$1"
   check_service_fence
   maybe_wipe
   ensure_volumes
-  local name body resp jit rid cid rc=0
+  local name body resp jit rid cid
   name="pc-x86-$SLOT-$(date +%Y%m%d%H%M%S)"
   cleanup() { # safe to run twice, and before the container or runner exists
     # By name, so a container created just before a signal (cid not yet assigned) is removed too.
@@ -315,9 +343,7 @@ once() {
   cid=$(ACTIONS_RUNNER_INPUT_JITCONFIG="$jit" docker "${args[@]}" -e ACTIONS_RUNNER_INPUT_JITCONFIG \
     --entrypoint bash "$IMAGE" -c "$SEED"' exec ./run.sh')
   unset jit
-  timeout "$((MAXMIN * 60))" docker wait "$cid" || rc=$?
-  # MAXMIN bounds the whole round, the wait for a job included, so an idle runner is also recycled here.
-  [ "$rc" = 124 ] && echo "gha-slot $SLOT: runner container passed ${MAXMIN} min (idle or a long job), killed" >&2
+  wait_for_runner "$cid"
   cleanup; trap - EXIT INT TERM
   TOKEN=""
 }

@@ -97,6 +97,14 @@ def test_same_repo_renovate_is_admitted(
     )
 
 
+def test_retiring_runner_refuses_a_new_job(
+    tmp_path: Path, hook_environment: dict[str, str]
+) -> None:
+    # The host claimed this disposable runner when its idle deadline expired.
+    (Path(hook_environment["HOME"]) / ".pc-gate-admission").mkdir()
+    assert not admitted(tmp_path, hook_environment)
+
+
 @pytest.mark.parametrize(
     "overrides",
     [

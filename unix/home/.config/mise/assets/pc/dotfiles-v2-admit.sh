@@ -34,3 +34,7 @@ jq -se --arg event "${GITHUB_EVENT_NAME:-}" --arg actor "$GITHUB_ACTOR" \
 			($ref | startswith("refs/heads/"))
 		else false end)
 ' "$GITHUB_EVENT_PATH" >/dev/null || deny
+
+# The host claims the same directory when the idle deadline expires. Only
+# the first mkdir can succeed in this single-job container's private home.
+mkdir "${HOME:?}/.pc-gate-admission" || deny
