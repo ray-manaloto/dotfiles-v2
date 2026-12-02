@@ -5347,6 +5347,20 @@ def _bash_rule_matches(rule: str, command: str) -> bool:
     return re.fullmatch(pattern, command) is not None
 
 
+def _bash_rule_names_git_push(rule: str) -> bool:
+    """True when a Bash rule's literal text names a `git ... push` call (any flags, remote or branch)."""
+    if not (rule.startswith("Bash(") and rule.endswith(")")):
+        return False
+    tokens = rule[5:-1].replace(":*", " *").split()
+    if "git" not in tokens:
+        return False
+    after = tokens[tokens.index("git") + 1 :]
+    return any(
+        tok == "push" and (i == 0 or after[i - 1] not in ("stash", "stack"))
+        for i, tok in enumerate(after)
+    )
+
+
 def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
     """Validate Claude permission rules in one managed fragment without echoing rule text.
 
@@ -5381,8 +5395,9 @@ def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
                     "syntax and is matched literally; use `*` alone (e.g. `Bash(* push *)`); "
                     f"{fix}"
                 )
-            if kind == "allow" and any(
-                _bash_rule_matches(rule, command) for command in _CLAUDE_PUSH_SAMPLES
+            if kind == "allow" and (
+                _bash_rule_names_git_push(rule)
+                or any(_bash_rule_matches(rule, c) for c in _CLAUDE_PUSH_SAMPLES)
             ):
                 errors.append(
                     f"mcp-policy: {label}: {where} allows a direct git push; pushes go only "

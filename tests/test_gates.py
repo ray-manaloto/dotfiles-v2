@@ -2310,6 +2310,9 @@ def test_claude_push_policy_requires_both_denies() -> None:
         "Bash(* push *)",
         "Bash(git p*sh *)",
         "Bash(command git push)",
+        "Bash(git push --porcelain *)",
+        "Bash(git push origin release-1 *)",
+        "Bash(git -C /repo push upstream topic)",
     ],
 )
 def test_claude_permission_check_rejects_push_allows(rule: str) -> None:
