@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/plugin-load-allowlist.schema.json",
+  "title": "PluginLoadAllowlist",
+  "description": "Plugin load notes (Claude `claude plugin list --json` notes/noteDetails) that are accepted as upstream-caused. An allowlisted note still prints as WARN; an entry whose note no longer appears is reported stale.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "entries"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PluginLoadAllowlistEntry"
+      }
+    }
+  },
+  "$defs": {
+    "PluginLoadHarness": {
+      "enum": ["claude", "codex", "agy"]
+    },
+    "PluginLoadAllowlistEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness", "plugin", "type", "component", "upstream", "reason"],
+      "properties": {
+        "harness": {
+          "$ref": "#/$defs/PluginLoadHarness"
+        },
+        "plugin": {
+          "type": "string",
+          "pattern": "^[^@\\s]+(@[^@\\s]+)?$",
+          "description": "Plugin id: name@marketplace for claude and codex, the bare plugin name for agy."
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "noteDetails[].type, for example folder-shadowed-by-manifest."
+        },
+        "component": {
+          "type": "string",
+          "minLength": 1,
+          "description": "noteDetails[].component the exception covers, for example agents. A note on any other component is not excused."
+        },
+        "upstream": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues|pull|discussions)/[0-9]+$",
+          "description": "Real upstream issue, PR or discussion URL explaining why the note is expected. Required."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 10
+        }
+      }
+    }
+  }
+}

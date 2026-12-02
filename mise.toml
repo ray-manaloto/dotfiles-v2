@@ -698,6 +698,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py reviewer-plugins-auth"
 timeout = "300s"
 hint = "In Claude Code run /mcp -> <server> -> Authenticate. Details: `mise run doctor:explain reviewer-plugins-auth`."
 
+[doctor.checks.plugin-load-health]
+description = "No installed Claude (and Codex/agy where exposed) plugin reports a load note or error (`claude plugin list --json` notes/noteDetails, the /plugins Errors tab) unless plugin-load-allowlist.json records an upstream-backed exception; allowlisted notes print WARN and stale entries are reported"
+run = "python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
+timeout = "120s"
+hint = "Fix or update the named plugin via the `claude plugin` CLI, or add an entry with a real upstream issue URL to unix/home/.config/mise/assets/plugin-load-allowlist.json. Details: `mise run doctor:explain plugin-load-health`."
+
 # Warn-only like worktree-stale. The check resolves the main checkout from any worktree.
 [doctor.checks.main-checkout-plan-pin]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the main checkout's mise.local.toml does not pin a PLAN_ID whose plan is missing, over 2 days old, or already landed"
