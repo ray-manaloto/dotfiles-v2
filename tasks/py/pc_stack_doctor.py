@@ -471,11 +471,14 @@ def fence_drops() -> str:
 
 def memory_bytes(value: str) -> int:
     """Parse a docker --memory value (units.RAMInBytes: b, k/kb, m/mb, g/gb, t/tb, p/pb)."""
-    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([kmgtp]?b?)", value.strip().lower())
+    match = re.fullmatch(
+        r"([0-9]+(?:\.[0-9]+)?) ?([kmgtp]?)i?b?", value.strip().lower()
+    )
     if match is None or float(match[1]) <= 0:
         raise ValueError(f"unparsable slot memory limit {value!r}")
-    unit = match[2][:1] if match[2] != "b" else ""
-    return int(float(match[1]) * 1024 ** ("kmgtp".find(unit) + 1 if unit else 0))
+    return int(
+        float(match[1]) * 1024 ** ("kmgtp".find(match[2]) + 1 if match[2] else 0)
+    )
 
 
 def runner_memory_budget() -> str:

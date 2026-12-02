@@ -784,6 +784,8 @@ def test_doctor_runner_memory_budget_counts_only_declared_slots(
         ("1t", 1024**4),
         ("1048576", 1048576),
         ("64b", 64),
+        ("8 g", 8 * 1024**3),
+        ("8GiB", 8 * 1024**3),
     ],
 )
 def test_doctor_memory_bytes_follows_docker_units(
@@ -792,7 +794,7 @@ def test_doctor_memory_bytes_follows_docker_units(
     assert pc_stack_doctor.memory_bytes(value) == expected
 
 
-@pytest.mark.parametrize("value", ["", "0g", "-1g", "g", "8x", "8 g"])
+@pytest.mark.parametrize("value", ["", "0g", "-1g", "g", "8x", "8  g", "8gbb"])
 def test_doctor_memory_bytes_rejects_malformed_values(
     pc_stack_doctor: ModuleType, value: str
 ) -> None:
