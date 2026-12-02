@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 import time
@@ -51,8 +52,25 @@ class NotFound(RouteFailure):
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
 
+_GIT_REPO_ENV = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+        "GIT_OBJECT_DIRECTORY",
+    }
+)
+
+
 def run_cmd(argv: Sequence[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
-    """Run *argv* without a shell and without stdin; a missing binary raises RouteFailure."""
+    """Run *argv* without a shell and without stdin; a missing binary raises RouteFailure.
+
+    Repository-selecting git variables are dropped: inside an hk hook GIT_DIR points at the
+    committing repo and would override `git -C <marketplace clone>`.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REPO_ENV}
     try:
         return subprocess.run(
             list(argv),
@@ -61,6 +79,7 @@ def run_cmd(argv: Sequence[str], timeout: int = 60) -> subprocess.CompletedProce
             stdin=subprocess.DEVNULL,
             timeout=timeout,
             check=False,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RouteFailure(f"cmd:{argv[0]}", str(exc)[:200]) from exc

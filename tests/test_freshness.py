@@ -738,3 +738,12 @@ def test_cli_freshness_scope_repo_fails_on_expired_allowlist(tmp_path: Path) -> 
     )
     assert cli.main(["--repo", str(tmp_path), "--freshness-scope", "repo"]) == 1
     assert cli.main(["--repo", str(tmp_path), "--freshness-scope", "bogus"]) == 2
+
+
+def test_run_cmd_drops_repo_selecting_git_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other.git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "idx"))
+    proc = freshness.run_cmd(["env"])
+    assert "GIT_DIR=" not in proc.stdout and "GIT_INDEX_FILE=" not in proc.stdout
