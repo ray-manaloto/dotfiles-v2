@@ -2299,9 +2299,10 @@ def test_mcp_policy_rejects_mixed_wildcard_permission_rule(
     assert len(errors) == 1
     assert "Bash(* push * :*)" in errors[0]
     assert "use `*` alone" in errors[0]
-    deny[-1] = "Bash(git push:*)"
-    permissions.write_text(json.dumps(data), encoding="utf-8")
-    assert rule_errors() == []
+    for ok in ("Bash(git push:*)", "Read(**/*.env:*)"):
+        deny[-1] = ok
+        permissions.write_text(json.dumps(data), encoding="utf-8")
+        assert rule_errors() == []
 
 
 @pytest.mark.parametrize(

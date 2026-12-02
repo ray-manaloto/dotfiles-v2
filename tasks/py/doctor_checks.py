@@ -5336,7 +5336,11 @@ def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
         if not isinstance(rules, list):
             continue
         for rule in rules:
-            if not isinstance(rule, str) or not rule.endswith(":*)"):
+            if (
+                not isinstance(rule, str)
+                or not rule.startswith("Bash(")
+                or not rule.endswith(":*)")
+            ):
                 continue
             if "*" in rule[:-3]:
                 errors.append(
