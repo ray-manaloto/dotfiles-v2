@@ -86,9 +86,7 @@ COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 COPY --from=mise /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=llvm-tarball /out/ /
 # The tarball keeps libc++/libc++abi/libunwind/libomp under lib/<triple>; register them like the apt packages did.
-RUN ldconfig \
-    && missing="$(for f in /usr/lib/llvm-23/bin/*; do [ -f "$f" ] && ldd "$f" 2>/dev/null | grep 'not found' | sed "s|^|$f: |"; done || true)" \
-    && if [ -n "$missing" ]; then echo "unresolved shared libraries in the LLVM tarball:" >&2; echo "$missing" >&2; exit 1; fi
+RUN ldconfig
 
 # Phase 1a-cpp (root): heavy C++26 apt toolchain layer, isolated from container dotfile/dir edits.
 COPY unix/home/.config/mise/config.container-cpp.toml \
@@ -115,6 +113,27 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     && if [ -x /usr/bin/perf ]; then setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf; fi \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
        /tmp/phase1-cpp /tmp/phase1-home /tmp/phase1-mise
+
+# Verify every dynamic ELF binary and shared library in the trimmed LLVM tarball resolves after Phase 1a-cpp runtime libs land.
+RUN ldconfig \
+    && [ -d /usr/lib/llvm-23/bin ] && [ -d /usr/lib/llvm-23/lib ] \
+    && find /usr/lib/llvm-23/bin /usr/lib/llvm-23/lib -type f -print0 > /tmp/llvm-files \
+    && : > /tmp/llvm-missing \
+    && checked=0 \
+    && while IFS= read -r -d "" f; do \
+        case "$f" in /usr/lib/llvm-23/bin/*|*.so|*.so.*) ;; *) continue ;; esac; \
+        magic="$(od -An -tx1 -N4 "$f" | tr -d ' \n')" || { echo "failed to read $f" >&2; exit 1; }; \
+        [ "$magic" = "7f454c46" ] || continue; \
+        phdrs="$(readelf -l "$f")" || { echo "readelf failed on $f" >&2; exit 1; }; \
+        case "$phdrs" in *DYNAMIC*) ;; *) continue ;; esac; \
+        checked=$((checked + 1)); \
+        out="$(ldd "$f" 2>&1)" || { echo "ldd failed on $f: $out" >&2; exit 1; }; \
+        printf '%s\n' "$out" | awk -v f="$f" '/not found/ { print f ": " $0 }' >> /tmp/llvm-missing; \
+    done < /tmp/llvm-files \
+    && rm -f /tmp/llvm-files \
+    && if [ "$checked" -eq 0 ]; then echo "no dynamic ELF files found under /usr/lib/llvm-23" >&2; exit 1; fi \
+    && if [ -s /tmp/llvm-missing ]; then echo "unresolved shared libraries in the LLVM tarball:" >&2; cat /tmp/llvm-missing >&2; rm -f /tmp/llvm-missing; exit 1; fi \
+    && rm -f /tmp/llvm-missing
 
 # Phase 1a-base (root): accounts, base tools, directories, and profile files.
 COPY unix/home/.config/mise/config.container-prune-ubuntu.toml \

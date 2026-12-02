@@ -92,6 +92,12 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "docker/ubuntu/Dockerfile",
+            "unresolved shared libraries in the LLVM tarball:",
+            "resolved-ok",
+            "Dockerfile missing 'unresolved shared libraries in the LLVM tarball:'",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
             "sha256sum -c -",
             "true",
             "Dockerfile missing 'sha256sum -c -'",

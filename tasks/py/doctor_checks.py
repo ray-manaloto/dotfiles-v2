@@ -6426,6 +6426,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "COPY --from=llvm-tarball /out/ /",
             "/out/etc/ld.so.conf.d/llvm-23.conf",
             "RUN ldconfig",
+            "unresolved shared libraries in the LLVM tarball:",
             "/etc/apt/sources.list.d/mise-*.sources",
             "setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf",
             "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
