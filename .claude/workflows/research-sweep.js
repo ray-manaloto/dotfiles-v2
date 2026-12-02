@@ -90,6 +90,29 @@ const ROUTES = [
       'Invoke the last30days skill on the question (it reports community discussion from the last 30 days; ~100-180 s). Run its doctor/health check when it returns nothing. An HTTP 402 or credit failure is FAILED with remediation "last30days credits exhausted: wait for the reset or top up; do not retry in a loop". Report which sources answered and which lacked keys (never print key values).',
   },
 ];
+// Route receipts refer only to caller-supplied word positions and these public control probes.
+// Never store a model-supplied shell command, header, URL or authentication argument as a receipt.
+const CONTROL_PROBES = {
+  local: ["git grep for mise in the target checkout", "git log for the current committed revision"],
+  qmd: [
+    "qmd search for mise in a listed mise collection",
+    "qmd search for Tailscale in a listed Tailscale collection",
+  ],
+  openwiki: ["OpenWiki search for the current workspace project name"],
+  history: [
+    "AgentsView search for mise in the configured hub",
+    "AgentsView search for dotfiles in the configured hub",
+  ],
+  github: ["GitHub code search for repo:cli/cli filename:README.md"],
+  ctx7: ["Context7 library lookup for react"],
+  exa: ["Exa search for the GitHub CLI repository"],
+  firecrawl: [
+    "Firecrawl search for the GitHub CLI manual",
+    "webclaw fetch of the public GitHub CLI manual",
+  ],
+  last30days: ["last30days search for recent GitHub discussion followed by its health check"],
+};
+let routeQuestionWords = [];
 const ROUTE_SCHEMA = {
   type: "object",
   required: [
@@ -97,9 +120,9 @@ const ROUTE_SCHEMA = {
     "status",
     "summary",
     "hits",
-    "control",
+    "controlIndex",
     "controlHit",
-    "command",
+    "queryWordIndices",
     "remediation",
   ],
   properties: {
@@ -120,9 +143,9 @@ const ROUTE_SCHEMA = {
         },
       },
     },
-    control: { type: "string" },
+    controlIndex: { type: "integer", minimum: -1 },
     controlHit: { type: "boolean" },
-    command: { type: "string" },
+    queryWordIndices: { type: "array", items: { type: "integer", minimum: 0 }, maxItems: 32 },
     remediation: { type: "string" },
   },
 };
@@ -136,10 +159,11 @@ ${r.brief}
 Rules:
 - ${ROUTE_RULES}
 
-Return route="${r.key}", status, a short summary, up to 12 hits ranked by relevance (url or file:line or session id, title, a verbatim quote), the control arm you ran and its result, controlHit (true only when the control query returned a real hit), the command and control query with credential values, sensitive headers and authenticated URL components omitted, and remediation ("" when OK).`;
+Return route="${r.key}", status, a short summary, up to 12 hits ranked by relevance (url or file:line or session id, title, a verbatim quote), the zero-based positions of the actual primary query terms in this caller-provided word list (queryWordIndices): ${JSON.stringify(routeQuestionWords)}. For the positive control, run the same-route probe from this ordered list: ${JSON.stringify(CONTROL_PROBES[r.key])}. Return its zero-based controlIndex (-1 if none), controlHit (true only for a real control hit), and remediation ("" when OK).`;
 // One agent per route, all concurrent. A null agent result is FAILED, never a skip.
-const runRoutes = (question, extra, phaseName, opts) =>
-  parallel(
+const runRoutes = (question, extra, phaseName, opts) => {
+  routeQuestionWords = String(question).trim().split(/\s+/).slice(0, 256);
+  return parallel(
     ROUTES.map(
       (r) => () =>
         agent(routePrompt(r, question, extra), {
@@ -150,6 +174,7 @@ const runRoutes = (question, extra, phaseName, opts) =>
         }),
     ),
   );
+};
 // An OK route with no hits and no successful control is an unarmed zero: it is downgraded to FAILED.
 const routeLedger = (results) =>
   ROUTES.map((r, i) => {
@@ -160,15 +185,19 @@ const routeLedger = (results) =>
         title: r.title,
         status: "FAILED",
         detail: "route agent returned null (died or was skipped)",
-        command: "",
-        control: "",
+        queryWordIndices: [],
+        control: null,
         controlHit: false,
         hits: [],
       };
+    const queryWordIndices = (Array.isArray(x.queryWordIndices) ? x.queryWordIndices : [])
+      .filter((i) => Number.isInteger(i) && i >= 0 && i < routeQuestionWords.length)
+      .slice(0, 32);
+    const control = Number.isInteger(x.controlIndex) ? CONTROL_PROBES[r.key][x.controlIndex] : null;
     const proof = {
-      command: receiptText(x.command),
-      control: receiptText(x.control),
-      controlHit: x.controlHit === true,
+      queryWordIndices,
+      control: control || null,
+      controlHit: !!control && x.controlHit === true,
     };
     const hits = Array.isArray(x.hits)
       ? x.hits.filter(
@@ -177,13 +206,7 @@ const routeLedger = (results) =>
             [h.url, h.title, h.quote].every((value) => typeof value === "string" && value.trim()),
         )
       : [];
-    if (
-      x.status === "OK" &&
-      hits.length === 0 &&
-      (x.controlHit !== true ||
-        String(x.control || "").trim().length < 8 ||
-        /^(none|n\/a|na|skipped|not run|no control)\b/i.test(String(x.control).trim()))
-    ) {
+    if (x.status === "OK" && hits.length === 0 && (!proof.controlHit || !queryWordIndices.length)) {
       return {
         key: r.key,
         title: r.title,
@@ -207,23 +230,11 @@ const routeLedger = (results) =>
       hits,
     };
   });
-// Store query shape, never authentication arguments or authenticated URL components.
-const receiptText = (text) =>
-  String(text || "")
-    .replace(
-      /(--(?:server-token(?:-file)?|token|api-key|password|header)|-[Hu])(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/gi,
-      "$1 [redacted]",
-    )
-    .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1")
-    .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 800);
-const ledgerProof = ({ key, status, detail, command, control, controlHit }) => ({
+const ledgerProof = ({ key, status, detail, queryWordIndices, control, controlHit }) => ({
   key,
   status,
   detail,
-  command,
+  queryWordIndices,
   control,
   controlHit,
 });
@@ -276,6 +287,7 @@ const criticPrompt = (
 
 ${researchChecked(ledger)}
 
+Caller question words (zero-based indices for queryWordIndices): ${JSON.stringify(routeQuestionWords)}
 Route ledger:
 ${JSON.stringify(ledger.map((l) => ({ ...ledgerProof(l), hits: l.hits.length })))}
 

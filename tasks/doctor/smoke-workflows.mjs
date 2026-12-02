@@ -96,8 +96,8 @@ function mockRuntime(args, mode) {
                 claim: key + i,
                 quote: 'An option is "false".',
               })),
-        control: "known control " + key,
-        command: "search " + key,
+        controlIndex: 0,
+        queryWordIndices: [0],
         controlHit: false,
       };
     }
@@ -207,7 +207,13 @@ function mockRuntime(args, mode) {
 }
 const modes = {
   "research-sweep": ["coverage", "corrected", "unreconciled"],
-  "adopt-or-build": ["evaluation", "trial-missing", "trial-failed", "trial-passed"],
+  "adopt-or-build": [
+    "evaluation",
+    "trial-missing",
+    "trial-failed",
+    "trial-contradiction",
+    "trial-passed",
+  ],
   "prior-art-harvest": ["missing-verdict"],
   "deep-research-plus": ["coverage", "undecided"],
 };
@@ -234,7 +240,8 @@ for (const name of RESEARCH_WORKFLOWS) {
             commit: "fixed-revision",
             image: "sha256:" + "a".repeat(64),
             argv: ["example"],
-            exitCode: mode === "trial-passed" ? 0 : 1,
+            exitCode: mode === "trial-failed" ? 1 : 0,
+            timedOut: mode === "trial-contradiction",
             cleaned: true,
           },
         ];
@@ -267,7 +274,8 @@ for (const name of RESEARCH_WORKFLOWS) {
     );
     if (trace.critic)
       assert.ok(
-        trace.critic.includes("known control history") && trace.critic.includes("search history"),
+        trace.critic.includes("AgentsView search for mise") &&
+          trace.critic.includes("queryWordIndices"),
         tag + " critic audit",
       );
     if (name === "research-sweep") {
@@ -292,6 +300,7 @@ for (const name of RESEARCH_WORKFLOWS) {
         {
           "trial-passed": "passed",
           "trial-failed": "failed",
+          "trial-contradiction": "needs-isolated-trial",
           "trial-missing": "needs-isolated-trial",
         }[mode],
       );
