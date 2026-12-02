@@ -848,6 +848,23 @@ def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
     no_toolkit = run(gpu=True, run_line="exit 0", cuda_dir=tmp_path / "absent")
     assert no_toolkit.returncode == 0, no_toolkit.stdout + no_toolkit.stderr
     assert re.search(r"A8\s+N/A\s+no .*absent", no_toolkit.stdout), no_toolkit.stdout
+    arch.unlink(missing_ok=True)
+    no_arch = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "A8"],
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "CUDA_PATH": str(cuda),
+            "OMP_CLANG": str(fake_clang),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert no_arch.returncode == 1, no_arch.stdout + no_arch.stderr
+    assert re.search(r"A8\s+FAIL .*nvptx-arch missing", no_arch.stdout), no_arch.stdout
     no_gpu = run(gpu=False, run_line="exit 0", cuda_dir=cuda)
     assert no_gpu.returncode == 0, no_gpu.stdout + no_gpu.stderr
     assert re.search(r"A8\s+N/A\s+no NVIDIA GPU", no_gpu.stdout), no_gpu.stdout

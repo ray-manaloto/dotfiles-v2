@@ -10,7 +10,7 @@ container. Check for active work before changing these options.
 
 The CUDA layer adds 74 MiB containing the pinned NVIDIA assembler, linker,
 fatbinary tool, headers and libdevice. CUDA 12.9 emits the ELF format the LLVM
-linkers understand. The LLVM 23 offload runtimes add about 0.5 GiB (the
+linkers understand. The LLVM 23 offload runtimes add about 0.7 GB (the
 `pc-cuda` image measured 20.0 GB against 19.3 GB for the existing CUDA image).
 The host supplies the driver at container startup.
 

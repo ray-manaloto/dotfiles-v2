@@ -279,6 +279,8 @@ if want A8; then
 	omp_arch=""
 	if [[ ! -d ${cuda_path} ]]; then
 		res A8 N/A "no ${cuda_path} (standard image: OpenMP GPU offload ships in the pc-cuda target only)"
+	elif [[ ! -x "$(dirname "${omp_clang}")/nvptx-arch" ]]; then
+		res A8 FAIL "$(dirname "${omp_clang}")/nvptx-arch missing: the offload toolchain is broken (the CUDA toolkit is present)"
 	elif ! omp_arch="$(PATH="$(dirname "${omp_clang}"):${PATH}" nvptx-arch 2>/dev/null | head -n 1)" || [[ -z ${omp_arch} ]]; then
 		res A8 N/A "no NVIDIA GPU visible to nvptx-arch (start the container with --gpus)"
 	elif ! timeout 300 env -u LD_LIBRARY_PATH "${omp_clang}" -fopenmp "--offload-arch=${omp_arch}" "--cuda-path=${cuda_path}" -frtlib-add-rpath \
