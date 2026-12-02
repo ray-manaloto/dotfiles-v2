@@ -415,3 +415,8 @@ def test_one_container_failure_does_not_block_the_other(
     monkeypatch.setattr(hw, "check_tool", lambda t, s, **_k: ([f"{t}: ok"], False))
     assert hw.main(["--containers", "all"]) == 1
     assert seen == ["ctr-mac", "ctr-pc"]
+
+
+def test_hyphenated_prerelease_longer_identifier_sorts_higher() -> None:
+    assert hv.is_newer("1.2.3-beta-hotfix", "1.2.3-beta")
+    assert hv.is_newer("1.2.3", "1.2.3-beta-hotfix")

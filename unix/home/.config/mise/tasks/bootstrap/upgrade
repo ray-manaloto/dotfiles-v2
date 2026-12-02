@@ -3,6 +3,7 @@
 #USAGE flag "--scheduled" help="Cron/timer run: announce releases only on the Mac host; upgrade on every environment"
 #USAGE flag "--no-upgrade" help="Only announce, never upgrade"
 #USAGE flag "--dry-run" help="Print the decisions; emit, upgrade and record nothing"
+#USAGE flag "--containers <where>" help="Also upgrade running dotfiles-v2 containers in place: local, mac, pc or all (scheduled runs pick their own)"
 #USAGE flag "--tool <tool>" help="Limit to one harness (claude, codex, opencode, agy)"
 # The release event feeds the future release-review (docs/harness-upgrades.md); this task carries no review logic.
 set -euo pipefail
@@ -15,9 +16,12 @@ if [[ ${usage_scheduled:-false} == "true" && "$(uname -s)" == "Darwin" && "$(sys
 	args+=(--emit)
 fi
 # Scheduled runs also upgrade the running containers in place: the Mac host reaches ctr-mac and ctr-pc, pc reaches its own.
-if [[ ${usage_scheduled:-false} == "true" ]]; then
+if [[ -n ${usage_containers:-} ]]; then
+	args+=(--containers "${usage_containers}")
+elif [[ ${usage_scheduled:-false} == "true" ]]; then
+	# Each host upgrades only its own container, so the Mac run and the pc timer never overlap on ctr-pc.
 	if [[ " ${args[*]-} " == *" --emit "* ]]; then
-		args+=(--containers all)
+		args+=(--containers mac)
 	elif [[ "$(uname -s)" == "Linux" ]] && command -v docker >/dev/null 2>&1; then
 		args+=(--containers local)
 	fi

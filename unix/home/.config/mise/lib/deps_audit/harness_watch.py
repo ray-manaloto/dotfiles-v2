@@ -112,7 +112,7 @@ def run_upgrade(tool: str) -> int:
 
 
 CONTAINER = "dotfiles-v2"
-CONTAINER_TIMEOUT_S = 3600
+CONTAINER_TIMEOUT_S = 4 * UPGRADE_TIMEOUT_S + 300
 # (label, docker argv prefix). `mac` and `pc` are reached from the Mac host, `local` is the docker on this machine.
 CONTAINER_TARGETS = {
     "local": ("local", ["docker"]),
