@@ -243,20 +243,41 @@ jobs:
         id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
-      - name: Cache BuildKit cache mounts
-        id: buildkit-cache
+      - name: Cache APT package archives
+        id: cache-apt
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: |
-            buildkit-cache-mount/apt-cache/**/*
-            buildkit-cache-mount/apt-lib/**/*
-            buildkit-cache-mount/apt-cache-llvm/**/*
-            buildkit-cache-mount/apt-lib-llvm/**/*
-            buildkit-cache-mount/mise-downloads/downloads-cas/**/*
-            buildkit-cache-mount/uv-cache/**/*
-          key: buildkit-cache-mount-${{ matrix.arch }}-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/assets/container/apt-snapshot.conf', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          path: buildkit-cache-mount/apt-cache/archives/*.deb
+          key: buildkit-cache-v2-${{ matrix.arch }}-apt-main-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/**') }}
           restore-keys: |
-            buildkit-cache-mount-${{ matrix.arch }}-
+            buildkit-cache-v2-${{ matrix.arch }}-apt-main-
+
+      - name: Cache LLVM APT package archives
+        id: cache-apt-llvm
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/apt-cache-llvm/archives/*.deb
+          key: buildkit-cache-v2-${{ matrix.arch }}-apt-llvm-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/**') }}
+          restore-keys: |
+            buildkit-cache-v2-${{ matrix.arch }}-apt-llvm-
+
+      - name: Cache mise downloads
+        id: cache-mise
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/mise-downloads/downloads-cas/**/*
+          key: buildkit-cache-v2-${{ matrix.arch }}-mise-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/**') }}
+          restore-keys: |
+            buildkit-cache-v2-${{ matrix.arch }}-mise-
+
+      - name: Cache uv downloads
+        id: cache-uv
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/uv-cache/**/*
+          key: buildkit-cache-v2-${{ matrix.arch }}-uv-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/**') }}
+          restore-keys: |
+            buildkit-cache-v2-${{ matrix.arch }}-uv-
 
       - name: Restore BuildKit cache mounts
         uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723  # v3.4.0
@@ -265,14 +286,12 @@ jobs:
           cache-map: |
             {
               "buildkit-cache-mount/apt-cache": {"target": "/var/cache/apt", "id": "apt-cache-${{ matrix.arch }}", "sharing": "locked"},
-              "buildkit-cache-mount/apt-lib": {"target": "/var/lib/apt", "id": "apt-lib-${{ matrix.arch }}", "sharing": "locked"},
               "buildkit-cache-mount/apt-cache-llvm": {"target": "/var/cache/apt", "id": "apt-cache-llvm-${{ matrix.arch }}", "sharing": "locked"},
-              "buildkit-cache-mount/apt-lib-llvm": {"target": "/var/lib/apt", "id": "apt-lib-llvm-${{ matrix.arch }}", "sharing": "locked"},
               "buildkit-cache-mount/mise-downloads": {"target": "/opt/mise/cache", "id": "mise-downloads-${{ matrix.arch }}", "uid": 1000, "gid": 1000},
               "buildkit-cache-mount/uv-cache": {"target": "/home/dev/.cache/uv", "id": "uv-cache-${{ matrix.arch }}", "uid": 1000, "gid": 1000}
             }
           utility-image: ghcr.io/containerd/busybox@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
-          skip-extraction: ${{ steps.buildkit-cache.outputs.cache-hit }}
+          skip-extraction: ${{ steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-mise.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true' }}
 
       # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
       - name: Build docker/ubuntu/Dockerfile
