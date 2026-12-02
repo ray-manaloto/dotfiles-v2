@@ -47,6 +47,10 @@ elif [[ ${sync_out} == synced ]]; then
 	echo "pr:land: uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)"
 fi
 
+# Provision the locked offline research doctor before its first run on the landed checkout.
+(cd "${main_root}" && env -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT MISE_YES=1 mise deps bun </dev/null) ||
+	echo "pr:land: WARNING: run 'mise deps bun' in main before the workflow doctor" >&2
+
 # 3b. Full live doctor on the merged main (host scope, not repo scope); failures WARN only.
 doctor_out="$(cd "${main_root}" && env -u DOTFILES_DOCTOR_SCOPE -u VIRTUAL_ENV MISE_YES=1 python3 -I -B -c '
 import subprocess, sys

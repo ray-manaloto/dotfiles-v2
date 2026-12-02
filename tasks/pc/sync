@@ -14,7 +14,7 @@ set -euo pipefail
 host="${usage_host:-pc}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 if [[ ${usage_dry_run:-false} == true ]]; then
-	echo "pc:sync dry-run ($host): lock, require a clean checkout, fast-forward origin/main only (never backwards), migrate legacy config, mise bootstrap --only dotfiles,tools,task --force-dotfiles (linux,pc), mise deps uv in checkout"
+	echo "pc:sync dry-run ($host): lock, require a clean checkout, fast-forward origin/main only (never backwards), migrate legacy config, mise bootstrap --only dotfiles,tools,task --force-dotfiles (linux,pc), mise deps in checkout"
 	exit 0
 fi
 sha="${usage_sha:-}"
@@ -129,5 +129,5 @@ fi
 /usr/local/bin/mise bootstrap --from "$repo" --from-dir "$checkout" \
 	--config-dir unix/home/.config/mise --only dotfiles,tools,task --force-dotfiles --yes </dev/null
 [[ -L $config && $config -ef $target ]]
-/usr/local/bin/mise -C "$checkout" deps uv </dev/null
+/usr/local/bin/mise -C "$checkout" deps </dev/null
 REMOTE

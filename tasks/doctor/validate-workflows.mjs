@@ -1,14 +1,9 @@
-// Validate .claude/workflows/*.js without running them (the Workflow runtime is not available to hooks).
-//   node tasks/doctor/validate-workflows.mjs          check (exit 1 on any problem)
-//   node tasks/doctor/validate-workflows.mjs --sync   splice the canonical ROUTES block into each workflow
-// Checks per file: parses as an async function body (top-level await/return allowed, `export` stripped),
-// `export const meta` is a pure literal with name, description, whenToUse and phases, every phase('X') title
-// exists in meta.phases, the BEGIN/END ROUTES block is byte-identical to research-routes.block.js, and each
-// of the nine canonical route keys is present. Only syntax is checked; behaviour needs a real Workflow run.
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+// Validate the four published research entry points. With --sync, splice their canonical route block.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
+import { parse } from "acorn";
+import { RESEARCH_WORKFLOWS } from "./workflow-names.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
@@ -28,16 +23,31 @@ const KEYS = [
 const BEGIN = "// BEGIN ROUTES";
 const END = "// END ROUTES";
 const sync = process.argv.includes("--sync");
-const HOOKS = ["args", "agent", "parallel", "pipeline", "phase", "log", "budget", "workflow"];
-
+function literal(node) {
+  if (node.type === "Literal" && ["string", "number", "boolean"].includes(typeof node.value))
+    return node.value;
+  if (node.type === "ArrayExpression") return node.elements.map(literal);
+  if (node.type === "ObjectExpression") {
+    const value = Object.create(null);
+    for (const p of node.properties) {
+      if (p.type !== "Property" || p.computed || p.method || p.shorthand || p.kind !== "init")
+        throw Error("expected a literal property");
+      const key = p.key.type === "Identifier" ? p.key.name : literal(p.key);
+      if (Object.hasOwn(value, key)) throw Error("duplicate property");
+      value[key] = literal(p.value);
+    }
+    return value;
+  }
+  throw Error("expected an object, array or scalar literal");
+}
 const problems = [];
-const files = readdirSync(dir)
-  .filter((f) => f.endsWith(".js"))
-  .sort();
-if (!files.length) problems.push(`${dir}: no workflow files`);
-
-for (const f of files) {
+for (const name of RESEARCH_WORKFLOWS) {
+  const f = name + ".js";
   const path = join(dir, f);
+  if (!existsSync(path)) {
+    problems.push(`${f}: missing published research workflow`);
+    continue;
+  }
   let src = readFileSync(path, "utf8");
   const fail = (m) => problems.push(`${f}: ${m}`);
 
@@ -45,7 +55,7 @@ for (const f of files) {
     const placeholder = "//@@ROUTES@@";
     const b = src.indexOf(BEGIN);
     const e = src.indexOf(END);
-    if (src.includes(placeholder)) src = src.replace(placeholder, canonical);
+    if (src.includes(placeholder)) src = src.replace(placeholder, () => canonical);
     else if (b >= 0 && e > b)
       src =
         src.slice(0, b) +
@@ -54,25 +64,28 @@ for (const f of files) {
     writeFileSync(path, src);
   }
 
-  // 1. parse
-  const body = src.replace(/^export const meta\b/m, "const meta");
+  let meta;
   try {
-    new vm.Script(`(async function (${HOOKS.join(", ")}) {\n${body}\n})`, { filename: f });
+    const ast = parse(src, {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      allowReturnOutsideFunction: true,
+    });
+    const exports = ast.body.filter((s) => s.type === "ExportNamedDeclaration");
+    if (exports.length !== 1) throw Error("expected one named export");
+    const decl = exports[0].declaration;
+    if (
+      decl?.type !== "VariableDeclaration" ||
+      decl.kind !== "const" ||
+      decl.declarations.length !== 1 ||
+      decl.declarations[0].id.name !== "meta"
+    )
+      throw Error("expected export const meta");
+    meta = literal(decl.declarations[0].init);
+    if (!Array.isArray(meta?.phases)) throw Error("expected literal metadata object with phases");
   } catch (err) {
-    fail(`does not parse: ${err.message}`);
+    fail(`invalid workflow syntax or metadata: ${err.message}`);
     continue;
-  }
-
-  // 2. meta is a pure literal
-  const m = src.match(/^export const meta = (\{[\s\S]*?\n\});?\n/m);
-  let meta = null;
-  if (!m) fail("no `export const meta = {...}` at top level");
-  else {
-    try {
-      meta = vm.runInNewContext(`(${m[1]})`, Object.create(null), { timeout: 100 });
-    } catch (err) {
-      fail(`meta is not a pure literal: ${err.message}`);
-    }
   }
   if (meta) {
     for (const k of ["name", "description", "whenToUse"])
@@ -109,11 +122,13 @@ for (const f of files) {
   for (const k of KEYS)
     if (!new RegExp(`key: ["']${k}["']`).test(src)) fail(`route key '${k}' missing`);
   if (!src.includes("Research checked")) fail('no "Research checked" line');
-  if ((src.match(/criticPrompt\(/g) || []).length < 1) fail("no completeness critic call");
+  if (!src.slice(e + END.length).includes("criticPrompt(")) fail("no completeness critic call");
 }
 
 if (problems.length) {
   console.error(problems.map((p) => `FAIL ${p}`).join("\n"));
   process.exit(1);
 }
-console.log(`ok: ${files.length} workflows parse, meta literal, ROUTES block identical`);
+console.log(
+  `ok: ${RESEARCH_WORKFLOWS.length} workflows parse, meta literal, ROUTES block identical`,
+);

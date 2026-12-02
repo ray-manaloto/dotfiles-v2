@@ -57,14 +57,14 @@ jobs:
           cache: false
           install: false
 
-      - name: Install locked global tools and project Python environment
+      - name: Install locked global tools and locked project dependencies
         env:
           # Authenticated GitHub API calls avoid the anonymous 403 rate limit.
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
-          MISE_YES=1 mise deps uv
+          MISE_YES=1 mise deps
 
       - name: Verify mise lockfile and backend parity
         run: |

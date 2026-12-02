@@ -30,7 +30,7 @@ const ROUTES = [
     key: "history",
     title: "agentsview, agy and codex history",
     brief:
-      'Search session history three ways: (1) `agentsview session search "<terms>" --limit 20` (or the agentsview-finding-history skill CLI fallback when its MCP tools are absent); (2) the agy-history-fallback skill: grep ~/.gemini/antigravity-cli conversations and brain artifacts; (3) grep ~/.codex/sessions rollouts. Report quoted decisions and prior solutions with the session id or file, never whole transcripts. FAILED if any of the three could not be searched (name which). Control: search a term that must appear.',
+      "Use registered AgentsView tools on the configured hub. If unavailable, follow the installed agentsview-finding-history skill CLI fallback including its --server and --server-token-file flags on every call. Read matching messages and cite session IDs. Use agy-history-fallback only for an identified agy-only gap. Control: search the same archive for a known hit; name any required lookup that failed.",
   },
   {
     key: "github",
@@ -86,9 +86,9 @@ const ROUTE_SCHEMA = {
         type: "object",
         required: ["url", "title", "quote"],
         properties: {
-          url: { type: "string" },
-          title: { type: "string" },
-          quote: { type: "string" },
+          url: { type: "string", minLength: 1 },
+          title: { type: "string", minLength: 1 },
+          quote: { type: "string", minLength: 1 },
           claim: { type: "string" },
         },
       },
@@ -109,7 +109,7 @@ ${r.brief}
 Rules:
 - ${ROUTE_RULES}
 
-Return route="${r.key}", status, a short summary, up to 12 hits (url or file:line or session id, title, a verbatim quote), the control arm you ran and its result, controlHit (true only when the control query returned a real hit), the command you ran, and remediation ("" when OK).`;
+Return route="${r.key}", status, a short summary, up to 12 hits ranked by relevance (url or file:line or session id, title, a verbatim quote), the control arm you ran and its result, controlHit (true only when the control query returned a real hit), the command and control query with credential values, sensitive headers and authenticated URL components omitted, and remediation ("" when OK).`;
 // One agent per route, all concurrent. A null agent result is FAILED, never a skip.
 const runRoutes = (question, extra, phaseName, opts) =>
   parallel(
@@ -133,9 +133,23 @@ const routeLedger = (results) =>
         title: r.title,
         status: "FAILED",
         detail: "route agent returned null (died or was skipped)",
+        command: "",
+        control: "",
+        controlHit: false,
         hits: [],
       };
-    const hits = Array.isArray(x.hits) ? x.hits : [];
+    const proof = {
+      command: receiptText(x.command),
+      control: receiptText(x.control),
+      controlHit: x.controlHit === true,
+    };
+    const hits = Array.isArray(x.hits)
+      ? x.hits.filter(
+          (h) =>
+            h &&
+            [h.url, h.title, h.quote].every((value) => typeof value === "string" && value.trim()),
+        )
+      : [];
     if (
       x.status === "OK" &&
       hits.length === 0 &&
@@ -149,6 +163,7 @@ const routeLedger = (results) =>
         status: "FAILED",
         detail:
           "unarmed zero: no hits and no control arm that returned a hit (controlHit must be true)",
+        ...proof,
         hits,
       };
     }
@@ -161,9 +176,49 @@ const routeLedger = (results) =>
       title: r.title,
       status: x.status === "OK" ? "OK" : "FAILED",
       detail,
+      ...proof,
       hits,
     };
   });
+// Store query shape, never authentication arguments or authenticated URL components.
+const receiptText = (text) =>
+  String(text || "")
+    .replace(
+      /(--(?:server-token(?:-file)?|token|api-key|password|header)|-[Hu])(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/gi,
+      "$1 [redacted]",
+    )
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1")
+    .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 800);
+const ledgerProof = ({ key, status, detail, command, control, controlHit }) => ({
+  key,
+  status,
+  detail,
+  command,
+  control,
+  controlHit,
+});
+// The route agent orders its evidence by relevance. Take one rank from every route before the next.
+const routeHitsByRank = (ledger, limit) => {
+  const hits = [];
+  for (let rank = 0; rank < Math.max(0, ...ledger.map((l) => l.hits.length)); rank++) {
+    for (const row of ledger) {
+      if (hits.length >= limit) return hits;
+      if (row.hits[rank]) hits.push({ ...row.hits[rank], route: row.key });
+    }
+  }
+  return hits;
+};
+const finishReport = (body, footer) => {
+  const text = String(body || "")
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*Research checked:/i.test(line))
+    .join("\n")
+    .trimEnd();
+  return text ? text + "\n\n" + footer : footer;
+};
 const oneLine = (s) => String(s).replace(/\s+/g, " ").trim().slice(0, 140);
 // Mandatory last line of every research report; built by code so an agent cannot omit a route.
 const researchChecked = (ledger) =>
@@ -195,7 +250,7 @@ const criticPrompt = (
 ${researchChecked(ledger)}
 
 Route ledger:
-${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, detail: oneLine(l.detail), hits: l.hits.length })))}
+${JSON.stringify(ledger.map((l) => ({ ...ledgerProof(l), hits: l.hits.length })))}
 
 Output under review:
 ${body}`;
