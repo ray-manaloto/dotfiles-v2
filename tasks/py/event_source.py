@@ -14,9 +14,12 @@ This module carries no consumer logic. CLI: `python3 -I -B event_source.py emit 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
+import re
+import signal
 import subprocess
 import sys
 import time
@@ -26,6 +29,7 @@ from pathlib import Path
 
 SOURCE = "dotfiles-v2"
 HOOK_TIMEOUT_S = 30
+TYPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def events_dir() -> Path:
@@ -58,6 +62,32 @@ def make_event(etype: str, subject: str, data: dict) -> dict:
     }
 
 
+def _run_hook(hook: Path, payload: str, env: dict[str, str]) -> int:
+    """Own process group and no inherited pipes, so a timeout or a daemonising hook cannot hold us up."""
+    try:
+        proc = subprocess.Popen(
+            [str(hook)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            text=True,
+            start_new_session=True,
+        )
+    except OSError:
+        return 126
+    try:
+        proc.communicate(payload, timeout=HOOK_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        return 124
+    except OSError:
+        pass  # the hook closed stdin without reading it
+    return proc.returncode
+
+
 def run_hooks(event: dict) -> list[tuple[str, int]]:
     """Run every executable under `<type>.d/` and `all.d/`, sorted by name. Returns (hook, rc); rc 124 is a timeout."""
     results: list[tuple[str, int]] = []
@@ -75,21 +105,12 @@ def run_hooks(event: dict) -> list[tuple[str, int]]:
         for hook in sorted(folder.iterdir()):
             if not (hook.is_file() and os.access(hook, os.X_OK)):
                 continue
-            try:
-                done = subprocess.run(
-                    [str(hook)],
-                    input=payload,
-                    text=True,
-                    env=env,
-                    capture_output=True,
-                    timeout=HOOK_TIMEOUT_S,
-                    check=False,
-                )
-                rc = done.returncode
-            except subprocess.TimeoutExpired:
-                rc = 124
-            except OSError:
-                rc = 126
+            if (
+                hook.stat().st_mode & 0o022
+            ):  # group/world-writable: anyone could swap what we run
+                sys.stderr.write(f"event_source: skipping writable hook {hook.name}\n")
+                continue
+            rc = _run_hook(hook, payload, env)
             if rc != 0:
                 sys.stderr.write(
                     f"event_source: hook {hook.name} for {event['type']} exited {rc}\n"
@@ -102,6 +123,8 @@ def emit(
     etype: str, subject: str, data: dict | None = None, hooks: bool = True
 ) -> dict:
     """Append the event to `events.jsonl` (flock-serialised) then run its hooks. Returns the event."""
+    if not TYPE_RE.match(etype):
+        raise ValueError(f"invalid event type {etype!r}")
     event = make_event(etype, subject, data or {})
     line = json.dumps(event, sort_keys=True) + "\n"
     fd = os.open(
@@ -125,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--subject", required=True)
     p.add_argument("--data", default="{}", help="JSON object")
     args = parser.parse_args(argv)
+    if not TYPE_RE.match(args.etype):
+        sys.stderr.write("event_source: --type must match [A-Za-z0-9._-]+\n")
+        return 2
     try:
         data = json.loads(args.data)
     except json.JSONDecodeError as exc:

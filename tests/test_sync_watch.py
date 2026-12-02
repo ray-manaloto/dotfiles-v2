@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -19,24 +20,26 @@ A, B = "a" * 40, "b" * 40
 
 
 @pytest.mark.parametrize(
-    ("sha", "seen", "good", "mode", "expected"),
+    ("sha", "seen", "triggered", "good", "mode", "expected"),
     [
-        (B, A, A, "event", (True, True)),  # main moved and is not yet synced
-        (B, B, A, "event", (False, False)),  # nothing new since the last check
+        (B, A, A, A, "event", (True, True)),  # main moved, not yet synced
+        (B, B, B, A, "event", (False, False)),  # nothing new since the last check
+        (B, B, A, A, "event", (False, True)),  # the last trigger failed: retried
         (
             B,
+            A,
             A,
             B,
             "event",
             (True, False),
-        ),  # moved but already verified everywhere: nothing dirty
-        (B, B, A, "fallback", (False, True)),  # failed or missed run is retried
-        (B, B, B, "fallback", (False, False)),  # fully synced: no retrigger
-        (B, B, B, "force", (False, True)),  # sync:now always triggers
+        ),  # already verified everywhere: nothing dirty
+        (B, B, B, A, "fallback", (False, True)),  # failed or missed run is retried
+        (B, B, B, B, "fallback", (False, False)),  # fully synced: no retrigger
+        (B, B, B, B, "force", (False, True)),  # sync:now always triggers
     ],
 )
-def test_decide(sha, seen, good, mode, expected):
-    assert sync_watch.decide(sha, seen, good, mode) == expected
+def test_decide(sha, seen, triggered, good, mode, expected):
+    assert sync_watch.decide(sha, seen, triggered, good, mode) == expected
 
 
 def test_emit_appends_event_and_runs_hooks(tmp_path, monkeypatch):
@@ -127,3 +130,37 @@ def test_check_triggers_once_per_new_main(tmp_path, monkeypatch):
     assert json.loads(events[0])["type"] == "dev.dotfiles-v2.main.changed"
     assert sync_watch.check(work, "main", "force", dry_run=False) == 0  # sync:now
     assert len(calls.read_text().splitlines()) == 2
+
+
+def test_daemonising_hook_cannot_block_emit(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("DOTFILES_EVENT_HOOKS_DIR", str(tmp_path / "hooks"))
+    folder = tmp_path / "hooks" / "dev.test.changed.d"
+    folder.mkdir(parents=True)
+    hook = folder / "10-daemon"
+    hook.write_text("#!/bin/sh\nsleep 20 &\nexit 0\n")
+    hook.chmod(0o755)
+    writable = folder / "20-writable"
+    writable.write_text("#!/bin/sh\nexit 7\n")
+    writable.chmod(0o777)
+    start = time.monotonic()
+    event = event_source.make_event("dev.test.changed", "s", {})
+    results = event_source.run_hooks(event)
+    assert time.monotonic() - start < 5
+    assert results == [
+        ("dev.test.changed.d/10-daemon", 0)
+    ]  # the group-writable hook is skipped
+
+
+def test_emit_rejects_path_like_type(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    with pytest.raises(ValueError):
+        event_source.emit("../../x", "s")
+
+
+def test_public_url_rewrites_ssh_origin(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git("init", "-q", cwd=repo)
+    _git("remote", "add", "origin", "git@github.com:o/r.git", cwd=repo)
+    assert sync_watch.public_url(repo) == "https://github.com/o/r.git"

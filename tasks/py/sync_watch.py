@@ -1,7 +1,7 @@
 """Event-driven trigger for the D20 lock-step sync: notice a new `main`, emit an event, start `sync:all --trigger`.
 
 One short check per invocation (a pitchfork cron job or `sync:now` runs it); it holds no loop and sleeps never.
-`git ls-remote` reads the public remote (no token). Producer side only: it emits `dev.dotfiles-v2.main.changed`
+`git ls-remote` reads the public remote anonymously over https (no token, no ssh agent). Producer side only: it emits `dev.dotfiles-v2.main.changed`
 through `event_source.emit` (log plus hooks) and leaves every consumer to subscribe there.
 
 Modes: default (event) acts only when `main` moved since the last check; `--fallback` also retriggers when the last
@@ -26,28 +26,33 @@ import event_source
 
 EVENT_TYPE = "dev.dotfiles-v2.main.changed"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SSH_RE = re.compile(r"^(?:ssh://)?git@(?P<host>[^:/]+)[:/](?P<path>.+)$")
+
+
+def public_url(root: Path) -> str:
+    """origin as an anonymous https URL: a cron has no ssh agent, and the repo is public."""
+    done = subprocess.run(
+        ["git", "-C", str(root), "config", "--get", "remote.origin.url"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    url = done.stdout.strip()
+    match = SSH_RE.match(url)
+    if match:
+        return f"https://{match.group('host')}/{match.group('path')}"
+    return url
 
 
 def remote_sha(root: Path, ref: str) -> str:
     done = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "ls-remote",
-            "--exit-code",
-            "origin",
-            f"refs/heads/{ref}",
-        ],
+        ["git", "ls-remote", "--exit-code", public_url(root), f"refs/heads/{ref}"],
         capture_output=True,
         text=True,
         timeout=30,
         check=False,
-        env={
-            **os.environ,
-            "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=10",
-            "GIT_TERMINAL_PROMPT": "0",
-        },
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
     )
     sha = done.stdout.split("\t", 1)[0].strip()
     if done.returncode != 0 or not SHA_RE.match(sha):
@@ -70,19 +75,30 @@ def read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def decide(sha: str, seen: str, good: str, mode: str) -> tuple[bool, bool]:
+def decide(
+    sha: str, seen: str, triggered: str, good: str, mode: str
+) -> tuple[bool, bool]:
     """(emit the event, trigger a sync) for one check."""
-    changed = sha != seen
+    emit_event = sha != seen
     if mode == "force":
-        return changed, True
+        return emit_event, True
     if sha == good:
         return (
-            changed,
+            emit_event,
             False,
         )  # main is already verified on every target: nothing is dirty
     if mode == "fallback":
-        return changed, True
-    return changed, changed
+        return emit_event, True
+    return (
+        emit_event,
+        sha != triggered,
+    )  # a failed trigger is retried by the next 5-minute check
+
+
+def write_state(path: Path, state: dict) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
@@ -96,24 +112,33 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
     try:
         sha = remote_sha(root, ref)
         state_path = edir / "sync-watch.json"
-        seen = str(read_json(state_path).get("seen_sha", ""))
+        state = read_json(state_path)
+        seen = str(state.get("seen_sha", ""))
+        triggered = str(state.get("triggered_sha", ""))
         good = str(read_json(lockstep_dir() / "last-success.json").get("sha", ""))
-        emit_event, trigger = decide(sha, seen, good, mode)
+        emit_event, trigger = decide(sha, seen, triggered, good, mode)
         sys.stdout.write(
             f"sync:watch: {ref}={sha[:12]} seen={seen[:12] or 'none'} synced={good[:12] or 'none'} "
             f"mode={mode} -> event={emit_event} trigger={trigger}\n"
         )
         if dry_run:
             return 0
-        if emit_event:
-            event_source.emit(
-                EVENT_TYPE,
-                f"refs/heads/{ref}",
-                {"ref": ref, "sha": sha, "previous_sha": seen or None},
-            )
-        state_path.write_text(
-            json.dumps({"seen_sha": sha}, sort_keys=True) + "\n", encoding="utf-8"
-        )  # recorded before the trigger so a failed trigger never re-emits the event
+        event = None
+        if (
+            emit_event
+        ):  # the event is a side channel: a log failure must never stop the sync
+            try:
+                event = event_source.emit(
+                    EVENT_TYPE,
+                    f"refs/heads/{ref}",
+                    {"ref": ref, "sha": sha, "previous_sha": seen or None},
+                    hooks=False,
+                )
+                state["seen_sha"] = sha
+                write_state(state_path, state)
+            except OSError as exc:
+                sys.stderr.write(f"sync:watch: could not record the event: {exc}\n")
+        rc = 0
         if trigger:
             lockstep = str(root / "tasks/py/lockstep_sync.py")
             done = subprocess.run(
@@ -132,11 +157,15 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
                 ],
                 check=False,
             )
-            if done.returncode != 0:
-                return (
-                    done.returncode
-                )  # the --fallback check retries: main still differs from the last sync
-        return 0
+            rc = done.returncode
+            if rc == 0:
+                state["triggered_sha"] = sha
+                write_state(state_path, state)
+        if (
+            event is not None
+        ):  # subscribers run after the sync is started, bounded and detached from our pipes
+            event_source.run_hooks(event)
+        return rc
     finally:
         os.close(lock)
 
