@@ -170,9 +170,9 @@ def _tool_os_list(spec: Any) -> list[str] | None:
     if isinstance(spec, dict):
         os_val = spec.get("os")
         if isinstance(os_val, list):
-            return [str(x).lower().split("/")[0] for x in os_val]
+            return [str(x).lower() for x in os_val]
         if isinstance(os_val, str):
-            return [os_val.lower().split("/")[0]]
+            return [os_val.lower()]
     return None
 
 
@@ -332,8 +332,12 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
             # mise writes only a version for commit-pinned PyPI Git subdirectory sources.
             allowed_os = _tool_os_list(spec)
             for plat in platforms:
-                plat_os = "macos" if plat.startswith("macos-") else "linux"
-                if allowed_os and plat_os not in allowed_os:
+                plat_os, _, plat_arch = plat.partition("-")
+                plat_os = "macos" if plat_os == "macos" else "linux"
+                # An os entry is a bare OS or an "os/arch" pair such as macos/arm64.
+                if allowed_os and not {plat_os, f"{plat_os}/{plat_arch}"} & set(
+                    allowed_os
+                ):
                     continue
                 plat_key = f"platforms.{plat}"
                 if not any(plat_key in entry for entry in matching):
