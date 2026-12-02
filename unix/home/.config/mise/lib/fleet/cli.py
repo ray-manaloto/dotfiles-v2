@@ -331,7 +331,14 @@ def status(
     except ValueError as exc:
         sys.stderr.write(f"fleet:status: {exc}\n")
         return 2
-    local = core.detect_local_host(core.default_runner)
+    try:
+        local = core.detect_local_host(core.default_runner)
+    except core.HostProbeError as exc:
+        if check == "drift":
+            sys.stdout.write(f"WARN  fleet-drift: {exc}\n")
+            return 0
+        sys.stderr.write(f"FAIL  fleet:status: {exc}\n")
+        return 1
     try:
         hosts = _hosts(target, local)
     except ValueError as exc:
@@ -411,7 +418,15 @@ def run_remote_leaf(
 ) -> tuple[list[HostReclaimTargetReport], list[FleetErrorEntry]]:
     # The remote leaf is told which machine it must be; one reached under the wrong alias finds
     # that it is not that host and refuses before planning or applying anything.
-    cmd = [REMOTE_MISE, "run", "host:reclaim", "--target", target.host.value, "--json"]
+    cmd = [
+        REMOTE_MISE,
+        "run",
+        "host:reclaim",
+        "--target",
+        target.host.value,
+        "--expect-local",
+        "--json",
+    ]
     if apply:
         cmd.append("--apply")
     if include_volumes:
@@ -580,6 +595,7 @@ def reclaim_cmd(
     include_volumes: bool = False,
     json_out: Annotated[bool, cyclopts.Parameter(name="--json", negative="")] = False,
     registry: Path | None = None,
+    expect_local: bool = False,
 ) -> int:
     """Reclaim disk with built-in prune tools per the fleet registry (dry run by default)."""
     configure_logging(
@@ -602,7 +618,20 @@ def reclaim_cmd(
     except ValueError as exc:
         sys.stderr.write(f"host:reclaim: {exc}\n")
         return 2
-    local = core.detect_local_host(core.default_runner)
+    try:
+        local = core.detect_local_host(core.default_runner)
+    except core.HostProbeError as exc:
+        # Never a SKIP: on a real fleet host this would silently disable the schedule.
+        sys.stderr.write(f"host:reclaim: {exc}\n")
+        return 1
+    if expect_local and (target in ("all", "host") or local is not FleetHost(target)):
+        # A remote leaf must be the host it was sent to; reached under the wrong alias it stops
+        # here instead of planning, applying or dispatching onward.
+        sys.stderr.write(
+            f"host:reclaim: this machine is {local.value if local else 'not a fleet host'}, "
+            f"not {target}; refusing\n"
+        )
+        return 2
     try:
         hosts = _hosts(target, local)
     except ValueError as exc:

@@ -130,6 +130,10 @@ class Target:
         return "/" if self.host is FleetHost.PC else MAC_DATA_PATH
 
 
+class HostProbeError(RuntimeError):
+    """The machine identity probe itself failed (distinct from a proven non-fleet host)."""
+
+
 def detect_local_host(
     runner: Runner,
     platform: str | None = None,
@@ -144,15 +148,17 @@ def detect_local_host(
     plat = platform or sys.platform
     base = home if home is not None else Path.home()
     if plat == "darwin":
-        rc, out, _ = runner(["sysctl", "-n", "kern.hv_vmm_present"], 10.0)
-        if rc != 0:
-            return None
+        rc, out, err = runner(["sysctl", "-n", "kern.hv_vmm_present"], 10.0)
         value = out.strip()
+        if rc != 0 or value not in ("0", "1"):
+            # A broken probe is not a verdict: on the real Mac it must not read as "not a fleet
+            # host" and silently disable the schedule.
+            raise HostProbeError(
+                f"kern.hv_vmm_present probe failed (rc={rc}, value={value!r}): {err.strip()[:120]}"
+            )
         if value == "0":
             return FleetHost.MAC
-        if value == "1":
-            return FleetHost.VM if (base / VM_MARKER).is_file() else None
-        return None  # an unexpected probe value proves nothing
+        return FleetHost.VM if (base / VM_MARKER).is_file() else None
     if plat.startswith("linux"):
         fs = root if root is not None else Path("/")
         if (fs / ".dockerenv").exists() or (fs / "run/.containerenv").exists():

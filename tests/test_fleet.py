@@ -296,7 +296,8 @@ def test_detect_local_host(tmp_path: Path) -> None:
     assert core.detect_local_host(mac, "win32") is None
     # A failed probe never guesses the Mac role (which would enable tart prune planning).
     broken = FakeRunner({"kern.hv_vmm_present": (1, "", "sysctl: unknown oid")})
-    assert core.detect_local_host(broken, "darwin") is None
+    with pytest.raises(core.HostProbeError):
+        core.detect_local_host(broken, "darwin")
 
 
 def test_render_status_disk_fail_and_drift_warn_only(registry) -> None:
@@ -458,7 +459,8 @@ def test_remote_leaf_parses_report_and_fails_closed() -> None:
     )
     assert [r.target for r in reports] == [FleetHost.PC] and errors == []
     assert (
-        runner.calls[0][-1] == "/usr/local/bin/mise run host:reclaim --target pc --json"
+        runner.calls[0][-1]
+        == "/usr/local/bin/mise run host:reclaim --target pc --expect-local --json"
     )
     reports, errors = cli.run_remote_leaf(
         target,
@@ -944,19 +946,11 @@ def test_container_rows_need_a_known_state_name_and_id(registry, monkeypatch) ->
     assert containers.items == ["old-probe"]
 
 
-def test_unexpected_sysctl_value_is_not_the_mac() -> None:
-    assert (
-        core.detect_local_host(
-            FakeRunner({"kern.hv_vmm_present": (0, "", "")}), "darwin"
-        )
-        is None
-    )
-    assert (
-        core.detect_local_host(
-            FakeRunner({"kern.hv_vmm_present": (0, "2\n", "")}), "darwin"
-        )
-        is None
-    )
+def test_unexpected_sysctl_value_is_a_probe_failure_not_a_verdict() -> None:
+    for out in ("", "2\n"):
+        runner = FakeRunner({"kern.hv_vmm_present": (0, out, "")})
+        with pytest.raises(core.HostProbeError):
+            core.detect_local_host(runner, "darwin")
 
 
 def test_wrong_json_shape_is_an_error_not_an_empty_inventory() -> None:
@@ -1038,3 +1032,46 @@ def test_full_status_shows_reclaimable_even_when_disk_is_ok(
     )
     lines, _ = cli.render_status(resp, None)
     assert any(ln.startswith("INFO  mac: reclaimable: Images") for ln in lines)
+
+
+# ------------------------------------------------------------------ round 7
+
+
+def test_multi_tag_images_are_reported_not_planned_to_fail(
+    registry, monkeypatch
+) -> None:
+    table = mac_docker_table()
+    rows = [json.loads(ln) for ln in table["image ls --format json"][1].splitlines()]
+    rows.append({"Repository": "alpine", "Tag": "latest", "ID": "a1", "CreatedAt": OLD})
+    table["image ls --no-trunc --format json"] = (
+        0,
+        "\n".join(json.dumps(r) for r in rows),
+        "",
+    )
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    target = core.Target(FleetHost.MAC, [], local=True)
+    unused = by_source(
+        reclaim.plan(registry, target, FakeRunner(table), NOW),
+        ReclaimSource.DOCKER_IMAGES_UNUSED,
+    )
+    report = [a for a in unused if a.status is ReclaimStatus.SKIPPED]
+    planned = [a for a in unused if a.status is ReclaimStatus.PLANNED]
+    assert report and report[0].items == ["alpine:3.20 alpine:latest"]
+    assert planned and "a1" not in planned[0].argv
+    assert planned[0].argv[-3:] == ["rmi", "b1", "u1"]
+
+
+def test_remote_leaf_refuses_when_it_is_not_the_requested_host(monkeypatch) -> None:
+    monkeypatch.setattr(core, "detect_local_host", lambda *_a, **_k: FleetHost.MAC)
+    assert cli.reclaim_main(["--target", "pc", "--expect-local"]) == 2
+    assert cli.reclaim_main(["--target", "host", "--expect-local"]) == 2
+
+
+def test_probe_failure_fails_reclaim_instead_of_skipping(monkeypatch) -> None:
+    def broken(*_a, **_k):
+        raise core.HostProbeError("kern.hv_vmm_present probe failed")
+
+    monkeypatch.setattr(core, "detect_local_host", broken)
+    assert cli.reclaim_main(["--scheduled"]) == 1
+    assert cli.status_main(["--target", "host", "--check", "drift"]) == 0
+    assert cli.status_main(["--target", "host", "--check", "disk"]) == 1

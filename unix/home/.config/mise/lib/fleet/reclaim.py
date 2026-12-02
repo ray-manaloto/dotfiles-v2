@@ -229,23 +229,41 @@ def _docker_actions(
             by_id.setdefault(str(image.get("ID", "")), []).append(image)
     unused_ids: list[str] = []
     unused_refs: list[str] = []
+    multi_ref: list[str] = []
     for image_id, rows in sorted(by_id.items()):
         if not image_id or image_id in used_images:
             continue
         refs = [ref for ref in (image_ref(row) for row in rows) if ref is not None]
         if any(shields(declared(registry, host, FleetKind.IMAGE, ref)) for ref in refs):
             continue
-        if all(
+        if not all(
             older_than(str(row.get("CreatedAt", "")), r.image_unused_days, now)
             for row in rows
         ):
-            unused_ids.append(image_id)
-            unused_refs.append(" ".join(sorted(refs)))
+            continue
+        if len(set(refs)) > 1:
+            # `rmi <ID>` without -f refuses an ID referenced by several repositories, and -f
+            # would also bypass Docker's in-use guard. Removing by tag would reopen the retag
+            # race, so these are reported for a manual decision instead of planned to fail.
+            multi_ref.append(" ".join(sorted(set(refs))))
+            continue
+        unused_ids.append(image_id)
+        unused_refs.append(refs[0])
+    if multi_ref:
+        actions.append(
+            _action(
+                ReclaimSource.DOCKER_IMAGES_UNUSED,
+                [],
+                multi_ref,
+                note="unused and old, but each has several tags: review, then "
+                "`docker rmi <tag>` by hand",
+                skip=True,
+            )
+        )
     if unused_ids:
         actions.extend(
             _removals(
                 ReclaimSource.DOCKER_IMAGES_UNUSED,
-                # Without -f, Docker refuses an ID still referenced by more than one repository.
                 [*docker, "rmi"],
                 unused_ids,
                 unused_refs,
@@ -253,7 +271,7 @@ def _docker_actions(
                 skip=scheduled,
             )
         )
-    else:
+    elif not multi_ref:
         actions.append(
             _action(
                 ReclaimSource.DOCKER_IMAGES_UNUSED,

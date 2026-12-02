@@ -9,6 +9,7 @@
 #USAGE flag "--include-volumes" help="Also remove unused volumes the registry does not declare (never with --scheduled)"
 #USAGE flag "--json" help="Emit schema-validated HostReclaimResponse JSON (one target; not with --target all)"
 #USAGE flag "--registry <path>" help="Registry file (default: ~/.config/mise/assets/fleet-registry.json)"
+#USAGE flag "--expect-local" help="Remote-leaf guard: refuse unless this machine is the --target host"
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
@@ -29,7 +30,8 @@ if [[ ! -x ${venv_py} ]]; then
 		case "$(uname -s)" in
 		Darwin)
 			vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)"
-			if [[ ${vmm} == "0" ]] || [[ ${vmm} == "1" && -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+			# A failed or odd probe counts as a fleet host here, so it fails rather than skips.
+			if [[ ${vmm} != "1" ]] || [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
 				fleet_host=true
 			fi
 			;;
@@ -101,5 +103,6 @@ args=(--target "${usage_target:-host}" --host "${usage_host:-pc}")
 [[ ${usage_include_volumes:-false} == "true" ]] && args+=(--include-volumes)
 [[ ${usage_json:-false} == "true" ]] && args+=(--json)
 [[ -n ${usage_registry:-} ]] && args+=(--registry "${usage_registry}")
+[[ ${usage_expect_local:-false} == "true" ]] && args+=(--expect-local)
 
 exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from fleet.cli import reclaim_main; raise SystemExit(reclaim_main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
