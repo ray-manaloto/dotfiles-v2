@@ -1117,7 +1117,9 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     else:
         host = "mac"
 
-    policy_path = _make_policy_file(tmp_path, host=host)
+    policy_path = _make_policy_file(
+        tmp_path, host=host, mode="copy" if host == "pc" else "offload"
+    )
     _write_archive(tmp_path / "backups/demo.tar.zst", b"demo", age_days=20)
     env = {
         "HOME": str(tmp_path),
