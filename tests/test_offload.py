@@ -876,3 +876,78 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     )
     assert res_quota.returncode == 0, res_quota.stderr
     assert "SKIP: drive-quota" in res_quota.stdout
+
+
+def test_future_mtime_not_deleted_even_when_min_age_zero(tmp_path: Path) -> None:
+    policy_path = _make_policy_file(
+        tmp_path, mode="offload", encryption="none", min_age_days=0
+    )
+    policy = core.load_policy(policy_path)
+    archive = _write_archive(tmp_path / "backups/future.tar.zst", b"fut", age_days=-3)
+    runner = FakeRunner()
+    resp = core.run_offload(
+        policy,
+        OffloadHost.MAC,
+        runner,
+        NOW,
+        apply=True,
+        home=tmp_path,
+        state_root=tmp_path / "state",
+        env=_fake_env(),
+    )
+    assert resp.actions[0].status is OffloadActionStatus.VERIFIED
+    assert archive.exists()
+
+
+def test_lsjson_rejects_dir_and_non_hex_sha256(tmp_path: Path) -> None:
+    conf = tmp_path / "rclone.conf"
+    conf.write_text("[gdrive]\n", encoding="utf-8")
+
+    def dir_runner(argv: Sequence[str], timeout: float) -> tuple[int, str, str]:
+        del argv, timeout
+        return (
+            0,
+            json.dumps(
+                [{"Name": "x.tar.zst", "IsDir": True, "Hashes": {"sha256": "a" * 64}}]
+            ),
+            "",
+        )
+
+    ok_dir, sha_dir, note_dir = core.verify_remote_sha256(
+        dir_runner, conf, "gdrive:Offload/mac/backups/x.tar.zst", "a" * 64
+    )
+    assert not ok_dir
+    assert sha_dir is None
+    assert note_dir == "remote object missing"
+
+    def bad_hex_runner(argv: Sequence[str], timeout: float) -> tuple[int, str, str]:
+        del timeout
+        if argv[1] == "lsjson":
+            return (
+                0,
+                json.dumps([{"Name": "x.tar.zst", "Hashes": {"sha256": "z" * 64}}]),
+                "",
+            )
+        return 0, "not-64-hex  x.tar.zst\n", ""
+
+    ok_hex, sha_hex, note_hex = core.verify_remote_sha256(
+        bad_hex_runner, conf, "gdrive:Offload/mac/backups/x.tar.zst", "a" * 64
+    )
+    assert not ok_hex
+    assert sha_hex is None
+    assert note_hex == "rclone hashsum sha256 produced no digest"
+
+
+def test_quota_check_warns_on_invalid_credentials(tmp_path: Path, capsys) -> None:
+    policy_path = _make_policy_file(tmp_path)
+    env = _fake_env()
+    env["RCLONE_GDRIVE_CLIENT_ID"] = ""
+    rc = cli.quota_main(
+        ["--check", "--policy", str(policy_path)],
+        runner=FakeRunner(),
+        env=env,
+        state_root=tmp_path / "state",
+        platform="darwin",
+    )
+    assert rc == 0
+    assert capsys.readouterr().out.startswith("WARN  drive-quota (credentials invalid:")

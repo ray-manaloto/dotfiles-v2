@@ -47,6 +47,7 @@ STATE_SUBDIR = Path("dotfiles-v2") / "offload"
 QUOTA_CACHE_TTL_S = 900.0
 _REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _AGE_RECIPIENT_RE = re.compile(r"^age1[0-9a-z]+$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _CLIENT_ENV = (
     "RCLONE_GDRIVE_CLIENT_ID",
     "RCLONE_GDRIVE_CLIENT_SECRET",
@@ -346,7 +347,7 @@ def plan_candidates(
                 p for p in (root_prefix, rel_prefix, remote_name) if p
             )
             remote_full = f"{policy.remote_name}:{remote_rel}"
-            age_days = max(0.0, (now_ns - st.st_mtime_ns) / (86_400 * 1_000_000_000))
+            age_days = (now_ns - st.st_mtime_ns) / (86_400 * 1_000_000_000)
             candidates.append(
                 Candidate(
                     rule=rule,
@@ -376,8 +377,18 @@ def _extract_sha256_from_lsjson(
     if not rows:
         return False, None, None
     target_row = next(
-        (r for r in rows if isinstance(r, dict) and r.get("Name") == expected_name),
-        rows[0] if len(rows) == 1 and isinstance(rows[0], dict) else None,
+        (
+            r
+            for r in rows
+            if isinstance(r, dict)
+            and r.get("IsDir") is not True
+            and r.get("Name") == expected_name
+        ),
+        rows[0]
+        if len(rows) == 1
+        and isinstance(rows[0], dict)
+        and rows[0].get("IsDir") is not True
+        else None,
     )
     if target_row is None:
         return False, None, None
@@ -386,7 +397,7 @@ def _extract_sha256_from_lsjson(
         return True, None, None
     lowered = {str(k).lower(): v for k, v in hashes.items()}
     sha = lowered.get("sha256") or lowered.get("sha-256")
-    if isinstance(sha, str) and sha.strip():
+    if isinstance(sha, str) and _SHA256_HEX_RE.fullmatch(sha.strip()):
         return True, sha.strip().lower(), None
     return True, None, None
 
@@ -446,7 +457,7 @@ def verify_remote_sha256(
             )
         for line in hout.splitlines():
             parts = line.strip().split(maxsplit=1)
-            if parts and len(parts[0]) == 64:
+            if parts and _SHA256_HEX_RE.fullmatch(parts[0]):
                 remote_sha = parts[0].lower()
                 break
         if remote_sha is None:
@@ -544,6 +555,22 @@ def _upload_flags(policy: OffloadPolicy) -> list[str]:
     ]
 
 
+def _check_candidate_unchanged(cand: Candidate) -> str | None:
+    """Return an error reason if *cand* vanished, became a non-regular file, or mutated."""
+    try:
+        cur = os.lstat(cand.source_path)
+    except OSError as exc:
+        return f"TOCTOU lstat failed: {exc}"
+    if (
+        not stat.S_ISREG(cur.st_mode)
+        or int(cur.st_size) != cand.bytes
+        or int(cur.st_mtime_ns) != cand.mtime_ns
+        or int(cur.st_ino) != cand.inode
+    ):
+        return "TOCTOU check failed: source file changed after planning; keeping local copy"
+    return None
+
+
 def _process_candidate_apply(
     cand: Candidate,
     policy: OffloadPolicy,
@@ -559,6 +586,27 @@ def _process_candidate_apply(
     errors: list[OffloadErrorEntry] = []
 
     try:
+        if (toctou_msg := _check_candidate_unchanged(cand)) is not None:
+            errors.append(
+                _err(
+                    OffloadErrorCode.ERR_TOCTOU_CHANGED,
+                    toctou_msg,
+                    source=str(cand.source_path),
+                )
+            )
+            return (
+                OffloadFileAction(
+                    rule_id=cand.rule.id,
+                    source_path=str(cand.source_path),
+                    remote_path=cand.remote_full,
+                    bytes=cand.bytes,
+                    encryption=cand.rule.encryption,
+                    status=OffloadActionStatus.FAILED,
+                    note=toctou_msg,
+                ),
+                errors,
+            )
+
         plaintext_sha = sha256_file(cand.source_path)
         upload_source = cand.source_path
         expected_remote_sha = plaintext_sha
@@ -680,54 +728,39 @@ def _process_candidate_apply(
 
         assert remote_sha is not None
         verified_ts, verified_ns = now_ns_pair()
-        _append_jsonl(
-            sdir / "uploads.jsonl",
-            {
-                "rule_id": cand.rule.id,
-                "source_path": str(cand.source_path),
-                "remote_path": cand.remote_full,
-                "plaintext_sha256": plaintext_sha,
-                "remote_sha256": remote_sha,
-                "verified_at": verified_ts,
-                "timestamp_unix_ns": verified_ns,
-            },
-        )
+        try:
+            _append_jsonl(
+                sdir / "uploads.jsonl",
+                {
+                    "rule_id": cand.rule.id,
+                    "source_path": str(cand.source_path),
+                    "remote_path": cand.remote_full,
+                    "plaintext_sha256": plaintext_sha,
+                    "remote_sha256": remote_sha,
+                    "verified_at": verified_ts,
+                    "timestamp_unix_ns": verified_ns,
+                },
+            )
+        except OSError as exc:
+            # Non-fatal for offload pipeline: manifest.jsonl still guards any delete below.
+            errors.append(
+                _err(
+                    OffloadErrorCode.ERR_MANIFEST_FAILED,
+                    f"failed recording upload receipt: {exc}",
+                    remote=cand.remote_full,
+                )
+            )
 
         # Stage C: delete only if mode == offload AND aged past min_age_days
         if (
             cand.rule.mode is OffloadMode.OFFLOAD
             and cand.age_days >= cand.rule.min_age_days
         ):
-            try:
-                cur = os.lstat(cand.source_path)
-            except OSError as exc:
-                msg = f"TOCTOU lstat failed before unlink: {exc}"
-                errors.append(_err(OffloadErrorCode.ERR_TOCTOU_CHANGED, msg))
-                return (
-                    OffloadFileAction(
-                        rule_id=cand.rule.id,
-                        source_path=str(cand.source_path),
-                        remote_path=cand.remote_full,
-                        bytes=cand.bytes,
-                        sha256=expected_remote_sha,
-                        remote_sha256=remote_sha,
-                        encryption=cand.rule.encryption,
-                        status=OffloadActionStatus.FAILED,
-                        note=msg,
-                    ),
-                    errors,
-                )
-            if (
-                not stat.S_ISREG(cur.st_mode)
-                or int(cur.st_size) != cand.bytes
-                or int(cur.st_mtime_ns) != cand.mtime_ns
-                or int(cur.st_ino) != cand.inode
-            ):
-                msg = "TOCTOU check failed: source file changed after planning; keeping local copy"
+            if (toctou_msg := _check_candidate_unchanged(cand)) is not None:
                 errors.append(
                     _err(
                         OffloadErrorCode.ERR_TOCTOU_CHANGED,
-                        msg,
+                        toctou_msg,
                         source=str(cand.source_path),
                     )
                 )
@@ -741,7 +774,7 @@ def _process_candidate_apply(
                         remote_sha256=remote_sha,
                         encryption=cand.rule.encryption,
                         status=OffloadActionStatus.FAILED,
-                        note=msg,
+                        note=toctou_msg,
                     ),
                     errors,
                 )

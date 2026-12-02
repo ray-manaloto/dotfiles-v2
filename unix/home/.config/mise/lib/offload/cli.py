@@ -521,7 +521,7 @@ def _execute_quota(
         return 2
     except core.CredentialsInvalidError as exc:
         if check:
-            sys.stdout.write(f"SKIP: drive-quota (credentials invalid: {exc})\n")
+            sys.stdout.write(f"WARN  drive-quota (credentials invalid: {exc})\n")
             return 0
         if json_out:
             _emit(

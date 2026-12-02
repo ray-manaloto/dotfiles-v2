@@ -23,7 +23,7 @@ if [[ ! -x ${venv_py} ]]; then
 		case "$(uname -s)" in
 		Darwin)
 			vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)"
-			if [[ ${vmm} == "0" ]]; then
+			if [[ ${vmm} != "1" ]]; then
 				fleet_host=true
 			fi
 			;;
