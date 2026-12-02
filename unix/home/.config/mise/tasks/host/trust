@@ -186,20 +186,32 @@ if ((${#missing_claude[@]} > 0)); then
 	# set projects["<repo>"].hasTrustDialogAccepted. Only main checkouts are keyed, because every
 	# worktree resolves to its main checkout. Existing entries keep all their other fields.
 	target="${claude_state}"
-	[[ -L ${target} ]] && target="$(cd "$(dirname "${target}")" && cd "$(dirname "$(readlink "${target}")")" && pwd)/$(basename "$(readlink "${target}")")"
+	[[ -L ${target} ]] && target="$(readlink -f "${target}" 2>/dev/null || printf '%s' "${target}")"
 	mkdir -p "$(dirname "${target}")"
 	[[ -f ${target} ]] || printf '{}\n' >"${target}"
-	ctmp="$(mktemp "${target}.XXXXXX")"
-	if printf '%s\n' "${missing_claude[@]}" | jq -R . | jq -s . |
-		jq --slurpfile add /dev/stdin '
-			reduce $add[0][] as $r (.; .projects[$r] = ((.projects[$r] // {}) + {hasTrustDialogAccepted: true}))
-		' "${target}" >"${ctmp}"; then
-		chmod 0600 "${ctmp}"
-		mv "${ctmp}" "${target}"
+	claude_done=false
+	if ! jq -e '(.projects // {}) | type == "object"' "${target}" >/dev/null 2>&1; then
+		# Never overwrite a state file we cannot parse, and never fail a guest bootstrap over it.
+		echo "host:trust: skipping Claude Code trust, ${target} is not a JSON object with an object projects field" >&2
 	else
-		rm -f "${ctmp}"
-		echo "host:trust: could not update ${target}" >&2
-		exit 1
+		# Claude Code rewrites this file while it runs, so re-read and retry if it changed under us.
+		for _attempt in 1 2 3; do
+			before="$(cksum <"${target}")"
+			ctmp="$(mktemp "${target}.XXXXXX")"
+			if printf '%s\n' "${missing_claude[@]}" | jq -R . | jq -s . |
+				jq --slurpfile add /dev/stdin '
+					reduce $add[0][] as $r (.; .projects[$r] = ((.projects[$r] // {}) + {hasTrustDialogAccepted: true}))
+				' "${target}" >"${ctmp}" && [[ $(cksum <"${target}") == "${before}" ]]; then
+				chmod 0600 "${ctmp}"
+				mv "${ctmp}" "${target}"
+				claude_done=true
+				break
+			fi
+			rm -f "${ctmp}"
+		done
+		if [[ ${claude_done} != true ]]; then
+			echo "host:trust: could not update ${target} (it kept changing); rerun host:trust" >&2
+		fi
 	fi
 fi
-echo "claude: ${#missing_claude[@]} repo(s) added"
+echo "claude: ${#missing_claude[@]} repo(s) pending or added"

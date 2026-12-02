@@ -217,5 +217,58 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
     [(VM_UP, "run -q host:trust"), (PC_SYNC, "run -q host:trust")],
 )
 def test_vm_up_and_pc_sync_apply_trust_after_bootstrap(path: Path, needle: str) -> None:
-    text = path.read_text(encoding="utf-8")
-    assert text.index(" bootstrap ") < text.index(needle)
+    lines = [
+        line
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    boot = next(
+        i
+        for i, line in enumerate(lines)
+        if re.search(r"/usr/local/bin/mise .*\bbootstrap\b", line)
+    )
+    trust = next(
+        i
+        for i, line in enumerate(lines)
+        if re.match(rf"\s*/usr/local/bin/mise .*{re.escape(needle)}", line)
+    )
+    assert boot < trust
+
+
+@needs_tools
+def test_corrupt_claude_state_is_left_untouched_and_does_not_fail_a_bootstrap(
+    tmp_path: Path,
+) -> None:
+    env, home, _repo = _scratch(tmp_path)
+    state = home / ".claude.json"
+    state.write_text("{not json", encoding="utf-8")
+    proc = _run(env)
+    assert proc.returncode == 0, proc.stderr
+    assert "skipping Claude Code trust" in proc.stderr
+    assert state.read_text(encoding="utf-8") == "{not json"
+
+
+@needs_tools
+def test_symlinked_claude_state_is_updated_in_place(tmp_path: Path) -> None:
+    env, home, repo = _scratch(tmp_path)
+    real = tmp_path / "real-claude.json"
+    real.write_text('{"projects": {}}\n', encoding="utf-8")
+    (home / ".claude.json").unlink()
+    (home / ".claude.json").symlink_to(real)
+    assert _run(env).returncode == 0
+    assert (home / ".claude.json").is_symlink()
+    claude = json.loads(real.read_text(encoding="utf-8"))
+    assert claude["projects"][str(repo)]["hasTrustDialogAccepted"] is True
+
+
+@needs_tools
+def test_agent_branch_worktree_is_not_trusted(tmp_path: Path) -> None:
+    env, home, repo = _scratch(tmp_path)
+    wt = home / "dev" / "github" / "ray-manaloto" / "proj-agent"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "agent/x")
+    assert _run(env).returncode == 0
+    agy = json.loads(
+        (home / ".gemini/antigravity-cli/settings.json").read_text(encoding="utf-8")
+    )
+    assert str(wt) not in agy["trustedWorkspaces"]
+    assert str(repo) in agy["trustedWorkspaces"]
