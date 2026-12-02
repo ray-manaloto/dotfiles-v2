@@ -269,7 +269,11 @@ def _installed_claude(ctx: Ctx) -> tuple[Path, dict[str, list[dict[str, Any]]]]:
     path = ctx.home / ".claude" / "plugins" / "installed_plugins.json"
     doc = _read_json(path)
     plugins = doc.get("plugins") if isinstance(doc, dict) else None
-    return path, plugins if isinstance(plugins, dict) else {}
+    if not isinstance(plugins, dict):
+        if path.exists():
+            raise RouteFailure(f"file:{path.name}", "inventory unreadable or malformed")
+        return path, {}
+    return path, plugins
 
 
 def _known_marketplaces(ctx: Ctx) -> tuple[Path, dict[str, dict[str, Any]]]:
@@ -282,7 +286,17 @@ def audit_claude_plugins(ctx: Ctx) -> list[AuditItem]:
     """User-scope Claude plugins against the marketplace's default-branch manifest."""
     if ctx.offline:
         return []
-    inst_path, installed = _installed_claude(ctx)
+    try:
+        inst_path, installed = _installed_claude(ctx)
+    except RouteFailure as exc:
+        return [
+            failure_item(
+                K.CLAUDE_PLUGIN,
+                "installed_plugins.json",
+                "~/.claude/plugins/installed_plugins.json",
+                exc,
+            )
+        ]
     _, known = _known_marketplaces(ctx)
     fp = str(inst_path)
     catalogs: dict[str, Any] = {}
@@ -330,7 +344,7 @@ def audit_claude_plugins(ctx: Ctx) -> list[AuditItem]:
             f"claude plugin marketplace update {mp} && "
             f"claude plugin update {pid} --scope user"
         )
-        if mp in ctx.gated_claude:
+        if pid in ctx.gated_claude:
             # Tree-reviewed marketplaces must go through the diff gate (docs/plugin-updates.md).
             fix = "mise run plugins:update --apply"
 
@@ -401,7 +415,17 @@ def _claude_upstream(ctx: Ctx, repo: str, entry: dict[str, Any]) -> Upstream:
 
 def audit_claude_project_scope(ctx: Ctx) -> list[AuditItem]:
     """Project- or local-scope Claude installs are forbidden: every copy FAILs."""
-    path, installed = _installed_claude(ctx)
+    try:
+        path, installed = _installed_claude(ctx)
+    except RouteFailure as exc:
+        return [
+            failure_item(
+                K.CLAUDE_PLUGIN_PROJECT,
+                "installed_plugins.json",
+                "~/.claude/plugins/installed_plugins.json",
+                exc,
+            )
+        ]
     items: list[AuditItem] = []
     for pid, entries in sorted(installed.items()):
         if pid.endswith("@builtin"):
@@ -522,7 +546,7 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
         url = str(m["marketplaceSource"].get("source"))
         fix = f"codex plugin marketplace upgrade {name}"
         repo = github_repo(url)
-        route = f"git:{url}"
+        route = f"git:{name}"
         try:
             local = ctx.run(["git", "-C", str(m.get("root")), "rev-parse", "HEAD"])
             if local.returncode != 0:
@@ -531,7 +555,12 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
             remote = ctx.run(["git", "ls-remote", url, "HEAD"])
             if remote.returncode != 0 or not remote.stdout.strip():
                 raise RouteFailure(
-                    route, (remote.stderr or "ls-remote failed").strip()[:200]
+                    route,
+                    re.sub(
+                        r"://[^/@\s]+@",
+                        "://",
+                        (remote.stderr or "ls-remote failed").strip(),
+                    )[:200],
                 )
             remote_sha = remote.stdout.split()[0]
             if remote_sha == local_sha:
@@ -569,11 +598,8 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
                     if commits:
                         since = parse_ts(commits[0]["commit"]["committer"]["date"])
                     note = f"{cmp_.get('ahead_by', '?')} commit(s) behind"
-                except RouteFailure as exc:
-                    cmp_route = exc.route
-                    note += f"; compare lookup failed via {exc.route}"
                 except KeyError, TypeError, AttributeError:
-                    pass
+                    pass  # unusable compare payload: no age, still reported behind
             verdict = judge_behind(
                 ctx,
                 f"{K.CODEX_MARKETPLACE.value}:{name}",

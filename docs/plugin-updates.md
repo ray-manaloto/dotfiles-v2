@@ -93,3 +93,11 @@ clone HEAD, so a clone that changes between the gate and the install could run h
 before the mismatch is detected and the plugin is disabled. The gate narrows this by
 snapshotting the clone right before the install, but it cannot be closed without an
 install-from-staged-directory command.
+
+Known limits of the `freshness` gate: `codex plugin list --json` does not expose the
+configuration layer, so a Codex plugin enabled only through a project `.codex/config.toml`
+is not detected (the Claude project/local scope check is complete). A version's age comes from
+the newest commit touching its manifest (or the first time this host saw the newer version), so
+a metadata-only manifest edit can make an old release look newer; the gate never goes green on
+an unknown age. WARNs are advisory: `mise doctor project` hides passing-check output, so read
+them with `mise run doctor:explain freshness` or in the post-commit and post-merge hook output.

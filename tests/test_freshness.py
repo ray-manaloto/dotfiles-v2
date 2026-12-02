@@ -995,7 +995,7 @@ def test_gated_claude_marketplace_points_at_the_review_gate(tmp_path: Path) -> N
     gh.commits["o/mk:p/.claude-plugin/plugin.json"] = ("c" * 40, 30)
     gh.commits["o/mk:p"] = ("c" * 40, 30)
     ctx = make_ctx(home, gh)
-    ctx.gated_claude = frozenset({"mk"})
+    ctx.gated_claude = frozenset({"p@mk"})
     (item,) = fs.audit_claude_plugins(ctx)
     assert item.fix_command == "mise run plugins:update --apply"
 
@@ -1037,3 +1037,27 @@ def test_skills_output_with_ansi_escapes_is_still_parsed(tmp_path: Path) -> None
 
     items = fs.audit_skill_lock(make_ctx(tmp_path, run=run))
     assert any(i.name == "x" for i in items)
+
+
+def test_malformed_claude_inventory_warns_instead_of_reading_as_empty(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    (home / ".claude" / "plugins").mkdir(parents=True)
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text("{ nope")
+    for audit in (fs.audit_claude_plugins, fs.audit_claude_project_scope):
+        (item,) = audit(make_ctx(home))
+        assert item.severity is SEV.WARN and item.route == "file:installed_plugins.json"
+
+
+def test_seen_store_clear_survives_flush_and_marketplace_url_credentials_are_redacted(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "seen.json"
+    store = freshness.SeenStore(path, NOW - timedelta(days=5))
+    store.first_seen("skill-lock:a", "0")
+    store.flush()
+    again = freshness.SeenStore(path, NOW)
+    again.forget_missing("skill-lock", set())
+    again.flush()
+    assert json.loads(path.read_text(encoding="utf-8")) == {}

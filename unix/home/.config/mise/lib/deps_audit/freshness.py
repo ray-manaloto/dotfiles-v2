@@ -138,6 +138,7 @@ class SeenStore:
         self._now = now
         self._data: dict[str, str] = {}
         self._dirty = False
+        self._deleted: set[str] = set()
         if path is not None:
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -164,6 +165,7 @@ class SeenStore:
         ]
         for k in stale:
             del self._data[k]
+            self._deleted.add(k)
             self._dirty = True
 
     def flush(self) -> None:
@@ -177,6 +179,8 @@ class SeenStore:
             except OSError, ValueError:
                 disk = {}
             for k, v in (disk if isinstance(disk, dict) else {}).items():
+                if k in self._deleted:
+                    continue
                 mine, theirs = parse_ts(merged.get(k, "")), parse_ts(str(v))
                 if theirs is not None and (mine is None or theirs < mine):
                     merged[str(k)] = str(v)
@@ -542,13 +546,13 @@ def pinned_codex_marketplaces(repo_root: Path) -> frozenset[str]:
 
 
 def gated_claude_marketplaces(repo_root: Path) -> frozenset[str]:
-    """Claude marketplaces whose updates go through the tree-review gate (plugins:update)."""
-    path = repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+    """`plugin@marketplace` ids that plugins:update tree-reviews (assets/plugins-tracked.json)."""
+    path = repo_root / "unix/home/.config/mise/assets/plugins-tracked.json"
     try:
-        names = json.loads(path.read_text(encoding="utf-8"))["claude"]["marketplaces"]
+        rows = json.loads(path.read_text(encoding="utf-8"))["plugins"]
+        return frozenset(f"{r['plugin']}@{r['marketplace']}" for r in rows)
     except OSError, ValueError, KeyError, TypeError:
         return frozenset()
-    return frozenset(str(n) for n in names) if isinstance(names, dict) else frozenset()
 
 
 def build_ctx(
