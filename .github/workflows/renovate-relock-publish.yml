@@ -35,6 +35,8 @@ jobs:
     if: >-
       ${{ github.event.workflow_run.conclusion == 'success'
       && github.event.workflow_run.event == 'push'
+      && (github.event.workflow_run.path == '.github/workflows/renovate-relock.yml'
+      || startsWith(github.event.workflow_run.path, '.github/workflows/renovate-relock.yml@'))
       && github.event.workflow_run.actor.id == 29139614
       && github.event.workflow_run.head_repository.full_name == github.repository
       && startsWith(github.event.workflow_run.head_branch, 'renovate/') }}
@@ -78,7 +80,8 @@ jobs:
           persist-credentials: false
 
       # The relock job runs the workflow file of the pushed branch, so a branch that edits it (a Renovate bump of an action
-      # pin, or a writer) could emit any lock content. Publish only what the default branch's copy of that file produced.
+      # pin, or a writer) could emit any lock content. Publish only when the branch carries the default branch's copy of
+      # that file, so the unmodified relock procedure ran (the renovate[bot] actor id above is the authentication).
       - name: Require the default-branch relock workflow
         id: trusted
         if: ${{ steps.patch.outputs.present == 'true' }}
@@ -88,12 +91,13 @@ jobs:
         run: |
           set -euo pipefail
           wf=.github/workflows/renovate-relock.yml
-          gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/${GITHUB_REPOSITORY}/contents/${wf}?ref=${DEFAULT_BRANCH}" > "${RUNNER_TEMP}/default-relock.yml"
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' -f ref="${DEFAULT_BRANCH}" \
+            "repos/${GITHUB_REPOSITORY}/contents/${wf}" > "${RUNNER_TEMP}/default-relock.yml"
           if cmp -s "${RUNNER_TEMP}/default-relock.yml" "${wf}"; then
             echo 'same=true' >> "${GITHUB_OUTPUT}"
           else
-            echo "::notice::${wf} on ${BRANCH} differs from ${DEFAULT_BRANCH}; not publishing. Update the branch from ${DEFAULT_BRANCH}."
+            echo "::warning::${wf} on ${BRANCH} differs from ${DEFAULT_BRANCH}; not publishing."
+            echo "Not published: ${wf} on \`${BRANCH}\` differs from \`${DEFAULT_BRANCH}\`. Rebase the branch from the Renovate dashboard so it picks up the current workflow." >> "${GITHUB_STEP_SUMMARY}"
             echo 'same=false' >> "${GITHUB_OUTPUT}"
           fi
 

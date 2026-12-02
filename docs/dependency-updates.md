@@ -242,9 +242,13 @@ Mend-hosted Renovate cannot run `postUpgradeTasks`, and its `mise lock` runs wit
   with `GITHUB_TOKEN`, which starts no workflow, and dispatches `ci.yml` for the new commit.
 - Threat model: a branch writer can edit `renovate-relock.yml` on a `renovate/*` branch, but
   that workflow holds no secret and its only output is a patch that the publish workflow
-  re-validates from the default branch (it also publishes only when the branch's
-  `renovate-relock.yml` equals the default branch's copy, so a branch that bumps an action
-  pin in that file is skipped until it is updated). The App key is reachable only through the default
-  branch's publish workflow and the environment's branch rule.
+  re-validates from the default branch (it also runs only for the run of
+  `.github/workflows/renovate-relock.yml` and publishes only when the branch's copy equals the
+  default branch's, so a branch that bumps an action pin there is skipped, with a warning, until
+  Renovate rebases it; the `renovate[bot]` actor id is what authenticates the push). The App
+  key is reachable only through the default branch's publish workflow and the environment's
+  branch rule.
+- A backend that emits a lock sidecar other than the four names above makes the publish step fail
+  until the allowlist in `renovate-relock-publish.yml` learns it.
 - Remove both workflows, the environment and the `gitIgnoredAuthors` entry once
   renovatebot/renovate#47884 ships.
