@@ -1,0 +1,221 @@
+"""host:trust gives every harness its trust once, and container:up applies it on a fresh guest.
+
+Probes run in a scratch HOME: nothing here reads or writes the real harness state.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HOST_TRUST = REPO_ROOT / "unix/home/.config/mise/tasks/host/trust"
+CONTAINER_UP = REPO_ROOT / "tasks/container/up"
+VM_UP = REPO_ROOT / "tasks/vm/up"
+PC_SYNC = REPO_ROOT / "tasks/pc/sync"
+
+needs_tools = pytest.mark.skipif(
+    not (shutil.which("mise") and shutil.which("jq") and shutil.which("git")),
+    reason="host:trust needs mise, jq and git",
+)
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "user.name=t",
+            *args,
+        ],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _scratch(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
+    home = tmp_path / "home"
+    root = home / "dev" / "github" / "ray-manaloto"
+    repo = root / "proj"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q", ".")
+    _git(repo, "remote", "add", "origin", "https://github.com/ray-manaloto/proj.git")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "i")
+    agy = home / ".gemini" / "antigravity-cli"
+    agy.mkdir(parents=True)
+    (agy / "settings.json").write_text("{}\n", encoding="utf-8")
+    (home / ".codex").mkdir()
+    (home / ".codex" / "config.toml").write_text("", encoding="utf-8")
+    (home / ".claude.json").write_text('{"projects": {}}\n', encoding="utf-8")
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "MISE_TRUSTED_CONFIG_PATHS": str(root),
+        "MISE_GLOBAL_CONFIG_FILE": str(tmp_path / "none.toml"),
+        "MISE_DATA_DIR": str(tmp_path / "data"),
+        "MISE_CACHE_DIR": str(tmp_path / "cache"),
+        "MISE_STATE_DIR": str(tmp_path / "state"),
+        "MISE_AUTO_INSTALL": "0",
+        "MISE_NOT_FOUND_AUTO_INSTALL": "0",
+        "DOTFILES_HOST_TRUST_LOCKED": "1",
+    }
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    env.pop("CI", None)
+    env.pop("DOTFILES_DOCTOR_SCOPE", None)
+    return env, home, repo
+
+
+def _run(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/bash", str(HOST_TRUST), *args],
+        env={**env, "usage_check": "true" if "--check" in args else "false"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+@needs_tools
+def test_fresh_host_is_missing_trust_then_trusted_once_for_every_harness(
+    tmp_path: Path,
+) -> None:
+    env, home, repo = _scratch(tmp_path)
+    red = _run(env, "--check")
+    assert red.returncode == 1, red.stdout + red.stderr
+    for harness in ("agy", "codex", "claude"):
+        assert f"MISSING {harness}" in red.stdout
+
+    applied = _run(env)
+    assert applied.returncode == 0, applied.stderr
+    green = _run(env, "--check")
+    assert green.returncode == 0, green.stdout + green.stderr
+
+    claude = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+    assert claude["projects"][str(repo)]["hasTrustDialogAccepted"] is True
+    assert (home / ".claude.json").stat().st_mode & 0o777 == 0o600
+
+
+@needs_tools
+def test_new_worktree_needs_only_an_agy_folder_and_no_extra_claude_or_codex_entry(
+    tmp_path: Path,
+) -> None:
+    env, home, repo = _scratch(tmp_path)
+    assert _run(env).returncode == 0
+    wt = home / "dev" / "github" / "ray-manaloto" / "proj-wt"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "wt/x")
+
+    red = _run(env, "--check")
+    assert red.returncode == 1
+    # Codex and Claude Code key trust on the main checkout, so only agy (exact folders) misses it.
+    assert "MISSING agy" in red.stdout
+    assert "MISSING codex" not in red.stdout
+    assert "MISSING claude" not in red.stdout
+
+    assert _run(env).returncode == 0
+    assert _run(env, "--check").returncode == 0
+    claude = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+    assert str(wt) not in claude["projects"]
+
+
+@needs_tools
+def test_claude_trust_keeps_existing_project_fields_and_ignores_third_party_clones(
+    tmp_path: Path,
+) -> None:
+    env, home, repo = _scratch(tmp_path)
+    (home / ".claude.json").write_text(
+        json.dumps({"projects": {str(repo): {"allowedTools": ["x"]}}, "keep": 1}),
+        encoding="utf-8",
+    )
+    other = repo.parent / "third-party"
+    other.mkdir()
+    _git(other, "init", "-q", ".")
+    _git(other, "remote", "add", "origin", "https://github.com/someone-else/x.git")
+
+    assert _run(env).returncode == 0
+    claude = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+    assert claude["keep"] == 1
+    assert claude["projects"][str(repo)] == {
+        "allowedTools": ["x"],
+        "hasTrustDialogAccepted": True,
+    }
+    assert str(other) not in claude["projects"]
+
+
+@needs_tools
+def test_claude_state_is_created_for_a_fresh_guest_under_claude_config_dir(
+    tmp_path: Path,
+) -> None:
+    env, home, repo = _scratch(tmp_path)
+    (home / ".claude.json").unlink()
+    cfg = home / ".claude"
+    cfg.mkdir()
+    assert _run({**env, "CLAUDE_CONFIG_DIR": str(cfg)}).returncode == 0
+    claude = json.loads((cfg / ".claude.json").read_text(encoding="utf-8"))
+    assert claude["projects"][str(repo)]["hasTrustDialogAccepted"] is True
+    assert not (home / ".claude.json").exists()
+
+
+def _function_body(text: str, name: str) -> str:
+    match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.S | re.M)
+    assert match, f"{name} not found"
+    return match.group(0)
+
+
+def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> None:
+    """A fresh container:up guest used to skip host:trust (only container:sync ran it)."""
+    func = _function_body(
+        CONTAINER_UP.read_text(encoding="utf-8"), "run_phase2_bootstrap"
+    )
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    calls = tmp_path / "calls.log"
+    fake_docker = tools / "fakedocker"
+    fake_docker.write_text(
+        '#!/bin/sh\n# exec -w <dir> <name> <cmd...>\nshift 4\nexec "$@"\n',
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+    mise = tools / "mise"
+    mise.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >>"$CALLS"\n', encoding="utf-8")
+    mise.chmod(0o755)
+    driver = tmp_path / "driver.sh"
+    driver.write_text(
+        f"#!/bin/bash\nset -euo pipefail\nname=guest\nrepo_url=https://example.invalid/r.git\n{func}\nrun_phase2_bootstrap {fake_docker}\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["/bin/bash", str(driver)],
+        env={
+            **os.environ,
+            "PATH": f"{tools}:{os.environ['PATH']}",
+            "CALLS": str(calls),
+            "HOME": str(tmp_path),
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    boot = next(i for i, c in enumerate(lines) if " bootstrap " in f" {c} ")
+    trust = next(i for i, c in enumerate(lines) if "run -q host:trust" in c)
+    assert boot < trust
+
+
+@pytest.mark.parametrize(
+    ("path", "needle"),
+    [(VM_UP, "run -q host:trust"), (PC_SYNC, "run -q host:trust")],
+)
+def test_vm_up_and_pc_sync_apply_trust_after_bootstrap(path: Path, needle: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert text.index(" bootstrap ") < text.index(needle)
