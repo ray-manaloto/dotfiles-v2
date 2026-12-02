@@ -58,6 +58,16 @@ def registry():
 def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str, str]]:
     table = {
         "version --format json": (0, "{}", ""),
+        "context inspect desktop-linux": (
+            0,
+            f"unix://{Path.home()}/.docker/run/docker.sock\n",
+            "",
+        ),
+        "buildx inspect desktop-linux": (
+            0,
+            "Name: desktop-linux\nDriver: docker\n",
+            "",
+        ),
         "ps -a --format json": (
             0,
             jl(
@@ -422,8 +432,16 @@ def test_plan_refuses_remote_target(registry) -> None:
 
 def test_apply_records_failures_and_uv_lock_skip(registry, monkeypatch) -> None:
     actions = plan_for(registry, monkeypatch)
+    # The apply-time recheck sees every queued image unchanged since planning.
+    unchanged = "".join(
+        f"{i} {json.dumps([ref])}\n"
+        for a in actions
+        if a.source is ReclaimSource.DOCKER_IMAGES_UNUSED and "rmi" in a.argv
+        for i, ref in zip(a.argv[a.argv.index("rmi") + 1 :], a.items, strict=True)
+    )
     runner = FakeRunner(
         {
+            "image inspect": (0, unchanged, ""),
             "rmi": (1, "", "Error: conflict: unable to remove repository reference"),
             "uv cache prune": (2, "", "error: Timeout (60s) when waiting for lock"),
             "": (0, "", ""),
@@ -1075,3 +1093,101 @@ def test_probe_failure_fails_reclaim_instead_of_skipping(monkeypatch) -> None:
     assert cli.reclaim_main(["--scheduled"]) == 1
     assert cli.status_main(["--target", "host", "--check", "drift"]) == 0
     assert cli.status_main(["--target", "host", "--check", "disk"]) == 1
+
+
+# ------------------------------------------------------------------ round 8
+
+
+def test_docker_config_and_buildx_overrides_are_cleared() -> None:
+    argv = core.Target(FleetHost.MAC, [], local=True).docker()
+    for var in ("DOCKER_CONFIG", "BUILDX_CONFIG", "BUILDX_BUILDER", "DOCKER_HOST"):
+        assert ["-u", var] == argv[argv.index(var) - 1 : argv.index(var) + 1]
+
+
+def test_context_on_another_engine_stops_reclaim(registry, monkeypatch) -> None:
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    target = core.Target(FleetHost.MAC, [], local=True)
+    remote = mac_docker_table(
+        **{"context inspect desktop-linux": (0, "tcp://10.0.0.9:2376\n", "")}
+    )
+    with pytest.raises(RuntimeError, match="resolves to"):
+        reclaim.plan(registry, target, FakeRunner(remote), NOW)
+    actions = reclaim.plan(registry, target, FakeRunner(remote), NOW, scheduled=True)
+    assert not any("docker" in a.argv for a in actions)
+    assert any("docker skipped" in (a.note or "") for a in actions)
+    builder = mac_docker_table(
+        **{"buildx inspect desktop-linux": (0, "Driver: remote\n", "")}
+    )
+    with pytest.raises(RuntimeError, match="driver"):
+        reclaim.plan(registry, target, FakeRunner(builder), NOW)
+
+
+def _queued(source, argv, items):
+    from dotfiles_py.generated.host_reclaim_schema import ReclaimAction
+
+    return ReclaimAction(
+        source=source, argv=argv, items=items, status=ReclaimStatus.PLANNED
+    )
+
+
+def test_image_tagged_after_planning_is_kept() -> None:
+    action = _queued(
+        ReclaimSource.DOCKER_IMAGES_UNUSED,
+        ["docker", "rmi", "sha256:a", "sha256:b"],
+        ["alpine:3.20", "ubuntu:26.10"],
+    )
+    runner = FakeRunner(
+        {
+            "image inspect": (
+                0,
+                'sha256:a ["alpine:3.20","dotfiles-v2:keep"]\nsha256:b ["ubuntu:26.10"]\n',
+                "",
+            ),
+            "rmi": (0, "", ""),
+        }
+    )
+    (done,) = reclaim.apply_actions([action], runner, NOW)
+    assert done.argv == ["docker", "rmi", "sha256:b"] and done.items == ["ubuntu:26.10"]
+    assert runner.calls[-1] == ["docker", "rmi", "sha256:b"]
+    dangling = _queued(
+        ReclaimSource.DOCKER_IMAGES_DANGLING,
+        ["docker", "rmi", "sha256:c"],
+        ["sha256:c"],
+    )
+    tagged = FakeRunner({"image inspect": (0, 'sha256:c ["dotfiles-v2:new"]\n', "")})
+    (done,) = reclaim.apply_actions([dangling], tagged, NOW)
+    assert done.status is ReclaimStatus.SKIPPED
+    assert not any("rmi" in c for c in tagged.calls)
+
+
+def test_replacement_volume_is_kept() -> None:
+    action = _queued(
+        ReclaimSource.DOCKER_VOLUMES,
+        ["docker", "volume", "rm", "old-vol", "swapped-vol"],
+        ["old-vol", "swapped-vol"],
+    )
+    runner = FakeRunner(
+        {
+            "volume inspect": (
+                0,
+                "old-vol 2026-10-01T16:00:00Z\nswapped-vol 2026-12-01T15:59:00Z\n",
+                "",
+            ),
+            "volume rm": (0, "", ""),
+        }
+    )
+    (done,) = reclaim.apply_actions([action], runner, NOW)
+    assert done.argv == ["docker", "volume", "rm", "old-vol"]
+    assert "changed since planning" in (done.note or "")
+
+
+def test_recheck_daemon_error_fails_instead_of_removing() -> None:
+    action = _queued(
+        ReclaimSource.DOCKER_IMAGES_DANGLING,
+        ["docker", "rmi", "sha256:c"],
+        ["sha256:c"],
+    )
+    runner = FakeRunner({"image inspect": (1, "", "error during connect: EOF")})
+    (done,) = reclaim.apply_actions([action], runner, NOW)
+    assert done.status is ReclaimStatus.FAILED
+    assert not any("rmi" in c for c in runner.calls)

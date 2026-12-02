@@ -157,7 +157,19 @@ def collect_status(
             )
         try:
             with_docker = core.docker_available(target, runner)
-            if not with_docker and core.expects_docker(registry, host):
+            if with_docker:
+                try:
+                    core.verify_docker_endpoint(target, runner)
+                except RuntimeError as exc:
+                    with_docker = False
+                    errors.append(
+                        _err(
+                            FleetErrorCode.ERR_COMMAND_FAILED,
+                            str(exc),
+                            target=host.value,
+                        )
+                    )
+            elif core.expects_docker(registry, host):
                 errors.append(
                     _err(
                         FleetErrorCode.ERR_COMMAND_FAILED,

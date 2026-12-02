@@ -53,9 +53,19 @@ skips.
 
 Every Docker and BuildKit command is pinned to the target's own context and builder
 (`desktop-linux` on the Mac, `default` on pc) and runs with `DOCKER_HOST`, `DOCKER_CONTEXT`,
-`DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` cleared, because `DOCKER_HOST` overrides even an explicit
-`--context default`. An ambient endpoint or `docker buildx use` cannot redirect inventory or
-prunes. ID lists go to Docker in batches of 100. A `docker inspect` failure is tolerated only when
+`DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `DOCKER_CONFIG`, `BUILDX_CONFIG` and `BUILDX_BUILDER`
+cleared, because `DOCKER_HOST` overrides even an explicit `--context default` and a context name
+resolves through `DOCKER_CONFIG`. Before planning, the context must resolve to the host's own
+engine socket (`~/.docker/run/docker.sock` on the Mac, `/var/run/docker.sock` on pc) and the
+builder must be that context's own `docker`-driver builder. Otherwise an interactive run stops,
+and a scheduled run skips all Docker and BuildKit work with a note. An ambient endpoint or
+`docker buildx use` cannot redirect inventory or prunes.
+
+Just before each removal runs, `--apply` re-reads what it is about to delete. It keeps an image
+whose tags changed since planning (for example, a persistent tag added by a concurrent build) and
+a volume created within the last day (for example, a same-named replacement), noting how many it
+kept. If that re-read fails for any reason other than the object being gone, the removal fails
+instead of running. ID lists go to Docker in batches of 100. A `docker inspect` failure is tolerated only when
 every error says the object no longer exists; anything else stops the plan. On a scheduled run an
 incomplete inventory only skips the report-only rules, and the cache prunes still run. Containers
 are candidates only in the `exited`, `dead` or `created` state with a real name and ID.

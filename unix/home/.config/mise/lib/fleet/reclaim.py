@@ -23,7 +23,9 @@ from __future__ import annotations
 import re
 import shutil
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+
+import orjson
 
 from dotfiles_py.generated.fleet_registry_schema import (
     FleetHost,
@@ -51,6 +53,7 @@ from fleet.core import (
     parse_rfc3339,
     shields,
     used_image_ids,
+    verify_docker_endpoint,
 )
 
 BUILD_CACHE_KEEP_TYPE = "type!=exec.cachemount"
@@ -423,7 +426,25 @@ def plan(
             "plan() runs on the machine it reclaims; remote targets run their own leaf"
         )
     actions: list[ReclaimAction] = []
+    endpoint_error: RuntimeError | None = None
     if docker_available(target, runner):
+        try:
+            verify_docker_endpoint(target, runner)
+        except RuntimeError as exc:
+            if not scheduled:
+                raise
+            endpoint_error = exc
+    if endpoint_error is not None:
+        # The wrong engine gets nothing, not even the cache prunes.
+        actions.append(
+            _action(
+                ReclaimSource.DOCKER_CONTAINERS,
+                [],
+                note=f"docker skipped: {endpoint_error}"[:300],
+                skip=True,
+            )
+        )
+    elif docker_available(target, runner):
         try:
             actions.extend(
                 _docker_actions(
@@ -466,12 +487,119 @@ def plan(
     return actions
 
 
+RECHECKED_IMAGE_SOURCES = frozenset(
+    {ReclaimSource.DOCKER_IMAGES_DANGLING, ReclaimSource.DOCKER_IMAGES_UNUSED}
+)
+FRESH_VOLUME = timedelta(days=1)
+
+
+def _recheck(action: ReclaimAction, runner: Runner, now: datetime) -> ReclaimAction:
+    """Re-read the objects of a queued removal just before it runs and drop any whose state no
+    longer matches the plan: an image whose tags changed (a persistent tag added since the
+    inventory) or a volume created within the last day (a same-named replacement)."""
+    argv = list(action.argv)
+    if action.source in RECHECKED_IMAGE_SOURCES and "rmi" in argv:
+        cut = argv.index("rmi")
+        ids = argv[cut + 1 :]
+        if action.source is ReclaimSource.DOCKER_IMAGES_UNUSED and len(
+            action.items
+        ) == len(ids):
+            expected = {i: {action.items[k]} for k, i in enumerate(ids)}
+        else:
+            expected = {i: set() for i in ids}
+        rc, out, err = runner(
+            [
+                *argv[:cut],
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}} {{json .RepoTags}}",
+                *ids,
+            ],
+            60.0,
+        )
+        now_tags: dict[str, set[str]] = {}
+        for line in out.splitlines():
+            image_id, _, tags = line.partition(" ")
+            try:
+                now_tags[image_id] = set(orjson.loads(tags) or [])
+            except ValueError:
+                continue
+        problems = [ln for ln in err.splitlines() if ln.strip()]
+        if rc != 0 and (not problems or not all("No such" in ln for ln in problems)):
+            return action.model_copy(
+                update={
+                    "status": ReclaimStatus.FAILED,
+                    "rc": rc,
+                    "note": f"recheck failed: {err.strip()[:200]}",
+                }
+            )
+        keep = [i for i in ids if i in now_tags and now_tags[i] == expected[i]]
+        prefix = argv[: cut + 1]
+    elif (
+        action.source is ReclaimSource.DOCKER_VOLUMES
+        and argv[-len(action.items) :] == list(action.items)
+        and action.items
+    ):
+        cut = len(argv) - len(action.items)
+        ids = argv[cut:]
+        rc, out, err = runner(
+            [
+                *argv[: cut - 2],
+                "volume",
+                "inspect",
+                "--format",
+                "{{.Name}} {{.CreatedAt}}",
+                *ids,
+            ],
+            60.0,
+        )
+        problems = [ln for ln in err.splitlines() if ln.strip()]
+        if rc != 0 and (
+            not problems or not all("no such" in ln.lower() for ln in problems)
+        ):
+            return action.model_copy(
+                update={
+                    "status": ReclaimStatus.FAILED,
+                    "rc": rc,
+                    "note": f"recheck failed: {err.strip()[:200]}",
+                }
+            )
+        old = set()
+        for line in out.splitlines():
+            name, _, created = line.partition(" ")
+            stamp = parse_rfc3339(created.strip())
+            if stamp is not None and stamp < now - FRESH_VOLUME:
+                old.add(name)
+        keep = [i for i in ids if i in old]
+        prefix = argv[:cut]
+    else:
+        return action
+    if keep == ids:
+        return action
+    dropped = len(ids) - len(keep)
+    note = f"{dropped} item(s) changed since planning and were kept"
+    if not keep:
+        return action.model_copy(update={"status": ReclaimStatus.SKIPPED, "note": note})
+    shown = (
+        [action.items[ids.index(i)] for i in keep]
+        if len(action.items) == len(ids)
+        else keep
+    )
+    return action.model_copy(
+        update={"argv": [*prefix, *keep], "items": shown, "note": note}
+    )
+
+
 def apply_actions(
-    actions: Sequence[ReclaimAction], runner: Runner
+    actions: Sequence[ReclaimAction], runner: Runner, now: datetime | None = None
 ) -> list[ReclaimAction]:
     """Run every planned action in order; a failure is recorded and the rest still run."""
+    now = now or datetime.now(UTC)
     done: list[ReclaimAction] = []
     for action in actions:
+        if action.status is ReclaimStatus.PLANNED:
+            action = _recheck(action, runner, now)
         if action.status is not ReclaimStatus.PLANNED:
             done.append(action)
             continue

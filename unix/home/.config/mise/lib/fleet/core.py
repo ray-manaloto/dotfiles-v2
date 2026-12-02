@@ -54,7 +54,15 @@ DOCKER_ENV_CLEAR = (
     "DOCKER_TLS_VERIFY",
     "-u",
     "DOCKER_CERT_PATH",
+    # A context name resolves through DOCKER_CONFIG, and buildx through its own overrides.
+    "-u",
+    "DOCKER_CONFIG",
+    "-u",
+    "BUILDX_CONFIG",
+    "-u",
+    "BUILDX_BUILDER",
 )
+PC_DOCKER_ENDPOINT = "unix:///var/run/docker.sock"
 # Batch size for ID lists passed on one docker command line (stays far below ARG_MAX).
 ID_BATCH = 100
 # Provisioned by the VM and pc bootstraps; a guest or Linux box without one is not a fleet host.
@@ -381,6 +389,56 @@ def docker_available(target: Target, runner: Runner) -> bool:
         target.argv([*target.docker(), "version", "--format", "json"]), 30.0
     )
     return rc == 0
+
+
+def expected_docker_endpoint(target: Target) -> str:
+    """The engine socket each host's pinned context must resolve to."""
+    if target.host is FleetHost.MAC:
+        return f"unix://{Path.home()}/.docker/run/docker.sock"
+    return PC_DOCKER_ENDPOINT
+
+
+def verify_docker_endpoint(target: Target, runner: Runner) -> None:
+    """Raise unless the pinned context reaches the expected local engine and the pinned builder
+    is that context's own `docker`-driver builder (so BuildKit prunes hit the same engine)."""
+    ctx = target.builder()
+    want = expected_docker_endpoint(target)
+    rc, out, err = runner(
+        target.argv(
+            [
+                *DOCKER_ENV_CLEAR,
+                "docker",
+                "context",
+                "inspect",
+                ctx,
+                "--format",
+                "{{.Endpoints.docker.Host}}",
+            ]
+        ),
+        30.0,
+    )
+    got = out.strip()
+    if rc != 0 or got != want:
+        raise RuntimeError(
+            f"docker context {ctx} on {target.host.value} resolves to {got or err.strip()[:120]!r},"
+            f" not {want}"
+        )
+    rc, out, err = runner(
+        target.argv([*target.docker(), "buildx", "inspect", ctx]), 30.0
+    )
+    driver = next(
+        (
+            ln.split(":", 1)[1].strip()
+            for ln in out.splitlines()
+            if ln.startswith("Driver:")
+        ),
+        "",
+    )
+    if rc != 0 or driver != "docker":
+        raise RuntimeError(
+            f"buildx builder {ctx} on {target.host.value} has driver {driver or err.strip()[:120]!r},"
+            " not the context's own docker driver"
+        )
 
 
 def used_image_ids(target: Target, runner: Runner) -> set[str]:
