@@ -66,6 +66,8 @@ USER_SYSTEMD_UNITS = frozenset(
         "agents-secrets-timer",
         "drive-offload",
         "drive-offload-timer",
+        "harness-upgrade",
+        "harness-upgrade-timer",
         "host-reclaim",
         "host-reclaim-timer",
     }
