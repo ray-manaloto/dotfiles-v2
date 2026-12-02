@@ -14,7 +14,13 @@ Scanned (fixed root-level paths, never a recursive walk):
 "Incorrect" means one of:
   parse     invalid JSON/TOML, or a key this check reads has the wrong type
   mcp       an enabled MCP server whose decision in assets/mcp-policy.json is not `keep`
-            (deny/cli/skill, or unlisted: the policy asks every server to be recorded)
+            (deny/cli/skill, or unlisted: the policy asks every server to be recorded).
+            Owner scope ("warn in clones, fail in yours"): when every git remote (fetch and
+            push, stored and effective) is a github.com URL of an owner outside
+            PROJECT_HARNESS_OWNED_OWNERS (comma list, default ray-manaloto), unlisted and deny
+            decisions only WARN (printed as `WARN ...`, exit 0). No remote, any owned or
+            unclassifiable remote, a non-root directory, or a failed git lookup stays strict.
+            cli/skill decisions and every other rule fail in all checkouts.
   plugin    a plugin enabled that the policy does not `keep`, or disabled although the global
             manifest (assets/reviewer-plugins.json) requires it for that harness
   pin       a version/commit pin on a plugin, marketplace or the harness update channel
@@ -311,6 +317,10 @@ def tables_only(out: Findings, rel: str, servers: dict, where: str) -> None:
     for name, spec in servers.items():
         if not isinstance(spec, dict):
             out.add(rel, "parse", f"`{where}.{name}` must be a table or object")
+            continue
+        for flag in ("enabled", "disabled"):
+            if flag in spec and not isinstance(spec[flag], bool):
+                out.add(rel, "parse", f"`{where}.{name}.{flag}` must be a boolean")
 
 
 def decision(
@@ -486,10 +496,9 @@ def check_mcp_json(
     if not expect(out, rel, servers, dict, "mcpServers"):
         return
     active = []
+    tables_only(out, rel, servers, "mcpServers")
     for name, spec in servers.items():
-        if not isinstance(spec, dict):
-            out.add(rel, "parse", f"`mcpServers.{name}` must be an object")
-        elif spec.get("disabled") is not True:
+        if isinstance(spec, dict) and spec.get("disabled") is not True:
             active.append(name)
     check_servers(out, rel, rules, "claude", active)
 
@@ -590,7 +599,13 @@ def check_opencode(
         nested = servers.get("servers")
         if isinstance(nested, dict) and not {"type", "command", "url"} & set(nested):
             del servers["servers"]
-            servers.update(nested)
+            for dup in sorted(set(servers) & set(nested)):
+                out.add(
+                    rel,
+                    "parse",
+                    f"`mcp.{dup}` is defined both directly and under `mcp.servers`",
+                )
+            servers = {**nested, **servers}
         tables_only(out, rel, servers, "mcp")
         active = [
             n
@@ -671,8 +686,8 @@ def owned_owners() -> set[str] | None:
     raw = os.environ.get(OWNERS_ENV)
     if raw is None:
         return {o.lower() for o in DEFAULT_OWNERS}
-    names = [o.strip() for o in raw.split(",") if o.strip()]
-    if not names or not all(_OWNER_NAME.match(n) for n in names):
+    names = [o.strip() for o in raw.split(",")]
+    if not all(_OWNER_NAME.match(n) for n in names):
         return None
     return {n.lower() for n in names}
 
@@ -680,7 +695,7 @@ def owned_owners() -> set[str] | None:
 _REMOTE = re.compile(
     r"^(?:(?P<scheme>[a-z][a-z0-9+.-]*)://(?:[^/@]*@)?(?P<host>[^/:@]+)(?::\d+)?/"
     r"|(?:[^/@:]+@)?(?P<shost>[^/:@]+):/?)"
-    r"(?P<owner>[^/]+)/[^/]+?(?:\.git)?/?$",
+    r"(?P<owner>[^/]+)/(?P<repo>[A-Za-z0-9._-]+?)(?:\.git)?/?$",
     re.IGNORECASE,
 )
 
@@ -693,12 +708,17 @@ def remote_owner(url: str) -> str | None:
     scheme = (match.group("scheme") or "ssh").lower()
     host = (match.group("host") or match.group("shost") or "").lower()
     owner = match.group("owner")
+    port = re.search(r"://[^/]*:(\d+)/", url.strip())
+    if port and not 0 < int(port.group(1)) < 65536:
+        return None
+    if match.group("repo") in {".", ".."} or any(c.isspace() for c in url.strip()):
+        return None
     if scheme not in {"https", "http", "ssh", "git"} or host not in TRUSTED_HOSTS:
         return None
     return owner.lower() if _OWNER_NAME.match(owner) else None
 
 
-def _git_lines(root: Path, *args: str) -> list[str] | None:
+def _git_lines(root: Path, *args: str, ok: tuple[int, ...] = (0,)) -> list[str] | None:
     """Output lines of a git command, or None when it failed (never raises)."""
     try:
         proc = subprocess.run(
@@ -711,7 +731,7 @@ def _git_lines(root: Path, *args: str) -> list[str] | None:
         )
     except (OSError, subprocess.SubprocessError) as _exc:
         return None
-    return proc.stdout.splitlines() if proc.returncode == 0 else None
+    return proc.stdout.splitlines() if proc.returncode in ok else None
 
 
 def is_owned(root: Path, owners: set[str] | None = None) -> bool:
@@ -729,15 +749,16 @@ def is_owned(root: Path, owners: set[str] | None = None) -> bool:
     if not top or os.path.realpath(top[0]) != os.path.realpath(root):
         return True
     verbose = _git_lines(root, "remote", "-v")
-    stored = _git_lines(root, "config", "--get-regexp", r"^remote\..*\.(push)?url$")
-    if verbose is None:
+    # `git config --get-regexp` exits 1 when nothing matches, which is a valid answer.
+    stored = _git_lines(
+        root, "config", "--get-regexp", r"^remote\..*\.(push)?url$", ok=(0, 1)
+    )
+    if verbose is None or stored is None:
         return True
-    urls = [parts[1] for parts in (ln.split() for ln in verbose) if len(parts) >= 2]
-    urls += [
-        parts[1]
-        for parts in (ln.split(None, 1) for ln in stored or [])
-        if len(parts) == 2
-    ]
+    records = [ln.split() for ln in verbose] + [ln.split(None, 1) for ln in stored]
+    if any(len(parts) < 2 for parts in records):
+        return True
+    urls = [parts[1] for parts in records]
     if not urls:
         return True
     return any(

@@ -306,8 +306,10 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
         "MISE_GLOBAL_CONFIG_FILE": str(ROOT / "unix/home/.config/mise/config.toml"),
     }
 
-    def verdict(name: str, files: dict) -> str:
+    def verdict(name: str, files: dict, remote: str | None = None) -> str:
         project = _project(tmp_path / name, {"mise.toml": "[settings]\n", **files})
+        if remote:
+            _with_remote(project, remote)
         result = subprocess.run(
             ["mise", "doctor", "project", "-J"],
             cwd=project,
@@ -326,6 +328,9 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
         verdict("bad", {".claude/settings.json": {"disableAllHooks": True}}) == "fail"
     )
     assert verdict("good", {".claude/settings.json": {"model": "opus"}}) == "pass"
+    unlisted = {".mcp.json": {"mcpServers": {"brand-new": {}}}}
+    assert verdict("owned", unlisted) == "fail"
+    assert verdict("clone", unlisted, "https://github.com/someone-else/repo") == "pass"
 
 
 @pytest.mark.parametrize(
@@ -781,3 +786,57 @@ def test_main_prints_warnings_exits_zero_and_says_so(
     out = capsys.readouterr().out
     assert "WARN project-harness" in out
     assert "have warnings above" in out and "agree with" not in out
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {".codex/config.toml": '[mcp_servers.a]\nenabled = "false"\n'},
+        {".mcp.json": {"mcpServers": {"a": {"disabled": "true"}}}},
+        {
+            "opencode.json": {
+                "mcp": {"a": {"type": "local"}, "servers": {"a": {"enabled": False}}}
+            }
+        },
+    ],
+)
+def test_wrong_typed_flags_and_shadowed_servers_fail_even_in_clones(
+    tmp_path: Path, files: dict
+) -> None:
+    root = _project(tmp_path, files)
+    _with_remote(root, FOREIGN_URLS[0])
+    findings, _, _ = phc.check_project(root)
+    assert _has(findings, "parse")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com:99999/someone-else/repo",
+        "https://github.com/someone-else/..",
+        "https://github.com/someone-else/re po",
+    ],
+)
+def test_malformed_github_urls_are_not_foreign_evidence(url: str) -> None:
+    assert phc.remote_owner(url) is None
+
+
+def test_stored_url_lookup_failure_stays_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _project(tmp_path, {".mcp.json": {"mcpServers": {"brand-new": {}}}})
+    _with_remote(root, FOREIGN_URLS[0])
+    real = phc._git_lines
+
+    def flaky(root: Path, *args: str, **kw):
+        return None if args and args[0] == "config" else real(root, *args, **kw)
+
+    monkeypatch.setattr(phc, "_git_lines", flaky)
+    assert phc.is_owned(root) is True
+
+
+def test_owner_list_with_an_empty_entry_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(phc.OWNERS_ENV, "a,,b")
+    assert phc.owned_owners() is None
