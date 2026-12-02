@@ -249,96 +249,57 @@ elif want A6; then
 fi
 
 if want A7; then
-	want_fingerprint="6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
-	f="${LLVM_SOURCES_FILE:-/etc/apt/sources.list.d/mise-llvm.sources}"
+	# LLVM 23 is the checksum-pinned release tarball (Dockerfile stage llvm-tarball); the provenance marker records
+	# which asset was installed.
+	f="${LLVM_PROVENANCE_FILE:-/usr/lib/llvm-23/.dotfiles-llvm-tarball}"
 	if [[ -f ${f} ]]; then
-		ok_src=no
-		llvm_codename="$(sed -nE 's#^URIs: https://apt\.llvm\.org/(resolute|stonking)/$#\1#p' "${f}" | head -n 1)"
-		if [[ -n ${llvm_codename} ]] &&
-			[[ $(grep -c '^URIs:' "${f}") -eq 1 ]] &&
-			[[ $(grep -c '^Suites:' "${f}") -eq 1 ]] &&
-			[[ $(grep -c '^Signed-By:' "${f}") -eq 1 ]] &&
-			grep -qx "Suites: llvm-toolchain-${llvm_codename}-23" "${f}" &&
-			grep -qx 'Components: main' "${f}"; then
-			ok_src=yes
+		prov_ver="$(sed -n 's/^version=//p' "${f}" | head -n 1)"
+		prov_asset="$(sed -n 's/^asset=//p' "${f}" | head -n 1)"
+		prov_sha="$(sed -n 's/^sha256=//p' "${f}" | head -n 1)"
+		case "${ARCH}" in
+		x86_64) want_asset="LLVM-${prov_ver}-Linux-X64.tar.zst" ;;
+		aarch64) want_asset="LLVM-${prov_ver}-Linux-ARM64.tar.zst" ;;
+		*) want_asset="" ;;
+		esac
+		if [[ ${prov_ver} =~ ^23\.[0-9]+\.[0-9]+$ && -n ${want_asset} && ${prov_asset} == "${want_asset}" && ${prov_sha} =~ ^[0-9a-f]{64}$ && $(grep -c '^' "${f}") -eq 3 ]]; then
+			res A7 PASS "LLVM ${prov_ver} release tarball ${prov_asset} sha256 ${prov_sha}"
+		else
+			res A7 FAIL "llvm tarball provenance (${f}) version '${prov_ver}' asset '${prov_asset}' (want '${want_asset:-none}') sha256 '${prov_sha}'"
 		fi
-		src="$(grep -E '^(URIs|Suites|Components):' "${f}" | tr '\n' ' ')"
-		fingerprint="$(
-			python3 -I -B - "${f}" <<'PY' 2>/dev/null
-import base64, hashlib, sys
-lines, inkey = [], False
-with open(sys.argv[1], encoding="utf-8") as fh:
-	for raw in fh:
-		if raw.startswith("Signed-By:"):
-			inkey = True
-			raw = " " + raw[len("Signed-By:"):]
-		elif inkey and not raw.startswith((" ", "\t")):
-			break
-		if inkey:
-			s = raw.strip()
-			lines.append("" if s == "." else s)
-blocks, body, seen_blank, in_block = [], [], False, False
-for s in lines:
-	if s.startswith("-----BEGIN PGP PUBLIC KEY BLOCK"):
-		assert not in_block
-		in_block, seen_blank, body = True, False, []
-		continue
-	if not in_block:
-		continue
-	if s.startswith("-----END PGP PUBLIC KEY BLOCK"):
-		assert body
-		blocks.append(base64.b64decode("".join(body)))
-		in_block = False
-		continue
-	if not seen_blank:
-		seen_blank = (s == "")
-		continue
-	if s.startswith("="):
-		continue
-	body.append(s)
-assert not in_block and blocks
-fingerprints = []
-for data in blocks:
-	pos, end = 0, len(data)
-	assert end > 0
-	while pos < end:
-		tag = data[pos]
-		assert tag & 0x80
-		if tag & 0x40:
-			ptag = tag & 0x3F
-			assert pos + 2 <= end
-			l0 = data[pos + 1]
-			if l0 < 192:
-				hlen, plen = 2, l0
-			elif l0 < 224:
-				assert pos + 3 <= end
-				hlen, plen = 3, ((l0 - 192) << 8) + data[pos + 2] + 192
-			elif l0 == 255:
-				assert pos + 6 <= end
-				hlen, plen = 6, int.from_bytes(data[pos + 2:pos + 6], "big")
-			else:
-				raise ValueError("partial length")
-		else:
-			ptag, lt = (tag >> 2) & 0x0F, tag & 3
-			assert lt in (0, 1, 2)
-			n = {0: 1, 1: 2, 2: 4}[lt]
-			assert pos + 1 + n <= end
-			hlen, plen = 1 + n, int.from_bytes(data[pos + 1:pos + 1 + n], "big")
-		assert pos + hlen + plen <= end
-		pkt = data[pos + hlen:pos + hlen + plen]
-		pos += hlen + plen
-		if ptag == 6:
-			assert len(pkt) >= 1 and pkt[0] == 4
-			fingerprints.append(hashlib.sha1(b"\x99" + len(pkt).to_bytes(2, "big") + pkt).hexdigest().upper())
-assert len(fingerprints) == 1
-print(fingerprints[0])
-PY
-		)"
-		[[ ${ok_src} == "yes" && ${fingerprint} == "${want_fingerprint}" ]] &&
-			res A7 PASS "${src}; key ${fingerprint}" ||
-			res A7 FAIL "mise-llvm.sources (${ok_src}) '${src:-none}'; key ${fingerprint:-none}"
 	else
-		res A7 FAIL "missing /etc/apt/sources.list.d/mise-llvm.sources"
+		res A7 FAIL "missing ${f} (LLVM tarball provenance marker)"
+	fi
+fi
+
+if want A8; then
+	# OpenMP GPU offload (pc-cuda image only): compile for the visible GPU's arch and require the kernel to run on the
+	# device (OMP_TARGET_OFFLOAD=MANDATORY fails instead of silently falling back to the host).
+	cuda_path="${CUDA_PATH:-/opt/cuda-12.9}"
+	omp_clang="${OMP_CLANG:-/usr/lib/llvm-23/bin/clang}"
+	omp_arch=""
+	if [[ ! -d ${cuda_path} ]]; then
+		res A8 N/A "no ${cuda_path} (standard image: OpenMP GPU offload ships in the pc-cuda target only)"
+	elif [[ ! -x "$(dirname "${omp_clang}")/nvptx-arch" ]]; then
+		res A8 FAIL "$(dirname "${omp_clang}")/nvptx-arch missing: the offload toolchain is broken (the CUDA toolkit is present)"
+	elif ! omp_arch="$(PATH="$(dirname "${omp_clang}"):${PATH}" nvptx-arch 2>"${PROBE}/nvptx-arch.err" | head -n 1)" || [[ -z ${omp_arch} ]]; then
+		# N/A only when no NVIDIA device is exposed; with a device node or a working nvidia-smi, an nvptx-arch failure
+		# means broken GPU passthrough or driver and must not pass as N/A.
+		nv_dev="${NVIDIA_DEV_DIR:-/dev}"
+		if [[ -e ${nv_dev}/nvidiactl || -e ${nv_dev}/nvidia0 ]] || nvidia-smi -L >/dev/null 2>&1; then
+			res A8 FAIL "NVIDIA device present but nvptx-arch found no usable GPU: $(tr '\n' ' ' <"${PROBE}/nvptx-arch.err" | cut -c1-300)"
+		else
+			res A8 N/A "no NVIDIA GPU visible to nvptx-arch (start the container with --gpus)"
+		fi
+	elif ! timeout 300 env -u LD_LIBRARY_PATH "${omp_clang}" -fopenmp "--offload-arch=${omp_arch}" "--cuda-path=${cuda_path}" -frtlib-add-rpath \
+		"${PROBE}/omp_offload.c" -o "${PROBE}/omp_offload" >"${PROBE}/omp_offload.log" 2>&1; then
+		res A8 FAIL "clang -fopenmp --offload-arch=${omp_arch} failed: $(tail -n 3 "${PROBE}/omp_offload.log")"
+	else
+		omp_out="$(env -u LD_LIBRARY_PATH OMP_TARGET_OFFLOAD=MANDATORY timeout 120 "${PROBE}/omp_offload" 2>&1)" && omp_rc=0 || omp_rc=$?
+		if [[ ${omp_rc} -eq 0 && ${omp_out} == *"ran_on_host=0"* ]]; then
+			res A8 PASS "OpenMP target region ran on the GPU (${omp_arch}, no LD_LIBRARY_PATH): ${omp_out}"
+		else
+			res A8 FAIL "offload run rc=${omp_rc}: ${omp_out}"
+		fi
 	fi
 fi
 
@@ -362,7 +323,7 @@ if want B2; then
 		c="$(command -v "${t}" || true)"
 		p=""
 		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
-		[[ -n ${p} && (${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/* || (${t} == "clangd" && ${p} == /opt/llvm-23.*/bin/clangd)) ]] ||
+		[[ -n ${p} && (${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/*) ]] ||
 			bad="${bad} ${t}->${p:-missing}"
 	done
 	for t in cc c++ gcc g++; do
@@ -372,7 +333,7 @@ if want B2; then
 		[[ ${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/* ]] ||
 			bad="${bad} ${t}->${p:-unresolved}"
 	done
-	others="$(dpkg-query -W -f '${Package}\n' 'llvm-[0-9]*' 'clang-[0-9]*' 'gcc-15*' 'g++-15*' 2>/dev/null | grep -vE -- '^gcc-15-base$|-23(-|$)' | tr '\n' ' ')"
+	others="$(dpkg-query -W -f '${Package}\n' 'llvm-[0-9]*' 'clang-[0-9]*' 'gcc-15*' 'g++-15*' 2>/dev/null | grep -vE -- '^gcc-15-base$' | tr '\n' ' ')"
 	stray=""
 	nshim=0
 	IFS=: read -r -a pdirs <<<"${PATH}"
@@ -447,11 +408,12 @@ if ! command -v "${L}" >/dev/null 2>&1; then
 else
 	if want C1; then
 		v="$("${L}" --version | head -1)"
-		o="$(dpkg-query -W -f '${Version}' clang-23 2>/dev/null || true)"
+		o="$(sed -n 's/^version=//p' "${LLVM_PROVENANCE_FILE:-/usr/lib/llvm-23/.dotfiles-llvm-tarball}" 2>/dev/null | head -n 1)"
 		cp_alias="$(readlink -f "$(command -v clang++ || true)")"
-		[[ ${v} == *"clang version 23."* && ${o} == 1:23.* && ${cp_alias} == /usr/lib/llvm-23/* ]] &&
-			res C1 PASS "${v}; deb ${o}; clang++->${cp_alias}" ||
-			res C1 FAIL "${v}; deb '${o}'; clang++->'${cp_alias}'"
+		vt="$(printf '%s\n' "${v}" | sed -n 's/.*clang version \([^ ]*\).*/\1/p')"
+		[[ -n ${o} && ${vt} == "${o}" && ${cp_alias} == /usr/lib/llvm-23/* ]] &&
+			res C1 PASS "${v}; tarball ${o}; clang++->${cp_alias}" ||
+			res C1 FAIL "${v}; tarball '${o}'; clang++->'${cp_alias}'"
 	fi
 
 	if want C2; then
@@ -465,11 +427,9 @@ else
 	if want C3; then
 		o="$("${L}" -std=c++26 -stdlib=libc++ "${PROBE}/p.cpp" -o "${PROBE}/c3" 2>&1 && "${PROBE}/c3")"
 		lib="$(readlink -f "$(ldd "${PROBE}/c3" 2>/dev/null | awk '/libc\+\+\.so/ {print $3; exit}')")"
-		pk="$(dpkg -S "${lib}" 2>/dev/null | cut -d: -f1 || true)"
-		pv="$([[ -n ${pk} ]] && dpkg-query -W -f '${Version}' "${pk}" || true)"
-		[[ ${o} == "ok" && -n ${pv} && ${pv} == "$(dpkg-query -W -f '${Version}' clang-23)" ]] &&
-			res C3 PASS "ok; ${lib} from ${pk} ${pv}" ||
-			res C3 FAIL "out '${o}'; libc++ '${lib:-none}' from ${pk:-?} ${pv:-?}"
+		[[ ${o} == "ok" && ${lib} == /usr/lib/llvm-23/* ]] &&
+			res C3 PASS "ok; ${lib} from the LLVM tarball" ||
+			res C3 FAIL "out '${o}'; libc++ '${lib:-none}' (want /usr/lib/llvm-23/*)"
 	fi
 
 	if want C4; then
@@ -876,7 +836,7 @@ fi
 # --- U. CPU target & PGO/LTO --------------------------------------------------
 if [[ ${ARCH} == "aarch64" ]]; then
 	targets="armv8-a armv8.2-a armv8.6-a apple-m2"
-	tflags() { case "$1" in apple-m2) echo "-mcpu=apple-m2" ;; *) echo "-march=$1" ;; esac }
+	tflags() { case "$1" in apple-m2) echo "-mcpu=apple-m2" ;; *) echo "-march=$1" ;; esac; }
 else
 	targets="x86-64 x86-64-v3 x86-64-v3+tune znver3"
 	tflags() {
@@ -947,10 +907,10 @@ if want V2; then
 	sysadmin=$(((16#${cb} >> 21) & 1))
 	aslr=no
 	[[ "$(setarch "${ARCH}" -R cat /proc/self/personality 2>/dev/null || true)" == "00040000" ]] && aslr=yes
-	if [[ ${perfmon} == "1" && ${ptrace} == "1" && ${sysadmin} == "0" && ${sc} == "0" && ${aslr} == "yes" && ${env_c} == "docker" && ${perf_caps} == *cap_perfmon* && ${perf_caps} == *cap_sys_ptrace* && ${perf_caps} == *=ep* ]]; then
-		res V2 PASS "CapBnd=${cb} (PERFMON+SYS_PTRACE, SYS_ADMIN=0); ${perf_caps}; seccomp=0 (unconfined); ASLR-off=yes; container=docker ${HK}"
+	if [[ ${DEBUGGER_RUNTIME_MATCH:-false} == true && ${perfmon} == "1" && ${ptrace} == "1" && ${sysadmin} == "0" && ${sc} == "2" && ${aslr} == "yes" && ${env_c} == "docker" && ${perf_caps} == *cap_perfmon* && ${perf_caps} == *cap_sys_ptrace* && ${perf_caps} == *=ep* ]]; then
+		res V2 PASS "HostConfig debugger runtime matches pinned policy/capabilities; CapBnd=${cb} (PERFMON+SYS_PTRACE, SYS_ADMIN=0); ${perf_caps}; seccomp=2; ASLR-off=yes; container=docker ${HK}"
 	else
-		res V2 FAIL "CapBnd=${cb} (perfmon=${perfmon}, ptrace=${ptrace}, sys_admin=${sysadmin}); perf_caps=${perf_caps:-none}; seccomp=${sc}; aslr=${aslr}; container=${env_c} ${HK}"
+		res V2 FAIL "debugger_runtime_match=${DEBUGGER_RUNTIME_MATCH:-false}; CapBnd=${cb} (perfmon=${perfmon}, ptrace=${ptrace}, sys_admin=${sysadmin}); perf_caps=${perf_caps:-none}; seccomp=${sc}; aslr=${aslr}; container=${env_c} ${HK}"
 	fi
 fi
 

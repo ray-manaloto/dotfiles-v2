@@ -17,6 +17,7 @@ mods_dir="${herdr_home}/mods"
 ul_dst="${mods_dir}/usage-limits"
 env_stats_dst="${mods_dir}/env-stats"
 controls_dst="${mods_dir}/env-board-controls"
+disk_dst="${mods_dir}/disk-stats"
 layouts_dir="${herdr_home}/layouts"
 main_layout="${layouts_dir}/main.json"
 stats_layout="${layouts_dir}/main-stats.json"
@@ -34,10 +35,17 @@ if [[ ${check_only} == "true" ]]; then
 		echo "bootstrap:herdr-mods: missing ${controls_dst}" >&2
 		exit 1
 	fi
+	for file in main.js mod.json data.js; do
+		if [[ ! -f "${disk_dst}/${file}" ]]; then
+			echo "bootstrap:herdr-mods: missing ${disk_dst}/${file}" >&2
+			exit 1
+		fi
+	done
 	if command -v herdr-app >/dev/null 2>&1; then
 		herdr-app check "${ul_dst}"
 		herdr-app check "${env_stats_dst}"
 		herdr-app check "${controls_dst}"
+		herdr-app check "${disk_dst}"
 	fi
 	exit 0
 fi
@@ -125,6 +133,7 @@ PY
 fi
 
 if command -v herdr-app >/dev/null 2>&1; then
+	[[ -d ${disk_dst} ]] && herdr-app check "${disk_dst}"
 	[[ -d ${ul_dst} ]] && herdr-app check "${ul_dst}"
 	[[ -d ${env_stats_dst} ]] && herdr-app check "${env_stats_dst}"
 	[[ -d ${controls_dst} ]] && herdr-app check "${controls_dst}"

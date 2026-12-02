@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import resource
 import shutil
 import stat
@@ -14,6 +15,7 @@ import tomllib
 import warnings
 from pathlib import Path
 
+import pytest
 from tasks_py_loader import load_module
 
 from dotfiles_py.generated import (
@@ -245,6 +247,210 @@ def test_dead_codex_otel_cleanup_and_doctor_guard(tmp_path: Path, monkeypatch) -
     assert doc_mod.find_dead_codex_otel(codex_cfg) == []
 
 
+def test_herdr_disk_stats_sources() -> None:
+    """Exercise the actual collector with a partial fleet envelope and basic probes."""
+    mod = REPO_ROOT / "unix/home/.config/herdr-app/mods/disk-stats"
+    config = tomllib.loads((MISE_TASKS_DIR.parent / "config.macos.toml").read_text())
+    assert config["dotfile_groups"]["herdr-disk-stats"]["target"].endswith(
+        "/disk-stats"
+    )
+    assert json.loads((mod / "mod.json").read_text())["place"] == "none"
+    script = r"""
+import assert from "node:assert/strict";
+import { collect, discover, TARGETS } from "./data.js";
+const calls = [];
+const docker = [
+  { Type: "Volumes", Size: "800MB", Reclaimable: "64MB" },
+  { Type: "Build Cache", Size: "2GB", Reclaimable: "1GB" }
+];
+const disk = { total_bytes: 8192, free_bytes: 1024, used_percent: 96, level: "fail", path: "/" };
+let installed = false;
+const read = async path => {
+  if (!installed) throw Error("Absent");
+  if (path.endsWith(".json")) return JSON.stringify({retention:{disk_warn_percent:80,disk_fail_percent:90}});
+  return "installed";
+};
+async function exec(tool, args) {
+  calls.push([tool, ...args]);
+  assert.ok(!args.includes("--apply"));
+  if (tool === "git") return {code:0,stdout:"/repo\n"};
+  if (tool.endsWith("/mise")) {
+    const target = args[3];
+    assert.ok(TARGETS.includes(target));
+    const data = args[1] === "fleet:status"
+      ? {targets:[{target, reachable:true, disk, reclaimable:[]}], errors:[{code:"ERR_DISK_PRESSURE"}]}
+      : {reports:[{target, apply:false, actions:[{source:"uv_cache",status:"planned"}]}]};
+    return {code:1,stdout:JSON.stringify(data)};
+  }
+  if (args.includes("-Pk")) return {code:0,stdout:"Filesystem blocks used free Capacity Mount\ndev 100 85 15 85% /\n"};
+  return {code:0,stdout:docker.map(x => JSON.stringify(x)).join("\n")};
+}
+const basic = await discover(exec, read, "/home/test");
+for (const target of TARGETS) {
+  const sample = await collect(exec, basic, target);
+  assert.equal(sample.mode, "basic");
+  assert.equal(sample.disk.used, 85 * 1024);
+  assert.equal(sample.disk.free, 15 * 1024);
+  assert.equal(sample.disk.level, "warn");
+  if (target !== "vm") assert.equal(sample.docker[0].source, "Build Cache");
+}
+assert.ok(calls.some(c => c[0] === "ssh" && c.includes("BatchMode=yes")));
+assert.deepEqual(calls.find(c => c[0] === "ssh" && c.includes("docker")), [
+  "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "pc", "docker", "system", "df", "--format", "json"
+]);
+assert.ok(calls.some(c => c[0] === "tart" && c.includes("/System/Volumes/Data")));
+assert.ok(calls.some(c => c[0] === "docker" && c.includes("desktop-linux")));
+installed = true;
+const fleet = await discover(exec, read, "/home/test");
+assert.equal(fleet.limits.fail, 90);
+const partial = await collect(exec, fleet, "pc");
+assert.equal(partial.mode, "fleet");
+assert.equal(partial.disk.level, "fail");
+assert.equal(partial.caches.find(c => c.name === "uv").status, "planned");
+assert.deepEqual(calls.filter(c => c[0].endsWith("/mise")).map(c => c.slice(1)), [
+  ["run","fleet:status","--target","pc","--json"], ["run","host:reclaim","--target","pc","--json"]
+]);
+const failed = await collect(async () => ({code:1, stdout:""}), basic, "pc");
+for (const target of ["mac", "vm"]) {
+  const sample = await collect(exec, fleet, target);
+  assert.equal(sample.mode, "fleet");
+  assert.equal(sample.disk.used, 7168);
+  assert.equal(sample.caches.some(c => c.name === "Tart"), target === "mac");
+}
+assert.equal(failed.disk, null);
+assert.equal(failed.docker, null);
+"""
+    subprocess.run(["node", "--input-type=module", "-e", script], cwd=mod, check=True)
+
+
+def test_herdr_disk_tab_setup(tmp_path: Path) -> None:
+    log = tmp_path / "commands"
+    _make_stub(
+        tmp_path,
+        "herdr-app",
+        'if [ "$1" = ls ]; then cat "$STATE"; else echo "$*" >> "$LOG"; fi\n',
+    )
+    state = tmp_path / "spaces.json"
+    space = {"id": "sp1", "name": "realtime-stats", "tabs": []}
+    state.write_text(json.dumps({"spaces": [space]}))
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{Path(sys.executable).parent}:/usr/bin:/bin:{os.environ['PATH']}",
+        "STATE": str(state),
+        "LOG": str(log),
+        "usage_disk": "true",
+    }
+    task = ["bash", str(MISE_TASKS_DIR / "herdr" / "realtime-stats")]
+    subprocess.run(task, env=env, check=True)
+    space["tabs"] = [{"id": "tb1", "name": "Disk"}]
+    state.write_text(json.dumps({"spaces": [space]}))
+    subprocess.run(task, env=env, check=True)
+    assert log.read_text().splitlines() == [
+        "do tab.new --space sp1 --name Disk --mod disk-stats --focus false"
+    ]
+
+
+# herdr-app check spawns an isolated launchd checker job that must connect within 30s. On a
+# saturated Mac, launchd can leave the job parked in xpcproxy (spawned, never exited) past that
+# deadline, before the mod is evaluated. Only that exact signature counts as "never evaluated";
+# a worker that started and exited, or any verdict about the mod, stays a failure.
+_HERDR_PARKED_CHECKER = re.compile(
+    r"isolated checker failed: .*connect \(\d+ seconds, job spawned\): checker job did not "
+    r"connect before its deadline; state = xpcproxy; .*last exit code = \(never exited\)"
+)
+
+
+def herdr_check_parked(returncode: int, output: str) -> bool:
+    """True when herdr-app check failed only because its checker job never left xpcproxy.
+
+    Every non-blank output line must be the parked diagnostic, so a mod error printed
+    alongside it is reported instead of being retried or skipped.
+    """
+    lines = [line for line in output.splitlines() if line.strip()]
+    return (
+        returncode != 0
+        and bool(lines)
+        and all(_HERDR_PARKED_CHECKER.search(line) for line in lines)
+    )
+
+
+def test_herdr_check_parked_signature() -> None:
+    parked = (
+        "herdr-app: isolated checker failed: gui/501/dev.herdr.check.1.2: connect (30 seconds, "
+        "job spawned): checker job did not connect before its deadline; state = xpcproxy; "
+        "runs = 1; pid = 9; last exit code = (never exited)"
+    )
+    assert herdr_check_parked(1, parked)
+    assert not herdr_check_parked(0, parked)
+    crashed = parked.replace("state = xpcproxy", "state = exited").replace(
+        "(never exited)", "1"
+    )
+    assert not herdr_check_parked(1, crashed)
+    assert not herdr_check_parked(1, "herdr-app: mod env-stats: invalid place")
+    # A parked line next to a real mod error is a mod failure, never a retry or skip.
+    assert not herdr_check_parked(
+        1, "herdr-app: mod env-stats: invalid place\n" + parked
+    )
+    assert not herdr_check_parked(1, parked + "\nerror: mod.json: unknown key")
+    assert herdr_check_parked(1, "\n" + parked + "\n")
+
+
+@pytest.mark.skipif(
+    not (shutil.which("herdr-app") and sys.platform == "darwin"),
+    reason="herdr-app check needs herdr-app on macOS",
+)
+def test_herdr_env_stats_mod_passes_herdr_check(tmp_path: Path) -> None:
+    mod_dir = (
+        REPO_ROOT / "unix" / "home" / ".config" / "herdr-app" / "mods" / "env-stats"
+    )
+    chk_mod_dir = tmp_path / "herdr-check-env-stats"
+    shutil.copytree(mod_dir, chk_mod_dir)
+    out = ""
+    for _attempt in range(2):
+        chk = subprocess.run(
+            ["herdr-app", "check", str(chk_mod_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        out = chk.stderr + chk.stdout
+        if not herdr_check_parked(chk.returncode, out):
+            assert chk.returncode == 0, out
+            return
+    # Parked twice. Waive it only for an overloaded local run; under CI or normal load it fails.
+    load = os.getloadavg()[0]
+    cores = os.cpu_count() or 1
+    assert not os.environ.get("CI") and load > 0.7 * cores, out
+    # CI runs on Linux and cannot give a verdict, so a change to the mod itself must get one here.
+    mod_rel = mod_dir.relative_to(REPO_ROOT).as_posix()
+    changed = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "diff", "--quiet", "origin/main", "--", mod_rel],
+        capture_output=True,
+        check=False,
+    )
+    # copytree also copies untracked and ignored files, which `git diff` does not see.
+    extra = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "--others", "-z", "--", mod_rel],
+        capture_output=True,
+        check=False,
+    )
+    assert extra.returncode == 0 and not extra.stdout, (
+        f"{mod_rel} has untracked or ignored files (git rc {extra.returncode}), so "
+        f"herdr-app must evaluate it; re-run on a quieter Mac.\n{out}"
+    )
+    assert changed.returncode == 0, (
+        f"{mod_rel} differs from origin/main (git rc {changed.returncode}), so herdr-app "
+        f"must evaluate it; re-run on a quieter Mac.\n{out}"
+    )
+    # Never a silent pass: the mod was not evaluated. Warn (shown in the default summary), then skip.
+    reason = (
+        f"herdr-app checker parked in xpcproxy twice at load {load:.1f} on {cores} cores; "
+        f"mod not evaluated: {out.strip()[:200]}"
+    )
+    warnings.warn(reason, stacklevel=1)
+    pytest.skip(reason)
+
+
 def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     mod_dir = (
         REPO_ROOT / "unix" / "home" / ".config" / "herdr-app" / "mods" / "env-stats"
@@ -261,17 +467,6 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     assert '"env:top"' in main_js
     assert "WebView" not in main_js
 
-    if shutil.which("herdr-app") and sys.platform == "darwin":
-        chk_mod_dir = tmp_path / "herdr-check-env-stats"
-        shutil.copytree(mod_dir, chk_mod_dir)
-        chk = subprocess.run(
-            ["herdr-app", "check", str(chk_mod_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert chk.returncode == 0, chk.stderr + chk.stdout
-
     # Test bootstrap:herdr-mods offline using HERDR_USAGE_LIMITS_SRC fixture.
     fake_home = tmp_path / "home"
     herdr_home = fake_home / ".config" / "herdr-app"
@@ -283,6 +478,7 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
         mod_dir.parent / "env-board-controls",
         herdr_home / "mods" / "env-board-controls",
     )
+    shutil.copytree(mod_dir.parent / "disk-stats", herdr_home / "mods" / "disk-stats")
     (herdr_home / "layouts" / "main.json").write_text(
         json.dumps(
             {

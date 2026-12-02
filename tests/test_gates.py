@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -4420,6 +4421,523 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
     assert not (tmp_path / "argv.txt").exists()
 
 
+def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
+    """A matching receipt is checked inside shipkit's head-bound gate hook, unless explicitly skipped."""
+    for name, explicit_skip in (("automatic", False), ("explicit", True)):
+        case = tmp_path / name
+        case.mkdir()
+        cmd, env = _pr_ship_sandbox(case, "")
+        work = Path(env["_WORK"])
+        helper = Path(__file__).resolve().parents[1] / "tasks/py/local_gate_receipt.py"
+        helper_target = work / "tasks/py/local_gate_receipt.py"
+        helper_target.parent.mkdir(parents=True)
+        helper_target.write_bytes(helper.read_bytes())
+        doctor_checks = helper_target.with_name("doctor_checks.py")
+        doctor_checks.write_bytes(helper.with_name("doctor_checks.py").read_bytes())
+        subprocess.run(["git", "-C", str(work), "config", "user.name", "t"], check=True)
+        subprocess.run(
+            ["git", "-C", str(work), "config", "user.email", "t@example.invalid"],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(work),
+                "add",
+                "tasks/py/local_gate_receipt.py",
+                "tasks/py/doctor_checks.py",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(work), "commit", "-q", "-m", "add receipt helper"],
+            check=True,
+        )
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=work, text=True
+        ).strip()
+        receipt = Path(
+            subprocess.check_output(
+                [
+                    "git",
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "dotfiles-local-gates-v2",
+                ],
+                cwd=work,
+                text=True,
+            ).strip()
+        )
+        receipt.write_text(head + "\n", encoding="ascii")
+        gate_bin = case / "gate-bin"
+        gate_bin.mkdir()
+        hk_stub = gate_bin / "hk"
+        hk_stub.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  "config get exclude --json"|"config get skip_hooks --json") echo \'[]\' ;;\n'
+            '  "check --all --plan --json") echo \'{"steps":[]}\' ;;\n'
+            "  *) exit 2 ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        hk_stub.chmod(0o755)
+        env["PATH"] = f"{gate_bin}:{env['PATH']}"
+        env.pop("HK", None)
+        env.pop(
+            "CI", None
+        )  # Model a local ship even when the outer suite runs on Actions.
+        check = subprocess.run(
+            ["python3", "-I", "-B", "tasks/py/local_gate_receipt.py", "check"],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert check.returncode == 0, check.stdout + check.stderr
+
+        fake_bin = _fake_shipkit(case, with_head_wait=True)
+        env["PATH"] = f"{fake_bin}:{env['PATH']}"
+        env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
+        if explicit_skip:
+            env["usage_skip_local_gates"] = "1"
+        else:
+            env.pop("usage_skip_local_gates")
+
+        proc = subprocess.run(
+            cmd,
+            cwd=env["_WORK"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        argv = (case / "argv.txt").read_text(encoding="utf-8")
+        if explicit_skip:
+            assert "--skip-local-gates" in argv, argv
+        else:
+            assert "--skip-local-gates" not in argv, argv
+
+
+def _ship_gate_lane(tmp_path: Path) -> tuple[int, Path]:
+    slots = tmp_path / "gate-slots"
+    slots.mkdir()
+    lock_path = slots / "s1.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd, slots
+
+
+def _lane_is_free(lock_path: Path) -> bool:
+    fd = os.open(lock_path, os.O_RDWR)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_releases_own_lane_after_real_push_before_ci_wait(tmp_path) -> None:
+    """Pinned shipkit's real push releases only this lane before its longer mocked CI wait."""
+    import textwrap
+
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tin_progress\nBootstrap Convergence\tin_progress\n",
+    )
+    work = Path(env["_WORK"])
+    hook_marker = tmp_path / "pre-push-ran"
+    hooks = work / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    hook = hooks / "pre-push"
+    hook.write_text(
+        f'#!/bin/sh\ntest -z "${{DOTFILES_GATE_SHIP_HELD:-}}" || exit 4\n'
+        f'test -z "${{DOTFILES_PR_SHIPKIT_PID:-}}" || exit 5\n'
+        f'test -z "${{DOTFILES_PR_SHIP_ORIGINAL_PATH:-}}" || exit 6\n'
+        f"set -e\ngit rev-parse HEAD >/dev/null\nprintf ran > '{hook_marker}'\n",
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+    subprocess.run(
+        ["git", "-C", str(work), "config", "core.hooksPath", str(hooks)], check=True
+    )
+
+    probe = tmp_path / "ci_wait_probe.py"
+    probe.write_text(
+        textwrap.dedent(
+            """\
+            import fcntl
+            import os
+            import time
+            from pathlib import Path
+            lock = Path(os.environ['FAKE_GATE_LOCK'])
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    Path(os.environ['FAKE_GATE_OBSERVED']).write_text('busy')
+                else:
+                    Path(os.environ['FAKE_GATE_OBSERVED']).write_text('free')
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+            time.sleep(1.2)
+            Path(os.environ['FAKE_CHECKS']).write_text(
+                'Lint, Gates, and Tests\\tcompleted\\tsuccess\\n'
+                'Bootstrap Convergence\\tcompleted\\tsuccess\\n'
+            )
+            """
+        ),
+        encoding="utf-8",
+    )
+    fake_gh = tmp_path / "ship" / "bin" / "gh"
+    fake_gh.write_text(
+        fake_gh.read_text(encoding="utf-8").replace(
+            '"event listen"*) exit 8 ;;',
+            '"event listen"*) python3 -I -B "$FAKE_GH_WAIT_PROBE" ;;',
+        ),
+        encoding="utf-8",
+    )
+
+    env.update(
+        {
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "FAKE_GATE_LOCK": str(slots / "s1.lock"),
+            "FAKE_GATE_OBSERVED": str(tmp_path / "lane-at-ci-wait"),
+            "FAKE_CHECKS": str(tmp_path / "ship" / "checks.tsv"),
+            "FAKE_GH_WAIT_PROBE": str(probe),
+            "usage_max_waits": "2",
+        }
+    )
+    try:
+        started = time.monotonic()
+        proc = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        os.close(fd)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert elapsed >= 1.0
+    assert hook_marker.read_text(encoding="utf-8") == "ran"
+    assert (tmp_path / "lane-at-ci-wait").read_text(encoding="utf-8") == "free"
+    assert "READY #7" in proc.stdout
+
+
+def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -> None:
+    """Gate callbacks and their subprocesses must not inherit Git adapter controls."""
+    fake_bin = tmp_path / "original-bin"
+    fake_bin.mkdir()
+    python_stub = fake_bin / "python3"
+    original_path = f"{fake_bin}:{os.environ['PATH']}"
+    python_stub.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        f"if os.environ.get('PATH') != {original_path!r}: raise SystemExit(1)\n"
+        "if os.environ.get('DOTFILES_GATE_HELD') != 's2:123': raise SystemExit(2)\n"
+        "for name in ('DOTFILES_GATE_SHIP_HELD', 'DOTFILES_PR_SHIPKIT_PID', "
+        "'DOTFILES_PR_SHIP_REAL_GIT', 'DOTFILES_PR_SHIP_ADAPTER_DIR', "
+        "'DOTFILES_PR_SHIP_ORIGINAL_PATH'):\n"
+        "    if name in os.environ: raise SystemExit(3)\n"
+        "sys.stdout.write('callback environment restored\\n')\n",
+        encoding="utf-8",
+    )
+    python_stub.chmod(0o755)
+    adapter_path = str(tmp_path / "adapter")
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{adapter_path}:{original_path}",
+            "DOTFILES_PR_SHIP_ORIGINAL_PATH": original_path,
+            "DOTFILES_GATE_HELD": "s2:123",
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_PR_SHIPKIT_PID": "456",
+            "DOTFILES_PR_SHIP_REAL_GIT": "/tmp/real-git",
+            "DOTFILES_PR_SHIP_ADAPTER_DIR": adapter_path,
+        }
+    )
+    task = Path(__file__).resolve().parents[1] / "tasks/pr/ship-gates"
+    proc = subprocess.run(
+        ["bash", str(task)],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout == "callback environment restored\n"
+
+
+def test_pr_ship_git_adapter_maps_signal_to_shell_exit_status(tmp_path) -> None:
+    """A signal-killed real Git child keeps the conventional 128+signal status."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    _cmd, env = _pr_ship_sandbox(ship_case, "")
+    work = Path(env["_WORK"])
+    adapter_dir = Path(__file__).resolve().parents[1] / "libexec/pr-ship"
+    fake_git = tmp_path / "signal-git"
+    fake_git.write_text(
+        "#!/usr/bin/env python3\nimport os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n",
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
+    observed = tmp_path / "git-status"
+    script = tmp_path / "invoke-adapter.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        "export DOTFILES_PR_SHIPKIT_PID=$$\n"
+        f"export DOTFILES_PR_SHIP_REPO='{work}'\n"
+        "export DOTFILES_PR_SHIP_BRANCH=wt/demo\n"
+        f"export DOTFILES_PR_SHIP_REAL_GIT='{fake_git}'\n"
+        f"export DOTFILES_PR_SHIP_ADAPTER_DIR='{adapter_dir}'\n"
+        f"export PATH='{adapter_dir}':\"$PATH\"\n"
+        f"git -C '{work}' push origin HEAD:refs/heads/wt/demo\n"
+        "status=$?\n"
+        f"printf '%s' \"$status\" > '{observed}'\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["bash", str(script)],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert observed.read_text(encoding="ascii") == "143"
+
+
+def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
+    """A successful up-to-date Git push is still the release boundary."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    slots = tmp_path / "dev" / "tmp" / "gate-slots"
+    slots.mkdir(parents=True)
+    lock_path = slots / "s1.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    work = Path(env["_WORK"])
+    subprocess.run(
+        ["git", "-C", str(work), "push", "origin", "HEAD:refs/heads/wt/demo"],
+        check=True,
+    )
+    env.update(
+        {
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": "",
+            "HOME": str(tmp_path),
+            "usage_max_waits": "1",
+        }
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert _lane_is_free(slots / "s1.lock")
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_failed_push_keeps_lane_until_shipkit_exits(tmp_path) -> None:
+    """A rejected real push does not unlock the lane while the direct shipkit process lives."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    work = Path(env["_WORK"])
+    origin = ship_case / "origin.git"
+    reject = origin / "hooks" / "pre-receive"
+    reject.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    reject.chmod(0o755)
+
+    fake_shipkit = ship_case / "bin" / "shipkit-push-probe"
+    fake_shipkit.write_text(
+        "#!/bin/bash\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --head-wait; exit 0; fi\n"
+        'git -C "$FAKE_SHIP_WORK" push origin HEAD:refs/heads/wt/demo\n'
+        "git_status=$?\n"
+        'python3 -I -B - "$FAKE_GATE_LOCK" "$FAKE_GATE_OBSERVED" <<\'PY\'\n'
+        "import fcntl, os, sys\n"
+        "fd = os.open(sys.argv[1], os.O_RDWR)\n"
+        "try:\n"
+        "    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "    except BlockingIOError: state = 'busy'\n"
+        "    else: state = 'free'; fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "finally: os.close(fd)\n"
+        "open(sys.argv[2], 'w').write(state)\n"
+        "PY\n"
+        'exit "$git_status"\n',
+        encoding="utf-8",
+    )
+    fake_shipkit.chmod(0o755)
+    env.update(
+        {
+            "DOTFILES_SHIPKIT_BIN": str(fake_shipkit),
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "FAKE_GATE_LOCK": str(slots / "s1.lock"),
+            "FAKE_GATE_OBSERVED": str(tmp_path / "lane-at-failed-push"),
+            "FAKE_SHIP_WORK": str(work),
+        }
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode != 0, proc.stdout + proc.stderr
+        assert (tmp_path / "lane-at-failed-push").read_text(encoding="utf-8") == "busy"
+        assert "released gate lane" not in proc.stderr
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_consumes_one_shot_capability_before_nested_ship(tmp_path) -> None:
+    """A nested ship cannot reinitialize the direct push capability from its parent."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(ship_case, "")
+    fake_shipkit = ship_case / "bin" / "nested-shipkit"
+    outer_seen = tmp_path / "outer-capability"
+    nested_seen = tmp_path / "nested-capability"
+    fake_shipkit.write_text(
+        "#!/bin/bash\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --head-wait; exit 0; fi\n"
+        "if [[ ${FAKE_NESTED:-0} == 1 ]]; then\n"
+        f"  printf '%s|%s|%s\\n' \"${{DOTFILES_GATE_SHIP_HELD:-unset}}\" "
+        f'"${{DOTFILES_PR_SHIPKIT_PID:-unset}}" "$$" > \'{nested_seen}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        f"printf '%s|%s|%s\\n' \"${{DOTFILES_GATE_SHIP_HELD:-unset}}\" "
+        f'"${{DOTFILES_PR_SHIPKIT_PID:-unset}}" "$$" > \'{outer_seen}\'\n'
+        'FAKE_NESTED=1 /bin/bash "$FAKE_TASK_SCRIPT"\n',
+        encoding="utf-8",
+    )
+    fake_shipkit.chmod(0o755)
+    task_script = Path(__file__).resolve().parents[1] / "tasks/pr/ship"
+    env.update(
+        {
+            "DOTFILES_SHIPKIT_BIN": str(fake_shipkit),
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "FAKE_TASK_SCRIPT": str(task_script),
+        }
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=env["_WORK"],
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        outer_marker, outer_shipkit_pid, outer_pid = (
+            outer_seen.read_text().strip().split("|")
+        )
+        nested_marker, nested_shipkit_pid, nested_pid = (
+            nested_seen.read_text().strip().split("|")
+        )
+        assert outer_marker == nested_marker == "unset"
+        assert outer_shipkit_pid == outer_pid
+        assert nested_shipkit_pid == outer_shipkit_pid
+        assert nested_pid != outer_shipkit_pid
+        assert not _lane_is_free(slots / "s1.lock")
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_without_direct_lane_capability_does_not_release_outer_lane(
+    tmp_path,
+) -> None:
+    """A generic inherited gate holder does not enable the post-push adapter."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    env.update(
+        {
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "usage_max_waits": "1",
+        }
+    )
+    env.pop("DOTFILES_GATE_SHIP_HELD", None)
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=env["_WORK"],
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "released gate lane" not in proc.stderr
+        assert not _lane_is_free(slots / "s1.lock")
+    finally:
+        os.close(fd)
+
+
 _PY_3_13 = '[[tools.python]]\nversion = "3.13.18"\n'
 _PY_3_14 = '[[tools.python]]\nversion = "3.14.10"\n'
 
@@ -4462,7 +4980,9 @@ def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) ->
 test -z "${MISE_FOO+x}"
 test -z "${MISE_OFFLINE+x}"
 test "$MISE_GITHUB_TOKEN" = test-sentinel
-for dir in "$HOME" "$MISE_DATA_DIR" "$MISE_CONFIG_DIR" "$MISE_GLOBAL_CONFIG_FILE"; do
+test -z "${MISE_CONFIG_DIR+x}"
+test -z "${MISE_GLOBAL_CONFIG_FILE+x}"
+for dir in "$HOME" "$MISE_DATA_DIR" "$PWD"; do
     case "$dir" in */mise-lock-fresh-*/*) ;; *) exit 1 ;; esac
 done
 """,
@@ -4483,6 +5003,108 @@ done
         "mise-lock-fresh: symlink in scratch config: mise.lock"
     ]
     assert external.read_text() == _PY_3_13
+
+
+_ENV_FAKE_MISE = """set -eu
+case "$PWD" in */home/.config/mise) ;; *) exit 1 ;; esac
+test -z "${MISE_CONFIG_DIR+x}"
+test -z "${MISE_GLOBAL_CONFIG_FILE+x}"
+echo 'version = 1' > mise.lock
+case "${MISE_ENV:-}" in
+    container) echo 'tailscale = "1.104.7"' > mise.container.lock ;;
+esac
+"""
+
+
+def _env_fresh_repo(tmp_path, container_lock: str):
+    repo = _fresh_repo(tmp_path, "version = 1\n")
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "config.container.toml").write_text(
+        '[tools]\ntailscale = { version = "1.104.7", os = ["linux"] }\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "config.linux.toml").write_text("[settings]\n", encoding="utf-8")
+    (mise_dir / "mise.container.lock").write_text(container_lock, encoding="utf-8")
+    return repo
+
+
+def test_mise_lock_fresh_detects_a_stale_env_lock(tmp_path) -> None:
+    """A Renovate bump of a container-only pin leaves mise.container.lock stale; mise.lock alone cannot show it."""
+    doc_mod = _load_task_module("doctor_checks")
+    fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
+    repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.6"\n')
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "mise.container.lock differs" in error
+    assert "MISE_ENV=container mise lock --global" in error
+    fresh = _env_fresh_repo(tmp_path / "fresh", 'tailscale = "1.104.7"\n')
+    assert doc_mod.check_mise_lock_fresh(fresh, fake) == []
+
+
+def test_mise_lock_fresh_flags_an_uncommitted_env_lock(tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
+    repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.7"\n')
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.container.lock").unlink()
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "writes mise.container.lock, which is not committed" in error
+
+
+def test_mise_lock_envs_come_from_the_config_files(tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _env_fresh_repo(tmp_path, "")
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.pc.lock").write_text("", encoding="utf-8")
+    # container declares tools, pc has only a committed lock, linux declares neither.
+    assert doc_mod.mise_lock_envs(mise_dir) == ["container", "pc"]
+
+
+def test_relock_covers_every_committed_env_lock() -> None:
+    """The relock loop must cover each committed mise.<env>.lock, and publish must allow committing it."""
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    mise_dir = root / "unix" / "home" / ".config" / "mise"
+    locks = sorted(
+        p.name[len("mise.") : -len(".lock")] for p in mise_dir.glob("mise.*.lock")
+    )
+    assert locks, "expected committed env locks (container, pc)"
+    assert set(locks) <= set(doc_mod.mise_lock_envs(mise_dir))
+    relock = (root / ".github/workflows/renovate-relock.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "doctor_checks.py mise-lock-envs" in relock
+    assert 'MISE_ENV="${env}"' in relock
+    # doctor_checks.py needs the repo's Python (>= 3.15 syntax); the runner's system python3 cannot parse it, and a
+    # process substitution would swallow that failure, so the helper runs through uv into a variable that must be non-empty.
+    assert (
+        "uv run --no-project --python '>=3.15' python -I -B tasks/py/doctor_checks.py mise-lock-envs"
+        in relock
+    )
+    assert 'envs="$(' in relock
+    assert '[[ -z "${envs}" ]]' in relock
+    assert "< <(" not in relock
+    assert (
+        "MISE_GLOBAL_CONFIG_FILE=" not in relock.split("Run the isolated relock", 1)[1]
+    )
+    publish = (root / ".github/workflows/renovate-relock-publish.yml").read_text(
+        encoding="utf-8"
+    )
+    pattern = re.search(r"grep -Evq '([^']+)'", publish)
+    assert pattern
+    allow = re.compile(pattern.group(1))
+    prefix = "unix/home/.config/mise/"
+    for name in ["mise.lock", *(f"mise.{e}.lock" for e in locks)]:
+        assert allow.search(prefix + name), name
+    for bad in (
+        ".github/workflows/ci.yml",
+        prefix + "config.container.toml",
+        prefix + "mise.container.toml",
+        prefix + "mise..lock",
+        prefix + "mise.a/b.lock",
+        prefix + "sub/mise.container.lock",
+        prefix + "mise.container.lock.bak",
+    ):
+        assert not allow.search(bad), bad
 
 
 def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:
@@ -4532,3 +5154,23 @@ def test_shipkit_resolves_via_mise_and_validates_override(
     assert proc.returncode == rc, proc.stdout + proc.stderr
     assert expected in proc.stdout + proc.stderr
     assert "STALE" not in proc.stdout
+
+
+def test_check_mise_lock_integrity_honors_os_arch_scopes(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[tools]\n"github:o/r" = { version = "1", os = ["macos/arm64"] }\n\n'
+        '[settings]\nlockfile_platforms = ["macos-arm64", "linux-x64"]\n',
+        encoding="utf-8",
+    )
+    tool = '[[tools."github:o/r"]]\nversion = "1"\n'
+    mac = '[tools."github:o/r"."platforms.macos-arm64"]\nurl = "https://example.com/mac"\n'
+    (mise_dir / "mise.lock").write_text(tool + mac, encoding="utf-8")
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+    (mise_dir / "mise.lock").write_text(tool, encoding="utf-8")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("platforms.macos-arm64" in e for e in errs)
+    assert not any("platforms.linux-x64" in e for e in errs)

@@ -31,6 +31,7 @@ local const cleanGitEnv = #"unset $(git rev-parse --local-env-vars);"#
 // Mise owns formatting for every mise config; tombi lint still validates schemas.
 local const miseConfigGlobs =
   List(
+    "docker/ubuntu/cuda/mise.toml",
     "mise.toml",
     "mise.*.toml",
     "mise/**/mise.toml",
@@ -160,6 +161,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       ["mise-config-dir"] = (Builtins.mise_config_dir) {
         glob =
           List(
+            "docker/ubuntu/cuda/mise.toml",
             "unix/home/.config/mise/config.toml",
             "unix/home/.config/mise/config.*.toml",
             "unix/home/.config/mise/conf.d/**/*.toml",
@@ -297,7 +299,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/env/doctor",
         ".github/workflows/*.yml",
         ".github/workflows/*.yaml",
-        ".github/actions/mise-setup/action.yml",
         "AGENTS.md",
         "tasks/pc/doctor",
         "unix/home/.agents/skills/mise-bootstrap-ops/SKILL.md",
@@ -315,7 +316,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check = "python3 -I -B tasks/py/doctor_checks.py config-hygiene"
   }
   ["container-apt-pins"] = new Step {
-    glob = List("unix/home/.config/mise/config.container*.toml", "tasks/py/doctor_checks.py")
+    glob =
+      List(
+        "unix/home/.config/mise/config.container*.toml",
+        "unix/home/.config/mise/config.toml",
+        "tasks/py/doctor_checks.py",
+      )
     check = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
   }
   ["dcg-packs"] = new Step {
@@ -461,6 +467,18 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
   }
+  // Static guard (repo scope, so pre-push depends only on the branch): the plugin-load allowlist matches its schema,
+  // every entry has a real upstream URL, and it names only plugins declared in reviewer-plugins.json.
+  ["plugin-load-allowlist"] = new Step {
+    glob =
+      List(
+        "schemas/plugin-load-allowlist.schema.json",
+        "unix/home/.config/mise/assets/plugin-load-allowlist.json",
+        "unix/home/.config/mise/assets/reviewer-plugins.json",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
+  }
   ["mcp-policy"] = new Step {
     glob =
       List(
@@ -489,11 +507,31 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
 local const pytestStep: Step = new Step {
   depends = List("py-deps")
   glob = List("**/*.py", "pyproject.toml", "uv.lock", "schemas/**")
-  check = "\(cleanGitEnv) unset DOTFILES_PR_SHIP; uv run --offline --locked pytest -n auto"
+  check =
+    "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py suite"
+}
+
+// Live plugin load health (`claude plugin list --json` notes, the /plugins Errors tab; codex/agy where exposed).
+// Skips with a visible message on CI or when no harness CLI is on PATH; allowlisted notes print WARN. Runs in
+// `hk check`, post-commit (every commit) and, via pluginLoadHealthOnChange, pre-commit when plugin files change.
+local const pluginLoadHealth: Step = new Step {
+  check = "python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
+}
+local const pluginLoadHealthOnChange: Step = (pluginLoadHealth) {
+  glob =
+    List(
+      "schemas/plugin-load-allowlist.schema.json",
+      "unix/home/.config/mise/assets/plugin-load-allowlist.json",
+      "unix/home/.config/mise/assets/reviewer-plugins.json",
+      "unix/home/.config/mise/assets/codex/**",
+      "unix/home/.config/mise/lib/reviewer_plugins.py",
+      "tasks/py/doctor_checks.py",
+    )
 }
 
 local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
   ["pytest"] = pytestStep
+  ["plugin-load-health"] = pluginLoadHealth
 }
 
 // Pre-push parity (ledger prop-bdba92335bfb, prop-9d843b8f9c5b). pre-push does not inherit fastSteps, so a
@@ -505,7 +543,7 @@ local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
 // A missing key, or a stale exclusion (the step is gone or is now wired), makes the config fail to evaluate:
 // `hk validate` and every hook error. An excluded Group must list its current members in
 // prePushExcludedMembers, so adding a member forces a decision. CI runs the whole suite (`hk check --all`,
-// .github/workflows/pc-gates.yml), so an excluded step is still gated before merge (CI skips only private-paths,
+// .github/workflows/ci.yml), so an excluded step is still gated before merge (CI skips only private-paths,
 // which pre-push replaces with private-paths-outgoing). A wired step must also run unconditionally: hk skips
 // a step carrying `profiles`, `profile_condition`, `condition` or `step_condition` (and `allow_failure`
 // makes its failure non-blocking, `cache` skips an unchanged check, `required` skips on an unset env var), so a pre-push step with any of them is refused as a silent skip.
@@ -513,6 +551,8 @@ local const prePushExcluded: Mapping<String, String> = new {
   ["betterleaks"] =
     "pre-push scans the pushed commits instead, via betterleaks-commits (push_leak_scan.py reads every pushed ref)"
   ["private-paths"] = "pre-push scans the outgoing commits instead, via private-paths-outgoing"
+  ["plugin-load-health"] =
+    "live host probe (claude, codex, agy CLIs): pre-push stays branch-only, so plugin-load-allowlist covers the committed allowlist at push and post-commit plus mise doctor project run the live check"
   ["hygiene"] =
     "whitespace, newline and symlink hygiene: pre-commit fixes it on commit and CI check --all gates it"
   ["oxfmt"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
@@ -630,11 +670,16 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["decisions-log"] = fastSteps["decisions-log"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
+  ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["codegen-check"] = fastSteps["codegen-check"]
   ["schema-first-ast"] = fastSteps["schema-first-ast"]
   ["schema-contract-check"] = fastSteps["schema-contract-check"]
-  ["pytest"] = pytestStep
+  ["pytest"] = (pytestStep) {
+    stdin = "{{hook_stdin}}"
+    check =
+      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || uv run --offline --locked pytest -n auto"
+  }
   // Wired for parity (each was in pre-commit/check only): policy gates that sit outside pytest.
   ["hk"] = fastSteps["hk"]
   ["no-project-tools"] = fastSteps["no-project-tools"]
@@ -739,7 +784,7 @@ hooks {
   ["pre-commit"] {
     fix = true
     stash = "git"
-    steps = fastSteps
+    steps = (fastSteps) { ["plugin-load-health"] = pluginLoadHealthOnChange }
   }
   ["commit-msg"] {
     steps {
@@ -753,6 +798,9 @@ hooks {
       ["host-sync-advisory"] {
         check = "python3 -I -B tasks/py/doctor_checks.py post-commit-advisory"
       }
+      // Git ignores post-commit exit status: this step surfaces load notes right after every
+      // commit (visible, never blocking). `mise doctor project` is the blocking enforcer.
+      ["plugin-load-health"] = pluginLoadHealth
     }
   }
   ["pre-push"] {

@@ -31,7 +31,7 @@ if ! awk -v b="${budget}" -v m="${min_budget_usd}" 'BEGIN { exit !(b ~ /^[0-9]+(
 	exit 2
 fi
 caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
-abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "${caller_cwd}" "$1" ;; esac }
+abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "${caller_cwd}" "$1" ;; esac; }
 out=""
 if [[ -n ${usage_out:-} ]]; then
 	# Checked before any spend: the patch is copied here only after a successful run.

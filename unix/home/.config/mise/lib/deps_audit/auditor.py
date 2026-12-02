@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from deps_audit import harness_versions
 from dotfiles_py.generated.deps_audit_schema import (
     AuditCategoryStats,
     AuditItem,
@@ -185,6 +186,18 @@ def _compare_url_github(
     return f"https://github.com/{repo}/compare/{c_ref}...{l_ref}"
 
 
+def _mise_tool_github_project(key: str) -> tuple[str | None, bool]:
+    """Return the GitHub repository and whether this tool has its own subproject."""
+    backend, _, identifier = key.partition(":")
+    if backend not in {"github", "packslip"}:
+        return None, False
+    project = identifier.partition("[")[0].removeprefix("github.com/")
+    parts = project.split("/", 2)
+    if len(parts) < 2 or not all(parts[:2]) or "." in parts[0]:
+        return None, False
+    return "/".join(parts[:2]), len(parts) == 3
+
+
 def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     items: list[AuditItem] = []
     versions: dict[str, str] = {}
@@ -250,12 +263,7 @@ def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                 else ",".join(sorted(set(doc_vers)))
             )
 
-    for wf_rel in (
-        ".github/workflows/ci.yml",
-        ".github/workflows/health.yml",
-        ".github/workflows/pc-gates.yml",
-        ".github/actions/mise-setup/action.yml",
-    ):
+    for wf_rel in (".github/workflows/ci.yml", ".github/workflows/health.yml"):
         wf_path = repo_root / wf_rel
         if wf_path.is_file():
             try:
@@ -499,9 +507,9 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         note: str | None = None
         latest_ver: str | None = None
 
-        if key.startswith(("github:", "packslip:")):
-            slug = key.split(":", 1)[1].split("[", 1)[0]
-            rel_url = f"https://github.com/{slug}/releases"
+        github_repo, has_subproject = _mise_tool_github_project(key)
+        if github_repo:
+            rel_url = f"https://github.com/{github_repo}/releases"
         elif key.startswith("npm:"):
             pkg = key.split(":", 1)[1].split("[", 1)[0]
             rel_url = f"https://www.npmjs.com/package/{pkg}"
@@ -547,9 +555,9 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                 status = DepsAuditStatus.CURRENT
             else:
                 status = DepsAuditStatus.UNKNOWN
-            if key.startswith(("github:", "packslip:")) and latest_ver:
-                slug = key.split(":", 1)[1].split("[", 1)[0]
-                cmp_url = _compare_url_github(slug, cur_ver, latest_ver)
+            # A Packslip subproject may use project-prefixed release tags.
+            if github_repo and not has_subproject and latest_ver:
+                cmp_url = _compare_url_github(github_repo, cur_ver, latest_ver)
 
         items.append(
             AuditItem(
@@ -860,7 +868,7 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     return items
 
 
-def _audit_native_harnesses() -> list[AuditItem]:
+def _audit_native_harnesses(*, offline: bool = False) -> list[AuditItem]:
     items: list[AuditItem] = []
     for bin_name, flag in (
         ("claude", "--version"),
@@ -891,6 +899,20 @@ def _audit_native_harnesses() -> list[AuditItem]:
                 note = f"{bin_name} {flag} failed: {exc}"
         else:
             note = f"{bin_name} not on PATH"
+        latest_ver: str | None = None
+        release_url: str | None = None
+        if ver and not offline and bin_name in harness_versions.HARNESSES:
+            latest = harness_versions.fetch_latest(bin_name)
+            if latest is None:
+                status = DepsAuditStatus.UNKNOWN
+                note = "upstream release lookup failed"
+            else:
+                latest_ver, release_url = latest
+                status = (
+                    DepsAuditStatus.OUTDATED
+                    if harness_versions.is_newer(latest_ver, ver)
+                    else DepsAuditStatus.CURRENT
+                )
         items.append(
             AuditItem(
                 name=bin_name,
@@ -898,9 +920,9 @@ def _audit_native_harnesses() -> list[AuditItem]:
                 file_path=exe or bin_name,
                 os_scope=["macos", "linux"],
                 current_version=ver,
-                latest_version=None,
+                latest_version=latest_ver,
                 status=status,
-                release_url=None,
+                release_url=release_url,
                 compare_url=None,
                 note=note,
             )
@@ -1134,7 +1156,7 @@ def audit_dependencies(
         ),
         (
             DepsAuditSourceKind.NATIVE_HARNESS,
-            _audit_native_harnesses,
+            lambda: _audit_native_harnesses(offline=offline),
         ),
         (
             DepsAuditSourceKind.KB_WORKSPACE,

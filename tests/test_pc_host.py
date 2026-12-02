@@ -177,6 +177,8 @@ test "$MISE_YES" = "1"
 if [ "$1" = bootstrap ]; then
     case "$*" in *"--only dotfiles,tools,task"*) ;; *) echo "bootstrap must be scoped" >&2; exit 98 ;; esac
     ln -s "$HOME/dev/dotfiles-v2/unix/home/.config/mise" "$HOME/.config/mise"
+elif [ "$*" = "-C $HOME run -q host:trust" ]; then
+    touch "$HOME/host-trust-ran"
 else
     test "$#" -eq 4
     test "$1" = "-C"
@@ -207,6 +209,7 @@ fi
         env={"HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.defpath}"},
         check=True,
     )
+    assert (tmp_path / "host-trust-ran").exists()
     user = subprocess.check_output(["id", "-un"], text=True).strip()
     if login_shell.endswith("/bash"):
         assert sudo_calls.read_text().splitlines() == [

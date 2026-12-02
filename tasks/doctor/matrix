@@ -50,6 +50,8 @@ fi
 for advisory in reviewer-plugins-auth main-checkout-plan-pin apt-snapshot-age native-status-coverage landed-plan-open-phases host-dns stale-workaround; do
 	(cd "${repo_root}" && python3 -I -B tasks/py/doctor_checks.py "${advisory}" </dev/null) | grep '^WARN' >&2 || true
 done
+# port-ledger is advisory too and lives in `ports:check --warn-only` (WARN lines are indented).
+(cd "${repo_root}" && mise run -q ports:check --warn-only </dev/null) | grep 'WARN:' >&2 || true
 
 if [[ ${failed} -ne 0 ]]; then
 	echo "doctor:matrix: at least one shell failed; for details run: mise run doctor:explain <check>" >&2

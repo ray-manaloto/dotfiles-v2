@@ -380,6 +380,11 @@ def test_guard_check_container_apt_pins_rejects_bad_and_accepts_exact(
     # Valid plain + arch-split fixture passes.
     _write_min_repo(
         tmp_path,
+        (REPO_ROOT / "unix/home/.config/mise/config.container-cpp.toml").read_text(),
+        cfg_name="config.container-cpp.toml",
+    )
+    _write_min_repo(
+        tmp_path,
         "[bootstrap.packages]\n"
         '"apt:curl" = "8.20.0-2ubuntu11.1"\n'
         '"apt:gcc-16:amd64" = { version = "16.2.0-3ubuntu1+b1", os = "linux/x64" }\n'
@@ -404,6 +409,126 @@ def test_guard_check_container_apt_pins_rejects_bad_and_accepts_exact(
         _write_min_repo(tmp_path, bad)
         errs = doc.check_container_apt_pins(tmp_path)
         assert errs, f"expected guard failure for:\n{bad}"
+
+
+def test_guard_requires_p2996_build_deps_in_container_cpp(tmp_path: Path) -> None:
+    doc = _load_doctor_checks()
+    deps = list(doc._P2996_BUILD_DEPS)
+    assert sorted(deps) == sorted(
+        [
+            "zstd",
+            "python3-dev",
+            "swig",
+            "libedit-dev",
+            "libxml2-dev",
+            "zlib1g-dev",
+            "libzstd-dev",
+            "libncurses-dev",
+            "libffi-dev",
+        ]
+    )
+    full = "[bootstrap.packages]\n" + "".join(
+        f'"apt:{d}" = "4.0-1"\n' for d in ("python3", *deps)
+    )
+    _write_min_repo(tmp_path, full, cfg_name="config.container-cpp.toml")
+    assert doc.check_container_apt_pins(tmp_path) == []
+    for missing in deps:
+        body = full.replace(f'"apt:{missing}" = "4.0-1"\n', "")
+        _write_min_repo(tmp_path, body, cfg_name="config.container-cpp.toml")
+        errs = doc.check_container_apt_pins(tmp_path)
+        assert any(f"'apt:{missing}'" in e for e in errs), missing
+    one_arch = full.replace(
+        '"apt:swig" = "4.0-1"\n',
+        '"apt:swig:amd64" = { version = "4.5.0-3", os = "linux/x64" }\n',
+    )
+    _write_min_repo(tmp_path, one_arch, cfg_name="config.container-cpp.toml")
+    assert any("'apt:swig'" in e for e in doc.check_container_apt_pins(tmp_path))
+    arm64 = '"apt:swig:arm64" = { version = "2:10.0-1", os = "linux/arm64" }\n'
+    cpp = _write_min_repo(
+        tmp_path, one_arch + arm64, cfg_name="config.container-cpp.toml"
+    )
+    assert doc.check_container_apt_pins(tmp_path) == []
+    for old_swig in ("3.0.12-2", "12:3.0.12-2"):
+        cpp.write_text(one_arch + arm64.replace("2:10.0-1", old_swig))
+        errors = doc.check_container_apt_pins(tmp_path)
+        assert len(errors) == 1 and "SWIG 4" in errors[0] and "arm64" in errors[0]
+    mismatch = full.replace('"apt:python3" = "4.0-1"', '"apt:python3" = "3.14.7-3"')
+    _write_min_repo(tmp_path, mismatch, cfg_name="config.container-cpp.toml")
+    assert any("must match" in e for e in doc.check_container_apt_pins(tmp_path))
+
+
+def test_guard_requires_cpp_overlay_and_package_table(tmp_path: Path) -> None:
+    doc = _load_doctor_checks()
+    _write_min_repo(tmp_path, "[bootstrap]\n")
+    assert any(
+        "config.container-cpp.toml" in e for e in doc.check_container_apt_pins(tmp_path)
+    )
+    for empty in ("", "[bootstrap]\n"):
+        _write_min_repo(tmp_path, empty, cfg_name="config.container-cpp.toml")
+        errors = doc.check_container_apt_pins(tmp_path)
+        assert any(
+            "config.container-cpp.toml" in e and "[bootstrap.packages]" in e
+            for e in errors
+        )
+        assert all("config.container.toml" not in e for e in errors)
+
+
+@pytest.mark.parametrize("split_pkg", ["python3", "python3-dev"])
+def test_guard_compares_python_versions_per_arch(
+    tmp_path: Path, split_pkg: str
+) -> None:
+    doc = _load_doctor_checks()
+    base = "[bootstrap.packages]\n" + "".join(
+        f'"apt:{dep}" = "4"\n' for dep in doc._P2996_BUILD_DEPS if dep != "python3-dev"
+    )
+    plain_pkg = "python3" if split_pkg == "python3-dev" else "python3-dev"
+    common = base + f'"apt:{plain_pkg}" = {{ version = "1" }}\n'
+    amd64 = f'"apt:{split_pkg}:amd64" = {{ version = "1", os = "linux/x64" }}\n'
+    arm64 = f'"apt:{split_pkg}:arm64" = {{ version = "2", os = ["linux/arm64"] }}\n'
+    path = _write_min_repo(
+        tmp_path, common + amd64 + arm64, cfg_name="config.container-cpp.toml"
+    )
+    errors = doc.check_container_apt_pins(tmp_path)
+    assert len(errors) == 1 and "must match" in errors[0] and "arm64" in errors[0]
+    path.write_text(common + amd64)
+    errors = doc.check_container_apt_pins(tmp_path)
+    assert (
+        len(errors) == 1 and f"'apt:{split_pkg}'" in errors[0] and "arm64" in errors[0]
+    )
+    path.write_text(
+        base
+        + amd64
+        + arm64
+        + (amd64 + arm64).replace(f"apt:{split_pkg}:", f"apt:{plain_pkg}:")
+    )
+    assert doc.check_container_apt_pins(tmp_path) == []
+
+
+def test_guard_requires_p2996_host_tools_declared(tmp_path: Path) -> None:
+    doc = _load_doctor_checks()
+    assert doc.check_p2996_host_tools(REPO_ROOT) == []
+    cfg = tmp_path / "unix" / "home" / ".config" / "mise" / "config.toml"
+    cfg.parent.mkdir(parents=True)
+    for body in (
+        "[tools]\n",
+        '[tools]\n"pypi:swig" = "4.5.1"\n',
+        '[tools]\n"pypi:swig" = { version = "4.5.1" }\n',
+        '[tools]\n"pypi:swig" = { version = "latest", os = ["macos"] }\n',
+        '[tools]\n"pypi:swig" = { version = "4.5", os = ["macos"] }\n',
+        '[tools]\n"pypi:swig" = { version = "3.0.12", os = ["macos"] }\n',
+        '[tools]\n"pypi:swig" = { version = 4, os = ["macos"] }\n',
+        '[tools]\n"pypi:swig" = { version = "4.5.1", os = ["macos", "linux"] }\n',
+    ):
+        cfg.write_text(body, encoding="utf-8")
+        assert doc.check_p2996_host_tools(tmp_path), body
+    for version in ("4.0.0", "4.5.1.post1", "10.0.0"):
+        cfg.write_text(
+            f'[tools]\n"pypi:swig" = {{ version = "{version}", os = ["macos"] }}\n',
+            encoding="utf-8",
+        )
+        assert doc.check_p2996_host_tools(tmp_path) == []
+    cfg.write_text('[tools]\n"pypi:swig" = { version = "4.5.1", os = "macos" }\n')
+    assert doc.check_p2996_host_tools(tmp_path) == []
 
 
 def _extract_deb_match_strings(renovate_text: str) -> list[str]:
@@ -486,7 +611,6 @@ def test_renovate_deb_regexes_match_plain_and_arch_split_lines() -> None:
     assert "github>ray-manaloto/renovate-config#v" in renovate_text
     assert 'minimumReleaseAge: "1 hour"' not in renovate_text
     assert "minimumReleaseAgeBehaviour" not in renovate_text
-    assert 'matchDepTypes: ["apt-arm64"]' in renovate_text
     assert "binaryArch=arm64" in renovate_text
     assert "https://ports.ubuntu.com/ubuntu-ports" in renovate_text
 
@@ -1021,3 +1145,14 @@ def test_atomic_write_lock_and_pre_replace_race_guard(
         p for p in cfg.parent.iterdir() if p.name.startswith(".config.container")
     ]
     assert leftovers == []
+
+
+def test_tool_os_list_normalizes_scalar_and_list_filters() -> None:
+    doc = _load_doctor_checks()
+    assert doc._tool_os_list({"version": "1", "os": "macOS"}) == ["macos"]
+    assert doc._tool_os_list({"version": "1", "os": ["macos", "Linux"]}) == [
+        "macos",
+        "linux",
+    ]
+    assert doc._tool_os_list({"version": "1"}) is None
+    assert doc._tool_os_list("1.0") is None

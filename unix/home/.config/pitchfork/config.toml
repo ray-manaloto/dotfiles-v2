@@ -10,3 +10,39 @@ general.mise = true
 run = "mise -C ~ run plugins:update --apply --scheduled"
 mise = true
 cron = { schedule = "0 17 3 * * *", retrigger = "finish" }
+
+# Daily disk reclaim at 04:41 with built-in prune tools, per the fleet registry (docs/fleet-registry.md).
+# `--scheduled` applies on this host only, never removes volumes, and skips inside dev containers.
+[daemons.host-reclaim]
+run = "mise -C ~ run host:reclaim --scheduled"
+mise = true
+cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
+
+# Daily cold-data offload to Google Drive at 05:11 (6-field cron, docs/offload.md).
+# `--scheduled` runs on Mac/pc fleet hosts only, skips dev containers/VM and unprovisioned creds, and verifies checksums before any delete.
+[daemons.drive-offload]
+run = "mise -C ~ run offload:run --apply --scheduled"
+mise = true
+cron = { schedule = "0 11 5 * * *", retrigger = "finish" }
+
+# Event-driven lock-step sync (D20): every 5 minutes, one cheap `git ls-remote` of origin/main. When main moved it emits the
+# `dev.dotfiles-v2.main.changed` event (docs/pr-shipping-protocol.md "Lock-step sync") and starts the coalesced, CI-gated
+# `sync:all --trigger`. `gh event listen` and webhooks cannot see pushes to main without a public ingress, so this polls once per run. `--scheduled` skips non-Mac-host machines.
+[daemons.sync-watch]
+run = "test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || mise -C ~/dev/github/ray-manaloto/dotfiles-v2 run sync:watch --scheduled"
+mise = true
+cron = { schedule = "0 */5 * * * *", retrigger = "finish" }
+
+# Safety net every 2 hours at :23: retriggers when the last all-target sync still differs from main (a failed run, a missed check).
+[daemons.sync-watch-fallback]
+run = "test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || mise -C ~/dev/github/ray-manaloto/dotfiles-v2 run sync:watch --scheduled --fallback"
+mise = true
+cron = { schedule = "0 23 */2 * * *", retrigger = "finish" }
+
+# Daily harness upgrade at 03:47 on the Mac host and the VM (pc uses the systemd timer in config.pc.toml): announces new
+# upstream releases as `dev.dotfiles-v2.release.detected` (Mac host only) and upgrades claude, codex, opencode and agy to latest.
+# See docs/harness-upgrades.md.
+[daemons.harness-upgrade]
+run = "mise -C ~ run bootstrap:upgrade --scheduled"
+mise = true
+cron = { schedule = "0 47 3 * * *", retrigger = "finish" }
