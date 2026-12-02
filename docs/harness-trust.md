@@ -48,6 +48,19 @@ When it runs:
 An agy session that was already running when its folder was added keeps its old list until it
 restarts. Answer that session's prompt once; new sessions do not ask.
 
+## Sandboxed Codex reviews of container work
+
+Run `codex --profile review review --base origin/main` from the task worktree on
+the host. The pc and Mac Linux development containers use a filtered Docker
+seccomp profile. It allows the operations LLDB and perf need, but blocks the
+namespace creation that Codex's read-only Linux sandbox needs. Inside either
+guest, Codex can start and then report a bubblewrap permission error on its
+first sandboxed command.
+
+To check the host review sandbox without starting a model session, run
+`codex sandbox --profile review -- /usr/bin/true`. A zero exit status confirms
+that the sandbox can launch a command.
+
 ## Third-party code under a trusted root
 
 mise and Claude trust everything under `~/dev/github/ray-manaloto`. That includes two

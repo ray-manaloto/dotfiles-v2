@@ -31,6 +31,7 @@ local const cleanGitEnv = #"unset $(git rev-parse --local-env-vars);"#
 // Mise owns formatting for every mise config; tombi lint still validates schemas.
 local const miseConfigGlobs =
   List(
+    "docker/ubuntu/cuda/mise.toml",
     "mise.toml",
     "mise.*.toml",
     "mise/**/mise.toml",
@@ -160,6 +161,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       ["mise-config-dir"] = (Builtins.mise_config_dir) {
         glob =
           List(
+            "docker/ubuntu/cuda/mise.toml",
             "unix/home/.config/mise/config.toml",
             "unix/home/.config/mise/config.*.toml",
             "unix/home/.config/mise/conf.d/**/*.toml",

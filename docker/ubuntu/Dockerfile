@@ -57,7 +57,7 @@ RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sha
     && printf 'version=%s\nasset=%s.tar.zst\nsha256=%s\n' "${LLVM_VER}" "${t}" "${h}" > /out/usr/lib/llvm-23/.dotfiles-llvm-tarball \
     && /out/usr/lib/llvm-23/bin/clang --version | head -1 | grep -F "clang version ${LLVM_VER%%.*}."
 
-FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd
+FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS development
 
 LABEL org.opencontainers.image.base.digest="sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd"
 
@@ -180,3 +180,24 @@ RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,ui
 
 WORKDIR /workspace
 CMD ["tailscaled", "--tun=userspace-networking", "--statedir=/home/dev/.local/state/tailscale", "--socket=/var/run/tailscale/tailscaled.sock", "--socks5-server=localhost:1055", "--outbound-http-proxy-listen=localhost:1055"]
+
+# Only --target pc-cuda resolves these linux-x64 archives. Copy out the tools
+# clang invokes and their inputs so the final image does not carry two SDKs.
+FROM development AS cuda-extract
+WORKDIR /tmp
+COPY docker/ubuntu/cuda/mise.toml .
+RUN export HOME=/tmp/cuda-home MISE_CONFIG_DIR=/tmp MISE_TRUSTED_CONFIG_PATHS=/tmp MISE_ENV="" \
+    && export MISE_DATA_DIR=/tmp/cuda-home/data MISE_CACHE_DIR=/tmp/cuda-home/cache \
+    && mise install -y \
+    && compiler="$(mise where http:cuda-nvcc)" && runtime="$(mise where http:cuda-cudart)" \
+    && dest=/tmp/cuda-12.9 && mkdir -p "$dest/bin" "$dest/nvvm" \
+    && cp "$compiler/bin/ptxas" "$compiler/bin/nvlink" "$compiler/bin/fatbinary" "$dest/bin/" \
+    && cp -R "$compiler/nvvm/libdevice" "$dest/nvvm/" \
+    && cp -R "$runtime/include" "$dest/" && cp -R "$compiler/include/." "$dest/include/" \
+    && cp "$compiler/LICENSE" "$dest/LICENSE.nvcc" && cp "$runtime/LICENSE" "$dest/LICENSE.cudart"
+
+FROM development AS pc-cuda
+LABEL io.dotfiles-v2.cuda="true"
+COPY --from=cuda-extract --chown=0:0 /tmp/cuda-12.9 /opt/cuda-12.9
+
+FROM development AS standard
