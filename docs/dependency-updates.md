@@ -87,6 +87,9 @@ re-add a rule the preset covers; change the preset instead.
   `locks/` sidecars while leaving `mise.lock`, which records their digests, untouched,
   and `mise install --locked` failed with `digest mismatch`. Refresh sidecars with a
   local `mise lock --global` instead. `pep621` maintenance of the root `uv.lock` stays on.
+- `rebaseWhen` is `conflicted`: Renovate rebases a branch only when it conflicts. The
+  default (`auto`) force-pushed each Renovate PR about 15 times in 6 hours, and every
+  push cancelled the in-flight CI run (`cancel-in-progress` in `ci.yml`).
 - `tailscale` is held on the dashboard while its release asset 404s on
   `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
 - `minimumReleaseAge` is `1 hour` (the preset, matching mise's global
