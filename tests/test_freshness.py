@@ -1104,3 +1104,16 @@ def test_codex_marketplace_route_redacts_url_credentials(tmp_path: Path) -> None
     assert items
     text = " ".join(f"{i.note} {i.route} {i.name}" for i in items)
     assert "hunter2" not in text
+
+
+def test_run_cmd_failure_message_redacts_url_credentials() -> None:
+    with pytest.raises(freshness.RouteFailure) as err:
+        freshness.run_cmd(
+            [
+                "git",
+                "ls-remote",
+                "https://user:" + "hunter" + "2@example.invalid/x.git",
+            ],
+            timeout=0,
+        )
+    assert "hunter" + "2" not in str(err.value) + err.value.route
