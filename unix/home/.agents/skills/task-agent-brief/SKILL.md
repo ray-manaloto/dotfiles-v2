@@ -54,22 +54,23 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 
 ## 4. Gates and commits
 
-- Run each heavy gate (these three, and `pr:ship` / `pr:finish`) while holding a shared slot:
+- Run the local shipping gates, `pr:ship` and `pr:finish` while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
-  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view, and the Shared gate slots section of
+  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure for up to 4h, with each use logged and lane and memory limits enforced), and the Shared gate slots section of
   `docs/pr-shipping-protocol.md` has the protocol. Before the lead announces the cutover, `gate:slot` exits 70 on the
   default lock dir (it is created only at cutover): hold a slot in the lead's directory by hand as the spawn prompt
   says, and never point `DOTFILES_GATE_SLOTS_DIR` at that mkdir directory.
-- `mise run gate:slot -- hk check --all`, then read its exit code.
-- `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise run gate:slot -- mise doctor project </dev/null`. Set the scope on this
-  command line only. Never `export` it: an inherited `DOTFILES_DOCTOR_SCOPE=repo` makes `py:test` fail tests that
-  expect host scope (14 false failures in #332).
-- `MISE_YES=1 mise run gate:slot -- mise run py:test </dev/null`, in a shell without `DOTFILES_DOCTOR_SCOPE` set.
+- Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
+  `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
+  The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
+  can still run independently. CI runs its own checks.
+- Run shipping directly as `mise run gate:slot -- mise run pr:ship [flags]`. The lane covers local work and pre-push
+  hooks. A successful push frees it before the remote CI wait.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
   footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
 
-Done when all three gates exit 0 and the tree is clean. Run them before recording receipts:
+Done when local shipping gates exit 0 and the tree is clean. Run them before recording review receipts:
 any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
 
 ## 5. Record Stage 1 and Stage 2
