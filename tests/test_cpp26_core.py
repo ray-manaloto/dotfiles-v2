@@ -182,6 +182,29 @@ def test_check_cpp26_core_fails_closed_on_regressions(
     assert any(expected_fragment in err for err in errs), errs
 
 
+def test_check_cpp26_core_accepts_arch_table_pin_and_rejects_bad_table(
+    tmp_path: Path,
+) -> None:
+    doc = _load_doctor_checks()
+    root = _seed_cpp26_tree(tmp_path)
+    target = root / "unix/home/.config/mise/config.container-cpp.toml"
+    txt = target.read_text(encoding="utf-8")
+    good = '"apt:make" = "4.4.1-3"\n"apt:make:amd64" = { version = "4.4.1-3", os = "linux/x64" }'
+    assert '"apt:make" = "4.4.1-3"' in txt
+    target.write_text(txt.replace('"apt:make" = "4.4.1-3"', good), encoding="utf-8")
+    assert not [e for e in doc.check_cpp26_core(root) if "apt:make" in e]
+    for bad in ('{ version = "1.0-", os = "linux/x64" }', "{}"):
+        target.write_text(
+            txt.replace(
+                '"apt:make" = "4.4.1-3"',
+                '"apt:make" = "4.4.1-3"\n"apt:make:amd64" = ' + bad,
+            ),
+            encoding="utf-8",
+        )
+        errs = doc.check_cpp26_core(root)
+        assert any("'apt:make:amd64' must use plain exact" in e for e in errs), errs
+
+
 def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) -> None:
     env_copy = tmp_path / "env.sh"
     env_copy.write_text(
