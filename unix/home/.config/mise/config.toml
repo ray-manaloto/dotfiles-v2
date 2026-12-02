@@ -505,9 +505,9 @@ hint = "Run `gh auth login`. Sandboxed agents without keychain access use agent-
 timeout = "15s"
 
 [doctor.checks.gh-scopes]
-description = "The stored gh login has repo, workflow and read:org"
+description = "The stored gh login has repo, workflow and read:org (write:org or admin:org include it)"
 os = "macos"
-run = '''[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ "$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --active --no-refresh --hostname github.com --json hosts --jq '.hosts["github.com"][]? | select(.active) | if .state == "success" and (["repo","workflow","read:org"] - (.scopes | split(", ")) | length) == 0 then "ok" else "missing" end')" = ok ]'''
+run = '''[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || { r="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --active --no-refresh --hostname github.com --json hosts --jq '.hosts["github.com"][]? | select(.active) | if .state != "success" or (.scopes | type) != "string" then "unavailable: no readable scopes for the active login (state \(.state))" else (.scopes | split(", ")) as $s | if (["repo","workflow"] - $s | length) == 0 and ([$s[] | select(. == "read:org" or . == "write:org" or . == "admin:org")] | length) > 0 then "ok" else "missing: have \(.scopes)" end end')" || { echo "gh-scopes: gh auth status failed (rc $?); scopes not determined" >&2; false; } && { [ "$r" = ok ] || { echo "gh-scopes: ${r:-no active github.com login}" >&2; false; }; }; }'''
 hint = "Run `gh auth refresh -s repo,workflow,read:org`."
 timeout = "15s"
 depends = "gh-keyring"
