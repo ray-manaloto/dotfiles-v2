@@ -1061,3 +1061,15 @@ def test_seen_store_clear_survives_flush_and_marketplace_url_credentials_are_red
     again.forget_missing("skill-lock", set())
     again.flush()
     assert json.loads(path.read_text(encoding="utf-8")) == {}
+
+
+def test_resolve_upstream_keeps_hidden_directory_dots(tmp_path: Path) -> None:
+    gh = FakeGithub()
+    gh.manifests["o/r:.agents/plugins/x/.claude-plugin/plugin.json"] = "2.0.0"
+    up = fs.resolve_upstream(
+        make_ctx(tmp_path, gh), "o/r", ".agents/plugins/x", ".claude-plugin"
+    )
+    assert up.version == "2.0.0"
+    gh.manifests["o/r:.claude-plugin/plugin.json"] = "3.0.0"
+    root = fs.resolve_upstream(make_ctx(tmp_path, gh), "o/r", "./", ".claude-plugin")
+    assert root.version == "3.0.0"

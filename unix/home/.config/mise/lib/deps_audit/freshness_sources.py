@@ -126,7 +126,8 @@ def resolve_upstream(
     plugin_name: str | None = None,
 ) -> Upstream:
     """Upstream manifest version plus when it last changed, for one plugin directory."""
-    base = directory.strip("./").strip("/")
+    base = directory[2:] if directory.startswith("./") else directory
+    base = "" if base == "." else base.strip("/")  # keep leading dots of hidden dirs
     manifest = (
         f"{base}/{manifest_dir}/plugin.json" if base else f"{manifest_dir}/plugin.json"
     )

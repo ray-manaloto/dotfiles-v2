@@ -71,6 +71,7 @@ def run_cmd(argv: Sequence[str], timeout: int = 30) -> subprocess.CompletedProce
     committing repo and would override `git -C <marketplace clone>`.
     """
     env = {k: v for k, v in os.environ.items() if k not in _GIT_REPO_ENV}
+    env["GIT_TERMINAL_PROMPT"] = "0"
     try:
         return subprocess.run(
             list(argv),
@@ -119,7 +120,7 @@ class LookupCache:
             return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
+            tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
             tmp.write_text(json.dumps(self._data), encoding="utf-8")
             tmp.replace(self.path)
         except OSError:
