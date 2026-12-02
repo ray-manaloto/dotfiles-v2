@@ -109,6 +109,10 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
         "url": "u",
         "isCrossRepository": False,
         "files": [{"path": "tasks/x.py"}],
+        "commits": [
+            {"committedDate": "2026-01-01T00:00:00Z"},
+            {"committedDate": "2026-01-02T00:00:00Z"},
+        ],
     }
     f.put("view.json", view)
     f.put("view_unknown.json", {**view, "mergeable": "UNKNOWN"})
@@ -163,6 +167,12 @@ esac
         f"""#!/bin/sh
 echo "mise $*" >> '{calls}'
 case "$*" in *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;; esac
+case "$*" in *learn:record-review*)
+  if [ ! -e '{fx}/norecord' ]; then
+    mkdir -p "$XDG_STATE_HOME/agy-learn"
+    echo '{{"plan_id": "PID", "worktree_slug": "fixture", "outcome": "no_new_proposals", "timestamp_unix_ns": 4102444800000000000}}' >> "$XDG_STATE_HOME/agy-learn/reviews.jsonl"
+  fi ;;
+esac
 """
     )
     for p in bindir.iterdir():
@@ -758,7 +768,36 @@ def test_record_review_gets_absolute_plan_path_and_repo_root(tmp_path):
     assert f"--plan-key {plan} --plan-path {plan} --repo-root {f.wt.resolve()}" in line
 
 
+LAND_TS = (
+    1_800_000_000_000_000_000  # 2027-01, after the fixture's first commit (2026-01-01)
+)
+
+
+def land_row(**over) -> dict:
+    """A review row of the shape pr:land accepts, with overrides for each predicate leg."""
+    return {
+        "plan_key": "k",
+        "plan_sha256": "s",
+        "plan_id": "PID",
+        "worktree_slug": "fixture",
+        "outcome": "no_new_proposals",
+        "timestamp_unix_ns": LAND_TS,
+        **over,
+    }
+
+
 def test_review_already_recorded_is_not_recorded_twice(tmp_path):
+    f = make_fx(tmp_path)
+    seed_ledger(f, "reviews.jsonl", [land_row()])
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 0, r.stderr
+    assert "already recorded" in r.stdout
+    assert "learn:record-review" not in f.log() and "learn:propose" not in f.log()
+    assert "pr merge" in f.log() and "pr:land" in f.log()
+
+
+def test_plan_key_only_row_does_not_count_as_recorded(tmp_path):
+    """Regression (#405): a row with the same plan_key+sha but no plan_id is invisible to pr:land."""
     f = make_fx(tmp_path)
     plan = f.wt / ".planning/PID/task_plan.md"
     seed_ledger(
@@ -768,52 +807,70 @@ def test_review_already_recorded_is_not_recorded_twice(tmp_path):
             {
                 "plan_key": str(plan.resolve()),
                 "plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+                "plan_id": None,
+                "worktree_slug": None,
                 "outcome": "no_new_proposals",
+                "timestamp_unix_ns": LAND_TS,
             }
         ],
     )
     r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
-    assert "already recorded" in r.stdout
-    assert "learn:record-review" not in f.log() and "learn:propose" not in f.log()
-    assert "pr merge" in f.log() and "pr:land" in f.log()
+    assert "already recorded" not in r.stdout
+    assert "learn:record-review" in f.log()
 
 
 @pytest.mark.parametrize(
-    ("outcome", "already"),
+    ("over", "already"),
     [
-        ("owing_learn", False),
-        (None, False),
-        (["applied"], False),
-        ({"v": "applied"}, False),
-        ("applied", True),
-        ("proposed", True),
+        ({"outcome": "owing_learn"}, False),
+        ({"outcome": None}, False),
+        ({"outcome": ["applied"]}, False),
+        ({"outcome": {"v": "applied"}}, False),
+        ({"outcome": "applied"}, True),
+        ({"outcome": "proposed"}, True),
+        ({"plan_id": "OTHER"}, False),
+        ({"plan_id": None}, False),
+        (
+            {"timestamp_unix_ns": 1_700_000_000_000_000_000},
+            False,
+        ),  # before first commit
+        ({"timestamp_unix_ns": None}, False),
+        ({"timestamp_unix_ns": True}, False),
+        ({"plan_sha256": "0", "plan_key": "other"}, True),  # sha and key do not matter
     ],
 )
-def test_only_finished_reviews_count_as_recorded(tmp_path, outcome, already):
+def test_only_pr_land_satisfying_reviews_count_as_recorded(tmp_path, over, already):
     f = make_fx(tmp_path)
-    plan = f.wt / ".planning/PID/task_plan.md"
-    row = {
-        "plan_key": str(plan.resolve()),
-        "plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
-    }
-    if outcome is not None:
-        row["outcome"] = outcome
-    seed_ledger(f, "reviews.jsonl", [row])
+    seed_ledger(f, "reviews.jsonl", [land_row(**over)])
     r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
     assert ("already recorded" in r.stdout) is already
     assert ("learn:record-review" in f.log()) is not already
 
 
-def test_edited_plan_is_a_new_review(tmp_path):
+def test_commit_time_is_the_earliest_of_the_prs_commits(tmp_path):
     f = make_fx(tmp_path)
-    plan = f.wt / ".planning/PID/task_plan.md"
+    view = json.loads((f.fx / "view.json").read_text())
+    view["commits"] = [
+        {"committedDate": "2026-06-01T00:00:00Z"},
+        {"committedDate": "2026-01-01T00:00:00Z"},
+    ]
+    f.put("view.json", view)
+    # Between the two commits: counts only if the first commit is the later one.
     seed_ledger(
-        f, "reviews.jsonl", [{"plan_key": str(plan.resolve()), "plan_sha256": "0"}]
+        f, "reviews.jsonl", [land_row(timestamp_unix_ns=1_770_000_000_000_000_000)]
     )
-    assert finish(f, *NO_NEW).returncode == 0
-    assert "learn:record-review" in f.log()
+    assert "already recorded" in finish(f, *NO_NEW).stdout
+
+
+def test_a_recorded_review_pr_land_would_refuse_stops_before_land(tmp_path):
+    f = make_fx(tmp_path)
+    (f.fx / "norecord").write_text("")  # the recorder wrote nothing pr:land can match
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1
+    assert "would satisfy pr:land" in r.stderr
+    assert "mise run pr:land" not in f.log()
 
 
 def test_learn_inputs_are_validated_before_the_merge(tmp_path):
@@ -951,18 +1008,7 @@ def test_openai_ready_artifact_without_shown_findings_is_untriaged(tmp_path):
 
 def test_recorded_review_still_creates_supplied_proposals(tmp_path):
     f = make_fx(tmp_path)
-    plan = f.wt / ".planning/PID/task_plan.md"
-    seed_ledger(
-        f,
-        "reviews.jsonl",
-        [
-            {
-                "plan_key": str(plan.resolve()),
-                "plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
-                "outcome": "proposed",
-            }
-        ],
-    )
+    seed_ledger(f, "reviews.jsonl", [land_row(outcome="proposed")])
     props = tmp_path / "p.json"
     props.write_text(json.dumps([PROPOSAL]))
     r = finish(f, "--proposals", str(props))
