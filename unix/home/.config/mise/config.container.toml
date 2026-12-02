@@ -2,7 +2,7 @@
 # Ubuntu 26.10 non-privileged container environment (`MISE_ENV=container`).
 
 [tools]
-tailscale = { version = "1.104.7", os = ["linux"] }
+tailscale = { version = "1.106.3", os = ["linux"] }
 # Keep this version equal to the macOS pin in config.toml; the reflection probe reads either file.
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
   "linux/x64",
