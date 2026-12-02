@@ -209,6 +209,7 @@ FROM llvm-tarball AS offload-runtimes
 ARG TARGETARCH
 ARG LLVM_SRC_SHA256=dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN [ "${TARGETARCH}" = amd64 ] || { echo "offload-runtimes: pc-cuda is amd64-only" >&2; exit 1; }
 # hadolint ignore=DL3008
 RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lib-llvm-${TARGETARCH},target=/var/lib/apt,sharing=locked \

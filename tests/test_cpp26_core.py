@@ -824,10 +824,24 @@ def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
     fake_clang.chmod(0o755)
     arch = bin_dir / "nvptx-arch"
 
+    nv_none = tmp_path / "dev-none"
+    nv_none.mkdir()
+    nv_present = tmp_path / "dev-nvidia"
+    nv_present.mkdir()
+    (nv_present / "nvidiactl").write_text("")
+
     def run(
-        *, gpu: bool, run_line: str, cuda_dir: Path
+        *, gpu: bool, run_line: str, cuda_dir: Path, nv_dir: Path = nv_none
     ) -> subprocess.CompletedProcess[str]:
-        arch.write_text(f"#!/bin/sh\n{'echo sm_75' if gpu else 'exit 0'}\n")
+        arch.write_text(
+            "#!/bin/sh\n"
+            + (
+                "echo sm_75"
+                if gpu
+                else "echo 'nvptx-arch: CUDA error: no CUDA-capable device' >&2; exit 1"
+            )
+            + "\n"
+        )
         arch.chmod(0o755)
         return subprocess.run(
             ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "A8"],
@@ -839,6 +853,7 @@ def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
                 "OMP_CLANG": str(fake_clang),
                 "FAKE_RUN": run_line,
                 "LD_LIBRARY_PATH": "/poisoned",
+                "NVIDIA_DEV_DIR": str(nv_dir),
             },
             capture_output=True,
             text=True,
@@ -869,6 +884,11 @@ def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
     no_gpu = run(gpu=False, run_line="exit 0", cuda_dir=cuda)
     assert no_gpu.returncode == 0, no_gpu.stdout + no_gpu.stderr
     assert re.search(r"A8\s+N/A\s+no NVIDIA GPU", no_gpu.stdout), no_gpu.stdout
+    broken_gpu = run(gpu=False, run_line="exit 0", cuda_dir=cuda, nv_dir=nv_present)
+    assert broken_gpu.returncode == 1, broken_gpu.stdout + broken_gpu.stderr
+    assert re.search(
+        r"A8\s+FAIL NVIDIA device present.*no CUDA-capable device", broken_gpu.stdout
+    ), broken_gpu.stdout
     ok = run(
         gpu=True,
         run_line="echo devices=1 initial_device=0 ran_on_host=0 value=42 ld=${LD_LIBRARY_PATH:-unset}",

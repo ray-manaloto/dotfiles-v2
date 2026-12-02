@@ -6504,6 +6504,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
         for needle in (
             "AS offload-runtimes",
             "FROM llvm-tarball AS offload-runtimes",
+            "offload-runtimes: pc-cuda is amd64-only",
             "COPY --from=offload-runtimes --chown=0:0 /offload-out/ /",
             '-DLIBOMPTARGET_PLUGINS_TO_BUILD="host;cuda"',
             "-DLLVM_DEFAULT_TARGET_TRIPLE=nvptx64-nvidia-cuda",

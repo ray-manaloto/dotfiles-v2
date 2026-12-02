@@ -281,8 +281,15 @@ if want A8; then
 		res A8 N/A "no ${cuda_path} (standard image: OpenMP GPU offload ships in the pc-cuda target only)"
 	elif [[ ! -x "$(dirname "${omp_clang}")/nvptx-arch" ]]; then
 		res A8 FAIL "$(dirname "${omp_clang}")/nvptx-arch missing: the offload toolchain is broken (the CUDA toolkit is present)"
-	elif ! omp_arch="$(PATH="$(dirname "${omp_clang}"):${PATH}" nvptx-arch 2>/dev/null | head -n 1)" || [[ -z ${omp_arch} ]]; then
-		res A8 N/A "no NVIDIA GPU visible to nvptx-arch (start the container with --gpus)"
+	elif ! omp_arch="$(PATH="$(dirname "${omp_clang}"):${PATH}" nvptx-arch 2>"${PROBE}/nvptx-arch.err" | head -n 1)" || [[ -z ${omp_arch} ]]; then
+		# N/A only when no NVIDIA device is exposed; with a device node or a working nvidia-smi, an nvptx-arch failure
+		# means broken GPU passthrough or driver and must not pass as N/A.
+		nv_dev="${NVIDIA_DEV_DIR:-/dev}"
+		if [[ -e ${nv_dev}/nvidiactl || -e ${nv_dev}/nvidia0 ]] || nvidia-smi -L >/dev/null 2>&1; then
+			res A8 FAIL "NVIDIA device present but nvptx-arch found no usable GPU: $(tr '\n' ' ' <"${PROBE}/nvptx-arch.err" | cut -c1-300)"
+		else
+			res A8 N/A "no NVIDIA GPU visible to nvptx-arch (start the container with --gpus)"
+		fi
 	elif ! timeout 300 env -u LD_LIBRARY_PATH "${omp_clang}" -fopenmp "--offload-arch=${omp_arch}" "--cuda-path=${cuda_path}" -frtlib-add-rpath \
 		"${PROBE}/omp_offload.c" -o "${PROBE}/omp_offload" >"${PROBE}/omp_offload.log" 2>&1; then
 		res A8 FAIL "clang -fopenmp --offload-arch=${omp_arch} failed: $(tail -n 3 "${PROBE}/omp_offload.log")"
