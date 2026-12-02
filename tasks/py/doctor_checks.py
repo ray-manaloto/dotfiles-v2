@@ -5521,6 +5521,17 @@ def _native_manifest_parity_errors(manifest: dict, mise_dir: Path) -> list[str]:
         for p in cspec.get("plugins", [])
         if p not in on
     ]
+    # Reverse direction. Bundled/curated plugins (their marketplace is not in the manifest) are
+    # native-only by design; a marketplace or plugin of a manifest marketplace must be in both.
+    errors += [
+        f"reviewer-plugins: config-common.toml declares marketplace {n} but reviewer-plugins.json omits it"
+        for n in sorted(set(live_mps) - set(cspec.get("marketplaces") or {}))
+    ]
+    errors += [
+        f"reviewer-plugins: config-common.toml enables {p} but reviewer-plugins.json omits it"
+        for p in sorted(on - set(cspec.get("plugins", [])))
+        if p.rpartition("@")[2] in (cspec.get("marketplaces") or {})
+    ]
     return errors
 
 

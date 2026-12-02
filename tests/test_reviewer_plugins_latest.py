@@ -142,3 +142,14 @@ def test_native_fragments_match_the_manifest_and_detect_drift() -> None:
     assert any("new-plugin@claude-community missing" in e for e in errs)
     assert any("marketplace extra" in e for e in errs)
     assert any("codex plugin new@egm missing" in e for e in errs)
+    drift2 = json.loads(json.dumps(manifest))
+    drift2["codex"]["marketplaces"].pop("egm")
+    drift2["codex"]["plugins"].remove("egm@egm")
+    errs2 = doc._native_manifest_parity_errors(drift2, MISE)
+    assert any("declares marketplace egm but" in e for e in errs2)
+    drift3 = json.loads(json.dumps(manifest))
+    drift3["codex"]["plugins"].remove("egm@egm")
+    assert any(
+        "enables egm@egm but" in e
+        for e in doc._native_manifest_parity_errors(drift3, MISE)
+    )

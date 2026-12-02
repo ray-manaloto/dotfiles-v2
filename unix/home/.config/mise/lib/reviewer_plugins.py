@@ -652,7 +652,7 @@ def _sync_codex(
             continue
         if name in mps:
             # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
-            # installed plugins, and the re-add re-points them at the pinned commit.
+            # installed plugins, and the re-add re-points them at the floating source.
             rc, out = _run([codex, "plugin", "marketplace", "remove", name])
             log.append(
                 _result(
@@ -677,7 +677,7 @@ def _sync_codex(
             prev = f"{old_src} --ref {old}" if old else old_src
             rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
             log.append(
-                f"{FAIL}codex marketplace {name}: pinned add failed; "
+                f"{FAIL}codex marketplace {name}: re-add failed; "
                 + (
                     "rolled back to " + prev
                     if rc2 == 0
