@@ -2544,3 +2544,16 @@ def test_cpp_cert_refuses_an_unpinned_debugger_profile(tmp_path: Path) -> None:
     )
     assert proc.returncode != 0
     assert "refusing to build or launch" in proc.stderr
+
+
+def test_cpp_cert_bad_target_exits_2_before_profile_validation() -> None:
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={**os.environ, "usage_target": "bogus"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "invalid --target" in proc.stderr
