@@ -1005,3 +1005,35 @@ def test_missing_config_fails_host_scope_too(tmp_path: Path) -> None:
         cli.main(["--repo", str(tmp_path), "--freshness-scope", "host", "--offline"])
         == 1
     )
+
+
+def test_prerelease_sorts_before_its_final_release() -> None:
+    assert freshness.compare_versions("1.2.3-rc.1", "1.2.3") == -1
+    assert freshness.compare_versions("1.2.3", "1.2.3-rc.1") == 1
+    assert freshness.compare_versions("1.2.3-abc123", "1.2.3") == 0
+
+
+def test_seen_store_flush_merges_a_concurrent_earlier_observation(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "seen.json"
+    early = freshness.SeenStore(path, NOW - timedelta(days=10))
+    early.first_seen("k", "2")
+    late = freshness.SeenStore(path, NOW)
+    late.first_seen("k", "2")
+    late.first_seen("other", "1")
+    late.flush()
+    early.flush()  # the earlier observation must win even though it wrote last
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["k|2"].startswith((NOW - timedelta(days=10)).strftime("%Y-%m-%d"))
+    assert "other|1" in data
+
+
+def test_skills_output_with_ansi_escapes_is_still_parsed(tmp_path: Path) -> None:
+    out = "\x1b[1mChecking skills from source: a/b\x1b[0m\n  \x1b[33m\u2191\x1b[0m x has an update\n"
+
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        return _cp("[]") if argv[:2] == ["mise", "skills"] else _cp(out)
+
+    items = fs.audit_skill_lock(make_ctx(tmp_path, run=run))
+    assert any(i.name == "x" for i in items)

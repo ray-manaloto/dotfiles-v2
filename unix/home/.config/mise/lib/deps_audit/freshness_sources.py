@@ -769,7 +769,9 @@ def audit_agy_plugins(ctx: Ctx) -> list[AuditItem]:
                 )
             repo = _agy_repo(ctx, row)
             if repo is None or not version:
-                return None
+                raise RouteFailure(
+                    f"agy:{name}", "no upstream repository or catalog to check against"
+                )
             fix = f"agy plugin install https://github.com/{repo}"
             for mdir in ("", ".antigravity-plugin", ".claude-plugin"):
                 up = (
@@ -867,7 +869,7 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
         return items
     try:
         proc = ctx.run(["skills", "check", "-g"])
-        text = proc.stdout or ""
+        text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", proc.stdout or "")
         if proc.returncode != 0 and "Checking skills from source" not in text:
             raise RouteFailure("cmd:skills", (proc.stderr or text).strip()[:200])
     except RouteFailure as exc:
@@ -922,7 +924,7 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
                 route="cmd:skills",
             )
         )
-    if ctx.seen is not None and not failed:
+    if ctx.seen is not None and not failed and proc.returncode == 0:
         ctx.seen.forget_missing(K.SKILL_LOCK.value, live)
     return items
 

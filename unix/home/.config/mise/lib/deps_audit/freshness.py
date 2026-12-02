@@ -171,8 +171,17 @@ class SeenStore:
             return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._data), encoding="utf-8")
+            merged = dict(self._data)
+            try:  # merge concurrent scans: the earliest first-seen wins
+                disk = json.loads(self.path.read_text(encoding="utf-8"))
+            except OSError, ValueError:
+                disk = {}
+            for k, v in (disk if isinstance(disk, dict) else {}).items():
+                mine, theirs = parse_ts(merged.get(k, "")), parse_ts(str(v))
+                if theirs is not None and (mine is None or theirs < mine):
+                    merged[str(k)] = str(v)
+            tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(merged), encoding="utf-8")
             tmp.replace(self.path)
         except OSError:
             pass
@@ -318,7 +327,14 @@ def compare_versions(installed: str, latest: str) -> int | None:
     width = max(len(a), len(b))
     a += (0,) * (width - len(a))
     b += (0,) * (width - len(b))
+    if a == b:  # a prerelease sorts before its final release
+        return _is_prerelease(latest) - _is_prerelease(installed)
     return (a > b) - (a < b)
+
+
+def _is_prerelease(text: str) -> int:
+    tail = text.strip().split("+", 1)[0].partition("-")[2]
+    return int(bool(re.match(r"(?i)(alpha|beta|rc|pre|dev|a\d|b\d)", tail)))
 
 
 def is_major_bump(installed: str, latest: str) -> bool:
@@ -608,7 +624,7 @@ def repo_scope_items(repo_root: Path, today: date | None = None) -> list[AuditIt
                 fix=f"edit policy in {path}",
             )
         )
-    problems = allowlist_problems(cfg, today or date.today())
+    problems = allowlist_problems(cfg, today or datetime.now(UTC).date())
     for eid, msg in problems:
         items.append(
             make_item(
