@@ -160,9 +160,10 @@ ambiguous and has produced live settings without owner approval.
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
    `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
+   Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha), records each proposal and the review
-   (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded for the same plan path and sha256 is not recorded
-   twice), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
+   (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded that `pr:land` would accept (same `plan_id`, a finished outcome, timestamp at or after the PR's first commit) is not recorded
+   twice, and after recording it re-checks that predicate and stops before `pr:land` if it fails), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
    and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns each refusal into a warning and prints the rest.
    A re-run after a late failure skips the merge and the gates, and does not record the review twice.
 7. **Learn**: run the `post-task-learn` skill for the worktree and record its review
@@ -207,6 +208,9 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
+  Container sync also checks the live debugger seccomp profile and capabilities. Drift triggers one guarded
+  `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
+  for a container with active work before landing a policy change that requires recreation.
   Exit is fail-closed: a target that left no result counts as failed.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two

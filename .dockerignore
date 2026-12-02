@@ -1,5 +1,6 @@
 *
 !docker/ubuntu/Dockerfile
+!docker/ubuntu/cuda/mise.toml
 !unix/home/.config/mise/**
 **/*.local.*
 **/__pycache__

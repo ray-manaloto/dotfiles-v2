@@ -29,7 +29,7 @@ vm (`vm:sync`).
 
 `*:up` runs first when the mise pin fingerprint (Dockerfile mise FROM line and `min_version`) differs from the
 one recorded at the target's last successful sync, and after any sync step that exits 5 (the existing
-guest-mise floor guard), once, followed by one retry of that step.
+guest-mise floor guard or a development container with a stale runtime policy), once, followed by one retry.
 
 State (`$XDG_STATE_HOME/dotfiles-v2/lockstep`, default `~/.local/state/dotfiles-v2/lockstep`): `receipts/<run>.json`,
 `last.json`, `last-success.json`, `targets.json`, `dirty`, `hold`, `runner.lock`, `runs/<run>/<target>.log`.
@@ -61,7 +61,7 @@ DEFAULT_HOLD = (
     "pc",
     "ctr-pc",
 )  # ctr-pc drives docker over ssh on the pc host, so a pc hold covers it
-EX_FLOOR = 5  # the guest-mise floor guard in pc:sync, container:sync and vm:sync
+EX_NEEDS_UP = 5  # guest mise floor or development container runtime policy drift
 EX_LEAF_LOST = 70
 EX_MOVED = 76  # (gate:slot --timeout owns 75) `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
@@ -354,7 +354,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             rc = up()
         for label, argv in plan["sync"] if rc == 0 else []:
             rc = step(label, argv)
-            if rc == EX_FLOOR and plan["up"] and not up_ran:
+            if rc == EX_NEEDS_UP and plan["up"] and not up_ran:
                 rc = up() or step(label, argv)
             if rc != 0:
                 break

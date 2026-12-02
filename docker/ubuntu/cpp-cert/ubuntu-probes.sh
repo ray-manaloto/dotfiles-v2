@@ -947,10 +947,10 @@ if want V2; then
 	sysadmin=$(((16#${cb} >> 21) & 1))
 	aslr=no
 	[[ "$(setarch "${ARCH}" -R cat /proc/self/personality 2>/dev/null || true)" == "00040000" ]] && aslr=yes
-	if [[ ${perfmon} == "1" && ${ptrace} == "1" && ${sysadmin} == "0" && ${sc} == "0" && ${aslr} == "yes" && ${env_c} == "docker" && ${perf_caps} == *cap_perfmon* && ${perf_caps} == *cap_sys_ptrace* && ${perf_caps} == *=ep* ]]; then
-		res V2 PASS "CapBnd=${cb} (PERFMON+SYS_PTRACE, SYS_ADMIN=0); ${perf_caps}; seccomp=0 (unconfined); ASLR-off=yes; container=docker ${HK}"
+	if [[ ${DEBUGGER_RUNTIME_MATCH:-false} == true && ${perfmon} == "1" && ${ptrace} == "1" && ${sysadmin} == "0" && ${sc} == "2" && ${aslr} == "yes" && ${env_c} == "docker" && ${perf_caps} == *cap_perfmon* && ${perf_caps} == *cap_sys_ptrace* && ${perf_caps} == *=ep* ]]; then
+		res V2 PASS "HostConfig debugger runtime matches pinned policy/capabilities; CapBnd=${cb} (PERFMON+SYS_PTRACE, SYS_ADMIN=0); ${perf_caps}; seccomp=2; ASLR-off=yes; container=docker ${HK}"
 	else
-		res V2 FAIL "CapBnd=${cb} (perfmon=${perfmon}, ptrace=${ptrace}, sys_admin=${sysadmin}); perf_caps=${perf_caps:-none}; seccomp=${sc}; aslr=${aslr}; container=${env_c} ${HK}"
+		res V2 FAIL "debugger_runtime_match=${DEBUGGER_RUNTIME_MATCH:-false}; CapBnd=${cb} (perfmon=${perfmon}, ptrace=${ptrace}, sys_admin=${sysadmin}); perf_caps=${perf_caps:-none}; seccomp=${sc}; aslr=${aslr}; container=${env_c} ${HK}"
 	fi
 fi
 

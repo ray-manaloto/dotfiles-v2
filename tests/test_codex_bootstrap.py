@@ -144,15 +144,19 @@ def test_recreate_protects_legacy_codex_state(
         case "$1 $2" in
             'container ls')
                 test "$CONTAINER_STATE" != unreachable || exit 1
-                printf '%s\n' 'dotfiles-v2-other unrelated'
                 if [ "$CONTAINER_STATE" != absent ]; then
-                    printf '%s\n' 'dotfiles-v2 existing'
+                    printf '%s\n' existing
                 fi
                 ;;
             'container inspect')
                 test "$5" = existing
                 test "$CONTAINER_STATE" != gone || exit 1
-                printf '%s\n' "$CODEX_VOLUME"
+                case "$4" in
+                    '{{.Id}}') printf '%s\n' existing ;;
+                    *io.dotfiles-v2.cuda*) printf '\n' ;;
+                    *State.Running*) printf 'true\n' ;;
+                    *) printf '%s\n' "$CODEX_VOLUME" ;;
+                esac
                 ;;
             'rm -f')
                 test "$3" = existing
@@ -169,9 +173,10 @@ def test_recreate_protects_legacy_codex_state(
         [
             "/bin/bash",
             "-c",
-            functions + '\nremove_container_for_recreate "$1"',
+            functions + '\nremove_container_for_recreate "$2" "$1"',
             "bash",
             str(docker),
+            "none|false|false" if container == "absent" else "existing|false|true",
         ],
         cwd=CONTAINER_UP.parents[2],
         env={
