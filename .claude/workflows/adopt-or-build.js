@@ -517,7 +517,9 @@ const score = (c) =>
 phase("Sweep");
 const routeResults = await runRoutes(
   `Find existing tools, libraries, upstream features and prior owner solutions that could satisfy: ${A.question}\nRequirements:\n${reqText}`,
-  scope,
+  Object.fromEntries(
+    ROUTES.filter((r) => !EXTERNAL_ROUTES.includes(r.key)).map((r) => [r.key, scope]),
+  ),
   "Sweep",
 );
 const ledger = routeLedger(routeResults);
@@ -571,13 +573,13 @@ const all = evaluated
   .flatMap((r) => r.candidates)
   .map((c, i) => {
     const repo = String(c.repo).trim();
-    const commit = String(c.commit).trim();
+    const commit = String(c.commit).trim().toLowerCase();
     // Model output is untrusted: only owner/repo at a full 40-hex sha is a pinned identity. Anything
     // else (e.g. "unread") gets a unique id so it never collapses with another candidate, and is
     // never shortlisted, verified or trialed.
-    const pinned = /^[\w.-]+\/[\w.-]+$/.test(repo) && /^[0-9a-f]{40}$/i.test(commit);
+    const pinned = /^[\w.-]+\/[\w.-]+$/.test(repo) && /^[0-9a-f]{40}$/.test(commit);
     return pinned
-      ? { ...c, id: `${repo}@${commit}` }
+      ? { ...c, repo, commit, id: `${repo}@${commit}` }
       : { ...c, id: `unpinned-${i}`, unpinned: true };
   });
 const notFound = evaluated.flatMap((r) => r.notFound);
@@ -629,7 +631,8 @@ const trials = verified
         r &&
         r.id === c.id &&
         r.repo === c.repo &&
-        r.commit === c.commit &&
+        typeof r.commit === "string" &&
+        r.commit.trim().toLowerCase() === c.commit &&
         r.format === "research-trial-v1" &&
         /^sha256:[0-9a-f]{64}$/.test(r.image) &&
         Array.isArray(r.argv) &&

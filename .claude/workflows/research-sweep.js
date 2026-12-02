@@ -492,7 +492,13 @@ const VERDICT = {
 
 phase("Sweep");
 log(`routes: ${ROUTES.map((r) => r.key).join(", ")}; links ${LINKS.length}`);
-const routeResults = await runRoutes(A.question, scope, "Sweep");
+const routeResults = await runRoutes(
+  A.question,
+  Object.fromEntries(
+    ROUTES.filter((r) => !EXTERNAL_ROUTES.includes(r.key)).map((r) => [r.key, scope]),
+  ),
+  "Sweep",
+);
 const ledger = routeLedger(routeResults);
 const failed = ledger.filter((l) => l.status === "FAILED");
 if (failed.length) log(`FAILED routes: ${failed.map((l) => l.key).join(", ")}`);
@@ -537,10 +543,20 @@ const triage = hitList.length
     )
   : { read: [], unverifiedEmpty: [] };
 if (!triage) statuses.push("triage-null");
-const toRead = [
-  ...LINKS.map((url) => ({ url, why: "caller link (always read)" })),
-  ...((triage && triage.read) || []).slice(0, READ_MAX),
-];
+// Only read triage URLs that actually came from route hits; injected web titles cannot steer arbitrary local paths.
+const allowedHits = new Set(hitList.map((h) => h.url));
+const pickedUrls = new Set();
+const picked = ((triage && triage.read) || [])
+  .filter(
+    (s) =>
+      s &&
+      typeof s.url === "string" &&
+      allowedHits.has(s.url) &&
+      !pickedUrls.has(s.url) &&
+      pickedUrls.add(s.url),
+  )
+  .slice(0, READ_MAX);
+const toRead = [...LINKS.map((url) => ({ url, why: "caller link (always read)" })), ...picked];
 if (hitList.length > 200) log(`triage saw the first 200 of ${hitList.length} hits`);
 
 phase("Read");

@@ -10,6 +10,15 @@ import time
 import uuid
 
 
+def _normalize_source(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    s = value.strip()
+    if s.startswith("https://github.com/"):
+        s = s.removeprefix("https://github.com/")
+    return s.removesuffix(".git").strip("/")
+
+
 def trial(args):
     docker = shutil.which("docker")
     if not docker:
@@ -31,8 +40,10 @@ def trial(args):
     labels = config.get("Labels") or {}
     if (
         metadata.get("Id") != args.image
-        or labels.get("org.opencontainers.image.source") != args.repo
-        or labels.get("org.opencontainers.image.revision") != args.commit
+        or _normalize_source(labels.get("org.opencontainers.image.source"))
+        != _normalize_source(args.repo)
+        or (labels.get("org.opencontainers.image.revision") or "").strip().lower()
+        != args.commit.strip().lower()
     ):
         raise ValueError(
             "local image must match the verified candidate source and revision labels"

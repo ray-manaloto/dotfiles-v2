@@ -383,6 +383,18 @@ if (new Set(A.sources.map((s) => s.key)).size !== A.sources.length)
 const TARGET = A.target;
 const SOURCES = A.sources;
 const DOC_SCOPES = Array.isArray(A.docScopes) ? A.docScopes : [];
+DOC_SCOPES.forEach((d) => {
+  if (
+    !d ||
+    typeof d.key !== "string" ||
+    !d.key.trim() ||
+    typeof d.prompt !== "string" ||
+    !d.prompt.trim()
+  )
+    throw new Error("each docScope needs non-empty string key and prompt");
+});
+if (new Set(DOC_SCOPES.map((d) => d.key)).size !== DOC_SCOPES.length)
+  throw new Error("args.docScopes keys must be unique");
 const FOCUS =
   typeof A.focus === "string" && A.focus.trim()
     ? A.focus.trim()

@@ -56,8 +56,8 @@ process. Resolve `scripts/` beside this installed skill. Use its helpers in the 
   byte count and SHA-256 receipt. Existing paths, symlink components and unreconciled reports fail closed.
 - For `liveRun=true`, the first result identifies each candidate needing an isolated trial with
   its exact `id`, `repo` and `commit`. Use only an owner-approved local Docker image ID and argument
-  vector. The image must have matching `org.opencontainers.image.source` and
-  `org.opencontainers.image.revision` labels. On a Docker-capable host run
+  vector. The image must have matching `org.opencontainers.image.source` (`owner/repo` or
+  `https://github.com/owner/repo`) and `org.opencontainers.image.revision` labels. On a Docker-capable host run
   `python3 <skill>/scripts/trial.py --id ID --repo REPO --commit REV --image sha256:DIGEST --seconds 60 -- /program arg`.
   The helper runs without host mounts, an external network, capabilities or a writable image and
   enforces the deadline by disposing of the container. Preserve its JSON stdout even on a nonzero exit.

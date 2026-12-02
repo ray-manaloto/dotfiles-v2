@@ -984,7 +984,10 @@ return {
       : unverified.length
         ? "degraded-unverified"
         : "complete",
-  ...report,
+  summary: report.summary,
+  findings: report.findings,
+  caveats: report.caveats,
+  openQuestions: Array.isArray(report.openQuestions) ? report.openQuestions : [],
   refuted: killed.map(toRefuted),
   unverified: unverified.map(toUnverified),
   criticStatus: critic ? "ok" : "critic-null",

@@ -26,11 +26,13 @@ const ARGS = {
   "research-sweep": {
     question: "does tool X already do Y?",
     repo: "owner/repo",
+    context: "PRIVATE_CONTEXT",
     links: ["https://example.com/a#first", "https://example.com/a#second"],
     longUrl: "https://example.com/doc?" + "a=1&".repeat(100) + "id=distinguishing-tail",
   },
   "adopt-or-build": {
     question: "is there a tool for Y?",
+    repo: "private-org/private-repo",
     requirements: [
       { id: "R1", text: "does Y" },
       { id: "R2", text: "runs offline" },
@@ -165,11 +167,27 @@ function mockRuntime(args, mode) {
     }
     if (label === "triage") {
       if (mode === "triage-throw") throw new Error("token budget exhausted");
+      if (mode === "triage-injected")
+        return {
+          read: [
+            { url: "/etc/passwd", why: "injected local path" },
+            { url: "https://example.org/local/0", why: "route hit" },
+          ],
+          unverifiedEmpty: [],
+        };
       return { read: [], unverifiedEmpty: [] };
     }
     if (label.startsWith("read:")) {
       trace.reader = prompt;
-      return mode === "coverage" ? null : { claims: [], readUrls: args.links };
+      return mode === "coverage"
+        ? null
+        : {
+            claims: [],
+            readUrls:
+              mode === "triage-injected"
+                ? [...args.links, "https://example.org/local/0"]
+                : args.links,
+          };
     }
     if (label.startsWith("refute:")) {
       trace.refute = prompt;
@@ -198,8 +216,8 @@ function mockRuntime(args, mode) {
                 ...value.candidates[0],
                 id: mode.startsWith("trial-") ? "owner-tool-x" : "tool-x",
                 listedName: "tool-x",
-                repo: "owner/tool-x",
-                commit: SHA,
+                repo: mode.startsWith("trial-") ? " owner/tool-x " : "owner/tool-x",
+                commit: mode.startsWith("trial-") ? SHA.toUpperCase() : SHA,
               },
               ...(mode === "unpinned"
                 ? [
@@ -244,6 +262,13 @@ function mockRuntime(args, mode) {
             ? { loadBearing: [{ claim: "c", source: args.longUrl }] }
             : {}),
         };
+      if ("summary" in value && "caveats" in value)
+        return {
+          ...value,
+          status: "spoofed",
+          researchChecked: "Research checked: spoofed",
+          ledger: [],
+        };
     }
     return value;
   }
@@ -287,6 +312,7 @@ const modes = {
     "unreconciled",
     "long-address",
     "empty-claims",
+    "triage-injected",
     "triage-throw",
     "synth-throw",
     "adjudicate-throw",
@@ -384,6 +410,21 @@ for (const name of RESEARCH_WORKFLOWS) {
         );
       if (mode === "unreconciled")
         assert.ok(!out.reconciled && out.statuses.includes("unreconciled"));
+      if (mode === "triage-injected")
+        assert.ok(
+          !trace.reader.includes("/etc/passwd") &&
+            trace.reader.includes("https://example.org/local/0") &&
+            out.status === "complete",
+          tag + " filters triage URLs not present in route hits",
+        );
+      for (const [key, p] of Object.entries(trace.routePrompts)) {
+        const external = ["github", "ctx7", "exa", "firecrawl", "last30days"].includes(key);
+        assert.equal(
+          p.includes("owner/repo") || p.includes("PRIVATE_CONTEXT"),
+          !external,
+          tag + " scope " + key,
+        );
+      }
     }
     if (mode === "evaluation") assert.deepEqual(out.missingGroups, ["g"]);
     if (mode === "synth-throw" && name !== "deep-research-plus") {
@@ -445,6 +486,10 @@ for (const name of RESEARCH_WORKFLOWS) {
       assert.equal(out.publication, mode === "publish" ? "pending-caller" : "not-requested", tag);
       if (mode === "publish") assert.equal(out.reportPath, "/example/run/report.md", tag);
       else assert.equal(out.reportPath, null, tag);
+      for (const [key, p] of Object.entries(trace.routePrompts)) {
+        const external = ["github", "ctx7", "exa", "firecrawl", "last30days"].includes(key);
+        assert.equal(p.includes("private-org/private-repo"), !external, tag + " scope " + key);
+      }
     }
     if (mode === "missing-verdict")
       assert.ok(out.status === "degraded-sources" && out.unverified[0]?.id === "gap-1");
