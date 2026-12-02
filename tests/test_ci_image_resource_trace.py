@@ -7,6 +7,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -495,11 +496,70 @@ def test_image_telemetry_steps_do_not_change_image_build_result() -> None:
             "DEADLINE_START_LOWER_BOUND"
         ]
     )
-    assert "unknown delay" in by_name["Check post-build telemetry budget"]["run"]
+    assert "Queue delay" in by_name["Check post-build telemetry budget"]["run"]
+    assert "warm-host age" in by_name["Check post-build telemetry budget"]["run"]
+    assert "fresh hosted VM" in by_name["Check post-build telemetry budget"]["run"]
     assert "Buildx runs" in by_name["Record pre-build resource checkpoint"]["run"]
     assert "DOCKER_BUILD_RECORD_RETENTION_DAYS" not in workflow_path.read_text(
         encoding="utf-8"
     )
+
+
+def test_post_build_budget_uses_maximum_valid_clock_lower_bound(
+    tmp_path: Path,
+) -> None:
+    workflow_path = Path(__file__).parents[1] / ".github/workflows/ci.yml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["image-build"]["steps"]
+    budget_script = next(
+        step["run"]
+        for step in steps
+        if step.get("name") == "Check post-build telemetry budget"
+    )
+    assert 'runner_boot_raw="$(awk' in budget_script
+    assert "10#${raw_epoch}" in budget_script
+
+    # Inject deterministic clock/proc data into the production shell block and
+    # expose its selected lower bound only in this test copy.
+    budget_script = budget_script.replace('now="$(date +%s)"', 'now="${TEST_NOW}"')
+    budget_script = budget_script.replace(
+        "if (( lower_bound > 0 )); then",
+        'echo "selected_lower_bound=${lower_bound}" >> "${GITHUB_OUTPUT}"\n'
+        "if (( lower_bound > 0 )); then",
+    )
+    cases = (
+        ("996300", "999800", "999800", "true", "true"),  # boot is newer
+        ("999800", "996000", "999800", "true", "true"),  # upstream is newer
+        ("1000001", "999800", "999800", "true", "true"),  # future upstream rejected
+        ("999800", "1000001", "999800", "true", "true"),  # future boot rejected
+        ("invalid", "1000001", "0", "false", "false"),  # fail closed
+    )
+    for index, (upstream, boot, expected_bound, fallback, history) in enumerate(cases):
+        proc_stat = tmp_path / f"proc-stat-{index}"
+        proc_stat.write_text(f"btime {boot}\n", encoding="ascii")
+        output = tmp_path / f"github-output-{index}"
+        output.touch()
+        script = budget_script.replace("/proc/stat", str(proc_stat))
+        environment = os.environ.copy()
+        environment.update(
+            DEADLINE_START_LOWER_BOUND=upstream,
+            GITHUB_OUTPUT=str(output),
+            TEST_NOW="1000000",
+        )
+        subprocess.run(
+            ["bash", "-c", script],
+            check=True,
+            capture_output=True,
+            env=environment,
+            text=True,
+        )
+        values = dict(
+            line.split("=", 1)
+            for line in output.read_text(encoding="utf-8").splitlines()
+        )
+        assert values["selected_lower_bound"] == expected_bound
+        assert values["fallback"] == fallback
+        assert values["history"] == history
 
 
 def test_sampler_emits_bounded_numeric_frames_and_final_status(

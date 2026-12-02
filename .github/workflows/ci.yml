@@ -342,26 +342,40 @@ jobs:
         run: |
           set -euo pipefail
           now="$(date +%s)"
-          if [[ "${DEADLINE_START_LOWER_BOUND}" =~ ^[0-9]+$ ]] && (( now >= DEADLINE_START_LOWER_BOUND )); then
-            # This timestamp precedes downstream queueing and runner setup.
-            # Counting that unknown delay as elapsed is intentionally conservative.
-            remaining=$((3600 - (now - DEADLINE_START_LOWER_BOUND)))
+          runner_boot_raw="$(awk '$1 == "btime" && $2 ~ /^[0-9]+$/ { print $2; exit }' /proc/stat || true)"
+          lower_bound=0
+
+          # The upstream time precedes downstream queueing and runner setup.
+          # The kernel boot time is also a lower bound: this host cannot execute
+          # the job before it boots. Queue delay and warm-host age may cause a
+          # conservative skip; a fresh hosted VM supplies a current bound on reruns.
+          for raw_epoch in "${DEADLINE_START_LOWER_BOUND}" "${runner_boot_raw}"; do
+            if [[ "${raw_epoch}" =~ ^[0-9]{1,12}$ ]]; then
+              epoch=$((10#${raw_epoch}))
+              if (( epoch > 0 && epoch <= now )); then
+                if (( epoch > lower_bound )); then lower_bound="${epoch}"; fi
+              fi
+            fi
+          done
+
+          if (( lower_bound > 0 )); then
+            remaining=$((3600 - (now - lower_bound)))
           else
             remaining=0
           fi
           fallback=false
           history=false
-          # Reserve 120s beyond the bounded report/upload steps for cleanup and
-          # scheduling; the history path adds its two bounded steps.
+          # Reserve 120s beyond bounded step limits for cleanup and scheduling
+          # (observed post-build cleanup has taken up to 84s).
           if (( remaining >= 300 )); then fallback=true; fi
           if (( remaining >= 420 )); then history=true; fi
           echo "fallback=${fallback}" >> "${GITHUB_OUTPUT}"
           echo "history=${history}" >> "${GITHUB_OUTPUT}"
           if [[ "${fallback}" != true ]]; then
-            echo "Fallback telemetry skipped: deadline start is unknown or fewer than 300 conservative seconds remain. Pre-build checkpoint/log evidence remains available."
+            echo "Fallback telemetry skipped: no valid deadline lower bound or fewer than 300 conservative seconds remain. Pre-build checkpoint/log evidence remains available."
           fi
           if [[ "${history}" != true ]]; then
-            echo "Optional BuildKit history skipped: deadline start is unknown or fewer than 420 conservative seconds remain."
+            echo "Optional BuildKit history skipped: no valid deadline lower bound or fewer than 420 conservative seconds remain."
           fi
 
       - name: Assemble fallback image telemetry

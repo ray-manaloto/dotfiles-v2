@@ -468,7 +468,7 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
         "image_regression_threshold_seconds": timeout_seconds * 0.8,
         "image_threshold_exceeded_count": len(threshold_runs),
         "image_threshold_exceeded_runs": [
-            f"{job['run_number']} attempt {job['attempt']} {job['platform']}"
+            f"{job['run_number']} attempt {job['attempt'] or 'unknown'} {job['platform']}"
             for job in threshold_runs
         ],
         "job_outcomes": [

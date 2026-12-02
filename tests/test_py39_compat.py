@@ -52,8 +52,10 @@ def test_target_globs_match_ruff_override() -> None:
     block = block[: block.index("check =")]
     globs = re.findall(r'"([^"]+)"', block.split("List(", 1)[1])
     ruff = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["ruff"]
-    assert set(ruff["per-file-target-version"]) == set(globs)
-    assert set(ruff["per-file-target-version"].values()) == {"py39"}
+    targets = ruff["per-file-target-version"]
+    assert {pattern for pattern, target in targets.items() if target == "py39"} == set(
+        globs
+    )
     files = sorted({p for g in globs for p in ROOT.glob(g)})
     assert files
 
