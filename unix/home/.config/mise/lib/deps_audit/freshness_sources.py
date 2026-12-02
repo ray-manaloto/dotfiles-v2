@@ -897,7 +897,10 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
         proc = ctx.run(["skills", "check", "-g"])
         text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", proc.stdout or "")
         if proc.returncode != 0 and "Checking skills from source" not in text:
-            raise RouteFailure("cmd:skills", (proc.stderr or text).strip()[:200])
+            raise RouteFailure(
+                "cmd:skills",
+                re.sub(r"://[^/@\s]+@", "://", (proc.stderr or text).strip())[:200],
+            )
     except RouteFailure as exc:
         return [*items, failure_item(K.SKILL_LOCK, "skills check -g", fp, exc)]
     failed = [
