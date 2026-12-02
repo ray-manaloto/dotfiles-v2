@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/fleet_registry.schema.json",
+  "title": "FleetRegistry",
+  "description": "Desired state of the long-running workloads on the Mac host, pc and the Tart VM, plus the retention policy host:reclaim applies. fleet:status reports drift against it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "retention", "workloads"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "retention": {
+      "$ref": "#/$defs/FleetRetention"
+    },
+    "workloads": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/FleetWorkload"
+      }
+    }
+  },
+  "$defs": {
+    "FleetHost": {
+      "type": "string",
+      "description": "Machine a workload lives on: the Mac host (its Docker Desktop and Tart), the remote Linux host pc, or the Tart VM guest.",
+      "enum": ["mac", "pc", "vm"]
+    },
+    "FleetKind": {
+      "type": "string",
+      "description": "Kind of workload: a Docker container, image or volume, or a Tart VM.",
+      "enum": ["container", "image", "volume", "tart_vm"]
+    },
+    "FleetLifecycle": {
+      "type": "string",
+      "description": "persistent: should exist, and absence is drift. ephemeral: may come and go (CI runners, throwaway builds), never drift. protected: never touched by any automation, and absence is drift.",
+      "enum": ["persistent", "ephemeral", "protected"]
+    },
+    "FleetWorkload": {
+      "type": "object",
+      "description": "One declared workload, or a family of them matched by a shell-style glob.",
+      "additionalProperties": false,
+      "required": ["host", "kind", "name", "lifecycle", "purpose"],
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/FleetHost"
+        },
+        "kind": {
+          "$ref": "#/$defs/FleetKind"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Container, volume or VM name, or image repository (`repo` or `repo:tag`). fnmatch globs (`pc-x86-*`) declare a family."
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/FleetLifecycle"
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why the workload exists."
+        },
+        "source": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null,
+          "description": "Repo path or task that creates it (compose file, mise task)."
+        },
+        "optional": {
+          "type": "boolean",
+          "default": false,
+          "description": "Present only in some valid configurations (e.g. the pc hub's telemetry profile). Never reported missing; still shields from reclaim when persistent or protected."
+        }
+      }
+    },
+    "FleetRetention": {
+      "type": "object",
+      "description": "Retention policy that host:reclaim applies with built-in prune tools.",
+      "additionalProperties": false,
+      "required": [
+        "image_unused_days",
+        "container_exited_days",
+        "build_cache_keep_hours",
+        "build_cache_max_used_gb",
+        "tart_cache_older_than_days",
+        "disk_warn_percent",
+        "disk_fail_percent"
+      ],
+      "properties": {
+        "image_unused_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "An undeclared image no container uses is removed once it is older than this many days."
+        },
+        "container_exited_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "An undeclared stopped container is removed once it exited (State.FinishedAt) more than this many days ago."
+        },
+        "build_cache_keep_hours": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "BuildKit records unused for longer than this many hours are pruned (`--filter until=<N>h`). Cache mounts (apt, downloads-cas) are always kept."
+        },
+        "build_cache_max_used_gb": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, never on a scheduled run."
+        },
+        "tart_cache_older_than_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Tart OCI and IPSW cache entries not accessed for this many days are pruned (`tart prune --entries caches --older-than`). Local VMs are never pruned."
+        },
+        "disk_warn_percent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "The disk-pressure doctor check warns at or above this use."
+        },
+        "disk_fail_percent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "The disk-pressure doctor check fails at or above this use."
+        }
+      }
+    }
+  }
+}

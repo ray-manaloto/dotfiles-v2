@@ -36,6 +36,13 @@ logger = get_logger("deps_audit")
 
 _HTTP_TIMEOUT_S = 10
 _CMD_TIMEOUT_S = 15
+_STAGED_TOOLCHAIN_HOLDS = {
+    (
+        "unix/home/.config/mise/config.clang-p2996.toml",
+        "packslip:github.com/ray-manaloto/toolchains/clang-p2996",
+        "21.20261103.0",
+    ): "staged opt-in toolchain; awaiting public signed release and promotion",
+}
 
 
 def resolve_deps_audit_state_dir(override: Path | None = None) -> Path:
@@ -183,6 +190,18 @@ def _compare_url_github(
     c_ref = current if current.startswith("v") else f"v{cur_norm}"
     l_ref = latest if latest.startswith("v") else f"v{lat_norm}"
     return f"https://github.com/{repo}/compare/{c_ref}...{l_ref}"
+
+
+def _mise_tool_github_project(key: str) -> tuple[str | None, bool]:
+    """Return the GitHub repository and whether this tool has its own subproject."""
+    backend, _, identifier = key.partition(":")
+    if backend not in {"github", "packslip"}:
+        return None, False
+    project = identifier.partition("[")[0].removeprefix("github.com/")
+    parts = project.split("/", 2)
+    if len(parts) < 2 or not all(parts[:2]) or "." in parts[0]:
+        return None, False
+    return "/".join(parts[:2]), len(parts) == 3
 
 
 def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
@@ -468,8 +487,10 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     if not offline:
         query_keys: list[tuple[str, bool]] = []
         seen_q: set[str] = set()
-        for key, _ver, _scope, _rel, pre in raw_entries:
+        for key, ver, _scope, rel, pre in raw_entries:
             if key.startswith(("apt:", "brew:", "brew-cask:")):
+                continue
+            if (rel, key, ver) in _STAGED_TOOLCHAIN_HOLDS:
                 continue
             if key not in seen_q:
                 seen_q.add(key)
@@ -494,14 +515,18 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         note: str | None = None
         latest_ver: str | None = None
 
-        if key.startswith(("github:", "packslip:")):
-            slug = key.split(":", 1)[1].split("[", 1)[0]
-            rel_url = f"https://github.com/{slug}/releases"
+        github_repo, has_subproject = _mise_tool_github_project(key)
+        if github_repo:
+            rel_url = f"https://github.com/{github_repo}/releases"
         elif key.startswith("npm:"):
             pkg = key.split(":", 1)[1].split("[", 1)[0]
             rel_url = f"https://www.npmjs.com/package/{pkg}"
 
-        if key.startswith(("apt:", "brew:", "brew-cask:")):
+        staged_hold = _STAGED_TOOLCHAIN_HOLDS.get((rel, key, cur_ver))
+        if staged_hold:
+            status = DepsAuditStatus.PINNED_HELD
+            note = staged_hold
+        elif key.startswith(("apt:", "brew:", "brew-cask:")):
             status = DepsAuditStatus.PINNED_HELD
             note = "OS package manager pin (excluded from mise ls-remote)"
         elif offline:
@@ -542,9 +567,9 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                 status = DepsAuditStatus.CURRENT
             else:
                 status = DepsAuditStatus.UNKNOWN
-            if key.startswith(("github:", "packslip:")) and latest_ver:
-                slug = key.split(":", 1)[1].split("[", 1)[0]
-                cmp_url = _compare_url_github(slug, cur_ver, latest_ver)
+            # A Packslip subproject may use project-prefixed release tags.
+            if github_repo and not has_subproject and latest_ver:
+                cmp_url = _compare_url_github(github_repo, cur_ver, latest_ver)
 
         items.append(
             AuditItem(

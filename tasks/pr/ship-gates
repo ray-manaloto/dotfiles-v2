@@ -2,8 +2,12 @@
 #MISE description="Local shipping gates invoked by shipkit pr ship"
 set -euo pipefail
 
-unset DOTFILES_PR_SHIP DOTFILES_PR_BASE
+if [[ -n ${DOTFILES_PR_SHIP_ORIGINAL_PATH:-} ]]; then
+	PATH=${DOTFILES_PR_SHIP_ORIGINAL_PATH}
+	export PATH
+fi
+unset DOTFILES_PR_SHIP DOTFILES_PR_BASE DOTFILES_GATE_SHIP_HELD
+unset DOTFILES_PR_SHIP_ORIGINAL_PATH DOTFILES_PR_SHIPKIT_PID DOTFILES_PR_SHIP_REPO
+unset DOTFILES_PR_SHIP_BRANCH DOTFILES_PR_SHIP_REAL_GIT DOTFILES_PR_SHIP_ADAPTER_DIR
 
-hk check --all
-DOTFILES_DOCTOR_SCOPE=repo mise doctor project </dev/null
-MISE_YES=1 mise run -q py:test </dev/null
+exec python3 -I -B tasks/py/local_gate_receipt.py run </dev/null

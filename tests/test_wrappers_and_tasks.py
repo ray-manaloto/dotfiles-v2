@@ -981,7 +981,12 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
 
 
 # Pure live-host checks implemented as mise tasks: wrapped by tasks/py/host_check.sh.
-WRAPPED_HOST_DOCTOR_CHECKS = ("host-gemini-sync", "agy-learn-heal")
+WRAPPED_HOST_DOCTOR_CHECKS = (
+    "host-gemini-sync",
+    "agy-learn-heal",
+    "disk-pressure",
+    "fleet-drift",
+)
 # Python checks that mix committed-file assertions with live-host probes: they skip
 # only the live-host part in repo scope (doctor_checks._live_host_skipped).
 SCOPE_AWARE_DOCTOR_CHECKS = (
