@@ -258,8 +258,17 @@ _HERDR_PARKED_CHECKER = re.compile(
 
 
 def herdr_check_parked(returncode: int, output: str) -> bool:
-    """True when herdr-app check failed only because its checker job never left xpcproxy."""
-    return returncode != 0 and bool(_HERDR_PARKED_CHECKER.search(output))
+    """True when herdr-app check failed only because its checker job never left xpcproxy.
+
+    Every non-blank output line must be the parked diagnostic, so a mod error printed
+    alongside it is reported instead of being retried or skipped.
+    """
+    lines = [line for line in output.splitlines() if line.strip()]
+    return (
+        returncode != 0
+        and bool(lines)
+        and all(_HERDR_PARKED_CHECKER.search(line) for line in lines)
+    )
 
 
 def test_herdr_check_parked_signature() -> None:
@@ -275,6 +284,12 @@ def test_herdr_check_parked_signature() -> None:
     )
     assert not herdr_check_parked(1, crashed)
     assert not herdr_check_parked(1, "herdr-app: mod env-stats: invalid place")
+    # A parked line next to a real mod error is a mod failure, never a retry or skip.
+    assert not herdr_check_parked(
+        1, "herdr-app: mod env-stats: invalid place\n" + parked
+    )
+    assert not herdr_check_parked(1, parked + "\nerror: mod.json: unknown key")
+    assert herdr_check_parked(1, "\n" + parked + "\n")
 
 
 @pytest.mark.skipif(
