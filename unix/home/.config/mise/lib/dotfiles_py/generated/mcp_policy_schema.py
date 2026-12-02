@@ -64,7 +64,7 @@ class McpPolicyEntry(BaseModel):
 
 class McpPolicy(BaseModel):
     """
-    Per-harness MCP-versus-CLI/SDK decisions under owner ruling D29. Only an explicit deny fails the mcp-policy check; keep, cli and skill record a preference and never block an MCP server.
+    Per-harness MCP-versus-CLI/SDK decisions under owner ruling D38. Only an explicit deny fails the mcp-policy check; keep, cli and skill record a preference and never block an MCP server.
     """
 
     model_config = ConfigDict(

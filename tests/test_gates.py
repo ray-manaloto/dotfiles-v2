@@ -2103,7 +2103,7 @@ def _mcp_codex_server(repo: Path, server: str) -> str:
 def test_mcp_policy_never_blocks_keep_unlisted_cli_or_skill(
     monkeypatch, tmp_path, server
 ) -> None:
-    # D29: only an explicit deny fails; a preference or an unknown server never blocks MCP.
+    # D38: only an explicit deny fails; a preference or an unknown server never blocks MCP.
     doc_mod = _load_task_module("doctor_checks")
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     repo = _mcp_policy_root(tmp_path)
@@ -5321,7 +5321,7 @@ def test_mcp_rule_parity_passes_then_catches_each_drift(tmp_path) -> None:
         "policy is not a JSON object" in e
         for e in doc_mod.check_mcp_rule_parity(repo)[0]
     )
-    data["rule"] = "D29"
+    data["rule"] = "D38"
     policy.write_text(json.dumps(data), encoding="utf-8")
 
     log = repo / "docs/decisions/decisions-log.md"
@@ -5339,4 +5339,4 @@ def test_mcp_rule_parity_passes_then_catches_each_drift(tmp_path) -> None:
 def test_mcp_rule_parity_passes_on_the_real_tree() -> None:
     doc_mod = _load_task_module("doctor_checks")
     errors, message = doc_mod.check_mcp_rule_parity(Path(__file__).resolve().parents[1])
-    assert errors == [] and "D29" in message
+    assert errors == [] and "D38" in message

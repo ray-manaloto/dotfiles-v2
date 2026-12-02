@@ -52,7 +52,7 @@ Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview se
 
 Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview session mac~c1ff8969-1d71-437f-9b92-a17aa80dd50f, message 2638).
 
-## 2026-12-02 (D29)
+## 2026-12-02 (D38)
 
 > what i wanted was for the research plugins, to prefer the sdks/cli tools over the mcp services if that would get around the fnox issue (which has since been removed). i dont wnat to block mcp service otherwise
 > i dont want those claude.ai mcp services unless we really need them

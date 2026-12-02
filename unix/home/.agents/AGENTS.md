@@ -49,7 +49,7 @@ hosts, Linux containers, and macOS VMs.
   `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:1055 NODE_USE_ENV_PROXY=1`.
   Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
   for mise configs.
-- **MCP versus CLI (D29):** Per tool and per harness, use whichever of the
+- **MCP versus CLI (D38):** Per tool and per harness, use whichever of the
   CLI/SDK (through a skill) or the MCP server fits that harness's native
   features better, and record the choice and its rationale in
   `unix/home/.config/mise/assets/mcp-policy.json`

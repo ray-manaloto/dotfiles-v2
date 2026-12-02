@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dotfiles-v2.local/schemas/mcp-policy.schema.json",
   "title": "McpPolicy",
-  "description": "Per-harness MCP-versus-CLI/SDK decisions under owner ruling D29. Only an explicit deny fails the mcp-policy check; keep, cli and skill record a preference and never block an MCP server.",
+  "description": "Per-harness MCP-versus-CLI/SDK decisions under owner ruling D38. Only an explicit deny fails the mcp-policy check; keep, cli and skill record a preference and never block an MCP server.",
   "type": "object",
   "additionalProperties": false,
   "required": ["$schema", "rule", "entries"],

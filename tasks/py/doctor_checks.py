@@ -5118,11 +5118,11 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
 
 _MCP_POLICY_PATH = "unix/home/.config/mise/assets/mcp-policy.json"
 _MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "opencode", "zcode"}
-# Owner ruling D29 (docs/decisions/decisions-log.md): only an explicit `deny` fails the check.
+# Owner ruling D38 (docs/decisions/decisions-log.md): only an explicit `deny` fails the check.
 # `keep`, `cli` and `skill` record a per-harness preference and never block an MCP server;
 # a server or plugin with no entry is not an error either. The mcp-rule-parity check keeps this
 # set, the policy file's `rule`, AGENTS.md and the log in step.
-_MCP_POLICY_RULE_ID = "D29"
+_MCP_POLICY_RULE_ID = "D38"
 _MCP_BLOCKING_DECISIONS = frozenset({"deny"})
 _MCP_POLICY_DECISIONS = frozenset({"keep", "cli", "skill", "deny"})
 
@@ -5335,7 +5335,7 @@ def _mcp_live_fix(harness: str, kind: str, name: str, label: str) -> str:
 
 
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
-    """Fail only on an explicit `deny` and on claude.ai connectors (owner ruling D29).
+    """Fail only on an explicit `deny` and on claude.ai connectors (owner ruling D38).
 
     `keep`, `cli`, `skill` and an unlisted server or plugin never fail: they are preferences or
     unknowns, reported as information in the message.
@@ -5409,7 +5409,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"fix with `${{EDITOR:-vi}} {label}`"
             )
         if path == permissions:
-            # claude.ai connectors stay off unless a concrete need is recorded (D4, D29).
+            # claude.ai connectors stay off unless a concrete need is recorded (D4, D38).
             if data.get("disableClaudeAiConnectors") is not True:
                 errors.append(
                     f"mcp-policy: {label}: claude.ai connectors must stay off "
@@ -5543,7 +5543,7 @@ _MCP_RULE_ANCHORS = (
     "i dont want those claude.ai mcp services unless we really need them",
     "use sdk/cli over mcp if that is a better alternative",
 )
-# Wording that restates the retired blanket "MCP is denied / CLI over MCP" rule (D4 before D29).
+# Wording that restates the retired blanket "MCP is denied / CLI over MCP" rule (D4 before D38).
 _MCP_STALE_WORDING = re.compile(
     r"MCP servers? (?:are|is) (?:denied|banned|blocked)"
     r"|\b0-MCP\b"

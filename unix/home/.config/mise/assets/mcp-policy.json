@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../../schemas/mcp-policy.schema.json",
-  "rule": "D29",
+  "rule": "D38",
   "entries": [
     {
       "name": "context7",
