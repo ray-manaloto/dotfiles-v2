@@ -876,7 +876,7 @@ fi
 # --- U. CPU target & PGO/LTO --------------------------------------------------
 if [[ ${ARCH} == "aarch64" ]]; then
 	targets="armv8-a armv8.2-a armv8.6-a apple-m2"
-	tflags() { case "$1" in apple-m2) echo "-mcpu=apple-m2" ;; *) echo "-march=$1" ;; esac }
+	tflags() { case "$1" in apple-m2) echo "-mcpu=apple-m2" ;; *) echo "-march=$1" ;; esac; }
 else
 	targets="x86-64 x86-64-v3 x86-64-v3+tune znver3"
 	tflags() {
