@@ -1,7 +1,7 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  // group:allNonMajor bundles automergeable patch/minor updates into one daily PR ("all non-major dependencies"),
-  // so a morning run costs one CI run (two image builds) instead of one per update, and the batch is tested
+  // group:allNonMajor bundles automergeable patch/minor updates into one PR ("all non-major dependencies"),
+  // so a run costs one CI run (two image builds) instead of one per update, and the batch is tested
   // together before automerge. It comes first so the shared preset's hk, hk-config, mise and usage groups win.
   // Not grouped: majors, digest/pin-only updates, lockFileMaintenance, the packageRules group below (codex
   // marketplaces), held deps ("Keep held deps out" rule), agentsview, ollama and mise `pypi:` tools (own PRs,
@@ -13,9 +13,8 @@
   platformAutomerge: false,
   automerge: true,
   automergeType: "pr",
-  // Any time: the old "before 6am" window was UTC (no timezone), so PRs sat "awaiting schedule" for hours and the
-  // Dependency Dashboard piled up Pending Approval items (#376). minimumReleaseAge ("1 hour", from the preset) is the
-  // settling guard instead of a time window.
+  // Any time: the old "before 6am" window was UTC (no timezone), so PRs sat in Awaiting Schedule for hours (#376).
+  // minimumReleaseAge ("1 hour", from the preset) is the settling guard instead of a time window.
   schedule: ["at any time"],
   // Rebase a Renovate branch only when it conflicts. The default ("auto") force-pushes every time main moves (about
   // 15 pushes per PR in 6h), and each push cancels the in-flight CI run (`cancel-in-progress` in ci.yml).
@@ -23,7 +22,8 @@
   lockFileMaintenance: {
     enabled: true,
     automerge: true,
-    schedule: ["at any time"],
+    // Weekly, not any time: a lock-file PR has no release-age guard, so any-time runs would re-push it all day and cancel CI.
+    schedule: ["before 6am on monday"],
   },
   // Commits by this author do not count as manual edits: the renovate-relock-publish workflow commits the relocked mise.lock
   // and sidecars to renovate/* branches as github-actions[bot], and Renovate must keep rebasing and updating them.
