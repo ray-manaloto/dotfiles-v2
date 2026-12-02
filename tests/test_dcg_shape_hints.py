@@ -86,3 +86,31 @@ def test_heredoc_hint_still_wins() -> None:
     )
     res = json.dumps(hint.run_hook(payload, "claude"))
     assert "heredoc program" in res
+
+
+# Verified against `dcg test` (dcg 0.17.2): (command, dcg denies it as an unverified launcher)
+LAUNCHER_CASES = [
+    ('PY=$(command -v python3); "$PY" -c "print(1)"', True),
+    ('cd /x && "$PY" -c "print(1)"', True),
+    ("$(command -v python3) -c 'print(1)'", True),
+    ('"$(mise which shipkit)" pr ship --help 2>&1 | head -3', True),
+    ('python3 -c "print(1)"', False),
+    ('PY=$(command -v python3); "$PY" script.py', False),
+    ('ls "$(pwd)"', False),
+    ('echo "$PY -c x"', False),
+    ("cat <<EOF\n$(date) -c\nEOF", False),
+]
+
+
+@pytest.mark.parametrize(("cmd", "expected"), LAUNCHER_CASES)
+def test_dynamic_launcher_matches_dcg(cmd: str, expected: bool) -> None:
+    assert hint.find_dynamic_launcher(cmd) is expected
+
+
+def test_launcher_hint_reaches_every_harness() -> None:
+    payload = json.dumps({"tool_input": {"command": '"$PY" -c "print(1)"'}})
+    for harness in ("claude", "agy", "codex"):
+        assert "inline-launcher-unverified" in json.dumps(
+            hint.run_hook(payload, harness)
+        )
+    assert hint.run_hook(payload, "codex", "post-tool-use") == {}

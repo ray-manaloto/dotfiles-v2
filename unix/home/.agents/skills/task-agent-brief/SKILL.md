@@ -90,10 +90,21 @@ Done when both `--record` and `--verify` print `ok: true` with a `commit_sha` eq
 
 ## 6. dcg-safe habits
 
-- Put probe scripts in files written with the Write tool; run `bash <file>`.
-- Write redirect targets as literal absolute paths.
-- After a dcg block, switch to one of these forms or report the block to the lead; rewording the same
-  command to get past the block is off the table.
+Probe any long command first: `printf '%s' '<cmd>' | dcg test --stdin --explain` prints the rule ID
+and dcg's own "Safer alternatives" (the command goes in as data). Seven days of blocks, by rule:
+
+| Blocked shape | Rule | Safe form |
+|---|---|---|
+| `PY=$(command -v python3); "$PY" -c ...`, `"$(mise which x)" ...`, `$(cmd) -c ...` | `heredoc.posix:inline-launcher-unverified`, `heredoc.shell:launcher-unverified` | Spell the executable literally (`python3 -c ...`, a `python3 -c` loop is fine) or paste a path resolved in an earlier call; else a Write-tool script, `bash <file>` |
+| Heredoc, `curl \| bash`, `xargs sh -c`, `sed ... <(cmd)`, quote-heavy pipe into `python -c` | `heredoc.posix:pipeline-consumer`, `heredoc.posix:process-substitution`, `core.filesystem:sed-exec-unverified` | Write the body to a file with the Write tool, run `bash <file>`; fetch to a file, then `sed -n 60,100p <file>` |
+| `> f` onto an existing, dynamic (`> $X/f`) or parentless path; `git show r:p > p` | `core.filesystem:redirect-truncate-root-home`, `core.git:show-redirect-overwrite-source` | A new literal absolute path with an existing parent (per-round names: `diff_r2.patch`), `>>`, `producer \| dcg create-new <abs path>`, or the Write tool; `mkdir` in an earlier call; `git show r:p > p.from-ref` |
+| `mv "$SRC" ...`, `mv` of a home or system source anywhere but the Trash | `core.filesystem:mv-dynamic-path`, `core.filesystem:mv-sensitive-source-root-home` | Literal paths; soft-delete with `mv <literal home path> ~/.Trash/<name>` or `mv f f.deleted-YYYYMMDD`; on `pc` use `mise run pc:trash '<path>'` |
+| `rm -rf <path>` | `core.filesystem:rm-rf-general`, `core.filesystem:rm-rf-root-home` | The Trash move above; `rm -rf` is allowed only in a literal `/tmp/<subdir>`; otherwise ask the owner |
+| `ssh pc eval ...`, `ssh pc "$CMD"` | `heredoc.posix:eval-dynamic` | No `eval`: send a literal command (`ssh pc "uname -a"`) or `ssh pc bash -s < <abs script>` |
+| `pkill -f x`, `git branch -d/-D`, `git checkout -- .` | `custom.mise_protect:broad-process-kill`, `core.git:branch-*`, `core.git:checkout-discard` | `kill <pid>` found with `pgrep`; `git branch -vv` then owner approval; `git stash` |
+
+- After a block, use the safe form or report it to the lead; rewording the same command is off the table.
+- A heredoc-script-hint hook names the redirect, process-substitution and launcher shapes before dcg blocks them.
 - Push only through `pr:ship`.
 - In a throwaway clone, global `hook.*` gitconfig still runs hk; set `HK=0`, `HK_SKIP_STEPS` or `hook.<name>.enabled=false`.
 
