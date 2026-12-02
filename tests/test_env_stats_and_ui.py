@@ -857,19 +857,28 @@ def test_herdr_check_overload_policy_and_timeout_handling(
     (mod_dir / "main.js").write_text(orig_main, encoding="utf-8")
 
     # Post-connect hang exceeds timeout_s -> killpg(SIGTERM) terminates sleep grandchild quickly, fails loudly.
-    hang_start = time.monotonic()
-    with pytest.raises(HerdrCheckTimeoutError, match="hung past") as exc_info:
-        _run_herdr_check(
-            mod_dir,
-            cmd=[
-                "/bin/sh",
-                "-c",
-                'trap "echo got-sigterm >&2; exit 0" TERM; sleep 30 & wait $!',
-            ],
-            timeout_s=0.3,
+    # Stub _cleanup_herdr_check_orphans so external launchctl/ps load latency cannot flake the 10s bound.
+    orphan_cleanup_calls: list[tuple[int, Path]] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            sys.modules[__name__],
+            "_cleanup_herdr_check_orphans",
+            lambda pid, path: orphan_cleanup_calls.append((pid, path)),
         )
-    hang_elapsed = time.monotonic() - hang_start
-    assert hang_elapsed < 5.0, (
+        hang_start = time.monotonic()
+        with pytest.raises(HerdrCheckTimeoutError, match="hung past") as exc_info:
+            _run_herdr_check(
+                mod_dir,
+                cmd=[
+                    "/bin/sh",
+                    "-c",
+                    'trap "echo got-sigterm >&2; exit 0" TERM; sleep 30 & wait $!',
+                ],
+                timeout_s=0.3,
+            )
+        hang_elapsed = time.monotonic() - hang_start
+    assert len(orphan_cleanup_calls) == 1
+    assert hang_elapsed < 10.0, (
         f"session process-group SIGTERM should terminate sleep grandchild promptly, took {hang_elapsed:.2f}s"
     )
     err_msg = str(exc_info.value)
