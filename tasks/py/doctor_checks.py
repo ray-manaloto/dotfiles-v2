@@ -5631,6 +5631,426 @@ def check_reviewer_plugins_auth(repo_root: Path) -> tuple[list[str], str]:
     return warnings, "every declared Claude plugin MCP is Connected"
 
 
+_PLUGIN_ALLOWLIST_PATH = "unix/home/.config/mise/assets/plugin-load-allowlist.json"
+_PLUGIN_ALLOWLIST_SCHEMA = "schemas/plugin-load-allowlist.schema.json"
+_PLUGIN_HARNESSES = frozenset({"claude", "codex", "agy"})
+# Keys a harness plugin listing may use to report a load problem. Claude reports `notes` and
+# `noteDetails`; codex and agy listings expose none today, so the scan is a forward guard.
+_PLUGIN_PROBLEM_KEYS = ("errors", "error", "warnings", "warning", "loadErrors", "notes")
+# Typed diagnostics (type, component) that mirror the text keys above.
+_PLUGIN_TYPED_KEYS = ("errorDetails",)
+
+
+def check_plugin_load_allowlist(
+    repo_root: Path,
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Static guard: the allowlist matches its schema and names only declared Claude plugins."""
+    path = repo_root / _PLUGIN_ALLOWLIST_PATH
+    label = "plugin-load-health"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"{label}: cannot read {_PLUGIN_ALLOWLIST_PATH}: {exc}"], []
+    errors: list[str] = []
+    if not isinstance(data, dict) or set(data) != {"$schema", "entries"}:
+        return [f"{label}: allowlist needs exactly $schema and entries"], []
+    if not isinstance(data["$schema"], str) or not data["$schema"]:
+        errors.append(f"{label}: allowlist $schema must be a non-empty string")
+    raw = data["entries"]
+    if not isinstance(raw, list):
+        return [*errors, f"{label}: allowlist entries must be a list"], []
+    declared: dict[str, set[str]] = {}
+    try:
+        manifest = json.loads(
+            (
+                repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+            ).read_text(encoding="utf-8")
+        )
+        for harness in _PLUGIN_HARNESSES:
+            plugins = manifest.get(harness, {}).get("plugins", [])
+            declared[harness] = set(plugins)
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        errors.append(f"{label}: cannot read reviewer-plugins.json: {exc}")
+    entries: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    try:
+        schema = json.loads(
+            (repo_root / _PLUGIN_ALLOWLIST_SCHEMA).read_text(encoding="utf-8")
+        )
+        entry_schema = schema["$defs"]["PluginLoadAllowlistEntry"]
+        props: dict[str, dict[str, Any]] = entry_schema["properties"]
+        harness_enum = schema["$defs"]["PluginLoadHarness"]["enum"]
+        fields = set(entry_schema["required"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [*errors, f"{label}: cannot read {_PLUGIN_ALLOWLIST_SCHEMA}: {exc}"], []
+    for index, entry in enumerate(raw):
+        where = f"{label}: allowlist entry {index}"
+        if not isinstance(entry, dict) or set(entry) != fields:
+            errors.append(f"{where} needs exactly {', '.join(sorted(fields))}")
+            continue
+        if not all(isinstance(entry[k], str) for k in fields):
+            errors.append(f"{where} fields must all be strings")
+            continue
+        if entry["harness"] not in harness_enum:
+            errors.append(f"{where} harness must be one of {', '.join(harness_enum)}")
+        for name, rule in props.items():
+            if name == "harness":
+                continue
+            value = entry[name]
+            if len(value.strip()) < rule.get("minLength", 0):
+                errors.append(
+                    f"{where} {name} needs at least {rule['minLength']} characters"
+                )
+            pattern = rule.get("pattern")
+            if pattern and not re.search(pattern, value):
+                errors.append(f"{where} {name} must match {pattern} (value not echoed)")
+        if entry["type"] == "unknown" or entry["component"] in {"-", "?"}:
+            errors.append(
+                f"{where} must name a typed note; untyped diagnostics cannot be excused"
+            )
+        # Claude and Codex ids are name@marketplace; agy lists a bare plugin name.
+        if entry["harness"] in {"claude", "codex"} and "@" not in entry["plugin"]:
+            errors.append(
+                f"{where} plugin must be name@marketplace for {entry['harness']}"
+            )
+        key = (entry["harness"], entry["plugin"], entry["type"], entry["component"])
+        if key in seen:
+            errors.append(f"{where} duplicates an earlier entry")
+        seen.add(key)
+        if declared and entry["plugin"] not in declared.get(entry["harness"], set()):
+            errors.append(
+                f"{where}: plugin (value not echoed) is not declared for {entry['harness']} in "
+                "reviewer-plugins.json; remove the stale allowlist entry"
+            )
+        entries.append(entry)
+    return errors, entries
+
+
+def _redact_url_credentials(text: str) -> str:
+    """Mask URL userinfo and query strings (both can carry credentials)."""
+    text = re.sub(r"(://)[^/\s@]+@", r"\1***@", text)
+    return re.sub(r"\?[^\s\"'\]]*", "?***", text)
+
+
+def _plugin_json(
+    argv: list[str], runner: Callable[..., Any]
+) -> tuple[Any, str | None, str | None]:
+    """Run one harness listing; returns (parsed JSON, None) or (None, failure text)."""
+    try:
+        proc = runner(argv, capture_output=True, text=True, timeout=30, check=False)
+    except subprocess.TimeoutExpired:
+        return None, f"`{' '.join(argv)}` timed out (unverified)", None
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        return None, f"`{' '.join(argv)}` could not run: {exc}", None
+    if proc.returncode != 0:
+        tail = _redact_url_credentials((proc.stderr or proc.stdout or "").strip())[
+            -200:
+        ]
+        return None, f"`{' '.join(argv)}` exited {proc.returncode}: {tail}", None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError as exc:
+        return None, f"`{' '.join(argv)}` printed invalid JSON: {exc}", None
+    caveat = None
+    if "failed to list" in (proc.stderr or "").lower():
+        # The local inventory parsed fine; only the remote catalog is unverified.
+        tail = _redact_url_credentials(proc.stderr.strip())[-200:]
+        caveat = f"`{' '.join(argv)}` remote catalog unverified: {tail}"
+    return data, None, caveat
+
+
+# Known Claude `/plugins` wordings per note type. A text note is a verified rendering of a typed
+# detail only when it equals one of these (whitespace and case normalized); any other text stays
+# its own, non-allowlistable finding.
+_PLUGIN_NOTE_RENDERINGS = {
+    "folder-shadowed-by-manifest": (
+        'Default {component}/ folder is ignored because the manifest sets "{component}"'
+    ),
+}
+
+
+def _compile_note_renderings() -> dict[str, re.Pattern[str]]:
+    out: dict[str, re.Pattern[str]] = {}
+    for kind, template in _PLUGIN_NOTE_RENDERINGS.items():
+        pattern = re.escape(" ".join(template.split()).casefold())
+        placeholder = re.escape("{component}")
+        pattern = pattern.replace(placeholder, r"(?P<c>[a-z0-9_.-]+)", 1)
+        pattern = pattern.replace(placeholder, r"(?P=c)")
+        out[kind] = re.compile(pattern)
+    return out
+
+
+_PLUGIN_NOTE_PATTERNS = _compile_note_renderings()
+
+
+def _parse_known_note(text: Any) -> tuple[str, str] | None:
+    """(type, component) when `text` is exactly a known Claude rendering, else None."""
+    if not isinstance(text, str):
+        return None
+    normalized = " ".join(text.split()).casefold()
+    for kind, pattern in _PLUGIN_NOTE_PATTERNS.items():
+        match = pattern.fullmatch(normalized)
+        if match:
+            return kind, match.group("c")
+    return None
+
+
+def _plugin_show(value: Any, limit: int = 120) -> str:
+    """Harness-supplied text, made safe to print: credentials redacted, then truncated."""
+    return _redact_url_credentials(str(value))[:limit]
+
+
+def _plugin_findings(
+    harness: str, data: Any
+) -> tuple[set[str], list[dict[str, str]], str | None]:
+    """Installed plugin ids, one finding per load note or error, and a shape failure if any.
+
+    A zero-exit listing that is not a list (or an object with an `installed` list), or a row
+    without a usable id, is a shape failure, never an empty inventory: a clean verdict must
+    come from a recognised payload.
+    """
+    findings: list[dict[str, str]] = []
+    if isinstance(data, dict):
+        # Listing-level diagnostics have no plugin row to attribute to; never drop them.
+        for key in _PLUGIN_PROBLEM_KEYS:
+            if data.get(key):
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": "(listing)",
+                        "type": "unknown",
+                        "component": "-",
+                        "text": _plugin_show(f"{key}: {json.dumps(data[key])}", 200),
+                    }
+                )
+        for key in ("noteDetails", *_PLUGIN_TYPED_KEYS):
+            if data.get(key):
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": "(listing)",
+                        "type": "unknown",
+                        "component": "-",
+                        "text": f"{key}: listing-level diagnostics present",
+                    }
+                )
+        data = data.get("installed")
+    if not isinstance(data, list):
+        return set(), [], f"unrecognised {harness} plugin listing shape"
+    installed: set[str] = set()
+    for item in data:
+        raw_id = (
+            item.get("id") or item.get("pluginId") or item.get("name")
+            if isinstance(item, dict)
+            else None
+        )
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            return (
+                set(),
+                [],
+                f"unrecognised {harness} plugin listing entry: ({type(item).__name__}, payload not echoed)",
+            )
+        name = raw_id
+        installed.add(name)
+        typed_count = {"noteDetails": 0, "errorDetails": 0}
+        typed_by_key: dict[str, list[dict[str, Any]]] = {}
+        for key in ("noteDetails", *_PLUGIN_TYPED_KEYS):
+            details = item.get(key)
+            typed = (
+                [d for d in details if isinstance(d, dict)]
+                if isinstance(details, list)
+                else []
+            )
+            typed_count[key] = len(typed)
+            typed_by_key[key] = typed
+            malformed = details not in (None, []) and (
+                not isinstance(details, list) or len(typed) != len(details)
+            )
+            if malformed:
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": name,
+                        "type": "unknown",
+                        "component": "-",
+                        "text": f"{key}: unrecognised shape ({type(details).__name__}, payload not echoed)",
+                    }
+                )
+            for detail in typed:
+                kind = str(detail.get("type") or "unknown")
+                component = str(detail.get("component") or "(none)")
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": name,
+                        "type": kind,
+                        "component": component,
+                        "text": _plugin_show(f"{component}: {kind}"),
+                    }
+                )
+        # A text note is deduped against a typed detail only when it is a verified rendering of
+        # it; a verified rendering with no typed twin becomes the same typed finding, so one
+        # allowlist entry covers both forms. Every other text stays an untyped finding.
+        for key in _PLUGIN_PROBLEM_KEYS:
+            value = item.get(key)
+            if key == "notes" and isinstance(value, list):
+                pending = [
+                    (
+                        str(d.get("type") or "unknown"),
+                        str(d.get("component") or "(none)").casefold(),
+                    )
+                    for d in typed_by_key.get("noteDetails", [])
+                ]
+                leftover = []
+                for text in value:
+                    parsed = _parse_known_note(text)
+                    if parsed and parsed in pending:
+                        pending.remove(parsed)
+                    elif parsed:
+                        findings.append(
+                            {
+                                "harness": harness,
+                                "plugin": name,
+                                "type": parsed[0],
+                                "component": parsed[1],
+                                "text": _plugin_show(f"{parsed[1]}: {parsed[0]}"),
+                            }
+                        )
+                    else:
+                        leftover.append(text)
+                value = leftover
+            if value:
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": name,
+                        "type": "unknown",
+                        "component": "-",
+                        "text": _plugin_show(f"{key}: {json.dumps(value)}", 200),
+                    }
+                )
+    return installed, findings, None
+
+
+def _plugin_harness_bin(repo_root: Path) -> Callable[[str], str | None]:
+    """Resolve a harness CLI the way reviewer-plugins does: native Claude first, dead shims out."""
+    try:
+        lib = _load_reviewer_plugins_lib(repo_root)
+        resolver = lib._bin
+        home = Path.home()
+        return lambda name: resolver(name, home)
+    except ImportError, AttributeError, OSError, SyntaxError:
+        return shutil.which
+
+
+def check_plugin_load_health(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Live: fail on any harness plugin load note or error not covered by the allowlist.
+
+    Returns (errors, warnings, ok message). Allowlisted notes are warnings; allowlist entries
+    whose note vanished are reported stale (an error when the plugin is still installed, since
+    the exception no longer applies; a warning when the plugin is not installed on this host).
+    """
+    errors, allowed = check_plugin_load_allowlist(repo_root)
+    if errors:
+        # An invalid allowlist never excuses anything and its values are never printed.
+        allowed = []
+    if _live_host_skipped():
+        return errors, [], _skip_reason("live plugin load state not probed")
+    probes = {
+        "claude": ["claude", "plugin", "list", "--json"],
+        "codex": ["codex", "plugin", "list", "--json"],
+        "agy": ["agy", "plugin", "list", "--json"],
+    }
+    resolve = which or _plugin_harness_bin(repo_root)
+    warnings: list[str] = []
+    seen_keys: set[tuple[str, str, str, str]] = set()
+    installed_by: dict[str, set[str]] = {}
+    probed: list[str] = []
+    skipped: list[str] = []
+    for harness, argv in probes.items():
+        binary = resolve(argv[0])
+        if not binary:
+            skipped.append(harness)
+            continue
+        data, failure, caveat = _plugin_json([binary, *argv[1:]], runner)
+        if caveat:
+            warnings.append(f"plugin-load-health: WARN {harness}: {caveat}")
+        if failure:
+            # Only Claude exposes load notes; a slow codex/agy catalog refresh must not
+            # block commits, so its timeout is a visible WARN rather than a failure.
+            if harness != "claude" and failure.endswith("timed out (unverified)"):
+                warnings.append(f"plugin-load-health: WARN {harness}: {failure}")
+            else:
+                errors.append(f"plugin-load-health: {harness}: {failure}")
+            continue
+        installed, findings, shape = _plugin_findings(harness, data)
+        if shape:
+            errors.append(f"plugin-load-health: {harness}: {shape}")
+            continue
+        probed.append(harness)
+        installed_by[harness] = installed
+        for finding in findings:
+            key = (harness, finding["plugin"], finding["type"], finding["component"])
+            entry = next(
+                (
+                    e
+                    for e in allowed
+                    if (e["harness"], e["plugin"], e["type"], e["component"]) == key
+                ),
+                None,
+            )
+            if entry:
+                seen_keys.add(key)
+                warnings.append(
+                    f"plugin-load-health: WARN {harness} {_plugin_show(finding['plugin'])} "
+                    f"{_plugin_show(finding['text'], 200)} (allowlisted: {entry['upstream']})"
+                )
+            else:
+                errors.append(
+                    f"plugin-load-health: {harness} plugin {_plugin_show(finding['plugin'])} "
+                    f"reports {_plugin_show(finding['text'], 200)}. Fix the plugin, or record "
+                    f"an upstream-backed entry "
+                    f"in {_PLUGIN_ALLOWLIST_PATH}"
+                )
+    for entry in allowed:
+        key = (entry["harness"], entry["plugin"], entry["type"], entry["component"])
+        if key in seen_keys or entry["harness"] not in probed:
+            continue
+        # A shared allowlist outlives staggered upgrades, so staleness warns and never blocks.
+        reason = (
+            "the note no longer appears; remove the entry once every host has upgraded"
+            if entry["plugin"] in installed_by.get(entry["harness"], set())
+            else "plugin is not installed on this host"
+        )
+        warnings.append(
+            f"plugin-load-health: WARN stale allowlist entry {key}: {reason}"
+        )
+    if not probed:
+        return (
+            errors,
+            warnings,
+            "SKIP: no plugin harness CLI (claude, codex, agy) on PATH",
+        )
+    if "claude" in skipped:
+        warnings.append(
+            "plugin-load-health: WARN claude not on PATH; the harness with load-note data was not probed"
+        )
+    note = f"; skipped (not on PATH): {', '.join(skipped)}" if skipped else ""
+    if "claude" in probed:
+        # `claude plugin list --json` omits orphaned-marketplace diagnostics; say so explicitly.
+        note += "; claude diagnostics without a listing row (orphaned marketplaces) are not covered"
+    return (
+        errors,
+        warnings,
+        f"no unallowlisted plugin load notes in {', '.join(probed)}{note}",
+    )
+
+
 # A pin in the main checkout has no legitimate long life: every plan lives in a `worktree:new`
 # worktree, and the pinned plan is injected into every prompt run from the main checkout. Same-day
 # PR cycles are normal here, so 2 days of silence means the task ended or was abandoned; it is
@@ -6717,6 +7137,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("skills-6harness-parity")
     sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
+    sub.add_parser("plugin-load-health")
 
     args = parser.parse_args(argv)
     repo_root = Path.cwd().resolve()
@@ -6887,6 +7308,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agy-rc-health":
         errs, msg = check_agy_rc_health(repo_root, strict_host=args.strict_host)
         return _report("agy-rc-health", errs, msg)
+    if args.cmd == "plugin-load-health":
+        errs, warns, msg = check_plugin_load_health(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("plugin-load-health", errs, msg)
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)
