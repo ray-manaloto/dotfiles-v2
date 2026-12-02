@@ -19,7 +19,7 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 | Project checkout | `/project`, volume `proj-<repo>-project`, cloned inside the guest | - |
 | Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale}` | `dotfiles-v2-*` |
 | Lock | `~/.local/state/dotfiles-v2/project-locks/proj-<repo>` on pc while `up` or `down` runs | - |
-| Secrets | `agents:register proj-<repo> owner/repo` → `/run/agent-secrets` (read-only) | `agents:register dotfiles-v2 ...` |
+| Secrets | `agents:register proj-<repo> ray-manaloto/<repo>` → `/run/agent-secrets` (read-only) | `agents:register dotfiles-v2 ...` |
 | GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
 | Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
 
@@ -29,7 +29,7 @@ volume is empty; an existing checkout is never reset, because agents' work lives
 
 Unattended jobs (`container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
 `dotfiles-v2` container, so they never recreate or change a project guest. Re-run
-`container:up --project owner/repo` by hand to move a guest to a newer dotfiles-v2 commit; it keeps the
+`container:up --project ray-manaloto/<repo>` by hand to move a guest to a newer dotfiles-v2 commit; it keeps the
 volumes and recreates the container only when its image or runtime settings changed. The fleet
 registry declares `proj-*` containers and volumes, so `host:reclaim` leaves them alone.
 
@@ -51,8 +51,8 @@ registry declares `proj-*` containers and volumes, so `host:reclaim` leaves them
 From the Mac host (or any machine with the repo and Docker over SSH to pc):
 
 ```sh
-mise run container:shell --project owner/repo            # interactive login shell in /project
-mise run container:shell --project owner/repo 'gh pr list'
+mise run container:shell --project ray-manaloto/agent-pipelines            # interactive login shell in /project
+mise run container:shell --project ray-manaloto/agent-pipelines 'gh pr list'
 ```
 
 That is `docker exec -it proj-<repo> bash -lc 'cd /project && exec bash -il'` on pc. Over Tailscale SSH,
@@ -70,15 +70,15 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
 1. **Toolchain certification and shipkit acceptance.** From the Mac host, with a shipkit checkout:
 
    ```sh
-   mise run cpp:cert --target pc --container proj-<repo> --shipkit ~/dev/github/ray-manaloto/shipkit
+   mise run cpp:cert --target pc --container proj-agent-pipelines --shipkit ~/dev/github/ray-manaloto/shipkit
    ```
 
    It runs the cpp-cert probes in the running guest, then the shipkit C++26 preset build and ctest.
 
-2. **Reflection (clang-p2996):** `mise run container:shell --project ray-manaloto/<repo> 'mise -C /workspace run cpp:reflection'`.
+2. **Reflection (clang-p2996):** `mise run container:shell --project ray-manaloto/agent-pipelines 'mise -C /workspace run cpp:reflection'`.
 
 3. **The project's own checks** in `/project`:
-   `mise run container:shell --project ray-manaloto/<repo> 'hk check --all && mise doctor project'`.
+   `mise run container:shell --project ray-manaloto/agent-pipelines 'hk check --all && mise doctor project'`.
 
 4. **An agent builds and tests it.** A headless Claude on subscription auth (never `--bare`) in a git
    throwaway git worktree of `/project` (a fresh path each attempt, removed afterwards). The step passes
@@ -86,7 +86,7 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
    agent says:
 
    ```sh
-   mise run container:shell --project ray-manaloto/<repo> 'wt="$(mktemp -u /build/wt-ready.XXXXXX)" && git worktree add -q "$wt" HEAD && rc=0 && (cd "$wt" && claude -p --model haiku --effort low --no-session-persistence --output-format text "Configure and build this C++26 project with its CMake presets, then run its tests with: ctest --output-junit $wt/readiness-ctest.xml (plus the preset or --test-dir you used). Report PASS or FAIL with the failing step." </dev/null && grep -Eq "tests=\"[1-9][0-9]*\"" "$wt/readiness-ctest.xml" && ! grep -Eq "(failures|errors)=\"[1-9]" "$wt/readiness-ctest.xml") || rc=$?; git worktree remove --force "$wt"; exit "$rc"'
+   mise run container:shell --project ray-manaloto/agent-pipelines 'wt="$(mktemp -u /build/wt-ready.XXXXXX)" && git worktree add -q "$wt" HEAD && rc=0 && (cd "$wt" && claude -p --model haiku --effort low --no-session-persistence --output-format text "Configure and build this C++26 project with its CMake presets, then run its tests with: ctest --output-junit $wt/readiness-ctest.xml (plus the preset or --test-dir you used). Report PASS or FAIL with the failing step." </dev/null && grep -Eq "tests=\"[1-9][0-9]*\"" "$wt/readiness-ctest.xml" && ! grep -Eq "(failures|errors)=\"[1-9]" "$wt/readiness-ctest.xml") || rc=$?; git worktree remove --force "$wt"; exit "$rc"'
    ```
 
 A guest that fails any step is not ready for agents; fix the project or the environment in dotfiles-v2.
@@ -106,14 +106,14 @@ Agent steps:
 
 1. Add `[leases.gh-<repo>]` (and its `.permissions` table) to `unix/home/.config/fnox/agents.toml`
    and ship it, then `mise run pc:sync` so pc's copy has it.
-2. `mise run container:up --project owner/repo`.
-3. Enter with `mise run container:shell --project owner/repo`.
+2. `mise run container:up --project ray-manaloto/agent-pipelines`.
+3. Enter with `mise run container:shell --project ray-manaloto/agent-pipelines`.
 
 ## Removing a project guest
 
 ```sh
-mise run container:down --project ray-manaloto/<repo> --yes            # container and token folder
-mise run container:down --project ray-manaloto/<repo> --volumes --yes  # also /workspace, /project, agent state and Tailscale identity
+mise run container:down --project ray-manaloto/agent-pipelines --yes            # container and token folder
+mise run container:down --project ray-manaloto/agent-pipelines --volumes --yes  # also /workspace, /project, agent state and Tailscale identity
 ```
 
 `container:up` labels the container and each volume it creates `io.dotfiles-v2.project=<owner/repo>`

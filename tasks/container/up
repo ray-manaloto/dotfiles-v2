@@ -9,7 +9,7 @@
 #USAGE flag "--codex-state-backed-up" help="Allow replacing a legacy container after backing up or checking its Codex state"
 #USAGE flag "--cuda" help="Include the pinned CUDA 12.9 OpenMP tools and GPU 0 on pc (also with --target all)"
 #USAGE flag "--no-cuda" help="Return the pc container to the standard image without GPU access"
-#USAGE flag "--project <owner/repo>" help="Bring up the project guest proj-<repo> on pc for this repository instead of the dotfiles-v2 container (docs/project-containers.md)"
+#USAGE flag "--project <ray-manaloto/repo>" help="Bring up the project guest proj-<repo> on pc for this repository instead of the dotfiles-v2 container (docs/project-containers.md)"
 set -euo pipefail
 
 target="${usage_target:-pc}"
@@ -57,6 +57,10 @@ tag="${usage_tag:-}"
 if [[ -z ${tag} ]]; then
 	tag="dotfiles-v2:dev"
 	[[ -z ${project_repo} ]] || tag="dotfiles-v2:${name}"
+elif [[ -n ${project_repo} && ${tag} != "dotfiles-v2:${name}" && ${tag} != "dotfiles-v2:${name}-"* ]]; then
+	# A project build never retags dotfiles-v2:dev or another project's image.
+	echo "container:up: --tag for ${project_repo} must be dotfiles-v2:${name} or dotfiles-v2:${name}-<suffix>, got '${tag}'" >&2
+	exit 1
 fi
 root="$(git rev-parse --show-toplevel)"
 seccomp_profile="${root}/docker/ubuntu/seccomp.json"
@@ -143,7 +147,8 @@ mint_tailscale_authkey() {
 # default caps only) so the two sets match. Idempotent; a no-op when the runtime adds no extra groups.
 ensure_runtime_supplementary_groups() {
 	local -a dcmd=("$@")
-	"${dcmd[@]}" exec -i -u 0 "${name}" /bin/bash -euo pipefail -s <<'EOF'
+	# As root with a system-only PATH: the image PATH starts with folders dev can write.
+	"${dcmd[@]}" exec -i -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${name}" /bin/bash -euo pipefail -s <<'EOF'
 want="$(id -G dev | tr ' ' '\n' | sort -u)"
 for gid in $(awk '/^Groups:/ { for (i = 2; i <= NF; i++) print $i }' /proc/1/status | sort -u); do
 	grep -qx "${gid}" <<<"${want}" && continue
@@ -298,13 +303,15 @@ release_project_lock() {
 
 # Clone or update the guest's dotfiles-v2 checkout in its workspace volume from a throwaway container of
 # the new image (no secrets, no other mounts), pinned to the verified commit like the host checkout.
+# Mode `check` runs only the safety checks (local edits, local commits) and changes nothing but git's fetch
+# state, so it can run before the old guest is removed; mode `apply` checks again and moves the checkout.
 sync_project_workspace() {
-	local image="$1"
-	shift
+	local mode="$1" image="$2"
+	shift 2
 	local -a run=("$@" run --rm --init -e container=docker --ipc private --security-opt "seccomp=${seccomp_profile}" -v "${name}-workspace:/workspace")
 	# The new volume mounts root-owned: hand only its top folder to dev, as root with a system PATH.
 	# shellcheck disable=SC2016
-	"${run[@]}" -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${image}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
+	[[ ${mode} == check ]] || "${run[@]}" -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${image}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
 	# shellcheck disable=SC2016
 	"${run[@]}" "${image}" /bin/bash -euo pipefail -c '
 		g() { git -c core.hooksPath=/dev/null "$@"; }
@@ -332,7 +339,10 @@ sync_project_workspace() {
 					fi
 				done
 			fi
+			[ "$5" = check ] && exit 0
 			g -C /workspace checkout -q -B "$2" "$target"
+		elif [ "$5" = check ]; then
+			exit 0
 		elif [ -n "$(ls -A /workspace)" ]; then
 			echo "container:up: /workspace volume is not empty and not a checkout" >&2
 			exit 1
@@ -340,7 +350,7 @@ sync_project_workspace() {
 			g clone -q -b "$2" "$1" /workspace
 		fi
 		[ -z "$3" ] || g -C /workspace checkout -q -B "$2" "$3"
-	' bash "${repo_url}" "${ref}" "${workspace_sha}" "${usage_allow_drift:-false}" </dev/null
+	' bash "${repo_url}" "${ref}" "${workspace_sha}" "${usage_allow_drift:-false}" "${mode}" </dev/null
 }
 
 ensure_project_volumes() {
@@ -612,11 +622,15 @@ up_pc() {
 	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		if [[ -n ${project_repo} ]]; then
+			# Refuse local edits or commits while the old guest still runs, so the operator can enter it.
+			sync_project_workspace check "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		fi
 		remove_container_for_recreate "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		if [[ -n ${project_repo} ]]; then
 			# Only now, with the old guest removed, does its workspace move to the new commit; a failure
 			# here leaves no guest running against a mismatched image and checkout.
-			sync_project_workspace "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+			sync_project_workspace apply "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		fi
 		DOCKER_HOST="ssh://${host}" docker run -d \
 			--init \
@@ -642,7 +656,7 @@ up_pc() {
 			"${want_image}" >/dev/null
 	else
 		if [[ -n ${project_repo} ]]; then
-			sync_project_workspace "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+			sync_project_workspace apply "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		fi
 		start_existing_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 	fi

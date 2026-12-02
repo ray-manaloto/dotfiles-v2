@@ -551,3 +551,15 @@ case "$*" in *agent-secrets/proj-r/repo*) printf 'ray-manaloto/other\\n' ;; esac
     assert res.returncode == 1
     assert "registration left in place" in res.stderr
     assert "--unregister" not in ssh_log.read_text(encoding="utf-8")
+
+
+def test_every_root_exec_in_container_up_uses_a_system_path() -> None:
+    """Root must never resolve binaries through the image PATH, whose first folders dev can write."""
+    lines = [
+        line
+        for line in CONTAINER_UP.read_text(encoding="utf-8").splitlines()
+        if " -u 0 " in line
+    ]
+    assert lines
+    for line in lines:
+        assert "-u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin " in line, line

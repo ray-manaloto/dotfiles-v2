@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Remove a project guest (proj-<repo>) from pc: its container, secrets registration and, with --volumes, its data volumes"
-#USAGE flag "--project <owner/repo>" required=#true help="Repository whose project guest to remove (never the dotfiles-v2 container)"
+#USAGE flag "--project <ray-manaloto/repo>" required=#true help="Repository whose project guest to remove (never the dotfiles-v2 container)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
 #USAGE flag "--volumes" help="Also delete the guest's labelled volumes (its /workspace and /project checkouts, agent state and Tailscale identity)"
 #USAGE flag "--yes" help="Required: confirm the removal"
@@ -15,6 +15,10 @@ if [[ ! ${project} =~ ^ray-manaloto/[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
 	exit 1
 fi
 project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
+if [[ ${project} == ray-manaloto/dotfiles-v2 ]]; then
+	echo "container:down: the dotfiles-v2 container is never a target" >&2
+	exit 1
+fi
 name="proj-${project#*/}"
 if [[ ${usage_yes:-false} != true ]]; then
 	echo "container:down: would remove ${name} on ${host}$([[ ${usage_volumes:-false} == true ]] && printf ' with its volumes'); pass --yes" >&2
