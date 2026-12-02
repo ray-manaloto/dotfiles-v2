@@ -38,3 +38,11 @@ cron = { schedule = "0 */5 * * * *", retrigger = "finish" }
 run = "test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || mise -C ~/dev/github/ray-manaloto/dotfiles-v2 run sync:watch --scheduled --fallback"
 mise = true
 cron = { schedule = "0 23 */2 * * *", retrigger = "finish" }
+
+# Daily harness upgrade at 03:47 on the Mac host and the VM (pc uses the systemd timer in config.pc.toml): announces new
+# upstream releases as `dev.dotfiles-v2.release.detected` (Mac host only) and upgrades claude, codex, opencode and agy to latest.
+# See docs/harness-upgrades.md.
+[daemons.harness-upgrade]
+run = "mise -C ~ run bootstrap:upgrade --scheduled"
+mise = true
+cron = { schedule = "0 47 3 * * *", retrigger = "finish" }
