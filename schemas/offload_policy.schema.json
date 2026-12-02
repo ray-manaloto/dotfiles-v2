@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/offload_policy.schema.json",
+  "title": "OffloadPolicy",
+  "description": "Declarative cold-data offload policy for Mac and pc Google Drive archive transfers via rclone.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "age_recipient", "remote_name", "remote_root", "limits", "rules"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "age_recipient": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Default age public recipient key used when a rule encrypts archives."
+    },
+    "remote_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Logical rclone remote section name written into the ephemeral run config."
+    },
+    "remote_root": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Dedicated Google Drive folder root under My Drive."
+    },
+    "limits": {
+      "$ref": "#/$defs/OffloadLimits"
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/OffloadRule"
+      }
+    }
+  },
+  "$defs": {
+    "OffloadHost": {
+      "type": "string",
+      "description": "Fleet host allowed to execute offload rules: bare-metal Mac host or pc.",
+      "enum": ["mac", "pc"]
+    },
+    "OffloadMode": {
+      "type": "string",
+      "description": "copy keeps local files; offload unlinks aged verified local files after manifest logging.",
+      "enum": ["copy", "offload"]
+    },
+    "OffloadEncryption": {
+      "type": "string",
+      "description": "age encrypts files before upload; none uploads plaintext files directly.",
+      "enum": ["age", "none"]
+    },
+    "OffloadLimits": {
+      "type": "object",
+      "description": "Transfer pacing and Google One pooled quota thresholds.",
+      "additionalProperties": false,
+      "required": [
+        "max_transfer",
+        "tps_limit",
+        "drive_chunk_size",
+        "quota_warn_percent",
+        "quota_fail_percent"
+      ],
+      "properties": {
+        "max_transfer": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Per-run rclone --max-transfer soft ceiling (e.g. 700G under Drive's 750 GiB/day cap)."
+        },
+        "tps_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "rclone --tpslimit HTTP transactions per second."
+        },
+        "tps_burst": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10,
+          "description": "rclone --tpslimit-burst token bucket burst."
+        },
+        "drive_chunk_size": {
+          "type": "string",
+          "minLength": 1,
+          "description": "rclone --drive-chunk-size multipart upload chunk size."
+        },
+        "quota_warn_percent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Pooled Google One usage percentage triggering WARN."
+        },
+        "quota_fail_percent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Pooled Google One usage percentage triggering FAIL."
+        }
+      }
+    },
+    "OffloadRule": {
+      "type": "object",
+      "description": "One host-scoped cold archive copy or offload rule.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "host",
+        "source_dir",
+        "include_globs",
+        "min_age_days",
+        "remote_prefix",
+        "mode"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique rule identifier."
+        },
+        "host": {
+          "$ref": "#/$defs/OffloadHost"
+        },
+        "source_dir": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?![/~])(?!.*(^|/)\\.\\.(/|$)).+$",
+          "description": "Home-relative directory path containing candidate archives (no ~ prefix, leading /, or ..)."
+        },
+        "include_globs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "Filename fnmatch globs included by this rule."
+        },
+        "exclude_globs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "description": "Filename fnmatch globs excluded by this rule."
+        },
+        "min_age_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Minimum file mtime age in days before an offload rule may delete the local file."
+        },
+        "remote_prefix": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative subdirectory under remote_root on Google Drive."
+        },
+        "mode": {
+          "$ref": "#/$defs/OffloadMode"
+        },
+        "encryption": {
+          "$ref": "#/$defs/OffloadEncryption",
+          "default": "age"
+        }
+      }
+    }
+  }
+}

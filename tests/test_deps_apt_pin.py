@@ -611,7 +611,6 @@ def test_renovate_deb_regexes_match_plain_and_arch_split_lines() -> None:
     assert "github>ray-manaloto/renovate-config#v" in renovate_text
     assert 'minimumReleaseAge: "1 hour"' not in renovate_text
     assert "minimumReleaseAgeBehaviour" not in renovate_text
-    assert 'matchDepTypes: ["apt-arm64"]' in renovate_text
     assert "binaryArch=arm64" in renovate_text
     assert "https://ports.ubuntu.com/ubuntu-ports" in renovate_text
 

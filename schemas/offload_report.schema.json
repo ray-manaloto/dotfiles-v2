@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/offload_report.schema.json",
+  "title": "OffloadReportResponse",
+  "$ref": "#/$defs/OffloadReportResponse",
+  "$defs": {
+    "OffloadCommand": {
+      "type": "string",
+      "description": "Offload subcommand that produced this report.",
+      "enum": ["run", "verify", "quota"]
+    },
+    "OffloadActionStatus": {
+      "type": "string",
+      "description": "Outcome of one archive action or verification.",
+      "enum": ["planned", "uploaded", "verified", "deleted", "skipped", "failed"]
+    },
+    "OffloadQuotaLevel": {
+      "type": "string",
+      "description": "Google One pooled quota level against policy thresholds.",
+      "enum": ["ok", "warn", "fail"]
+    },
+    "OffloadErrorCode": {
+      "type": "string",
+      "description": "Closed domain error codes for offload:run, offload:verify, and offload:quota.",
+      "enum": [
+        "ERR_UNKNOWN",
+        "ERR_INVALID_INPUT",
+        "ERR_POLICY_INVALID",
+        "ERR_HOST_UNSUPPORTED",
+        "ERR_HOST_PROBE_FAILED",
+        "ERR_CREDENTIALS_MISSING",
+        "ERR_CREDENTIALS_INVALID",
+        "ERR_LOCK_BUSY",
+        "ERR_ENCRYPT_FAILED",
+        "ERR_UPLOAD_FAILED",
+        "ERR_VERIFY_FAILED",
+        "ERR_CHECKSUM_MISMATCH",
+        "ERR_TOCTOU_CHANGED",
+        "ERR_MANIFEST_FAILED",
+        "ERR_DELETE_FAILED",
+        "ERR_QUOTA_FAILED",
+        "ERR_COMMAND_FAILED"
+      ]
+    },
+    "OffloadErrorEntry": {
+      "type": "object",
+      "description": "Typed offload domain error entry.",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/OffloadErrorCode"
+        },
+        "message": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "detail": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "default": null
+        }
+      }
+    },
+    "OffloadFileAction": {
+      "type": "object",
+      "description": "Per-file plan, upload, verification, or offload delete result.",
+      "additionalProperties": false,
+      "required": ["rule_id", "source_path", "remote_path", "bytes", "encryption", "status"],
+      "properties": {
+        "rule_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remote_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "remote_sha256": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "encryption": {
+          "$ref": "offload_policy.schema.json#/$defs/OffloadEncryption"
+        },
+        "status": {
+          "$ref": "#/$defs/OffloadActionStatus"
+        },
+        "note": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        }
+      }
+    },
+    "OffloadQuota": {
+      "type": "object",
+      "description": "Google One pooled quota reading from rclone about --json.",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "drive_used",
+        "trashed",
+        "other",
+        "pooled_used",
+        "free",
+        "used_percent",
+        "level"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "drive_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trashed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pooled_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "free": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "used_percent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "level": {
+          "$ref": "#/$defs/OffloadQuotaLevel"
+        },
+        "cached": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "OffloadManifestRecord": {
+      "type": "object",
+      "description": "Append-only JSONL record written before unlinking a verified aged local archive.",
+      "additionalProperties": false,
+      "required": [
+        "rule_id",
+        "host",
+        "source_path",
+        "remote_path",
+        "bytes",
+        "plaintext_sha256",
+        "remote_sha256",
+        "encryption",
+        "verified_at",
+        "timestamp",
+        "timestamp_unix_ns"
+      ],
+      "properties": {
+        "rule_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "$ref": "offload_policy.schema.json#/$defs/OffloadHost"
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remote_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "plaintext_sha256": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remote_sha256": {
+          "type": "string",
+          "minLength": 1
+        },
+        "encryption": {
+          "$ref": "offload_policy.schema.json#/$defs/OffloadEncryption"
+        },
+        "verified_at": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        }
+      }
+    },
+    "OffloadReportResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "apply",
+        "actions",
+        "timestamp",
+        "timestamp_unix_ns",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/OffloadCommand"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "$ref": "offload_policy.schema.json#/$defs/OffloadHost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "apply": {
+          "type": "boolean"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OffloadFileAction"
+          }
+        },
+        "quota": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OffloadQuota"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OffloadErrorEntry"
+          }
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "common/envelope.schema.json#/$defs/ReturnEntry"
+          }
+        }
+      }
+    }
+  }
+}

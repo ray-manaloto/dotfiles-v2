@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Sync main to every environment now (on demand): the same coalesced, CI-gated background run the push trigger starts"
+# One-liner for the owner: `mise run sync:now`. Follow it with `mise run sync:all --status`.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+exec python3 -I -B "${root}/tasks/py/sync_watch.py" --root "${root}" --force

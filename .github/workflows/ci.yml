@@ -18,16 +18,81 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A push to main never cancels or replaces another push: the path gate classifies each push
+  # alone, so a skipped docs-only run must not supersede an unverified code push.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
+  # Path gate: docs-only changes skip the heavy jobs and non-image changes skip the image build.
+  # Skipped jobs report as skipped, which satisfies the required checks. Anything uncertain
+  # (merge_group, workflow_dispatch, no base, git failure) runs everything.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      image: ${{ steps.classify.outputs.image }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+
+          write_fail_open() {
+            local msg="$1"
+            printf 'docs_only=false\nimage=true\nreason=%s\n' "${msg}"
+            if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+              printf 'docs_only=false\nimage=true\nreason=%s\n' "${msg}" >> "${GITHUB_OUTPUT}"
+            fi
+            exit 0
+          }
+
+          if [[ "${EVENT_NAME}" != "pull_request" && "${EVENT_NAME}" != "push" ]] || [[ -z "${BASE_SHA//0/}" ]]; then
+            write_fail_open "event or missing base: running everything"
+          fi
+
+          # Stacked PRs (base wt/*) always run everything: pr:finish accepts only passing checks there.
+          if [[ "${EVENT_NAME}" == "pull_request" && "${BASE_REF:-}" != "main" ]]; then
+            write_fail_open "non-main base: running everything"
+          fi
+
+          if ! meta_diff="$(git --literal-pathspecs diff --name-only --no-renames "${BASE_SHA}" HEAD -- .github/workflows/ci.yml tasks/py/ci_changes.py)"; then
+            write_fail_open "git diff failed: running everything"
+          fi
+          if [[ -n "${meta_diff}" ]]; then
+            write_fail_open "classifier or workflow changed: running everything"
+          fi
+
+          tmp_script="$(mktemp)"
+          trap 'rm -f "${tmp_script:-}"' EXIT
+          if ! git show "${BASE_SHA}:tasks/py/ci_changes.py" > "${tmp_script}"; then
+            write_fail_open "classifier missing on base: running everything"
+          fi
+
+          python3 -I -B "${tmp_script}" --event "${EVENT_NAME}" --base "${BASE_SHA}"
+
   lint-and-test:
     name: Lint, Gates, and Tests
+    needs: [changes]
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -51,7 +116,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78  # v5.3.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
           version: 2026.12.0
           cache: false
@@ -100,6 +165,8 @@ jobs:
 
   bootstrap-convergence:
     name: Bootstrap Convergence
+    needs: [changes]
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -113,7 +180,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78  # v5.3.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
           version: 2026.12.0
           cache: false
@@ -148,6 +215,8 @@ jobs:
 
   image-build:
     name: Image Build (${{ matrix.platform }})
+    needs: [changes]
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -185,6 +254,8 @@ jobs:
 
   compose-config:
     name: Compose Config
+    needs: [changes]
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -209,16 +280,22 @@ jobs:
   image-build-gate:
     name: Image Build
     if: ${{ always() }}
-    needs: [image-build, compose-config]
+    needs: [changes, image-build, compose-config]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Require every image build and compose check to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          CHANGES: ${{ needs.changes.result }}
+          IMAGE: ${{ needs.changes.outputs.image }}
+          BUILD: ${{ needs.image-build.result }}
+          COMPOSE: ${{ needs.compose-config.result }}
         run: |
-          echo "results: ${RESULTS}"
-          for r in ${RESULTS}; do
+          echo "changes=${CHANGES} image=${IMAGE} build=${BUILD} compose=${COMPOSE}"
+          [[ "${CHANGES}" == "success" ]] || exit 1
+          for r in "${BUILD}" "${COMPOSE}"; do
+            # A skip passes only when the classifier explicitly said image=false.
+            if [[ "${r}" == "skipped" && "${IMAGE}" == "false" ]]; then continue; fi
             [[ "${r}" == "success" ]] || exit 1
           done

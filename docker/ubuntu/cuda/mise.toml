@@ -1,0 +1,15 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+# CUDA 12.9.1 redistributables for the LLVM 21-based p2996 OpenMP linker.
+# NVIDIA's redistrib_12.9.1.json supplies the component versions and digests.
+
+[tools."http:cuda-nvcc"]
+version = "12.9.86"
+platforms.linux-x64.url = "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-{{ version }}-archive.tar.xz"
+checksum = "sha256:7a1a5b652e5ef85c82b721d10672fc9a2dbaab44e9bd3c65a69517bf53998c35"
+strip_components = 1
+
+[tools."http:cuda-cudart"]
+version = "12.9.79"
+platforms.linux-x64.url = "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-{{ version }}-archive.tar.xz"
+checksum = "sha256:1f6ad42d4f530b24bfa35894ccf6b7209d2354f59101fd62ec4a6192a184ce99"
+strip_components = 1

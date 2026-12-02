@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from deps_audit import harness_versions
 from dotfiles_py.generated.deps_audit_schema import (
     AuditCategoryStats,
     AuditItem,
@@ -36,13 +37,6 @@ logger = get_logger("deps_audit")
 
 _HTTP_TIMEOUT_S = 10
 _CMD_TIMEOUT_S = 15
-_STAGED_TOOLCHAIN_HOLDS = {
-    (
-        "unix/home/.config/mise/config.clang-p2996.toml",
-        "packslip:github.com/ray-manaloto/toolchains/clang-p2996",
-        "21.20261103.0",
-    ): "staged opt-in toolchain; awaiting public signed release and promotion",
-}
 
 
 def resolve_deps_audit_state_dir(override: Path | None = None) -> Path:
@@ -487,10 +481,8 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     if not offline:
         query_keys: list[tuple[str, bool]] = []
         seen_q: set[str] = set()
-        for key, ver, _scope, rel, pre in raw_entries:
+        for key, _ver, _scope, _rel, pre in raw_entries:
             if key.startswith(("apt:", "brew:", "brew-cask:")):
-                continue
-            if (rel, key, ver) in _STAGED_TOOLCHAIN_HOLDS:
                 continue
             if key not in seen_q:
                 seen_q.add(key)
@@ -522,11 +514,7 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
             pkg = key.split(":", 1)[1].split("[", 1)[0]
             rel_url = f"https://www.npmjs.com/package/{pkg}"
 
-        staged_hold = _STAGED_TOOLCHAIN_HOLDS.get((rel, key, cur_ver))
-        if staged_hold:
-            status = DepsAuditStatus.PINNED_HELD
-            note = staged_hold
-        elif key.startswith(("apt:", "brew:", "brew-cask:")):
+        if key.startswith(("apt:", "brew:", "brew-cask:")):
             status = DepsAuditStatus.PINNED_HELD
             note = "OS package manager pin (excluded from mise ls-remote)"
         elif offline:
@@ -880,7 +868,7 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     return items
 
 
-def _audit_native_harnesses() -> list[AuditItem]:
+def _audit_native_harnesses(*, offline: bool = False) -> list[AuditItem]:
     items: list[AuditItem] = []
     for bin_name, flag in (
         ("claude", "--version"),
@@ -911,6 +899,20 @@ def _audit_native_harnesses() -> list[AuditItem]:
                 note = f"{bin_name} {flag} failed: {exc}"
         else:
             note = f"{bin_name} not on PATH"
+        latest_ver: str | None = None
+        release_url: str | None = None
+        if ver and not offline and bin_name in harness_versions.HARNESSES:
+            latest = harness_versions.fetch_latest(bin_name)
+            if latest is None:
+                status = DepsAuditStatus.UNKNOWN
+                note = "upstream release lookup failed"
+            else:
+                latest_ver, release_url = latest
+                status = (
+                    DepsAuditStatus.OUTDATED
+                    if harness_versions.is_newer(latest_ver, ver)
+                    else DepsAuditStatus.CURRENT
+                )
         items.append(
             AuditItem(
                 name=bin_name,
@@ -918,9 +920,9 @@ def _audit_native_harnesses() -> list[AuditItem]:
                 file_path=exe or bin_name,
                 os_scope=["macos", "linux"],
                 current_version=ver,
-                latest_version=None,
+                latest_version=latest_ver,
                 status=status,
-                release_url=None,
+                release_url=release_url,
                 compare_url=None,
                 note=note,
             )
@@ -1154,7 +1156,7 @@ def audit_dependencies(
         ),
         (
             DepsAuditSourceKind.NATIVE_HARNESS,
-            _audit_native_harnesses,
+            lambda: _audit_native_harnesses(offline=offline),
         ),
         (
             DepsAuditSourceKind.KB_WORKSPACE,

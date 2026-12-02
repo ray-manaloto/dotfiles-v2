@@ -20,8 +20,8 @@ re-add a rule the preset covers; change the preset instead.
 
 ## Flow
 
-1. **Daily window.** `schedule` is `before 6am`; the app runs hourly, so each
-   update branch is created in that window and merged on a later run.
+1. **Any time.** `schedule` is `at any time` (it was `before 6am` UTC, which left PRs awaiting schedule, #376); the app runs hourly, so each
+   update branch is created as soon as it is eligible and merged on a later run.
 2. **PR and checks.** Every non-major update is a normal PR; CI runs on it as on
    any other PR. Majors, `hk` and `tailscale` wait for approval on the Dependency
    Dashboard (see Known behaviours), because required CI cannot catch what they
@@ -30,8 +30,8 @@ re-add a rule the preset covers; change the preset instead.
    this repo has `allow_auto_merge=false` and no branch protection, so
    GitHub-native auto-merge never fires. Renovate merges its own PR when every
    status check on the branch is green (`ignoreTests` is unset, so a red or
-   pending check blocks it). `lockFileMaintenance` follows the same schedule and
-   merge path.
+   pending check blocks it). `lockFileMaintenance` runs weekly (`before 6am on monday`, UTC) and
+   follows the same merge path.
 4. **Target sync.** Merging updates the repo only. Rolling the new pins onto the
    Day-1 targets (`pc`, `mac`, `vm`) is `env:converge` (planned, not shipped: no such task exists yet); until it lands,
    `container:up` / `container:sync` and `vm:up` / `vm:sync` apply them.
@@ -41,7 +41,7 @@ re-add a rule the preset covers; change the preset instead.
 | Surface | Manager |
 | --- | --- |
 | mise `[tools]` in `unix/home/.config/mise/config*.toml` | built-in `mise` |
-| `mise*.lock` | built-in `mise` (locked versions; `lockFileMaintenance` runs `mise lock`) |
+| `mise*.lock` | built-in `mise` (locked versions; its `lockFileMaintenance` is disabled, see below) |
 | `docker/**` base images with digests, compose files | built-in `dockerfile`, `docker-compose` |
 | GitHub Actions and runner images | built-in `github-actions` |
 | `pyproject.toml` / `uv.lock` | built-in `pep621` |
@@ -52,7 +52,7 @@ re-add a rule the preset covers; change the preset instead.
 
 ## Known behaviours
 
-- `before 6am` is UTC (no `timezone` is set). Merging is not time-limited
+- There is no schedule window and no `timezone`; `minimumReleaseAge` is the settling guard. Merging is not time-limited
   (`automergeSchedule` defaults to any time).
 - The `hk-config` commit pins in `hk.pkl` follow `main` of
   `ray-manaloto/hk-config`, not its releases; only the SHA is bumped, so the
@@ -69,6 +69,27 @@ re-add a rule the preset covers; change the preset instead.
   `hk-config` commit pins in `hk.pkl`, which track a mutable `main` tip, by a local rule
   because their git-refs package name is a URL) also wait for dashboard approval and
   never automerge. `lockFileMaintenance` age is `null` in the preset.
+- `github:kenn-io/agentsview` is held on the dashboard: the pc hub's AgentsView daemon
+  runs the long embedding build, so a new release waits for the owner's go-ahead.
+- `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`,
+  `tasks/hub/up` (`ollama_ver`) and `lib/pc_hub/config.py` (`OLLAMA_VERSION`), and
+  Renovate bumps only the first, so bump the other two on its branch.
+- mise `pypi:*` tools get their own PR and never automerge while
+  [renovatebot/renovate#47884](https://github.com/renovatebot/renovate/pull/47884) is
+  open: Renovate runs `mise lock` without `uv`, so mise skips the tool's uv dependency
+  graph (a warning, exit 0), prunes the old `locks/pypi-*` sidecar, and CI fails with
+  `pypi:<tool> has no uv dependency graph; run mise lock`. To land one, relock its
+  branch with `uv` on `PATH`:
+  `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global`,
+  then stage the new `locks/pypi-<tool>/<version>~*` directory. Mend-hosted Renovate
+  cannot run `postUpgradeTasks`, so this stays manual until #47884 ships.
+- mise `lockFileMaintenance` is disabled: its maintenance PR (#402) changed the
+  `locks/` sidecars while leaving `mise.lock`, which records their digests, untouched,
+  and `mise install --locked` failed with `digest mismatch`. Refresh sidecars with a
+  local `mise lock --global` instead. `pep621` maintenance of the root `uv.lock` stays on.
+- `rebaseWhen` is `conflicted`: Renovate rebases a branch only when it conflicts. The
+  default (`auto`) force-pushed each Renovate PR about 15 times in 6 hours, and every
+  push cancelled the in-flight CI run (`cancel-in-progress` in `ci.yml`).
 - `tailscale` is held on the dashboard while its release asset 404s on
   `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
 - `minimumReleaseAge` is `1 hour` (the preset, matching mise's global
@@ -102,13 +123,22 @@ re-add a rule the preset covers; change the preset instead.
 Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables below) — under
 `[bootstrap.packages]` in a `config.container*.toml` file.
 
-- LLVM 23 packages (`clang-23*`, `lld-23`, `llvm-23*`, `lldb-23`, `bolt-23`,
-  `libc++-23-dev`, `libfuzzer-23-dev`, `python3-lldb-23`, ...) resolve against
-  `apt.llvm.org` (SHA256 `InRelease`) under suite `llvm-toolchain-resolute-23`
-  (switch to `stonking` once `apt.llvm.org` publishes it) and update today as
-  one grouped `llvm-23` PR so lockstep `(= version)` dependencies bump together.
-  That suite is a daily snapshot (versions like `1:23.1.7~++2026...`), and old
-  pinned versions disappear from the index after snapshot rotation.
+- LLVM 23 (clang, clang-tidy, clang-format, clangd, lld, lldb, llvm-*, bolt, libc++,
+  compiler-rt, libomp) is not an apt pin any more. `apt.llvm.org` keeps only the
+  newest build of a suite, so exact pins expired in about a day and broke image
+  builds until the daily bump landed. The Dockerfile `llvm-tarball` stage installs
+  the official `llvmorg-<version>` release tarball to `/usr/lib/llvm-23`, verified
+  against a pinned sha256 per architecture (`LLVM_VER`, `LLVM_SHA256_AMD64`,
+  `LLVM_SHA256_ARM64` in
+  [`docker/ubuntu/Dockerfile`](../docker/ubuntu/Dockerfile); the sha256 is the
+  GitHub release asset digest). A release never disappears, so these pins do not
+  expire. Renovate opens a non-automerged PR when a new `23.x` release appears;
+  to land it, change the three `ARG`s together (the digests are on the release
+  asset page). A mismatched digest fails the image build. The pc-cuda-only
+  `offload-runtimes` stage reads the version, asset and sha256 from the
+  tarball provenance marker and also pins `LLVM_SRC_SHA256` (digest of the
+  matching `llvm-project-<version>.src.tar.xz` release asset): bump it in the
+  same PR, with a fourth digest from the same release page.
 - Ubuntu archive pins are skipped (`enabled: false` for the `deb` datasource) because
   the Ubuntu 26.10 archive `InRelease` is SHA512-only and the `deb` datasource
   cannot validate it yet
@@ -120,19 +150,11 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 
 ### Bump paths and `deps:apt-pin`
 
-- **LLVM (`apt.llvm.org`)**: Renovate's `deb` customManager handles daily/grouped
-  `llvm-23` updates directly. `minimumReleaseAge: "1 hour"` (matching mise's
-  global `minimum_release_age = "1h"`) and `minimumReleaseAgeBehaviour:
-  "timestamp-optional"` for `deb` are provided by the shared
-  `ray-manaloto/renovate-config` preset (not duplicated in
-  [`.github/renovate.json5`](../.github/renovate.json5)), so undated `deb`
-  entries without a release timestamp are not stalled indefinitely (undated
-  entries bypass the 1-hour wait).
 - **Ubuntu archive (`stonking`)**: Renovate skips Ubuntu archive lookups while
   [renovatebot/renovate#48216](https://github.com/renovatebot/renovate/pull/48216)
   (SHA512 `InRelease` support) is open, so **`mise run deps:apt-pin`** is the bump
   path, run daily by the [`apt-bump`](../.github/workflows/apt-bump.yml) workflow
-  (`check` job plus one bump pull request per group, `llvm` and `ubuntu`).
+  (`check` job plus one bump pull request per group; now only `ubuntu`).
   Once `#48216` ships, remove the Ubuntu-disabled `packageRules` entry in
   [`.github/renovate.json5`](../.github/renovate.json5) so Renovate can bump
   Ubuntu archive pins too. Ubuntu pins must keep moving together with
@@ -140,9 +162,10 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   the snapshot does not serve is reported `unavailable` by `--check`).
 - **How `deps:apt-pin` works (direct resolver, the default)**: it reads the
   `InRelease` and `Packages.xz` indexes of the Ubuntu archive (`stonking`,
-  `-updates`, `-security`; `main` and `universe`) and of `apt.llvm.org`, for both
-  `amd64` and `arm64`, over https only. Every index is verified against the
-  `InRelease` checksum (SHA512 for Ubuntu, SHA256 for llvm) and size. It picks
+  `-updates`, `-security`; `main` and `universe`), for both `amd64` and `arm64`,
+  over https only. Every index is verified against the `InRelease` checksum
+  (SHA512 for Ubuntu) and size. The resolver still understands an optional
+  `[bootstrap.apt.sources.llvm]` source (the `llvm` group); no config declares one now. It picks
   the newest version by dpkg ordering, never moves a pin backwards (unless
   `--allow-downgrade`), and rewrites only the pin versions. Every `InRelease` is
   first verified with `gpgv` against the pinned keyring (`ubuntu-keyring` for
@@ -190,7 +213,6 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 ```sh
 mise run deps:apt-pin --check              # exit non-zero on drift or non-exact pins
 mise run deps:apt-pin                      # update pins in place across amd64 & arm64
-mise run deps:apt-pin --group llvm --json  # LLVM pins only (Ubuntu pins move only with APT::Snapshot)
 mise run deps:apt-pin --group ubuntu      # one group; moves APT::Snapshot with the Ubuntu pins
 mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14  # what the daily workflow runs
 mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass pc:3142 cache
@@ -212,3 +234,57 @@ file it should reject. To compare policy before and after a change, run the look
 with `RENOVATE_LOG_FILE` set and feed the `Resolved shallow` config and the
 `packageFiles with updates` updates through Renovate's own `applyPackageRules`, as the
 preset's `test/assert-lookup.mjs` does.
+
+## Relock workflow for Renovate branches
+
+Mend-hosted Renovate cannot run `postUpgradeTasks`, and its `mise lock` runs without
+`uv`, so a bumped mise `pypi:` tool lands without its uv dependency graph
+(renovatebot/renovate#47884). Two workflows close that gap until the upstream fix ships:
+
+- `.github/workflows/renovate-relock.yml` runs on a `push` to `renovate/**` only when the
+  sender is `renovate[bot]` (id `29139614`), and skips a head commit already authored by
+  `github-actions[bot]`, so its own push cannot re-enter it. It has no secrets and
+  `contents: read`: it installs the pinned `uv`, runs the isolated `mise lock --global`
+  that the `mise-lock-fresh` doctor check also runs, requires `mise lock --check --global`
+  to pass, and uploads a patch of `mise.lock`, the env locks and `locks/`.
+- Env locks: `mise.container.lock` and `mise.pc.lock` hold the container-only and pc-only
+  pins (tailscale, clang-p2996, ollama). `MISE_ENV` selects which lock a `mise lock --global`
+  run writes, so the relock runs it once for the base config and once per env, read from
+  `python3 -I -B tasks/py/doctor_checks.py mise-lock-envs` (every `config.<env>.toml` that
+  declares `[tools]`, plus every committed `mise.<env>.lock`), so a new env needs no workflow
+  edit. mise writes the env locks only when the config directory is the global one, so the
+  workflow links the empty scratch HOME's `~/.config/mise` to the checkout's
+  `unix/home/.config/mise`; `MISE_CONFIG_DIR` or `MISE_GLOBAL_CONFIG_FILE` pointing at it
+  relocks `mise.lock` alone and leaves a stale env lock. A Mac resolves the Linux entries too
+  (mise locks every platform), so the same commands relock the env locks by hand:
+  `MISE_ENV=container mise lock --global` in that scratch HOME. The `mise-lock-fresh` doctor
+  check does the same per-env comparison, so a stale env lock fails CI as well as being fixed
+  on Renovate branches.
+- `.github/workflows/renovate-relock-publish.yml` is a `workflow_run` workflow, so it always
+  loads from the default branch. It runs only for a successful `push` run by `renovate[bot]`
+  on a `renovate/*` branch of this repository, downloads the patch, and accepts it only when
+  every path is `mise.lock`, `mise.<env>.lock` (in the mise config directory) or a
+  `locks/<tool>/<version>/<file>` sidecar
+  (`aube-lock.yaml`, `package.json`, `uv.lock` or `pyproject.toml`). It commits as
+  `github-actions[bot]` and pushes with a lease on the relocked commit, so a branch that
+  moved or was rewound is never overwritten. `gitIgnoredAuthors` in `renovate.json5` lists
+  that author so Renovate keeps updating the branch.
+- Push token: set the environment variable `RENOVATE_RELOCK_APP_CLIENT_ID` and the
+  environment secret `RENOVATE_RELOCK_APP_PRIVATE_KEY` (a GitHub App with only
+  `contents: write` on this repository) in the `renovate-relock` environment, with
+  deployment branches limited to the default branch (required: without it any pushed branch
+  could declare the environment and read the key; the publish job runs on the default branch,
+  not on `renovate/**`). The push then starts the `pull_request` checks. Without them the job pushes
+  with `GITHUB_TOKEN`, which starts no workflow, and dispatches `ci.yml` for the new commit.
+- Threat model: a branch writer can edit `renovate-relock.yml` on a `renovate/*` branch, but
+  that workflow holds no secret and its only output is a patch that the publish workflow
+  re-validates from the default branch (it also runs only for the run of
+  `.github/workflows/renovate-relock.yml` and publishes only when the branch's copy equals the
+  default branch's, so a branch that bumps an action pin there is skipped, with a warning, until
+  Renovate rebases it; the `renovate[bot]` actor id is what authenticates the push). The App
+  key is reachable only through the default branch's publish workflow and the environment's
+  branch rule.
+- A backend that emits a lock sidecar other than the four sidecar names listed in the publish-workflow bullet makes the publish step fail
+  until the allowlist in `renovate-relock-publish.yml` learns it.
+- Remove both workflows, the environment and the `gitIgnoredAuthors` entry once
+  renovatebot/renovate#47884 ships.

@@ -251,6 +251,109 @@ def test_dead_codex_otel_cleanup_and_doctor_guard(tmp_path: Path, monkeypatch) -
     assert doc_mod.find_dead_codex_otel(codex_cfg) == []
 
 
+def test_herdr_disk_stats_sources() -> None:
+    """Exercise the actual collector with a partial fleet envelope and basic probes."""
+    mod = REPO_ROOT / "unix/home/.config/herdr-app/mods/disk-stats"
+    config = tomllib.loads((MISE_TASKS_DIR.parent / "config.macos.toml").read_text())
+    assert config["dotfile_groups"]["herdr-disk-stats"]["target"].endswith(
+        "/disk-stats"
+    )
+    assert json.loads((mod / "mod.json").read_text())["place"] == "none"
+    script = r"""
+import assert from "node:assert/strict";
+import { collect, discover, TARGETS } from "./data.js";
+const calls = [];
+const docker = [
+  { Type: "Volumes", Size: "800MB", Reclaimable: "64MB" },
+  { Type: "Build Cache", Size: "2GB", Reclaimable: "1GB" }
+];
+const disk = { total_bytes: 8192, free_bytes: 1024, used_percent: 96, level: "fail", path: "/" };
+let installed = false;
+const read = async path => {
+  if (!installed) throw Error("Absent");
+  if (path.endsWith(".json")) return JSON.stringify({retention:{disk_warn_percent:80,disk_fail_percent:90}});
+  return "installed";
+};
+async function exec(tool, args) {
+  calls.push([tool, ...args]);
+  assert.ok(!args.includes("--apply"));
+  if (tool === "git") return {code:0,stdout:"/repo\n"};
+  if (tool.endsWith("/mise")) {
+    const target = args[3];
+    assert.ok(TARGETS.includes(target));
+    const data = args[1] === "fleet:status"
+      ? {targets:[{target, reachable:true, disk, reclaimable:[]}], errors:[{code:"ERR_DISK_PRESSURE"}]}
+      : {reports:[{target, apply:false, actions:[{source:"uv_cache",status:"planned"}]}]};
+    return {code:1,stdout:JSON.stringify(data)};
+  }
+  if (args.includes("-Pk")) return {code:0,stdout:"Filesystem blocks used free Capacity Mount\ndev 100 85 15 85% /\n"};
+  return {code:0,stdout:docker.map(x => JSON.stringify(x)).join("\n")};
+}
+const basic = await discover(exec, read, "/home/test");
+for (const target of TARGETS) {
+  const sample = await collect(exec, basic, target);
+  assert.equal(sample.mode, "basic");
+  assert.equal(sample.disk.used, 85 * 1024);
+  assert.equal(sample.disk.free, 15 * 1024);
+  assert.equal(sample.disk.level, "warn");
+  if (target !== "vm") assert.equal(sample.docker[0].source, "Build Cache");
+}
+assert.ok(calls.some(c => c[0] === "ssh" && c.includes("BatchMode=yes")));
+assert.deepEqual(calls.find(c => c[0] === "ssh" && c.includes("docker")), [
+  "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "pc", "docker", "system", "df", "--format", "json"
+]);
+assert.ok(calls.some(c => c[0] === "tart" && c.includes("/System/Volumes/Data")));
+assert.ok(calls.some(c => c[0] === "docker" && c.includes("desktop-linux")));
+installed = true;
+const fleet = await discover(exec, read, "/home/test");
+assert.equal(fleet.limits.fail, 90);
+const partial = await collect(exec, fleet, "pc");
+assert.equal(partial.mode, "fleet");
+assert.equal(partial.disk.level, "fail");
+assert.equal(partial.caches.find(c => c.name === "uv").status, "planned");
+assert.deepEqual(calls.filter(c => c[0].endsWith("/mise")).map(c => c.slice(1)), [
+  ["run","fleet:status","--target","pc","--json"], ["run","host:reclaim","--target","pc","--json"]
+]);
+const failed = await collect(async () => ({code:1, stdout:""}), basic, "pc");
+for (const target of ["mac", "vm"]) {
+  const sample = await collect(exec, fleet, target);
+  assert.equal(sample.mode, "fleet");
+  assert.equal(sample.disk.used, 7168);
+  assert.equal(sample.caches.some(c => c.name === "Tart"), target === "mac");
+}
+assert.equal(failed.disk, null);
+assert.equal(failed.docker, null);
+"""
+    subprocess.run(["node", "--input-type=module", "-e", script], cwd=mod, check=True)
+
+
+def test_herdr_disk_tab_setup(tmp_path: Path) -> None:
+    log = tmp_path / "commands"
+    _make_stub(
+        tmp_path,
+        "herdr-app",
+        'if [ "$1" = ls ]; then cat "$STATE"; else echo "$*" >> "$LOG"; fi\n',
+    )
+    state = tmp_path / "spaces.json"
+    space = {"id": "sp1", "name": "realtime-stats", "tabs": []}
+    state.write_text(json.dumps({"spaces": [space]}))
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{Path(sys.executable).parent}:/usr/bin:/bin:{os.environ['PATH']}",
+        "STATE": str(state),
+        "LOG": str(log),
+        "usage_disk": "true",
+    }
+    task = ["bash", str(MISE_TASKS_DIR / "herdr" / "realtime-stats")]
+    subprocess.run(task, env=env, check=True)
+    space["tabs"] = [{"id": "tb1", "name": "Disk"}]
+    state.write_text(json.dumps({"spaces": [space]}))
+    subprocess.run(task, env=env, check=True)
+    assert log.read_text().splitlines() == [
+        "do tab.new --space sp1 --name Disk --mod disk-stats --focus false"
+    ]
+
+
 # herdr-app check spawns a one-shot LaunchAgent (ProcessType=Background, PRI 4) so AppKit stays
 # out of the caller's coalition. In macos_check::worker(), UnixStream::connect() runs before
 # reading invocation.json or spawning the inner checker child. Under host saturation, launchd can
@@ -258,11 +361,9 @@ def test_dead_codex_otel_cleanup_and_doctor_guard(tmp_path: Path, monkeypatch) -
 # after execve into Herdr (`state = running`) during dyld/framework load before connect() runs.
 # Those exact pre-connect, never-exited signatures mean "mod never evaluated" (1 warm retry on
 # local overload); an exited/signaled worker or mixed output stays a failure. Post-connect hangs
-# indicate the inner checker started, so normal load, CI, or modified/untracked mods always fail
-# loudly; only verified local overload on an untouched origin/main mod tree may waive PRI=4
-# starvation.
+# indicate the inner checker started, so generic wall timeouts fail loudly even under load.
 _HERDR_CONNECT_TIMEOUT_PREFIX = re.compile(
-    r"herdr-app: isolated checker failed: gui/\d+/dev\.herdr\.check\.[^:;\s]+: "
+    r"herdr-app: isolated checker failed: gui/\d+/dev\.herdr\.check\.\d+\.\d+: "
     r"connect \(\d+ seconds, job spawned\): checker job did not connect before its deadline; "
     r"(?P<state>.+)"
 )
@@ -276,7 +377,7 @@ def herdr_check_preconnect_state(line: str) -> str | None:
         return None
     state: str | None = None
     never_exited = False
-    has_spawn_proof = False
+    spawn_fields: set[str] = set()
     seen_keys: set[str] = set()
     for field in match.group("state").split("; "):
         key, sep, value = field.partition(" = ")
@@ -290,7 +391,7 @@ def herdr_check_preconnect_state(line: str) -> str | None:
         elif key in {"runs", "pid"}:
             if not re.fullmatch(r"[1-9]\d*", value):
                 return None
-            has_spawn_proof = True
+            spawn_fields.add(key)
         elif key == "pended nondemand spawn":
             if not value or "\n" in value or "\r" in value:
                 return None
@@ -300,7 +401,7 @@ def herdr_check_preconnect_state(line: str) -> str | None:
             never_exited = True
         else:
             return None
-    if state is None or not never_exited or not has_spawn_proof:
+    if state is None or not never_exited or spawn_fields != {"runs", "pid"}:
         return None
     return state
 
@@ -315,7 +416,7 @@ def herdr_check_parked(returncode: int, output: str) -> bool:
     """
     lines = [line for line in output.splitlines() if line.strip()]
     return (
-        returncode != 0
+        returncode > 0
         and bool(lines)
         and all(herdr_check_preconnect_state(line) is not None for line in lines)
     )
@@ -325,11 +426,11 @@ class HerdrCheckTimeoutError(AssertionError):
     """Raised when `herdr-app check` hangs past its bounded wall-clock wait."""
 
 
-def _cleanup_herdr_check_orphans(caller_pid: int, mod_dir: Path) -> None:
-    """Best-effort cleanup of orphaned dev.herdr.check.<pid>.* jobs and children on timeout."""
+def _cleanup_herdr_check_orphans(caller_pid: int, started_at_ns: int) -> None:
+    """Best-effort cleanup of this invocation's uniquely named launchd job."""
     if sys.platform == "darwin":
         uid = os.getuid()
-        prefix = f"dev.herdr.check.{caller_pid}."
+        label_pattern = re.compile(rf"dev\.herdr\.check\.{caller_pid}\.(\d{{1,20}})")
         try:
             listed = subprocess.run(
                 ["launchctl", "list"],
@@ -340,7 +441,10 @@ def _cleanup_herdr_check_orphans(caller_pid: int, mod_dir: Path) -> None:
             )
             for line in listed.stdout.splitlines():
                 parts = line.split()
-                if parts and parts[-1].startswith(prefix):
+                if not parts:
+                    continue
+                match = label_pattern.fullmatch(parts[-1])
+                if match and started_at_ns <= int(match.group(1)) <= time.time_ns():
                     subprocess.run(
                         ["launchctl", "bootout", f"gui/{uid}/{parts[-1]}"],
                         capture_output=True,
@@ -349,43 +453,6 @@ def _cleanup_herdr_check_orphans(caller_pid: int, mod_dir: Path) -> None:
                     )
         except OSError, subprocess.SubprocessError:
             pass
-
-    targets = {str(mod_dir), str(mod_dir.resolve())}
-    self_pid = os.getpid()
-    orphan_pids: list[int] = []
-    try:
-        ps_out = subprocess.run(
-            ["ps", "-eo", "pid=,args="],
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-            check=False,
-        )
-        for line in ps_out.stdout.splitlines():
-            stripped = line.strip()
-            if not stripped:
-                continue
-            pid_str, _, cmdline = stripped.partition(" ")
-            try:
-                pid = int(pid_str)
-            except ValueError:
-                continue
-            if pid in (self_pid, caller_pid) or "herdr-app" not in cmdline:
-                continue
-            if any(cmdline.endswith(f" {t}") or f" {t} " in cmdline for t in targets):
-                orphan_pids.append(pid)
-    except OSError, subprocess.SubprocessError:
-        return
-
-    for pid in orphan_pids:
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGTERM)
-    if orphan_pids:
-        time.sleep(0.2)
-        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
-        for pid in orphan_pids:
-            with contextlib.suppress(OSError):
-                os.kill(pid, sigkill)
 
 
 class _ManagedProc(Protocol):
@@ -437,7 +504,8 @@ def _run_herdr_check(
     cmd: list[str] | None = None,
     timeout_s: float = 90.0,
 ) -> tuple[int, str]:
-    """Run `herdr-app check` with a bounded wait, process-group kill, and orphan cleanup."""
+    """Run `herdr-app check` with a bounded wait and process-group cleanup."""
+    started_at_ns = time.time_ns()
     proc = subprocess.Popen(
         cmd or ["herdr-app", "check", str(mod_dir)],
         stdout=subprocess.PIPE,
@@ -456,15 +524,15 @@ def _run_herdr_check(
         except subprocess.TimeoutExpired:
             _signal_proc_or_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
             if isinstance(proc_pid, int) and proc_pid > 0:
-                _cleanup_herdr_check_orphans(proc_pid, mod_dir)
+                _cleanup_herdr_check_orphans(proc_pid, started_at_ns)
                 cleaned_orphans = True
             stdout, stderr = _drain_or_close_pipes(proc, timeout_s=2.0)
         if not cleaned_orphans and isinstance(proc_pid, int) and proc_pid > 0:
-            _cleanup_herdr_check_orphans(proc_pid, mod_dir)
+            _cleanup_herdr_check_orphans(proc_pid, started_at_ns)
         partial = (stderr or "") + (stdout or "")
         raise HerdrCheckTimeoutError(
-            f"herdr-app check hung past {timeout_s:.1f}s (rc={proc.returncode}; possible "
-            f"Background-QoS LaunchServices/AppKit stall after connect): "
+            f"herdr-app check hung past {timeout_s:.1f}s (rc={proc.returncode}; "
+            "launchd starvation was not verified): "
             f"{partial.strip()[:300]}"
         ) from exc
     return proc.returncode, (stderr or "") + (stdout or "")
@@ -521,26 +589,7 @@ def _evaluate_herdr_mod_check(
     """Evaluate a Herdr mod; waive only verified ProcessType=Background QoS starvation on clean mods."""
     load_before = os.getloadavg()[0]
 
-    def _waive_post_connect_or_fail(
-        exc: HerdrCheckTimeoutError, *, after_retry: bool
-    ) -> str:
-        load, cores = _assert_local_overload(
-            load_before,
-            str(exc),
-            mode="herdr-app check hung post-connect",
-        )
-        _assert_mod_clean_for_waiver(repo_mod_dir, str(exc), repo_root=repo_root)
-        suffix = " after pre-connect retry" if after_retry else ""
-        return (
-            f"herdr-app check timed out post-connect{suffix} inside launchd "
-            f"ProcessType=Background LaunchAgent (PRI=4 QoS starvation at load "
-            f"{load:.1f} on {cores} cores; mod tree matches origin/main): {exc}"
-        )
-
-    try:
-        rc, out = runner(check_mod_dir)
-    except HerdrCheckTimeoutError as exc:
-        return _waive_post_connect_or_fail(exc, after_retry=False)
+    rc, out = runner(check_mod_dir)
 
     if rc == 0:
         return None
@@ -554,10 +603,7 @@ def _evaluate_herdr_mod_check(
         mode="herdr-app checker timed out pre-connect",
     )
 
-    try:
-        rc2, out2 = runner(check_mod_dir)
-    except HerdrCheckTimeoutError as exc:
-        return _waive_post_connect_or_fail(exc, after_retry=True)
+    rc2, out2 = runner(check_mod_dir)
 
     if rc2 == 0:
         return None
@@ -602,6 +648,7 @@ def test_herdr_check_parked_signature() -> None:
     assert herdr_check_parked(1, running)
     assert herdr_check_parked(1, running_reordered)
     assert not herdr_check_parked(0, parked)
+    assert not herdr_check_parked(-signal.SIGTERM, parked)
     assert not herdr_check_parked(0, running)
     assert not herdr_check_parked(1, "")
     crashed = parked.replace("state = xpcproxy", "state = exited").replace(
@@ -627,6 +674,14 @@ def test_herdr_check_parked_signature() -> None:
     assert not herdr_check_parked(1, running + "\nerror: mod.json: unknown key")
     assert not herdr_check_parked(1, "prefix " + running)
     assert not herdr_check_parked(1, running + "; error: extra")
+    assert not herdr_check_parked(1, running.replace("runs = 1; ", ""))
+    assert not herdr_check_parked(1, running.replace("pid = 32337; ", ""))
+    assert not herdr_check_parked(
+        1,
+        running.replace(
+            "dev.herdr.check.32248.1796186368252129000", "dev.herdr.check.32248.invalid"
+        ),
+    )
     assert not herdr_check_parked(
         1,
         "herdr-app: isolated checker failed: gui/501/dev.herdr.check.1.2: connect (10 seconds): "
@@ -671,6 +726,18 @@ def test_herdr_check_overload_policy_and_timeout_handling(
     subprocess.run([*git_base, "init", "-q"], env=git_env, check=True)
     subprocess.run([*git_base, "add", str(mod_rel)], env=git_env, check=True)
     subprocess.run([*git_base, "commit", "-qm", "init"], env=git_env, check=True)
+    subprocess.run(
+        [*git_base, "update-ref", "refs/remotes/origin/main", "HEAD"],
+        env=git_env,
+        check=True,
+    )
+    (repo / ".gitignore").write_text("**/ignored.js\n", encoding="utf-8")
+    subprocess.run([*git_base, "add", ".gitignore"], env=git_env, check=True)
+    subprocess.run(
+        [*git_base, "commit", "-qm", "ignore generated fixture"],
+        env=git_env,
+        check=True,
+    )
     subprocess.run(
         [*git_base, "update-ref", "refs/remotes/origin/main", "HEAD"],
         env=git_env,
@@ -775,21 +842,23 @@ def test_herdr_check_overload_policy_and_timeout_handling(
     assert mixed_reason is not None
     assert "state=xpcproxy,running" in mixed_reason
 
-    # Post-connect HerdrCheckTimeoutError on clean mod: skips only under local overload, fails in CI/normal load.
+    # A generic wall timeout cannot be waived based on load and a clean mod tree alone.
     def _hang_runner(_p: Path) -> tuple[int, str]:
-        raise HerdrCheckTimeoutError("herdr-app check hung past 90.0s")
+        raise HerdrCheckTimeoutError(
+            "herdr-app check hung past 90.0s; launchd starvation was not verified"
+        )
 
-    hang_reason = _evaluate_herdr_mod_check(
-        repo_mod_dir=mod_dir,
-        check_mod_dir=mod_dir,
-        runner=_hang_runner,
-        repo_root=repo,
-    )
-    assert hang_reason is not None
-    assert "post-connect" in hang_reason
-    assert "ProcessType=Background" in hang_reason
+    with pytest.raises(
+        HerdrCheckTimeoutError, match="launchd starvation was not verified"
+    ):
+        _evaluate_herdr_mod_check(
+            repo_mod_dir=mod_dir,
+            check_mod_dir=mod_dir,
+            runner=_hang_runner,
+            repo_root=repo,
+        )
 
-    # Attempt 1 pre-connect timeout + retry 2 post-connect hang under local overload -> skip reason.
+    # A generic timeout after a pre-connect retry also fails closed.
     retry_hang_calls = 0
 
     def _running_then_hang(_p: Path) -> tuple[int, str]:
@@ -797,20 +866,25 @@ def test_herdr_check_overload_policy_and_timeout_handling(
         retry_hang_calls += 1
         if retry_hang_calls == 1:
             return 1, running
-        raise HerdrCheckTimeoutError("herdr-app check hung past 90.0s")
+        raise HerdrCheckTimeoutError(
+            "herdr-app check hung past 90.0s; launchd starvation was not verified"
+        )
 
-    retry_hang_reason = _evaluate_herdr_mod_check(
-        repo_mod_dir=mod_dir,
-        check_mod_dir=mod_dir,
-        runner=_running_then_hang,
-        repo_root=repo,
-    )
-    assert retry_hang_reason is not None
-    assert "after pre-connect retry" in retry_hang_reason
+    with pytest.raises(
+        HerdrCheckTimeoutError, match="launchd starvation was not verified"
+    ):
+        _evaluate_herdr_mod_check(
+            repo_mod_dir=mod_dir,
+            check_mod_dir=mod_dir,
+            runner=_running_then_hang,
+            repo_root=repo,
+        )
 
-    # Normal load and CI fail loudly on post-connect hang (no overload waiver).
+    # Normal load and CI also fail on generic timeouts.
     monkeypatch.setenv("CI", "1")
-    with pytest.raises(AssertionError, match="without local overload"):
+    with pytest.raises(
+        HerdrCheckTimeoutError, match="launchd starvation was not verified"
+    ):
         _evaluate_herdr_mod_check(
             repo_mod_dir=mod_dir,
             check_mod_dir=mod_dir,
@@ -819,7 +893,9 @@ def test_herdr_check_overload_policy_and_timeout_handling(
         )
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setattr(os, "getloadavg", lambda: (2.0, 2.0, 2.0))
-    with pytest.raises(AssertionError, match="without local overload"):
+    with pytest.raises(
+        HerdrCheckTimeoutError, match="launchd starvation was not verified"
+    ):
         _evaluate_herdr_mod_check(
             repo_mod_dir=mod_dir,
             check_mod_dir=mod_dir,
@@ -828,7 +904,7 @@ def test_herdr_check_overload_policy_and_timeout_handling(
         )
     monkeypatch.setattr(os, "getloadavg", lambda: (30.0, 30.0, 30.0))
 
-    # Local overload + state=running twice or post-connect hang when mod has untracked/modified files -> fails closed.
+    # Local overload + state=running twice when mod has untracked/modified files fails closed.
     (mod_dir / "extra.js").write_text("// untracked\n", encoding="utf-8")
     with pytest.raises(AssertionError, match="untracked or ignored files"):
         _evaluate_herdr_mod_check(
@@ -838,6 +914,15 @@ def test_herdr_check_overload_policy_and_timeout_handling(
             repo_root=repo,
         )
     (mod_dir / "extra.js").unlink()
+    (mod_dir / "ignored.js").write_text("// ignored\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="untracked or ignored files"):
+        _evaluate_herdr_mod_check(
+            repo_mod_dir=mod_dir,
+            check_mod_dir=mod_dir,
+            runner=lambda _p: (1, running),
+            repo_root=repo,
+        )
+    (mod_dir / "ignored.js").unlink()
     orig_main = (mod_dir / "main.js").read_text(encoding="utf-8")
     (mod_dir / "main.js").write_text("// modified\n", encoding="utf-8")
     with pytest.raises(AssertionError, match="differs from origin/main"):
@@ -847,23 +932,16 @@ def test_herdr_check_overload_policy_and_timeout_handling(
             runner=lambda _p: (1, running),
             repo_root=repo,
         )
-    with pytest.raises(AssertionError, match="differs from origin/main"):
-        _evaluate_herdr_mod_check(
-            repo_mod_dir=mod_dir,
-            check_mod_dir=mod_dir,
-            runner=_hang_runner,
-            repo_root=repo,
-        )
     (mod_dir / "main.js").write_text(orig_main, encoding="utf-8")
 
     # Post-connect hang exceeds timeout_s -> killpg(SIGTERM) terminates sleep grandchild quickly, fails loudly.
-    # Stub _cleanup_herdr_check_orphans so external launchctl/ps load latency cannot flake the 10s bound.
-    orphan_cleanup_calls: list[tuple[int, Path]] = []
+    # Stub launchctl cleanup so host state cannot affect the bounded-runner test.
+    orphan_cleanup_calls: list[int] = []
     with monkeypatch.context() as mp:
         mp.setattr(
             sys.modules[__name__],
             "_cleanup_herdr_check_orphans",
-            lambda pid, path: orphan_cleanup_calls.append((pid, path)),
+            lambda pid, _started_at_ns: orphan_cleanup_calls.append(pid),
         )
         hang_start = time.monotonic()
         with pytest.raises(HerdrCheckTimeoutError, match="hung past") as exc_info:
@@ -934,8 +1012,7 @@ def test_herdr_check_overload_policy_and_timeout_handling(
         "communicate:2.0",
     ]
 
-    # When an out-of-session descendant keeps pipes open after kill, orphan cleanup runs first
-    # and _drain_or_close_pipes bounds the drain by closing pipes instead of blocking forever.
+    # When a descendant keeps pipes open after kill, _drain_or_close_pipes bounds the drain.
     events.clear()
 
     class _PipeStuckProc(_StubbornProc):
@@ -963,14 +1040,13 @@ def test_herdr_check_overload_policy_and_timeout_handling(
         "terminate",
         "communicate:5.0",
         "kill",
-        "cleanup:ps",
         "communicate:2.0",
         "stdout.close",
         "stderr.close",
         "wait:2.0",
     ]
 
-    # Verify orphan cleanup targets only caller_pid launchd labels and mod_dir processes.
+    # Verify orphan cleanup boots out only this invocation's uniquely named launchd job.
     cleanup_calls: list[object] = []
 
     def _fake_subproc_run(
@@ -982,19 +1058,11 @@ def test_herdr_check_overload_policy_and_timeout_handling(
                 cmd,
                 0,
                 stdout=(
-                    "111\t0\tdev.herdr.check.500.123\n222\t0\tdev.herdr.check.999.456\n"
-                ),
-                stderr="",
-            )
-        if cmd[:2] == ["ps", "-eo"]:
-            return subprocess.CompletedProcess(
-                cmd,
-                0,
-                stdout=(
-                    f"  {os.getpid()} herdr-app check {mod_dir}\n"
-                    f"  500 herdr-app check {mod_dir}\n"
-                    f"  501 /opt/herdr/bin/herdr-app check {mod_dir}\n"
-                    f"  502 /opt/herdr/bin/herdr-app check {mod_dir}-other\n"
+                    "111\t0\tdev.herdr.check.500.bad\n"
+                    "112\t0\tdev.herdr.check.500.99\n"
+                    "113\t0\tdev.herdr.check.500.123\n"
+                    "114\t0\tdev.herdr.check.500.201\n"
+                    "222\t0\tdev.herdr.check.999.456\n"
                 ),
                 stderr="",
             )
@@ -1003,14 +1071,10 @@ def test_herdr_check_overload_policy_and_timeout_handling(
     with monkeypatch.context() as mp:
         mp.setattr(sys, "platform", "darwin")
         mp.setattr(subprocess, "run", _fake_subproc_run)
-        mp.setattr(time, "sleep", lambda _s: None)
-        mp.setattr(
-            os, "kill", lambda pid, sig: cleanup_calls.append(("kill", pid, sig))
-        )
-        _cleanup_herdr_check_orphans(500, mod_dir)
+        mp.setattr(time, "time_ns", lambda: 200)
+        _cleanup_herdr_check_orphans(500, started_at_ns=100)
 
     uid = os.getuid()
-    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
     assert [
         "launchctl",
         "bootout",
@@ -1021,16 +1085,6 @@ def test_herdr_check_overload_policy_and_timeout_handling(
         "bootout",
         f"gui/{uid}/dev.herdr.check.999.456",
     ] not in cleanup_calls
-    assert ("kill", 501, signal.SIGTERM) in cleanup_calls
-    assert ("kill", 501, sigkill) in cleanup_calls
-    assert all(
-        not (
-            isinstance(item, tuple)
-            and item[0] == "kill"
-            and item[1] in (os.getpid(), 500, 502)
-        )
-        for item in cleanup_calls
-    )
 
 
 @pytest.mark.skipif(
@@ -1078,6 +1132,10 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     shutil.copytree(
         mod_dir.parent / "env-board-controls",
         herdr_home / "mods" / "env-board-controls",
+    )
+    shutil.copytree(
+        mod_dir.parent / "disk-stats",
+        herdr_home / "mods" / "disk-stats",
     )
     (herdr_home / "layouts" / "main.json").write_text(
         json.dumps(

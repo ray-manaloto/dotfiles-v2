@@ -61,7 +61,16 @@ RESTART_MAP = {
 SYSTEM_UNIT_DIR = "/etc/systemd/system/"
 # User-scope systemd units pc:apply-system may create or change (config.pc.toml).
 USER_SYSTEMD_UNITS = frozenset(
-    {"agents-secrets", "agents-secrets-timer", "host-reclaim", "host-reclaim-timer"}
+    {
+        "agents-secrets",
+        "agents-secrets-timer",
+        "drive-offload",
+        "drive-offload-timer",
+        "harness-upgrade",
+        "harness-upgrade-timer",
+        "host-reclaim",
+        "host-reclaim-timer",
+    }
 )
 APPLIED_KINDS = {
     "file",

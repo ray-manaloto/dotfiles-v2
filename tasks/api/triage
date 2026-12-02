@@ -91,9 +91,9 @@ ci_review() {
 	for status in ready empty untriaged; do
 		page="$(gh api "repos/${repo}/actions/artifacts" --method GET -f name="${prefix}-${status}" \
 			--jq '.artifacts[] | select(.expired == false)')" || {
-			lookup_failed "artifact list"
-			return
-		}
+				lookup_failed "artifact list"
+				return
+			}
 		latest+="${page}"$'\n'
 	done
 	latest="$(jq -cs 'max_by(.id) // empty' <<<"${latest}")" || {
