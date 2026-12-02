@@ -83,9 +83,9 @@ re-add a rule the preset covers; change the preset instead.
   `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global`,
   then stage the new `locks/pypi-<tool>/<version>~*` directory. Mend-hosted Renovate
   cannot run `postUpgradeTasks`, so this stays manual until #47884 ships.
-- mise `lockFileMaintenance` is disabled: its `mise lock --bump` rewrote the shared
-  `locks/` sidecars without updating their digests in `mise.lock`, so the maintenance
-  PR failed `mise install --locked` with `digest mismatch`. Refresh sidecars with a
+- mise `lockFileMaintenance` is disabled: its maintenance PR (#402) changed the
+  `locks/` sidecars while leaving `mise.lock`, which records their digests, untouched,
+  and `mise install --locked` failed with `digest mismatch`. Refresh sidecars with a
   local `mise lock --global` instead. `pep621` maintenance of the root `uv.lock` stays on.
 - `tailscale` is held on the dashboard while its release asset 404s on
   `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
