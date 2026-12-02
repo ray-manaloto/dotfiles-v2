@@ -5594,7 +5594,9 @@ def check_mcp_rule_parity(repo_root: Path) -> tuple[list[str], str]:
             (repo_root / "schemas/mcp-policy.schema.json").read_text(encoding="utf-8")
         )
         enum = set(schema["$defs"]["HarnessDecision"]["properties"]["decision"]["enum"])
-    except (OSError, ValueError, KeyError) as exc:
+        if not isinstance(policy, dict):
+            raise ValueError("policy is not a JSON object")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return [*errors, f"mcp-rule-parity: cannot read policy or schema: {exc}"], ""
     if policy.get("rule") != rid:
         errors.append(
@@ -5653,8 +5655,8 @@ def check_mcp_rule_parity(repo_root: Path) -> tuple[list[str], str]:
             if _MCP_STALE_WORDING.search(line):
                 errors.append(
                     f"mcp-rule-parity: {path.relative_to(repo_root).as_posix()}:{number}: "
-                    f"restates the retired blanket MCP ban; say which harness the CLI/SDK "
-                    f"fits better, or cite {rid}"
+                    f"restates the retired blanket MCP ban; rephrase it to say which "
+                    f"harness the CLI/SDK fits better ({rid})"
                 )
     return errors, f"MCP rule text, {rid} and check semantics agree"
 

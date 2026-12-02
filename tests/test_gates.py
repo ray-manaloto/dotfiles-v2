@@ -5316,6 +5316,11 @@ def test_mcp_rule_parity_passes_then_catches_each_drift(tmp_path) -> None:
     data["rule"] = "D4"
     policy.write_text(json.dumps(data), encoding="utf-8")
     assert any("rule is 'D4'" in e for e in doc_mod.check_mcp_rule_parity(repo)[0])
+    policy.write_text("[]", encoding="utf-8")
+    assert any(
+        "policy is not a JSON object" in e
+        for e in doc_mod.check_mcp_rule_parity(repo)[0]
+    )
     data["rule"] = "D29"
     policy.write_text(json.dumps(data), encoding="utf-8")
 
