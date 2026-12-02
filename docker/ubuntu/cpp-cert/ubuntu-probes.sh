@@ -433,7 +433,9 @@ else
 	fi
 
 	if want C4; then
-		a="$(cmake_probe "${L}" c4 -stdlib=libc++ || true)"
+		# clang-scan-deps locates libc++ relative to the compiler path it is given, so the libc++ lane uses
+		# the real LLVM path; a /usr/local/bin/clang++-23 symlink makes it look in /usr/local/include/c++/v1.
+		a="$(cmake_probe /usr/lib/llvm-23/bin/clang++ c4 -stdlib=libc++ || true)"
 		b="$(cmake_probe "${L}" c4b || true)"
 		u="$(cmake_probe clang++ c4u -stdlib=libc++ || true)"
 		[[ ${a} == *"import std ok"* && ${b} == *"import std ok"* && ${u} == *"import std ok"* ]] &&
@@ -632,7 +634,7 @@ if want H2; then
 		"$1" >/dev/null 2>&1
 		echo $?
 	}
-	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/c++/v1/__config_site 2>/dev/null | awk '{print $3}')"
+	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/*/c++/v1/__config_site 2>/dev/null | head -1 | awk '{print $3}')"
 	cbad=""
 	"${L}" -std=c++26 -stdlib=libc++ "${PROBE}/h_ctrl.cpp" -o "${PROBE}/h_none" >/dev/null 2>&1 || cbad="${cbad} h0"
 	"${L}" -std=c++26 -stdlib=libc++ -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE "${PROBE}/h_oob.cpp" -o "${PROBE}/h_ext" >/dev/null 2>&1 || cbad="${cbad} h1"
