@@ -4980,7 +4980,9 @@ def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) ->
 test -z "${MISE_FOO+x}"
 test -z "${MISE_OFFLINE+x}"
 test "$MISE_GITHUB_TOKEN" = test-sentinel
-for dir in "$HOME" "$MISE_DATA_DIR" "$MISE_CONFIG_DIR" "$MISE_GLOBAL_CONFIG_FILE"; do
+test -z "${MISE_CONFIG_DIR+x}"
+test -z "${MISE_GLOBAL_CONFIG_FILE+x}"
+for dir in "$HOME" "$MISE_DATA_DIR" "$PWD"; do
     case "$dir" in */mise-lock-fresh-*/*) ;; *) exit 1 ;; esac
 done
 """,
@@ -5001,6 +5003,108 @@ done
         "mise-lock-fresh: symlink in scratch config: mise.lock"
     ]
     assert external.read_text() == _PY_3_13
+
+
+_ENV_FAKE_MISE = """set -eu
+case "$PWD" in */home/.config/mise) ;; *) exit 1 ;; esac
+test -z "${MISE_CONFIG_DIR+x}"
+test -z "${MISE_GLOBAL_CONFIG_FILE+x}"
+echo 'version = 1' > mise.lock
+case "${MISE_ENV:-}" in
+    container) echo 'tailscale = "1.104.7"' > mise.container.lock ;;
+esac
+"""
+
+
+def _env_fresh_repo(tmp_path, container_lock: str):
+    repo = _fresh_repo(tmp_path, "version = 1\n")
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "config.container.toml").write_text(
+        '[tools]\ntailscale = { version = "1.104.7", os = ["linux"] }\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "config.linux.toml").write_text("[settings]\n", encoding="utf-8")
+    (mise_dir / "mise.container.lock").write_text(container_lock, encoding="utf-8")
+    return repo
+
+
+def test_mise_lock_fresh_detects_a_stale_env_lock(tmp_path) -> None:
+    """A Renovate bump of a container-only pin leaves mise.container.lock stale; mise.lock alone cannot show it."""
+    doc_mod = _load_task_module("doctor_checks")
+    fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
+    repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.6"\n')
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "mise.container.lock differs" in error
+    assert "MISE_ENV=container mise lock --global" in error
+    fresh = _env_fresh_repo(tmp_path / "fresh", 'tailscale = "1.104.7"\n')
+    assert doc_mod.check_mise_lock_fresh(fresh, fake) == []
+
+
+def test_mise_lock_fresh_flags_an_uncommitted_env_lock(tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
+    repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.7"\n')
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.container.lock").unlink()
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "writes mise.container.lock, which is not committed" in error
+
+
+def test_mise_lock_envs_come_from_the_config_files(tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _env_fresh_repo(tmp_path, "")
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.pc.lock").write_text("", encoding="utf-8")
+    # container declares tools, pc has only a committed lock, linux declares neither.
+    assert doc_mod.mise_lock_envs(mise_dir) == ["container", "pc"]
+
+
+def test_relock_covers_every_committed_env_lock() -> None:
+    """The relock loop must cover each committed mise.<env>.lock, and publish must allow committing it."""
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    mise_dir = root / "unix" / "home" / ".config" / "mise"
+    locks = sorted(
+        p.name[len("mise.") : -len(".lock")] for p in mise_dir.glob("mise.*.lock")
+    )
+    assert locks, "expected committed env locks (container, pc)"
+    assert set(locks) <= set(doc_mod.mise_lock_envs(mise_dir))
+    relock = (root / ".github/workflows/renovate-relock.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "doctor_checks.py mise-lock-envs" in relock
+    assert 'MISE_ENV="${env}"' in relock
+    # doctor_checks.py needs the repo's Python (>= 3.15 syntax); the runner's system python3 cannot parse it, and a
+    # process substitution would swallow that failure, so the helper runs through uv into a variable that must be non-empty.
+    assert (
+        "uv run --no-project --python '>=3.15' python -I -B tasks/py/doctor_checks.py mise-lock-envs"
+        in relock
+    )
+    assert 'envs="$(' in relock
+    assert '[[ -z "${envs}" ]]' in relock
+    assert "< <(" not in relock
+    assert (
+        "MISE_GLOBAL_CONFIG_FILE=" not in relock.split("Run the isolated relock", 1)[1]
+    )
+    publish = (root / ".github/workflows/renovate-relock-publish.yml").read_text(
+        encoding="utf-8"
+    )
+    pattern = re.search(r"grep -Evq '([^']+)'", publish)
+    assert pattern
+    allow = re.compile(pattern.group(1))
+    prefix = "unix/home/.config/mise/"
+    for name in ["mise.lock", *(f"mise.{e}.lock" for e in locks)]:
+        assert allow.search(prefix + name), name
+    for bad in (
+        ".github/workflows/ci.yml",
+        prefix + "config.container.toml",
+        prefix + "mise.container.toml",
+        prefix + "mise..lock",
+        prefix + "mise.a/b.lock",
+        prefix + "sub/mise.container.lock",
+        prefix + "mise.container.lock.bak",
+    ):
+        assert not allow.search(bad), bad
 
 
 def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:

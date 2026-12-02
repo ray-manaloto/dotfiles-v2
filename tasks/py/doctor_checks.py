@@ -417,15 +417,53 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
     return errors
 
 
+def mise_lock_envs(cfg_dir: Path) -> list[str]:
+    """Environments whose lock `mise lock --global` writes beside `config.toml` (`mise.<env>.lock`).
+
+    An env is relocked when `config.<env>.toml` declares tools or a `mise.<env>.lock` is committed
+    (a lock whose config lost its tools still has to be pruned). Read from the files, never hardcoded,
+    so a new env config is covered by the relock workflow and `mise-lock-fresh` without an edit.
+    """
+    envs: set[str] = set()
+    for config in cfg_dir.glob("config.*.toml"):
+        env = config.name[len("config.") : -len(".toml")]
+        try:
+            tools = tomllib.loads(config.read_text(encoding="utf-8")).get("tools")
+        except OSError, tomllib.TOMLDecodeError:
+            tools = {}
+        if tools:
+            envs.add(env)
+    for lock in cfg_dir.glob("mise.*.lock"):
+        envs.add(lock.name[len("mise.") : -len(".lock")])
+    return sorted(e for e in envs if re.fullmatch(r"[A-Za-z0-9_-]+", e))
+
+
+_MISE_LOCK_NAME = re.compile(r"mise(\.[A-Za-z0-9_-]+)?\.lock")
+
+
+def _read_mise_locks(cfg_dir: Path) -> dict[str, bytes]:
+    return {
+        p.name: p.read_bytes()
+        for p in cfg_dir.iterdir()
+        if p.is_file() and _MISE_LOCK_NAME.fullmatch(p.name)
+    }
+
+
 def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
-    """Regenerate mise.lock with `mise lock --global` in an isolated scratch copy and require no diff.
+    """Regenerate every lock with `mise lock --global` in an isolated scratch copy and require no diff.
 
     `mise lock --check` accepts any entry order, but `mise install` and `mise lock` rewrite
     multi-version tools (two `python` requests) in mise's canonical order, so a committed lock in
     another order turns into an uncommitted rewrite on every host sync.
 
+    The scratch copy is the isolated HOME's `~/.config/mise`: only there does mise treat the
+    directory as the global config and write the env locks (`mise.container.lock`, `mise.pc.lock`)
+    next to `mise.lock`; `MISE_CONFIG_DIR`/`MISE_GLOBAL_CONFIG_FILE` pointing at the copy writes the
+    base lock only. One run per env from `mise_lock_envs`, because `MISE_ENV` selects the env lock.
+    A lock mise would newly create for an env also counts as drift.
+
     Needs network: `MISE_OFFLINE=1 mise lock` fails (it cannot fetch the aube release list), so
-    a lookup failure or timeout fails closed. Covers `mise.lock` only (the file `mise lock --global` writes).
+    a lookup failure or timeout fails closed.
     """
     cfg_dir = repo_root / "unix" / "home" / ".config" / "mise"
     lock_path = cfg_dir / "mise.lock"
@@ -433,9 +471,10 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
         return ["mise-lock-fresh: unix/home/.config/mise/mise.lock is missing"]
     with tempfile.TemporaryDirectory(prefix="mise-lock-fresh-") as tmp:
         root = Path(tmp)
-        for sub in ("home", "data", "cache", "state"):
+        for sub in ("data", "cache", "state"):
             (root / sub).mkdir()
-        scratch = root / "cfg"
+        scratch = root / "home" / ".config" / "mise"
+        scratch.parent.mkdir(parents=True)
         try:
             shutil.copytree(
                 cfg_dir,
@@ -448,7 +487,8 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
                     return [
                         f"mise-lock-fresh: symlink in scratch config: {entry.relative_to(scratch)}"
                     ]
-            committed_bytes = (scratch / "mise.lock").read_bytes()
+            committed = _read_mise_locks(scratch)
+            envs = mise_lock_envs(scratch)
         except (OSError, shutil.Error) as exc:  # fmt: skip
             return [f"mise-lock-fresh: cannot copy {cfg_dir} to scratch: {exc}"]
         keep = {
@@ -456,12 +496,12 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             "MISE_GITHUB_ENTERPRISE_TOKEN",
             "MISE_GITLAB_TOKEN",
         }
-        env = {
+        base_env = {
             k: v
             for k, v in os.environ.items()
             if k in keep or not k.startswith("MISE_")
         }
-        env.update(
+        base_env.update(
             HOME=str(root / "home"),
             XDG_CONFIG_HOME=str(root / "home" / ".config"),
             XDG_DATA_HOME=str(root / "home" / ".local" / "share"),
@@ -470,57 +510,76 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             MISE_DATA_DIR=str(root / "data"),
             MISE_CACHE_DIR=str(root / "cache"),
             MISE_STATE_DIR=str(root / "state"),
-            MISE_CONFIG_DIR=str(scratch),
-            MISE_GLOBAL_CONFIG_FILE=str(scratch / "config.toml"),
             MISE_TRUSTED_CONFIG_PATHS=str(scratch),
             MISE_YES="1",
             MISE_AUTO_INSTALL="0",
             MISE_NOT_FOUND_AUTO_INSTALL="0",
         )
+        deadline = time.monotonic() + 300
+        for env_name in ["", *envs]:
+            env = dict(base_env)
+            if env_name:
+                env["MISE_ENV"] = env_name
+            label = f"MISE_ENV={env_name} " if env_name else ""
+            try:
+                proc = subprocess.run(
+                    [mise_bin, "lock", "--global"],
+                    cwd=scratch,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=max(1.0, deadline - time.monotonic()),
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+                return [
+                    f"mise-lock-fresh: cannot run `{label}mise lock --global`: {exc}"
+                ]
+            if proc.returncode != 0:
+                tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
+                return [
+                    f"mise-lock-fresh: `{label}mise lock --global` exited {proc.returncode}:\n{tail}"
+                ]
         try:
-            proc = subprocess.run(
-                [mise_bin, "lock", "--global"],
-                cwd=scratch,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-            return [f"mise-lock-fresh: cannot run `mise lock --global`: {exc}"]
-        if proc.returncode != 0:
-            tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
-            return [
-                f"mise-lock-fresh: `mise lock --global` exited {proc.returncode}:\n{tail}"
-            ]
-        try:
-            fresh_bytes = (scratch / "mise.lock").read_bytes()
+            fresh = _read_mise_locks(scratch)
         except OSError:
-            return ["mise-lock-fresh: mise lock wrote no mise.lock"]
-    if fresh_bytes == committed_bytes:
-        return []
-    diff = list(
-        difflib.unified_diff(
-            committed_bytes.decode("utf-8", "replace").splitlines(),
-            fresh_bytes.decode("utf-8", "replace").splitlines(),
-            "committed mise.lock",
-            "fresh mise lock",
-            lineterm="",
-            n=1,
+            return ["mise-lock-fresh: cannot read the relocked scratch config"]
+    if "mise.lock" not in fresh:
+        return ["mise-lock-fresh: mise lock wrote no mise.lock"]
+    errors: list[str] = []
+    for name in sorted(fresh):
+        env_hint = "" if name == "mise.lock" else name[len("mise.") : -len(".lock")]
+        env_prefix = f"MISE_ENV={env_hint} " if env_hint else ""
+        if name not in committed:
+            errors.append(
+                f"mise-lock-fresh: `{env_prefix}mise lock --global` writes {name}, which is not committed; "
+                "relock with the isolated per-env loop and commit it"
+            )
+            continue
+        if fresh[name] == committed[name]:
+            continue
+        diff = list(
+            difflib.unified_diff(
+                committed[name].decode("utf-8", "replace").splitlines(),
+                fresh[name].decode("utf-8", "replace").splitlines(),
+                f"committed {name}",
+                f"fresh {name}",
+                lineterm="",
+                n=1,
+            )
         )
-    )
-    shown = "\n".join(diff[:40]) or (
-        "Lock bytes differ despite identical displayed lines. Check line endings and the final newline."
-    )
-    more = f"\n... {len(diff) - 40} more diff lines" if len(diff) > 40 else ""
-    return [
-        "mise-lock-fresh: committed mise.lock differs from an isolated `mise lock --global` "
-        "(mise would rewrite it on the next install/sync); regenerate it with "
-        "`MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global`:\n"
-        f"{shown}{more}"
-    ]
+        shown = "\n".join(diff[:40]) or (
+            "Lock bytes differ despite identical displayed lines. Check line endings and the final newline."
+        )
+        more = f"\n... {len(diff) - 40} more diff lines" if len(diff) > 40 else ""
+        errors.append(
+            f"mise-lock-fresh: committed {name} differs from an isolated `{env_prefix}mise lock --global` "
+            "(mise would rewrite it on the next install/sync); regenerate it with "
+            f"`{env_prefix}mise lock --global` run in an isolated HOME whose .config/mise is this directory:\n"
+            f"{shown}{more}"
+        )
+    return errors
 
 
 def _is_dotfiles_v2_mise_cutover(
@@ -6597,6 +6656,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("packslip-mise-pin")
     sub.add_parser("mise-lock-integrity")
     sub.add_parser("mise-lock-fresh")
+    sub.add_parser("mise-lock-envs")
     p_host = sub.add_parser("host-option-a")
     p_host.add_argument("--strict-host", action="store_true")
     sub.add_parser("mise-doctor-clean")
@@ -6673,11 +6733,21 @@ def main(argv: list[str] | None = None) -> int:
             check_mise_lock_integrity(repo_root),
             "mise.lock and locks/ match config.toml across all platforms",
         )
+    if args.cmd == "mise-lock-envs":
+        sys.stdout.write(
+            "".join(
+                f"{env}\n"
+                for env in mise_lock_envs(
+                    repo_root / "unix" / "home" / ".config" / "mise"
+                )
+            )
+        )
+        return 0
     if args.cmd == "mise-lock-fresh":
         return _report(
             "mise-lock-fresh",
             check_mise_lock_fresh(repo_root),
-            "isolated `mise lock --global` leaves mise.lock unchanged",
+            "isolated `mise lock --global` per env leaves mise.lock and every mise.<env>.lock unchanged",
         )
     if args.cmd == "host-option-a":
         errs, msg = check_host_option_a(repo_root, strict_host=args.strict_host)

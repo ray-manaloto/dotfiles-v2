@@ -130,9 +130,9 @@ jobs:
             echo '::error::the relock patch has a path containing a newline'
             exit 1
           fi
-          if grep -Evq '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/(aube-lock\.yaml|package\.json|uv\.lock|pyproject\.toml))$' "${RUNNER_TEMP}/paths.txt"; then
-            echo '::error::the relock patch touches a path outside mise.lock and locks/:'
-            grep -Ev '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/(aube-lock\.yaml|package\.json|uv\.lock|pyproject\.toml))$' "${RUNNER_TEMP}/paths.txt"
+          if grep -Evq '^unix/home/\.config/mise/(mise(\.[A-Za-z0-9_-]+)?\.lock|locks/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/(aube-lock\.yaml|package\.json|uv\.lock|pyproject\.toml))$' "${RUNNER_TEMP}/paths.txt"; then
+            echo '::error::the relock patch touches a path outside mise.lock, mise.<env>.lock and locks/:'
+            grep -Ev '^unix/home/\.config/mise/(mise(\.[A-Za-z0-9_-]+)?\.lock|locks/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/[A-Za-z0-9_@+~-][A-Za-z0-9._~@+-]*/(aube-lock\.yaml|package\.json|uv\.lock|pyproject\.toml))$' "${RUNNER_TEMP}/paths.txt"
             exit 1
           fi
           cat "${RUNNER_TEMP}/paths.txt"
