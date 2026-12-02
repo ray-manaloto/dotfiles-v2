@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../../../schemas/freshness_config.schema.json",
+  "policy": {
+    "warn_days": 3,
+    "fail_days": 14,
+    "marketplace_warn_days": 7,
+    "marketplace_fail_days": 14,
+    "allowlist_max_days": 90,
+    "cache_ttl_hours": 6
+  },
+  "allowlist": []
+}

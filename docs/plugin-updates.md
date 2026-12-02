@@ -77,9 +77,14 @@ On the Mac host, the pitchfork daemon `plugins-update` runs
 `mise run plugins:update --apply --scheduled` once a day and logs to
 `~/.local/state/plugins-update/plugins-update.log.jsonl`. On exit 3 or exit 1 it
 raises a macOS notification (exit 3 then returns 0). The warn-only doctor check
-`plugin-drift` reports trailing plugins using a 6-hour GitHub cache under
-`~/.cache/dotfiles-v2/`, bounds each tool call to 15 seconds, and never fails
-the doctor.
+The doctor check `freshness` supersedes the old `plugin-drift` check. Its `--scope repo`
+(offline: config schema and allowlist expiry, used by CI and pre-push) may FAIL; its
+`--scope host` (networked, lookups cached 6 hours) FAILs at 14 days or more behind a newer
+upstream release, WARNs at 3 days or more, WARNs on a major bump or a failed route, and
+FAILs on any project-scope plugin or a marketplace not refreshed for 14 days. Every finding
+prints its fix command. Thresholds and the allowlist live in
+`unix/home/.config/mise/assets/freshness.json`. The hk post-commit and post-merge hooks run
+the host scope warn-only; a commit is never blocked on a network fetch.
 
 ## Residual risk
 

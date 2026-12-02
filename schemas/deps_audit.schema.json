@@ -14,13 +14,26 @@
         "oci-image",
         "hk-preset",
         "native-harness",
-        "kb-workspace"
+        "kb-workspace",
+        "claude-plugin",
+        "claude-plugin-project",
+        "marketplace-age",
+        "codex-plugin",
+        "codex-marketplace",
+        "agy-plugin",
+        "skill-lock",
+        "freshness-allowlist"
       ]
     },
     "DepsAuditStatus": {
       "type": "string",
       "description": "Evaluated version currency status for an audited entry.",
       "enum": ["current", "outdated", "pinned-held", "unknown", "error"]
+    },
+    "FreshnessSeverity": {
+      "type": "string",
+      "description": "Gate verdict for one audited item under the freshness policy (ok passes, warn is advisory, fail blocks).",
+      "enum": ["ok", "warn", "fail"]
     },
     "DepsAuditErrorCode": {
       "type": "string",
@@ -126,6 +139,32 @@
         },
         "note": {
           "type": ["string", "null"],
+          "default": null
+        },
+        "severity": {
+          "description": "Freshness verdict; null for kinds the freshness policy does not grade.",
+          "oneOf": [{ "$ref": "#/$defs/FreshnessSeverity" }, { "type": "null" }],
+          "default": null
+        },
+        "fix_command": {
+          "type": ["string", "null"],
+          "description": "Exact command that clears the finding. The gate prints it and never runs it.",
+          "default": null
+        },
+        "behind_days": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Whole days since the newer upstream version appeared (not since install).",
+          "default": null
+        },
+        "major_bump": {
+          "type": "boolean",
+          "description": "True when the newer version is a new major; it only warns and needs owner approval.",
+          "default": false
+        },
+        "route": {
+          "type": ["string", "null"],
+          "description": "Network route consulted (for example gh:owner/repo, gstatic:official); names the failed route on a lookup failure.",
           "default": null
         }
       }

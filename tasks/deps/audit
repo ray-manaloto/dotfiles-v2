@@ -2,7 +2,7 @@
 #MISE description="Cross-OS dependency, OCI digest, Python, hk preset, harness, and OpenWiki audit"
 #USAGE flag "--offline" help="Skip upstream network queries and verify local parity/locks only"
 #USAGE flag "--json" help="Emit schema-validated DepsAuditResponse JSON"
-#USAGE flag "--source <kind>" help="Filter by source kind: mise-binary, mise-tool, uv-package, oci-image, hk-preset, native-harness, or kb-workspace"
+#USAGE flag "--source <kind>" help="Filter by source kind: mise-binary, mise-tool, uv-package, oci-image, hk-preset, native-harness, kb-workspace, claude-plugin, claude-plugin-project, marketplace-age, codex-plugin, codex-marketplace, agy-plugin, skill-lock, or freshness-allowlist (underscores accepted)"
 #USAGE flag "--fail-on-outdated" help="Exit non-zero if outdated dependencies are found"
 #USAGE flag "--state-dir <path>" help="Override state directory for JSONL audit logs"
 #USAGE flag "--write-log" help="Append structured JSONL summary to state directory"

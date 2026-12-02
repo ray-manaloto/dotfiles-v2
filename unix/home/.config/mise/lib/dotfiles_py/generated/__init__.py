@@ -100,6 +100,7 @@ from .deps_audit_schema import (
     DepsAuditSourceKind,
     DepsAuditStatus,
     DepsAuditSummary,
+    FreshnessSeverity,
 )
 from .deps_release_delta_schema import (
     DepsReleaseDeltaModels,
@@ -194,6 +195,12 @@ from .fleet_status_schema import (
     FleetTargetReport,
 )
 from .foreign_agent_hooks_schema import ForeignAgentHooks
+from .freshness_config_schema import (
+    FreshnessAllowlistEntry,
+    FreshnessConfig,
+    FreshnessConfigModels,
+    FreshnessPolicy,
+)
 from .herdr_roll_schema import (
     AgyLogProof,
     GraphSnapshot,
@@ -470,6 +477,11 @@ __all__ = [
     "FleetTargetReport",
     "FleetWorkload",
     "ForeignAgentHooks",
+    "FreshnessAllowlistEntry",
+    "FreshnessConfig",
+    "FreshnessConfigModels",
+    "FreshnessPolicy",
+    "FreshnessSeverity",
     "GraphSnapshot",
     "Harness",
     "HarnessKind",
