@@ -521,3 +521,11 @@ def test_non_claude_timeout_warns_but_claude_timeout_fails(
         _repo(tmp_path, []), which=lambda n: f"/bin/{n}", runner=run_claude
     )
     assert any("claude" in e and "timed out" in e for e in errors)
+
+
+def test_undeclared_plugin_value_is_not_echoed(tmp_path: Path) -> None:
+    bad = "https://u:" + "pw" + "@h.example/x?k=" + "tok" + "en"
+    errors, _ = _doctor().check_plugin_load_allowlist(
+        _repo(tmp_path, [_entry(plugin=bad)])
+    )
+    assert errors and all("pw@" not in e and "token" not in e for e in errors)

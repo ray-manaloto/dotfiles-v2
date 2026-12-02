@@ -5703,9 +5703,7 @@ def check_plugin_load_allowlist(
                 )
             pattern = rule.get("pattern")
             if pattern and not re.search(pattern, value):
-                errors.append(
-                    f"{where} ({entry['plugin']}) {name} must match {pattern} (value not echoed)"
-                )
+                errors.append(f"{where} {name} must match {pattern} (value not echoed)")
         if entry["type"] == "unknown" or entry["component"] in {"-", "?"}:
             errors.append(
                 f"{where} must name a typed note; untyped diagnostics cannot be excused"
@@ -5717,11 +5715,11 @@ def check_plugin_load_allowlist(
             )
         key = (entry["harness"], entry["plugin"], entry["type"], entry["component"])
         if key in seen:
-            errors.append(f"{where} duplicates {key}")
+            errors.append(f"{where} duplicates an earlier entry")
         seen.add(key)
         if declared and entry["plugin"] not in declared.get(entry["harness"], set()):
             errors.append(
-                f"{where}: {entry['plugin']} is not declared for {entry['harness']} in "
+                f"{where}: plugin (value not echoed) is not declared for {entry['harness']} in "
                 "reviewer-plugins.json; remove the stale allowlist entry"
             )
         entries.append(entry)
