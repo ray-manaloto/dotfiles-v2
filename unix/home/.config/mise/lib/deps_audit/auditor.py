@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from deps_audit import harness_versions
 from dotfiles_py.generated.deps_audit_schema import (
     AuditCategoryStats,
     AuditItem,
@@ -880,7 +881,7 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     return items
 
 
-def _audit_native_harnesses() -> list[AuditItem]:
+def _audit_native_harnesses(*, offline: bool = False) -> list[AuditItem]:
     items: list[AuditItem] = []
     for bin_name, flag in (
         ("claude", "--version"),
@@ -911,6 +912,20 @@ def _audit_native_harnesses() -> list[AuditItem]:
                 note = f"{bin_name} {flag} failed: {exc}"
         else:
             note = f"{bin_name} not on PATH"
+        latest_ver: str | None = None
+        release_url: str | None = None
+        if ver and not offline and bin_name in harness_versions.HARNESSES:
+            latest = harness_versions.fetch_latest(bin_name)
+            if latest is None:
+                status = DepsAuditStatus.UNKNOWN
+                note = "upstream release lookup failed"
+            else:
+                latest_ver, release_url = latest
+                status = (
+                    DepsAuditStatus.OUTDATED
+                    if harness_versions.is_newer(latest_ver, ver)
+                    else DepsAuditStatus.CURRENT
+                )
         items.append(
             AuditItem(
                 name=bin_name,
@@ -918,9 +933,9 @@ def _audit_native_harnesses() -> list[AuditItem]:
                 file_path=exe or bin_name,
                 os_scope=["macos", "linux"],
                 current_version=ver,
-                latest_version=None,
+                latest_version=latest_ver,
                 status=status,
-                release_url=None,
+                release_url=release_url,
                 compare_url=None,
                 note=note,
             )
@@ -1154,7 +1169,7 @@ def audit_dependencies(
         ),
         (
             DepsAuditSourceKind.NATIVE_HARNESS,
-            _audit_native_harnesses,
+            lambda: _audit_native_harnesses(offline=offline),
         ),
         (
             DepsAuditSourceKind.KB_WORKSPACE,
