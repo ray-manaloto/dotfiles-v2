@@ -40,6 +40,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       image: ${{ steps.classify.outputs.image }}
+      deadline_lower_bound: ${{ steps.deadline-clock.outputs.deadline_lower_bound }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -88,6 +89,13 @@ jobs:
           fi
 
           python3 -I -B "${tmp_script}" --event "${EVENT_NAME}" --base "${BASE_SHA}"
+
+      - name: Record downstream deadline lower bound
+        id: deadline-clock
+        if: ${{ always() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: echo "deadline_lower_bound=$(date +%s)" >> "${GITHUB_OUTPUT}"
 
   lint-and-test:
     name: Lint, Gates, and Tests
@@ -237,12 +245,6 @@ jobs:
       IMAGE_PLATFORM: ${{ matrix.platform }}
       IMAGE_RUNNER: ${{ matrix.runner }}
     steps:
-      - name: Record image job start time
-        id: job-clock
-        continue-on-error: true
-        timeout-minutes: 1
-        run: echo "started_at=$(date +%s)" >> "${GITHUB_OUTPUT}"
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -336,26 +338,30 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         env:
-          JOB_STARTED_AT: ${{ steps.job-clock.outputs.started_at }}
+          DEADLINE_START_LOWER_BOUND: ${{ needs.changes.outputs.deadline_lower_bound }}
         run: |
           set -euo pipefail
           now="$(date +%s)"
-          if [[ "${JOB_STARTED_AT}" =~ ^[0-9]+$ ]]; then
-            remaining=$((3600 - (now - JOB_STARTED_AT)))
+          if [[ "${DEADLINE_START_LOWER_BOUND}" =~ ^[0-9]+$ ]] && (( now >= DEADLINE_START_LOWER_BOUND )); then
+            # This timestamp precedes downstream queueing and runner setup.
+            # Counting that unknown delay as elapsed is intentionally conservative.
+            remaining=$((3600 - (now - DEADLINE_START_LOWER_BOUND)))
           else
             remaining=0
           fi
           fallback=false
           history=false
-          if (( remaining >= 130 )); then fallback=true; fi
-          if (( remaining >= 250 )); then history=true; fi
+          # Reserve 120s beyond the bounded report/upload steps for cleanup and
+          # scheduling; the history path adds its two bounded steps.
+          if (( remaining >= 300 )); then fallback=true; fi
+          if (( remaining >= 420 )); then history=true; fi
           echo "fallback=${fallback}" >> "${GITHUB_OUTPUT}"
           echo "history=${history}" >> "${GITHUB_OUTPUT}"
           if [[ "${fallback}" != true ]]; then
-            echo "Fallback telemetry skipped: less than 130 seconds remain before the job deadline."
+            echo "Fallback telemetry skipped: deadline start is unknown or fewer than 300 conservative seconds remain. Pre-build checkpoint/log evidence remains available."
           fi
           if [[ "${history}" != true ]]; then
-            echo "Optional BuildKit history skipped: less than 250 seconds remain before the job deadline."
+            echo "Optional BuildKit history skipped: deadline start is unknown or fewer than 420 conservative seconds remain."
           fi
 
       - name: Assemble fallback image telemetry

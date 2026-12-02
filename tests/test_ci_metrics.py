@@ -261,7 +261,7 @@ def test_missing_run_and_job_attempts_remain_unknown() -> None:
     assert report["job_attempt_count"] == 0
 
 
-def test_a_single_validated_job_attempt_can_fill_missing_identity() -> None:
+def test_unscoped_job_attempt_does_not_identify_an_unmarked_sibling() -> None:
     report = ci_metrics.summarize(
         [
             {
@@ -276,7 +276,7 @@ def test_a_single_validated_job_attempt_can_fill_missing_identity() -> None:
     )
 
     assert report["runs"][0]["attempt"] == 2
-    assert [job["attempt"] for job in report["jobs"]] == [2, 2]
+    assert [job["attempt"] for job in report["jobs"]] == [2, None]
 
 
 @pytest.mark.parametrize(

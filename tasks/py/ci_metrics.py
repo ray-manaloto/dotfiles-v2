@@ -172,7 +172,9 @@ def run_jobs(repo: str, run: dict[str, Any]) -> dict[str, Any]:
             for job in attempt_jobs:
                 job_attempt = _validate_job(job, endpoint)
                 if job_attempt is not None and job_attempt != attempt:
-                    continue
+                    raise RuntimeError(
+                        "workflow job attempt conflicts with requested attempt"
+                    )
                 job_id = job["id"]
                 if job_id in seen_job_ids:
                     continue
@@ -328,7 +330,10 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
                 "name": name,
                 "platform": platform(name),
                 "run_id": run.get("id"),
-                "attempt": job_attempt if job_attempt is not None else attempt,
+                # On the unscoped jobs endpoint, the run may have one validated
+                # attempt value without that value establishing a sibling job's
+                # attempt. Exact-attempt requests stamp each job before this point.
+                "attempt": job_attempt,
                 "run_number": run.get("run_number"),
                 "api_head_sha": run.get("head_sha"),
                 "checkout_sha": None,

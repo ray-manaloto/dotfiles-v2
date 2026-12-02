@@ -479,8 +479,23 @@ def test_image_telemetry_steps_do_not_change_image_build_result() -> None:
         "buildkit-history-summary.md"
         in by_name["Collect optional bounded BuildKit history"]["run"]
     )
-    assert "remaining >= 130" in by_name["Check post-build telemetry budget"]["run"]
-    assert "remaining >= 250" in by_name["Check post-build telemetry budget"]["run"]
+    assert "remaining >= 300" in by_name["Check post-build telemetry budget"]["run"]
+    assert "remaining >= 420" in by_name["Check post-build telemetry budget"]["run"]
+    changes = workflow["jobs"]["changes"]
+    assert changes["outputs"]["deadline_lower_bound"] == (
+        "${{ steps.deadline-clock.outputs.deadline_lower_bound }}"
+    )
+    change_steps = {step.get("id"): step for step in changes["steps"]}
+    deadline_clock = change_steps["deadline-clock"]
+    assert deadline_clock["continue-on-error"] is True
+    assert "date +%s" in deadline_clock["run"]
+    assert (
+        "needs.changes.outputs.deadline_lower_bound"
+        in by_name["Check post-build telemetry budget"]["env"][
+            "DEADLINE_START_LOWER_BOUND"
+        ]
+    )
+    assert "unknown delay" in by_name["Check post-build telemetry budget"]["run"]
     assert "Buildx runs" in by_name["Record pre-build resource checkpoint"]["run"]
     assert "DOCKER_BUILD_RECORD_RETENTION_DAYS" not in workflow_path.read_text(
         encoding="utf-8"

@@ -119,6 +119,19 @@ def test_run_jobs_validates_typed_fields_before_attempt_filtering(
         ci_metrics.run_jobs("example/repository", {"id": 4, "run_attempt": 1})
 
 
+def test_run_jobs_rejects_attempt_contradicting_exact_endpoint(monkeypatch) -> None:
+    monkeypatch.setattr(
+        ci_metrics,
+        "api",
+        lambda *args, **kwargs: {
+            "jobs": [{"id": 21, "name": "contradiction", "run_attempt": 2}]
+        },
+    )
+
+    with pytest.raises(RuntimeError, match="conflicts with requested attempt"):
+        ci_metrics.run_jobs("example/repository", {"id": 4, "run_attempt": 1})
+
+
 @pytest.mark.parametrize(
     ("job", "message"),
     [
@@ -162,6 +175,63 @@ def test_main_reports_invalid_job_fields_without_traceback(
     assert result == 1
     assert message in captured.err
     assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize("exact_attempt", [True, False])
+def test_main_handles_attempt_identity_edges_without_traceback(
+    monkeypatch, tmp_path, capsys, exact_attempt
+) -> None:
+    def fake_run(command, **kwargs):
+        if command[0] == "git":
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="https://github.com/example/repository.git\n",
+                stderr="",
+            )
+        endpoint = command[4]
+        if "workflows/ci.yml/runs" in endpoint:
+            run = {
+                "id": 4,
+                "created_at": "2026-12-01T00:00:00Z",
+            }
+            if exact_attempt:
+                run["run_attempt"] = 1
+            response = {"workflow_runs": [run]}
+        elif exact_attempt:
+            response = {"jobs": [{"id": 21, "name": "contradiction", "run_attempt": 2}]}
+        else:
+            response = {
+                "jobs": [
+                    {"id": 21, "name": "identified", "run_attempt": 2},
+                    {"id": 22, "name": "sibling without identity"},
+                ]
+            }
+        return subprocess.CompletedProcess(
+            command, 0, stdout=json.dumps(response), stderr=""
+        )
+
+    monkeypatch.setattr(ci_metrics.subprocess, "run", fake_run)
+    output = tmp_path / "report.json"
+
+    result = ci_metrics.main(["--json", "--output", str(output)])
+    captured = capsys.readouterr()
+
+    if exact_attempt:
+        assert result == 1
+        assert "conflicts with requested attempt" in captured.err
+        assert "Traceback" not in captured.err
+        assert not output.exists()
+    else:
+        assert result == 0
+        assert (
+            json.loads(output.read_text(encoding="utf-8"))["jobs"][-2:][0]["attempt"]
+            == 2
+        )
+        assert (
+            json.loads(output.read_text(encoding="utf-8"))["jobs"][-1]["attempt"]
+            is None
+        )
 
 
 @pytest.mark.parametrize(

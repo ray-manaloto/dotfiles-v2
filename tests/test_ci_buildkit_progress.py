@@ -193,7 +193,7 @@ def test_reversed_or_invalid_intervals_are_unavailable_not_zero() -> None:
         ),
     )
 
-    assert result["duration_sum_ns"] == 0
+    assert result["duration_sum_ns"] is None
     assert result["active_union_ns"] is None
     assert result["incomplete_timing_vertex_count"] == 2
     assert {vertex["timing_status"] for vertex in result["vertices"]} == {
@@ -201,3 +201,46 @@ def test_reversed_or_invalid_intervals_are_unavailable_not_zero() -> None:
         "invalid-timestamp",
     }
     assert all(vertex["duration_ns"] is None for vertex in result["vertices"])
+
+
+def test_unfinished_run_has_null_duration_sums_at_each_level() -> None:
+    result = _parse(
+        _vertex(
+            1,
+            "[tools 1/1] RUN still-running",
+            started="2026-12-02T12:00:00Z",
+        )
+    )
+
+    stage = result["stages"]["tools"]
+    step = stage["steps"]["1"]
+    assert result["duration_sum_ns"] is None
+    assert result["active_union_ns"] is None
+    assert result["incomplete_timing_vertex_count"] == 1
+    assert stage["duration_sum_ns"] is None
+    assert stage["duration_ns"] is None
+    assert stage["active_union_ns"] is None
+    assert stage["incomplete_timing_vertex_count"] == 1
+    assert step["duration_sum_ns"] is None
+    assert step["duration_ns"] is None
+    assert step["active_union_ns"] is None
+    assert step["incomplete_timing_vertex_count"] == 1
+
+
+def test_measured_zero_duration_remains_zero() -> None:
+    result = _parse(
+        _vertex(
+            1,
+            "[tools 1/1] RUN instant",
+            started="2026-12-02T12:00:00Z",
+            completed="2026-12-02T12:00:00Z",
+        )
+    )
+
+    stage = result["stages"]["tools"]
+    step = stage["steps"]["1"]
+    assert result["duration_sum_ns"] == 0
+    assert stage["duration_sum_ns"] == 0
+    assert stage["duration_ns"] == 0
+    assert step["duration_sum_ns"] == 0
+    assert step["duration_ns"] == 0

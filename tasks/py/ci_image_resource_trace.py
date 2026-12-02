@@ -338,6 +338,7 @@ def _read_trace(
         "sequence_gap_count": 0,
         "cadence_violation_count": 0,
         "missing_monotonic_timestamp_count": 0,
+        "invalid_monotonic_timestamp_count": 0,
         "expected_sample_count": None,
         "interval_ns": None,
         "coverage_pct": None,
@@ -427,6 +428,7 @@ def _read_trace(
     ):
         integrity["interval_ns"] = interval_ns
     expected: int | None = None
+    valid_window_timestamps: list[int] = []
     valid_status_count = (
         isinstance(reported_sample_count, int)
         and not isinstance(reported_sample_count, bool)
@@ -450,27 +452,24 @@ def _read_trace(
         # elapsed window, with one sample retained for short runs.
         expected = max(1, elapsed_ns // interval_ns)
         integrity["expected_sample_count"] = expected
-        integrity["coverage_pct"] = round(min(100.0, 100 * len(records) / expected), 2)
-        if len(records) < expected:
-            integrity["reasons"].append("time-window-undercoverage")
     monotonic_values = [row.get("sampled_monotonic_ns") for row in records]
     if any(value is not None for value in monotonic_values) or (
         records and sampler_status_path is not None
     ):
-        integrity["missing_monotonic_timestamp_count"] = sum(
-            isinstance(value, bool) or not isinstance(value, int)
-            for value in monotonic_values
-        )
+        valid_monotonic_values: list[int] = []
+        for value in monotonic_values:
+            if isinstance(value, bool) or not isinstance(value, int):
+                integrity["missing_monotonic_timestamp_count"] += 1
+            elif value < 0:
+                integrity["invalid_monotonic_timestamp_count"] += 1
+            else:
+                valid_monotonic_values.append(value)
         if (
             isinstance(interval_ns, int)
             and not isinstance(interval_ns, bool)
             and interval_ns > 0
         ):
-            valid = [
-                value
-                for value in monotonic_values
-                if isinstance(value, int) and not isinstance(value, bool) and value >= 0
-            ]
+            valid = valid_monotonic_values
             integrity["cadence_violation_count"] = sum(
                 current - previous < interval_ns * 0.9
                 or current - previous >= interval_ns * 2
@@ -482,13 +481,29 @@ def _read_trace(
                 and not isinstance(start_ns, bool)
                 and isinstance(stop_ns, int)
                 and not isinstance(stop_ns, bool)
-            ) and (
-                valid[0] < start_ns
-                or valid[0] - start_ns > interval_ns
-                or valid[-1] > stop_ns
-                or stop_ns - valid[-1] > interval_ns
             ):
-                integrity["cadence_violation_count"] += 1
+                valid_window_timestamps = [
+                    value for value in valid if start_ns <= value <= stop_ns
+                ]
+                integrity["cadence_violation_count"] += len(valid) - len(
+                    valid_window_timestamps
+                )
+                if valid_window_timestamps and (
+                    valid_window_timestamps[0] - start_ns > interval_ns
+                    or stop_ns - valid_window_timestamps[-1] > interval_ns
+                ):
+                    integrity["cadence_violation_count"] += 1
+    if expected is not None:
+        coverage_count = (
+            len(valid_window_timestamps)
+            if sampler_status_path is not None
+            else len(records)
+        )
+        integrity["coverage_pct"] = round(
+            min(100.0, 100 * coverage_count / expected), 2
+        )
+        if coverage_count < expected:
+            integrity["reasons"].append("time-window-undercoverage")
     if status.get("state") != "stopped":
         integrity["reasons"].append(
             status.get("reason", "sampler-shutdown-unconfirmed")
@@ -503,6 +518,10 @@ def _read_trace(
         ("sequence_gap_count", "sample-sequence-gaps"),
         ("cadence_violation_count", "sample-cadence-violations"),
         ("missing_monotonic_timestamp_count", "missing-sample-monotonic-timestamps"),
+        (
+            "invalid_monotonic_timestamp_count",
+            "invalid-sample-monotonic-timestamps",
+        ),
     ):
         if integrity[key]:
             integrity["reasons"].append(reason)
@@ -649,7 +668,7 @@ def _reduce_vertex_group(vertices: list[dict[str, Any]]) -> dict[str, Any]:
         "unobserved_vertex_count": sum(
             vertex["state"] == "unobserved" for vertex in vertices
         ),
-        "duration_sum_ns": sum(durations),
+        "duration_sum_ns": sum(durations) if durations else None,
         "active_union_ns": _interval_union_ns(vertices),
         "incomplete_timing_vertex_count": sum(
             vertex["duration_ns"] is None for vertex in vertices
@@ -875,10 +894,14 @@ def parse_buildkit_progress(
         "incomplete_timing_vertex_count": sum(
             vertex["duration_ns"] is None for vertex in ordered
         ),
-        "duration_sum_ns": sum(
-            vertex["duration_ns"]
-            for vertex in ordered
-            if vertex["duration_ns"] is not None
+        "duration_sum_ns": (
+            sum(
+                vertex["duration_ns"]
+                for vertex in ordered
+                if vertex["duration_ns"] is not None
+            )
+            if any(vertex["duration_ns"] is not None for vertex in ordered)
+            else None
         ),
         "active_union_ns": active_union_ns,
         "cache_eligible_vertex_count": len(successful_eligible),

@@ -263,6 +263,83 @@ def test_status_trace_drops_rows_with_boolean_sequences(tmp_path: Path) -> None:
     assert integrity["state"] == "partial"
 
 
+def test_negative_monotonic_times_do_not_count_toward_trace_coverage(
+    tmp_path: Path,
+) -> None:
+    trace = tmp_path / "trace.jsonl"
+    rows = [
+        {
+            "sequence": sequence,
+            "sampled_at": f"2026-12-02T12:00:0{sequence}Z",
+            "sampled_monotonic_ns": -5 + sequence,
+            "memory_used_bytes": 100 + sequence,
+        }
+        for sequence in range(1, 3)
+    ]
+    trace.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    status = tmp_path / "status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "state": "stopped",
+                "sample_count": 2,
+                "started_monotonic_ns": 10,
+                "stopped_monotonic_ns": 30,
+                "interval_ns": 10,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    records, integrity = telemetry._read_trace(trace, status)
+
+    assert len(records) == 2
+    assert [record["memory_used_bytes"] for record in records] == [101, 102]
+    assert integrity["expected_sample_count"] == 2
+    assert integrity["coverage_pct"] == 0.0
+    assert integrity["invalid_monotonic_timestamp_count"] == 2
+    assert "invalid-sample-monotonic-timestamps" in integrity["reasons"]
+    assert integrity["state"] == "partial"
+
+
+def test_out_of_window_monotonic_time_is_not_covered(tmp_path: Path) -> None:
+    trace = tmp_path / "trace.jsonl"
+    rows = [
+        {
+            "sequence": 1,
+            "sampled_at": "2026-12-02T12:00:01Z",
+            "sampled_monotonic_ns": 20,
+        },
+        {
+            "sequence": 2,
+            "sampled_at": "2026-12-02T12:00:02Z",
+            "sampled_monotonic_ns": 31,
+        },
+    ]
+    trace.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    status = tmp_path / "status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "state": "stopped",
+                "sample_count": 2,
+                "started_monotonic_ns": 10,
+                "stopped_monotonic_ns": 30,
+                "interval_ns": 10,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    records, integrity = telemetry._read_trace(trace, status)
+
+    assert len(records) == 2
+    assert integrity["coverage_pct"] == 50.0
+    assert integrity["cadence_violation_count"] == 1
+    assert "sample-cadence-violations" in integrity["reasons"]
+    assert integrity["state"] == "partial"
+
+
 def test_collector_does_not_sleep_with_negative_delay_at_deadline_race(
     tmp_path: Path, monkeypatch
 ) -> None:
