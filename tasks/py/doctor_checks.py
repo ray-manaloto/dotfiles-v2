@@ -5118,6 +5118,13 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
 
 _MCP_POLICY_PATH = "unix/home/.config/mise/assets/mcp-policy.json"
 _MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "opencode", "zcode"}
+# Owner ruling D29 (docs/decisions/decisions-log.md): only an explicit `deny` fails the check.
+# `keep`, `cli` and `skill` record a per-harness preference and never block an MCP server;
+# a server or plugin with no entry is not an error either. The mcp-rule-parity check keeps this
+# set, the policy file's `rule`, AGENTS.md and the log in step.
+_MCP_POLICY_RULE_ID = "D29"
+_MCP_BLOCKING_DECISIONS = frozenset({"deny"})
+_MCP_POLICY_DECISIONS = frozenset({"keep", "cli", "skill", "deny"})
 
 
 def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
@@ -5279,29 +5286,35 @@ def _mcp_config_names(
 
 
 def _mcp_policy_rules(path: Path) -> dict[tuple[str, str, str], str]:
+    """Map (harness, kind, name) to the recorded decision; ValueError on a malformed policy."""
     rules: dict[tuple[str, str, str], str] = {}
-    entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
-    if not isinstance(entries, list) or not entries:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entries = data["entries"]
+    if data.get("rule") != _MCP_POLICY_RULE_ID or not isinstance(entries, list):
+        raise ValueError
+    if not entries:
         raise ValueError
     for entry in entries:
-        name, kind, harnesses, decision = (
-            entry["name"],
-            entry["kind"],
-            entry["harnesses"],
-            entry["decision"],
-        )
+        name, kind, decisions = entry["name"], entry["kind"], entry["decisions"]
         if (
             not isinstance(name, str)
             or not name
             or kind not in {"server", "plugin"}
-            or not isinstance(harnesses, list)
-            or not harnesses
-            or decision not in {"keep", "cli", "skill", "deny"}
+            or not isinstance(decisions, list)
+            or not decisions
         ):
             raise ValueError
-        for harness in harnesses:
+        for item in decisions:
+            harness, decision = item["harness"], item["decision"]
+            rationale = item["rationale"]
             key = (harness, kind, name)
-            if harness not in _MCP_POLICY_HARNESSES or key in rules:
+            if (
+                harness not in _MCP_POLICY_HARNESSES
+                or decision not in _MCP_POLICY_DECISIONS
+                or not isinstance(rationale, str)
+                or not rationale.strip()
+                or key in rules
+            ):
                 raise ValueError
             rules[key] = decision
     return rules
@@ -5322,7 +5335,11 @@ def _mcp_live_fix(harness: str, kind: str, name: str, label: str) -> str:
 
 
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
-    """Compare enabled MCP and plugin names against the repository policy."""
+    """Fail only on an explicit `deny` and on claude.ai connectors (owner ruling D29).
+
+    `keep`, `cli`, `skill` and an unlisted server or plugin never fail: they are preferences or
+    unknowns, reported as information in the message.
+    """
     try:
         rules = _mcp_policy_rules(repo_root / _MCP_POLICY_PATH)
     except OSError, ValueError, KeyError, TypeError:
@@ -5331,9 +5348,9 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         ], ""
 
     errors: list[str] = []
+    preferences: set[tuple[str, str, str, str]] = set()
     managed_home = repo_root / "unix/home"
     assets = managed_home / ".config/mise/assets"
-    repo_fix = f"${{EDITOR:-vi}} {_MCP_POLICY_PATH}"
     permissions = assets / "claude/settings-common.json"
 
     def scan(
@@ -5392,6 +5409,12 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"fix with `${{EDITOR:-vi}} {label}`"
             )
         if path == permissions:
+            # claude.ai connectors stay off unless a concrete need is recorded (D4, D29).
+            if data.get("disableClaudeAiConnectors") is not True:
+                errors.append(
+                    f"mcp-policy: {label}: claude.ai connectors must stay off "
+                    f"(disableClaudeAiConnectors=true); fix with `${{EDITOR:-vi}} {label}`"
+                )
             deny_entries = data.get("deniedMcpServers", [])
             denied = (
                 {
@@ -5403,12 +5426,15 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 if isinstance(deny_entries, list)
                 else set()
             )
+            # Only an explicit `deny` must be mirrored into Claude's deniedMcpServers.
             for (client, kind, name), decision in sorted(rules.items()):
-                if client != "claude" or decision == "keep":
+                if (
+                    client != "claude"
+                    or decision not in _MCP_BLOCKING_DECISIONS
+                    or name == "claude.ai"
+                ):
                     continue
-                if name == "claude.ai":
-                    configured = data.get("disableClaudeAiConnectors") is True
-                elif kind == "plugin":
+                if kind == "plugin":
                     prefix = f"plugin:{name.partition('@')[0]}:"
                     servers = {
                         server
@@ -5416,7 +5442,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                         if client == "claude"
                         and kind == "server"
                         and server.startswith(prefix)
-                        and rule != "keep"
+                        and rule in _MCP_BLOCKING_DECISIONS
                     }
                     configured = bool(servers) and servers <= denied
                 else:
@@ -5426,6 +5452,15 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                         f"mcp-policy: {label}: missing Claude deny for {name!r}; "
                         f"fix with `${{EDITOR:-vi}} {label}`"
                     )
+        if (
+            live
+            and harness == "claude"
+            and data.get("disableClaudeAiConnectors") is False
+        ):
+            errors.append(
+                f"mcp-policy: {label}: claude.ai connectors are enabled "
+                f"(disableClaudeAiConnectors=false); fix with `${{EDITOR:-vi}} {label}`"
+            )
         for kind, name in sorted(set(names)):
             policy_name = name
             if harness == "opencode" and kind == "plugin":
@@ -5433,7 +5468,9 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 if separator and package:
                     policy_name = package
             decision = rules.get((harness, kind, policy_name))
-            if decision == "keep":
+            if decision in {"cli", "skill"}:
+                preferences.add((harness, kind, policy_name, decision))
+            if decision not in _MCP_BLOCKING_DECISIONS:
                 continue
             fix = (
                 _mcp_live_fix(harness, kind, name, label)
@@ -5446,11 +5483,9 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 )
                 else f"${{EDITOR:-vi}} {label}"
             )
-            if decision is None:
-                fix += f"` or record an approved decision with `{repo_fix}"
             errors.append(
                 f"mcp-policy: {label}: {harness} {kind} {name!r} "
-                f"has decision {decision or 'unlisted'}; fix with `{fix}`"
+                f"has decision {decision}; fix with `{fix}`"
             )
 
     for path in sorted(
@@ -5478,8 +5513,18 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
             manifest, manifest.relative_to(repo_root).as_posix(), harness, manifest=True
         )
 
+    def info() -> str:
+        return (
+            f"; {len(preferences)} declared cli/skill preference(s) are informational, "
+            "not blocked"
+            if preferences
+            else ""
+        )
+
     if _live_host_skipped():
-        return errors, _skip_reason("MCP policy checked against managed configurations")
+        return errors, _skip_reason(
+            "MCP policy checked against managed configurations" + info()
+        )
     for rel, harness in (
         (".claude.json", "claude"),
         (".claude/settings.json", "claude"),
@@ -5490,7 +5535,126 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         path = Path.home() / rel
         if path.exists():
             scan(path, f"~/{rel}", harness, live=True)
-    return errors, "MCP policy checked against managed and live configurations"
+    return errors, "MCP policy checked against managed and live configurations" + info()
+
+
+_MCP_RULE_ANCHORS = (
+    "i dont wnat to block mcp service otherwise",
+    "i dont want those claude.ai mcp services unless we really need them",
+    "use sdk/cli over mcp if that is a better alternative",
+)
+# Wording that restates the retired blanket "MCP is denied / CLI over MCP" rule (D4 before D29).
+_MCP_STALE_WORDING = re.compile(
+    r"MCP servers? (?:are|is) (?:denied|banned|blocked)"
+    r"|\b0-MCP\b"
+    r"|instead of (?:the )?(?:Context7|Exa|Firecrawl|Apify) MCP"
+    r"|CLI/SDK preferred over the MCP"
+    r"|without (?:Firecrawl )?MCP (?:bloat|schema)",
+    re.IGNORECASE,
+)
+
+
+def check_mcp_rule_parity(repo_root: Path) -> tuple[list[str], str]:
+    """Keep the MCP-versus-CLI rule text, its D-id and the mcp-policy check semantics in step.
+
+    The rule lives in `unix/home/.agents/AGENTS.md` (rendered to every harness), the ruling in
+    `docs/decisions/decisions-log.md`, the data in `mcp-policy.json`, and the semantics in
+    `check_mcp_policy`. Drift between any two fails here, so the owner is not asked again.
+    """
+    errors: list[str] = []
+    rid = _MCP_POLICY_RULE_ID
+
+    agents_rel = "unix/home/.agents/AGENTS.md"
+    try:
+        agents = " ".join((repo_root / agents_rel).read_text(encoding="utf-8").split())
+    except OSError:
+        return [f"mcp-rule-parity: cannot read {agents_rel}"], ""
+    found = re.search(r"\*\*MCP versus CLI \((D\d+)\):\*\*", agents)
+    if not found:
+        errors.append(
+            f"mcp-rule-parity: {agents_rel} has no '**MCP versus CLI ({rid}):**' rule bullet"
+        )
+    elif found.group(1) != rid:
+        errors.append(
+            f"mcp-rule-parity: {agents_rel} cites {found.group(1)} but the check implements {rid}"
+        )
+    for needle in (
+        "Never block an MCP server otherwise",
+        "fails only on an explicit `deny`",
+        "an unlisted server is not an error",
+    ):
+        if needle not in agents:
+            errors.append(f"mcp-rule-parity: {agents_rel} rule text lacks {needle!r}")
+
+    try:
+        policy = json.loads((repo_root / _MCP_POLICY_PATH).read_text(encoding="utf-8"))
+        schema = json.loads(
+            (repo_root / "schemas/mcp-policy.schema.json").read_text(encoding="utf-8")
+        )
+        enum = set(schema["$defs"]["HarnessDecision"]["properties"]["decision"]["enum"])
+    except (OSError, ValueError, KeyError) as exc:
+        return [*errors, f"mcp-rule-parity: cannot read policy or schema: {exc}"], ""
+    if policy.get("rule") != rid:
+        errors.append(
+            f"mcp-rule-parity: {_MCP_POLICY_PATH} rule is {policy.get('rule')!r}, expected {rid!r}"
+        )
+    if enum != _MCP_POLICY_DECISIONS:
+        errors.append(
+            "mcp-rule-parity: schema decision enum differs from the decisions check_mcp_policy accepts"
+        )
+    if {"deny"} != _MCP_BLOCKING_DECISIONS:
+        errors.append(
+            "mcp-rule-parity: check_mcp_policy must fail only on an explicit `deny`"
+        )
+
+    log_rel = "docs/decisions/decisions-log.md"
+    try:
+        rows = {
+            cells[0]: cells
+            for line in (repo_root / log_rel).read_text(encoding="utf-8").splitlines()
+            if line.startswith("| D")
+            for cells in [[c.strip() for c in line.strip().strip("|").split(" | ")]]
+        }
+    except OSError:
+        return [*errors, f"mcp-rule-parity: cannot read {log_rel}"], ""
+    row = rows.get(rid)
+    if row is None or len(row) < 9:
+        errors.append(f"mcp-rule-parity: {log_rel} has no {rid} row")
+    else:
+        if row[2] != "active":
+            errors.append(f"mcp-rule-parity: {rid} must stay active in {log_rel}")
+        if "D4" not in row[8]:
+            errors.append(f"mcp-rule-parity: {rid} must supersede D4 in {log_rel}")
+        if "`deny`" not in row[4]:
+            errors.append(
+                f"mcp-rule-parity: {rid} ruling must state that only an explicit `deny` fails"
+            )
+        errors.extend(
+            f"mcp-rule-parity: {rid} owner quote lacks {anchor!r}"
+            for anchor in _MCP_RULE_ANCHORS
+            if anchor not in row[5]
+        )
+    if rows.get("D4", [""] * 3)[2] != "superseded":
+        errors.append(f"mcp-rule-parity: D4 must be superseded in {log_rel}")
+
+    try:
+        tracked = _git_tracked(repo_root, "*.md", "*.md.tera")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return [*errors, f"mcp-rule-parity: cannot list tracked docs: {exc}"], ""
+    skip = {repo_root / log_rel, repo_root / "docs/decisions/owner-directives.md"}
+    for path in tracked:
+        if path in skip or not path.is_file():
+            continue
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+        ):
+            if _MCP_STALE_WORDING.search(line):
+                errors.append(
+                    f"mcp-rule-parity: {path.relative_to(repo_root).as_posix()}:{number}: "
+                    f"restates the retired blanket MCP ban; say which harness the CLI/SDK "
+                    f"fits better, or cite {rid}"
+                )
+    return errors, f"MCP rule text, {rid} and check semantics agree"
 
 
 def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
@@ -6670,6 +6834,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("host-dns")
     sub.add_parser("stale-workaround")
     sub.add_parser("mcp-policy")
+    sub.add_parser("mcp-rule-parity")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
     sub.add_parser("board-pc-only")
@@ -6915,6 +7080,9 @@ def main(argv: list[str] | None = None) -> int:
         if not warnings:
             sys.stdout.write(f"{args.cmd}: {msg}\n")
         return 0
+    if args.cmd == "mcp-rule-parity":
+        errs, msg = check_mcp_rule_parity(repo_root)
+        return _report("mcp-rule-parity", errs, msg)
     if args.cmd == "mcp-policy":
         errs, msg = check_mcp_policy(repo_root)
         return _report("mcp-policy", errs, msg)

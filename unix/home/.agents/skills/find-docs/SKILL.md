@@ -2,8 +2,8 @@
 name: find-docs
 description: >-
   Use when retrieving up-to-date library, framework, SDK, and CLI documentation
-  via the pinned `ctx7` CLI and `llms.txt` instead of Context7 MCP servers or
-  stale training memory.
+  via the pinned `ctx7` CLI and `llms.txt` rather than stale training memory
+  (a Context7 MCP server is allowed where a harness fits it better, per D29).
 ---
 
 # Documentation Lookup (`ctx7` CLI)

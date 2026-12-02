@@ -232,7 +232,14 @@ from .lockstep_receipt_schema import (
     LockstepTargetStatus,
     Targets,
 )
-from .mcp_policy_schema import Decision, Harness, Kind, McpPolicy, McpPolicyEntry
+from .mcp_policy_schema import (
+    Decision,
+    Harness,
+    HarnessDecision,
+    Kind,
+    McpPolicy,
+    McpPolicyEntry,
+)
 from .offload_policy_schema import (
     OffloadEncryption,
     OffloadHost,
@@ -472,6 +479,7 @@ __all__ = [
     "ForeignAgentHooks",
     "GraphSnapshot",
     "Harness",
+    "HarnessDecision",
     "HarnessKind",
     "HarnessMcpEntry",
     "HarnessPluginEntry",

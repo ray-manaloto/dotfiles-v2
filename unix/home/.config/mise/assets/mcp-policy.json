@@ -1,621 +1,1120 @@
 {
   "$schema": "../../../../../schemas/mcp-policy.schema.json",
+  "rule": "D29",
   "entries": [
     {
       "name": "context7",
       "kind": "server",
-      "harnesses": ["claude", "codex"],
-      "decision": "cli",
-      "reason": "Use the documented CLI and scoped proxy for docs lookup.",
-      "replacement": "ctx7 and find-docs"
+      "replacement": "ctx7 and find-docs",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "cli",
+          "rationale": "agy discovers the shared ~/.agents/skills natively, so the find-docs skill and the pinned ctx7 CLI need no server to configure; an MCP server stays allowed if a session needs one."
+        },
+        {
+          "harness": "claude",
+          "decision": "cli",
+          "rationale": "Claude defers MCP schemas through tool search, so an MCP server is cheap to keep and stays allowed; the find-docs skill with the pinned ctx7 CLI is preferred because it runs under the same fnox research proxy and pinned versions as the other research tools."
+        },
+        {
+          "harness": "codex",
+          "decision": "cli",
+          "rationale": "Codex loads skills progressively and can trim an MCP server with enabled_tools; the find-docs skill with the pinned ctx7 CLI is preferred for the shared fnox proxy and pinned versions, and the MCP server stays allowed."
+        },
+        {
+          "harness": "opencode",
+          "decision": "cli",
+          "rationale": "opencode discovers the shared ~/.agents/skills natively, so the find-docs skill and the pinned ctx7 CLI need no server to configure; an MCP server stays allowed if a session needs one."
+        },
+        {
+          "harness": "zcode",
+          "decision": "cli",
+          "rationale": "zcode discovers the shared ~/.agents/skills natively, so the find-docs skill and the pinned ctx7 CLI need no server to configure; an MCP server stays allowed if a session needs one."
+        }
+      ]
     },
     {
       "name": "plugin:context7:context7",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "cli",
-      "reason": "Use the same docs workflow for plugin-provided Context7.",
-      "replacement": "ctx7 and find-docs"
+      "replacement": "ctx7 and find-docs",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "cli",
+          "rationale": "Claude defers MCP schemas through tool search, so an MCP server is cheap to keep and stays allowed; the find-docs skill with the pinned ctx7 CLI is preferred because it runs under the same fnox research proxy and pinned versions as the other research tools."
+        }
+      ]
     },
     {
       "name": "context7@context7-marketplace",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "cli",
-      "reason": "Context7 documentation is available through the pinned CLI.",
-      "replacement": "ctx7 and find-docs"
+      "replacement": "ctx7 and find-docs",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "cli",
+          "rationale": "Claude defers MCP schemas through tool search, so an MCP server is cheap to keep and stays allowed; the find-docs skill with the pinned ctx7 CLI is preferred because it runs under the same fnox research proxy and pinned versions as the other research tools."
+        },
+        {
+          "harness": "codex",
+          "decision": "cli",
+          "rationale": "Codex loads skills progressively and can trim an MCP server with enabled_tools; the find-docs skill with the pinned ctx7 CLI is preferred for the shared fnox proxy and pinned versions, and the MCP server stays allowed."
+        }
+      ]
     },
     {
       "name": "exa",
       "kind": "server",
-      "harnesses": ["codex"],
-      "decision": "skill",
-      "reason": "The SDK skill provides Exa search without an MCP connection.",
-      "replacement": "exa-search"
+      "replacement": "exa-search",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "skill",
+          "rationale": "agy discovers the shared ~/.agents/skills natively, so the exa-search skill and direct curl to api.exa.ai need no server to configure; an MCP server stays allowed if a session needs one."
+        },
+        {
+          "harness": "claude",
+          "decision": "skill",
+          "rationale": "Claude defers MCP schemas through tool search, so an MCP server is cheap to keep and stays allowed; the exa-search skill with direct curl to api.exa.ai is preferred because it runs under the same fnox research proxy and pinned versions as the other research tools."
+        },
+        {
+          "harness": "codex",
+          "decision": "skill",
+          "rationale": "Codex loads skills progressively and can trim an MCP server with enabled_tools; the exa-search skill with direct curl to api.exa.ai is preferred for the shared fnox proxy and pinned versions, and the MCP server stays allowed."
+        },
+        {
+          "harness": "opencode",
+          "decision": "skill",
+          "rationale": "opencode discovers the shared ~/.agents/skills natively, so the exa-search skill and direct curl to api.exa.ai need no server to configure; an MCP server stays allowed if a session needs one."
+        },
+        {
+          "harness": "zcode",
+          "decision": "skill",
+          "rationale": "zcode discovers the shared ~/.agents/skills natively, so the exa-search skill and direct curl to api.exa.ai need no server to configure; an MCP server stays allowed if a session needs one."
+        }
+      ]
     },
     {
       "name": "exa@exa",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "skill",
-      "reason": "Use the canonical Exa SDK skill for research.",
-      "replacement": "exa-search"
+      "replacement": "exa-search",
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "skill",
+          "rationale": "Codex loads skills progressively and can trim an MCP server with enabled_tools; the exa-search skill with direct curl to api.exa.ai is preferred for the shared fnox proxy and pinned versions, and the MCP server stays allowed."
+        }
+      ]
     },
     {
       "name": "firecrawl",
       "kind": "server",
-      "harnesses": ["agy", "claude", "codex", "opencode"],
-      "decision": "cli",
-      "reason": "Run Firecrawl requests through the scoped research proxy.",
-      "replacement": "firecrawl CLI with fnox proxy run"
+      "replacement": "firecrawl skill (webclaw, firecrawl CLI, agent-browser)",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "cli",
+          "rationale": "agy discovers the shared ~/.agents/skills natively, so the firecrawl skill and webclaw, then the firecrawl CLI, then agent-browser need no server to configure; an MCP server stays allowed if a session needs one."
+        },
+        {
+          "harness": "claude",
+          "decision": "cli",
+          "rationale": "Claude defers MCP schemas through tool search, so an MCP server is cheap to keep and stays allowed; the firecrawl skill with webclaw, then the firecrawl CLI, then agent-browser is preferred because it runs under the same fnox research proxy and pinned versions as the other research tools."
+        },
+        {
+          "harness": "codex",
+          "decision": "cli",
+          "rationale": "Codex loads skills progressively and can trim an MCP server with enabled_tools; the firecrawl skill with webclaw, then the firecrawl CLI, then agent-browser is preferred for the shared fnox proxy and pinned versions, and the MCP server stays allowed."
+        },
+        {
+          "harness": "opencode",
+          "decision": "cli",
+          "rationale": "opencode discovers the shared ~/.agents/skills natively, so the firecrawl skill and webclaw, then the firecrawl CLI, then agent-browser need no server to configure; an MCP server stays allowed if a session needs one."
+        },
+        {
+          "harness": "zcode",
+          "decision": "cli",
+          "rationale": "zcode discovers the shared ~/.agents/skills natively, so the firecrawl skill and webclaw, then the firecrawl CLI, then agent-browser need no server to configure; an MCP server stays allowed if a session needs one."
+        }
+      ]
     },
     {
       "name": "apify",
       "kind": "server",
-      "harnesses": ["claude", "codex"],
-      "decision": "cli",
-      "reason": "Run Apify requests through the scoped research proxy.",
-      "replacement": "apify CLI with fnox proxy run"
+      "replacement": "apify CLI with fnox proxy run",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "cli",
+          "rationale": "agy discovers the shared ~/.agents/skills natively, so the apify-ultimate-scraper skill and the apify CLI need no server to configure; an MCP server stays allowed if a session needs one."
+        },
+        {
+          "harness": "claude",
+          "decision": "cli",
+          "rationale": "Claude defers MCP schemas through tool search, so an MCP server is cheap to keep and stays allowed; the apify-ultimate-scraper skill with the apify CLI is preferred because it runs under the same fnox research proxy and pinned versions as the other research tools."
+        },
+        {
+          "harness": "codex",
+          "decision": "cli",
+          "rationale": "Codex loads skills progressively and can trim an MCP server with enabled_tools; the apify-ultimate-scraper skill with the apify CLI is preferred for the shared fnox proxy and pinned versions, and the MCP server stays allowed."
+        },
+        {
+          "harness": "opencode",
+          "decision": "cli",
+          "rationale": "opencode discovers the shared ~/.agents/skills natively, so the apify-ultimate-scraper skill and the apify CLI need no server to configure; an MCP server stays allowed if a session needs one."
+        },
+        {
+          "harness": "zcode",
+          "decision": "cli",
+          "rationale": "zcode discovers the shared ~/.agents/skills natively, so the apify-ultimate-scraper skill and the apify CLI need no server to configure; an MCP server stays allowed if a session needs one."
+        }
+      ]
     },
     {
       "name": "plugin:apify:apify",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "deny",
-      "reason": "Claude already blocks this plugin MCP.",
-      "replacement": "apify CLI with fnox proxy run"
+      "replacement": "apify CLI with fnox proxy run",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "cli",
+          "rationale": "Claude defers MCP schemas through tool search, so an MCP server is cheap to keep and stays allowed; the apify-ultimate-scraper skill with the apify CLI is preferred because it runs under the same fnox research proxy and pinned versions as the other research tools."
+        }
+      ]
     },
     {
       "name": "apify@apify",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "cli",
-      "reason": "Apify has a CLI for scoped proxy runs.",
-      "replacement": "apify CLI with fnox proxy run"
+      "replacement": "apify CLI with fnox proxy run",
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "cli",
+          "rationale": "Codex loads skills progressively and can trim an MCP server with enabled_tools; the apify-ultimate-scraper skill with the apify CLI is preferred for the shared fnox proxy and pinned versions, and the MCP server stays allowed."
+        }
+      ]
     },
     {
       "name": "openaiDeveloperDocs",
       "kind": "server",
-      "harnesses": ["codex"],
-      "decision": "skill",
-      "reason": "Use the OpenAI documentation skill and its manual workflow.",
-      "replacement": "openai-docs"
+      "replacement": "openai-docs",
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "skill",
+          "rationale": "Use the OpenAI documentation skill and its manual workflow."
+        }
+      ]
     },
     {
       "name": "github",
       "kind": "server",
-      "harnesses": ["agy", "claude", "codex", "opencode"],
-      "decision": "cli",
-      "reason": "Use GitHub CLI for GitHub operations.",
-      "replacement": "gh"
+      "replacement": "gh",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "cli",
+          "rationale": "Use GitHub CLI for GitHub operations."
+        },
+        {
+          "harness": "claude",
+          "decision": "cli",
+          "rationale": "Use GitHub CLI for GitHub operations."
+        },
+        {
+          "harness": "codex",
+          "decision": "cli",
+          "rationale": "Use GitHub CLI for GitHub operations."
+        },
+        {
+          "harness": "opencode",
+          "decision": "cli",
+          "rationale": "Use GitHub CLI for GitHub operations."
+        }
+      ]
     },
     {
       "name": "github@openai-curated",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "cli",
-      "reason": "GitHub operations use the CLI.",
-      "replacement": "gh"
+      "replacement": "gh",
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "cli",
+          "rationale": "GitHub operations use the CLI."
+        }
+      ]
     },
     {
       "name": "openwiki",
       "kind": "server",
-      "harnesses": ["agy", "claude", "codex", "zcode"],
-      "decision": "keep",
-      "reason": "User-wide workspace-scoped OpenWiki lookup; zcode also drives the resumable page-job lifecycle through it.",
-      "replacement": "openwiki CLI for non-workspace queries"
+      "replacement": "openwiki CLI for non-workspace queries",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "User-wide workspace-scoped OpenWiki lookup; zcode also drives the resumable page-job lifecycle through it."
+        },
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "User-wide workspace-scoped OpenWiki lookup; zcode also drives the resumable page-job lifecycle through it."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "User-wide workspace-scoped OpenWiki lookup; zcode also drives the resumable page-job lifecycle through it."
+        },
+        {
+          "harness": "zcode",
+          "decision": "keep",
+          "rationale": "User-wide workspace-scoped OpenWiki lookup; zcode also drives the resumable page-job lifecycle through it."
+        }
+      ]
     },
     {
       "name": "browse",
       "kind": "server",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Browser access has no equivalent CLI workflow.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Browser access has no equivalent CLI workflow."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Browser access has no equivalent CLI workflow."
+        }
+      ]
     },
     {
       "name": "claude-in-chrome",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Browser integration has no equivalent CLI workflow.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Browser integration has no equivalent CLI workflow."
+        }
+      ]
     },
     {
       "name": "computer-use",
       "kind": "server",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Desktop integration has no equivalent CLI workflow.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Desktop integration has no equivalent CLI workflow."
+        }
+      ]
     },
     {
       "name": "node_repl",
       "kind": "server",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Persistent JavaScript tool has no equivalent CLI workflow.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Persistent JavaScript tool has no equivalent CLI workflow."
+        }
+      ]
     },
     {
       "name": "easel",
       "kind": "server",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Interactive canvas has no equivalent CLI workflow.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Interactive canvas has no equivalent CLI workflow."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Interactive canvas has no equivalent CLI workflow."
+        }
+      ]
     },
     {
       "name": "browser@openai-bundled",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Bundled browser integration.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Bundled browser integration."
+        }
+      ]
     },
     {
       "name": "chrome@openai-bundled",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Bundled Chrome integration.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Bundled Chrome integration."
+        }
+      ]
     },
     {
       "name": "computer-use@openai-bundled",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Bundled desktop integration.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Bundled desktop integration."
+        }
+      ]
     },
     {
       "name": "unified-computer-use@openai-bundled",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Bundled desktop and browser integration.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Bundled desktop and browser integration."
+        }
+      ]
     },
     {
       "name": "coderabbit@claude-plugins-official",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Declared CodeRabbit reviewer.",
-      "replacement": "coderabbit CLI for local review"
+      "replacement": "coderabbit CLI for local review",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Declared CodeRabbit reviewer."
+        }
+      ]
     },
     {
       "name": "coderabbit@openai-curated",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "The published Codex plugin uses the CodeRabbit CLI and declares no MCP server for the Codex 0.172.0 tool allowlist.",
-      "replacement": "coderabbit CLI for local review"
+      "replacement": "coderabbit CLI for local review",
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "The published Codex plugin uses the CodeRabbit CLI and declares no MCP server for the Codex 0.172.0 tool allowlist."
+        }
+      ]
     },
     {
       "name": "coderabbit@openai-curated-remote",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "The same CodeRabbit Codex plugin from the remote marketplace, which every host has (the desktop app's openai-curated exists only on a Mac host with ChatGPT installed). As reviewed at 1.1.4 it ships one skill (coderabbit-review) and no MCP server or hooks.",
-      "replacement": "coderabbit CLI for local review"
+      "replacement": "coderabbit CLI for local review",
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "The same CodeRabbit Codex plugin from the remote marketplace, which every host has (the desktop app's openai-curated exists only on a Mac host with ChatGPT installed). As reviewed at 1.1.4 it ships one skill (coderabbit-review) and no MCP server or hooks."
+        }
+      ]
     },
     {
       "name": "plugin:coderabbit:coderabbit",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Declared CodeRabbit reviewer connection.",
-      "replacement": "coderabbit CLI for local review"
+      "replacement": "coderabbit CLI for local review",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Declared CodeRabbit reviewer connection."
+        }
+      ]
     },
     {
       "name": "coderabbit",
       "kind": "plugin",
-      "harnesses": ["agy"],
-      "decision": "keep",
-      "reason": "Declared CodeRabbit reviewer.",
-      "replacement": "coderabbit CLI for local review"
+      "replacement": "coderabbit CLI for local review",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "Declared CodeRabbit reviewer."
+        }
+      ]
     },
     {
       "name": "coderabbit",
       "kind": "server",
-      "harnesses": ["agy", "codex"],
-      "decision": "keep",
-      "reason": "CodeRabbit reviewer connection for hosted reviews.",
-      "replacement": "coderabbit CLI for local review"
+      "replacement": "coderabbit CLI for local review",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "CodeRabbit reviewer connection for hosted reviews."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "CodeRabbit reviewer connection for hosted reviews."
+        }
+      ]
     },
     {
       "name": "graphify@graphify",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Declared Graphify reviewer.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Declared Graphify reviewer."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Declared Graphify reviewer."
+        }
+      ]
     },
     {
       "name": "graphify",
       "kind": "plugin",
-      "harnesses": ["agy"],
-      "decision": "keep",
-      "reason": "Declared Graphify reviewer.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "Declared Graphify reviewer."
+        }
+      ]
     },
     {
       "name": "graphify-opencode",
       "kind": "plugin",
-      "harnesses": ["opencode"],
-      "decision": "keep",
-      "reason": "Declared Graphify reviewer.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "opencode",
+          "decision": "keep",
+          "rationale": "Declared Graphify reviewer."
+        }
+      ]
     },
     {
       "name": "plugin:graphify:graphify",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Declared Graphify reviewer connection.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Declared Graphify reviewer connection."
+        }
+      ]
     },
     {
       "name": "graphify",
       "kind": "server",
-      "harnesses": ["agy", "codex", "opencode"],
-      "decision": "keep",
-      "reason": "Graphify reviewer connection.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "Graphify reviewer connection."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Graphify reviewer connection."
+        },
+        {
+          "harness": "opencode",
+          "decision": "keep",
+          "rationale": "Graphify reviewer connection."
+        }
+      ]
     },
     {
       "name": "greptile@claude-plugins-official",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Declared Greptile reviewer.",
-      "replacement": "greptile review"
+      "replacement": "greptile review",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Declared Greptile reviewer."
+        }
+      ]
     },
     {
       "name": "greptile@greptile-plugin",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Declared Greptile reviewer.",
-      "replacement": "greptile review"
+      "replacement": "greptile review",
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Declared Greptile reviewer."
+        }
+      ]
     },
     {
       "name": "plugin:greptile:greptile",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Declared Greptile reviewer connection.",
-      "replacement": "greptile review"
+      "replacement": "greptile review",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Declared Greptile reviewer connection."
+        }
+      ]
     },
     {
       "name": "greptile",
       "kind": "server",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Greptile reviewer connection.",
-      "replacement": "greptile review"
+      "replacement": "greptile review",
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Greptile reviewer connection."
+        }
+      ]
     },
     {
       "name": "repowise@repowise",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Declared Repowise reviewer.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Declared Repowise reviewer."
+        }
+      ]
     },
     {
       "name": "codex@repowise",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Declared Repowise reviewer.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Declared Repowise reviewer."
+        }
+      ]
     },
     {
       "name": "plugin:repowise:repowise",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Declared Repowise reviewer connection.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Declared Repowise reviewer connection."
+        }
+      ]
     },
     {
       "name": "repowise",
       "kind": "server",
-      "harnesses": ["codex", "opencode"],
-      "decision": "keep",
-      "reason": "Repowise reviewer connection.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Repowise reviewer connection."
+        },
+        {
+          "harness": "opencode",
+          "decision": "keep",
+          "rationale": "Repowise reviewer connection."
+        }
+      ]
     },
     {
       "name": "codex-app-tools@openai-bundled",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Codex-provided MCP plugin without a CLI equivalent.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Codex-provided MCP plugin without a CLI equivalent."
+        }
+      ]
     },
     {
       "name": "computer-history@openai-bundled",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Codex-provided MCP plugin without a CLI equivalent.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Codex-provided MCP plugin without a CLI equivalent."
+        }
+      ]
     },
     {
       "name": "messages@openai-bundled",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Codex-provided MCP plugin without a CLI equivalent.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Codex-provided MCP plugin without a CLI equivalent."
+        }
+      ]
     },
     {
       "name": "record-and-replay@openai-bundled",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Codex-provided MCP plugin without a CLI equivalent.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Codex-provided MCP plugin without a CLI equivalent."
+        }
+      ]
     },
     {
       "name": "codex-security@openai-curated",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Codex-provided MCP plugin without a CLI equivalent.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Codex-provided MCP plugin without a CLI equivalent."
+        }
+      ]
     },
     {
       "name": "openai-developers@openai-curated",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Codex-provided MCP plugin without a CLI equivalent.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Codex-provided MCP plugin without a CLI equivalent."
+        }
+      ]
     },
     {
       "name": "claude-flow",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "deny",
-      "reason": "Unmanaged third-party swarm MCP.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "deny",
+          "rationale": "Unmanaged third-party swarm MCP."
+        }
+      ]
     },
     {
       "name": "flow-nexus",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "deny",
-      "reason": "Unmanaged third-party swarm MCP.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "deny",
+          "rationale": "Unmanaged third-party swarm MCP."
+        }
+      ]
     },
     {
       "name": "package-search",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "deny",
-      "reason": "Unmanaged third-party swarm MCP.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "deny",
+          "rationale": "Unmanaged third-party swarm MCP."
+        }
+      ]
     },
     {
       "name": "ruv-swarm",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "deny",
-      "reason": "Unmanaged third-party swarm MCP.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "deny",
+          "rationale": "Unmanaged third-party swarm MCP."
+        }
+      ]
     },
     {
       "name": "claude.ai",
       "kind": "server",
-      "harnesses": ["claude"],
-      "decision": "deny",
-      "reason": "Keep Claude account connectors disabled.",
-      "replacement": null
+      "replacement": null,
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "deny",
+          "rationale": "Keep Claude account connectors disabled."
+        }
+      ]
     },
     {
       "name": "astral",
       "kind": "plugin",
-      "harnesses": ["agy"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Astral uv, ruff and ty CLIs"
+      "replacement": "Astral uv, ruff and ty CLIs",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "astral@astral-sh",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Astral uv, ruff and ty CLIs"
+      "replacement": "Astral uv, ruff and ty CLIs",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "chrome-devtools-plugin",
       "kind": "plugin",
-      "harnesses": ["agy"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Chrome DevTools and Puppeteer"
+      "replacement": "Chrome DevTools and Puppeteer",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "clangd-lsp@claude-plugins-official",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "clangd CLI"
+      "replacement": "clangd CLI",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "code-modernization@claude-plugins-official",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Claude Code modernization prompts"
+      "replacement": "Claude Code modernization prompts",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "code-review",
       "kind": "plugin",
-      "harnesses": ["agy"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Gemini CLI code-review extension"
+      "replacement": "Gemini CLI code-review extension",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "codex@openai-codex",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Codex CLI"
+      "replacement": "Codex CLI",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "egm",
       "kind": "plugin",
-      "harnesses": ["agy"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "EGM upstream skills and scripts"
+      "replacement": "EGM upstream skills and scripts",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "egm@egm",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "EGM upstream skills and scripts"
+      "replacement": "EGM upstream skills and scripts",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "eli5@claude-community",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Claude Code explanation prompt"
+      "replacement": "Claude Code explanation prompt",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "fleet-agents@ray-manaloto-skills",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Fleet scripts in the skills repository"
+      "replacement": "Fleet scripts in the skills repository",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "html-plan@claude-community",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Claude Code planning prompt"
+      "replacement": "Claude Code planning prompt",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "google-antigravity-sdk",
       "kind": "plugin",
-      "harnesses": ["agy"],
-      "decision": "keep",
-      "reason": "The bundled SDK examples include local model operation without an API key.",
-      "replacement": "Antigravity SDK local model examples"
+      "replacement": "Antigravity SDK local model examples",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "The bundled SDK examples include local model operation without an API key."
+        }
+      ]
     },
     {
       "name": "hyperresearch@hyperresearch",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "hyperresearch CLI with keyless sources"
+      "replacement": "hyperresearch CLI with keyless sources",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "last30days-skill",
       "kind": "plugin",
-      "harnesses": ["agy"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "last30days keyless sources"
+      "replacement": "last30days keyless sources",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "last30days@last30days-skill",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "last30days keyless sources"
+      "replacement": "last30days keyless sources",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "mattpocock-skills@mattpocock",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Upstream standalone engineering skills"
+      "replacement": "Upstream standalone engineering skills",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "next-steps@claude-community",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Claude Code continuation prompt"
+      "replacement": "Claude Code continuation prompt",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "planning-with-files@planning-with-files",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Upstream standalone skill for manual planning only"
+      "replacement": "Upstream standalone skill for manual planning only",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "plugin-dev@claude-plugins-official",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Claude Code plugin CLI"
+      "replacement": "Claude Code plugin CLI",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "skillopt-sleep@skillopt",
       "kind": "plugin",
-      "harnesses": ["codex"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "SkillOpt standalone local/mock workflow"
+      "replacement": "SkillOpt standalone local/mock workflow",
+      "decisions": [
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "skills",
       "kind": "plugin",
-      "harnesses": ["agy"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Upstream standalone skills"
+      "replacement": "Upstream standalone skills",
+      "decisions": [
+        {
+          "harness": "agy",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "skills@ray-manaloto-skills",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Upstream standalone skills"
+      "replacement": "Upstream standalone skills",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "tokeneconomizer@tokeneconomizer",
       "kind": "plugin",
-      "harnesses": ["claude", "codex"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "TokenEconomizer local scripts"
+      "replacement": "TokenEconomizer local scripts",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        },
+        {
+          "harness": "codex",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     },
     {
       "name": "typescript-native-lsp@dotfiles",
       "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "TypeScript native CLI where the dotfiles TypeScript toolchain is provisioned"
+      "replacement": "TypeScript native CLI where the dotfiles TypeScript toolchain is provisioned",
+      "decisions": [
+        {
+          "harness": "claude",
+          "decision": "keep",
+          "rationale": "Reproduce the enabled harness plugin with its native integration on supported environments."
+        }
+      ]
     }
   ]
 }

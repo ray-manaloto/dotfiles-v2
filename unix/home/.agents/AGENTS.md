@@ -37,10 +37,10 @@ hosts, Linux containers, and macOS VMs.
 - **Tooling scope and ecosystem:** Keep developer tools user-global under
   `~/.config/mise/config.toml` unless a tool is strictly project-specific.
   Keep claude.ai connectors off (`disableClaudeAiConnectors`) unless a
-  concrete need is shown; prefer the CLI/SDK for research tools (`ctx7`, `exa`,
-  `apify`, `firecrawl`, `webclaw`); never prune locally configured MCP servers
-  or plugins during sync; keep `openwiki mcp` user-wide in Claude, Codex, and
-  Antigravity. When the AgentsView MCP tools are not registered, run the
+  concrete need is shown; research tools (`ctx7`, `exa`, `apify`, `firecrawl`,
+  `webclaw`) follow the MCP-versus-CLI rule below; never prune locally
+  configured MCP servers or plugins during sync; keep `openwiki mcp` user-wide
+  in Claude, Codex, and Antigravity. When the AgentsView MCP tools are not registered, run the
   agentsview-finding-history skill's ## CLI fallback (the pc hub indexes
   `antigravity-cli` sessions; run the agy-history-fallback skill only when
   AgentsView misses something known to be agy-only, such as `brain/` artifacts).
@@ -49,8 +49,13 @@ hosts, Linux containers, and macOS VMs.
   `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:1055 NODE_USE_ENV_PROXY=1`.
   Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
   for mise configs.
-- **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `unix/home/.config/mise/assets/mcp-policy.json`
-  (`mise run doctor:explain mcp-policy`).
+- **MCP versus CLI (D29):** Per tool and per harness, use whichever of the
+  CLI/SDK (through a skill) or the MCP server fits that harness's native
+  features better, and record the choice and its rationale in
+  `unix/home/.config/mise/assets/mcp-policy.json`
+  (`mise run doctor:explain mcp-policy`). Never block an MCP server otherwise:
+  the `mcp-policy` check fails only on an explicit `deny` and on claude.ai
+  connectors, and an unlisted server is not an error.
 - **Schemas and verification:** Declare public `$schema` / `#:schema` headers on
   supported config files. Prefer `mise doctor project` and `hk` checks/hooks
   over unit tests for upstream tools, git hooks, or config/setup verification
@@ -153,5 +158,4 @@ finding directly at `path:line`, and merge deduplicated confirmed findings.
 When looking up library, framework, SDK, API, or CLI syntax/configuration, use
 the `find-docs` skill: resolve the library with the `ctx7` CLI
 (`ctx7 library <name>`) first, then run focused `ctx7 docs <id> "<topic>"` calls
-per concept rather than relying on stale memory or generic web search. The
-Context7 MCP servers are denied by `unix/home/.config/mise/assets/mcp-policy.json`.
+per concept rather than relying on stale memory or generic web search.

@@ -3,12 +3,12 @@ name: firecrawl
 description: >-
   Use when fetching, scraping, searching, mapping, or crawling web pages cleanly
   via `webclaw` (free local tier), `firecrawl` (`npm:firecrawl-cli` via `fnox`
-  research proxy or `pc` gateway), and `agent-browser` without Firecrawl MCP bloat.
+  research proxy or `pc` gateway), and `agent-browser` (the shared research-tool path; MCP stays allowed per D29).
 ---
 
 # Web Extraction & Search (`webclaw` -> `firecrawl` -> `agent-browser`)
 
-Follow the 3-tier CLI pipeline (CLI/SDK preferred over the MCP):
+Follow the 3-tier CLI pipeline (the per-harness CLI-versus-MCP choice is recorded in `mcp-policy.json`, D29):
 
 1. **Tier 0 (Fast local TLS fetch, 0 keys, 0 credits): `webclaw`**
    Use `webclaw` first for static docs, changelogs, and `llms.txt`:

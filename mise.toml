@@ -754,6 +754,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"
 hint = "Follow the fix command in each diagnostic and record approved decisions in unix/home/.config/mise/assets/mcp-policy.json."
 
+[doctor.checks.mcp-rule-parity]
+description = "The MCP-versus-CLI rule text in AGENTS.md, its decisions-log D-id, mcp-policy.json and the mcp-policy check semantics agree (only an explicit deny fails)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py mcp-rule-parity"
+hint = "Keep unix/home/.agents/AGENTS.md (MCP versus CLI bullet), docs/decisions/decisions-log.md (D29, D4 superseded), mcp-policy.json `rule` and doctor_checks.py in step; rephrase any flagged blanket-ban wording. Details: `mise run doctor:explain mcp-rule-parity`."
+
 [doctor.checks.skills-6harness-parity]
 description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Claude, ZCode, and Hermes"
 timeout = "60s"

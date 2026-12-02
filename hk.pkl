@@ -483,6 +483,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py mcp-policy"
   }
+  ["mcp-rule-parity"] = new Step {
+    glob =
+      List(
+        "**/*.md",
+        "schemas/mcp-policy.schema.json",
+        "tasks/py/doctor_checks.py",
+        "unix/home/.config/mise/assets/mcp-policy.json",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py mcp-rule-parity"
+  }
   ["private-paths"] = new Step {
     check = "mise run privacy:scan -- {{ files }}"
   }
@@ -638,6 +648,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
+  ["mcp-rule-parity"] = fastSteps["mcp-rule-parity"]
   ["codegen-check"] = fastSteps["codegen-check"]
   ["schema-first-ast"] = fastSteps["schema-first-ast"]
   ["schema-contract-check"] = fastSteps["schema-contract-check"]

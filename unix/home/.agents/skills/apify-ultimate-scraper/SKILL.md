@@ -8,7 +8,7 @@ description: >-
 
 # Apify CLI (`apify-cli`) Workflow
 
-Run Apify Actors via the `apify` CLI instead of stdio/remote MCP servers.
+Run Apify Actors via the `apify` CLI (the default on every harness; an Apify MCP server is allowed where a harness fits it better, per D29).
 
 ## Authentication & Network Transport
 

@@ -59,24 +59,6 @@
       "serverCommand": ["npx", "-y", "@modelcontextprotocol/server-pdf", "--stdio"]
     },
     {
-      "serverName": "plugin:apify:apify"
-    },
-    {
-      "serverName": "context7"
-    },
-    {
-      "serverName": "plugin:context7:context7"
-    },
-    {
-      "serverName": "apify"
-    },
-    {
-      "serverName": "firecrawl"
-    },
-    {
-      "serverName": "github"
-    },
-    {
       "serverName": "claude-flow"
     },
     {

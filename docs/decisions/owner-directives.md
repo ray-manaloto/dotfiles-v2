@@ -51,3 +51,11 @@ Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview se
 > every change made must be lock-step sync'ed to the mac/vm/containers so we know it actually works
 
 Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview session mac~c1ff8969-1d71-437f-9b92-a17aa80dd50f, message 2638).
+
+## 2026-12-02 (D29)
+
+> what i wanted was for the research plugins, to prefer the sdks/cli tools over the mcp services if that would get around the fnox issue (which has since been removed). i dont wnat to block mcp service otherwise
+> i dont want those claude.ai mcp services unless we really need them
+> what i want is to use sdk/cli over mcp if that is a better alternative based on the native ai harness features and to have a universal solution if possible across the board for the ai harness features. so we need to do a scan and scrub/refactor of the code and ai harness documentation so this is in sync and we stop going over this repeatedly
+
+Source: owner messages in session mac~825730fe-a500-4bc0-b5c3-98d32778be35 (2026-11-26 03:47, message 5876; 04:01, message 6096) and the owner request of 2026-12-02.
