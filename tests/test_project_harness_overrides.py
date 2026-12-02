@@ -576,3 +576,28 @@ def test_round5_credential_shaped_names_and_env_args_stay_out_of_output(
         assert leaked not in joined
     assert any("secret" in f and "mcp.json" in f for f in findings)
     assert any("opencode.json" in f for f in findings)
+
+
+def test_round6_names_paths_and_header_args_never_leak(tmp_path: Path) -> None:
+    token = "ghp_" + "abcdefghijklmnopqrstuvwx1234"
+    key = "abcdefgh" + "12345678"
+    root = _project(
+        tmp_path,
+        {
+            ".mcp.json": {
+                "mcpServers": {
+                    token: "x",
+                    "ok": {
+                        "headers": {token: token},
+                        "args": ["--header", f"X-Api-Key: {key}"],
+                    },
+                }
+            },
+            ".claude/settings.json": {"extraKnownMarketplaces": {token: "s"}},
+        },
+    )
+    findings = _run(root)
+    joined = "\n".join(findings)
+    assert token not in joined
+    assert key not in joined
+    assert any("secret" in f and "args" in f for f in findings)

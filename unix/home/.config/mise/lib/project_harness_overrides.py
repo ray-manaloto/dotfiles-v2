@@ -96,6 +96,7 @@ class Findings:
         self.lines: list[str] = []
 
     def add(self, rel: str, rule: str, detail: str) -> None:
+        detail = _redact(detail)  # last line of defence for every diagnostic
         self.lines.append(
             f"{PREFIX}: {rel}: {rule}: {detail}; fix with `${{EDITOR:-vi}} {rel}`"
         )
@@ -193,16 +194,25 @@ def load_file(path: Path, kind: str) -> Any:
     return json.loads(raw)
 
 
+def _redact(text: str) -> str:
+    """Replace credential-shaped substrings so a pasted secret never reaches output."""
+    for pat in _TOKEN_SHAPES:
+        text = pat.sub("<redacted>", text)
+    return re.sub(r"//[^/\s]*@", "//<redacted>@", text)
+
+
+def _credential_shaped(text: str) -> bool:
+    return (
+        any(pat.search(text) for pat in _TOKEN_SHAPES)
+        or bool(re.search(r"//[^/\s]*@", text))
+        or bool(re.search(r"[\w-]+:[^\s@/]+@", text))
+    )
+
+
 def _safe_name(name: Any) -> str:
     """Withhold anything credential-shaped so a pasted secret never reaches a diagnostic."""
     text = str(name)
-    if (
-        any(pat.search(text) for pat in _TOKEN_SHAPES)
-        or re.search(r"//[^/\s]*@", text)
-        or re.search(r"[\w-]+:[^\s@/]+@", text)
-    ):
-        return "<redacted>"
-    return text
+    return "<redacted>" if _credential_shaped(text) else text
 
 
 def _opt(data: dict, key: str, default: Any) -> Any:
@@ -251,6 +261,9 @@ def walk_strings(node: Any, path: str = "", key: str = ""):
         inline = re.match(r"^--?([A-Za-z][\w-]*)=(.+)$", node, re.S)
         if inline:
             key, node = inline.group(1), inline.group(2)
+        header = re.match(r"^([A-Za-z][\w-]*):\s+(\S.*)$", node, re.S)
+        if header and not inline:
+            key, node = header.group(1), header.group(2)
         assign = re.match(r"^([A-Za-z_]\w*)=(.+)$", node, re.S)
         if assign:
             key, node = assign.group(1), assign.group(2)
@@ -574,7 +587,7 @@ def check_opencode(
             name = spec
             if not isinstance(name, str):
                 continue
-            if _safe_name(name) == "<redacted>":
+            if _credential_shaped(name):
                 out.add(
                     rel,
                     "secret",
