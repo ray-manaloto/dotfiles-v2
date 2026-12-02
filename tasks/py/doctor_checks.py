@@ -5631,6 +5631,223 @@ def check_reviewer_plugins_auth(repo_root: Path) -> tuple[list[str], str]:
     return warnings, "every declared Claude plugin MCP is Connected"
 
 
+_PLUGIN_ALLOWLIST_PATH = "unix/home/.config/mise/assets/plugin-load-allowlist.json"
+_PLUGIN_UPSTREAM_URL = re.compile(
+    r"https://github\.com/[^/\s]+/[^/\s]+/(?:issues|pull|discussions)/[0-9]+"
+)
+_PLUGIN_ID = re.compile(r"[^@\s]+@[^@\s]+")
+_PLUGIN_HARNESSES = frozenset({"claude", "codex", "agy"})
+# Keys a harness plugin listing may use to report a load problem. Claude reports `notes` and
+# `noteDetails`; codex and agy listings expose none today, so the scan is a forward guard.
+_PLUGIN_PROBLEM_KEYS = ("errors", "error", "warnings", "warning", "loadErrors", "notes")
+
+
+def check_plugin_load_allowlist(
+    repo_root: Path,
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Static guard: the allowlist matches its schema and names only declared Claude plugins."""
+    path = repo_root / _PLUGIN_ALLOWLIST_PATH
+    label = "plugin-load-health"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"{label}: cannot read {_PLUGIN_ALLOWLIST_PATH}: {exc}"], []
+    errors: list[str] = []
+    if not isinstance(data, dict) or set(data) != {"$schema", "entries"}:
+        return [f"{label}: allowlist needs exactly $schema and entries"], []
+    if not isinstance(data["$schema"], str) or not data["$schema"]:
+        errors.append(f"{label}: allowlist $schema must be a non-empty string")
+    raw = data["entries"]
+    if not isinstance(raw, list):
+        return [*errors, f"{label}: allowlist entries must be a list"], []
+    declared: dict[str, set[str]] = {}
+    try:
+        manifest = json.loads(
+            (
+                repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+            ).read_text(encoding="utf-8")
+        )
+        for harness in _PLUGIN_HARNESSES:
+            plugins = manifest.get(harness, {}).get("plugins", [])
+            declared[harness] = set(plugins)
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        errors.append(f"{label}: cannot read reviewer-plugins.json: {exc}")
+    entries: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    fields = {"harness", "plugin", "type", "upstream", "reason"}
+    for index, entry in enumerate(raw):
+        where = f"{label}: allowlist entry {index}"
+        if not isinstance(entry, dict) or set(entry) != fields:
+            errors.append(f"{where} needs exactly {', '.join(sorted(fields))}")
+            continue
+        if not all(isinstance(entry[k], str) for k in fields):
+            errors.append(f"{where} fields must all be strings")
+            continue
+        if entry["harness"] not in _PLUGIN_HARNESSES:
+            errors.append(f"{where} harness must be one of claude, codex, agy")
+        if not _PLUGIN_ID.fullmatch(entry["plugin"]):
+            errors.append(f"{where} plugin must be name@marketplace")
+        if not entry["type"].strip():
+            errors.append(f"{where} type must be non-empty")
+        if not _PLUGIN_UPSTREAM_URL.fullmatch(entry["upstream"]):
+            errors.append(
+                f"{where} ({entry['plugin']}) needs a real upstream issue/PR/discussion URL, "
+                f"got {entry['upstream']!r}"
+            )
+        if len(entry["reason"].strip()) < 10:
+            errors.append(f"{where} needs a reason of at least 10 characters")
+        key = (entry["harness"], entry["plugin"], entry["type"])
+        if key in seen:
+            errors.append(f"{where} duplicates {key}")
+        seen.add(key)
+        if declared and entry["plugin"] not in declared.get(entry["harness"], set()):
+            errors.append(
+                f"{where}: {entry['plugin']} is not declared for {entry['harness']} in "
+                "reviewer-plugins.json; remove the stale allowlist entry"
+            )
+        entries.append(entry)
+    return errors, entries
+
+
+def _plugin_json(argv: list[str], runner: Callable[..., Any]) -> tuple[Any, str | None]:
+    """Run one harness listing; returns (parsed JSON, None) or (None, failure text)."""
+    try:
+        proc = runner(argv, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        return None, f"`{' '.join(argv)}` could not run: {exc}"
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip()[-200:]
+        return None, f"`{' '.join(argv)}` exited {proc.returncode}: {tail}"
+    try:
+        return json.loads(proc.stdout), None
+    except ValueError as exc:
+        return None, f"`{' '.join(argv)}` printed invalid JSON: {exc}"
+
+
+def _plugin_findings(harness: str, data: Any) -> tuple[set[str], list[dict[str, str]]]:
+    """Installed plugin ids and one finding per load note or error in a harness listing."""
+    if isinstance(data, dict):
+        data = data.get("installed", [])
+    installed: set[str] = set()
+    findings: list[dict[str, str]] = []
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("id") or item.get("pluginId") or item.get("name") or "?")
+        installed.add(name)
+        details = item.get("noteDetails")
+        typed = (
+            [d for d in details if isinstance(d, dict)]
+            if isinstance(details, list)
+            else []
+        )
+        for detail in typed:
+            findings.append(
+                {
+                    "harness": harness,
+                    "plugin": name,
+                    "type": str(detail.get("type") or "unknown"),
+                    "text": f"{detail.get('component', '?')}: {detail.get('type', 'unknown')}",
+                }
+            )
+        if not typed:
+            for key in _PLUGIN_PROBLEM_KEYS:
+                value = item.get(key)
+                if value:
+                    findings.append(
+                        {
+                            "harness": harness,
+                            "plugin": name,
+                            "type": "unknown",
+                            "text": f"{key}: {json.dumps(value)[:200]}",
+                        }
+                    )
+                    break
+    return installed, findings
+
+
+def check_plugin_load_health(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Live: fail on any harness plugin load note or error not covered by the allowlist.
+
+    Returns (errors, warnings, ok message). Allowlisted notes are warnings; allowlist entries
+    whose note vanished are reported stale (an error when the plugin is still installed, since
+    the exception no longer applies; a warning when the plugin is not installed on this host).
+    """
+    errors, allowed = check_plugin_load_allowlist(repo_root)
+    if _live_host_skipped():
+        return errors, [], _skip_reason("live plugin load state not probed")
+    probes = {
+        "claude": ["claude", "plugin", "list", "--json"],
+        "codex": ["codex", "plugin", "list", "--json"],
+        "agy": ["agy", "plugin", "list", "--json"],
+    }
+    warnings: list[str] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+    installed_by: dict[str, set[str]] = {}
+    probed: list[str] = []
+    skipped: list[str] = []
+    for harness, argv in probes.items():
+        if not which(argv[0]):
+            skipped.append(harness)
+            continue
+        data, failure = _plugin_json(argv, runner)
+        if failure:
+            errors.append(f"plugin-load-health: {harness}: {failure}")
+            continue
+        probed.append(harness)
+        installed, findings = _plugin_findings(harness, data)
+        installed_by[harness] = installed
+        for finding in findings:
+            key = (harness, finding["plugin"], finding["type"])
+            entry = next(
+                (e for e in allowed if (e["harness"], e["plugin"], e["type"]) == key),
+                None,
+            )
+            if entry:
+                seen_keys.add(key)
+                warnings.append(
+                    f"plugin-load-health: WARN {harness} {finding['plugin']} "
+                    f"{finding['text']} (allowlisted: {entry['upstream']})"
+                )
+            else:
+                errors.append(
+                    f"plugin-load-health: {harness} plugin {finding['plugin']} reports "
+                    f"{finding['text']}. Fix the plugin, or record an upstream-backed entry "
+                    f"in {_PLUGIN_ALLOWLIST_PATH}"
+                )
+    for entry in allowed:
+        key = (entry["harness"], entry["plugin"], entry["type"])
+        if key in seen_keys or entry["harness"] not in probed:
+            continue
+        if entry["plugin"] in installed_by.get(entry["harness"], set()):
+            errors.append(
+                f"plugin-load-health: STALE allowlist entry {key}: the note no longer appears; "
+                f"remove it from {_PLUGIN_ALLOWLIST_PATH}"
+            )
+        else:
+            warnings.append(
+                f"plugin-load-health: WARN stale allowlist entry {key}: plugin is not installed "
+                "on this host"
+            )
+    if not probed:
+        return (
+            errors,
+            warnings,
+            "SKIP: no plugin harness CLI (claude, codex, agy) on PATH",
+        )
+    note = f"; skipped (not on PATH): {', '.join(skipped)}" if skipped else ""
+    return (
+        errors,
+        warnings,
+        f"no unallowlisted plugin load notes in {', '.join(probed)}{note}",
+    )
+
+
 # A pin in the main checkout has no legitimate long life: every plan lives in a `worktree:new`
 # worktree, and the pinned plan is injected into every prompt run from the main checkout. Same-day
 # PR cycles are normal here, so 2 days of silence means the task ended or was abandoned; it is
@@ -6717,6 +6934,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("skills-6harness-parity")
     sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
+    sub.add_parser("plugin-load-health")
 
     args = parser.parse_args(argv)
     repo_root = Path.cwd().resolve()
@@ -6887,6 +7105,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agy-rc-health":
         errs, msg = check_agy_rc_health(repo_root, strict_host=args.strict_host)
         return _report("agy-rc-health", errs, msg)
+    if args.cmd == "plugin-load-health":
+        errs, warns, msg = check_plugin_load_health(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("plugin-load-health", errs, msg)
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)

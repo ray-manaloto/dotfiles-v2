@@ -1,0 +1,205 @@
+"""plugin-load-health: fail on any plugin load note or error, allow only upstream-backed exceptions."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+ALLOWLIST = "unix/home/.config/mise/assets/plugin-load-allowlist.json"
+UPSTREAM = "https://github.com/google/elephant-goldfish-model/issues/126"
+
+
+def _doctor() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "doctor_checks", REPO / "tasks" / "py" / "doctor_checks.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _entry(**over: str) -> dict[str, str]:
+    base = {
+        "harness": "claude",
+        "plugin": "egm@egm",
+        "type": "folder-shadowed-by-manifest",
+        "upstream": UPSTREAM,
+        "reason": "intentional upstream layout",
+    }
+    base.update(over)
+    return base
+
+
+def _repo(tmp_path: Path, entries: list[dict[str, str]]) -> Path:
+    assets = tmp_path / "unix/home/.config/mise/assets"
+    assets.mkdir(parents=True)
+    (assets / "plugin-load-allowlist.json").write_text(
+        json.dumps({"$schema": "x", "entries": entries}), encoding="utf-8"
+    )
+    (assets / "reviewer-plugins.json").write_text(
+        json.dumps({"claude": {"plugins": ["egm@egm", "other@mkt"]}}), encoding="utf-8"
+    )
+    return tmp_path
+
+
+def _runner(payloads: dict[str, Any]):
+    def run(argv: list[str], **_: Any) -> Any:
+        if argv[0] not in payloads:
+            raise AssertionError(f"unexpected probe {argv}")
+        payload = payloads[argv[0]]
+        if isinstance(payload, SimpleNamespace):
+            return payload
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    return run
+
+
+NOTE = {
+    "id": "egm@egm",
+    "notes": ["Default agents/ folder is ignored"],
+    "noteDetails": [{"type": "folder-shadowed-by-manifest", "component": "agents"}],
+}
+CLEAN = {"id": "other@mkt", "version": "1"}
+
+
+def _run(mod: Any, repo: Path, payloads: dict[str, Any], monkeypatch: Any):
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    return mod.check_plugin_load_health(
+        repo,
+        which=lambda name: f"/bin/{name}" if name in payloads else None,
+        runner=_runner(payloads),
+    )
+
+
+def test_note_without_allowlist_fails(tmp_path: Path, monkeypatch: Any) -> None:
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, []), {"claude": [NOTE, CLEAN]}, monkeypatch
+    )
+    assert any("egm@egm" in e and "folder-shadowed-by-manifest" in e for e in errors)
+    assert warnings == []
+
+
+def test_allowlisted_note_warns(tmp_path: Path, monkeypatch: Any) -> None:
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [NOTE, CLEAN]}, monkeypatch
+    )
+    assert errors == []
+    assert len(warnings) == 1 and UPSTREAM in warnings[0] and "WARN" in warnings[0]
+
+
+def test_stale_entry_for_installed_plugin_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    errors, _, _ = _run(
+        _doctor(),
+        _repo(tmp_path, [_entry()]),
+        {"claude": [{"id": "egm@egm"}, CLEAN]},
+        monkeypatch,
+    )
+    assert any("STALE" in e and "egm@egm" in e for e in errors)
+
+
+def test_stale_entry_for_absent_plugin_warns(tmp_path: Path, monkeypatch: Any) -> None:
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [CLEAN]}, monkeypatch
+    )
+    assert errors == [] and any("stale allowlist entry" in w for w in warnings)
+
+
+def test_no_harness_cli_skips(tmp_path: Path, monkeypatch: Any) -> None:
+    errors, warnings, msg = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {}, monkeypatch
+    )
+    assert errors == [] and warnings == [] and msg.startswith("SKIP")
+
+
+def test_ci_skips_live_probe_but_keeps_static_guard(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    mod = _doctor()
+    monkeypatch.setenv("CI", "1")
+    errors, _, msg = mod.check_plugin_load_health(
+        _repo(tmp_path, [_entry(upstream="TBD")]),
+        which=lambda _: "/bin/claude",
+        runner=_runner({}),
+    )
+    assert "CI" in msg and any("upstream" in e for e in errors)
+
+
+def test_probe_failure_is_an_error(tmp_path: Path, monkeypatch: Any) -> None:
+    bad = SimpleNamespace(returncode=2, stdout="", stderr="boom")
+    errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": bad}, monkeypatch)
+    assert any("exited 2" in e for e in errors)
+
+
+def test_error_key_without_note_details_fails(tmp_path: Path, monkeypatch: Any) -> None:
+    errors, _, _ = _run(
+        _doctor(),
+        _repo(tmp_path, []),
+        {"claude": [{"id": "other@mkt", "errors": ["bad manifest"]}]},
+        monkeypatch,
+    )
+    assert any("other@mkt" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        _entry(upstream="https://github.com/google/elephant-goldfish-model/issues/TBD"),
+        _entry(upstream=""),
+        _entry(plugin="undeclared@mkt"),
+        _entry(plugin="noatsign"),
+        _entry(reason="short"),
+        _entry(harness="vim"),
+    ],
+)
+def test_static_guard_rejects_bad_entries(tmp_path: Path, bad: dict[str, str]) -> None:
+    errors, _ = _doctor().check_plugin_load_allowlist(_repo(tmp_path, [bad]))
+    assert errors
+
+
+def test_static_guard_rejects_duplicates(tmp_path: Path) -> None:
+    errors, _ = _doctor().check_plugin_load_allowlist(
+        _repo(tmp_path, [_entry(), _entry()])
+    )
+    assert any("duplicates" in e for e in errors)
+
+
+def test_real_allowlist_is_valid_and_schema_conformant() -> None:
+    errors, entries = _doctor().check_plugin_load_allowlist(REPO)
+    assert errors == []
+    assert any(e["plugin"] == "egm@egm" for e in entries)
+    schema = json.loads(
+        (REPO / "schemas/plugin-load-allowlist.schema.json").read_text(encoding="utf-8")
+    )
+    required = set(schema["$defs"]["PluginLoadAllowlistEntry"]["required"])
+    assert all(required <= set(e) for e in entries)
+
+
+def test_cli_exit_codes(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, [_entry(upstream="TBD")])
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(REPO / "tasks/py/doctor_checks.py"),
+            "plugin-load-health",
+        ],
+        cwd=repo,
+        env={"PATH": "/usr/bin:/bin", "DOTFILES_DOCTOR_SCOPE": "repo"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1 and "upstream" in proc.stderr
