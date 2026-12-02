@@ -566,7 +566,19 @@ const docOutcomes = DOC_SCOPES.map((d, i) => ({
 const failedDocs = docOutcomes.filter((d) => d.outcome === "failed").map((d) => d.key);
 
 phase("Synthesize");
-const synthesis = await agent(
+// A throwing agent() (budget exhaustion) degrades the run instead of aborting it.
+const failures = [];
+const guarded = (...a) =>
+  Promise.resolve()
+    .then(() => agent(...a))
+    .catch((e) => {
+      failures.push({
+        stage: (a[1] && a[1].label) || "agent",
+        reason: oneLine(e && e.message ? e.message : e).slice(0, 300),
+      });
+      return null;
+    });
+const synthesis = await guarded(
   `Synthesize a prior-art port plan for ${TARGET}. Inputs are JSON. Dedupe features found in several sources (keep the best source). Use ONLY verified statuses (verified[] overrides res.features; exclude every gap in unverified[] from the confirmed backlog; a verified status of "unknown" is NOT a confirmed port item, list it under open questions). Failed miners (their features are missing): ${JSON.stringify(failedMiners)}. Doc audit outcomes: ${JSON.stringify(docOutcomes)} ("failed" is not "no findings"). Output markdown: (1) BLUF; (2) Port backlog ranked by value/effort, one row per feature: name | source file(s) to adapt | target gap evidence | proposed worktree slug | depends-on, grouped into dependency-ordered waves; (3) Doc fixes table (file:line | kind | fix | code change) when present; (4) "Already present - stop re-requesting"; (5) Routes run and failed.
 The LAST line must be exactly:
 ${CHECKED}
@@ -596,10 +608,6 @@ ${JSON.stringify(docFindings)}`,
 );
 
 phase("Critic");
-const guarded = (...a) =>
-  Promise.resolve()
-    .then(() => agent(...a))
-    .catch(() => null);
 const critic = await guarded(
   criticPrompt(
     `this prior-art harvest of ${TARGET} (sources ${SOURCES.map((s) => s.key).join(", ")})`,
@@ -625,6 +633,10 @@ return {
         : "complete"
     : "synth-null",
   failedMiners,
+  failures,
+  gaps: synthesis
+    ? []
+    : failures.map((f) => ({ ...f, gap: `${f.stage} agent failed: ${f.reason}` })),
   unverified: mined.flatMap((m) => m.unverified.map((g) => ({ ...g, source: m.source }))),
   docOutcomes,
   researchChecked: CHECKED,

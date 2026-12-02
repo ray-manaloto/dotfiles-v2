@@ -1,8 +1,7 @@
 // Exercise the published workflows with deterministic agent replies inside isolated QuickJS guests.
 import assert from "node:assert/strict";
-import { pathToFileURL } from "node:url";
 const { run } = await import(
-  pathToFileURL(new URL("./.deps/node_modules/run/dist/index.js", import.meta.url).pathname).href
+  new URL("./.deps/node_modules/run/dist/index.js", import.meta.url).href
 );
 import { RESEARCH_WORKFLOWS } from "./workflow-names.mjs";
 import { readFileSync } from "node:fs";
@@ -11,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const dir = join(root, ".claude/workflows");
+const SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const KEYS = [
   "local",
   "qmd",
@@ -88,6 +88,7 @@ function mockRuntime(args, mode) {
     routePrompts: {},
   };
   const checked = "Research checked: ";
+  const SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
   async function agent(prompt, opts = {}) {
     trace.calls++;
     const label = opts.label;
@@ -145,7 +146,10 @@ function mockRuntime(args, mode) {
           : { ...value, refuted: label.startsWith("v0:") }
         : { ...value, refuted: false };
     }
-    if (label === "triage") return { read: [], unverifiedEmpty: [] };
+    if (label === "triage") {
+      if (mode === "triage-throw") throw new Error("token budget exhausted");
+      return { read: [], unverifiedEmpty: [] };
+    }
     if (label.startsWith("read:")) {
       trace.reader = prompt;
       return mode === "coverage" ? null : { claims: [], readUrls: args.links };
@@ -154,10 +158,16 @@ function mockRuntime(args, mode) {
       trace.refute = prompt;
       return {
         ...value,
-        refuted: mode === "corrected" || mode === "unreconciled",
+        refuted: ["corrected", "unreconciled", "adjudicate-throw", "reconcile-throw"].includes(
+          mode,
+        ),
         misleading: false,
       };
     }
+    if (label === "adjudicate" && mode === "adjudicate-throw")
+      throw new Error("token budget exhausted");
+    if (label === "reconcile" && mode === "reconcile-throw")
+      throw new Error("token budget exhausted");
     if (label === "reconcile")
       return mode === "unreconciled"
         ? null
@@ -172,14 +182,30 @@ function mockRuntime(args, mode) {
                 id: mode.startsWith("trial-") ? "owner-tool-x" : "tool-x",
                 listedName: "tool-x",
                 repo: "owner/tool-x",
-                commit: "fixed-revision",
+                commit: SHA,
               },
+              ...(mode === "unpinned"
+                ? [
+                    {
+                      ...value.candidates[0],
+                      listedName: "tool-x",
+                      repo: "owner/u1",
+                      commit: "unread",
+                    },
+                    {
+                      ...value.candidates[0],
+                      listedName: "tool-x",
+                      repo: "not a repo",
+                      commit: SHA,
+                    },
+                  ]
+                : []),
             ],
             notFound: [],
           }
         : { candidates: [], notFound: [] };
     }
-    if (label === "verify:owner/tool-x@fixed-revision")
+    if (label === "verify:owner/tool-x@" + SHA)
       return { ...value, id: label.slice(7), reuse: "adopt" };
     if (label.startsWith("harvest:"))
       return { ...value, features: [{ ...value.features[0], target_status: "missing" }] };
@@ -238,7 +264,17 @@ function mockRuntime(args, mode) {
   };
 }
 const modes = {
-  "research-sweep": ["coverage", "corrected", "unreconciled", "long-address", "empty-claims"],
+  "research-sweep": [
+    "coverage",
+    "corrected",
+    "unreconciled",
+    "long-address",
+    "empty-claims",
+    "triage-throw",
+    "synth-throw",
+    "adjudicate-throw",
+    "reconcile-throw",
+  ],
   "adopt-or-build": [
     "evaluation",
     "trial-missing",
@@ -246,8 +282,11 @@ const modes = {
     "trial-contradiction",
     "trial-passed",
     "publish",
+    "run-dir-only",
+    "unpinned",
+    "synth-throw",
   ],
-  "prior-art-harvest": ["missing-verdict"],
+  "prior-art-harvest": ["missing-verdict", "synth-throw"],
   "deep-research-plus": ["coverage", "undecided", "empty-angle", "synth-throw"],
 };
 const isolation = await run({
@@ -268,9 +307,9 @@ for (const name of RESEARCH_WORKFLOWS) {
         args.trialReceipts = [
           {
             format: "research-trial-v1",
-            id: "owner/tool-x@fixed-revision",
+            id: "owner/tool-x@" + SHA,
             repo: "owner/tool-x",
-            commit: "fixed-revision",
+            commit: SHA,
             image: "sha256:" + "a".repeat(64),
             argv: ["example"],
             exitCode: mode === "trial-failed" ? 1 : 0,
@@ -280,7 +319,8 @@ for (const name of RESEARCH_WORKFLOWS) {
         ];
     }
     if (mode === "corrected") args.reportPath = "/example/report.md";
-    if (mode === "publish") args.runDir = "/example/run";
+    if (mode === "publish") args.reportPath = "/example/run/report.md";
+    if (mode === "run-dir-only") args.runDir = "/example/run";
     const result = await run({
       source: `const fill=${fill.toString()}; const {hooks,trace}=(${mockRuntime.toString()})(${JSON.stringify(args)},${JSON.stringify(mode)}); const {args, agent, parallel, pipeline, phase, log, budget, workflow}=hooks; const out=await(async()=>{${src}\n})(); return {out,trace};`,
       limits: { timeoutMs: 10000, memoryLimitBytes: 64 * 1024 * 1024 },
@@ -300,12 +340,15 @@ for (const name of RESEARCH_WORKFLOWS) {
       );
     assert.ok(trace.calls >= 10 && trace.rules, tag + " route fanout");
     const report = out.report ?? out.synthesis ?? out.caveats;
-    assert.equal(report.split("\n").at(-1), checked, tag + " last line");
-    assert.equal(
-      report.split("\n").filter((line) => line.startsWith("Research checked:")).length,
-      1,
-      tag + " unique footer",
-    );
+    if (report == null) assert.equal(mode, "synth-throw", tag + " null report only on synth throw");
+    else {
+      assert.equal(report.split("\n").at(-1), checked, tag + " last line");
+      assert.equal(
+        report.split("\n").filter((line) => line.startsWith("Research checked:")).length,
+        1,
+        tag + " unique footer",
+      );
+    }
     if (trace.critic)
       assert.ok(
         trace.critic.includes("AgentsView search for mise") &&
@@ -326,6 +369,46 @@ for (const name of RESEARCH_WORKFLOWS) {
         assert.ok(!out.reconciled && out.statuses.includes("unreconciled"));
     }
     if (mode === "evaluation") assert.deepEqual(out.missingGroups, ["g"]);
+    if (mode === "synth-throw" && name !== "deep-research-plus") {
+      assert.ok(
+        out.status === "synth-null" &&
+          out.failures.some((x) => x.stage === "synthesize" && x.reason.includes("budget")) &&
+          out.ledger.length === KEYS.length &&
+          out.researchChecked.includes("Research checked:") &&
+          out.gaps.some((g) => g.gap.includes("budget")),
+        tag + " synthesis throw degrades with the ledger and a gap",
+      );
+      if (name === "research-sweep") assert.ok(Array.isArray(out.claims), tag + " keeps claims");
+    }
+    if (name === "research-sweep" && mode === "triage-throw")
+      assert.ok(
+        out.statuses.includes("triage-null") && out.failures[0].stage === "triage" && out.report,
+        tag + " triage throw degrades",
+      );
+    if (name === "research-sweep" && mode === "adjudicate-throw")
+      assert.ok(
+        out.statuses.includes("adjudicate-null") &&
+          out.statuses.includes("unreconciled") &&
+          out.failures.some((x) => x.stage === "adjudicate") &&
+          out.report,
+        tag + " adjudicate throw degrades",
+      );
+    if (name === "research-sweep" && mode === "reconcile-throw")
+      assert.ok(
+        out.statuses.includes("unreconciled") &&
+          out.failures.some((x) => x.stage === "reconcile") &&
+          out.report,
+        tag + " reconcile throw degrades",
+      );
+    if (name === "adopt-or-build" && mode === "unpinned") {
+      assert.deepEqual(out.unpinned, ["unpinned-1", "unpinned-2"], tag + " flagged");
+      assert.deepEqual(out.shortlist, ["owner/tool-x@" + SHA], tag + " never shortlisted");
+      assert.equal(new Set(out.scored.map((x) => x.id)).size, 3, tag + " no id collapse");
+      assert.ok(
+        out.trials.every((t) => t.commit === SHA),
+        tag + " never trialed",
+      );
+    }
     if (name === "research-sweep" && mode === "long-address") {
       assert.ok(trace.synth.includes(args.longUrl), tag + " synthesis keeps the exact address");
       assert.ok(trace.refute.includes(args.longUrl), tag + " verifier reopens the exact address");
@@ -400,6 +483,11 @@ for (const name of RESEARCH_WORKFLOWS) {
         "empty-angle",
         "synth-throw",
         "empty-claims",
+        "triage-throw",
+        "synth-throw",
+        "adjudicate-throw",
+        "reconcile-throw",
+        "unpinned",
       ].includes(mode)
     )
       assert.notEqual(out.status, "complete", tag);

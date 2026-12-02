@@ -496,6 +496,19 @@ const CHECKED = researchChecked(ledger);
 const statuses = [];
 if (failed.length) statuses.push("degraded-routes");
 
+// A throwing agent() (budget exhaustion) degrades the run instead of aborting it.
+const failures = [];
+const guarded = (...a) =>
+  Promise.resolve()
+    .then(() => agent(...a))
+    .catch((e) => {
+      failures.push({
+        stage: (a[1] && a[1].label) || "agent",
+        reason: oneLine(e && e.message ? e.message : e).slice(0, 300),
+      });
+      return null;
+    });
+
 phase("Triage");
 const seen = new Map();
 ledger.forEach((l) =>
@@ -507,7 +520,7 @@ ledger.forEach((l) =>
 );
 const hitList = [...seen.values()].filter((h) => !LINKS.includes(h.url));
 const triage = hitList.length
-  ? await agent(
+  ? await guarded(
       `Rank these deduplicated hits for the question and pick at most ${READ_MAX} to deep-read: primary sources (source code, merged PRs, maintainer answers, release notes, owner decisions) above secondary. List in unverifiedEmpty every route whose empty answer lacked a control arm.\n\nQuestion: ${A.question}\n\n${WEB_NOTE}\n${JSON.stringify(hitList.slice(0, 200))}\n\nRoute ledger: ${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, hits: l.hits.length })))}`,
       {
         label: "triage",
@@ -558,7 +571,7 @@ log(
 );
 
 phase("Synthesize");
-const synth = await agent(
+const synth = await guarded(
   `Return the complete research report in the report field. Do not write or edit files.
 Sections: Answer; Evidence (claim | URL or file:line | verbatim quote); Conflicts resolved (source code and merged PRs beat issue threads, newer beats older; say which you trusted); Gaps (every FAILED route and every zero without a control arm); Recommendation (adopt / fork / build / ask the owner, with the cheapest next step); Provenance (routes and models).
 The LAST line of the report must be exactly this line, unchanged:
@@ -587,13 +600,18 @@ if (!synth) {
     ledger: ledger.map(ledgerProof),
     unread,
     claims: readClaims,
+    gaps: failures.map((f) => ({ ...f, gap: `${f.stage} agent failed: ${f.reason}` })),
+    failures,
   };
 }
 
 phase("Verify");
 const loadBearing = synth.loadBearing.slice(0, VERIFY_MAX);
-// A report with no load-bearing claims was never verified unless the synthesizer declared it claimless.
-if (!loadBearing.length && synth.claimless !== true) statuses.push("no-load-bearing-claims");
+// A report with no load-bearing claims was never verified. "claimless" is accepted only when there
+// were no evidence rows at all (no read claims and no route hits); otherwise a claim is required.
+const evidenceRows = readClaims.length + ledger.reduce((n, l) => n + l.hits.length, 0);
+if (!loadBearing.length && !(synth.claimless === true && evidenceRows === 0))
+  statuses.push("no-load-bearing-claims");
 if (synth.loadBearing.length > VERIFY_MAX)
   log(`verifying ${VERIFY_MAX} of ${synth.loadBearing.length} load-bearing claims (verifyMax)`);
 const verdicts = (
@@ -617,7 +635,7 @@ if (verdicts.length < loadBearing.length) statuses.push("partial-verify");
 const flagged = verdicts.filter((v) => v.refuted || v.misleading);
 let adjudication = null;
 if (flagged.length) {
-  adjudication = await agent(
+  adjudication = await guarded(
     `Independently adjudicate each flagged claim (a refuter said refuted or misleading). Re-open the sources; confirm or overturn each flag.\n\n${WEB_NOTE}\n${JSON.stringify(flagged)}`,
     { label: "adjudicate", phase: "Verify", model: M.adjudicate, effort: "high" },
   );
@@ -627,7 +645,7 @@ let reconciled = null;
 let reconcileApplied = false;
 let finalReport = synth.report;
 if (flagged.length && adjudication) {
-  reconciled = await agent(
+  reconciled = await guarded(
     `Return the full corrected report in report. Apply the adjudicated decisions, remove or correct confirmed flags, and include a Verification section. Do not write files.\n\nReport:\n${synth.report}\n\nAdjudication:\n${adjudication}`,
     {
       schema: {
@@ -655,10 +673,6 @@ if (flagged.length && adjudication) {
 
 finalReport = finishReport(finalReport, CHECKED);
 phase("Critic");
-const guarded = (...a) =>
-  Promise.resolve()
-    .then(() => agent(...a))
-    .catch(() => null);
 const critic = await guarded(criticPrompt("this research sweep", ledger, finalReport), {
   label: "critic",
   phase: "Critic",
@@ -672,6 +686,7 @@ if (!critic) statuses.push("critic-null");
 return {
   status: statuses[0] || "complete",
   statuses,
+  failures,
   researchChecked: CHECKED,
   ledger: ledger.map(ledgerProof),
   report: finalReport,

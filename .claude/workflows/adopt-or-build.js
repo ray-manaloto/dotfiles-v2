@@ -23,7 +23,8 @@ export const meta = {
 // Generalized from dotfiles agent-comms-adopt-or-build.js: requirements, decisions, candidate groups
 // and paths are all args now; nothing is specific to one project.
 // args: { question (required), requirements: [{id,text}] (required), decisions[], groups: [{key,title,items[]}],
-//         knownPriorArt (path or text), runDir (absolute), shortlist=3, liveRun=false, trialReceipts=[],
+//         knownPriorArt (path or text), runDir (absolute scratch dir; the report path is reportPath only),
+//         shortlist=3, liveRun=false, trialReceipts=[],
 //         repo, relatedRepos[], models: {eval, verify, synth, critic} }
 // BEGIN ROUTES (byte-identical in every research workflow; `node tasks/doctor/validate-workflows.mjs` enforces it, `--sync` rewrites it)
 const ROUTE_RULES = [
@@ -414,7 +415,7 @@ if (
   );
 // The workflow never writes files: it names the destination and the caller publishes it once with
 // the verified writer (research-sweep scripts/publish-report.py).
-const REPORT_PATH = A.reportPath || (RUN_DIR_GIVEN ? `${A.runDir}/report.md` : null);
+const REPORT_PATH = A.reportPath || null;
 const M = { eval: "sonnet", verify: "opus", synth: "opus", critic: "sonnet", ...(A.models || {}) };
 const scope = [
   A.repo ? `Primary repo: ${A.repo}.` : "",
@@ -566,12 +567,22 @@ if (missingGroups.length) log(`Missing evaluations: ${missingGroups.join(", ")}`
 // trial receipt still matches when the second invocation re-scores the same repository.
 const all = evaluated
   .flatMap((r) => r.candidates)
-  .map((c) => ({ ...c, id: `${String(c.repo).trim()}@${String(c.commit).trim()}` }));
+  .map((c, i) => {
+    const repo = String(c.repo).trim();
+    const commit = String(c.commit).trim();
+    // Model output is untrusted: only owner/repo at a full 40-hex sha is a pinned identity. Anything
+    // else (e.g. "unread") gets a unique id so it never collapses with another candidate, and is
+    // never shortlisted, verified or trialed.
+    const pinned = /^[\w.-]+\/[\w.-]+$/.test(repo) && /^[0-9a-f]{40}$/i.test(commit);
+    return pinned
+      ? { ...c, id: `${repo}@${commit}` }
+      : { ...c, id: `unpinned-${i}`, unpinned: true };
+  });
 const notFound = evaluated.flatMap((r) => r.notFound);
 const ranked = all.map((c) => ({ c, s: score(c) })).sort((a, b) => b.s - a.s);
 const shortlistIds = new Set();
 const shortlist = ranked
-  .filter((x) => x.c.reuse !== "reject")
+  .filter((x) => x.c.reuse !== "reject" && !x.c.unpinned)
   .filter((x) => !shortlistIds.has(x.c.id) && shortlistIds.add(x.c.id))
   .slice(0, SHORTLIST)
   .map((x) => x.c);
@@ -607,7 +618,7 @@ phase("Live run");
 // Workflow agents have no enforceable subprocess isolation. The calling skill runs only an
 // owner-selected, digest-pinned local image and passes its receipt back as trusted caller input.
 const trials = verified
-  .filter((x) => x.v.reuse !== "reject")
+  .filter((x) => x.v.reuse !== "reject" && !x.c.unpinned)
   .map(({ c }) => {
     const identity = { id: c.id, repo: c.repo, commit: c.commit };
     if (!LIVE_RUN) return { ...identity, status: "not-requested" };
@@ -639,7 +650,19 @@ if (unverified.length)
   log(
     `${unverified.length} shortlisted candidates lost their verifier (null): ${unverified.join(", ")}`,
   );
-const final = await agent(
+// A throwing agent() (budget exhaustion) degrades the run instead of aborting it.
+const failures = [];
+const guarded = (...a) =>
+  Promise.resolve()
+    .then(() => agent(...a))
+    .catch((e) => {
+      failures.push({
+        stage: (a[1] && a[1].label) || "agent",
+        reason: oneLine(e && e.message ? e.message : e).slice(0, 300),
+      });
+      return null;
+    });
+const final = await guarded(
   `${CONTEXT}\n\nReturn the adopt-or-build verdict as text. Do not write files. A missing evaluation or trial is a gap; no definitive build verdict is justified solely by missing evidence.
 Sections: Verdict (adopt X / fork X / build, borrowing from X, Y; one paragraph); Scorecard (candidate, commit, ${IDS.join("/")} after verification, reuse); What to take from each (file:line); What no candidate gives us (the gap we would build); What a live trial needs from the owner; Not covered (not located, not verified, not live-run); Questions for the next round; Gaps (every FAILED route).
 The LAST line must be exactly:
@@ -666,10 +689,6 @@ Route ledger: ${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status
 );
 
 phase("Critic");
-const guarded = (...a) =>
-  Promise.resolve()
-    .then(() => agent(...a))
-    .catch(() => null);
 const critic = await guarded(
   criticPrompt("this adopt-or-build study", ledger, finishReport(final, CHECKED)),
   {
@@ -689,9 +708,11 @@ const finalStatus = final
       ? "degraded-evaluations"
       : incompleteTrials
         ? "degraded-trials"
-        : unverified.length
-          ? "degraded-unverified"
-          : "complete"
+        : all.some((c) => c.unpinned)
+          ? "degraded-unpinned"
+          : unverified.length
+            ? "degraded-unverified"
+            : "complete"
   : "synth-null";
 
 return {
@@ -705,6 +726,9 @@ return {
   shortlist: shortlist.map((c) => c.id),
   scored: ranked.map((x) => ({ id: x.c.id, score: x.s, reuse: x.c.reuse })),
   notFound,
+  unpinned: all.filter((c) => c.unpinned).map((c) => c.id),
+  failures,
+  gaps: final ? [] : failures.map((f) => ({ ...f, gap: `${f.stage} agent failed: ${f.reason}` })),
   report: final ? finishReport(final, CHECKED) : null,
   publication: final && REPORT_PATH ? "pending-caller" : "not-requested",
   reportPath: final && REPORT_PATH ? REPORT_PATH : null,

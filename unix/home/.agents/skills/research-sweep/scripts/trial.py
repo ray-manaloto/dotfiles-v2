@@ -103,20 +103,26 @@ def trial(args):
         removed = subprocess.run(
             [docker, "rm", "--force", "--volumes", container_id],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
             timeout=20,
         )
-        if (
-            removed.returncode
-            and subprocess.run(
+        if removed.returncode:
+            # Gone only when the engine says so: a daemon error or timeout is not disposal.
+            inspected = subprocess.run(
                 [docker, "container", "inspect", container_id],
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
                 timeout=10,
-            ).returncode
-            == 0
-        ):
-            raise OSError("engine could not dispose of the trial container")
+            )
+            gone = "no such container" in (
+                removed.stderr + inspected.stderr
+            ).lower() and bool(inspected.returncode)
+            if not gone:
+                raise OSError(
+                    "engine could not confirm disposal of the trial container"
+                )
     return {
         "format": "research-trial-v1",
         "id": args.id,
