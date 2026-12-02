@@ -37,15 +37,23 @@ def is_docs(path: str) -> bool:
 
 
 # Docs that checks and tests still read (decisions log, shipping protocol): CI keeps gating them.
-CHECKED_DOCS = ("docs/decisions/", "docs/pr-shipping-protocol.md")
+CHECKED_DOCS = (
+    "docs/decisions/",
+    "docs/pr-shipping-protocol.md",
+    "docs/mise-services.md",
+)
 
 
 def is_light_docs(path: str) -> bool:
-    """Docs no hk/doctor/pytest check reads: safe to skip the heavy jobs for."""
-    return (
-        is_docs(path)
-        and not is_image_trigger(path)
-        and not path.startswith(CHECKED_DOCS)
+    """Docs no hk/doctor/pytest check or tool reads: safe to skip the heavy jobs for.
+
+    Narrower than is_docs: only a root-level *.md (ROADMAP.md) or docs/**/*.md. Markdown elsewhere
+    (.github/, unix/home/**, tasks/**) is consumed by prompts, dotfiles and doctor checks.
+    """
+    if not is_docs(path) or path.startswith(CHECKED_DOCS):
+        return False
+    return ("/" not in path and path.endswith(".md")) or (
+        path.startswith("docs/") and path.endswith(".md")
     )
 
 

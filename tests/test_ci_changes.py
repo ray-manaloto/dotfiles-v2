@@ -143,3 +143,15 @@ def test_gate_job_requires_changes_and_accepts_skipped():
     gate = WORKFLOW.split("image-build-gate:")[1]
     assert "needs: [changes, image-build, compose-config]" in gate
     assert '"${r}" == "skipped"' in gate
+
+
+def test_markdown_outside_docs_is_not_light():
+    for p in (
+        ".github/openai-review/autofix-prompt.md",
+        "unix/home/.agents/review-standards.md",
+        "unix/home/.gemini/config/rules/a.md",
+        "docs/mise-services.md",
+        "docs/diagram.png",
+    ):
+        assert ci.classify([p])["docs_only"] is False, p
+    assert ci.classify(["ROADMAP.md", "docs/guide/x.md"])["docs_only"] is True
