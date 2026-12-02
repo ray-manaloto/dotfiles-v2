@@ -20,8 +20,8 @@ re-add a rule the preset covers; change the preset instead.
 
 ## Flow
 
-1. **Daily window.** `schedule` is `before 6am`; the app runs hourly, so each
-   update branch is created in that window and merged on a later run.
+1. **Any time.** `schedule` is `at any time` (it was `before 6am` UTC, which left PRs awaiting schedule, #376); the app runs hourly, so each
+   update branch is created as soon as it is eligible and merged on a later run.
 2. **PR and checks.** Every non-major update is a normal PR; CI runs on it as on
    any other PR. Majors, `hk` and `tailscale` wait for approval on the Dependency
    Dashboard (see Known behaviours), because required CI cannot catch what they
@@ -30,8 +30,8 @@ re-add a rule the preset covers; change the preset instead.
    this repo has `allow_auto_merge=false` and no branch protection, so
    GitHub-native auto-merge never fires. Renovate merges its own PR when every
    status check on the branch is green (`ignoreTests` is unset, so a red or
-   pending check blocks it). `lockFileMaintenance` follows the same schedule and
-   merge path.
+   pending check blocks it). `lockFileMaintenance` runs weekly (`before 6am on monday`, UTC) and
+   follows the same merge path.
 4. **Target sync.** Merging updates the repo only. Rolling the new pins onto the
    Day-1 targets (`pc`, `mac`, `vm`) is `env:converge` (planned, not shipped: no such task exists yet); until it lands,
    `container:up` / `container:sync` and `vm:up` / `vm:sync` apply them.
@@ -52,7 +52,7 @@ re-add a rule the preset covers; change the preset instead.
 
 ## Known behaviours
 
-- `before 6am` is UTC (no `timezone` is set). Merging is not time-limited
+- There is no schedule window and no `timezone`; `minimumReleaseAge` is the settling guard. Merging is not time-limited
   (`automergeSchedule` defaults to any time).
 - The `hk-config` commit pins in `hk.pkl` follow `main` of
   `ray-manaloto/hk-config`, not its releases; only the SHA is bumped, so the
