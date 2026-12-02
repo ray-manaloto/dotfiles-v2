@@ -201,6 +201,13 @@ jobs:
           # -z keeps the path whole (a space or tab in it must not hide the tail from the allowlist below).
           git apply --numstat -z "${PATCH}" | tr '\0' '\n' | cut -f3- > "${RUNNER_TEMP}/paths.txt"
           test -s "${RUNNER_TEMP}/paths.txt"
+          # One output line per patched file; a path with a newline in it would split into lines that each look valid.
+          files="$(git apply --numstat -z "${PATCH}" | tr -cd '\0' | wc -c)"
+          lines="$(wc -l < "${RUNNER_TEMP}/paths.txt")"
+          if [[ "${files//[[:space:]]/}" != "${lines//[[:space:]]/}" ]]; then
+            echo '::error::the relock patch has a path containing a newline'
+            exit 1
+          fi
           if grep -Evq '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+)$' "${RUNNER_TEMP}/paths.txt"; then
             echo '::error::the relock patch touches a path outside mise.lock and locks/:'
             grep -Ev '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+)$' "${RUNNER_TEMP}/paths.txt"
