@@ -28,6 +28,10 @@ if [[ ${target} == mac && (${usage_cuda:-false} == true || ${usage_no_cuda:-fals
 	echo "container:up: CUDA selection requires --target pc or all" >&2
 	exit 1
 fi
+python3 -I -B "${root}/tasks/py/debugger_profile.py" --validate "${seccomp_profile}" || {
+	echo "container:up: debugger seccomp reference is invalid; refusing to build or recreate a container" >&2
+	exit 1
+}
 
 resolve_ref() {
 	local r="${usage_ref:-}"
@@ -181,6 +185,42 @@ needs_recreate() {
 	[[ ${runtime_matches} != true || ${have_secrets_src} != "${want_keys}" || ${have_board_dst} != "/home/dev/.config/board" || ${have_claude_dst} != "/home/dev/.claude" || ${have_codex_volume} != "${name}-codex" || ${have_opencode_dst} != "/home/dev/.local/share/opencode" || ${have_zcode_dst} != "/home/dev/.zcode" || ${have_ts_dst} != "/home/dev/.local/state/tailscale" || ${have_build_volume} != "${name}-build" || ${have_init} != "true" || ${have_hostname} != "${want_hostname}" || ${have_mise_env} != "MISE_ENV=container" ]]
 }
 
+# Capture the singleton identity and selection before building. A concurrent
+# container:up may replace it while this invocation is building; callers must
+# compare this snapshot again before deleting anything.
+snapshot_container() {
+	local -a dcmd=("$@")
+	local container_ids container_id cuda running
+	container_ids="$("${dcmd[@]}" container ls --all --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')" || return 1
+	if [[ -z ${container_ids} ]]; then
+		printf 'none|false|false'
+		return 0
+	fi
+	if [[ ${container_ids} == *$'\n'* ]]; then
+		echo "container:up: found multiple ${name} containers; refusing replacement" >&2
+		return 1
+	fi
+	container_id="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${container_ids}")" || return 1
+	cuda="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.cuda"}}' "${container_id}")" || return 1
+	running="$("${dcmd[@]}" container inspect --format '{{.State.Running}}' "${container_id}")" || return 1
+	[[ -n ${container_id} && (${cuda} == true || ${cuda} == false || ${cuda} == '<no value>') && (${running} == true || ${running} == false) ]] || {
+		echo "container:up: could not capture the current ${name} container state" >&2
+		return 1
+	}
+	[[ ${cuda} != '<no value>' ]] || cuda=false
+	printf '%s|%s|%s' "${container_id}" "${cuda}" "${running}"
+}
+
+require_unchanged_container() {
+	local expected="$1" actual
+	shift
+	actual="$(snapshot_container "$@")" || return 1
+	if [[ ${actual} != "${expected}" ]]; then
+		echo "container:up: ${name} changed during this build; refusing to replace a concurrently updated container" >&2
+		return 1
+	fi
+}
+
 preflight_image() {
 	local image_id="$1" want_cuda="$2"
 	shift 2
@@ -210,13 +250,16 @@ read_build_image_id() {
 }
 
 remove_container_for_recreate() {
+	local expected="$1"
+	shift
 	local -a dcmd=("$@")
-	local container_id have_codex_volume
-	container_id="$("${dcmd[@]}" container ls --all --no-trunc --format '{{.Names}} {{.ID}}' |
-		awk -v name="${name}" '$1 == name {print $2}')" || return 1
-	if [[ -z ${container_id} ]]; then
+	local container_id have_codex_volume expected_id
+	IFS='|' read -r expected_id _ _ <<<"${expected}"
+	require_unchanged_container "${expected}" "${dcmd[@]}" || return 1
+	if [[ ${expected_id} == none ]]; then
 		return 0
 	fi
+	container_id="${expected_id}"
 	have_codex_volume="$("${dcmd[@]}" container inspect --format "${codex_volume_format}" "${container_id}")" || return 1
 	if [[ ${have_codex_volume} != "${name}-codex" && ${usage_codex_state_backed_up:-false} != "true" ]]; then
 		echo "container:up: ${name} does not use the writable ${name}-codex volume. Recreating it could discard Codex state." >&2
@@ -279,13 +322,14 @@ if [[ -n ${apt_cache_url} ]]; then
 fi
 
 up_pc() {
-	local remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file meta_tmp iid_tmp build_succeeded
+	local remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file meta_tmp iid_tmp build_succeeded existing_snapshot existing_cuda
 	local -a pc_build=("${build_args[@]}") build_env=(env) gpu_flags=()
-	local cuda="${usage_cuda:-false}" existing_cuda
+	local cuda="${usage_cuda:-false}"
+	existing_snapshot="$(snapshot_container env "DOCKER_HOST=ssh://${host}" docker)" || return 1
+	IFS='|' read -r _ existing_cuda _ <<<"${existing_snapshot}"
 	if [[ ${cuda} == false && ${usage_no_cuda:-false} == false ]]; then
 		# Preserve the operator's selection when lockstep invokes container:up without flags.
-		existing_cuda="$(DOCKER_HOST="ssh://${host}" docker container ls -a --filter "name=^/${name}$" --filter "label=io.dotfiles-v2.cuda=true" --format '{{.Names}}')" || return 1
-		[[ ${existing_cuda} != "${name}" ]] || cuda=true
+		[[ ${existing_cuda} != true ]] || cuda=true
 	fi
 	if [[ ${cuda} == true ]]; then
 		pc_build+=(--builder default --platform linux/amd64 --target pc-cuda)
@@ -329,7 +373,7 @@ up_pc() {
 	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker || return 1
-		remove_container_for_recreate env "DOCKER_HOST=ssh://${host}" docker || return 1
+		remove_container_for_recreate "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		DOCKER_HOST="ssh://${host}" docker run -d \
 			--init \
 			--ipc private \
@@ -362,7 +406,7 @@ up_pc() {
 }
 
 up_mac() {
-	local local_dir keys want_image ts_hostname="${name}-mac" meta_file meta_tmp iid_tmp
+	local local_dir keys want_image ts_hostname="${name}-mac" meta_file meta_tmp iid_tmp existing_snapshot
 	if [[ "$(uname -s)" != "Darwin" ]]; then
 		echo "mac Docker Desktop target must run on macOS" >&2
 		exit 1
@@ -378,6 +422,7 @@ up_mac() {
 	fi
 
 	local_dir="${HOME}/dev/containers/${name}"
+	existing_snapshot="$(snapshot_container env -u DOCKER_HOST docker --context desktop-linux)" || return 1
 	mkdir -p "${HOME}/dev/containers"
 	if [[ -d "${local_dir}/.git" ]]; then
 		git -C "${local_dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}"
@@ -409,7 +454,7 @@ up_mac() {
 
 	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" false env -u DOCKER_HOST docker --context desktop-linux; then
 		preflight_image "${want_image}" false env -u DOCKER_HOST docker --context desktop-linux || return 1
-		remove_container_for_recreate env -u DOCKER_HOST docker --context desktop-linux || return 1
+		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 		env -u DOCKER_HOST docker --context desktop-linux run -d \
 			--init \
 			--ipc private \

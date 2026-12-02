@@ -184,16 +184,17 @@ def test_container_up_flags_and_recreate_without_privileged() -> None:
 
 
 @pytest.mark.parametrize(
-    ("existing", "flags", "cuda", "inspect"),
+    ("existing", "flags", "cuda"),
     [
-        ("", {}, False, True),
-        ("dotfiles-v2", {}, True, True),
-        ("", {"usage_cuda": "true"}, True, False),
-        ("dotfiles-v2", {"usage_no_cuda": "true"}, False, False),
+        ("", {}, False),
+        ("true", {}, True),
+        ("false", {}, False),
+        ("", {"usage_cuda": "true"}, True),
+        ("true", {"usage_no_cuda": "true"}, False),
     ],
 )
 def test_pc_build_preserves_cuda_selection(
-    tmp_path: Path, existing: str, flags: dict[str, str], cuda: bool, inspect: bool
+    tmp_path: Path, existing: str, flags: dict[str, str], cuda: bool
 ) -> None:
     # Stop at the build boundary, before any container or image is changed.
     docker = tmp_path / "docker"
@@ -201,7 +202,13 @@ def test_pc_build_preserves_cuda_selection(
         """#!/bin/sh
 printf '%s\\n' "$*" >>"$DOCKER_LOG"
 case "$1 $2" in
-  'container ls') printf '%s\\n' "$SELECTED_CONTAINER" ;;
+  'container ls') if [ -n "$SELECTED_CONTAINER" ]; then printf 'abc123\\n'; fi ;;
+  'container inspect')
+    case "$*" in
+      *'{{.Id}}'*) printf 'abc123\\n' ;;
+      *io.dotfiles-v2.cuda*) printf '%s\\n' "$SELECTED_CONTAINER" ;;
+      *State.Running*) printf 'true\\n' ;;
+    esac ;;
   'buildx build') exit 1 ;;
   *) exit 2 ;;
 esac
@@ -232,10 +239,8 @@ esac
     commands = log.read_text().splitlines()
     assert commands[-1].startswith("buildx build ")
     assert ("--target pc-cuda" in commands[-1]) is cuda
-    assert len(commands) == (2 if inspect else 1)
-    if inspect:
-        assert "--filter name=^/dotfiles-v2$" in commands[0]
-        assert "--filter label=io.dotfiles-v2.cuda=true" in commands[0]
+    assert "--filter name=^/dotfiles-v2$" in commands[0]
+    assert not any(c.startswith(("rm ", "container rm", "run ")) for c in commands)
 
 
 def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:

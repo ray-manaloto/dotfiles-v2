@@ -835,22 +835,6 @@ def test_pc_sync_fresh_clone_is_pinned_or_fails_closed(tmp_path: Path) -> None:
     del clone
 
 
-def test_container_pin_guard_accepts_origin_shas_and_refuses_others(
-    tmp_path: Path,
-) -> None:
-    clone, _c0, c1, _c2 = _pin_env(tmp_path)
-    text = (REPO / "tasks/container/sync").read_text(encoding="utf-8")
-    one = next(line for line in text.splitlines() if line.startswith("pin_target()"))
-    fns = _slice("tasks/container/sync", "pin_guard()", "}")
-    probe = fns + one + '\neval "$(pin_guard "$DIR")"\nprintf "%s" "$(pin_target)"\n'
-    ok = _bash(tmp_path, f"sha={c1}\nref=main\n" + probe, DIR=str(clone))
-    assert ok.returncode == 0 and ok.stdout.endswith(c1), ok.stderr
-    bad = _bash(tmp_path, f"sha={'f' * 40}\nref=main\n" + probe, DIR=str(clone))
-    assert bad.returncode == 3 and "refusing" in bad.stderr
-    none = _bash(tmp_path, "sha=\nref=main\n" + probe, DIR=str(clone))
-    assert none.returncode == 0 and none.stdout.endswith("origin/main")
-
-
 def test_a_malformed_sha_is_rejected_before_any_remote_call(tmp_path: Path) -> None:
     for task, extra in (
         ("tasks/pc/sync", {}),

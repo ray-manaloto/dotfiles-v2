@@ -62,8 +62,8 @@ exit 0
 
 FAKE_SSH = """#!/bin/bash
 echo "$*" >> "$FAKE_DIR/ssh"
-case "$*" in *printf*) printf '%s' /remote/dev/containers/dotfiles-v2 ;; esac
-exit 0
+export HOME="$FAKE_DIR/pc-home"
+exec /bin/bash -c "$4"
 """
 
 FAKE_UNAME = """#!/bin/bash
@@ -119,15 +119,22 @@ class Rig:
         policy_dir.mkdir(parents=True)
         for asset in ("seccomp.json", "debugger-profile.jq"):
             shutil.copyfile(REPO / "docker/ubuntu" / asset, policy_dir / asset)
+        verifier = Path("tasks/py/debugger_profile.py")
+        (proj / verifier.parent).mkdir(parents=True)
+        shutil.copyfile(REPO / verifier, proj / verifier)
         (self.dir / "hostconfig.json").write_text(
             json.dumps(
                 {
-                    "Privileged": False,
-                    "CapAdd": ["CAP_PERFMON", "CAP_SYS_PTRACE"],
-                    "CapDrop": None,
-                    "SecurityOpt": [
-                        "seccomp=" + (policy_dir / "seccomp.json").read_text()
-                    ],
+                    "Config": {"Labels": {}},
+                    "HostConfig": {
+                        "Privileged": False,
+                        "CapAdd": ["CAP_PERFMON", "CAP_SYS_PTRACE"],
+                        "CapDrop": None,
+                        "IpcMode": "private",
+                        "SecurityOpt": [
+                            "seccomp=" + (policy_dir / "seccomp.json").read_text()
+                        ],
+                    },
                 }
             )
         )
@@ -141,7 +148,12 @@ class Rig:
         seed.mkdir()
         _git("init", "-q", "-b", "main", cwd=seed)
         (seed / "f").write_text("x")
-        _git("add", "f", cwd=seed)
+        self.seed = seed
+        (seed / "docker/ubuntu").mkdir(parents=True)
+        shutil.copyfile(
+            policy_dir / "seccomp.json", seed / "docker/ubuntu/seccomp.json"
+        )
+        _git("add", "f", "docker/ubuntu/seccomp.json", cwd=seed)
         _git(
             "-c",
             "user.name=t",
@@ -160,6 +172,7 @@ class Rig:
             check=True,
             env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"},
         )
+        shutil.copytree(clone_parent, self.dir / "pc-home/dev/containers")
         bin_dir = tmp / "bin"
         _exe(bin_dir / "docker", FAKE_DOCKER)
         _exe(bin_dir / "ssh", FAKE_SSH)
@@ -237,7 +250,7 @@ def test_policy_drift_requests_recreation_only_after_inspect_succeeds(
     config = rig.dir / "hostconfig.json"
     if inspect_ok:
         hostconfig = json.loads(config.read_text())
-        hostconfig["SecurityOpt"] = ["seccomp=unconfined"]
+        hostconfig["HostConfig"]["SecurityOpt"] = ["seccomp=unconfined"]
         config.write_text(json.dumps(hostconfig))
     else:
         config.unlink()
@@ -245,6 +258,62 @@ def test_policy_drift_requests_recreation_only_after_inspect_succeeds(
     assert r.returncode == expected_rc, _combined(r)
     assert ("container:up --target pc" in r.stderr) == inspect_ok
     assert not (rig.dir / "exec-pc").exists()
+
+
+def test_sync_detects_namespace_drift_and_rejects_a_bad_reference(rig: Rig) -> None:
+    inspect_path = rig.dir / "hostconfig.json"
+    container = json.loads(inspect_path.read_text())
+    container["HostConfig"]["IpcMode"] = "host"
+    inspect_path.write_text(json.dumps(container))
+    drift = rig.run(target="pc")
+    assert drift.returncode == 5 and "container:up --target pc" in drift.stderr
+    (rig.proj / "docker/ubuntu/seccomp.json").write_text("{}")
+    (rig.dir / "ssh").unlink()
+    invalid = rig.run(target="pc")
+    assert invalid.returncode == 1 and "container:up" not in invalid.stderr
+    assert not (rig.dir / "ssh").exists()
+    assert not (rig.dir / "exec-pc").exists()
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_sync_validates_selected_revision_before_checkout(
+    rig: Rig, target: str
+) -> None:
+    accepted = subprocess.check_output(
+        ["git", "-C", rig.seed, "rev-parse", "HEAD"], text=True
+    ).strip()
+    (rig.seed / "docker/ubuntu/seccomp.json").write_text("{}")
+    _git("add", "docker/ubuntu/seccomp.json", cwd=rig.seed)
+    _git(
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qm",
+        "different policy",
+        cwd=rig.seed,
+    )
+    _git("push", "-q", str(rig.seed.parent / "origin.git"), "main", cwd=rig.seed)
+    rejected = rig.run(target=target)
+    assert (
+        rejected.returncode == 1
+        and "different or missing debugger policy" in rejected.stderr
+    )
+    assert not (rig.dir / f"exec-{target}").exists()
+    dest_home = Path(rig.env["HOME"]) if target == "mac" else rig.dir / "pc-home"
+    checkout = dest_home / "dev/containers/dotfiles-v2"
+    assert (
+        subprocess.check_output(
+            ["git", "-C", checkout, "rev-parse", "HEAD"], text=True
+        ).strip()
+        == accepted
+    )
+    unknown = rig.run("--sha", "f" * 40, target=target)
+    assert unknown.returncode == 3 and "not on origin/main" in unknown.stderr
+    (rig.dir / ("started-mac" if target == "pc" else "started-pc")).touch()
+    pinned = rig.run("--sha", accepted, target=target)
+    assert pinned.returncode == 0, _combined(pinned)
 
 
 def test_all_runs_both_targets_concurrently_with_native_grouped_output(
@@ -415,7 +484,7 @@ def test_host_and_ref_are_forwarded_to_the_leaves(rig: Rig) -> None:
     assert r.returncode == 0, _combined(r)
     ssh_log = (rig.dir / "ssh").read_text()
     assert "pcbox" in ssh_log
-    assert "origin 'main'" in ssh_log
+    assert "bash -se -- 'main'" in ssh_log
 
 
 def test_mise_rc_nonzero_with_clean_report_still_fails_and_says_why(
