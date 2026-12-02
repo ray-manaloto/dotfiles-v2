@@ -58,6 +58,11 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     assert scan(usage_outgoing="true").returncode == 1
     git("update-ref", "refs/remotes/origin/main", "HEAD")
     assert scan(usage_outgoing="true").returncode == 0
+    binary = tmp_path / "payload.bin"
+    binary.write_bytes(b"binary\0" + pattern.encode())
+    git("add", "--", binary.name)
+    git("commit", "-qm", "add binary fixture")
+    assert scan(usage_outgoing="true").returncode == 1
     destination = tmp_path / "clean-destination"
     destination.touch()
     (tmp_path / "link").symlink_to(destination)

@@ -72,7 +72,18 @@ def privacy_scan(pattern_text: str, files: str, *, outgoing: bool) -> None:
         ).split():
             # git show prints the patch too, so a path added or removed in the diff counts.
             shown = subprocess.run(
-                ["git", "show", "--format=%an <%ae>%n%cn <%ce>%n%B", commit],
+                [
+                    "git",
+                    "show",
+                    "--patch",
+                    "--text",
+                    "--no-textconv",
+                    "--no-ext-diff",
+                    "--root",
+                    "--diff-merges=first-parent",
+                    "--format=%an <%ae>%n%cn <%ce>%n%B",
+                    commit,
+                ],
                 capture_output=True,
                 check=True,
             ).stdout
