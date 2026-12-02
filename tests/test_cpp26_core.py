@@ -801,6 +801,127 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_provenance
     ), proc_good.stdout
 
 
+def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
+    tmp_path: Path,
+) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    (probes_dir / "omp_offload.c").write_text("int main(void){return 0;}\n")
+    bin_dir = tmp_path / "llvm-bin"
+    bin_dir.mkdir()
+    cuda = tmp_path / "cuda"
+    cuda.mkdir()
+    fake_clang = bin_dir / "clang"
+    # The "compiled" program is a script that prints FAKE_RUN's value, captured at compile time.
+    fake_clang.write_text(
+        "#!/bin/sh\n"
+        'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; fi; shift; done\n'
+        'printf \'#!/bin/sh\\n%s\\n\' "$FAKE_RUN" > "$out"\n'
+        'chmod +x "$out"\n',
+        encoding="utf-8",
+    )
+    fake_clang.chmod(0o755)
+    arch = bin_dir / "nvptx-arch"
+
+    smi = bin_dir / "nvidia-smi"
+
+    def set_smi(works: bool) -> None:
+        body = "echo GPU 0: fake" if works else "exit 1"
+        smi.write_text("#!/bin/sh\n" + body + "\n")
+        smi.chmod(0o755)
+
+    set_smi(False)
+    nv_none = tmp_path / "dev-none"
+    nv_none.mkdir()
+    nv_present = tmp_path / "dev-nvidia"
+    nv_present.mkdir()
+    (nv_present / "nvidiactl").write_text("")
+
+    def run(
+        *, gpu: bool, run_line: str, cuda_dir: Path, nv_dir: Path = nv_none
+    ) -> subprocess.CompletedProcess[str]:
+        arch.write_text(
+            "#!/bin/sh\n"
+            + (
+                "echo sm_75"
+                if gpu
+                else "echo 'nvptx-arch: CUDA error: no CUDA-capable device' >&2; exit 1"
+            )
+            + "\n"
+        )
+        arch.chmod(0o755)
+        return subprocess.run(
+            ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "A8"],
+            cwd=tmp_path,
+            env={
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "CUDA_PATH": str(cuda_dir),
+                "OMP_CLANG": str(fake_clang),
+                "FAKE_RUN": run_line,
+                "LD_LIBRARY_PATH": "/poisoned",
+                "NVIDIA_DEV_DIR": str(nv_dir),
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    no_toolkit = run(gpu=True, run_line="exit 0", cuda_dir=tmp_path / "absent")
+    assert no_toolkit.returncode == 0, no_toolkit.stdout + no_toolkit.stderr
+    assert re.search(r"A8\s+N/A\s+no .*absent", no_toolkit.stdout), no_toolkit.stdout
+    arch.unlink(missing_ok=True)
+    no_arch = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "A8"],
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "CUDA_PATH": str(cuda),
+            "OMP_CLANG": str(fake_clang),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert no_arch.returncode == 1, no_arch.stdout + no_arch.stderr
+    assert re.search(r"A8\s+FAIL .*nvptx-arch missing", no_arch.stdout), no_arch.stdout
+    no_gpu = run(gpu=False, run_line="exit 0", cuda_dir=cuda)
+    assert no_gpu.returncode == 0, no_gpu.stdout + no_gpu.stderr
+    assert re.search(r"A8\s+N/A\s+no NVIDIA GPU", no_gpu.stdout), no_gpu.stdout
+    set_smi(True)
+    smi_only = run(gpu=False, run_line="exit 0", cuda_dir=cuda)
+    set_smi(False)
+    assert smi_only.returncode == 1, smi_only.stdout + smi_only.stderr
+    assert re.search(r"A8\s+FAIL NVIDIA device present", smi_only.stdout), (
+        smi_only.stdout
+    )
+    broken_gpu = run(gpu=False, run_line="exit 0", cuda_dir=cuda, nv_dir=nv_present)
+    assert broken_gpu.returncode == 1, broken_gpu.stdout + broken_gpu.stderr
+    assert re.search(
+        r"A8\s+FAIL NVIDIA device present.*no CUDA-capable device", broken_gpu.stdout
+    ), broken_gpu.stdout
+    ok = run(
+        gpu=True,
+        run_line="echo devices=1 initial_device=0 ran_on_host=0 value=42 ld=${LD_LIBRARY_PATH:-unset}",
+        cuda_dir=cuda,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert re.search(r"A8\s+PASS .*sm_75.*ran_on_host=0.*ld=unset", ok.stdout), (
+        ok.stdout
+    )
+    host = run(
+        gpu=True,
+        run_line="echo devices=0 initial_device=1 ran_on_host=1 value=42",
+        cuda_dir=cuda,
+    )
+    assert host.returncode == 1, host.stdout + host.stderr
+    assert re.search(r"A8\s+FAIL offload run rc=0", host.stdout), host.stdout
+
+
 def _write_cert_docker_stub(
     tmp_path: Path,
     *,
