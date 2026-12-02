@@ -1,0 +1,328 @@
+"""project-harness-overrides: a project's harness config must agree with the global baseline.
+
+Owner ruling 2026-12-02: project-level overrides "must fail if the configuration is not correct".
+Each test builds a fixture project in tmp_path; fake credentials are concatenated pieces so
+betterleaks stays quiet.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+LIB = ROOT / "unix/home/.config/mise/lib/project_harness_overrides.py"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("project_harness_overrides", LIB)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+phc = _load()
+
+
+def _project(tmp_path: Path, files: dict[str, str | dict]) -> Path:
+    for rel, body in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            body if isinstance(body, str) else json.dumps(body), encoding="utf-8"
+        )
+    return tmp_path
+
+
+def _run(root: Path) -> list[str]:
+    findings, _ = phc.check_project(root)
+    return findings
+
+
+def _has(findings: list[str], *parts: str) -> bool:
+    return any(all(part in line for part in parts) for line in findings)
+
+
+def test_clean_project_passes_and_empty_project_is_a_noop(tmp_path: Path) -> None:
+    assert _run(tmp_path) == []
+    good = _project(
+        tmp_path,
+        {
+            ".claude/settings.json": {
+                "permissions": {"allow": ["Bash(ls *)"], "deny": ["Bash(rm -rf *)"]},
+                "enabledPlugins": {"skills@ray-manaloto-skills": True},
+            },
+            ".mcp.json": {"mcpServers": {"disabled-one": {"disabled": True}}},
+            ".codex/config.toml": 'model = "x"\n[mcp_servers.off]\nenabled = false\n',
+            "opencode.jsonc": '{\n // comment\n "plugins": ["graphify-opencode"],\n}\n',
+        },
+    )
+    assert _run(good) == []
+
+
+@pytest.mark.parametrize(
+    ("files", "needle"),
+    [
+        ({".claude/settings.json": "{not json"}, ("parse", ".claude/settings.json")),
+        ({".claude/settings.json": "[]"}, ("parse", "JSON object")),
+        ({".codex/config.toml": "model = = 1"}, ("parse", ".codex/config.toml")),
+        (
+            {".claude/settings.json": {"enabledPlugins": []}},
+            ("parse", "enabledPlugins"),
+        ),
+        ({".mcp.json": {"mcpServers": {"context7": {}}}}, ("mcp", "context7", "cli")),
+        (
+            {".mcp.json": {"mcpServers": {"claude-flow": {}}}},
+            ("mcp", "claude-flow", "deny"),
+        ),
+        (
+            {".mcp.json": {"mcpServers": {"brand-new": {}}}},
+            ("mcp", "brand-new", "unlisted"),
+        ),
+        (
+            {".claude/settings.json": {"enabledMcpjsonServers": ["github"]}},
+            ("mcp", "github"),
+        ),
+        (
+            {
+                ".claude/settings.json": {
+                    "enabledPlugins": {"context7@context7-marketplace": True}
+                }
+            },
+            ("plugin", "context7@context7-marketplace"),
+        ),
+        (
+            {
+                ".claude/settings.json": {
+                    "enabledPlugins": {"skills@ray-manaloto-skills": False}
+                }
+            },
+            ("plugin", "required by the global manifest"),
+        ),
+        (
+            {".codex/config.toml": '[plugins."egm@egm"]\nenabled = false\n'},
+            ("plugin", "egm@egm", "required"),
+        ),
+        (
+            {".codex/config.toml": '[mcp_servers.exa]\ncommand = "x"\n'},
+            ("mcp", "exa", "skill"),
+        ),
+        (
+            {".claude/settings.json": {"disableAllHooks": True}},
+            ("safety", "disableAllHooks"),
+        ),
+        (
+            {".claude/settings.json": {"disableClaudeAiConnectors": False}},
+            ("safety", "disableClaudeAiConnectors"),
+        ),
+        (
+            {".claude/settings.json": {"permissions": {"allow": ["Bash(fnox get *)"]}}},
+            ("safety", "Bash(fnox get *)"),
+        ),
+        (
+            {".claude/settings.json": {"autoUpdatesChannel": "stable"}},
+            ("pin", "autoUpdatesChannel"),
+        ),
+        (
+            {".claude/settings.json": {"env": {"DISABLE_AUTOUPDATER": "1"}}},
+            ("pin", "DISABLE_AUTOUPDATER"),
+        ),
+        (
+            {
+                ".claude/settings.json": {
+                    "extraKnownMarketplaces": {
+                        "m": {"source": {"source": "github", "ref": "v1"}}
+                    }
+                }
+            },
+            ("pin", "marketplace 'm'"),
+        ),
+        (
+            {".codex/config.toml": '[marketplaces.m]\nsource = "o/r"\nref = "abc"\n'},
+            ("pin", "marketplace 'm'"),
+        ),
+        (
+            {
+                ".codex/config.toml": '[marketplaces.m]\nsource = "o/r@'
+                + "a1" * 20
+                + '"\n'
+            },
+            ("pin", "marketplace 'm'"),
+        ),
+        (
+            {"opencode.json": {"plugins": ["opencode-foo@1.2.0"]}},
+            ("pin", "opencode-foo@1.2.0"),
+        ),
+        ({"opencode.json": {"update": "disable"}}, ("pin", "OpenCode")),
+        (
+            {"opencode.json": {"mcp": {"servers": {"github": {}}}}},
+            ("mcp", "github"),
+        ),
+        (
+            {
+                ".codex/config.toml": "[desktop]\nexternal-agent-import-sync-enabled = true\n"
+            },
+            ("safety", "import sync"),
+        ),
+        (
+            {".gemini/config/mcp_config.json": {"mcpServers": {"firecrawl": {}}}},
+            ("mcp", "agy server 'firecrawl'"),
+        ),
+        ({".agents/plugins.json": "7"}, ("parse", "array or object")),
+    ],
+)
+def test_incorrect_project_config_fails(
+    tmp_path: Path, files: dict, needle: tuple
+) -> None:
+    findings = _run(_project(tmp_path, files))
+    assert findings, "bad fixture must produce a finding"
+    assert _has(findings, *needle), findings
+
+
+def test_secrets_fail_without_echoing_the_value(tmp_path: Path) -> None:
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
+    literal = "hunter2-" + "not-a-real-one"
+    root = _project(
+        tmp_path,
+        {
+            ".mcp.json": {
+                "mcpServers": {
+                    "exa": {"env": {"EXA_API_KEY": literal}},
+                    "github": {"headers": {"Authorization": "Bearer " + token}},
+                }
+            },
+            ".codex/config.toml": '[mcp_servers.x.env]\nMY_TOKEN = "' + literal + '"\n',
+        },
+    )
+    findings = [f for f in _run(root) if "secret" in f]
+    assert len(findings) == 3, findings
+    assert not any(token in f or literal in f for f in findings)
+
+
+def test_env_references_and_helpers_are_not_secrets(tmp_path: Path) -> None:
+    root = _project(
+        tmp_path,
+        {
+            ".claude/settings.json": {
+                "apiKeyHelper": "~/bin/helper",
+                "env": {
+                    "GITHUB_TOKEN": "${GITHUB_TOKEN}",
+                    "X_API_KEY": "fnox-placeholder-exa",
+                },
+            },
+            ".codex/config.toml": '[mcp_servers.ok]\nenabled = false\nbearer_token_env_var = "TOKEN_VAR"\n',
+        },
+    )
+    assert _run(root) == []
+
+
+def test_local_settings_secrets_only_count_when_git_tracks_the_file(
+    tmp_path: Path,
+) -> None:
+    body = {"env": {"X_API_KEY": "hunter2-" + "not-a-real-one"}}
+    root = _project(tmp_path, {".claude/settings.local.json": body})
+    assert _run(root) == [], "an untracked local file is the user's own"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "add", ".claude/settings.local.json"], check=True
+    )
+    assert _has(_run(root), "secret", "settings.local.json")
+
+
+def test_local_settings_enforce_policy_like_the_shared_file(tmp_path: Path) -> None:
+    root = _project(
+        tmp_path, {".claude/settings.local.json": {"disableAllHooks": True}}
+    )
+    assert _has(_run(root), "safety", ".claude/settings.local.json")
+
+
+def test_unreadable_baseline_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _project(tmp_path, {".mcp.json": {"mcpServers": {}}})
+    monkeypatch.setattr(phc, "POLICY_PATH", tmp_path / "missing.json")
+    assert _has(_run(root), "cannot read the dotfiles-v2 baseline")
+
+
+def test_main_exit_codes_and_report_has_no_trace(tmp_path: Path) -> None:
+    bad = _project(
+        tmp_path / "bad", {".claude/settings.json": {"disableAllHooks": True}}
+    )
+    good = _project(tmp_path / "good", {".claude/settings.json": {"model": "opus"}})
+    run = lambda root: subprocess.run(  # noqa: E731
+        [sys.executable, "-I", "-B", str(LIB), "--root", str(root)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run(bad).returncode == 1 and "disableAllHooks" in run(bad).stderr
+    assert run(good).returncode == 0
+
+
+def test_global_doctor_check_and_hk_step_are_wired() -> None:
+    config = tomllib.loads((ROOT / "unix/home/.config/mise/config.toml").read_text())
+    check = config["doctor"]["checks"]["project-harness-overrides"]
+    assert "project_harness_overrides.py" in check["run"]
+    assert int(check["timeout"].rstrip("s")) >= 30
+    pkl = (ROOT / "hk.pkl").read_text()
+    assert '["project-harness-overrides"] = new Step' in pkl
+    assert (
+        '["project-harness-overrides"] = fastSteps["project-harness-overrides"]' in pkl
+    )
+
+
+def test_dotfiles_v2_own_project_files_pass() -> None:
+    assert _run(ROOT) == []
+
+
+@pytest.mark.skipif(shutil.which("mise") is None, reason="mise is not installed")
+def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
+    tmp_path: Path,
+) -> None:
+    """End to end: the global config (not the project's mise.toml) supplies the check."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "MISE_CONFIG_DIR": str(ROOT / "unix/home/.config/mise"),
+        "MISE_TRUSTED_CONFIG_PATHS": f"{tmp_path}:{ROOT}",
+        "MISE_AUTO_INSTALL": "0",
+        "MISE_NOT_FOUND_AUTO_INSTALL": "0",
+        "MISE_YES": "1",
+        "MISE_DATA_DIR": str(tmp_path / "data"),
+        "MISE_CACHE_DIR": str(tmp_path / "cache"),
+        "MISE_STATE_DIR": str(tmp_path / "state"),
+        "MISE_GLOBAL_CONFIG_FILE": str(ROOT / "unix/home/.config/mise/config.toml"),
+    }
+
+    def verdict(name: str, files: dict) -> str:
+        project = _project(tmp_path / name, {"mise.toml": "[settings]\n", **files})
+        result = subprocess.run(
+            ["mise", "doctor", "project", "-J"],
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        report = json.loads(result.stdout)
+        checks = {c["name"]: c["status"] for c in report["checks"]}
+        assert "project-harness-overrides" in checks, result.stdout[:500]
+        return checks["project-harness-overrides"]
+
+    assert (
+        verdict("bad", {".claude/settings.json": {"disableAllHooks": True}}) == "fail"
+    )
+    assert verdict("good", {".claude/settings.json": {"model": "opus"}}) == "pass"

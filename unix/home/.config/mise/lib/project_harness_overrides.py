@@ -1,0 +1,595 @@
+"""Fail when a project's harness config contradicts the dotfiles-v2 global baseline.
+
+Owner ruling (2026-12-02): project-level harness overrides "must fail if the configuration is
+not correct". Run from any project root (the global `[doctor.checks.project-harness-overrides]`
+check does) or point `--root` at one. Stdlib only; every finding is one line that names the file
+and the rule, never a secret value.
+
+Scanned (fixed root-level paths, never a recursive walk):
+  Claude    .claude/settings.json, .claude/settings.local.json, .mcp.json
+  Codex     .codex/config.toml (checked whether or not Codex trusts the project)
+  agy       .gemini/config/mcp_config.json, .agents/{plugins,skills,rules,agents}.json
+  OpenCode  opencode.json, opencode.jsonc, .opencode/opencode.json{,c}
+
+"Incorrect" means one of:
+  parse     invalid JSON/TOML, or a key this check reads has the wrong type
+  mcp       an enabled MCP server whose decision in assets/mcp-policy.json is not `keep`
+            (deny/cli/skill, or unlisted: the policy asks every server to be recorded)
+  plugin    a plugin enabled that the policy does not `keep`, or disabled although the global
+            manifest (assets/reviewer-plugins.json) requires it for that harness
+  pin       a version/commit pin on a plugin, marketplace or the harness update channel
+            (harnesses and plugins stay always-latest)
+  safety    a project value that wins over the global and weakens it: disableAllHooks,
+            disableClaudeAiConnectors=false, an `allow` rule the global lists under `ask`/`deny`,
+            Codex desktop import sync switched on
+  secret    a literal credential in the file (token shapes, or a secret-named key holding a
+            literal instead of an env reference)
+
+Keys Claude ignores in project files (`permissions.defaultMode` auto/bypassPermissions) are not
+flagged: they have no effect. Project `.claude/settings.local.json` is checked like the shared
+file except for the secret rule, which applies to it only when git tracks the file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+try:  # Python >= 3.11; older interpreters fail closed only when a TOML file is present.
+    import tomllib
+except ImportError:  # pragma: no cover - exercised only on old interpreters
+    tomllib = None  # type: ignore[assignment]
+
+PREFIX = "project-harness"
+LIB_DIR = Path(__file__).resolve().parent
+ASSETS = LIB_DIR.parent / "assets"
+POLICY_PATH = ASSETS / "mcp-policy.json"
+SETTINGS_COMMON = ASSETS / "claude/settings-common.json"
+MANIFEST_PATH = ASSETS / "reviewer-plugins.json"
+
+POLICY_HARNESSES = {"agy", "claude", "codex", "opencode", "zcode"}
+
+_TOKEN_SHAPES = (
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"sk-ant-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{24,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
+    re.compile(r"\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"://[^/\s:@$]+:(?!\$|\{)[^/\s@$]{3,}@"),
+)
+_SECRET_KEY = re.compile(
+    r"(token|secret|passw(or)?d|api[_-]?key|authorization|credential|private[_-]?key)",
+    re.I,
+)
+# Keys that name an env var or a helper command rather than hold the credential.
+_SECRET_KEY_SAFE = re.compile(
+    r"(env|env_var|var|helper|file|path|budget|url|cmd|command)s?$", re.I
+)
+_ENV_REF = re.compile(
+    r"\$\{?[A-Za-z_]|\$\(|^\{env:|^env:|^fnox-placeholder|^<.*>$|^\*+$"
+)
+
+
+class Findings:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def add(self, rel: str, rule: str, detail: str) -> None:
+        self.lines.append(
+            f"{PREFIX}: {rel}: {rule}: {detail}; fix with `${{EDITOR:-vi}} {rel}`"
+        )
+
+
+# --------------------------------------------------------------------------- baseline
+
+
+def load_baseline() -> tuple[
+    dict[tuple[str, str, str], str], dict[str, Any], dict[str, Any]
+]:
+    """Return (policy rules, settings-common, reviewer manifest). Raise OSError/ValueError."""
+    rules: dict[tuple[str, str, str], str] = {}
+    for entry in json.loads(POLICY_PATH.read_text(encoding="utf-8"))["entries"]:
+        for harness in entry["harnesses"]:
+            if harness not in POLICY_HARNESSES or entry["kind"] not in {
+                "server",
+                "plugin",
+            }:
+                raise ValueError("invalid mcp-policy entry")
+            rules[(harness, entry["kind"], entry["name"])] = entry["decision"]
+    common = json.loads(SETTINGS_COMMON.read_text(encoding="utf-8"))
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    if not isinstance(common, dict) or not isinstance(manifest, dict) or not rules:
+        raise ValueError("invalid baseline")
+    return rules, common, manifest
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+def strip_jsonc(text: str) -> str:
+    """Drop // and /* */ comments and trailing commas outside strings (OpenCode accepts JSONC)."""
+    out: list[str] = []
+    i, n, in_str = 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+            out.append(c)
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 1
+        else:
+            out.append(c)
+        i += 1
+    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+
+
+def load_file(path: Path, kind: str) -> Any:
+    raw = path.read_text(encoding="utf-8")
+    if kind == "toml":
+        if tomllib is None:
+            raise ValueError("TOML needs Python >= 3.11")
+        return tomllib.loads(raw)
+    if kind == "jsonc":
+        raw = strip_jsonc(raw)
+    return json.loads(raw)
+
+
+def tracked_by_git(root: Path, rel: str) -> bool:
+    try:
+        return (
+            subprocess.run(
+                ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel],
+                capture_output=True,
+                check=False,
+                timeout=15,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError) as _exc:
+        return False
+
+
+# --------------------------------------------------------------------------- shared rules
+
+
+def walk_strings(node: Any, path: str = ""):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from walk_strings(value, f"{path}.{key}" if path else str(key))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            yield from walk_strings(value, f"{path}[{index}]")
+    elif isinstance(node, str):
+        yield path, node
+
+
+def scan_secrets(data: Any, rel: str, out: Findings) -> None:
+    for path, value in walk_strings(data):
+        leaf = re.split(r"[.\[]", path)[-1].rstrip("]") if path else ""
+        key_hit = bool(
+            _SECRET_KEY.search(leaf)
+            and not _SECRET_KEY_SAFE.search(leaf)
+            and len(value) >= 8
+            and not _ENV_REF.search(value)
+            and not value.startswith(("/", "~", "./"))
+            and " " not in value
+        )
+        shape_hit = any(
+            p.search(value) for p in _TOKEN_SHAPES
+        ) and not value.startswith("fnox-placeholder")
+        if key_hit or shape_hit:
+            # Name the location only; the value stays out of the report.
+            out.add(
+                rel,
+                "secret",
+                f"literal credential at `{path}`; reference an env var instead",
+            )
+
+
+def expect(out: Findings, rel: str, value: Any, kind: type, where: str) -> bool:
+    if value is None or isinstance(value, kind):
+        return True
+    out.add(rel, "parse", f"`{where}` must be {kind.__name__}")
+    return False
+
+
+def decision(
+    rules: dict[tuple[str, str, str], str], harness: str, kind: str, name: str
+) -> str:
+    return rules.get((harness, kind, name), "unlisted")
+
+
+def check_servers(
+    out: Findings,
+    rel: str,
+    rules: dict[tuple[str, str, str], str],
+    harness: str,
+    names: list[str],
+) -> None:
+    for name in sorted(set(names)):
+        verdict = decision(rules, harness, "server", name)
+        if verdict != "keep":
+            out.add(
+                rel,
+                "mcp",
+                f"{harness} server {name!r} has decision {verdict} in mcp-policy.json; "
+                "remove it or record an approved decision there",
+            )
+
+
+def check_plugins(
+    out: Findings,
+    rel: str,
+    rules: dict[tuple[str, str, str], str],
+    manifest: dict[str, Any],
+    harness: str,
+    states: dict[str, bool],
+) -> None:
+    required = set(manifest.get(harness, {}).get("plugins", []) or [])
+    for name, enabled in sorted(states.items()):
+        if enabled:
+            verdict = decision(rules, harness, "plugin", name)
+            if verdict in {"deny", "cli", "skill"}:
+                out.add(
+                    rel,
+                    "plugin",
+                    f"{harness} plugin {name!r} has decision {verdict} in mcp-policy.json",
+                )
+        elif name in required:
+            out.add(
+                rel,
+                "plugin",
+                f"{harness} plugin {name!r} is required by the global manifest "
+                "(reviewer-plugins.json) but disabled here",
+            )
+
+
+# --------------------------------------------------------------------------- Claude
+
+
+def check_claude_settings(
+    out: Findings,
+    rel: str,
+    data: Any,
+    common: dict[str, Any],
+    rules: dict[tuple[str, str, str], str],
+    manifest: dict[str, Any],
+) -> None:
+    if not isinstance(data, dict):
+        out.add(rel, "parse", "top level must be a JSON object")
+        return
+    plugins = data.get("enabledPlugins")
+    if expect(out, rel, plugins, dict, "enabledPlugins") and plugins:
+        states = {k: v for k, v in plugins.items() if isinstance(v, bool)}
+        if len(states) != len(plugins):
+            out.add(rel, "parse", "`enabledPlugins` values must be booleans")
+        check_plugins(out, rel, rules, manifest, "claude", states)
+    names = data.get("enabledMcpjsonServers")
+    if expect(out, rel, names, list, "enabledMcpjsonServers") and names:
+        if all(isinstance(n, str) for n in names):
+            check_servers(out, rel, rules, "claude", names)
+        else:
+            out.add(rel, "parse", "`enabledMcpjsonServers` must list strings")
+    if data.get("disableAllHooks") is True:
+        out.add(rel, "safety", "`disableAllHooks` turns off the global safety hooks")
+    if data.get("disableClaudeAiConnectors") is False and common.get(
+        "disableClaudeAiConnectors"
+    ):
+        out.add(
+            rel,
+            "safety",
+            "`disableClaudeAiConnectors` must stay true (owner ruling D4)",
+        )
+    channel = data.get("autoUpdatesChannel")
+    if channel is not None and channel != common.get("autoUpdatesChannel", "latest"):
+        out.add(rel, "pin", f"`autoUpdatesChannel` must be 'latest', not {channel!r}")
+    env = data.get("env")
+    if expect(out, rel, env, dict, "env") and env:
+        for var in ("DISABLE_AUTOUPDATER", "DISABLE_UPDATES", "DISABLE_AUTO_UPDATE"):
+            if str(env.get(var, "")).lower() in {"1", "true", "yes"}:
+                out.add(rel, "pin", f"`env.{var}` freezes the harness version")
+    markets = data.get("extraKnownMarketplaces")
+    if expect(out, rel, markets, dict, "extraKnownMarketplaces") and markets:
+        for name, spec in sorted(markets.items()):
+            if not isinstance(spec, dict):
+                out.add(
+                    rel, "parse", f"`extraKnownMarketplaces.{name}` must be an object"
+                )
+                continue
+            source = spec.get("source")
+            pinned = isinstance(source, dict) and any(
+                source.get(k) for k in ("ref", "sha")
+            )
+            if pinned or spec.get("autoUpdate") is False:
+                out.add(
+                    rel, "pin", f"marketplace {name!r} is pinned or has autoUpdate off"
+                )
+    perms = data.get("permissions")
+    if expect(out, rel, perms, dict, "permissions") and isinstance(perms, dict):
+        allow = perms.get("allow")
+        if expect(out, rel, allow, list, "permissions.allow") and allow:
+            baseline = common.get("permissions", {})
+            gated = set(baseline.get("ask", [])) | set(baseline.get("deny", []))
+            for rule in allow:
+                if isinstance(rule, str) and rule in gated:
+                    out.add(
+                        rel,
+                        "safety",
+                        f"`permissions.allow` loosens a rule the global gates: {rule!r}",
+                    )
+
+
+def check_mcp_json(
+    out: Findings, rel: str, data: Any, rules: dict[tuple[str, str, str], str]
+) -> None:
+    if not isinstance(data, dict):
+        out.add(rel, "parse", "top level must be a JSON object")
+        return
+    servers = data.get("mcpServers", {})
+    if not expect(out, rel, servers, dict, "mcpServers"):
+        return
+    active = []
+    for name, spec in servers.items():
+        if not isinstance(spec, dict):
+            out.add(rel, "parse", f"`mcpServers.{name}` must be an object")
+        elif spec.get("disabled") is not True:
+            active.append(name)
+    check_servers(out, rel, rules, "claude", active)
+
+
+# --------------------------------------------------------------------------- Codex
+
+
+_COMMIT_PIN = re.compile(r"@[0-9a-fA-F]{7,40}$|@v?\d+\.\d+(\.\d+)?")
+
+
+def check_codex(
+    out: Findings,
+    rel: str,
+    data: Any,
+    rules: dict[tuple[str, str, str], str],
+    manifest: dict[str, Any],
+) -> None:
+    if not isinstance(data, dict):
+        out.add(rel, "parse", "top level must be a TOML table")
+        return
+    servers = data.get("mcp_servers", {})
+    if expect(out, rel, servers, dict, "mcp_servers"):
+        active = [
+            n
+            for n, s in servers.items()
+            if not (isinstance(s, dict) and s.get("enabled") is False)
+        ]
+        check_servers(out, rel, rules, "codex", active)
+    plugins = data.get("plugins", {})
+    if expect(out, rel, plugins, dict, "plugins"):
+        states = {
+            n: not (isinstance(s, dict) and s.get("enabled") is False)
+            for n, s in plugins.items()
+            if isinstance(s, dict)
+        }
+        check_plugins(out, rel, rules, manifest, "codex", states)
+    markets = data.get("marketplaces", {})
+    if expect(out, rel, markets, dict, "marketplaces"):
+        for name, spec in sorted(markets.items()):
+            if not isinstance(spec, dict):
+                continue
+            source = str(spec.get("source", ""))
+            if spec.get("ref") or _COMMIT_PIN.search(source):
+                out.add(
+                    rel,
+                    "pin",
+                    f"marketplace {name!r} is pinned (ref or @version in source)",
+                )
+    desktop = data.get("desktop", {})
+    if isinstance(desktop, dict):
+        types = desktop.get("external-agent-import-sync-item-types", {})
+        on = desktop.get("external-agent-import-sync-enabled") is True or (
+            isinstance(types, dict) and any(v is True for v in types.values())
+        )
+        if on:
+            out.add(
+                rel,
+                "safety",
+                "Codex desktop import sync must stay off (owner decision 2026-11-26)",
+            )
+
+
+# --------------------------------------------------------------------------- agy / OpenCode
+
+
+def check_agy_mcp(
+    out: Findings, rel: str, data: Any, rules: dict[tuple[str, str, str], str]
+) -> None:
+    if not isinstance(data, dict):
+        out.add(rel, "parse", "top level must be a JSON object")
+        return
+    servers = data.get("mcpServers", {})
+    if expect(out, rel, servers, dict, "mcpServers"):
+        active = [
+            n
+            for n, s in servers.items()
+            if not (isinstance(s, dict) and s.get("disabled") is True)
+        ]
+        check_servers(out, rel, rules, "agy", active)
+
+
+def check_agy_declarative(out: Findings, rel: str, data: Any) -> None:
+    if not isinstance(data, (list, dict)):
+        out.add(rel, "parse", "declarative path file must be a JSON array or object")
+
+
+def check_opencode(
+    out: Findings, rel: str, data: Any, rules: dict[tuple[str, str, str], str]
+) -> None:
+    if not isinstance(data, dict):
+        out.add(rel, "parse", "top level must be a JSON object")
+        return
+    mcp = data.get("mcp", {})
+    if expect(out, rel, mcp, dict, "mcp"):
+        servers = mcp.get("servers", {}) if isinstance(mcp, dict) else {}
+        if expect(out, rel, servers, dict, "mcp.servers"):
+            active = [
+                n
+                for n, s in servers.items()
+                if not (isinstance(s, dict) and s.get("disabled") is True)
+            ]
+            check_servers(out, rel, rules, "opencode", active)
+    for key in ("plugins", "plugin"):
+        plugins = data.get(key, [])
+        if not expect(out, rel, plugins, list, key):
+            continue
+        for spec in plugins:
+            name = spec if isinstance(spec, str) else (spec or {}).get("package")
+            if not isinstance(name, str):
+                continue
+            package, sep, version = name.rpartition("@")
+            if not (sep and package):
+                package, version = name, ""
+            if version and version != "latest":
+                out.add(
+                    rel,
+                    "pin",
+                    f"plugin {name!r} is version-pinned; use the bare name or @latest",
+                )
+            verdict = decision(rules, "opencode", "plugin", package)
+            if verdict in {"deny", "cli", "skill"}:
+                out.add(
+                    rel, "plugin", f"opencode plugin {package!r} has decision {verdict}"
+                )
+    if data.get("autoupdate") is False or data.get("update") == "disable":
+        out.add(rel, "pin", "OpenCode auto-update must stay on (always-latest ruling)")
+
+
+# --------------------------------------------------------------------------- driver
+
+
+# (relative path, format, handler key, secret scan mode: always | tracked | never)
+FILES: list[tuple[str, str, str, str]] = [
+    (".claude/settings.json", "json", "claude", "always"),
+    (".claude/settings.local.json", "json", "claude", "tracked"),
+    (".mcp.json", "json", "mcp-json", "always"),
+    (".codex/config.toml", "toml", "codex", "always"),
+    (".gemini/config/mcp_config.json", "json", "agy-mcp", "always"),
+    (".agents/plugins.json", "json", "agy-decl", "never"),
+    (".agents/skills.json", "json", "agy-decl", "never"),
+    (".agents/rules.json", "json", "agy-decl", "never"),
+    (".agents/agents.json", "json", "agy-decl", "never"),
+    ("opencode.json", "json", "opencode", "always"),
+    ("opencode.jsonc", "jsonc", "opencode", "always"),
+    (".opencode/opencode.json", "json", "opencode", "always"),
+    (".opencode/opencode.jsonc", "jsonc", "opencode", "always"),
+]
+
+
+def check_project(root: Path) -> tuple[list[str], list[str]]:
+    """Return (findings, scanned relative paths)."""
+    out = Findings()
+    present = [spec for spec in FILES if (root / spec[0]).is_file()]
+    if not present:
+        return [], []
+    try:
+        rules, common, manifest = load_baseline()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [
+            f"{PREFIX}: cannot read the dotfiles-v2 baseline under {ASSETS} "
+            f"({type(exc).__name__}); run `mise dot apply`"
+        ], []
+    scanned: list[str] = []
+    for rel, kind, handler, secret_mode in present:
+        scanned.append(rel)
+        try:
+            data = load_file(root / rel, kind)
+        except (
+            OSError,
+            ValueError,
+        ) as exc:  # JSONDecodeError and TOMLDecodeError are ValueErrors
+            out.add(rel, "parse", f"cannot parse ({type(exc).__name__})")
+            continue
+        if handler == "claude":
+            check_claude_settings(out, rel, data, common, rules, manifest)
+        elif handler == "mcp-json":
+            check_mcp_json(out, rel, data, rules)
+        elif handler == "codex":
+            check_codex(out, rel, data, rules, manifest)
+        elif handler == "agy-mcp":
+            check_agy_mcp(out, rel, data, rules)
+        elif handler == "agy-decl":
+            check_agy_declarative(out, rel, data)
+        elif handler == "opencode":
+            check_opencode(out, rel, data, rules)
+        if secret_mode == "always" or (
+            secret_mode == "tracked" and tracked_by_git(root, rel)
+        ):
+            scan_secrets(data, rel, out)
+    return out.lines, scanned
+
+
+def project_root(start: Path) -> Path:
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as _exc:
+        top = ""
+    return Path(top) if top else start
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="project root (default: git toplevel of cwd)",
+    )
+    args = parser.parse_args(argv)
+    cwd = Path.cwd()
+    roots = [args.root.resolve()] if args.root else [project_root(cwd)]
+    if not args.root and cwd.resolve() != roots[0].resolve():
+        roots.append(cwd)
+    findings: list[str] = []
+    scanned: list[str] = []
+    for root in roots:
+        lines, seen = check_project(root)
+        findings += lines
+        scanned += seen
+    if findings:
+        sys.stderr.write("\n".join(findings) + "\n")
+        return 1
+    if scanned:
+        sys.stdout.write(
+            f"{PREFIX}: {', '.join(scanned)} agree with the dotfiles-v2 global baseline\n"
+        )
+    else:
+        sys.stdout.write(f"{PREFIX}: no project-level harness config to check\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

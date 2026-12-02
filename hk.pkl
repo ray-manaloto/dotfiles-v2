@@ -438,6 +438,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       List(
         "unix/home/.gemini/config/hooks/*.py",
         "unix/home/.agents/skills/*/scripts/*.py",
+        "unix/home/.config/mise/lib/project_harness_overrides.py",
         "tasks/py/metadata_gate_lint.py",
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
@@ -482,6 +483,27 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.gemini/config/mcp_config.json",
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py mcp-policy"
+  }
+  // Project-level harness files (.claude/settings*.json, .mcp.json, .codex/config.toml, opencode.json)
+  // must agree with the global baseline; the same script runs as the global doctor check in every project.
+  ["project-harness-overrides"] = new Step {
+    glob =
+      List(
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".mcp.json",
+        ".codex/config.toml",
+        ".gemini/config/mcp_config.json",
+        ".agents/*.json",
+        "opencode.json",
+        "opencode.jsonc",
+        ".opencode/opencode.json*",
+        "unix/home/.config/mise/lib/project_harness_overrides.py",
+        "unix/home/.config/mise/assets/mcp-policy.json",
+        "unix/home/.config/mise/assets/reviewer-plugins.json",
+        "unix/home/.config/mise/assets/claude/settings-common.json",
+      )
+    check = "python3 -I -B unix/home/.config/mise/lib/project_harness_overrides.py --root ."
   }
   ["private-paths"] = new Step {
     check = "mise run privacy:scan -- {{ files }}"
@@ -638,6 +660,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
+  ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
   ["codegen-check"] = fastSteps["codegen-check"]
   ["schema-first-ast"] = fastSteps["schema-first-ast"]
   ["schema-contract-check"] = fastSteps["schema-contract-check"]
