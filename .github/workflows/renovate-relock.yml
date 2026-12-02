@@ -190,8 +190,10 @@ jobs:
             exit 1
           fi
           # Allowlist, not denylist: only plain 100644 files, no renames, copies, mode changes or gitlinks.
-          if grep -Eq '^(old mode|new mode|rename |copy |similarity |Subproject commit)' "${PATCH}" \
-            || grep -E '^((new|deleted) file mode|index [0-9a-f]+\.\.[0-9a-f]+ )' "${PATCH}" | grep -Evq '(^(new|deleted) file mode 100644$|^index [0-9a-f]+\.\.[0-9a-f]+( 100644)?$)'; then
+          # No `grep -q` on the right of a pipe: under pipefail its early exit SIGPIPEs the writer and hides the match.
+          bad_modes="$(grep -E '^((new|deleted) file mode|index [0-9a-f]+\.\.[0-9a-f]+ )' "${PATCH}" \
+            | grep -Ev '(^(new|deleted) file mode 100644$|^index [0-9a-f]+\.\.[0-9a-f]+( 100644)?$)' || true)"
+          if grep -Eq '^(old mode|new mode|rename |copy |similarity |Subproject commit)' "${PATCH}" || [[ -n "${bad_modes}" ]]; then
             echo '::error::the relock patch changes a mode, a symlink, a gitlink or a path name'
             exit 1
           fi
