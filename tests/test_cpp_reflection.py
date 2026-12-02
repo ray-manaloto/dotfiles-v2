@@ -52,11 +52,11 @@ def _mise_fixture(
     config_dir = config_base / "mise" if xdg_config else config_base
     data_dir = tmp_path / "data"
     config_dir.mkdir(parents=True)
-    managed_config = config_dir / "config.clang-p2996.toml"
+    managed_config = config_dir / "config.toml"
     managed_config.write_text(
         f'[tools."{TOOL}"]\nversion = "{PIN}"\n', encoding="utf-8"
     )
-    # This project config outranks the opt-in profile. The probe must still
+    # This project config outranks the global config. The probe must still
     # read the managed profile's literal pin and use its exact installed row.
     (home / "mise.toml").write_text(
         f'[tools."{TOOL}"]\nversion = "{PIN}.1"\n', encoding="utf-8"
@@ -88,7 +88,7 @@ def _mise_fixture(
     else:
         env["MISE_CONFIG_DIR"] = str(config_dir)
     effective = subprocess.run(
-        ["mise", "-C", str(home), "-E", "clang-p2996", "tool", "--requested", TOOL],
+        ["mise", "-C", str(home), "tool", "--requested", TOOL],
         cwd=home,
         env=env,
         stdin=subprocess.DEVNULL,

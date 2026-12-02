@@ -3,18 +3,18 @@
 set -euo pipefail
 
 tool="packslip:github.com/ray-manaloto/toolchains/clang-p2996"
-# Resolve the opt-in pin offline. A different clang++ on PATH cannot satisfy this check.
+# Resolve the pinned compiler offline from the global config. A different clang++ on PATH cannot satisfy this check.
 export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_OFFLINE=1
 mise_config_dir="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/mise}"
-managed_config="${mise_config_dir}/config.clang-p2996.toml"
-# Select only this global profile and evaluate it outside any home project.
+managed_config="${mise_config_dir}/config.toml"
+# Read only the global config and evaluate it outside any home project.
 # This keeps local overrides from hiding even a correctly installed pin.
 if ! version="$(mise -C / config get --file "${managed_config}" 'tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996".version')"; then
 	echo "clang-p2996: cannot read the managed pin from ${managed_config}" >&2
 	exit 1
 fi
 if [[ -z ${version} || ${version} == '[none]' ]]; then
-	echo "clang-p2996: the managed opt-in environment has no configured pin on this platform" >&2
+	echo "clang-p2996: the global config has no clang-p2996 pin on this platform" >&2
 	exit 1
 fi
 
