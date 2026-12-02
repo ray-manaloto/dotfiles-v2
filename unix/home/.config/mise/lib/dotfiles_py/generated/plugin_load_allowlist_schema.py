@@ -19,9 +19,9 @@ class PluginLoadAllowlistEntry(BaseModel):
         frozen=True,
     )
     harness: PluginLoadHarness
-    plugin: Annotated[StrictStr, Field(pattern="^[^@\\s]+@[^@\\s]+$")]
+    plugin: Annotated[StrictStr, Field(pattern="^[^@\\s]+(@[^@\\s]+)?$")]
     """
-    Plugin id as name@marketplace.
+    Plugin id: name@marketplace for claude and codex, the bare plugin name for agy.
     """
     type: Annotated[StrictStr, Field(min_length=1)]
     """

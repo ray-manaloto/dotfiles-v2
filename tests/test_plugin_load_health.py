@@ -46,7 +46,20 @@ def _repo(tmp_path: Path, entries: list[dict[str, str]]) -> Path:
         json.dumps({"$schema": "x", "entries": entries}), encoding="utf-8"
     )
     (assets / "reviewer-plugins.json").write_text(
-        json.dumps({"claude": {"plugins": ["egm@egm", "other@mkt"]}}), encoding="utf-8"
+        json.dumps(
+            {
+                "claude": {"plugins": ["egm@egm", "other@mkt"]},
+                "agy": {"plugins": ["egm"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "schemas").mkdir()
+    (tmp_path / "schemas/plugin-load-allowlist.schema.json").write_text(
+        (REPO / "schemas/plugin-load-allowlist.schema.json").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
     )
     return tmp_path
 
@@ -150,6 +163,49 @@ def test_error_key_without_note_details_fails(tmp_path: Path, monkeypatch: Any) 
         monkeypatch,
     )
     assert any("other@mkt" in e for e in errors)
+
+
+def test_error_next_to_allowlisted_note_still_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    both = {**NOTE, "errors": ["failed to load hooks"]}
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [both, CLEAN]}, monkeypatch
+    )
+    assert any("errors" in e and "egm@egm" in e for e in errors)
+    assert len(warnings) == 1
+
+
+@pytest.mark.parametrize(
+    "payload", [None, {"errors": ["boom"]}, {"installed": "x"}, ["str"]]
+)
+def test_unrecognised_listing_shape_fails_closed(
+    tmp_path: Path, monkeypatch: Any, payload: Any
+) -> None:
+    errors, _, msg = _run(
+        _doctor(), _repo(tmp_path, []), {"claude": payload}, monkeypatch
+    )
+    assert any("unrecognised" in e for e in errors)
+    assert msg.startswith("SKIP")
+
+
+def test_agy_bare_plugin_name_is_accepted(tmp_path: Path) -> None:
+    errors, _ = _doctor().check_plugin_load_allowlist(
+        _repo(tmp_path, [_entry(harness="agy", plugin="egm")])
+    )
+    assert errors == []
+
+
+def test_schema_change_is_enforced(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, [_entry(reason="ten chars!")])
+    schema_path = repo / "schemas/plugin-load-allowlist.schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    schema["$defs"]["PluginLoadAllowlistEntry"]["properties"]["reason"]["minLength"] = (
+        40
+    )
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    errors, _ = _doctor().check_plugin_load_allowlist(repo)
+    assert any("reason needs at least 40" in e for e in errors)
 
 
 @pytest.mark.parametrize(

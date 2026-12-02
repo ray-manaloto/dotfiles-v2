@@ -32,8 +32,8 @@
         },
         "plugin": {
           "type": "string",
-          "pattern": "^[^@\\s]+@[^@\\s]+$",
-          "description": "Plugin id as name@marketplace."
+          "pattern": "^[^@\\s]+(@[^@\\s]+)?$",
+          "description": "Plugin id: name@marketplace for claude and codex, the bare plugin name for agy."
         },
         "type": {
           "type": "string",

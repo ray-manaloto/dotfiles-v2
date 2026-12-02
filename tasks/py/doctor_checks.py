@@ -5632,14 +5632,18 @@ def check_reviewer_plugins_auth(repo_root: Path) -> tuple[list[str], str]:
 
 
 _PLUGIN_ALLOWLIST_PATH = "unix/home/.config/mise/assets/plugin-load-allowlist.json"
-_PLUGIN_UPSTREAM_URL = re.compile(
-    r"https://github\.com/[^/\s]+/[^/\s]+/(?:issues|pull|discussions)/[0-9]+"
-)
-_PLUGIN_ID = re.compile(r"[^@\s]+@[^@\s]+")
+_PLUGIN_ALLOWLIST_SCHEMA = "schemas/plugin-load-allowlist.schema.json"
 _PLUGIN_HARNESSES = frozenset({"claude", "codex", "agy"})
 # Keys a harness plugin listing may use to report a load problem. Claude reports `notes` and
 # `noteDetails`; codex and agy listings expose none today, so the scan is a forward guard.
-_PLUGIN_PROBLEM_KEYS = ("errors", "error", "warnings", "warning", "loadErrors", "notes")
+_PLUGIN_PROBLEM_KEYS = (
+    "errors",
+    "error",
+    "errorDetails",
+    "warnings",
+    "warning",
+    "loadErrors",
+)
 
 
 def check_plugin_load_allowlist(
@@ -5674,7 +5678,16 @@ def check_plugin_load_allowlist(
         errors.append(f"{label}: cannot read reviewer-plugins.json: {exc}")
     entries: list[dict[str, str]] = []
     seen: set[tuple[str, str, str]] = set()
-    fields = {"harness", "plugin", "type", "upstream", "reason"}
+    try:
+        schema = json.loads(
+            (repo_root / _PLUGIN_ALLOWLIST_SCHEMA).read_text(encoding="utf-8")
+        )
+        entry_schema = schema["$defs"]["PluginLoadAllowlistEntry"]
+        props: dict[str, dict[str, Any]] = entry_schema["properties"]
+        harness_enum = schema["$defs"]["PluginLoadHarness"]["enum"]
+        fields = set(entry_schema["required"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [*errors, f"{label}: cannot read {_PLUGIN_ALLOWLIST_SCHEMA}: {exc}"], []
     for index, entry in enumerate(raw):
         where = f"{label}: allowlist entry {index}"
         if not isinstance(entry, dict) or set(entry) != fields:
@@ -5683,19 +5696,26 @@ def check_plugin_load_allowlist(
         if not all(isinstance(entry[k], str) for k in fields):
             errors.append(f"{where} fields must all be strings")
             continue
-        if entry["harness"] not in _PLUGIN_HARNESSES:
-            errors.append(f"{where} harness must be one of claude, codex, agy")
-        if not _PLUGIN_ID.fullmatch(entry["plugin"]):
-            errors.append(f"{where} plugin must be name@marketplace")
-        if not entry["type"].strip():
-            errors.append(f"{where} type must be non-empty")
-        if not _PLUGIN_UPSTREAM_URL.fullmatch(entry["upstream"]):
+        if entry["harness"] not in harness_enum:
+            errors.append(f"{where} harness must be one of {', '.join(harness_enum)}")
+        for name, rule in props.items():
+            if name == "harness":
+                continue
+            value = entry[name]
+            if len(value.strip()) < rule.get("minLength", 0):
+                errors.append(
+                    f"{where} {name} needs at least {rule['minLength']} characters"
+                )
+            pattern = rule.get("pattern")
+            if pattern and not re.search(pattern, value):
+                errors.append(
+                    f"{where} ({entry['plugin']}) {name} must match {pattern}, got {value!r}"
+                )
+        # Claude and Codex ids are name@marketplace; agy lists a bare plugin name.
+        if entry["harness"] in {"claude", "codex"} and "@" not in entry["plugin"]:
             errors.append(
-                f"{where} ({entry['plugin']}) needs a real upstream issue/PR/discussion URL, "
-                f"got {entry['upstream']!r}"
+                f"{where} plugin must be name@marketplace for {entry['harness']}"
             )
-        if len(entry["reason"].strip()) < 10:
-            errors.append(f"{where} needs a reason of at least 10 characters")
         key = (entry["harness"], entry["plugin"], entry["type"])
         if key in seen:
             errors.append(f"{where} duplicates {key}")
@@ -5724,15 +5744,27 @@ def _plugin_json(argv: list[str], runner: Callable[..., Any]) -> tuple[Any, str 
         return None, f"`{' '.join(argv)}` printed invalid JSON: {exc}"
 
 
-def _plugin_findings(harness: str, data: Any) -> tuple[set[str], list[dict[str, str]]]:
-    """Installed plugin ids and one finding per load note or error in a harness listing."""
+def _plugin_findings(
+    harness: str, data: Any
+) -> tuple[set[str], list[dict[str, str]], str | None]:
+    """Installed plugin ids, one finding per load note or error, and a shape failure if any.
+
+    A zero-exit listing that is not a list (or an object with an `installed` list) is a shape
+    failure, never an empty inventory: a clean verdict must come from a recognised payload.
+    """
     if isinstance(data, dict):
-        data = data.get("installed", [])
+        data = data.get("installed")
+    if not isinstance(data, list):
+        return set(), [], f"unrecognised {harness} plugin listing shape"
     installed: set[str] = set()
     findings: list[dict[str, str]] = []
-    for item in data if isinstance(data, list) else []:
+    for item in data:
         if not isinstance(item, dict):
-            continue
+            return (
+                set(),
+                [],
+                f"unrecognised {harness} plugin listing entry: {item!r:.80}",
+            )
         name = str(item.get("id") or item.get("pluginId") or item.get("name") or "?")
         installed.add(name)
         details = item.get("noteDetails")
@@ -5750,20 +5782,20 @@ def _plugin_findings(harness: str, data: Any) -> tuple[set[str], list[dict[str, 
                     "text": f"{detail.get('component', '?')}: {detail.get('type', 'unknown')}",
                 }
             )
-        if not typed:
-            for key in _PLUGIN_PROBLEM_KEYS:
-                value = item.get(key)
-                if value:
-                    findings.append(
-                        {
-                            "harness": harness,
-                            "plugin": name,
-                            "type": "unknown",
-                            "text": f"{key}: {json.dumps(value)[:200]}",
-                        }
-                    )
-                    break
-    return installed, findings
+        # Untyped notes duplicate noteDetails when both exist; error keys are always independent.
+        keys = _PLUGIN_PROBLEM_KEYS if typed else (*_PLUGIN_PROBLEM_KEYS, "notes")
+        for key in keys:
+            value = item.get(key)
+            if value:
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": name,
+                        "type": "unknown",
+                        "text": f"{key}: {json.dumps(value)[:200]}",
+                    }
+                )
+    return installed, findings, None
 
 
 def check_plugin_load_health(
@@ -5799,8 +5831,11 @@ def check_plugin_load_health(
         if failure:
             errors.append(f"plugin-load-health: {harness}: {failure}")
             continue
+        installed, findings, shape = _plugin_findings(harness, data)
+        if shape:
+            errors.append(f"plugin-load-health: {harness}: {shape}")
+            continue
         probed.append(harness)
-        installed, findings = _plugin_findings(harness, data)
         installed_by[harness] = installed
         for finding in findings:
             key = (harness, finding["plugin"], finding["type"])
