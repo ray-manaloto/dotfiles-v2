@@ -3402,7 +3402,14 @@ def _codex_marketplace_policy_errors(
             errors.append(
                 f"codex-marketplaces: reviewer-plugins codex marketplace {name} is not allowlisted"
             )
-    # D33: always latest, no commit pins; the sync updates every marketplace to its newest commit.
+    # D33: always latest, no commit pins; but a source must still be the allowlisted repository.
+    for name, src in sources.items():
+        want = str(allowed.get(name, "")).lower().removesuffix(".git").rstrip("/")
+        if want and f"https://github.com/{src}".lower() != want:
+            errors.append(
+                f"codex-marketplaces: reviewer-plugins marketplace {name} source {src} != "
+                f"allowlisted {allowed.get(name)}"
+            )
     for pid in codex.get("plugins") or []:
         if str(pid).split("@", 1)[-1] not in names:
             errors.append(
@@ -5474,6 +5481,16 @@ def _native_manifest_parity_errors(manifest: dict, mise_dir: Path) -> list[str]:
         )
     except (OSError, ValueError) as exc:
         return [f"reviewer-plugins: cannot read native fragments: {exc}"]
+    if not isinstance(claude, dict) or not isinstance(
+        claude.get("enabledPlugins") or {}, dict
+    ):
+        return [
+            "reviewer-plugins: settings-common.json root and enabledPlugins must be objects"
+        ]
+    if not isinstance(claude.get("extraKnownMarketplaces") or {}, dict):
+        return [
+            "reviewer-plugins: settings-common.json extraKnownMarketplaces must be an object"
+        ]
     spec = manifest.get("claude", {})
     enabled = {k for k, v in (claude.get("enabledPlugins") or {}).items() if v is True}
     errors += [

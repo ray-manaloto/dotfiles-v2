@@ -153,3 +153,40 @@ def test_native_fragments_match_the_manifest_and_detect_drift() -> None:
         "enables egm@egm but" in e
         for e in doc._native_manifest_parity_errors(drift3, MISE)
     )
+
+
+def test_policy_check_rejects_a_source_that_is_not_the_allowlisted_repo() -> None:
+    doc = _doctor()
+    policy = json.loads((ASSETS / "codex/marketplaces.json").read_text())
+    reviewer = json.loads(
+        json.dumps(json.loads((ASSETS / "reviewer-plugins.json").read_text()))
+    )
+    defaults = {
+        "desktop": {
+            "external-agent-import-sync-enabled": False,
+            "external-agent-import-sync-item-types": dict.fromkeys(
+                policy["import_item_types"], False
+            ),
+        }
+    }
+    assert doc._codex_marketplace_policy_errors(policy, defaults, reviewer) == []
+    name = next(
+        iter(n for n in reviewer["codex"]["marketplaces"] if n in policy["allowed"])
+    )
+    reviewer["codex"]["marketplaces"][name] = "evil/other"
+    errs = doc._codex_marketplace_policy_errors(policy, defaults, reviewer)
+    assert any(f"marketplace {name} source evil/other" in e for e in errs)
+
+
+def test_parity_survives_wrong_shaped_native_settings(tmp_path) -> None:
+    doc = _doctor()
+    for sub in ("assets/claude", "assets/codex"):
+        (tmp_path / sub).mkdir(parents=True)
+    (tmp_path / "assets/claude/settings-common.json").write_text("[]")
+    (tmp_path / "assets/codex/config-common.toml").write_text("")
+    errs = doc._native_manifest_parity_errors({}, tmp_path)
+    assert errs
+    (tmp_path / "assets/claude/settings-common.json").write_text(
+        '{"enabledPlugins": ["x"]}'
+    )
+    assert doc._native_manifest_parity_errors({}, tmp_path)
