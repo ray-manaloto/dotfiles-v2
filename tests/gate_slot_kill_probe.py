@@ -2,7 +2,7 @@
 
 Usage: gate_slot_kill_probe.py [--impl PATH]   (default: tasks/gate/slot; exit 0 = both scenarios hold, 1 = a violation)
 
-Both scenarios pin the load at 45 so only lane s1 is eligible, use a temp lock dir and a second invocation of the same
+Both scenarios pin one lane (`DOTFILES_GATE_LANE_COUNT=1`), use a temp lock dir and a second invocation of the same
 implementation as the contender (`--timeout N -- true`, judged by its exit code).
 
 * A: SIGKILL the holder and its child (the whole process group). A contender must get in within seconds, so no stale
@@ -38,6 +38,11 @@ def env_for(slots: Path, cmd: str, timeout: int | None) -> dict[str, str]:
     env.update(
         DOTFILES_GATE_SLOTS_DIR=str(slots),
         DOTFILES_GATE_LOAD="45",
+        DOTFILES_GATE_LANE_COUNT="1",
+        DOTFILES_GATE_CPU_AVAILABLE="50",
+        DOTFILES_GATE_MEMPRESSURE="1",
+        DOTFILES_GATE_PSI_CPU="1",
+        DOTFILES_GATE_PSI_MEM="1",
         DOTFILES_GATE_POLL="1",  # an integer: the old bash design only does integer arithmetic
         usage_cmd=cmd,
     )

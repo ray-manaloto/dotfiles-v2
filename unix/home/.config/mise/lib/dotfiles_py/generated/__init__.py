@@ -174,6 +174,25 @@ from .env_stats_schema import (
     EnvTargetState,
     HerdrModSyncState,
 )
+from .fleet_registry_schema import (
+    FleetHost,
+    FleetKind,
+    FleetLifecycle,
+    FleetRegistry,
+    FleetRetention,
+    FleetWorkload,
+)
+from .fleet_status_schema import (
+    FleetDiskLevel,
+    FleetDiskReading,
+    FleetDrift,
+    FleetErrorCode,
+    FleetErrorEntry,
+    FleetObservation,
+    FleetReclaimable,
+    FleetStatusResponse,
+    FleetTargetReport,
+)
 from .foreign_agent_hooks_schema import ForeignAgentHooks
 from .herdr_roll_schema import (
     AgyLogProof,
@@ -195,6 +214,13 @@ from .herdr_roll_schema import (
     TabSnapshot,
     TerminalSnapshot,
     Timing,
+)
+from .host_reclaim_schema import (
+    HostReclaimResponse,
+    HostReclaimTargetReport,
+    ReclaimAction,
+    ReclaimSource,
+    ReclaimStatus,
 )
 from .lockstep_receipt_schema import (
     LockstepReceipt,
@@ -409,6 +435,21 @@ __all__ = [
     "FixShas1",
     "FixedBlockingFinding",
     "FixedMinorFinding",
+    "FleetDiskLevel",
+    "FleetDiskReading",
+    "FleetDrift",
+    "FleetErrorCode",
+    "FleetErrorEntry",
+    "FleetHost",
+    "FleetKind",
+    "FleetLifecycle",
+    "FleetObservation",
+    "FleetReclaimable",
+    "FleetRegistry",
+    "FleetRetention",
+    "FleetStatusResponse",
+    "FleetTargetReport",
+    "FleetWorkload",
     "ForeignAgentHooks",
     "GraphSnapshot",
     "Harness",
@@ -430,6 +471,8 @@ __all__ = [
     "HerdrRollReturnEntry",
     "HitSource",
     "HookSurfaceChangeKind",
+    "HostReclaimResponse",
+    "HostReclaimTargetReport",
     "InteractiveQuestionsHookState",
     "InventoryErrorCode",
     "InventoryErrorEntry",
@@ -500,6 +543,9 @@ __all__ = [
     "ProvenanceRef",
     "ReasonedFinding",
     "ReceiptRecord",
+    "ReclaimAction",
+    "ReclaimSource",
+    "ReclaimStatus",
     "ReleaseDeltaCounts",
     "ReleaseDeltaEntry",
     "ReleaseDeltaErrorCode",

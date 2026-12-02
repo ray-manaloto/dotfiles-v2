@@ -316,7 +316,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check = "python3 -I -B tasks/py/doctor_checks.py config-hygiene"
   }
   ["container-apt-pins"] = new Step {
-    glob = List("unix/home/.config/mise/config.container*.toml", "tasks/py/doctor_checks.py")
+    glob =
+      List(
+        "unix/home/.config/mise/config.container*.toml",
+        "unix/home/.config/mise/config.toml",
+        "tasks/py/doctor_checks.py",
+      )
     check = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
   }
   ["dcg-packs"] = new Step {
@@ -490,7 +495,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
 local const pytestStep: Step = new Step {
   depends = List("py-deps")
   glob = List("**/*.py", "pyproject.toml", "uv.lock", "schemas/**")
-  check = "\(cleanGitEnv) unset DOTFILES_PR_SHIP; uv run --offline --locked pytest -n auto"
+  check =
+    "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py suite"
 }
 
 local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
@@ -635,7 +641,11 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["codegen-check"] = fastSteps["codegen-check"]
   ["schema-first-ast"] = fastSteps["schema-first-ast"]
   ["schema-contract-check"] = fastSteps["schema-contract-check"]
-  ["pytest"] = pytestStep
+  ["pytest"] = (pytestStep) {
+    stdin = "{{hook_stdin}}"
+    check =
+      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || uv run --offline --locked pytest -n auto"
+  }
   // Wired for parity (each was in pre-commit/check only): policy gates that sit outside pytest.
   ["hk"] = fastSteps["hk"]
   ["no-project-tools"] = fastSteps["no-project-tools"]
