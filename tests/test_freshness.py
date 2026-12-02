@@ -1050,7 +1050,7 @@ def test_malformed_claude_inventory_warns_instead_of_reading_as_empty(
         assert item.severity is SEV.WARN and item.route == "file:installed_plugins.json"
 
 
-def test_seen_store_clear_survives_flush_and_marketplace_url_credentials_are_redacted(
+def test_seen_store_forgotten_entries_survive_flush(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "seen.json"
@@ -1073,3 +1073,34 @@ def test_resolve_upstream_keeps_hidden_directory_dots(tmp_path: Path) -> None:
     gh.manifests["o/r:.claude-plugin/plugin.json"] = "3.0.0"
     root = fs.resolve_upstream(make_ctx(tmp_path, gh), "o/r", "./", ".claude-plugin")
     assert root.version == "3.0.0"
+
+
+def test_codex_marketplace_route_redacts_url_credentials(tmp_path: Path) -> None:
+    root = tmp_path / "clone"
+    root.mkdir()
+    listing = {
+        "marketplaces": [
+            {
+                "name": "priv",
+                "root": str(root),
+                "marketplaceSource": {
+                    "sourceType": "git",
+                    "source": "https://user:hunter2@example.com/o/priv.git",
+                },
+            }
+        ]
+    }
+
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["codex", "plugin", "marketplace"]:
+            return _cp(json.dumps(listing))
+        if "rev-parse" in argv:
+            return _cp("a" * 40 + "\n")
+        return _cp(
+            "", rc=128, err="fatal: https://user:hunter2@example.com/o/priv.git denied"
+        )
+
+    items = fs.audit_codex_marketplaces(make_ctx(tmp_path, run=run))
+    assert items
+    text = " ".join(f"{i.note} {i.route} {i.name}" for i in items)
+    assert "hunter2" not in text
