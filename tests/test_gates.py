@@ -1573,8 +1573,9 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
     dockerfile = (repo_root / "docker" / "ubuntu" / "Dockerfile").read_text(
         encoding="utf-8"
     )
-    assert "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:" in (
-        dockerfile
+    assert (
+        "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:"
+        in (dockerfile)
     )
 
     c_env = (
@@ -1588,7 +1589,7 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         / "dotfiles-v2-env.sh"
     ).read_text(encoding="utf-8")
     assert (
-        "for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims;"
+        "for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims /home/dev/.config/agent-secrets/bin;"
         in (c_env)
     )
 
