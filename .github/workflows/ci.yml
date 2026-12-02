@@ -231,6 +231,12 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
             scope: image-arm64
+    env:
+      DOCKER_BUILD_SUMMARY: 'true'
+      DOCKER_BUILD_RECORD_UPLOAD: 'true'
+      IMAGE_PLATFORM: ${{ matrix.platform }}
+      IMAGE_RUNNER: ${{ matrix.runner }}
+      DOCKER_BUILD_RECORD_RETENTION_DAYS: '14'
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -240,9 +246,42 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
+      - name: Record pre-build resource checkpoint
+        run: |
+          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
+          mkdir -p "${telemetry_dir}"
+          python3 -I -B tasks/py/ci_image_resource_trace.py \
+            --checkpoint \
+            --output "${telemetry_dir}/pre-build.json" \
+            --platform "${IMAGE_PLATFORM}" \
+            --runner "${IMAGE_RUNNER}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload pre-build checkpoint
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: image-build-checkpoint-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-image-telemetry/pre-build.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Start runner resource sampling
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-image-telemetry"
+          python3 -I -B tasks/py/ci_image_resource_trace.py \
+            --output "${RUNNER_TEMP}/ci-image-telemetry/runner-resource.jsonl" \
+            --interval 10 \
+            </dev/null >/dev/null 2>&1 &
+          printf '%s\n' "$!" > "${RUNNER_TEMP}/ci-image-telemetry/sampler.pid"
+
       # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
       - name: Build docker/ubuntu/Dockerfile
+        id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        env:
+          BUILDKIT_PROGRESS: plain
         with:
           context: .
           file: docker/ubuntu/Dockerfile
@@ -251,6 +290,44 @@ jobs:
           tags: dotfiles-v2:ci
           cache-from: type=gha,scope=${{ matrix.scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
+
+      - name: Stop sampling and assemble image telemetry
+        if: ${{ always() }}
+        env:
+          BUILD_METADATA: ${{ steps.image.outputs.metadata }}
+          BUILD_OUTCOME: ${{ steps.image.outcome }}
+        run: |
+          set -euo pipefail
+          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
+          if [[ -s "${telemetry_dir}/sampler.pid" ]]; then
+            sampler_pid="$(<"${telemetry_dir}/sampler.pid")"
+            kill -TERM "${sampler_pid}" 2>/dev/null || true
+            for _ in {1..20}; do
+              kill -0 "${sampler_pid}" 2>/dev/null || break
+              sleep 0.25
+            done
+          fi
+          python3 -I -B tasks/py/ci_image_resource_trace.py \
+            --report \
+            --resource-trace "${telemetry_dir}/runner-resource.jsonl" \
+            --metadata-output "${telemetry_dir}/build-metadata.json" \
+            --outcome "${BUILD_OUTCOME}" \
+            --platform "${IMAGE_PLATFORM}" \
+            --runner "${IMAGE_RUNNER}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload image telemetry JSON
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: image-build-telemetry-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci-image-telemetry/build-metadata.json
+            ${{ runner.temp }}/ci-image-telemetry/runner-resource.jsonl
+          if-no-files-found: error
+          retention-days: 14
 
   compose-config:
     name: Compose Config
