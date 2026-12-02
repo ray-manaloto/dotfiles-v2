@@ -5321,60 +5321,87 @@ def _mcp_live_fix(harness: str, kind: str, name: str, label: str) -> str:
     return f"${{EDITOR:-vi}} {label}"
 
 
-def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
-    """Flag Claude permission rules that mix a mid-pattern `*` with the trailing `:*` prefix form.
+_CLAUDE_PUSH_DENIES = ("Bash(* push *)", "Bash(* push)")
+# Command lines a direct push can take; an allow rule matching any of them re-opens pushing.
+_CLAUDE_PUSH_SAMPLES = (
+    "git push",
+    "git push origin main",
+    "git push -u origin main",
+    "git push --dry-run",
+    "git -C x push origin y",
+    "command git push",
+)
 
-    Claude Code matches such a rule as a literal prefix (the `*` is not expanded), so a deny rule
-    like `Bash(* push * :*)` silently blocks nothing (#442). Use `Bash(* push *)` instead.
+
+def _bash_rule_matches(rule: str, command: str) -> bool:
+    """True when a Claude `Bash` permission rule (bare, `*` or `:*` form) matches a command line."""
+    if rule == "Bash":
+        return True
+    if not (rule.startswith("Bash(") and rule.endswith(")")):
+        return False
+    body = rule[5:-1]
+    tail = ""
+    if body.endswith(":*") or (body.endswith(" *") and "*" not in body[:-2]):
+        body, tail = body[:-2], "( .*)?"
+    pattern = re.escape(body).replace(r"\*", ".*") + tail
+    return re.fullmatch(pattern, command) is not None
+
+
+def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
+    """Validate Claude permission rules in one managed fragment without echoing rule text.
+
+    Flags a malformed declaration, a Bash rule that mixes a mid-pattern `*` with the trailing `:*`
+    prefix form (matched literally, so a deny like `Bash(* push * :*)` blocked nothing, #442), and a
+    Bash allow rule that matches a direct `git push` (pushes go only through pr:ship).
     """
     permissions = data.get("permissions")
-    if not isinstance(permissions, dict):
+    if permissions is None:
         return []
+    fix = f"fix with `${{EDITOR:-vi}} {label}`"
+    if not isinstance(permissions, dict):
+        return [f"mcp-policy: {label}: permissions is not an object; {fix}"]
     errors: list[str] = []
     for kind in ("allow", "deny", "ask"):
         rules = permissions.get(kind)
-        if not isinstance(rules, list):
+        if rules is None:
             continue
-        for rule in rules:
-            if (
-                not isinstance(rule, str)
-                or not rule.startswith("Bash(")
-                or not rule.endswith(":*)")
-            ):
+        if not isinstance(rules, list):
+            errors.append(
+                f"mcp-policy: {label}: permissions.{kind} is not a list; {fix}"
+            )
+            continue
+        for index, rule in enumerate(rules):
+            where = f"permissions.{kind}[{index}]"
+            if not isinstance(rule, str):
+                errors.append(f"mcp-policy: {label}: {where} is not a string; {fix}")
                 continue
-            if "*" in rule[:-3]:
+            if rule.startswith("Bash(") and rule.endswith(":*)") and "*" in rule[:-3]:
                 errors.append(
-                    f"mcp-policy: {label}: permissions.{kind} rule {rule!r} mixes `*` with the "
-                    "trailing `:*` prefix syntax and is matched literally; use `*` alone "
-                    f"(e.g. `Bash(* push *)`); fix with `${{EDITOR:-vi}} {label}`"
+                    f"mcp-policy: {label}: {where} mixes `*` with the trailing `:*` prefix "
+                    "syntax and is matched literally; use `*` alone (e.g. `Bash(* push *)`); "
+                    f"{fix}"
+                )
+            if kind == "allow" and any(
+                _bash_rule_matches(rule, command) for command in _CLAUDE_PUSH_SAMPLES
+            ):
+                errors.append(
+                    f"mcp-policy: {label}: {where} allows a direct git push; pushes go only "
+                    f"through pr:ship; {fix}"
                 )
     return errors
 
 
-_CLAUDE_PUSH_DENIES = ("Bash(* push *)", "Bash(* push)")
-
-
 def _claude_push_policy_errors(label: str, data: dict) -> list[str]:
-    """Direct pushes are denied (with and without arguments) and never allowed; pushes go through pr:ship."""
+    """The canonical settings fragment denies direct pushes with and without arguments."""
     permissions = data.get("permissions")
-    permissions = permissions if isinstance(permissions, dict) else {}
-    deny = permissions.get("deny")
-    allow = permissions.get("allow")
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
     deny = deny if isinstance(deny, list) else []
-    allow = allow if isinstance(allow, list) else []
-    fix = f"fix with `${{EDITOR:-vi}} {label}`"
-    errors = [
-        f"mcp-policy: {label}: permissions.deny is missing {rule!r}; {fix}"
+    return [
+        f"mcp-policy: {label}: permissions.deny is missing {rule!r}; "
+        f"fix with `${{EDITOR:-vi}} {label}`"
         for rule in _CLAUDE_PUSH_DENIES
         if rule not in deny
     ]
-    errors += [
-        f"mcp-policy: {label}: permissions.allow entry {rule[:60]!r} allows a direct push; "
-        f"pushes go only through pr:ship; {fix}"
-        for rule in allow
-        if isinstance(rule, str) and re.search(r"\bpush\b", rule)
-    ]
-    return errors
 
 
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:

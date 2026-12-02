@@ -2275,43 +2275,87 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     assert "use OpenCode v2 mcp.servers for MCP declarations" in errors[1]
 
 
-def test_mcp_policy_rejects_mixed_wildcard_permission_rule(
-    monkeypatch, tmp_path
-) -> None:
-    """A `*` mixed with the trailing `:*` prefix form is matched literally by Claude Code (#442)."""
+def test_real_claude_settings_deny_every_direct_push() -> None:
+    """The managed fragment denies pushes with and without arguments and allows none (owner ruling, #443)."""
     doc_mod = _load_task_module("doctor_checks")
-    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     root = Path(__file__).resolve().parents[1]
-    assets = "unix/home/.config/mise/assets"
-    shutil.copytree(root / assets, tmp_path / assets)
-    permissions = tmp_path / assets / "claude/settings-common.json"
-    data = json.loads(permissions.read_text(encoding="utf-8"))
-    deny = data["permissions"]["deny"]
-    assert {"Bash(* push *)", "Bash(* push)"} <= set(deny)
-    assert not [r for r in data["permissions"]["allow"] if " push" in r]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    assert {"Bash(* push *)", "Bash(* push)"} <= set(data["permissions"]["deny"])
+    assert doc_mod._claude_push_policy_errors("c", data) == []
+    assert doc_mod._claude_permission_rule_errors("c", data) == []
 
-    def rule_errors() -> list[str]:
-        return [e for e in doc_mod.check_mcp_policy(tmp_path)[0] if "permissions." in e]
 
-    assert rule_errors() == []
-    deny.append("Bash(* push * :*)")
-    permissions.write_text(json.dumps(data), encoding="utf-8")
-    errors = rule_errors()
-    assert len(errors) == 1
-    assert "Bash(* push * :*)" in errors[0]
-    assert "use `*` alone" in errors[0]
-    for ok in ("Bash(git push:*)", "Read(**/*.env:*)"):
-        deny[-1] = ok
-        permissions.write_text(json.dumps(data), encoding="utf-8")
-        assert rule_errors() == []
-    deny.pop()
-    deny.remove("Bash(* push)")
-    data["permissions"]["allow"].append("Bash(git push -u origin *)")
-    permissions.write_text(json.dumps(data), encoding="utf-8")
-    errors = rule_errors()
-    assert len(errors) == 2
-    assert "missing 'Bash(* push)'" in errors[0]
-    assert "allows a direct push" in errors[1]
+def test_claude_push_policy_requires_both_denies() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    for missing in ("Bash(* push *)", "Bash(* push)"):
+        deny = [r for r in ("Bash(* push *)", "Bash(* push)") if r != missing]
+        errors = doc_mod._claude_push_policy_errors(
+            "c", {"permissions": {"deny": deny}}
+        )
+        assert len(errors) == 1 and repr(missing) in errors[0]
+    assert len(doc_mod._claude_push_policy_errors("c", {})) == 2
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash",
+        "Bash(*)",
+        "Bash(git:*)",
+        "Bash(git *)",
+        "Bash(git push)",
+        "Bash(git push:*)",
+        "Bash(git push -u origin *)",
+        "Bash(* push *)",
+        "Bash(git p*sh *)",
+        "Bash(command git push)",
+    ],
+)
+def test_claude_permission_check_rejects_push_allows(rule: str) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    errors = doc_mod._claude_permission_rule_errors(
+        "c", {"permissions": {"allow": [rule]}}
+    )
+    assert any("allows a direct git push" in e for e in errors)
+    assert all(rule not in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash(mise run pr:ship)",
+        "Bash(pushd *)",
+        "Bash(git stash push)",
+        "Bash(git diff --stat)",
+        "Read(/tmp/push)",
+        "Read(**/*.env:*)",
+    ],
+)
+def test_claude_permission_check_keeps_unrelated_allows(rule: str) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    assert (
+        doc_mod._claude_permission_rule_errors("c", {"permissions": {"allow": [rule]}})
+        == []
+    )
+
+
+def test_claude_permission_check_rejects_mixed_wildcard_and_bad_shapes() -> None:
+    """A `*` mixed with the trailing `:*` form is matched literally by Claude Code, so it blocks nothing (#442)."""
+    doc_mod = _load_task_module("doctor_checks")
+    check = doc_mod._claude_permission_rule_errors
+    errors = check("c", {"permissions": {"deny": ["Bash(* push * :*)"]}})
+    assert len(errors) == 1 and "permissions.deny[0] mixes" in errors[0]
+    assert "push" not in errors[0].split("mixes")[0]
+    assert check("c", {"permissions": {"deny": ["Bash(git push:*)"]}}) == []
+    assert check("c", {"permissions": {"deny": "Bash(* push *)"}}) == [
+        "mcp-policy: c: permissions.deny is not a list; fix with `${EDITOR:-vi} c`"
+    ]
+    assert (
+        "permissions.ask[1] is not a string"
+        in check("c", {"permissions": {"ask": ["Read", 3]}})[0]
+    )
+    assert "not an object" in check("c", {"permissions": []})[0]
 
 
 @pytest.mark.parametrize(
