@@ -17,6 +17,7 @@ import tomllib
 import warnings
 from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 from tasks_py_loader import load_module
@@ -255,8 +256,11 @@ def test_dead_codex_otel_cleanup_and_doctor_guard(tmp_path: Path, monkeypatch) -
 # reading invocation.json or spawning the inner checker child. Under host saturation, launchd can
 # starve that Background-QoS job past the 30s connect deadline either while parked in xpcproxy or
 # after execve into Herdr (`state = running`) during dyld/framework load before connect() runs.
-# Only those exact pre-connect, never-exited signatures mean "mod never evaluated"; an exited or
-# signaled worker, mixed output, or a post-connect hang stays a failure.
+# Those exact pre-connect, never-exited signatures mean "mod never evaluated" (1 warm retry on
+# local overload); an exited/signaled worker or mixed output stays a failure. Post-connect hangs
+# indicate the inner checker started, so normal load, CI, or modified/untracked mods always fail
+# loudly; only verified local overload on an untouched origin/main mod tree may waive PRI=4
+# starvation.
 _HERDR_CONNECT_TIMEOUT_PREFIX = re.compile(
     r"herdr-app: isolated checker failed: gui/\d+/dev\.herdr\.check\.[^:;\s]+: "
     r"connect \(\d+ seconds, job spawned\): checker job did not connect before its deadline; "
@@ -384,30 +388,78 @@ def _cleanup_herdr_check_orphans(caller_pid: int, mod_dir: Path) -> None:
                 os.kill(pid, sigkill)
 
 
+class _ManagedProc(Protocol):
+    def communicate(
+        self, input: str | None = None, timeout: float | None = None
+    ) -> tuple[str, str]: ...
+    def terminate(self) -> None: ...
+    def kill(self) -> None: ...
+    def wait(self, timeout: float | None = None) -> int: ...
+
+
+def _signal_proc_or_group(proc: _ManagedProc, sig: signal.Signals) -> None:
+    """Signal proc's dedicated process group when it owns one, otherwise proc itself."""
+    proc_pid = getattr(proc, "pid", None)
+    if isinstance(proc_pid, int) and proc_pid > 0 and hasattr(os, "killpg"):
+        try:
+            pgid = os.getpgid(proc_pid)
+            if pgid == proc_pid:
+                os.killpg(pgid, sig)
+                return
+        except OSError:
+            pass
+    if sig == getattr(signal, "SIGKILL", signal.SIGTERM):
+        proc.kill()
+    else:
+        proc.terminate()
+
+
+def _drain_or_close_pipes(
+    proc: _ManagedProc, *, timeout_s: float = 2.0
+) -> tuple[str, str]:
+    """Drain proc output within a strict bound, closing pipes if descendants still hold them."""
+    try:
+        return proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        for pipe_name in ("stdout", "stderr"):
+            pipe = getattr(proc, pipe_name, None)
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=timeout_s)
+        return "", ""
+
+
 def _run_herdr_check(
     mod_dir: Path,
     *,
     cmd: list[str] | None = None,
     timeout_s: float = 90.0,
 ) -> tuple[int, str]:
-    """Run `herdr-app check` with a bounded wait and SIGTERM-first cleanup on hang."""
+    """Run `herdr-app check` with a bounded wait, process-group kill, and orphan cleanup."""
     proc = subprocess.Popen(
         cmd or ["herdr-app", "check", str(mod_dir)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
     try:
         stdout, stderr = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired as exc:
-        proc.terminate()
+        proc_pid = getattr(proc, "pid", None)
+        cleaned_orphans = False
+        _signal_proc_or_group(proc, signal.SIGTERM)
         try:
             stdout, stderr = proc.communicate(timeout=5.0)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            stdout, stderr = proc.communicate()
-        proc_pid = getattr(proc, "pid", None)
-        if isinstance(proc_pid, int) and proc_pid > 0:
+            _signal_proc_or_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+            if isinstance(proc_pid, int) and proc_pid > 0:
+                _cleanup_herdr_check_orphans(proc_pid, mod_dir)
+                cleaned_orphans = True
+            stdout, stderr = _drain_or_close_pipes(proc, timeout_s=2.0)
+        if not cleaned_orphans and isinstance(proc_pid, int) and proc_pid > 0:
             _cleanup_herdr_check_orphans(proc_pid, mod_dir)
         partial = (stderr or "") + (stdout or "")
         raise HerdrCheckTimeoutError(
@@ -480,9 +532,9 @@ def _evaluate_herdr_mod_check(
         _assert_mod_clean_for_waiver(repo_mod_dir, str(exc), repo_root=repo_root)
         suffix = " after pre-connect retry" if after_retry else ""
         return (
-            f"herdr-app check timed out post-connect{suffix} "
-            f"(launchd ProcessType=Background PRI=4 QoS starvation) "
-            f"at load {load:.1f} on {cores} cores; mod not evaluated: {exc}"
+            f"herdr-app check timed out post-connect{suffix} inside launchd "
+            f"ProcessType=Background LaunchAgent (PRI=4 QoS starvation at load "
+            f"{load:.1f} on {cores} cores; mod tree matches origin/main): {exc}"
         )
 
     try:
@@ -597,22 +649,30 @@ def test_herdr_check_overload_policy_and_timeout_handling(
     mod_dir.mkdir(parents=True)
     (mod_dir / "mod.json").write_text('{"place":"none"}\n', encoding="utf-8")
     (mod_dir / "main.js").write_text("export default class {}\n", encoding="utf-8")
-    git_env = {
-        **os.environ,
+    git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "XDG_CONFIG_HOME": "/dev/null",
+        "HK": "0",
         "GIT_AUTHOR_NAME": "Test",
         "GIT_AUTHOR_EMAIL": "test@example.com",
         "GIT_COMMITTER_NAME": "Test",
         "GIT_COMMITTER_EMAIL": "test@example.com",
     }
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], env=git_env, check=True)
+    git_base = [
+        "git",
+        "-C",
+        str(repo),
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    subprocess.run([*git_base, "init", "-q"], env=git_env, check=True)
+    subprocess.run([*git_base, "add", str(mod_rel)], env=git_env, check=True)
+    subprocess.run([*git_base, "commit", "-qm", "init"], env=git_env, check=True)
     subprocess.run(
-        ["git", "-C", str(repo), "add", str(mod_rel)], env=git_env, check=True
-    )
-    subprocess.run(
-        ["git", "-C", str(repo), "commit", "-qm", "init"], env=git_env, check=True
-    )
-    subprocess.run(
-        ["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", "HEAD"],
+        [*git_base, "update-ref", "refs/remotes/origin/main", "HEAD"],
         env=git_env,
         check=True,
     )
@@ -796,7 +856,8 @@ def test_herdr_check_overload_policy_and_timeout_handling(
         )
     (mod_dir / "main.js").write_text(orig_main, encoding="utf-8")
 
-    # Post-connect hang exceeds timeout_s -> SIGTERM first, SIGKILL fallback if needed, fails loudly.
+    # Post-connect hang exceeds timeout_s -> killpg(SIGTERM) terminates sleep grandchild quickly, fails loudly.
+    hang_start = time.monotonic()
     with pytest.raises(HerdrCheckTimeoutError, match="hung past") as exc_info:
         _run_herdr_check(
             mod_dir,
@@ -807,26 +868,50 @@ def test_herdr_check_overload_policy_and_timeout_handling(
             ],
             timeout_s=0.3,
         )
+    hang_elapsed = time.monotonic() - hang_start
+    assert hang_elapsed < 5.0, (
+        f"session process-group SIGTERM should terminate sleep grandchild promptly, took {hang_elapsed:.2f}s"
+    )
     err_msg = str(exc_info.value)
     assert "got-sigterm" in err_msg or "rc=-15" in err_msg
 
-    # Verify SIGKILL fallback when SIGTERM is ignored (mocked Popen for deterministic speed).
+    # Verify SIGKILL fallback + bounded post-kill drain when SIGTERM is ignored.
     events: list[str] = []
 
     class _StubbornProc:
         returncode = -9
 
-        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+        def __init__(self, *, hold_pipes_forever: bool = False) -> None:
+            self._killed = False
+            self._hold_pipes_forever = hold_pipes_forever
+            self.stdout = _FakePipe("stdout")
+            self.stderr = _FakePipe("stderr")
+
+        def communicate(
+            self, input: str | None = None, timeout: float | None = None
+        ) -> tuple[str, str]:
             events.append(f"communicate:{timeout}")
-            if timeout is not None:
-                raise subprocess.TimeoutExpired(cmd=["herdr-app"], timeout=timeout)
-            return "", "stubborn"
+            if self._killed and not self._hold_pipes_forever:
+                return "", "stubborn"
+            raise subprocess.TimeoutExpired(cmd=["herdr-app"], timeout=timeout or 0.0)
 
         def terminate(self) -> None:
             events.append("terminate")
 
         def kill(self) -> None:
             events.append("kill")
+            self._killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            events.append(f"wait:{timeout}")
+            return self.returncode
+
+    class _FakePipe:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        def close(self) -> None:
+            events.append(f"{self._name}.close")
 
     with monkeypatch.context() as mp:
         mp.setattr(subprocess, "Popen", lambda *_a, **_kw: _StubbornProc())
@@ -837,7 +922,43 @@ def test_herdr_check_overload_policy_and_timeout_handling(
         "terminate",
         "communicate:5.0",
         "kill",
-        "communicate:None",
+        "communicate:2.0",
+    ]
+
+    # When an out-of-session descendant keeps pipes open after kill, orphan cleanup runs first
+    # and _drain_or_close_pipes bounds the drain by closing pipes instead of blocking forever.
+    events.clear()
+
+    class _PipeStuckProc(_StubbornProc):
+        pid = 500
+
+        def __init__(self) -> None:
+            super().__init__(hold_pipes_forever=True)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sys, "platform", "linux")
+        mp.setattr(os, "getpgid", lambda _p: 1)
+        mp.setattr(
+            subprocess,
+            "run",
+            lambda cmd, **_kw: (
+                events.append(f"cleanup:{cmd[0]}")
+                or subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            ),
+        )
+        mp.setattr(subprocess, "Popen", lambda *_a, **_kw: _PipeStuckProc())
+        with pytest.raises(HerdrCheckTimeoutError, match="hung past"):
+            _run_herdr_check(mod_dir, timeout_s=0.1)
+    assert events == [
+        "communicate:0.1",
+        "terminate",
+        "communicate:5.0",
+        "kill",
+        "cleanup:ps",
+        "communicate:2.0",
+        "stdout.close",
+        "stderr.close",
+        "wait:2.0",
     ]
 
     # Verify orphan cleanup targets only caller_pid launchd labels and mod_dir processes.
