@@ -171,6 +171,8 @@ def _tool_os_list(spec: Any) -> list[str] | None:
         os_val = spec.get("os")
         if isinstance(os_val, list):
             return [str(x).lower() for x in os_val]
+        if isinstance(os_val, str):
+            return [os_val.lower()]
     return None
 
 

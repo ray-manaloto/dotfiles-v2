@@ -1146,3 +1146,14 @@ def test_atomic_write_lock_and_pre_replace_race_guard(
         p for p in cfg.parent.iterdir() if p.name.startswith(".config.container")
     ]
     assert leftovers == []
+
+
+def test_tool_os_list_normalizes_scalar_and_list_filters() -> None:
+    doc = _load_doctor_checks()
+    assert doc._tool_os_list({"version": "1", "os": "macOS"}) == ["macos"]
+    assert doc._tool_os_list({"version": "1", "os": ["macos", "Linux"]}) == [
+        "macos",
+        "linux",
+    ]
+    assert doc._tool_os_list({"version": "1"}) is None
+    assert doc._tool_os_list("1.0") is None
