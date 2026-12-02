@@ -186,9 +186,17 @@ if ((${#missing_claude[@]} > 0)); then
 	# set projects["<repo>"].hasTrustDialogAccepted. Only main checkouts are keyed, because every
 	# worktree resolves to its main checkout. Existing entries keep all their other fields.
 	target="${claude_state}"
-	[[ -L ${target} ]] && target="$(readlink -f "${target}" 2>/dev/null || printf '%s' "${target}")"
+	if [[ -L ${target} ]]; then
+		# Update the referent, never replace the link; skip when this readlink cannot resolve it.
+		resolved="$(readlink -f "${target}" 2>/dev/null || true)"
+		if [[ -z ${resolved} ]]; then
+			echo "host:trust: skipping Claude Code trust, cannot resolve the symlink ${target}" >&2
+			exit 0
+		fi
+		target="${resolved}"
+	fi
 	mkdir -p "$(dirname "${target}")"
-	[[ -f ${target} ]] || printf '{}\n' >"${target}"
+	[[ -f ${target} ]] || (umask 077 && printf '{}\n' >"${target}")
 	claude_done=false
 	if ! jq -e '(.projects // {}) | type == "object"' "${target}" >/dev/null 2>&1; then
 		# Never overwrite a state file we cannot parse, and never fail a guest bootstrap over it.
