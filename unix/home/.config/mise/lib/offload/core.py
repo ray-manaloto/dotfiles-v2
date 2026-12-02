@@ -668,14 +668,15 @@ def _load_upload_receipts(
     be weakened; verify passes `strict=False` because a skipped receipt there only fails the file.
     """
     receipts: dict[tuple[str, str], str] = {}
-    if not uploads_path.is_file():
-        return receipts
     try:
         lines = uploads_path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
+    except FileNotFoundError:
+        return receipts
+    except (OSError, UnicodeDecodeError) as exc:
         raise ValueError(
             f"upload receipt ledger {uploads_path.name} exists but is unreadable ({exc}); "
-            "refusing to continue because an empty ledger would disable the same-name overwrite guard"
+            "refusing to continue because an empty ledger would disable the same-name overwrite guard; "
+            "fix or remove the damaged ledger after confirming the remote copies"
         ) from exc
     for line in lines:
         if not line.strip():

@@ -472,6 +472,37 @@ def test_symlinked_parent_of_source_dir_is_never_traversed(tmp_path: Path) -> No
     assert core.plan_candidates(policy, OffloadHost.MAC, NOW, home=tmp_path) == []
 
 
+def test_malformed_ledger_run_exits_2_with_json_and_no_rclone(tmp_path: Path) -> None:
+    policy_path = _make_policy_file(
+        tmp_path, mode="copy", encryption="age", min_age_days=1
+    )
+    _write_archive(tmp_path / "backups/a.tar.zst", b"hello", age_days=5)
+    state_root = tmp_path / "state"
+    ledger = state_root / "dotfiles-v2/offload/uploads.jsonl"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("{truncated\n", encoding="utf-8")
+    runner = FakeRunner()
+    rc = cli.run_main(
+        ["--apply", "--json", "--policy", str(policy_path)],
+        runner=runner,
+        env=_fake_env(),
+        home=tmp_path,
+        state_root=state_root,
+        platform="darwin",
+        now=NOW,
+    )
+    assert rc == 2
+    assert not any("copyto" in " ".join(c) for c in runner.calls)
+    assert (tmp_path / "backups/a.tar.zst").exists()
+
+
+def test_ledger_that_is_a_directory_fails_closed(tmp_path: Path) -> None:
+    ledger = tmp_path / "uploads.jsonl"
+    ledger.mkdir()
+    with pytest.raises(ValueError, match="unreadable"):
+        core._load_upload_receipts(ledger)
+
+
 def test_receipt_write_failure_keeps_local_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
