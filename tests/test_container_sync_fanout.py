@@ -33,7 +33,12 @@ pytestmark = pytest.mark.skipif(
 FAKE_DOCKER = """#!/bin/bash
 # DOCKER_HOST set => pc, otherwise mac (`docker --context desktop-linux`).
 case " $* " in
-  *" container inspect "*) cat "$FAKE_DIR/hostconfig.json"; exit $? ;;
+  *" container inspect "*)
+    case " $* " in
+      *" {{.Id}} "*) printf "%s\n" "fake-container-id-1"; exit 0 ;;
+    esac
+    [ -z "$FAKE_REQUIRE_ID" ] || case " $* " in *" fake-container-id-1"*) ;; *) exit 1 ;; esac
+    cat "$FAKE_DIR/hostconfig.json"; exit $? ;;
   *" exec "*) ;;
   *) exit 0 ;;
 esac
@@ -183,6 +188,7 @@ class Rig:
             "HOME": str(home),
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "FAKE_DIR": str(self.dir),
+            "FAKE_REQUIRE_ID": "1",
             "MISE_TRUSTED_CONFIG_PATHS": str(proj),
             "MISE_YES": "1",
             "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -533,3 +539,10 @@ def test_runtime_predicate_accepts_prefixed_and_bare_capability_names(
         check=True,
     )
     assert out.stdout.strip() == "true"
+
+
+def test_profile_check_and_bootstrap_use_one_resolved_container_id(rig: Rig) -> None:
+    # The fake refuses a HostConfig inspect by name (FAKE_REQUIRE_ID), so the check
+    # must use the resolved ID, and the exec must target that same ID.
+    rig.run(target="pc")  # the fake exec waits for a sibling, so only the call matters
+    assert "fake-container-id-1" in (rig.dir / "exec-pc").read_text()

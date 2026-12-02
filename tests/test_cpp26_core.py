@@ -310,20 +310,11 @@ def test_debugger_runtime_predicate_rejects_absent_or_invalid_profile_reference(
         "Privileged": False,
         "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
         "CapDrop": [],
-        "SecurityOpt": ["apparmor=unconfined"],
+        "SecurityOpt": ["seccomp=" + profile.read_text(encoding="utf-8")],
     }
-    for reference in (
-        b"",
-        b"null\n",
-        b"[]\n",
-        b"false\n",
-        b"{}\n",
-        b'{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}\n',
-        b"{invalid\n",
-    ):
-        reference_path = tmp_path / "reference.json"
-        reference_path.write_bytes(reference)
-        proc = subprocess.run(
+
+    def run_predicate(reference_path: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
             [
                 "jq",
                 "-L",
@@ -339,6 +330,23 @@ def test_debugger_runtime_predicate_rejects_absent_or_invalid_profile_reference(
             capture_output=True,
             check=False,
         )
+
+    # Control: the pinned profile as the reference passes, so each rejection
+    # below is caused by the reference alone.
+    control = run_predicate(profile)
+    assert control.returncode == 0, (control.stdout, control.stderr)
+    for reference in (
+        b"",
+        b"null\n",
+        b"[]\n",
+        b"false\n",
+        b"{}\n",
+        b'{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}\n',
+        b"{invalid\n",
+    ):
+        reference_path = tmp_path / "reference.json"
+        reference_path.write_bytes(reference)
+        proc = run_predicate(reference_path)
         assert proc.returncode != 0, (reference, proc.stdout, proc.stderr)
 
 
@@ -2508,3 +2516,31 @@ def test_apt_snapshot_age_warns_only_past_seven_days(tmp_path: Path) -> None:
     )
     path.write_text('APT::Snapshot "20261125T000000Z";\n', encoding="utf-8")
     assert "in the future" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]
+
+
+def test_cpp_cert_refuses_an_unpinned_debugger_profile(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "tasks/cpp").mkdir(parents=True)
+    (repo / "tasks/py").mkdir(parents=True)
+    (repo / "docker/ubuntu").mkdir(parents=True)
+    shutil.copy(CPP_CERT, repo / "tasks/cpp/cert")
+    shutil.copy(
+        REPO_ROOT / "tasks/py/debugger_profile.py",
+        repo / "tasks/py/debugger_profile.py",
+    )
+    profile = json.loads((REPO_ROOT / "docker/ubuntu/seccomp.json").read_text())
+    profile["syscalls"].append(
+        {"names": ["reboot"], "action": "SCMP_ACT_ALLOW", "args": []}
+    )
+    (repo / "docker/ubuntu/seccomp.json").write_text(json.dumps(profile))
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    proc = subprocess.run(
+        ["/bin/bash", str(repo / "tasks/cpp/cert")],
+        cwd=repo,
+        env={**os.environ, "usage_target": "local"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "refusing to build or launch" in proc.stderr

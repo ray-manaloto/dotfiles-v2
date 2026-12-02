@@ -77,7 +77,6 @@ if [ "${SIMULATE_EXISTING:-false}" = true ] && [ ! -f "$SINGLETON_STATE" ]; then
   printf '%s|false|true|%s\\n' "$OLD_CONTAINER_ID" "$OLD_IMAGE_ID" >"$SINGLETON_STATE"
 fi
 if [ "${1:-}" = container ] && [ "${2:-}" = ls ]; then
-  if [ -n "${DOCKER_HOST:-}" ] && [ "${RACE_ROLE:-}" = standard ]; then : >"$STANDARD_SNAPSHOT_DONE"; fi
   if [ "${SIMULATE_EXISTING:-false}" = true ] && [ -f "$SINGLETON_STATE" ]; then
     IFS='|' read -r singleton_id singleton_cuda singleton_running singleton_image <"$SINGLETON_STATE"
     [ "$singleton_id" = none ] || printf '%s\\n' "$singleton_id"
@@ -92,7 +91,11 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
         '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
-        '{{.State.Running}}') printf '%s\\n' "$singleton_running"; exit 0 ;;
+        '{{.State.Running}}')
+          printf '%s\\n' "$singleton_running"
+          # The snapshot is complete only after its last read.
+          if [ -n "${DOCKER_HOST:-}" ] && [ "${RACE_ROLE:-}" = standard ]; then : >"$STANDARD_SNAPSHOT_DONE"; fi
+          exit 0 ;;
         '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}') printf 'dotfiles-v2-codex\\n'; exit 0 ;;
         '{{json .HostConfig}}') printf '{}\\n'; exit 0 ;;
       esac
@@ -221,7 +224,16 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     mac_preflight = next(args for args in mac if "run --rm" in args)
     pc_launch = next(args for args in pc if "run -d" in args)
     mac_launch = next(args for args in mac if "run -d" in args)
-    expected_profile = f"seccomp={REPO_ROOT}/docker/ubuntu/seccomp.json"
+    # One private validated copy, never the editable working-tree file.
+    profiles = {
+        command.split("--security-opt seccomp=", 1)[1].split()[0]
+        for command in (pc_preflight, pc_launch, mac_preflight, mac_launch)
+    }
+    assert len(profiles) == 1
+    private_profile = profiles.pop()
+    assert private_profile.endswith("/seccomp.json")
+    assert private_profile != f"{REPO_ROOT}/docker/ubuntu/seccomp.json"
+    expected_profile = f"seccomp={private_profile}"
     for command, image_id in (
         (pc_preflight, PC_IMAGE_ID),
         (pc_launch, PC_IMAGE_ID),
@@ -283,11 +295,20 @@ def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) ->
             "usage_target": "pc",
             "SIMULATE_EXISTING": "true",
             "BUILD_ORDER_MODE": "true",
+            "RACE_ROLE": "standard",
         },
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
+    # Both invocations must snapshot the original container, so hold the CUDA run
+    # until the standard run has finished its snapshot.
+    deadline = time.monotonic() + 10
+    while (
+        not Path(env["STANDARD_SNAPSHOT_DONE"]).exists() and time.monotonic() < deadline
+    ):
+        time.sleep(0.01)
+    assert Path(env["STANDARD_SNAPSHOT_DONE"]).exists()
     cuda = subprocess.Popen(
         ["/bin/bash", str(CONTAINER_UP)],
         cwd=REPO_ROOT,
@@ -399,3 +420,60 @@ def test_overlapping_flagless_pc_up_aborts_when_cuda_replaces_its_snapshot(
         .read_text(encoding="utf-8")
         .startswith(f"created-{PC_IMAGE_ID}|true|true|{PC_IMAGE_ID}")
     )
+
+
+def _function_source(name: str) -> str:
+    lines = CONTAINER_UP.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"{name}() {{")
+    end = next(i for i in range(start, len(lines)) if lines[i] == "}")
+    return "\n".join(lines[start : end + 1])
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_reuse_starts_the_checked_container_id_or_refuses(
+    tmp_path: Path, replaced: bool
+) -> None:
+    docker = tmp_path / "docker"
+    _write_executable(
+        docker,
+        """#!/bin/sh
+printf '%s\\n' "$*" >>"$CALLS"
+case "$*" in
+  *'container ls'*) [ "$REPLACED" = 1 ] && printf 'replacement-id\\n' || printf 'checked-id\\n' ;;
+  *'{{.Id}}'*) [ "$REPLACED" = 1 ] && printf 'replacement-id\\n' || printf 'checked-id\\n' ;;
+  *'io.dotfiles-v2.cuda'*) printf 'false\\n' ;;
+  *'{{.State.Running}}'*) printf 'true\\n' ;;
+esac
+""",
+    )
+    calls = tmp_path / "calls"
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'name=dotfiles-v2; export PATH="$TOOLS:$PATH"',
+            _function_source("snapshot_container"),
+            _function_source("require_unchanged_container"),
+            _function_source("start_existing_container"),
+            'start_existing_container "checked-id|false|true" docker',
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={
+            **os.environ,
+            "TOOLS": str(tmp_path),
+            "CALLS": str(calls),
+            "REPLACED": "1" if replaced else "0",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    recorded = calls.read_text(encoding="utf-8")
+    if replaced:
+        assert proc.returncode != 0
+        assert "changed during this build" in proc.stderr
+        assert "start" not in recorded
+    else:
+        assert proc.returncode == 0, proc.stderr
+        assert "start checked-id" in recorded

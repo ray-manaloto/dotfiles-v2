@@ -37,8 +37,10 @@ bootstrap_phase2() {
 	local expect_sha="$1"
 	shift
 	local -a dcmd=("$@")
-	local profile_match
-	profile_match="$("${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}}}}' "${name}" |
+	local profile_match cid
+	# Resolve the container once so the profile check and the exec hit the same one.
+	cid="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${name}")" || return 1
+	profile_match="$("${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}}}}' "${cid}" |
 		jq -L "${profile_dir}" -r --arg target "${target}" --slurpfile profile "${profile_dir}/seccomp.json" 'include "debugger-profile"; matches_development_container($profile; $target == "pc")')" || return 1
 	case "${profile_match}" in
 	false)
@@ -53,7 +55,7 @@ bootstrap_phase2() {
 		;;
 	esac
 	# shellcheck disable=SC2016
-	"${dcmd[@]}" exec -w /workspace "${name}" /bin/bash -euo pipefail -c '
+	"${dcmd[@]}" exec -w /workspace "${cid}" /bin/bash -euo pipefail -c '
 		# Docker Desktop bind mounts (virtiofs) keep the old dentry for a few seconds after the host
 		# rewrites a file by lock+rename (git checkout -B rewrites .git/config): ls lists it, cat says
 		# ENOENT and git says "not a git repository". mise bootstrap --from-dir then fails with a

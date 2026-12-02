@@ -28,6 +28,12 @@ if [[ ${target} == mac && (${usage_cuda:-false} == true || ${usage_no_cuda:-fals
 	echo "container:up: CUDA selection requires --target pc or all" >&2
 	exit 1
 fi
+# Validate and use one private copy so an edit to the working tree during the build
+# cannot change the profile that preflight, reuse checks and launches apply.
+profile_tmp_dir="$(mktemp -d)"
+trap 'rm -rf "${profile_tmp_dir:-}"' EXIT
+cp "${seccomp_profile}" "${profile_tmp_dir}/seccomp.json"
+seccomp_profile="${profile_tmp_dir}/seccomp.json"
 python3 -I -B "${root}/tasks/py/debugger_profile.py" --validate "${seccomp_profile}" || {
 	echo "container:up: debugger seccomp reference is invalid; refusing to build or recreate a container" >&2
 	exit 1
@@ -221,6 +227,20 @@ require_unchanged_container() {
 	fi
 }
 
+# Reuse path: start the exact container whose ID and CUDA label were checked, so a
+# concurrent replacement fails the start instead of running the wrong container.
+start_existing_container() {
+	local expected="$1" expected_id
+	shift
+	IFS='|' read -r expected_id _ _ <<<"${expected}"
+	[[ ${expected_id} != none ]] || {
+		echo "container:up: ${name} disappeared before it could be reused" >&2
+		return 1
+	}
+	require_unchanged_container "${expected}" "$@" || return 1
+	"$@" start "${expected_id}" >/dev/null
+}
+
 preflight_image() {
 	local image_id="$1" want_cuda="$2"
 	shift 2
@@ -397,7 +417,7 @@ up_pc() {
 			-v "${name}-tailscale:/home/dev/.local/state/tailscale" \
 			"${want_image}" >/dev/null
 	else
-		DOCKER_HOST="ssh://${host}" docker start "${name}" >/dev/null
+		start_existing_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 	fi
 
 	ensure_tailscale_container "${ts_hostname}" env "DOCKER_HOST=ssh://${host}" docker
@@ -477,7 +497,7 @@ up_mac() {
 			-v "${name}-tailscale:/home/dev/.local/state/tailscale" \
 			"${want_image}" >/dev/null
 	else
-		env -u DOCKER_HOST docker --context desktop-linux start "${name}" >/dev/null
+		start_existing_container "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 	fi
 
 	ensure_tailscale_container "${ts_hostname}" env -u DOCKER_HOST docker --context desktop-linux
@@ -490,7 +510,7 @@ _tmp_all_dir=""
 run_all_containers() {
 	local log_pc log_mac pid_pc pid_mac rc_pc=0 rc_mac=0
 	_tmp_all_dir="$(mktemp -d)"
-	trap 'rm -rf "${_tmp_all_dir:-}"' EXIT
+	trap 'rm -rf "${_tmp_all_dir:-}" "${profile_tmp_dir:-}"' EXIT
 	log_pc="${_tmp_all_dir}/pc.log"
 	log_mac="${_tmp_all_dir}/mac.log"
 

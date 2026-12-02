@@ -26,6 +26,12 @@ keep_image="${usage_keep_image:-false}"
 root="$(git rev-parse --show-toplevel)"
 cert_dir="${root}/docker/ubuntu/cpp-cert"
 dockerfile="${root}/docker/ubuntu/Dockerfile"
+# Refuse to certify against a profile that is not the pinned debugger policy, so V2
+# cannot report "matches pinned policy" for an edited file.
+python3 -I -B "${root}/tasks/py/debugger_profile.py" --validate "${root}/docker/ubuntu/seccomp.json" || {
+	echo "cpp:cert: debugger seccomp reference is invalid; refusing to build or launch" >&2
+	exit 1
+}
 
 case "${target}" in
 pc | mac | all | local) ;;
