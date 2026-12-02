@@ -651,12 +651,25 @@ def test_hub_up_script_invariants() -> None:
     assert 'mv -f "${key_priv}.pub" "${key_pub}"' in up_text
     assert 'rm -f "${key_priv}" "${key_priv}.pub" "${key_pub}"' in up_text
 
-    # pc host lacks ~/.config/mise/config.toml so agentsview is symlinked via mise where and vb is installed via npm --prefix.
+    # pc host lacks ~/.config/mise/config.toml, so hub:up owns the AgentsView pin/link.
+    # It identifies a stale AgentsView executable by its version, rejects an unrelated executable,
+    # and verifies the service path resolves to the pinned mise install before service restart.
+    assert 'av_ver="0.49.1"' in up_text
+    assert "if [[ -e ${av_bin} || -L ${av_bin} ]]; then" in up_text
+    assert "refusing to replace non-executable entry at ${av_bin}" in up_text
+    assert '"${av_bin}" version </dev/null' in up_text
+    assert "refusing to replace unrecognized executable at ${av_bin}" in up_text
     assert (
-        'mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@0.49.1"' in up_text
+        "if [[ ${av_current_ver} != ${av_ver} || ${av_current} != ${av_expected} ]]; then"
+        in up_text
+    )
+    assert 'ln -sfn "${av_dir}/agentsview" "${av_bin}"' in up_text
+    assert "if [[ ${av_actual} != ${av_expected} ]] ||" in up_text
+    assert up_text.index("if [[ ${av_actual} != ${av_expected} ]] ||") < up_text.index(
+        "systemctl --user restart dev.mise.vercel-board.service dev.mise.agentsview-hub.service"
     )
     assert (
-        'ln -sfn "${av_dir}/agentsview" "${REMOTE_HOME}/.local/bin/agentsview"'
+        'mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@${av_ver}"'
         in up_text
     )
     assert (

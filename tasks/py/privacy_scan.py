@@ -84,10 +84,8 @@ def pushed_commits(
             check=True,
         )
         return set(resolved.stdout.decode("ascii").splitlines())
-    words = hook_args.split(maxsplit=1)
-    if len(words) < 2:
-        raise ValueError("missing pre-push remote name and URL")
-    commits = push_leak_scan.pushed_commits(stdin, words[1])
+    _remote_name, destination = push_leak_scan.parse_hook_args(hook_args)
+    commits = push_leak_scan.pushed_commits(stdin, destination)
     return commits or set()
 
 
@@ -121,7 +119,7 @@ def pushed_noncommit_objects(stdin: bytes) -> dict[str, bytes]:
                 capture_output=True,
                 check=True,
             ).stdout
-            found[oid] = data
+            nested_paths: list[bytes] = []
             if kind == b"tag":
                 header = data.split(b"\n\n", 1)[0].splitlines()
                 targets = [line[7:] for line in header if line.startswith(b"object ")]
@@ -136,10 +134,15 @@ def pushed_noncommit_objects(stdin: bytes) -> dict[str, bytes]:
                 ).stdout
                 for entry in entries.split(b"\0"):
                     if entry:
-                        metadata, _name = entry.split(b"\t", 1)
+                        metadata, name = entry.split(b"\t", 1)
                         _mode, object_kind, object_oid = metadata.split(b" ", 2)
                         if object_kind != b"commit":
                             pending.append(object_oid.decode("ascii"))
+                            nested_paths.append(name)
+            # `ls-tree -r` supplies full raw-byte paths; tree objects themselves
+            # encode only their immediate entry names. Keep gitlink paths excluded
+            # with their commit targets above.
+            found[oid] = data + b"\0" + b"\0".join(nested_paths)
     return found
 
 

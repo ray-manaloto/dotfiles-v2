@@ -50,6 +50,14 @@ def is_zero(oid: str) -> bool:
     return bool(oid) and set(oid) == {"0"}
 
 
+def parse_hook_args(hook_args: str) -> tuple[str, str]:
+    """Split hk's remote name from the complete push destination field."""
+    remote_name, separator, destination = hook_args.partition(" ")
+    if not separator or not remote_name or not destination:
+        raise ValueError("missing pre-push remote name and destination")
+    return remote_name, destination
+
+
 def parse_push_records(
     hook_stdin: bytes,
 ) -> list[tuple[bytes, bytes, bytes, bytes]]:
@@ -105,11 +113,10 @@ def server_oids(remote: str) -> list[str]:
         check=False,
     )
     if result.returncode != 0:
-        # The push URL (and git's stderr) may embed credentials; never echo them.
-        detail = re.sub(rb"://[^/@\s]*@", b"://", result.stderr.strip()).decode(
-            "utf-8", errors="replace"
+        # Transport and credential-helper diagnostics can contain arbitrary secrets.
+        raise ValueError(
+            f"git ls-remote of the push target failed (exit {result.returncode})"
         )
-        raise ValueError(f"git ls-remote of the push target failed: {detail}")
     oids: list[str] = []
     for row in result.stdout.split(b"\n"):
         oid = row.split(b"\t", 1)[0].strip().decode("ascii", errors="replace")
@@ -225,13 +232,12 @@ def main(argv: list[str]) -> int:
             "usage: push_leak_scan.py <hook_args> (ref updates on stdin)\n"
         )
         return 2
-    # git passes `<remote name> <push url>`; the URL is where this push actually goes.
-    words = argv[0].split()
-    remote = words[-1] if words else ""
     try:
+        # Keep destinations with spaces intact; hk passes both values as one argument.
+        _remote_name, destination = parse_hook_args(argv[0])
         hook_stdin = sys.stdin.buffer.read()
         if hook_stdin.strip():
-            opts = push_log_opts(hook_stdin, remote)
+            opts = push_log_opts(hook_stdin, destination)
         else:
             opts = range_log_opts(
                 os.environ.get("HK_FROM_REF", ""), os.environ.get("HK_TO_REF", "")

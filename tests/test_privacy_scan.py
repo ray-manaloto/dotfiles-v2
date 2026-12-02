@@ -67,7 +67,7 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     (tmp_path / "seed").write_text("clean seed")
     git("add", "--", "seed")
     git("commit", "-qm", "clean seed")
-    remote = tmp_path.parent / f"{tmp_path.name}-remote.git"
+    remote = tmp_path.parent / f"{tmp_path.name}-remote with spaces.git"
     git("init", "--bare", "-q", str(remote))
     git("remote", "add", "origin", str(remote))
     git("push", "-q", "origin", "HEAD:refs/heads/main")
@@ -207,6 +207,50 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     assert (
         scan(
             stdin=tree_update,
+            usage_outgoing="true",
+            usage_hook_args=f"origin {remote}",
+        ).returncode
+        == 1
+    )
+
+    # A nested tree's raw object stores only path components. Inspect the full
+    # NUL-delimited path from ls-tree when only the combined path matches.
+    tree_file.write_text("clean tree content")
+    git("add", "--", tree_file.name)
+    nested_path = tmp_path / "tree-prefix" / "home" / "fixture-user" / "nested.txt"
+    nested_path.parent.mkdir(parents=True)
+    nested_path.write_text("clean content")
+    git("add", "--", "tree-prefix/home/fixture-user/nested.txt")
+    nested_tree_oid = git("write-tree")
+    git("update-ref", "refs/tags/private-nested-tree", nested_tree_oid)
+    nested_tree_update = (
+        f"refs/tags/private-nested-tree {nested_tree_oid} "
+        f"refs/tags/private-nested-tree {'0' * 40}\n"
+    ).encode()
+    assert (
+        scan(
+            stdin=nested_tree_update,
+            usage_outgoing="true",
+            usage_hook_args=f"origin {remote}",
+        ).returncode
+        == 1
+    )
+    git(
+        "tag",
+        "-a",
+        "private-nested-tree-tag",
+        nested_tree_oid,
+        "-m",
+        "clean annotation",
+    )
+    nested_tag_oid = git("rev-parse", "refs/tags/private-nested-tree-tag")
+    nested_tag_update = (
+        f"refs/tags/private-nested-tree-tag {nested_tag_oid} "
+        f"refs/tags/private-nested-tree-tag {'0' * 40}\n"
+    ).encode()
+    assert (
+        scan(
+            stdin=nested_tag_update,
             usage_outgoing="true",
             usage_hook_args=f"origin {remote}",
         ).returncode

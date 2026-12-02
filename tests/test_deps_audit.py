@@ -372,6 +372,32 @@ def test_tailscale_audit_rejects_mixed_or_unrecognized_platform_channels(
     assert listing_calls == []
 
 
+def test_tailscale_malformed_listing_link_does_not_drop_other_mise_results(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_tailscale_config(tmp_path)
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "config.toml").write_text(
+        '[tools]\npython = "3.15.2"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        auditor,
+        "_http_text",
+        lambda _url: '<a href="https://[malformed">bad</a>',
+    )
+    monkeypatch.setattr(
+        auditor,
+        "_probe_mise_tool_remote",
+        lambda *_args, **_kwargs: ("3.15.3", None),
+    )
+
+    items = auditor._audit_mise_tools(tmp_path, offline=False)
+    by_name = {item.name: item for item in items}
+
+    assert by_name["tailscale"].status == DepsAuditStatus.UNKNOWN
+    assert by_name["python"].status == DepsAuditStatus.OUTDATED
+
+
 def test_tailscale_audit_does_not_treat_older_release_as_an_update(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -402,8 +428,17 @@ def test_tailscale_literal_backend_uses_display_identity_and_lock_key(
 ) -> None:
     _write_tailscale_config(tmp_path)
     mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
-    (mise_dir / "mise.lock").write_text(
-        '[[tools."http:tailscale"]]\nversion = "1.106.3"\n', encoding="utf-8"
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.container.lock").write_text(
+        '[[tools."http:tailscale"]]\n'
+        'version = "1.106.3"\nbackend = "http:tailscale"\n'
+        '[tools."http:tailscale"."platforms.linux-arm64"]\n'
+        'checksum = "sha256:arm64"\n'
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"\n'
+        '[tools."http:tailscale"."platforms.linux-x64"]\n'
+        'checksum = "sha256:amd64"\n'
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"\n',
+        encoding="utf-8",
     )
 
     item = next(
@@ -414,6 +449,35 @@ def test_tailscale_literal_backend_uses_display_identity_and_lock_key(
 
     assert item.current_version == "1.106.3"
     assert item.status == DepsAuditStatus.CURRENT
+
+
+@pytest.mark.parametrize(
+    ("lock_name", "lock_key", "backend"),
+    [
+        ("mise.container.lock", "tailscale", "http:tailscale"),
+        ("mise.lock", "http:tailscale", "http:tailscale"),
+        ("mise.container.lock", "http:tailscale", "http:tailscale"),
+    ],
+)
+def test_tailscale_offline_audit_rejects_backend_or_environment_drift(
+    tmp_path: Path, lock_name: str, lock_key: str, backend: str
+) -> None:
+    _write_tailscale_config(tmp_path)
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / lock_name).write_text(
+        f'[[tools."{lock_key}"]]\nversion = "1.106.3"\nbackend = "{backend}"\n',
+        encoding="utf-8",
+    )
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=True)
+        if item.name == "tailscale"
+    )
+
+    assert item.status == DepsAuditStatus.OUTDATED
+    assert "mise.container.lock" in (item.note or "")
 
 
 def test_deps_audit_cli_help_and_repo_offline_json(tmp_path: Path) -> None:

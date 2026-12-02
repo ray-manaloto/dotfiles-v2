@@ -271,14 +271,39 @@ if [[ ! -x ${cbm_bin} ]] || ! grep -Eq "not a dynamic|statically linked" <<<"${c
 	install -m 0755 "${cbm_dir}/codebase-memory-mcp" "${cbm_bin}.new"
 	mv -f "${cbm_bin}.new" "${cbm_bin}"
 fi
-if [[ ! -x "${REMOTE_HOME}/.local/bin/agentsview" ]]; then
-	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:kenn-io/agentsview@0.49.1" >/dev/null
-	av_dir="$(mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@0.49.1")"
-	if [[ ! -x "${av_dir}/agentsview" ]]; then
-		echo "hub:up: missing agentsview binary in ${av_dir}" >&2
+av_ver="0.49.1"
+av_bin="${REMOTE_HOME}/.local/bin/agentsview"
+av_current_ver=""
+if [[ -e ${av_bin} || -L ${av_bin} ]]; then
+	if [[ ! -x ${av_bin} ]]; then
+		echo "hub:up: refusing to replace non-executable entry at ${av_bin}" >&2
 		exit 1
 	fi
-	ln -sfn "${av_dir}/agentsview" "${REMOTE_HOME}/.local/bin/agentsview"
+	av_out="$("${av_bin}" version </dev/null 2>/dev/null || true)"
+	if [[ ${av_out} =~ ^agentsview[[:space:]]+v?([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|$) ]]; then
+		av_current_ver="${BASH_REMATCH[1]}"
+	else
+		echo "hub:up: refusing to replace unrecognized executable at ${av_bin}" >&2
+		exit 1
+	fi
+fi
+MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:kenn-io/agentsview@${av_ver}" >/dev/null
+av_dir="$(mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@${av_ver}")"
+if [[ ! -x "${av_dir}/agentsview" ]]; then
+	echo "hub:up: missing agentsview binary in ${av_dir}" >&2
+	exit 1
+fi
+av_expected="$(readlink -f "${av_dir}/agentsview")"
+av_current="$(readlink -f "${av_bin}" 2>/dev/null || true)"
+if [[ ${av_current_ver} != ${av_ver} || ${av_current} != ${av_expected} ]]; then
+	ln -sfn "${av_dir}/agentsview" "${av_bin}"
+fi
+av_actual="$(readlink -f "${av_bin}" 2>/dev/null || true)"
+av_out="$("${av_bin}" version </dev/null 2>/dev/null || true)"
+if [[ ${av_actual} != ${av_expected} ]] ||
+	! [[ ${av_out} =~ ^agentsview[[:space:]]+v?${av_ver//./\\.}([[:space:]]|$) ]]; then
+	echo "hub:up: agentsview does not resolve to the pinned ${av_ver} binary" >&2
+	exit 1
 fi
 # Ollama (loopback embeddings server for AgentsView semantic search). The release tarball
 # ships lib/ollama/cuda_* beside bin/ollama, so link the binary in place rather than copying it.

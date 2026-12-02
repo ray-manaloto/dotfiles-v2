@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import subprocess
 
 import pytest
@@ -142,6 +143,15 @@ def test_fallback_range_and_delete() -> None:
         scan.range_log_opts("", "")
 
 
+def test_hook_args_preserves_the_complete_destination() -> None:
+    destination = "/tmp/remote repository with spaces.git"
+    assert scan.parse_hook_args(f"origin {destination}") == ("origin", destination)
+    assert scan.parse_hook_args("origin  /tmp/leading space.git") == (
+        "origin",
+        " /tmp/leading space.git",
+    )
+
+
 PASSWORD = "not" + "-a-real-one"
 URL = "https://user:" + PASSWORD + "@example.invalid/r.git"
 
@@ -159,3 +169,29 @@ def test_ls_remote_error_never_echoes_url_credentials(
     with pytest.raises(ValueError) as err:
         scan.server_oids(URL)
     assert PASSWORD not in str(err.value)
+    assert str(err.value) == "git ls-remote of the push target failed (exit 128)"
+
+
+def test_hook_lookup_failure_omits_child_diagnostic_and_destination(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class HookInput:
+        buffer = io.BytesIO(line(A, Z40))
+
+    class Failed:
+        returncode = 128
+        stdout = b""
+        stderr = f"transport rejected {URL}?token={PASSWORD}".encode()
+
+    monkeypatch.undo()
+    monkeypatch.setattr(scan.sys, "stdin", HookInput())
+    monkeypatch.setattr(scan.subprocess, "run", lambda *args, **kwargs: Failed())
+    destination = f"{URL}?token={PASSWORD}"
+    assert scan.main([f"origin {destination}"]) == 2
+    diagnostic = capsys.readouterr().err
+    assert (
+        diagnostic
+        == "push-leak-scan: git ls-remote of the push target failed (exit 128)\n"
+    )
+    assert PASSWORD not in diagnostic
+    assert "?token=" not in diagnostic
