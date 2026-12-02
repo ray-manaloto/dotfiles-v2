@@ -136,7 +136,15 @@ def cpu_budget() -> int:
                 return max(1, int(value.stdout))
         die(EX_FAIL_CLOSED, "cannot measure physical CPU count with sysctl")
     # GNU nproc accounts for affinity and cgroup v2 quotas on the supported Linux hosts.
-    return max(1, int(subprocess.check_output(["nproc"], text=True)) // 2)
+    # OpenMP variables narrow nproc per caller; the lane and worker budget must not depend on them.
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT")
+    }
+    return max(
+        1, int(subprocess.check_output(["nproc"], text=True, env=clean_env)) // 2
+    )
 
 
 @cache
@@ -548,6 +556,19 @@ def nested_fd(base: Path) -> tuple[str, int] | None:
         expected = os.stat(lane_path(base, lane))
         if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino):
             return None
+        # A descriptor whose lock was released (for example after the shipping push) is still
+        # open and could silently re-take a free lane, skipping admission. A fresh open
+        # file description conflicts only while the inherited one really holds the lock.
+        probe = os.open(lane_path(base, lane), os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                return None
+        finally:
+            os.close(probe)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return None
@@ -762,6 +783,14 @@ def main(argv: list[str] | None = None) -> int:
                 EX_TIMEOUT,
                 "the lead CPU grant expired or changed while recording its audit entry; "
                 "the command was not run. Remediation: request a current logged `--grant`.",
+            )
+        if blocked_reason(signals(), waive_cpu=True) is not None:
+            os.close(fd)
+            die(
+                EX_TIMEOUT,
+                "memory pressure rose while recording the grant audit entry; "
+                "the command was not run. A grant waives CPU pressure only. "
+                "Remediation: retry once memory pressure clears.",
             )
         if max_wait > 0 and time.monotonic() >= deadline:
             os.close(fd)

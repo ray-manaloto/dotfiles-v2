@@ -1226,3 +1226,63 @@ def test_string_epoch_record_is_skipped_without_crashing_a_later_valid_grant(
     )
     assert res.returncode == 0 and "grant" in res.stderr
     assert gate(slots, 5, "--status").returncode == 0
+
+
+def test_released_but_open_lane_descriptor_never_skips_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("gate_slot")
+    slots = tmp_path / "slots"
+    fd = hold_lane(slots, "s1")
+    monkeypatch.setenv(mod.HELD_ENV, f"s1:{fd}")
+    try:
+        assert mod.nested_fd(slots) == ("s1", fd)
+        fcntl.flock(fd, fcntl.LOCK_UN)  # released, as after the shipping push
+        assert mod.nested_fd(slots) is None
+        assert not busy(slots / "s1.lock")  # validation must not re-take the lane
+    finally:
+        os.close(fd)
+
+
+def test_memory_pressure_is_rechecked_after_the_grant_audit_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    mod = load_module("gate_slot")
+    for key, value in env_for(slots, 5, DOTFILES_GATE_PSI_CPU="99").items():
+        monkeypatch.setenv(key, value)
+    real_append = mod.append_line
+
+    def append_then_pressure(*args: object, **kwargs: object) -> None:
+        real_append(*args, **kwargs)
+        monkeypatch.setenv("DOTFILES_GATE_MEMPRESSURE", "4")
+
+    monkeypatch.setattr(mod, "append_line", append_then_pressure)
+    with pytest.raises(SystemExit) as exc:
+        mod.main(["--timeout", "5", "--", "true"])
+    assert exc.value.code == 75
+    assert not busy(slots / "s1.lock")
+
+
+def test_linux_cpu_budget_ignores_openmp_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    stub = fake / "nproc"
+    stub.write_text(
+        '#!/bin/sh\nif [ -n "$OMP_THREAD_LIMIT$OMP_NUM_THREADS" ]; then echo 1; else echo 24; fi\n'
+    )
+    stub.chmod(0o755)
+    mod = load_module("gate_slot")
+    mod.cpu_budget.cache_clear()
+    monkeypatch.delenv("DOTFILES_GATE_NCPU", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("OMP_THREAD_LIMIT", "1")
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    try:
+        assert mod.cpu_budget() == 12
+    finally:
+        mod.cpu_budget.cache_clear()

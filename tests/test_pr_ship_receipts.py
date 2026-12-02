@@ -171,6 +171,7 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
         'printf "%s\\n" "$PWD" >> "$HK_CWD_LOG"\n'
         'case " $* " in\n'
         '  *" config get exclude --json "*) printf "%s\\n" "${HK_EXCLUDES:-[]}" ;;\n'
+        '  *" config get skip_hooks --json "*) printf "%s\\n" "${HK_SKIP_HOOKS_JSON:-[]}" ;;\n'
         '  *" --plan "*) if [ -n "$HK_MUTATE_ON_PLAN" ]; then printf changed > "$HK_MUTATE_ON_PLAN"; fi; cat "$HK_PLAN_FIXTURE" ;;\n'
         '  *) cat "$JUNIT_FIXTURE" > "$4" ;;\n'
         "esac\n"
@@ -366,6 +367,50 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     env.pop("HK_CONFIG_DIR")
     env.pop("HK_USER_CONFIG_RESULT")
     assert call("check") == 0
+
+    # The whole check hook, hidden index flags and shadowing local files invalidate every reuse path.
+    env["HK_SKIP_HOOKS_JSON"] = '["check"]'
+    disabled_hook = run("run")
+    assert disabled_hook.returncode != 0
+    assert "skip_hooks" in disabled_hook.stderr
+    assert call("check") != 0
+    env["HK_SKIP_HOOKS_JSON"] = "[]"
+    assert call("check") == 0
+    repo.git("update-index", "--assume-unchanged", "README.md")
+    assert call("check") != 0 and call("suite") == 0
+    assert "hidden from status" in run("run").stderr
+    repo.git("update-index", "--no-assume-unchanged", "README.md")
+    assert call("check") == 0
+    (repo.work / "mise.local.toml").write_text('[doctor.checks.shadow]\nrun = "true"\n')
+    assert repo.git("status", "--porcelain", "--ignored").count("mise.local.toml") == 1
+    (repo.work / ".git/info/exclude").write_text("hk.local.pkl\nmise.local.toml\n")
+    assert call("check") != 0
+    (repo.work / "mise.local.toml").write_text('[env]\nPLAN_ID = "demo-plan"\n')
+    assert call("check") == 0
+    (repo.work / "mise.local.toml").unlink()
+    runs_before = len(count.read_text().splitlines())
+    for ignored in ("pytest.ini", "conftest.py"):
+        (repo.work / ".git/info/exclude").write_text(f"hk.local.pkl\n{ignored}\n")
+        (repo.work / ignored).write_text("[pytest]\naddopts = -k nothing\n")
+        gates_receipt.with_name("dotfiles-local-pytest-v2").unlink(missing_ok=True)
+        assert call("suite") == 0 and call("suite") == 0
+        (repo.work / ignored).unlink()
+    assert len(count.read_text().splitlines()) == runs_before + 4
+    gates_receipt.with_name("dotfiles-local-pytest-v2").unlink(missing_ok=True)
+    env["UV_ENV_FILE"] = str(tmp_path / "uv.env")
+    assert call("suite") == 0 and call("suite") == 0
+    assert len(count.read_text().splitlines()) == runs_before + 6
+    env.pop("UV_ENV_FILE")
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    repo.git("-C", str(other), "init", "-q")
+    env["GIT_DIR"] = str(other / ".git")
+    env["GIT_WORK_TREE"] = str(other)
+    assert (
+        call("check") == 0
+    )  # callback binds to its working directory, not the caller's Git variables
+    env.pop("GIT_DIR")
+    env.pop("GIT_WORK_TREE")
 
     env["CI"] = "true"
     assert call("check") != 0

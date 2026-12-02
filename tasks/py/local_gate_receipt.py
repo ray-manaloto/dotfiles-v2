@@ -9,12 +9,70 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from xml.etree import ElementTree
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
     return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+
+PYTEST_CONFIGS = (
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    "tox.ini",
+    "setup.cfg",
+)
+
+
+def scrub_git_environment() -> None:
+    """Drop repository-local Git variables so every lookup uses the caller's working directory."""
+    for name in git("rev-parse", "--local-env-vars").split():
+        os.environ.pop(name, None)
+
+
+def hidden_input_error(cwd: Path) -> str:
+    """Name any state that changes what gates read but that a clean status cannot show."""
+    flagged = [
+        line[2:]
+        for line in git("ls-files", "-v", cwd=cwd).splitlines()
+        if line[:1].islower() or line[:1] == "S"
+    ]
+    if flagged:
+        return (
+            f"tracked paths hidden from status by index flags: {', '.join(flagged[:5])}"
+        )
+    ignored = git(
+        "ls-files", "--others", "--ignored", "--exclude-standard", "-z", cwd=cwd
+    ).split("\0")
+    shadows = [
+        path
+        for path in ignored
+        if path
+        and not path.startswith((".venv/", "node_modules/"))
+        and (path in PYTEST_CONFIGS or Path(path).name == "conftest.py")
+    ]
+    if shadows:
+        return f"ignored files can reshape pytest collection: {', '.join(shadows[:5])}"
+    for pattern in (
+        "mise.local.toml",
+        ".mise.local.toml",
+        "mise.*.local.toml",
+        ".mise.*.local.toml",
+    ):
+        for path in sorted(cwd.glob(pattern)):
+            try:
+                data = tomllib.loads(path.read_text())
+            except OSError, tomllib.TOMLDecodeError:
+                return f"{path.name} cannot be read (fail closed)"
+            if "doctor" in data:
+                return (
+                    f"{path.name} defines doctor checks that can shadow committed ones"
+                )
+    return ""
 
 
 def clean_head(cwd: Path) -> str:
@@ -40,18 +98,34 @@ def matches(receipt: Path, head: str) -> bool:
 
 
 def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
-    command = ["uv", "run", "--offline", "--locked", "pytest", "-n", "auto"]
+    command = [
+        "uv",
+        "run",
+        "--offline",
+        "--locked",
+        "pytest",
+        "-c",
+        "pyproject.toml",
+        "-n",
+        "auto",
+    ]
     command.extend(pytest_args)
     # A filtered or plugin-modified run may be useful locally but cannot qualify the suite.
     if pytest_args or any(
         os.environ.get(key)
-        for key in ("CI", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "UV_WORKING_DIR")
+        for key in (
+            "CI",
+            "PYTEST_ADDOPTS",
+            "PYTEST_PLUGINS",
+            "UV_WORKING_DIR",
+            "UV_ENV_FILE",
+        )
     ):
         return subprocess.run(
             command, close_fds=False, check=False, cwd=repo_root
         ).returncode
     head = clean_head(repo_root)
-    if not head:
+    if not head or hidden_input_error(repo_root):
         return subprocess.run(
             command, close_fds=False, check=False, cwd=repo_root
         ).returncode
@@ -148,6 +222,23 @@ def validate_mutable_hk_inputs(env: dict[str, str], repo_root: Path) -> None:
             "hk effective exclude setting filters files from required checks. "
             "No local gates receipt may be reused or issued."
         )
+    result = subprocess.run(
+        ["hk", "config", "get", "skip_hooks", "--json"],
+        env=env,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    skipped_hooks = json.loads(result.stdout)
+    if not isinstance(skipped_hooks, list) or "check" in skipped_hooks:
+        sys.exit(
+            "hk effective skip_hooks setting disables the check hook. "
+            "No local gates receipt may be reused or issued."
+        )
+    hidden = hidden_input_error(repo_root)
+    if hidden:
+        sys.exit(f"{hidden}. No local gates receipt may be reused or issued.")
 
 
 def run_gates(receipt: Path, repo_root: Path) -> int:
@@ -230,7 +321,8 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
 
 
 def main(mode: str, pytest_args: list[str] | None = None) -> int:
-    repo_root = Path(git("rev-parse", "--show-toplevel")).resolve()
+    scrub_git_environment()
+    repo_root = Path(git("rev-parse", "--show-toplevel", cwd=Path.cwd())).resolve()
     receipt = Path(
         git(
             "rev-parse",
