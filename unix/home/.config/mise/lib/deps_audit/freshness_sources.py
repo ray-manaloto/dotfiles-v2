@@ -571,7 +571,7 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
         return [failure_item(K.CODEX_MARKETPLACE, "codex", fp, exc)]
     rows = [
         m
-        for m in doc.get("marketplaces", [])
+        for m in (doc.get("marketplaces") or [])
         if isinstance(m, dict)
         and (m.get("marketplaceSource") or {}).get("sourceType") == "git"
     ]
@@ -676,9 +676,18 @@ def audit_codex_plugins(ctx: Ctx) -> list[AuditItem]:
         doc = _codex_json(ctx, ["codex", "plugin", "list", "--json"], "cmd:codex")
     except RouteFailure as exc:
         return [] if ctx.offline else [failure_item(K.CODEX_PLUGIN, "codex", fp, exc)]
+    if not isinstance(doc.get("installed"), list):
+        return [
+            failure_item(
+                K.CODEX_PLUGIN,
+                "codex",
+                fp,
+                RouteFailure("cmd:codex", "plugin list has no `installed` array"),
+            )
+        ]
     items: list[AuditItem] = []
     jobs: list[Callable[[], AuditItem]] = []
-    for row in doc.get("installed", []):
+    for row in doc["installed"]:
         if not isinstance(row, dict):
             continue
         pid = str(row.get("pluginId"))

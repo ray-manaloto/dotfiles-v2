@@ -1159,3 +1159,64 @@ def test_run_cmd_failure_message_redacts_url_credentials() -> None:
             timeout=0,
         )
     assert "hunter" + "2" not in str(err.value) + err.value.route
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://@/x",
+        "https://user" + ":pw@host/x",
+        "https://h/x?tok" + "en=1",
+        "https://h/",
+    ],
+)
+def test_allowlist_rejects_hostless_credentialed_or_query_urls(url: str) -> None:
+    with pytest.raises(ValueError):
+        allow_entry("w", added=date(2026, 12, 1), expires=date(2026, 12, 9), url=url)
+
+
+def test_cli_source_selection_exits_nonzero_on_policy_fail(tmp_path: Path) -> None:
+    asset = tmp_path / freshness.CONFIG_RELPATH
+    asset.parent.mkdir(parents=True)
+    asset.write_text(
+        json.dumps(
+            {
+                "policy": FreshnessPolicy().model_dump(),
+                "allowlist": [
+                    {
+                        "id": "skill-lock:x",
+                        "upstream_url": "https://example.com/1",
+                        "added": "2025-01-01",
+                        "expires": "2025-02-01",
+                        "reason": "r",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    argv = ["--repo", str(tmp_path), "--source", "freshness-allowlist"]
+    assert cli.main(argv) == 1
+
+
+def test_run_cmd_sanitizes_git_config_and_askpass_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG" + "_COUNT", "1")
+    monkeypatch.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", "/x")
+    monkeypatch.setenv("GIT_ASKPASS", "/bin/evil")
+    out = freshness.run_cmd(["env"]).stdout
+    assert "GIT_CONFIG" not in out and "ALTERNATE" not in out
+    assert "GIT_ASKPASS=true" in out and "GIT_TERMINAL_PROMPT=0" in out
+
+
+def test_lookup_cache_flush_keeps_concurrent_writers_entries(tmp_path: Path) -> None:
+    path = tmp_path / "c.json"
+    a = freshness.LookupCache(path, 3600, lambda: 100.0)
+    b = freshness.LookupCache(path, 3600, lambda: 101.0)
+    a.put("k1", 1)
+    b.put("k2", 2)
+    a.flush()
+    b.flush()
+    c = freshness.LookupCache(path, 3600, lambda: 102.0)
+    assert c.get("k1") == (True, 1) and c.get("k2") == (True, 2)

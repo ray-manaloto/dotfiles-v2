@@ -6260,6 +6260,8 @@ def check_freshness(
             env={**os.environ, "MISE_AUTO_INSTALL": "0"},
         )
         data = json.loads(proc.stdout.strip().splitlines()[-1])
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            raise ValueError("audit output has no `items` array")
         if proc.returncode not in (0, 1):
             raise ValueError(
                 f"audit exited {proc.returncode}: {proc.stderr.strip()[:200]}"

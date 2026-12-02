@@ -109,9 +109,7 @@ def _build_app() -> cyclopts.App:
             freshness_scope=freshness_scope or "host",
         )
         rc = resp.rc
-        if freshness_scope is not None and any(
-            i.severity is FreshnessSeverity.FAIL for i in resp.items
-        ):
+        if any(i.severity is FreshnessSeverity.FAIL for i in resp.items):
             rc = 1
             resp = resp.model_copy(update={"rc": 1})  # JSON rc matches the exit code
         if json_out:

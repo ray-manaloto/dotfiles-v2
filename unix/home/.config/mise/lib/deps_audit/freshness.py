@@ -8,12 +8,14 @@ here installs or updates anything: a finding carries the exact fix command and s
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import json
 import os
 import re
 import subprocess
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -76,8 +78,16 @@ def run_cmd(argv: Sequence[str], timeout: int = 30) -> subprocess.CompletedProce
     Repository-selecting git variables are dropped: inside an hk hook GIT_DIR points at the
     committing repo and would override `git -C <marketplace clone>`.
     """
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_REPO_ENV}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _GIT_REPO_ENV
+        and not k.startswith(("GIT_CONFIG", "GIT_ALTERNATE", "GIT_NAMESPACE"))
+        and k not in {"SSH_ASKPASS", "GIT_ASKPASS"}
+    }
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_ASKPASS"] = "true"  # no credential prompt: a failed auth WARNs the route
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
     try:
         return subprocess.run(
             list(argv),
@@ -90,6 +100,17 @@ def run_cmd(argv: Sequence[str], timeout: int = 30) -> subprocess.CompletedProce
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RouteFailure(f"cmd:{argv[0]}", scrub(str(exc))[:200]) from exc
+
+
+@contextlib.contextmanager
+def _locked(path: Path) -> Generator[None]:
+    """Exclusive advisory lock around a read-merge-replace of *path* (concurrent hooks)."""
+    with open(path.with_name(f"{path.name}.lock"), "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 class LookupCache:
@@ -126,9 +147,25 @@ class LookupCache:
             return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(self._data), encoding="utf-8")
-            tmp.replace(self.path)
+            with _locked(self.path):
+                merged: dict[str, Any] = {}
+                try:  # merge concurrent hooks: the fresher lookup wins per key
+                    disk = json.loads(self.path.read_text(encoding="utf-8"))
+                    if isinstance(disk, dict):
+                        merged = disk
+                except OSError, ValueError:
+                    merged = {}
+                for k, v in self._data.items():
+                    old = merged.get(k)
+                    old_at = old.get("at") if isinstance(old, dict) else None
+                    mine_at = v.get("at") if isinstance(v, dict) else None
+                    if not isinstance(old_at, (int, float)) or (
+                        isinstance(mine_at, (int, float)) and mine_at >= old_at
+                    ):
+                        merged[k] = v
+                tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(merged), encoding="utf-8")
+                tmp.replace(self.path)
         except OSError:
             pass
 
@@ -180,20 +217,21 @@ class SeenStore:
             return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            merged = dict(self._data)
-            try:  # merge concurrent scans: the earliest first-seen wins
-                disk = json.loads(self.path.read_text(encoding="utf-8"))
-            except OSError, ValueError:
-                disk = {}
-            for k, v in (disk if isinstance(disk, dict) else {}).items():
-                if k in self._deleted:
-                    continue
-                mine, theirs = parse_ts(merged.get(k, "")), parse_ts(str(v))
-                if theirs is not None and (mine is None or theirs < mine):
-                    merged[str(k)] = str(v)
-            tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(merged), encoding="utf-8")
-            tmp.replace(self.path)
+            with _locked(self.path):
+                merged = dict(self._data)
+                try:  # merge concurrent scans: the earliest first-seen wins
+                    disk = json.loads(self.path.read_text(encoding="utf-8"))
+                except OSError, ValueError:
+                    disk = {}
+                for k, v in (disk if isinstance(disk, dict) else {}).items():
+                    if k in self._deleted:
+                        continue
+                    mine, theirs = parse_ts(merged.get(k, "")), parse_ts(str(v))
+                    if theirs is not None and (mine is None or theirs < mine):
+                        merged[str(k)] = str(v)
+                tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(merged), encoding="utf-8")
+                tmp.replace(self.path)
         except OSError:
             pass
 
@@ -302,7 +340,7 @@ def allowlist_problems(cfg: FreshnessConfig, today: date) -> list[tuple[str, str
                 (
                     entry.id,
                     f"allowlist entry expired {entry.expires.isoformat()}; "
-                    f"update the item or renew with fresh evidence ({entry.upstream_url})",
+                    f"update the item or renew with fresh evidence ({scrub(entry.upstream_url)})",
                 )
             )
     return problems
@@ -424,7 +462,7 @@ def judge_behind(
     if entry is not None and sev is not FreshnessSeverity.OK:
         sev = FreshnessSeverity.OK
         notes.append(
-            f"allowlisted until {entry.expires.isoformat()} ({entry.upstream_url})"
+            f"allowlisted until {entry.expires.isoformat()} ({scrub(entry.upstream_url)})"
         )
     return Verdict(sev, days, major, "; ".join(notes))
 
@@ -483,7 +521,7 @@ def failure_item(
         file_path,
         status=DepsAuditStatus.UNKNOWN,
         severity=FreshnessSeverity.WARN,
-        note=f"lookup failed via {exc.route}: {exc.message}",
+        note=scrub(f"lookup failed via {exc.route}: {exc.message}"),
         route=exc.route,
     )
 

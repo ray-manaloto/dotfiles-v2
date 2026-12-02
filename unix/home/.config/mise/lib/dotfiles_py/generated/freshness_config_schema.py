@@ -53,7 +53,12 @@ class FreshnessAllowlistEntry(BaseModel):
     """
     Audited item key, `<source_kind>:<name>` (for example `claude-plugin:egm@egm`).
     """
-    upstream_url: Annotated[StrictStr, Field(pattern="^https://[^/\\s]+/\\S+")]
+    upstream_url: Annotated[
+        StrictStr,
+        Field(
+            pattern="^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?/[^\\s?#@]+$"
+        ),
+    ]
     """
     Upstream issue or release that justifies holding back.
     """
