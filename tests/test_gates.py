@@ -5050,3 +5050,23 @@ def test_shipkit_resolves_via_mise_and_validates_override(
     assert proc.returncode == rc, proc.stdout + proc.stderr
     assert expected in proc.stdout + proc.stderr
     assert "STALE" not in proc.stdout
+
+
+def test_check_mise_lock_integrity_honors_os_arch_scopes(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[tools]\n"github:o/r" = { version = "1", os = ["macos/arm64"] }\n\n'
+        '[settings]\nlockfile_platforms = ["macos-arm64", "linux-x64"]\n',
+        encoding="utf-8",
+    )
+    tool = '[[tools."github:o/r"]]\nversion = "1"\n'
+    mac = '[tools."github:o/r"."platforms.macos-arm64"]\nurl = "https://example.com/mac"\n'
+    (mise_dir / "mise.lock").write_text(tool + mac, encoding="utf-8")
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+    (mise_dir / "mise.lock").write_text(tool, encoding="utf-8")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("platforms.macos-arm64" in e for e in errs)
+    assert not any("platforms.linux-x64" in e for e in errs)
