@@ -967,6 +967,20 @@
       "slug": null,
       "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
       "verified": "2026-11-30"
+    },
+    {
+      "id": "ci-buildkit-cache-mounts",
+      "feature": "Hosted Image Build cache mount persistence",
+      "source": {
+        "repo": "other",
+        "path": "reproducible-containers/buildkit-cache-dance/README.md",
+        "sha": "5422eac"
+      },
+      "status": "ported",
+      "location": ".github/workflows/ci.yml",
+      "slug": "build-cache-parity",
+      "notes": "Image Build restores architecture-specific apt, mise and uv mounts alongside its existing BuildKit layer cache.",
+      "verified": "2026-12-02"
     }
   ]
 }

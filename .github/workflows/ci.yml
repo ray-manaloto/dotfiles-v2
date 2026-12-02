@@ -227,9 +227,11 @@ jobs:
         include:
           - platform: linux/amd64
             runner: ubuntu-24.04
+            arch: amd64
             scope: image-amd64
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
+            arch: arm64
             scope: image-arm64
     steps:
       - name: Checkout repository
@@ -238,7 +240,39 @@ jobs:
           persist-credentials: false
 
       - name: Set up Docker Buildx
+        id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Cache BuildKit cache mounts
+        id: buildkit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            buildkit-cache-mount/apt-cache/**/*
+            buildkit-cache-mount/apt-lib/**/*
+            buildkit-cache-mount/apt-cache-llvm/**/*
+            buildkit-cache-mount/apt-lib-llvm/**/*
+            buildkit-cache-mount/mise-downloads/downloads-cas/**/*
+            buildkit-cache-mount/uv-cache/**/*
+          key: buildkit-cache-mount-${{ matrix.arch }}-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/assets/container/apt-snapshot.conf', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          restore-keys: |
+            buildkit-cache-mount-${{ matrix.arch }}-
+
+      - name: Restore BuildKit cache mounts
+        uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723  # v3.4.0
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          cache-map: |
+            {
+              "buildkit-cache-mount/apt-cache": {"target": "/var/cache/apt", "id": "apt-cache-${{ matrix.arch }}", "sharing": "locked"},
+              "buildkit-cache-mount/apt-lib": {"target": "/var/lib/apt", "id": "apt-lib-${{ matrix.arch }}", "sharing": "locked"},
+              "buildkit-cache-mount/apt-cache-llvm": {"target": "/var/cache/apt", "id": "apt-cache-llvm-${{ matrix.arch }}", "sharing": "locked"},
+              "buildkit-cache-mount/apt-lib-llvm": {"target": "/var/lib/apt", "id": "apt-lib-llvm-${{ matrix.arch }}", "sharing": "locked"},
+              "buildkit-cache-mount/mise-downloads": {"target": "/opt/mise/cache", "id": "mise-downloads-${{ matrix.arch }}", "uid": 1000, "gid": 1000},
+              "buildkit-cache-mount/uv-cache": {"target": "/home/dev/.cache/uv", "id": "uv-cache-${{ matrix.arch }}", "uid": 1000, "gid": 1000}
+            }
+          utility-image: ghcr.io/containerd/busybox@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
+          skip-extraction: ${{ steps.buildkit-cache.outputs.cache-hit }}
 
       # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
       - name: Build docker/ubuntu/Dockerfile
