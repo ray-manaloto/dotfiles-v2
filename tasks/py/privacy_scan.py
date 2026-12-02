@@ -96,7 +96,9 @@ def privacy_scan(pattern_text: str, files: str, *, outgoing: bool) -> None:
             index_name = os.path.relpath(path)
             exists = path.is_file()
             lines = set(leaks(path.read_bytes(), patterns)) if exists else set()
-            if index_name in staged and (index_name in changed or not exists):
+            if index_name in staged and (
+                index_name in changed or not exists or path.is_symlink()
+            ):
                 data = subprocess.check_output(
                     ["git", "cat-file", "blob", staged[index_name]]
                 )

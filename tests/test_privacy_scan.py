@@ -58,3 +58,9 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     assert scan(usage_outgoing="true").returncode == 1
     git("update-ref", "refs/remotes/origin/main", "HEAD")
     assert scan(usage_outgoing="true").returncode == 0
+    destination = tmp_path / "clean-destination"
+    destination.touch()
+    (tmp_path / "link").symlink_to(destination)
+    git("add", "--", "link")
+    git("commit", "-qm", "add symlink")
+    assert scan(PRIVATE_PATTERNS=str(destination)).returncode == 1
