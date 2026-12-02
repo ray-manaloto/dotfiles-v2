@@ -114,7 +114,7 @@ if [ "${1:-}" = run ] && [ "${2:-}" = --rm ]; then
 fi
 if [ "${1:-}" = run ] && [ "${2:-}" = -d ]; then
   if [ "${SIMULATE_EXISTING:-false}" = true ] && [ "${RACE_MODE:-false}" = true ]; then
-    image_id="${!#}"
+    for image_id; do :; done
     cuda=false
     case " $* " in *' --gpus '*) cuda=true ;; esac
     printf 'created-%s|%s|true|%s\\n' "$image_id" "$cuda" "$image_id" >"$SINGLETON_STATE"
