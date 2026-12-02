@@ -900,6 +900,14 @@ def finish(args) -> int:
         say("WARNING (a real run would refuse): " + msg)
     merged, view = check_pr(args, view, repo["name"])
     openai_note = ""
+    if first_commit_ns(view) is None:
+        msg = (
+            f"PR #{args.pr} has no usable commit timestamp, so pr:land's review window "
+            "cannot be computed; refusing before any merge or ledger write"
+        )
+        if not args.dry_run:
+            raise Fail(msg)
+        say("WARNING (a real run would refuse): " + msg)
     if not merged:
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")

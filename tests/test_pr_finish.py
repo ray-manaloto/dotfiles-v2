@@ -1060,3 +1060,19 @@ def test_openai_advisory_comment_for_another_pr_is_ignored(tmp_path):
     )
     r = finish(f, *NO_NEW)
     assert r.returncode == 1 and "merged" not in r.stdout and not merged(f)
+
+
+@pytest.mark.parametrize("commits", [[], None, [{"committedDate": "not-a-date"}]])
+def test_missing_commit_times_stop_before_merge_and_ledger(tmp_path, commits):
+    f = make_fx(tmp_path)
+    view = json.loads((f.fx / "view.json").read_text())
+    if commits is None:
+        view.pop("commits")
+    else:
+        view["commits"] = commits
+    f.put("view.json", view)
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1
+    assert "no usable commit timestamp" in r.stderr
+    assert "pr merge" not in f.log()
+    assert "learn:record-review" not in f.log()
