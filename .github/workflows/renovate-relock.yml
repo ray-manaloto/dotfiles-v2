@@ -20,6 +20,10 @@
 # job falls back to GITHUB_TOKEN, which starts no workflow, and dispatches ci.yml on the branch for the new commit, the
 # same fallback openai-pr-autofix.yml uses.
 #
+# Threat model: a `push` run uses the workflow file from the pushed commit, so anyone who can push a renovate/* branch
+# can edit this file on that branch and reach the environment's App key. The App therefore must hold contents: write
+# only, sit on no ruleset bypass list and own no protected-branch push right, so it grants writers nothing they lack.
+#
 # Loop safety: the job runs only for pushes whose sender is renovate[bot] (immutable id), never for our own push, and it
 # also skips a head commit already authored by the relock identity.
 #
@@ -36,7 +40,8 @@ permissions: {}
 
 concurrency:
   group: renovate-relock-${{ github.ref }}
-  cancel-in-progress: true
+  # Only a newer Renovate push may cancel a relock; a skipped run for another sender must not cancel one in flight.
+  cancel-in-progress: ${{ github.event.sender.id == 29139614 }}
 
 defaults:
   run:
@@ -46,7 +51,7 @@ jobs:
   relock:
     name: Relock mise.lock and sidecars
     # 29139614 is the id of renovate[bot]; the id cannot be spoofed the way a login can.
-    if: ${{ github.event.sender.id == 29139614 }}
+    if: ${{ github.event.sender.id == 29139614 && !github.event.deleted }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -184,12 +189,15 @@ jobs:
             echo '::error::the relock patch is larger than 5 MB'
             exit 1
           fi
-          if grep -Eq '^(old mode|new mode|rename |copy |(new|deleted) file mode (120000|100755))' "${PATCH}"; then
-            echo '::error::the relock patch changes a mode, a symlink or a path name'
+          # Allowlist, not denylist: only plain 100644 files, no renames, copies, mode changes or gitlinks.
+          if grep -Eq '^(old mode|new mode|rename |copy |similarity |Subproject commit)' "${PATCH}" \
+            || grep -E '^((new|deleted) file mode|index [0-9a-f]+\.\.[0-9a-f]+ )' "${PATCH}" | grep -Evq '(^(new|deleted) file mode 100644$|^index [0-9a-f]+\.\.[0-9a-f]+( 100644)?$)'; then
+            echo '::error::the relock patch changes a mode, a symlink, a gitlink or a path name'
             exit 1
           fi
           git apply --check "${PATCH}"
-          git apply --numstat "${PATCH}" | awk '{ print $3 }' > "${RUNNER_TEMP}/paths.txt"
+          # -z keeps the path whole (a space or tab in it must not hide the tail from the allowlist below).
+          git apply --numstat -z "${PATCH}" | tr '\0' '\n' | cut -f3- > "${RUNNER_TEMP}/paths.txt"
           test -s "${RUNNER_TEMP}/paths.txt"
           if grep -Evq '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+)$' "${RUNNER_TEMP}/paths.txt"; then
             echo '::error::the relock patch touches a path outside mise.lock and locks/:'
@@ -241,9 +249,10 @@ jobs:
             commit -q -m 'chore(deps): relock mise.lock and sidecars' -m "Relock-Of: ${HEAD_SHA}"
           sha="$(git rev-parse HEAD)"
           url="https://github.com/${GITHUB_REPOSITORY}.git"
+          # A plain push: the new commit descends from HEAD_SHA, so the push fails if the branch moved (no force).
           GH_TOKEN="${APP_TOKEN:-${GH_TOKEN}}" git -c core.hooksPath=/dev/null -c credential.helper= \
             -c 'credential.helper=!gh auth git-credential' \
-            push --force-with-lease="refs/heads/${BRANCH}:${HEAD_SHA}" "${url}" "HEAD:refs/heads/${BRANCH}"
+            push "${url}" "HEAD:refs/heads/${BRANCH}"
           echo "Pushed ${sha} to ${BRANCH}."
           if [[ -z "${APP_TOKEN}" ]]; then
             # A GITHUB_TOKEN push starts no workflow; run CI for the new commit explicitly.

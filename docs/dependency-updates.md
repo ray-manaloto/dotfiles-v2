@@ -236,5 +236,9 @@ until the upstream fix ships:
   deployment branches limited to `renovate/**`. The push then starts the `pull_request`
   checks. Without them the job pushes with `GITHUB_TOKEN`, which starts no workflow, and
   dispatches `ci.yml` for the new commit instead.
+- Threat model: a `push` run uses the workflow file from the pushed commit, so anyone who
+  can push a `renovate/*` branch can edit the workflow there and reach the environment's
+  App key. Keep the App to `contents: write`, off every ruleset bypass list and without a
+  protected-branch push right, so it grants writers nothing they do not already have.
 - Remove the workflow, the environment and the `gitIgnoredAuthors` entry once
   renovatebot/renovate#47884 ships.
