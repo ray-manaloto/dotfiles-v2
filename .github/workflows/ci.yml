@@ -55,7 +55,7 @@ jobs:
   lint-and-test:
     name: Lint, Gates, and Tests
     needs: [changes]
-    if: ${{ needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -129,7 +129,7 @@ jobs:
   bootstrap-convergence:
     name: Bootstrap Convergence
     needs: [changes]
-    if: ${{ needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:

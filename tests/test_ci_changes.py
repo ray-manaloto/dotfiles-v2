@@ -39,7 +39,7 @@ def test_empty_diff_fails_open():
 
 
 def test_unknown_event_fails_open(capsys):
-    assert ci.main(["--event", "merge_group", "--base", "abc"]) == 0
+    assert ci.main(["--event", "workflow_dispatch", "--base", "abc"]) == 0
     out = capsys.readouterr().out
     assert "docs_only=false" in out and "image=true" in out
 
@@ -110,3 +110,36 @@ def test_workflow_wires_the_gate():
     assert "tasks/py/ci_changes.py" in WORKFLOW
     for needle in ("needs.changes.outputs.docs_only", "needs.changes.outputs.image"):
         assert needle in WORKFLOW
+
+
+def test_checked_docs_still_gate():
+    assert ci.classify(["docs/decisions/decisions-log.md"])["docs_only"] is False
+    assert ci.classify(["docs/pr-shipping-protocol.md"])["docs_only"] is False
+    assert ci.classify(["unix/home/.config/mise/README.md"])["docs_only"] is False
+
+
+def test_rename_out_of_dockerfile_is_seen(tmp_path, monkeypatch):
+    import subprocess
+
+    def git(*a):
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "a@b.c")
+    git("config", "user.name", "t")
+    (tmp_path / "docker/ubuntu").mkdir(parents=True)
+    (tmp_path / "docker/ubuntu/Dockerfile").write_text("FROM x\n" * 20)
+    git("add", "-A")
+    git("commit", "-qm", "a")
+    git("mv", "docker/ubuntu/Dockerfile", "NOTES.md")
+    git("commit", "-qam", "b")
+    monkeypatch.chdir(tmp_path)
+    paths = ci.changed_paths("HEAD~1")
+    assert "docker/ubuntu/Dockerfile" in paths
+    assert ci.classify(paths)["docs_only"] is False
+
+
+def test_gate_job_requires_changes_and_accepts_skipped():
+    gate = WORKFLOW.split("image-build-gate:")[1]
+    assert "needs: [changes, image-build, compose-config]" in gate
+    assert '"${r}" == "skipped"' in gate

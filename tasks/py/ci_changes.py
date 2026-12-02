@@ -36,6 +36,19 @@ def is_docs(path: str) -> bool:
     return path.startswith("docs/") or path.endswith(".md")
 
 
+# Docs that checks and tests still read (decisions log, shipping protocol): CI keeps gating them.
+CHECKED_DOCS = ("docs/decisions/", "docs/pr-shipping-protocol.md")
+
+
+def is_light_docs(path: str) -> bool:
+    """Docs no hk/doctor/pytest check reads: safe to skip the heavy jobs for."""
+    return (
+        is_docs(path)
+        and not is_image_trigger(path)
+        and not path.startswith(CHECKED_DOCS)
+    )
+
+
 def is_image_trigger(path: str) -> bool:
     return any(
         path == t or (t.endswith("/") and path.startswith(t)) for t in IMAGE_TRIGGERS
@@ -50,7 +63,7 @@ def classify(paths: list) -> dict:
             "image": True,
             "reason": "empty diff, running everything",
         }
-    docs_only = all(is_docs(p) for p in paths)
+    docs_only = all(is_light_docs(p) for p in paths)
     image = (not docs_only) and any(is_image_trigger(p) for p in paths)
     return {
         "docs_only": docs_only,
@@ -61,7 +74,7 @@ def classify(paths: list) -> dict:
 
 def changed_paths(base: str) -> list:
     out = subprocess.run(
-        ["git", "diff", "--name-only", "-z", base, "HEAD"],
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
         check=True,
         capture_output=True,
         text=True,
