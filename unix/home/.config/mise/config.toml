@@ -114,7 +114,7 @@ starship = "1.27.0"
 syft = "1.57.2"
 tart = { version = "2.42.0", os = ["macos"] }
 tombi = "1.11.3"
-ty = "0.0.115"
+ty = "1.0.0"
 typos = "1.53.0"
 usage = { version = "7.5.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
 uv = "0.13.12"
