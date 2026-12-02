@@ -20,10 +20,28 @@ class Harness(Enum):
 
 
 class Decision(Enum):
+    """
+    keep: use the MCP server or plugin as declared. cli or skill: the CLI/SDK (through a skill) fits this harness better; informational, the MCP server stays allowed. deny: an explicit owner block, the only value that fails the check.
+    """
+
     KEEP = "keep"
     CLI = "cli"
     SKILL = "skill"
     DENY = "deny"
+
+
+class HarnessDecision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    harness: Harness
+    decision: Decision
+    """
+    keep: use the MCP server or plugin as declared. cli or skill: the CLI/SDK (through a skill) fits this harness better; informational, the MCP server stays allowed. deny: an explicit owner block, the only value that fails the check.
+    """
+    rationale: Annotated[StrictStr, Field(min_length=1)]
 
 
 class McpPolicyEntry(BaseModel):
@@ -34,17 +52,29 @@ class McpPolicyEntry(BaseModel):
     )
     name: Annotated[StrictStr, Field(min_length=1)]
     kind: Kind
-    harnesses: Annotated[list[Harness], Field(min_length=1)]
-    decision: Decision
-    reason: Annotated[StrictStr, Field(min_length=1)]
     replacement: Annotated[StrictStr | None, Field(min_length=1)]
+    """
+    The CLI, SDK or skill alternative, or null when there is none.
+    """
+    decisions: Annotated[list[HarnessDecision], Field(min_length=1)]
+    """
+    One decision per harness the entry applies to, each with the reason that choice fits that harness's native features.
+    """
 
 
 class McpPolicy(BaseModel):
+    """
+    Per-harness MCP-versus-CLI/SDK decisions under owner ruling D38. Only an explicit deny fails the mcp-policy check; keep, cli and skill record a preference and never block an MCP server.
+    """
+
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
         frozen=True,
     )
     field_schema: Annotated[StrictStr, Field(alias="$schema", min_length=1)]
+    rule: Annotated[StrictStr, Field(pattern="^D[0-9]+$")]
+    """
+    The decisions-log D-id of the ruling this policy implements; the mcp-rule-parity check keeps it equal to the rule text in AGENTS.md and the log.
+    """
     entries: Annotated[list[McpPolicyEntry], Field(min_length=1)]

@@ -3,12 +3,13 @@ name: exa-search
 description: >-
   Use when querying Exa semantic/deep web search (`POST /search`) or clean page
   extraction (`POST /contents`) directly via `curl` through scoped `fnox`
-  research proxy or `pc` gateway without MCP schema overhead (CLI/SDK preferred over the MCP).
+  research proxy or `pc` gateway (the shared research-tool path; MCP stays allowed per
+  the D38 MCP-versus-CLI rule).
 ---
 
 # Exa Search & Contents (`api.exa.ai`)
 
-Use `curl` against `https://api.exa.ai/search` and `https://api.exa.ai/contents` instead of `exa` MCP tools. Direct REST exposes `POST /answer`, `type: "deep"`, `includeDomains: ["github.com"]`, soft `"category"` hints, `snapshotAsOf`, and `outputSchema` without per-turn MCP schema bloat.
+Use `curl` against `https://api.exa.ai/search` and `https://api.exa.ai/contents` as the default on every harness (D38 records the per-harness choice in `mcp-policy.json`; an `exa` MCP server is allowed where it fits better). Direct REST exposes `POST /answer`, `type: "deep"`, `includeDomains: ["github.com"]`, soft `"category"` hints, `snapshotAsOf`, and `outputSchema`.
 
 ## Authentication & Transport
 

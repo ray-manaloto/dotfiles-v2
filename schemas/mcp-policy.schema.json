@@ -2,13 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dotfiles-v2.local/schemas/mcp-policy.schema.json",
   "title": "McpPolicy",
+  "description": "Per-harness MCP-versus-CLI/SDK decisions under owner ruling D38. Only an explicit deny fails the mcp-policy check; keep, cli and skill record a preference and never block an MCP server.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["$schema", "entries"],
+  "required": ["$schema", "rule", "entries"],
   "properties": {
     "$schema": {
       "type": "string",
       "minLength": 1
+    },
+    "rule": {
+      "description": "The decisions-log D-id of the ruling this policy implements; the mcp-rule-parity check keeps it equal to the rule text in AGENTS.md and the log.",
+      "type": "string",
+      "pattern": "^D[0-9]+$"
     },
     "entries": {
       "type": "array",
@@ -22,7 +28,7 @@
     "McpPolicyEntry": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "kind", "harnesses", "decision", "reason", "replacement"],
+      "required": ["name", "kind", "replacement", "decisions"],
       "properties": {
         "name": {
           "type": "string",
@@ -31,23 +37,35 @@
         "kind": {
           "enum": ["server", "plugin"]
         },
-        "harnesses": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": {
-            "enum": ["agy", "claude", "codex", "opencode", "zcode"]
-          }
-        },
-        "decision": {
-          "enum": ["keep", "cli", "skill", "deny"]
-        },
-        "reason": {
-          "type": "string",
+        "replacement": {
+          "description": "The CLI, SDK or skill alternative, or null when there is none.",
+          "type": ["string", "null"],
           "minLength": 1
         },
-        "replacement": {
-          "type": ["string", "null"],
+        "decisions": {
+          "description": "One decision per harness the entry applies to, each with the reason that choice fits that harness's native features.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/HarnessDecision"
+          }
+        }
+      }
+    },
+    "HarnessDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness", "decision", "rationale"],
+      "properties": {
+        "harness": {
+          "enum": ["agy", "claude", "codex", "opencode", "zcode"]
+        },
+        "decision": {
+          "description": "keep: use the MCP server or plugin as declared. cli or skill: the CLI/SDK (through a skill) fits this harness better; informational, the MCP server stays allowed. deny: an explicit owner block, the only value that fails the check.",
+          "enum": ["keep", "cli", "skill", "deny"]
+        },
+        "rationale": {
+          "type": "string",
           "minLength": 1
         }
       }

@@ -2041,27 +2041,45 @@ def test_reviewer_plugins_repo_scope_passes_on_real_tree(monkeypatch, tmp_path) 
     assert errs == [] and msg.startswith("DOTFILES_DOCTOR_SCOPE=repo:")
 
 
-@pytest.mark.parametrize(
-    ("server", "decision"),
-    [
-        ("openwiki", None),
-        ("other-docs", "unlisted"),
-        ("context7", "cli"),
-        ("openaiDeveloperDocs", "skill"),
-    ],
-)
-def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> None:
-    doc_mod = _load_task_module("doctor_checks")
-    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+def _mcp_policy_root(tmp_path: Path, extra=()) -> Path:
+    """Copy the real MCP policy inputs into tmp_path/repo; `extra` entries extend the policy."""
     root = Path(__file__).resolve().parents[1]
-    shutil.copytree(
-        root / "unix/home/.config/mise/assets",
-        tmp_path / "unix/home/.config/mise/assets",
-    )
-    opencode = tmp_path / "unix/home/.config/opencode"
+    repo = tmp_path / "repo"
+    assets = "unix/home/.config/mise/assets"
+    shutil.copytree(root / assets, repo / assets)
+    opencode = repo / "unix/home/.config/opencode"
     opencode.mkdir(parents=True)
     shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
-    codex = tmp_path / "unix/home/.config/mise/assets/codex/config-common.toml"
+    policy = repo / assets / "mcp-policy.json"
+    data = json.loads(policy.read_text(encoding="utf-8"))
+    data["entries"].extend(extra)
+    policy.write_text(json.dumps(data), encoding="utf-8")
+    # An explicit Claude deny must be mirrored into deniedMcpServers (the check requires it).
+    settings = repo / assets / "claude/settings-common.json"
+    common = json.loads(settings.read_text(encoding="utf-8"))
+    for entry in extra:
+        if entry["kind"] == "server" and any(
+            d["harness"] == "claude" and d["decision"] == "deny"
+            for d in entry["decisions"]
+        ):
+            common["deniedMcpServers"].append({"serverName": entry["name"]})
+    settings.write_text(json.dumps(common), encoding="utf-8")
+    return repo
+
+
+def _mcp_entry(name: str, kind: str, harness: str, decision: str) -> dict:
+    return {
+        "name": name,
+        "kind": kind,
+        "replacement": None,
+        "decisions": [
+            {"harness": harness, "decision": decision, "rationale": "test fixture"}
+        ],
+    }
+
+
+def _mcp_codex_server(repo: Path, server: str) -> str:
+    codex = repo / "unix/home/.config/mise/assets/codex/config-common.toml"
     private_value = "private-" + "transport-value"
     # config-common.toml already declares the (disabled) openaiDeveloperDocs table: drop it so the
     # appended table is the only declaration of `server` (a duplicate table is invalid TOML).
@@ -2074,14 +2092,65 @@ def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> 
         f'{base}\n[mcp_servers.{server}]\ncommand = "{private_value}"\n',
         encoding="utf-8",
     )
-    errors, message = doc_mod.check_mcp_policy(tmp_path)
-    assert private_value not in "\n".join(errors)
-    if decision is None:
-        assert errors == []
-        assert message.endswith(": MCP policy checked against managed configurations")
-    else:
-        assert len(errors) == 1
-        assert f"{server!r} has decision {decision}; fix with" in errors[0]
+    return private_value
+
+
+@pytest.mark.parametrize(
+    "server",
+    ["openwiki", "other-docs", "context7", "openaiDeveloperDocs"],
+    ids=["keep", "unlisted", "cli", "skill"],
+)
+def test_mcp_policy_never_blocks_keep_unlisted_cli_or_skill(
+    monkeypatch, tmp_path, server
+) -> None:
+    # D38: only an explicit deny fails; a preference or an unknown server never blocks MCP.
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    repo = _mcp_policy_root(tmp_path)
+    private_value = _mcp_codex_server(repo, server)
+    errors, message = doc_mod.check_mcp_policy(repo)
+    assert errors == []
+    assert private_value not in message
+    assert "MCP policy checked against managed configurations" in message
+
+
+def test_mcp_policy_fails_on_explicit_deny(monkeypatch, tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    repo = _mcp_policy_root(
+        tmp_path, [_mcp_entry("banned-docs", "server", "codex", "deny")]
+    )
+    private_value = _mcp_codex_server(repo, "banned-docs")
+    errors, _ = doc_mod.check_mcp_policy(repo)
+    assert len(errors) == 1
+    assert "codex server 'banned-docs' has decision deny; fix with" in errors[0]
+    assert private_value not in errors[0]
+
+
+def test_mcp_policy_rejects_stale_policy_shape(monkeypatch, tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    repo = _mcp_policy_root(tmp_path)
+    policy = repo / "unix/home/.config/mise/assets/mcp-policy.json"
+    data = json.loads(policy.read_text(encoding="utf-8"))
+    data["rule"] = "D4"
+    policy.write_text(json.dumps(data), encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(repo)
+    assert errors and "invalid policy" in errors[0]
+
+
+def test_mcp_policy_fails_when_claude_ai_connectors_enabled(
+    monkeypatch, tmp_path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    repo = _mcp_policy_root(tmp_path)
+    settings = repo / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["disableClaudeAiConnectors"] = False
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(repo)
+    assert len(errors) == 1 and "claude.ai connectors must stay off" in errors[0]
 
 
 def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
@@ -2166,12 +2235,23 @@ def test_mcp_policy_reports_live_cli_server_without_transport(
         json.dumps({"mcpServers": {"context7": {"url": "private-" + "endpoint"}}}),
         encoding="utf-8",
     )
-    root = Path(__file__).resolve().parents[1]
+    root = _mcp_policy_root(
+        tmp_path / "root", [_mcp_entry("deny-me", "server", "claude", "deny")]
+    )
+    # context7 is a cli preference: declared live, it is never an error.
     errors, _ = doc_mod.check_mcp_policy(root)
-    assert errors == [
-        "mcp-policy: ~/.claude.json: claude server 'context7' has decision cli; "
-        "fix with `claude mcp remove --scope user context7`"
-    ]
+    assert errors == []
+    (tmp_path / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"deny-me": {"url": "private-" + "endpoint"}}}),
+        encoding="utf-8",
+    )
+    errors, _ = doc_mod.check_mcp_policy(root)
+    assert any(
+        "claude server 'deny-me' has decision deny; fix with "
+        "`claude mcp remove --scope user deny-me`" in e
+        for e in errors
+    )
+    assert "private-endpoint" not in "\n".join(errors)
 
 
 def test_mcp_policy_checks_claude_project_servers(monkeypatch, tmp_path) -> None:
@@ -2187,6 +2267,7 @@ def test_mcp_policy_checks_claude_project_servers(monkeypatch, tmp_path) -> None
                     "private-project": {
                         "mcpServers": {
                             "github": {},
+                            "deny-me": {},
                             "disabled-project": {"disabled": True},
                         }
                     }
@@ -2195,10 +2276,17 @@ def test_mcp_policy_checks_claude_project_servers(monkeypatch, tmp_path) -> None
         ),
         encoding="utf-8",
     )
-    root = Path(__file__).resolve().parents[1]
+    root = _mcp_policy_root(
+        tmp_path / "root",
+        [
+            _mcp_entry("deny-me", "server", "claude", "deny"),
+            _mcp_entry("disabled-project", "server", "claude", "deny"),
+        ],
+    )
+    # github (cli preference) never fails and disabled servers are skipped: only deny-me does.
     errors, _ = doc_mod.check_mcp_policy(root)
     assert errors == [
-        "mcp-policy: ~/.claude.json: claude server 'github' has decision cli; "
+        "mcp-policy: ~/.claude.json: claude server 'deny-me' has decision deny; "
         "fix with `${EDITOR:-vi} ~/.claude.json`"
     ]
 
@@ -2246,11 +2334,22 @@ def test_mcp_policy_filters_live_plugins_using_installed_manifests(
         '[plugins."skills@market"]\nenabled = true\n[plugins."file@market"]\nenabled = true\n',
         encoding="utf-8",
     )
-    root = Path(__file__).resolve().parents[1]
+    root = _mcp_policy_root(
+        tmp_path / "root",
+        [
+            _mcp_entry("skills@market", "plugin", "claude", "deny"),
+            _mcp_entry("inline@market", "plugin", "claude", "deny"),
+            _mcp_entry("plugin:skills:server", "server", "claude", "deny"),
+            _mcp_entry("plugin:inline:server", "server", "claude", "deny"),
+            _mcp_entry("skills@market", "plugin", "codex", "deny"),
+            _mcp_entry("file@market", "plugin", "codex", "deny"),
+        ],
+    )
+    # Only plugins that really declare an MCP server count: the two skill-only ids are filtered.
     errors, _ = doc_mod.check_mcp_policy(root)
     assert len(errors) == 2
-    assert "claude plugin 'inline@market' has decision unlisted" in errors[0]
-    assert "codex plugin 'file@market' has decision unlisted" in errors[1]
+    assert "claude plugin 'inline@market' has decision deny" in errors[0]
+    assert "codex plugin 'file@market' has decision deny" in errors[1]
     assert "private-endpoint" not in "\n".join(errors)
 
 
@@ -2264,14 +2363,15 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     shutil.copytree(root / assets, tmp_path / assets)
     permissions = tmp_path / assets / "claude/settings-common.json"
     data = json.loads(permissions.read_text(encoding="utf-8"))
-    data["deniedMcpServers"].remove({"serverName": "github"})
+    # Only an explicit deny (claude-flow) needs a Claude deny; cli/skill preferences need none.
+    data["deniedMcpServers"].remove({"serverName": "claude-flow"})
     permissions.write_text(json.dumps(data), encoding="utf-8")
     opencode = tmp_path / "unix/home/.config/opencode/opencode.json"
     opencode.parent.mkdir(parents=True)
     opencode.write_text('{"mcp":{"repowise":{"type":"local"}}}', encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
     assert len(errors) == 2
-    assert "missing Claude deny for 'github'" in errors[0]
+    assert "missing Claude deny for 'claude-flow'" in errors[0]
     assert "use OpenCode v2 mcp.servers for MCP declarations" in errors[1]
 
 
@@ -5174,3 +5274,69 @@ def test_check_mise_lock_integrity_honors_os_arch_scopes(tmp_path: Path) -> None
     errs = doc_mod.check_mise_lock_integrity(tmp_path)
     assert any("platforms.macos-arm64" in e for e in errs)
     assert not any("platforms.linux-x64" in e for e in errs)
+
+
+def _mcp_parity_repo(tmp_path: Path) -> Path:
+    """A throwaway git repo holding only the files the mcp-rule-parity check reads."""
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "repo"
+    for rel in (
+        "unix/home/.agents/AGENTS.md",
+        "unix/home/.config/mise/assets/mcp-policy.json",
+        "schemas/mcp-policy.schema.json",
+        "docs/decisions/decisions-log.md",
+        "docs/decisions/owner-directives.md",
+    ):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / rel, repo / rel)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    return repo
+
+
+def test_mcp_rule_parity_passes_then_catches_each_drift(tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _mcp_parity_repo(tmp_path)
+    assert doc_mod.check_mcp_rule_parity(repo)[0] == []
+
+    agents = repo / "unix/home/.agents/AGENTS.md"
+    good = agents.read_text(encoding="utf-8")
+    # The rule text loses the "only an explicit deny fails" clause.
+    agents.write_text(good.replace("fails only on an explicit `deny`", "fails"))
+    assert any("lacks" in e for e in doc_mod.check_mcp_rule_parity(repo)[0])
+    # A blanket ban comes back in a tracked doc.
+    agents.write_text(good + "\nThe Context7 MCP servers are denied by policy.\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    errs = doc_mod.check_mcp_rule_parity(repo)[0]
+    assert any("retired blanket MCP ban" in e for e in errs)
+    agents.write_text(good)
+
+    policy = repo / "unix/home/.config/mise/assets/mcp-policy.json"
+    data = json.loads(policy.read_text(encoding="utf-8"))
+    data["rule"] = "D4"
+    policy.write_text(json.dumps(data), encoding="utf-8")
+    assert any("rule is 'D4'" in e for e in doc_mod.check_mcp_rule_parity(repo)[0])
+    policy.write_text("[]", encoding="utf-8")
+    assert any(
+        "policy is not a JSON object" in e
+        for e in doc_mod.check_mcp_rule_parity(repo)[0]
+    )
+    data["rule"] = "D38"
+    policy.write_text(json.dumps(data), encoding="utf-8")
+
+    log = repo / "docs/decisions/decisions-log.md"
+    text = log.read_text(encoding="utf-8")
+    log.write_text(
+        text.replace("| D4 | 2026-11-25 | superseded |", "| D4 | 2026-11-25 | active |")
+    )
+    assert any(
+        "D4 must be superseded" in e for e in doc_mod.check_mcp_rule_parity(repo)[0]
+    )
+    log.write_text(text.replace("i dont wnat to block mcp service otherwise", "x"))
+    assert any("owner quote lacks" in e for e in doc_mod.check_mcp_rule_parity(repo)[0])
+
+
+def test_mcp_rule_parity_passes_on_the_real_tree() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    errors, message = doc_mod.check_mcp_rule_parity(Path(__file__).resolve().parents[1])
+    assert errors == [] and "D38" in message
