@@ -518,3 +518,11 @@ def test_diff_adds_links_chunks_large_path_lists(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     many = [f"NOTE_{i:03d}.md" for i in range(250)] + ["ROADMAP.md"]
     assert ci.classify(many, base="HEAD~1")["docs_only"] is False
+
+
+def test_push_runs_never_cancel_each_other():
+    """A skipped docs-only push must not supersede an unverified code push."""
+    wf = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    block = wf.split("concurrency:", 1)[1].split("\ndefaults:", 1)[0]
+    assert "github.event_name == 'push' && github.sha" in block
+    assert "cancel-in-progress: ${{ github.event_name != 'push' }}" in block

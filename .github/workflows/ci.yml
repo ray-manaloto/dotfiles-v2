@@ -18,8 +18,10 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A push to main never cancels or replaces another push: the path gate classifies each push
+  # alone, so a skipped docs-only run must not supersede an unverified code push.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 defaults:
   run:
