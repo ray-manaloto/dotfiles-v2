@@ -248,8 +248,17 @@ ensure_project_checkout() {
 	"${dcmd[@]}" exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${name}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /project)" = dev ] || /usr/bin/chown dev:dev /project' </dev/null
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /project "${name}" /bin/bash -euo pipefail -c '
-		if [ -d /project/.git ]; then
-			echo "container:up: /project already holds a checkout; left as is" >&2
+		if [ -e /project/.git ]; then
+			# The guest token is leased for one repository: /project must be that repository, so a
+			# checkout bound elsewhere is never used with it.
+			top="$(git -C /project rev-parse --show-toplevel 2>/dev/null || true)"
+			url="$(git -C /project remote get-url origin 2>/dev/null || true)"
+			url="$(printf "%s" "${url%.git}" | tr "[:upper:]" "[:lower:]")"
+			if [ "${top}" != /project ] || [ "${url}" != "https://github.com/$1" ]; then
+				echo "container:up: /project is not a checkout of https://github.com/$1 (top-level ${top:-none}); fix or move it inside the guest" >&2
+				exit 1
+			fi
+			echo "container:up: /project already holds a checkout of $1; left as is" >&2
 		elif [ -n "$(ls -A /project)" ]; then
 			echo "container:up: /project is not empty and not a git checkout; refusing to clone over it" >&2
 			exit 1
@@ -326,7 +335,8 @@ sync_project_workspace() {
 					exit 1
 				fi
 			fi
-			g -C /workspace fetch -q origin "$2"
+			# Fetch from the expected repository, never from whatever origin the guest configured.
+			g -C /workspace fetch -q "$1" "$2"
 			target="${3:-$(g -C /workspace rev-parse FETCH_HEAD)}"
 			# checkout -B would move the branch: refuse when HEAD or the branch holds commits the target
 			# lacks (they would survive only in the reflog).

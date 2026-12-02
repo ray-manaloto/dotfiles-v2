@@ -50,7 +50,8 @@ cpp-core)
 		exit 1
 	fi
 	name="proj-${project#*/}"
-	proj_cd='proj_dir=/project; [ -d "${proj_dir}/.git" ] || { printf "%s\n" "tasks/container/shell: missing project checkout /project" >&2; exit 1; }; cd "${proj_dir}"'
+	# Enter only a checkout of this repository (its token is leased for no other).
+	proj_cd="$(printf 'proj_dir=/project; u="$(git -C "${proj_dir}" remote get-url origin 2>/dev/null | tr "[:upper:]" "[:lower:]")"; [ "$(git -C "${proj_dir}" rev-parse --show-toplevel 2>/dev/null)" = /project ] && [ "${u%%.git}" = https://github.com/%s ] || { printf "%%s\\n" "tasks/container/shell: /project is not a checkout of https://github.com/%s" >&2; exit 1; }; cd "${proj_dir}"' "${project}" "${project}")"
 	# Enter only the guest container:up made for this project, by the ID whose label was checked.
 	ids="$("${dcmd[@]}" container ls --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')" || {
 		echo "could not list containers for ${name}" >&2
