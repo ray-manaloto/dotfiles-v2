@@ -57,7 +57,9 @@ Before enabling routing for a newly qualified workflow SHA:
    the sum of per-slot memory limits in `/etc/gha-runner/runner.json` against
    the 32 GiB ceiling, including the new slot and every service declared
    running in `unix/home/.config/mise/config.pc.toml`. Before applying, reduce
-   the configured per-slot limits to fit. To retire a slot, set its desired
+   the configured per-slot limits to fit. The `runner-memory-budget` check in
+   `pc:doctor` fails while the enabled or active slots' limits exceed 32 GiB.
+   To retire a slot, set its desired
    state to stopped and disabled in the managed configuration, drain its work
    and stop it before the guarded apply. The apply restores slots that were
    active at the start of its drain.

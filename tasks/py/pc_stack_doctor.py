@@ -33,6 +33,9 @@ FENCE = {
         "-A INPUT -i br-gha ! -p ipv6-icmp -m conntrack --ctstate NEW -j DROP",
     ),
 }
+RUNNER_CONFIG = "/etc/gha-runner/runner.json"
+# Keep equal to MemoryMax in assets/pc/ghajobs.slice.
+RUNNER_MEMORY_BUDGET = 32 * 1024**3
 # Match the names in config.pc.toml. Keep an independent baseline so removing
 # a declaration itself still fails the doctor.
 PC_BOOTSTRAP_REQUIRED = {
@@ -466,6 +469,42 @@ def fence_drops() -> str:
     return "each of the 3 fence drops is present once"
 
 
+def memory_bytes(value: str) -> int:
+    match = re.fullmatch(r"([1-9][0-9]*)([bkmg]?)", value.lower())
+    if match is None:
+        raise ValueError(f"unparsable slot memory limit {value!r}")
+    return (
+        int(match[1]) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[match[2]]
+    )
+
+
+def runner_memory_budget() -> str:
+    config = json.loads(run("sudo", "-n", "cat", RUNNER_CONFIG).stdout)
+    default = config.get("defaults", {}).get("memory")
+    total, names = 0, []
+    for slot, settings in config["slots"].items():
+        unit = f"gha-slot@{slot}.service"
+        # Enabled units return at boot and active ones hold memory now.
+        if not any(
+            run("systemctl", state, "--quiet", unit, accepted=(0, 1, 3, 4)).returncode
+            == 0
+            for state in ("is-enabled", "is-active")
+        ):
+            continue
+        limit = settings.get("memory", default)
+        if limit is None:
+            raise ValueError(f"slot {slot} has no memory limit")
+        total += memory_bytes(str(limit))
+        names.append(slot)
+    if total > RUNNER_MEMORY_BUDGET:
+        raise ValueError(
+            f"enabled or active slots ({', '.join(names)}) allow {total / 1024**3:.0f} GiB "
+            f"against the {RUNNER_MEMORY_BUDGET // 1024**3} GiB ghajobs.slice; lower "
+            "their limits or retire slots before routing more work"
+        )
+    return f"{len(names)} enabled or active slots fit the {RUNNER_MEMORY_BUDGET // 1024**3} GiB budget"
+
+
 def apt_cache_route() -> str:
     destination = run(
         "docker",
@@ -532,6 +571,7 @@ def main() -> int:
         ("nvme-media-errors", nvme_media_errors),
         ("pending-updates", pending_updates),
         ("fence-drops", fence_drops),
+        ("runner-memory-budget", runner_memory_budget),
         ("apt-cache-route", apt_cache_route),
     )
     ok = True

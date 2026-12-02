@@ -739,3 +739,36 @@ def test_disk_health_conf_ignores_junk_lines_and_last_key_wins(
         "NVME_MEDIA_ERRORS_BASELINE": 7,
         "SCRUTINY_PORT": 9090,
     }
+
+
+@pytest.mark.parametrize(
+    ("limits", "enabled", "fits"),
+    [
+        ({"a": "20g", "b": "8g"}, {"a", "b"}, True),
+        ({"a": "20g", "b": "14g"}, {"a", "b"}, False),
+        ({"a": "20g", "b": "14g"}, {"a"}, True),
+        ({"a": "32g", "b": "512m"}, {"a", "b"}, False),
+    ],
+)
+def test_doctor_runner_memory_budget_counts_only_declared_slots(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    limits: dict[str, str],
+    enabled: set[str],
+    fits: bool,
+) -> None:
+    config = {"defaults": {}, "slots": {k: {"memory": v} for k, v in limits.items()}}
+
+    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        if args[0] == "sudo":
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(config))
+        slot = args[3].removeprefix("gha-slot@").removesuffix(".service")
+        code = 0 if args[1] == "is-enabled" and slot in enabled else 1
+        return subprocess.CompletedProcess(args, code, stdout="")
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    if fits:
+        assert "fit the 32 GiB budget" in pc_stack_doctor.runner_memory_budget()
+    else:
+        with pytest.raises(ValueError, match=r"against the 32 GiB ghajobs\.slice"):
+            pc_stack_doctor.runner_memory_budget()
