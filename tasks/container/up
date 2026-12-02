@@ -203,11 +203,11 @@ snapshot_container() {
 	container_id="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${container_ids}")" || return 1
 	cuda="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.cuda"}}' "${container_id}")" || return 1
 	running="$("${dcmd[@]}" container inspect --format '{{.State.Running}}' "${container_id}")" || return 1
-	[[ -n ${container_id} && (${cuda} == true || ${cuda} == false || ${cuda} == '<no value>') && (${running} == true || ${running} == false) ]] || {
+	[[ -n ${container_id} && (${cuda} == true || ${cuda} == false || ${cuda} == '<no value>' || -z ${cuda}) && (${running} == true || ${running} == false) ]] || {
 		echo "container:up: could not capture the current ${name} container state" >&2
 		return 1
 	}
-	[[ ${cuda} != '<no value>' ]] || cuda=false
+	[[ ${cuda} == true ]] || cuda=false
 	printf '%s|%s|%s' "${container_id}" "${cuda}" "${running}"
 }
 

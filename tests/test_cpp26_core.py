@@ -189,6 +189,7 @@ def test_container_up_flags_and_recreate_without_privileged() -> None:
         ("", {}, False),
         ("true", {}, True),
         ("false", {}, False),
+        ("empty", {}, False),
         ("", {"usage_cuda": "true"}, True),
         ("true", {"usage_no_cuda": "true"}, False),
     ],
@@ -206,7 +207,7 @@ case "$1 $2" in
   'container inspect')
     case "$*" in
       *'{{.Id}}'*) printf 'abc123\\n' ;;
-      *io.dotfiles-v2.cuda*) printf '%s\\n' "$SELECTED_CONTAINER" ;;
+      *io.dotfiles-v2.cuda*) [ "$SELECTED_CONTAINER" = empty ] || printf '%s\\n' "$SELECTED_CONTAINER" ;;
       *State.Running*) printf 'true\\n' ;;
     esac ;;
   'buildx build') exit 1 ;;

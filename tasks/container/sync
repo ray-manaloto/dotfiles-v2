@@ -143,7 +143,11 @@ sync_clients() {
 sync_pc() {
 	local head_sha
 	head_sha="$(printf '%s\n' "$(declare -f checkout_workspace)" 'checkout_workspace "$@"' |
-		ssh -o BatchMode=yes "${host}" "bash -se -- '${ref}' '${sha}' '${policy_blob}'")"
+		ssh -o BatchMode=yes "${host}" "bash -se -- '${ref}' '${sha}' '${policy_blob}'" | tail -n1)"
+	[[ ${head_sha} =~ ^[0-9a-f]{40}$ ]] || {
+		echo "container:sync: could not determine the checked-out revision" >&2
+		exit 1
+	}
 	bootstrap_phase2 "${head_sha}" env "DOCKER_HOST=ssh://${host}" docker
 	sync_clients pc
 }
@@ -156,6 +160,10 @@ sync_mac() {
 	fi
 
 	head_sha="$(checkout_workspace "${ref}" "${sha}" "${policy_blob}")"
+	[[ ${head_sha} =~ ^[0-9a-f]{40}$ ]] || {
+		echo "container:sync: could not determine the checked-out revision" >&2
+		exit 1
+	}
 	bootstrap_phase2 "${head_sha}" env -u DOCKER_HOST docker --context desktop-linux
 	sync_clients mac
 }
