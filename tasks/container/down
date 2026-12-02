@@ -9,34 +9,41 @@ set -euo pipefail
 # job removes or recreates containers. The dotfiles-v2 container is never a target.
 host="${usage_host:-pc}"
 project="${usage_project:?}"
-if [[ ! ${project} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
-	echo "container:down: --project must be owner/repo, got '${project}'" >&2
+# Same rule as container:up: proj-<lowercase repo> is one-to-one with ray-manaloto/<repo>.
+if [[ ! ${project} =~ ^ray-manaloto/[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+	echo "container:down: --project must be ray-manaloto/<repo> (letters, digits, '-'), got '${project}'" >&2
 	exit 1
 fi
-name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')"
-name="${name%-}"
-if [[ ! ${name} =~ ^proj-[a-z0-9][a-z0-9-]*$ ]]; then
-	echo "container:down: cannot derive a project guest name from '${project}'" >&2
-	exit 1
-fi
+name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]')"
 if [[ ${usage_yes:-false} != true ]]; then
 	echo "container:down: would remove ${name} on ${host}$([[ ${usage_volumes:-false} == true ]] && printf ' with its volumes and host checkout'); pass --yes" >&2
 	exit 1
 fi
 dcmd=(env "DOCKER_HOST=ssh://${host}" docker)
 
-# Only a container this task's counterpart made: the label names the same repository.
-label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${name}" 2>/dev/null || true)"
-if [[ -n ${label} && ${label} != "<no value>" ]]; then
-	if [[ ${label} != "${project}" ]]; then
+# A Docker error must never read as "no container": `ls` fails when the daemon is unreachable and prints
+# nothing only when the container is really absent.
+if ! ids="$("${dcmd[@]}" container ls --all --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')"; then
+	echo "container:down: could not list containers on ${host}; nothing changed" >&2
+	exit 1
+fi
+if [[ -n ${ids} ]]; then
+	# Only a container this task's counterpart made: the label names the same repository (GitHub
+	# names ignore case).
+	label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${name}")" || {
+		echo "container:down: could not inspect ${name}; nothing changed" >&2
+		exit 1
+	}
+	if [[ -z ${label} || ${label} == "<no value>" ]]; then
+		echo "container:down: ${name} has no io.dotfiles-v2.project label; refusing" >&2
+		exit 1
+	fi
+	if [[ "$(printf '%s' "${label}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')" ]]; then
 		echo "container:down: ${name} belongs to ${label}, not ${project}; refusing" >&2
 		exit 1
 	fi
 	"${dcmd[@]}" rm -f "${name}" >/dev/null
 	echo "container:down: removed container ${name}"
-elif "${dcmd[@]}" container inspect "${name}" >/dev/null 2>&1; then
-	echo "container:down: ${name} exists but has no io.dotfiles-v2.project label; refusing" >&2
-	exit 1
 else
 	echo "container:down: no container ${name}"
 fi

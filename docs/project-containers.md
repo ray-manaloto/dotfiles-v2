@@ -6,8 +6,10 @@ repository. The dotfiles-v2 container itself is unchanged by this.
 
 ## What a project guest is
 
-`mise run container:up --project owner/repo` (pc only) builds the same image as the dotfiles-v2
-container and starts a separate guest named `proj-<repo>` (lowercase, `.` and `_` become `-`):
+`mise run container:up --project ray-manaloto/<repo>` (pc only) builds the same image as the dotfiles-v2
+container and starts a separate guest named `proj-<repo>` (lowercased). The owner must be `ray-manaloto`,
+because every lease mints from that one App installation, and `<repo>` may hold only letters, digits and
+`-`, so no two repositories can map to the same guest, volumes or Tailscale name:
 
 | Piece | Project guest | dotfiles-v2 container |
 |---|---|---|

@@ -25,8 +25,12 @@ slug_repo="ray-manaloto/dotfiles-v2"
 project="${usage_project:-}"
 project_repo=""
 if [[ -n ${project} ]]; then
-	if [[ ! ${project} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
-		echo "container:up: --project must be owner/repo, got '${project}'" >&2
+	# The owner must be ray-manaloto: every [leases.gh-<repo>] mints from that one App installation, so
+	# another owner's repository of the same name would get a token for ours. Repository names are limited
+	# to letters, digits and '-', so proj-<lowercase repo> is one-to-one (GitHub names ignore case) and
+	# two projects can never share a container, volumes, registration or Tailscale name.
+	if [[ ! ${project} =~ ^ray-manaloto/[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+		echo "container:up: --project must be ray-manaloto/<repo> with only letters, digits and '-' in <repo>, got '${project}'" >&2
 		exit 1
 	fi
 	if [[ ${target} != pc ]]; then
@@ -38,11 +42,9 @@ if [[ -n ${project} ]]; then
 		exit 1
 	fi
 	project_repo="${project}"
-	# Container, volume and Tailscale names: lowercase DNS-label characters only.
-	name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')"
-	name="${name%-}"
-	if [[ ! ${name} =~ ^proj-[a-z0-9][a-z0-9-]*$ || ${#name} -gt 60 ]]; then
-		echo "container:up: cannot derive a container name from '${project}' (got '${name}')" >&2
+	name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]')"
+	if [[ ${#name} -gt 55 ]]; then
+		echo "container:up: repository name too long for a Tailscale name: '${project}'" >&2
 		exit 1
 	fi
 	slug_repo="${project}"
@@ -237,7 +239,7 @@ ensure_project_checkout() {
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /project "${name}" /bin/bash -euo pipefail -c '
 		if [ -d /project/.git ]; then
-			printf "container:up: /project already holds %s; left as is\n" "$(git -C /project config --get remote.origin.url || echo "a checkout")" >&2
+			echo "container:up: /project already holds a checkout; left as is" >&2
 		elif [ -n "$(ls -A /project)" ]; then
 			echo "container:up: /project is not empty and not a git checkout; refusing to clone over it" >&2
 			exit 1

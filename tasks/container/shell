@@ -43,12 +43,12 @@ cpp-core)
 */*)
 	# A project guest from `container:up --project owner/repo` (docs/project-containers.md): its own
 	# container, with the project checkout at /project.
-	if [[ ${target} != pc || ! ${project} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
-		echo "project guests run on pc and take owner/repo, got '${project}' (--target ${target})" >&2
+	# Same rule as container:up: proj-<lowercase repo> is one-to-one with ray-manaloto/<repo>.
+	if [[ ${target} != pc || ! ${project} =~ ^ray-manaloto/[A-Za-z0-9][A-Za-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
+		echo "project guests run on pc and take ray-manaloto/<repo> (not dotfiles-v2: use -p dotfiles-v2), got '${project}' (--target ${target})" >&2
 		exit 1
 	fi
-	name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')"
-	name="${name%-}"
+	name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]')"
 	proj_cd='proj_dir=/project; [ -d "${proj_dir}/.git" ] || { printf "%s\n" "tasks/container/shell: missing project checkout /project" >&2; exit 1; }; cd "${proj_dir}"'
 	;;
 *)

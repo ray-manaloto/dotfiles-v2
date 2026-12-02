@@ -55,21 +55,21 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
 ) -> None:
     env, log = _harness(tmp_path)
     ssh_log = _with_ssh_log(env, tmp_path)
-    result = _run_up(env, target="pc", project="ray-manaloto/Cpp_Core.x")
+    result = _run_up(env, target="pc", project="ray-manaloto/Cpp-Core")
 
     # The docker stub stops at `run -d`, before any state changes.
     assert result.returncode != 0
     pc = [args for host, args in _records(log) if host == "ssh://pc"]
     build = next(args for args in pc if "buildx build" in args)
     launch = next(args for args in pc if "run -d" in args)
-    name = "proj-cpp-core-x"
-    assert "-t dotfiles-v2:proj-cpp-core-x " in build
+    name = "proj-cpp-core"
+    assert "-t dotfiles-v2:proj-cpp-core " in build
     assert f"--name {name} " in launch
     assert f"--hostname {name}-pc " in launch
     assert "-e container=docker" in launch
     assert "--privileged" not in launch
     assert f"-v {name}-project:/project" in launch
-    assert "--label io.dotfiles-v2.project=ray-manaloto/Cpp_Core.x" in launch
+    assert "--label io.dotfiles-v2.project=ray-manaloto/Cpp-Core" in launch
     for vol, dst in (
         ("claude", "/home/dev/.claude"),
         ("codex", "/home/dev/.codex"),
@@ -80,7 +80,7 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert f"-v /tmp/pc-home/dev/containers/{name}:/workspace" in launch
     assert "dotfiles-v2-" not in launch.replace("dotfiles-v2:", "")
     ssh_calls = ssh_log.read_text(encoding="utf-8")
-    assert f"agents:register '{name}' 'ray-manaloto/Cpp_Core.x'" in ssh_calls
+    assert f"agents:register '{name}' 'ray-manaloto/Cpp-Core'" in ssh_calls
     assert "dotfiles-v2/.git" not in ssh_calls
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
     assert (state / f"buildx-{name}.metadata.json").is_file()
@@ -111,11 +111,28 @@ def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("usage", "message"),
     [
-        ({"target": "mac", "project": "o/r"}, "pc only"),
-        ({"target": "all", "project": "o/r"}, "pc only"),
-        ({"target": "pc", "project": "not-a-slug"}, "must be owner/repo"),
-        ({"target": "pc", "project": "o/r;x"}, "must be owner/repo"),
-        ({"target": "pc", "project": "o/..."}, "cannot derive"),
+        ({"target": "mac", "project": "ray-manaloto/r"}, "pc only"),
+        ({"target": "all", "project": "ray-manaloto/r"}, "pc only"),
+        ({"target": "pc", "project": "not-a-slug"}, "must be ray-manaloto/<repo>"),
+        (
+            {"target": "pc", "project": "ray-manaloto/r;x"},
+            "must be ray-manaloto/<repo>",
+        ),
+        # The lease would mint a token for ray-manaloto/cpp-core: other owners are refused.
+        (
+            {"target": "pc", "project": "someone-else/cpp-core"},
+            "must be ray-manaloto/<repo>",
+        ),
+        # foo_bar and foo.bar would share proj-foo-bar with foo-bar.
+        (
+            {"target": "pc", "project": "ray-manaloto/foo_bar"},
+            "must be ray-manaloto/<repo>",
+        ),
+        (
+            {"target": "pc", "project": "ray-manaloto/foo.bar"},
+            "must be ray-manaloto/<repo>",
+        ),
+        ({"target": "pc", "project": "ray-manaloto/" + "x" * 60}, "too long"),
         (
             {"target": "pc", "project": "ray-manaloto/dotfiles-v2"},
             "is the dotfiles-v2 container",
@@ -142,7 +159,7 @@ def test_container_down_refuses_without_yes_and_never_targets_dotfiles_v2(
     _write_executable(tmp_path / "ssh", "#!/bin/sh\necho ssh-called >&2\nexit 9\n")
     no_yes = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
-        env={**base, "usage_project": "o/r"},
+        env={**base, "usage_project": "ray-manaloto/r"},
         text=True,
         capture_output=True,
         check=False,
@@ -165,15 +182,15 @@ def test_container_down_refuses_an_unlabelled_or_foreign_container(
     tmp_path: Path,
 ) -> None:
     for label, expect in (
-        ("", "no io.dotfiles-v2.project label"),
-        ("o/other", "belongs to o/other"),
+        ("", "has no io.dotfiles-v2.project label"),
+        ("ray-manaloto/other", "belongs to ray-manaloto/other"),
     ):
         _write_executable(
             tmp_path / "docker",
             f"""#!/bin/sh
 case "$*" in
+  *'container ls'*) printf 'abc123\\n' ;;
   *'container inspect --format'*) printf '%s\\n' '{label or "<no value>"}' ;;
-  *'container inspect'*) exit 0 ;;
   *) echo docker-mutated >&2; exit 9 ;;
 esac
 """,
@@ -184,7 +201,7 @@ esac
             env={
                 **os.environ,
                 "PATH": f"{tmp_path}:{os.defpath}",
-                "usage_project": "o/r",
+                "usage_project": "ray-manaloto/r",
                 "usage_yes": "true",
             },
             text=True,
@@ -274,3 +291,63 @@ def test_gh_wrapper_fails_cleanly_when_no_real_gh(tmp_path: Path) -> None:
     )
     assert res.returncode == 127
     assert "no gh found" in res.stderr
+
+
+def test_container_down_aborts_when_docker_cannot_answer(tmp_path: Path) -> None:
+    """A Docker error is not "no container": nothing is unregistered or deleted."""
+    _write_executable(
+        tmp_path / "docker",
+        "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n",
+    )
+    _write_executable(tmp_path / "ssh", "#!/bin/sh\necho ssh-called >&2\nexit 9\n")
+    res = subprocess.run(
+        ["/bin/bash", str(CONTAINER_DOWN)],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "usage_project": "ray-manaloto/r",
+            "usage_yes": "true",
+            "usage_volumes": "true",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert "nothing changed" in res.stderr
+    assert "ssh-called" not in res.stderr
+
+
+def test_env_sh_moves_the_wrapper_ahead_of_shims_again(tmp_path: Path) -> None:
+    """A nested VM shell re-runs vm-env.sh, which puts the shims first; env.sh must win again."""
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "gh-token").write_text(FAKE_TOKEN, encoding="utf-8")
+    wrapper = tmp_path / ".config/agent-secrets/bin"
+    wrapper.mkdir(parents=True)
+    (wrapper / "gh").write_bytes(GH_WRAPPER.read_bytes())
+    (wrapper / "gh").chmod(0o755)
+    env_sh = REPO_ROOT / "unix/home/.config/agent-secrets/env.sh"
+    # env.sh scans fixed folders; point the first one at the fixture by rewriting a copy.
+    text = env_sh.read_text(encoding="utf-8").replace(
+        "for _as_dir in /run/agent-secrets",
+        f"for _as_dir in {secrets} /run/agent-secrets",
+        1,
+    )
+    copy = tmp_path / "env.sh"
+    copy.write_text(text, encoding="utf-8")
+    shims = "/opt/mise/shims"
+    res = subprocess.run(
+        ["/bin/sh", "-c", f'. "{copy}"; printf %s "$PATH"'],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{shims}:{wrapper}:/usr/bin:/bin:{wrapper}",
+        },
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    parts = res.stdout.split(":")
+    assert parts[0] == str(wrapper)
+    assert parts.count(str(wrapper)) == 1
+    assert parts[1:] == [shims, "/usr/bin", "/bin"]
