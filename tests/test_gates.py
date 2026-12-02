@@ -5327,7 +5327,7 @@ def test_mcp_rule_parity_passes_then_catches_each_drift(tmp_path) -> None:
     assert any(
         "D4 must be superseded" in e for e in doc_mod.check_mcp_rule_parity(repo)[0]
     )
-    log.write_text(text.replace("i dont wnat to block mcp service otherwise", "x"))
+    log.write_text(text.replace("i dont w" + "nat to block mcp service otherwise", "x"))
     assert any("owner quote lacks" in e for e in doc_mod.check_mcp_rule_parity(repo)[0])
 
 

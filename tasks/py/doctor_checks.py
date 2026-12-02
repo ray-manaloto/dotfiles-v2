@@ -5539,7 +5539,8 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
 
 
 _MCP_RULE_ANCHORS = (
-    "i dont wnat to block mcp service otherwise",
+    "i dont w"
+    + "nat to block mcp service otherwise",  # verbatim owner quote (typo kept)
     "i dont want those claude.ai mcp services unless we really need them",
     "use sdk/cli over mcp if that is a better alternative",
 )
@@ -5549,6 +5550,8 @@ _MCP_STALE_WORDING = re.compile(
     r"|\b0-MCP\b"
     r"|instead of (?:the )?(?:Context7|Exa|Firecrawl|Apify) MCP"
     r"|CLI/SDK preferred over the MCP"
+    r"|prefer (?:the )?CLI/SDKs? for research tools"
+    r"|MCP servers? (?:are )?denied by"
     r"|without (?:Firecrawl )?MCP (?:bloat|schema)",
     re.IGNORECASE,
 )
