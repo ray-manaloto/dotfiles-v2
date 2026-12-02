@@ -9,8 +9,8 @@
 #
 # Two workflows, so branch code never runs next to a credential and the credential never loads from a branch:
 #   renovate-relock.yml          (this file, runs from the pushed branch, contents: read, no secrets) installs uv, runs the
-#                                isolated `mise lock --global` that the doctor check mise-lock-fresh also runs, and
-#                                uploads a patch of the lock files only.
+#                                isolated `mise lock --global` (base, then once per env) that the doctor check
+#                                mise-lock-fresh also runs, and uploads a patch of the lock files only.
 #   renovate-relock-publish.yml  (workflow_run, always loaded from the default branch, environment renovate-relock)
 #                                applies that patch through a path allowlist and pushes it. It runs no branch code and
 #                                cannot be edited from a branch, so a writer cannot reach the App key by pushing a
@@ -41,7 +41,7 @@ defaults:
 
 jobs:
   relock:
-    name: Relock mise.lock and sidecars
+    name: Relock mise.lock, env locks and sidecars
     # 29139614 is the id of renovate[bot]. A branch can edit this check, so it only saves compute; publish re-checks it.
     if: ${{ github.event.sender.id == 29139614 && !github.event.deleted }}
     runs-on: ubuntu-24.04
@@ -105,27 +105,40 @@ jobs:
           set -euo pipefail
           cfg="${GITHUB_WORKSPACE}/unix/home/.config/mise"
           scratch="$(mktemp -d)"
-          mkdir -p "${scratch}"/{home,data,cache,state}
-          uv --version
+          mkdir -p "${scratch}"/{home/.config,data,cache,state}
+          # mise treats a directory as the global config, and writes the env locks (mise.<env>.lock) beside mise.lock, only
+          # at ~/.config/mise; MISE_CONFIG_DIR or MISE_GLOBAL_CONFIG_FILE pointing at it relocks mise.lock alone. Link it
+          # into the empty HOME the way the hosts do, so the lock files land in the workspace.
+          ln -s "${cfg}" "${scratch}/home/.config/mise"
           # Same environment the mise-lock-fresh doctor check uses: empty HOME and data dirs, nothing installed.
-          env \
-            HOME="${scratch}/home" \
-            XDG_CONFIG_HOME="${scratch}/home/.config" \
-            XDG_DATA_HOME="${scratch}/home/.local/share" \
-            XDG_CACHE_HOME="${scratch}/home/.cache" \
-            XDG_STATE_HOME="${scratch}/home/.local/state" \
-            MISE_DATA_DIR="${scratch}/data" \
-            MISE_CACHE_DIR="${scratch}/cache" \
-            MISE_STATE_DIR="${scratch}/state" \
-            MISE_CONFIG_DIR="${cfg}" \
-            MISE_GLOBAL_CONFIG_FILE="${cfg}/config.toml" \
-            MISE_TRUSTED_CONFIG_PATHS="${cfg}" \
-            MISE_YES=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 \
-            mise -C "${cfg}" lock --global
+          relock() {
+            env \
+              HOME="${scratch}/home" \
+              XDG_CONFIG_HOME="${scratch}/home/.config" \
+              XDG_DATA_HOME="${scratch}/home/.local/share" \
+              XDG_CACHE_HOME="${scratch}/home/.cache" \
+              XDG_STATE_HOME="${scratch}/home/.local/state" \
+              MISE_DATA_DIR="${scratch}/data" \
+              MISE_CACHE_DIR="${scratch}/cache" \
+              MISE_STATE_DIR="${scratch}/state" \
+              MISE_TRUSTED_CONFIG_PATHS="${cfg}:${scratch}/home/.config/mise" \
+              MISE_YES=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 \
+              "$@" \
+              mise -C "${scratch}/home/.config/mise" lock --global
+          }
+          uv --version
+          relock
+          # One run per env: MISE_ENV selects the env lock (mise.container.lock, mise.pc.lock). The env list is read from
+          # config.<env>.toml and the committed mise.<env>.lock files, so a new env is covered without editing this file.
+          while IFS= read -r env; do
+            echo "::group::relock MISE_ENV=${env}"
+            relock MISE_ENV="${env}"
+            echo '::endgroup::'
+          done < <(cd "${GITHUB_WORKSPACE}" && python3 -I -B tasks/py/doctor_checks.py mise-lock-envs)
           # The relocked tree must pass the same offline check CI runs, or nothing is pushed.
           env MISE_CONFIG_DIR="${cfg}" MISE_TRUSTED_CONFIG_PATHS="${cfg}" MISE_OFFLINE=1 \
             mise -C "${cfg}" lock --check --global
-          git add -A -- unix/home/.config/mise/mise.lock unix/home/.config/mise/locks
+          git add -A -- unix/home/.config/mise/mise.lock 'unix/home/.config/mise/mise.*.lock' unix/home/.config/mise/locks
           if git diff --cached --quiet; then
             echo 'The lock files are already consistent.'
             echo 'changed=false' >> "${GITHUB_OUTPUT}"
