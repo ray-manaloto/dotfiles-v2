@@ -31,10 +31,32 @@ resolve_ref() {
 	printf '%s' "${r}"
 }
 
+# bootstrap_phase2 <expected-host-HEAD-or-empty> <docker command...>
 bootstrap_phase2() {
+	local expect_sha="$1"
+	shift
 	local -a dcmd=("$@")
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${name}" /bin/bash -euo pipefail -c '
+		# Docker Desktop bind mounts (virtiofs) keep the old dentry for a few seconds after the host
+		# rewrites a file by lock+rename (git checkout -B rewrites .git/config): ls lists it, cat says
+		# ENOENT and git says "not a git repository". mise bootstrap --from-dir then fails with a
+		# misleading "not a git checkout with an origin remote". Wait for the view to match the host.
+		workspace_ready() {
+		  local i cur_head
+		  for i in $(seq 1 60); do
+		    if git -C /workspace config --local --get remote.origin.url >/dev/null 2>&1 \
+		      && cur_head="$(git -C /workspace rev-parse --verify HEAD 2>/dev/null)" && [ -n "${cur_head}" ]; then
+		      if [ -z "$1" ] || [ "${cur_head}" = "$1" ]; then
+		        return 0
+		      fi
+		    fi
+		    sleep 0.5
+		  done
+		  echo "container:sync: /workspace is a stale bind-mount view (no origin remote, or HEAD != ${1:-any}) after ~30s; rerun container:sync, or check ownership/safe.directory if it persists" >&2
+		  return 1
+		}
+		workspace_ready "${2:-}"
 		# mise-floor-guard:begin
 		# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
 		mise_floor_guard() {
@@ -51,17 +73,23 @@ bootstrap_phase2() {
 		if [ -e /home/dev/.config/mise ] && [ ! -L /home/dev/.config/mise ]; then
 			rm -rf /home/dev/.config/mise
 		fi
+		bootstrap_rc=0
 		MISE_LOCKED=1 mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \
 			--only dotfiles,tools,task \
-			--force-dotfiles --yes
+			--force-dotfiles --yes || bootstrap_rc=$?
+		if [ "${bootstrap_rc}" -ne 0 ]; then
+			# A failed bootstrap must not also leave the guest untrusted (harness-trust); keep its rc.
+			mise -E container,linux -C "${HOME}" run -q host:trust </dev/null || echo "container:sync: WARN host:trust failed after the failed bootstrap (task may be unlinked); run it by hand" >&2
+			exit "${bootstrap_rc}"
+		fi
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		MISE_YES=1 mise -C /workspace deps uv
-	' bash "${repo_url}"
+	' bash "${repo_url}" "${expect_sha}"
 }
 
 ref="$(resolve_ref)"
@@ -92,7 +120,7 @@ sync_pc() {
 	remote_dir="$(ssh -o BatchMode=yes "${host}" 'printf "%s/dev/containers/dotfiles-v2" "$HOME"')"
 	ssh -o BatchMode=yes "${host}" \
 		"git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && $(pin_guard "${remote_dir}") && git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' '$(pin_target)'"
-	bootstrap_phase2 env "DOCKER_HOST=ssh://${host}" docker
+	bootstrap_phase2 "" env "DOCKER_HOST=ssh://${host}" docker
 	sync_clients pc
 }
 
@@ -110,7 +138,9 @@ sync_mac() {
 		exit 3
 	fi
 	git -C "${local_dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "$(pin_target)"
-	bootstrap_phase2 env -u DOCKER_HOST docker --context desktop-linux
+	local head_sha
+	head_sha="$(git -C "${local_dir}" rev-parse HEAD)"
+	bootstrap_phase2 "${head_sha}" env -u DOCKER_HOST docker --context desktop-linux
 	sync_clients mac
 }
 
