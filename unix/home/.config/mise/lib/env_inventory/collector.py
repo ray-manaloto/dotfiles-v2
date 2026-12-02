@@ -1652,7 +1652,7 @@ def collect_inventory(
     runner: CommandRunner | None = None,
     privacy_ctx: Mapping[str, Any] | None = None,
 ) -> EnvInventoryResponse:
-    """Collect inventory for `host|pc|mac|vm|all`, sanitize, and optionally write sanitized files."""
+    """Collect inventory for `host|pc|mac|vm|pc-host|all`, sanitize, and optionally write sanitized files."""
     active_runner = default_run_command if runner is None else runner
     resolved_repo = (repo_root or Path.cwd()).resolve()
     resolved_state = resolve_inventory_state_dir(state_dir)
@@ -1672,7 +1672,7 @@ def collect_inventory(
             ts, ns = now_ns_pair()
             err = InventoryErrorEntry(
                 code=InventoryErrorCode.ERR_INVALID_INPUT,
-                message=f"Unsupported target {requested_target!r} (expected host, pc, mac, vm, or all)",
+                message=f"Unsupported target {requested_target!r} (expected host, pc, mac, vm, pc-host, or all)",
             )
             ret = InventoryReturnEntry(
                 code=InventoryReturnCode.RET_SKIPPED,
