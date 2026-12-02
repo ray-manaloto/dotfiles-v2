@@ -1304,6 +1304,12 @@ uv = { path = "locks/pypi-repowise/0.62.0~f32a6c7c", digest = "sha256:998449166a
 [tools."pypi:repowise".options]
 python = "3.13"
 
+[[tools."pypi:swig"]]
+version = "4.5.1"
+backend = "pypi:swig"
+specifiers = ["4.5.1"]
+uv = { path = "locks/pypi-swig/4.5.1", digest = "sha256:f73c2db8a1dc32fec79730040f36bb853cae043ab3554297c37db7beda4fb3d7" }
+
 [[tools.python]]
 version = "3.15.2"
 backend = "core:python"

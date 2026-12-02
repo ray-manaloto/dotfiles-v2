@@ -82,6 +82,9 @@ oxfmt = "0.80.0"
 "packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
+# swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
+# Linux gets swig from apt (config.container-cpp.toml).
+"pypi:swig" = { version = "4.5.1", os = ["macos"] }
 "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo" = "6eec09e90f98d53190662fef4519432c840fde71"
 # linux/arm64 (the mac container) is skipped: dependency tree-sitter-gdscript ships no aarch64 Linux
 # wheel, mise's locked pypi install never builds from source, and the container has no compiler.

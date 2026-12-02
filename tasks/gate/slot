@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Run a heavy gate while holding a shared host slot (kernel flock, s1/s2/s3 by 1-minute load); --status shows the kernel's view"
+#MISE description="Run a heavy gate while holding a shared host slot (kernel flock, up to 3 lanes admitted by holder count and pressure signals); --status shows the kernel's view"
 #USAGE flag "--status" help="Read-only: probe each lane with a non-blocking flock; labels are advisory"
-#USAGE flag "--timeout <seconds>" help="Give up waiting for a slot after this many seconds (exit 75, command not run); default: wait forever"
+#USAGE flag "--timeout <seconds>" help="Give up waiting after this many seconds (exit 75, command not run); default DOTFILES_GATE_MAX_WAIT, 1800"
+#USAGE flag "--grant <reason>" help="Lead only: log a 4h bypass grant (reason >= 20 chars); waives CPU pressure only while holding a lane"
+#USAGE flag "--revoke" help="Lead only: log revocation of all grants"
 #USAGE flag "--label <text>" help="Advisory holder label stored in the lock file (default: $PLAN_ID, else user@dir)"
 #USAGE arg "[cmd]..." var=#true double_dash="required" help="Command to run while holding a slot; put it after --"
 #
@@ -14,6 +16,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 args=()
 if [[ ${usage_status:-false} == "true" ]]; then args+=(--status); fi
 if [[ -n ${usage_timeout:-} ]]; then args+=(--timeout "${usage_timeout}"); fi
+if [[ ${usage_grant+x} == x ]]; then args+=(--grant "${usage_grant}"); fi
+if [[ ${usage_revoke:-false} == "true" ]]; then args+=(--revoke); fi
 if [[ -n ${usage_label:-} ]]; then args+=(--label "${usage_label}"); fi
 if [[ -n ${usage_cmd:-} ]]; then args+=(--cmd-string "${usage_cmd}"); fi
 

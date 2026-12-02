@@ -64,7 +64,8 @@ import urllib.request
 
 errs = []
 allowed = json.loads(os.environ.get("PC_HUB_TELEMETRY_ALLOWED") or "{}")
-ps_out = subprocess.check_output(["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"], text=True)
+# --no-trunc keeps the sha256 digest in the Image column; Docker 29 default truncation drops it.
+ps_out = subprocess.check_output(["docker", "ps", "--no-trunc", "--format", "{{.Names}}\t{{.Image}}"], text=True)
 for line in ps_out.splitlines():
     name, _, image = line.partition("\t")
     low = line.lower()

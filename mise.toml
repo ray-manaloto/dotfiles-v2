@@ -7,7 +7,7 @@ min_version = "2026.12.0"
 # this project config never duplicates project-scoped .agents/.claude skills.
 
 [env]
-PYTEST_XDIST_AUTO_NUM_WORKERS = "4"
+PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "4" }
 
 [vars]
 private_home = "{{ env.HOME }}"
@@ -40,7 +40,7 @@ run = [
 
 [tasks."py:test"]
 description = "Run full Python test suite via pytest-xdist in locked .venv"
-run = ["mise deps uv", "uv run --offline --locked pytest -n auto"]
+run = ["mise deps uv", "python3 -I -B tasks/py/local_gate_receipt.py suite"]
 
 [tasks."worktree:audit"]
 description = "Classify every worktree and local branch: merged, squash-merged, upstream-gone, local-only, behind (deletes nothing unless --prune-merged)"
@@ -167,6 +167,19 @@ description = "Host shims, command-wrappers, mise plugins, pitchfork daemons, vb
 run = "python3 -I -B tasks/py/doctor_checks.py host-hygiene"
 hint = "Run `mise run host:prune --apply` and `mise run bootstrap:skills` to clear stale host residue. Details: `mise run doctor:explain host-hygiene`."
 
+[doctor.checks.disk-pressure]
+description = "This host's data volume is under the fleet registry thresholds (warn at 85%, fail at 95%); live host only"
+run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check disk"
+timeout = "180s"
+hint = "Preview what can go with `mise run host:reclaim`, then add --apply (docs/fleet-registry.md). Details: `mise run doctor:explain disk-pressure`."
+
+[doctor.checks.fleet-drift]
+description = "Warn-only, always passes: workloads on this host that the fleet registry does not declare, or declared ones that are missing"
+run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check drift"
+# Docker version (30s) + three listings (60s each) + tart list (30s) = 240s worst case.
+timeout = "300s"
+hint = "Declare the workload in unix/home/.config/mise/assets/fleet-registry.json or remove it (docs/fleet-registry.md). Details: `mise run doctor:explain fleet-drift`."
+
 [doctor.checks.uv-env-integrity]
 description = "uv lockfile, environment packages, and locked dry-run sync pass offline checks"
 depends = "py-deps-fresh"
@@ -252,7 +265,7 @@ hint = "Check `unix/home/.config/mise/config*.toml` and `unix/home/.config/herdr
 [doctor.checks.container-apt-pins]
 description = "All apt:* entries in config.container*.toml use exact Debian version pins (never latest or wildcards)"
 run = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
-hint = "Replace non-exact apt:* values with exact pins via `mise run deps:apt-pin`. Details: `mise run doctor:explain container-apt-pins`."
+hint = "Replace non-exact apt:* values with exact pins via `mise run deps:apt-pin`; declare any missing p2996 build dep in config.container-cpp.toml [bootstrap.packages] first, and pin pypi:swig (os macos) in config.toml. Details: `mise run doctor:explain container-apt-pins`."
 
 [doctor.checks.no-repo-skills]
 description = "No duplicated repo-level .agents/skills or .claude/skills directories"

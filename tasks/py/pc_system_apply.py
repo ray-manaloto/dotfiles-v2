@@ -59,6 +59,10 @@ RESTART_MAP = {
     "/etc/systemd/system/hw-heartbeat.timer": ("hw-heartbeat.timer",),
 }
 SYSTEM_UNIT_DIR = "/etc/systemd/system/"
+# User-scope systemd units pc:apply-system may create or change (config.pc.toml).
+USER_SYSTEMD_UNITS = frozenset(
+    {"agents-secrets", "agents-secrets-timer", "host-reclaim", "host-reclaim-timer"}
+)
 APPLIED_KINDS = {
     "file",
     "directory",
@@ -71,7 +75,7 @@ APPLIED_KINDS = {
 
 def is_protected(kind: str, name: str) -> bool:
     if kind == "linux-systemd-unit":
-        return name not in {"agents-secrets", "agents-secrets-timer"}
+        return name not in USER_SYSTEMD_UNITS
     if kind == "file":
         return name not in SAFE_FILES
     if kind == "directory":

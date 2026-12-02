@@ -1,0 +1,368 @@
+"""Reuse a successful local hk + repo doctor run for the same clean worktree and commit."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import runpy
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+from xml.etree import ElementTree
+
+
+def git(*args: str, cwd: Path | None = None) -> str:
+    return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+
+PYTEST_CONFIGS = (
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    "tox.ini",
+    "setup.cfg",
+)
+
+
+def scrub_git_environment() -> None:
+    """Drop repository-local Git variables so every lookup uses the caller's working directory."""
+    for name in git("rev-parse", "--local-env-vars").split():
+        os.environ.pop(name, None)
+
+
+def hidden_input_error(cwd: Path) -> str:
+    """Name any state that changes what gates read but that a clean status cannot show."""
+    flagged = [
+        line[2:]
+        for line in git("ls-files", "-v", cwd=cwd).splitlines()
+        if line[:1].islower() or line[:1] == "S"
+    ]
+    if flagged:
+        return (
+            f"tracked paths hidden from status by index flags: {', '.join(flagged[:5])}"
+        )
+    ignored = git(
+        "ls-files", "--others", "--ignored", "--exclude-standard", "-z", cwd=cwd
+    ).split("\0")
+    shadows = [
+        path
+        for path in ignored
+        if path
+        and not path.startswith((".venv/", "node_modules/"))
+        and (path in PYTEST_CONFIGS or Path(path).name == "conftest.py")
+    ]
+    if shadows:
+        return f"ignored files can reshape pytest collection: {', '.join(shadows[:5])}"
+    for pattern in (
+        "mise.local.toml",
+        ".mise.local.toml",
+        "mise.*.local.toml",
+        ".mise.*.local.toml",
+    ):
+        for path in sorted(cwd.glob(pattern)):
+            try:
+                data = tomllib.loads(path.read_text())
+            except OSError, tomllib.TOMLDecodeError:
+                return f"{path.name} cannot be read (fail closed)"
+            if "doctor" in data or "tasks" in data:
+                return f"{path.name} defines doctor checks or tasks that can shadow committed ones"
+    return ""
+
+
+def clean_head(cwd: Path) -> str:
+    head = git("rev-parse", "--verify", "HEAD", cwd=cwd)
+    if git(
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+        cwd=cwd,
+    ):
+        return ""
+    return head
+
+
+def matches(receipt: Path, head: str) -> bool:
+    if not head or os.environ.get("CI"):
+        return False
+    try:
+        return receipt.read_bytes() == (head + "\n").encode("ascii")
+    except OSError:
+        return False
+
+
+def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
+    command = [
+        "uv",
+        "run",
+        "--offline",
+        "--locked",
+        "pytest",
+        "-c",
+        "pyproject.toml",
+        "-n",
+        "auto",
+    ]
+    command.extend(pytest_args)
+    # A filtered or plugin-modified run may be useful locally but cannot qualify the suite.
+    if pytest_args or any(
+        os.environ.get(key)
+        for key in (
+            "CI",
+            "PYTEST_ADDOPTS",
+            "PYTEST_PLUGINS",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+            "UV_WORKING_DIR",
+            "UV_ENV_FILE",
+        )
+    ):
+        return subprocess.run(
+            command, close_fds=False, check=False, cwd=repo_root
+        ).returncode
+    head = clean_head(repo_root)
+    if not head or hidden_input_error(repo_root):
+        return subprocess.run(
+            command, close_fds=False, check=False, cwd=repo_root
+        ).returncode
+    try:
+        lock = receipt.with_suffix(".lock").open("a")
+    except OSError:
+        return subprocess.run(
+            command, close_fds=False, check=False, cwd=repo_root
+        ).returncode
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(
+                "Full pytest is already running in this worktree. Retry after it finishes."
+            )
+        except OSError:
+            return subprocess.run(
+                command, close_fds=False, check=False, cwd=repo_root
+            ).returncode
+        if matches(receipt, head) and clean_head(repo_root) == head:
+            sys.stdout.write(f"Full pytest already passed for {head}.\n")
+            return 0
+        env = os.environ.copy()
+        env.pop("UV_WORKING_DIR", None)
+        subprocess.run(command, close_fds=False, check=True, cwd=repo_root, env=env)
+        if clean_head(repo_root) != head:
+            sys.exit(
+                "Worktree or HEAD changed during pytest. Run it on the new clean head."
+            )
+        try:
+            with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+                pending = Path(tmp) / "receipt"
+                pending.write_text(head + "\n", encoding="ascii")
+                pending.replace(receipt)
+        except OSError:
+            pass
+    return 0
+
+
+def validate_hk_plan(env: dict[str, str], repo_root: Path) -> None:
+    result = subprocess.run(
+        ["hk", "check", "--all", "--plan", "--json"],
+        env=env,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    plan = json.loads(result.stdout)
+    skipped = [
+        step["name"]
+        for step in plan["steps"]
+        if step["status"] == "skipped"
+        and any(
+            reason["kind"]
+            in {
+                "cli_exclude",
+                "env_exclude",
+                "config_exclude",
+                "profile_exclude",
+                "missing_required_env",
+            }
+            for reason in step["reasons"]
+        )
+    ]
+    if skipped:
+        sys.exit(
+            "hk plan excludes required checks "
+            + ", ".join(sorted(skipped))
+            + ". No local gates receipt issued."
+        )
+
+
+def validate_mutable_hk_inputs(env: dict[str, str], repo_root: Path) -> None:
+    source = Path(__file__).resolve().with_name("doctor_checks.py")
+    doctor = runpy.run_path(str(source))
+    override_error = doctor["mutable_hk_override_error"](repo_root, env)
+    if override_error:
+        sys.exit("Unsafe mutable hk configuration: " + override_error)
+    result = subprocess.run(
+        ["hk", "config", "get", "exclude", "--json"],
+        env=env,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    excludes = json.loads(result.stdout)
+    if not isinstance(excludes, list):
+        sys.exit("hk effective exclude setting is not a list; fail closed.")
+    if excludes:
+        sys.exit(
+            "hk effective exclude setting filters files from required checks. "
+            "No local gates receipt may be reused or issued."
+        )
+    result = subprocess.run(
+        ["hk", "config", "get", "skip_hooks", "--json"],
+        env=env,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    skipped_hooks = json.loads(result.stdout)
+    if not isinstance(skipped_hooks, list) or "check" in skipped_hooks:
+        sys.exit(
+            "hk effective skip_hooks setting disables the check hook. "
+            "No local gates receipt may be reused or issued."
+        )
+    hidden = hidden_input_error(repo_root)
+    if hidden:
+        sys.exit(f"{hidden}. No local gates receipt may be reused or issued.")
+
+
+def run_gates(receipt: Path, repo_root: Path) -> int:
+    with receipt.with_suffix(".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(
+                "Local gates are already running in this worktree. Retry once that run finishes."
+            )
+        head = clean_head(repo_root)
+        if not head:
+            sys.exit("Local shipping gates require a clean, committed worktree.")
+        env = os.environ.copy()
+        for key in ("DOTFILES_DOCTOR_SCOPE", "PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
+            env.pop(key, None)
+        for key in (
+            "HK_SKIP_STEP",
+            "HK_SKIP_STEPS",
+            "HK_SKIP_HOOK",
+            "HK_SKIP_HOOKS",
+            "HK_EXCLUDE",
+            "HK_FILE",
+        ):
+            if env.get(key):
+                sys.exit(f"Unset {key} before qualifying the full local gates.")
+        validate_mutable_hk_inputs(env, repo_root)
+        validate_hk_plan(env, repo_root)
+        if matches(receipt, head):
+            if clean_head(repo_root) != head:
+                sys.exit(
+                    "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
+                )
+            sys.stdout.write(
+                f"Local hk, pytest and repo doctor already passed for {head}.\n"
+            )
+            return 0
+        with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+            junit = Path(tmp) / "hk.xml"
+            subprocess.run(
+                ["hk", "check", "--all", "--junit-xml", str(junit)],
+                env=env,
+                close_fds=False,
+                check=True,
+                cwd=repo_root,
+            )
+            cases = ElementTree.parse(junit).findall(
+                ".//testcase[@classname='hk.check'][@name='pytest']"
+            )
+            if len(cases) != 1 or any(
+                cases[0].find(tag) is not None
+                for tag in ("skipped", "error", "failure")
+            ):
+                sys.exit(
+                    "hk did not record a passing pytest step. No local gates receipt issued."
+                )
+            if not env.get("CI") and not matches(
+                receipt.with_name("dotfiles-local-pytest-v2"), head
+            ):
+                sys.exit(
+                    "The full pytest run did not qualify this commit. No local gates receipt issued."
+                )
+            subprocess.run(
+                ["mise", "doctor", "project"],
+                env={**env, "DOTFILES_DOCTOR_SCOPE": "repo"},
+                close_fds=False,
+                check=True,
+                cwd=repo_root,
+            )
+            if clean_head(repo_root) != head:
+                sys.exit(
+                    "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
+                )
+            if not env.get("CI"):
+                pending = Path(tmp) / "receipt"
+                pending.write_text(head + "\n", encoding="ascii")
+                pending.replace(receipt)
+            sys.stdout.write(f"Local hk, pytest and repo doctor passed for {head}.\n")
+    return 0
+
+
+def main(mode: str, pytest_args: list[str] | None = None) -> int:
+    scrub_git_environment()
+    repo_root = Path(git("rev-parse", "--show-toplevel", cwd=Path.cwd())).resolve()
+    receipt = Path(
+        git(
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "dotfiles-local-gates-v2",
+            cwd=repo_root,
+        )
+    )
+    if mode == "suite":
+        return run_suite(
+            receipt.with_name("dotfiles-local-pytest-v2"), pytest_args or [], repo_root
+        )
+    if mode == "run":
+        return run_gates(receipt, repo_root)
+    head = clean_head(repo_root)
+    if not matches(receipt, head):
+        return 1
+    refs: list[list[str]] | None = None
+    if mode == "push":
+        refs = [line.split() for line in sys.stdin]
+        if not refs or any(len(ref) != 4 or ref[1] != head for ref in refs):
+            return 1
+    env = os.environ.copy()
+    validate_mutable_hk_inputs(env, repo_root)
+    validate_hk_plan(env, repo_root)
+    if clean_head(repo_root) != head:
+        return 1
+    sys.stdout.write(f"Using successful local gates for {head}.\n")
+    return 0
+
+
+if __name__ == "__main__":
+    arguments = sys.argv[1:]
+    if (
+        not arguments
+        or arguments[0] not in ("run", "suite", "check", "push")
+        or (arguments[0] != "suite" and len(arguments) != 1)
+    ):
+        sys.exit("usage: local_gate_receipt.py run|suite|check|push")
+    try:
+        sys.exit(main(arguments[0], arguments[1:]))
+    except (OSError, subprocess.CalledProcessError, ElementTree.ParseError) as exc:
+        sys.exit(f"Local gates: {exc}")
