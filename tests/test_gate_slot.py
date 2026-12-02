@@ -1286,3 +1286,52 @@ def test_linux_cpu_budget_ignores_openmp_limits(
         assert mod.cpu_budget() == 12
     finally:
         mod.cpu_budget.cache_clear()
+
+
+def test_oversized_worker_override_does_not_crash_the_gate(tmp_path: Path) -> None:
+    env = {"DOTFILES_GATE_NCPU": "8", "PYTEST_XDIST_AUTO_NUM_WORKERS": "9" * 5000}
+    ran = gate(
+        tmp_path / "slots",
+        130,
+        "--",
+        "printenv",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS",
+        **env,
+    )
+    assert ran.returncode == 0 and ran.stdout.strip() == "2"
+
+
+def heavy_run(
+    tmp_path: Path, command: str, systemd: str | None
+) -> subprocess.CompletedProcess[str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "uname").write_text("#!/bin/sh\necho Linux\n")
+    (bin_dir / "nice").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+    if systemd is not None:
+        (bin_dir / "systemd-run").write_text(systemd)
+    for stub in bin_dir.iterdir():
+        stub.chmod(0o755)
+    path = f"{bin_dir}:/usr/bin:/bin:{Path(sys.executable).parent}"
+    return subprocess.run(
+        ["bash", str(ROOT / "tasks/bg/heavy")],
+        env={"PATH": path, "usage_cmd": command},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_heavy_falls_back_when_systemd_rejects_the_resource_properties(
+    tmp_path: Path,
+) -> None:
+    # A plain scope starts, but the CPU/IO/memory properties are rejected.
+    stub = '#!/bin/sh\nfor a; do [ "$a" = "-p" ] && exit 1; done\nexit 0\n'
+    ran = heavy_run(tmp_path, "echo ran", stub)
+    assert ran.returncode == 0 and ran.stdout.strip() == "ran"
+
+
+def test_heavy_reports_an_unparsable_command(tmp_path: Path) -> None:
+    ran = heavy_run(tmp_path, "echo 'unterminated", None)
+    assert ran.returncode != 0 and "unbound" not in ran.stderr
+    assert "bg:heavy" in ran.stderr

@@ -37,6 +37,7 @@ Usage: gate_slot.py [--status] [--grant REASON] [--revoke] [--timeout N] [--labe
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import fcntl
 import json
@@ -687,7 +688,9 @@ def exec_gate(cmd: list[str], lane: str, fd: int, *, ship_held: bool = False) ->
     workers = budget // lane_limit()
     requested = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
     if requested.isdecimal():
-        workers = min(workers, int(requested))
+        # An oversized digit string exceeds the interpreter's int limit and keeps the computed cap.
+        with contextlib.suppress(ValueError):
+            workers = min(workers, int(requested))
     env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = str(workers)
     env[HELD_ENV] = f"{lane}:{fd}"
     if ship_held:

@@ -115,6 +115,7 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
             "CI",
             "PYTEST_ADDOPTS",
             "PYTEST_PLUGINS",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
             "UV_WORKING_DIR",
             "UV_ENV_FILE",
         )

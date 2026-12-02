@@ -30,6 +30,7 @@ UNCACHED_TEST_ENV = (
     "CI",
     "PYTEST_ADDOPTS",
     "PYTEST_PLUGINS",
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
     "PYTEST_XDIST_AUTO_NUM_WORKERS",
     "UV_WORKING_DIR",
     "HK_CONFIG_DIR",
@@ -233,6 +234,10 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     assert call("suite") == 0
     env.pop("PYTEST_ADDOPTS")
     assert count.read_text().splitlines() == ["run", "run"]
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    assert call("suite") == 0
+    env.pop("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
+    assert count.read_text().splitlines() == ["run", "run", "run"]
 
     case = '<testsuite><testcase name="pytest" classname="hk.check">{}</testcase></testsuite>'
     junit.write_text(case.format("<skipped/>"))
