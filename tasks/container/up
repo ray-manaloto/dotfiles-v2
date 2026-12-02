@@ -304,6 +304,16 @@ take_project_lock() {
 		return 1
 	fi
 }
+# The old project guest stopped for the workspace check, until it is removed. Any exit before that (a
+# refusal, an error, a signal) starts it again from the EXIT trap, so a failed run never leaves it down.
+stopped_guest_id=""
+restart_stopped_guest() {
+	[[ -n ${stopped_guest_id} ]] || return 0
+	DOCKER_HOST="ssh://${host}" docker start "${stopped_guest_id}" >/dev/null </dev/null ||
+		echo "container:up: could not restart ${name}; start it with: docker start ${stopped_guest_id}" >&2
+	stopped_guest_id=""
+}
+
 release_project_lock() {
 	[[ -n ${project_lock_dir} ]] || return 0
 	ssh -o BatchMode=yes "${host}" "rmdir '${project_lock_dir}'" </dev/null || true
@@ -572,7 +582,7 @@ up_pc() {
 	local cuda="${usage_cuda:-false}"
 	if [[ -n ${project_repo} ]]; then
 		take_project_lock || return 1
-		trap 'release_project_lock; rm -rf "${profile_tmp_dir:-}"' EXIT
+		trap 'restart_stopped_guest; release_project_lock; rm -rf "${profile_tmp_dir:-}"' EXIT
 	fi
 	existing_snapshot="$(snapshot_container env "DOCKER_HOST=ssh://${host}" docker)" || return 1
 	IFS='|' read -r _ existing_cuda _ <<<"${existing_snapshot}"
@@ -633,24 +643,21 @@ up_pc() {
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		if [[ -n ${project_repo} ]]; then
-			# Stop the old guest so nothing writes /workspace between this check and the switch below, and
-			# start it again when the check refuses, so the operator can enter it to push or discard work.
+			# Stop the old guest so nothing writes /workspace between this check and the switch below. Until
+			# it is removed, every failure starts it again (restart_stopped_guest in the EXIT trap), so the
+			# operator can enter it to push or discard work.
 			local old_id old_cuda old_running
 			IFS='|' read -r old_id old_cuda old_running <<<"${existing_snapshot}"
 			if [[ ${old_id} != none && ${old_running} == true ]]; then
 				require_unchanged_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+				stopped_guest_id="${old_id}"
 				DOCKER_HOST="ssh://${host}" docker stop "${old_id}" >/dev/null || return 1
 				existing_snapshot="${old_id}|${old_cuda}|false"
 			fi
-			if ! sync_project_workspace check "${want_image}" env "DOCKER_HOST=ssh://${host}" docker; then
-				if [[ ${old_id} != none && ${old_running} == true ]]; then
-					DOCKER_HOST="ssh://${host}" docker start "${old_id}" >/dev/null ||
-						echo "container:up: could not restart ${name}; start it with: docker start ${old_id}" >&2
-				fi
-				return 1
-			fi
+			sync_project_workspace check "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		fi
 		remove_container_for_recreate "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		stopped_guest_id=""
 		if [[ -n ${project_repo} ]]; then
 			# Only now, with the old guest removed, does its workspace move to the new commit; a failure
 			# here leaves no guest running against a mismatched image and checkout.

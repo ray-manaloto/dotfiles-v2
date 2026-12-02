@@ -569,3 +569,57 @@ def test_every_root_exec_in_container_up_uses_a_system_path() -> None:
     assert lines
     for name, line in lines:
         assert "-u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin " in line, (name, line)
+
+
+@pytest.mark.parametrize("start_ok", [True, False])
+def test_a_failed_project_recreate_restarts_the_stopped_old_guest(
+    tmp_path: Path, start_ok: bool
+) -> None:
+    """Between the stop for the workspace check and the removal, any exit restarts the old guest."""
+    from test_container_up_preflight import _function_source
+
+    calls = tmp_path / "calls"
+    _write_executable(
+        tmp_path / "docker",
+        """#!/bin/sh
+printf '%s\\n' "$*" >>"$CALLS"
+[ "$START_OK" = 1 ]
+""",
+    )
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'name=proj-cpp-core; host=pc; export PATH="$TOOLS:$PATH"',
+            _function_source("restart_stopped_guest"),
+            'stopped_guest_id=""',
+            "trap restart_stopped_guest EXIT",
+            # A refusal or error after the stop: the function returns 1 and the run exits.
+            "stopped_guest_id=old-id; f() { return 1; }; f || exit 1",
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={
+            **os.environ,
+            "TOOLS": str(tmp_path),
+            "CALLS": str(calls),
+            "START_OK": "1" if start_ok else "0",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert calls.read_text(encoding="utf-8").splitlines() == ["start old-id"]
+    if not start_ok:
+        assert "start it with: docker start old-id" in proc.stderr
+
+    # The wiring: the project trap restarts it, the ID is recorded before `docker stop`, and it is
+    # cleared only once the old guest has been removed.
+    up = CONTAINER_UP.read_text(encoding="utf-8")
+    assert "trap 'restart_stopped_guest; release_project_lock;" in up
+    assert up.index('stopped_guest_id="${old_id}"') < up.index(
+        'docker stop "${old_id}"'
+    )
+    removal = up.index('remove_container_for_recreate "${existing_snapshot}"')
+    assert up.index('stopped_guest_id=""', removal) == up.index("\n", removal) + 3
