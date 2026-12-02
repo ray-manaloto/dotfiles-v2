@@ -314,7 +314,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check = "python3 -I -B tasks/py/doctor_checks.py config-hygiene"
   }
   ["container-apt-pins"] = new Step {
-    glob = List("unix/home/.config/mise/config.container*.toml", "tasks/py/doctor_checks.py")
+    glob =
+      List(
+        "unix/home/.config/mise/config.container*.toml",
+        "unix/home/.config/mise/config.toml",
+        "tasks/py/doctor_checks.py",
+      )
     check = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
   }
   ["dcg-packs"] = new Step {
