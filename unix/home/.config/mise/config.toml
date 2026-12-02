@@ -214,6 +214,7 @@ exclude = ["*"]
 [dotfiles]
 "~/.agents/AGENTS.md" = { main_checkout = true }
 "~/.agents/review-standards.md" = { main_checkout = true }
+"~/.config/agent-secrets/bin/gh" = { main_checkout = true }
 "~/.config/agent-secrets/env.sh" = { main_checkout = true }
 "~/.config/dcg/config.toml" = { main_checkout = true }
 "~/.config/dcg/packs/doppler-owner.yaml" = { main_checkout = true }
@@ -557,6 +558,8 @@ hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a secon
 # mise is pinned (Renovate, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
 disable_update_warning = true
 # ~/.local/bin wrappers (see [wrappers]) own these names; a mise shim would be shadowed and trip `mise doctor`.
+# Containers also exclude the clang-p2996 names: see shims.exclude in config.container.toml, which replaces this
+# list there (settings arrays replace across config layers, so keep both lists in step).
 shims.exclude = ["agentsview", "board", "vb"]
 auto_install_disable_tools = [
   "agy",
