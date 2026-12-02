@@ -446,7 +446,7 @@ def plan_candidates(
 
     for rule in rules:
         src_dir = base_home / rule.source_dir
-        if src_dir.is_symlink() or not src_dir.is_dir():
+        if _has_symlink_component(base_home, rule.source_dir) or not src_dir.is_dir():
             continue
         for entry in sorted(src_dir.iterdir(), key=lambda p: p.name):
             try:
@@ -649,8 +649,24 @@ def _durable_sync(fd: int) -> None:
     os.fsync(fd)
 
 
-def _load_upload_receipts(uploads_path: Path) -> dict[tuple[str, str], str]:
-    """Map `(remote_path, plaintext_sha256) -> remote_sha256` from previous encrypted uploads."""
+def _has_symlink_component(base: Path, rel: str) -> bool:
+    """True when any component of *rel* below *base* is a symlink (offload never follows them)."""
+    cur = base
+    for part in Path(rel).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def _load_upload_receipts(
+    uploads_path: Path, *, strict: bool = True
+) -> dict[tuple[str, str], str]:
+    """Map `(remote_path, plaintext_sha256) -> remote_sha256` from previous encrypted uploads.
+
+    `strict` (apply path) raises on a malformed line so the same-name overwrite guard can never
+    be weakened; verify passes `strict=False` because a skipped receipt there only fails the file.
+    """
     receipts: dict[tuple[str, str], str] = {}
     if not uploads_path.is_file():
         return receipts
@@ -664,20 +680,32 @@ def _load_upload_receipts(uploads_path: Path) -> dict[tuple[str, str], str]:
     for line in lines:
         if not line.strip():
             continue
+        malformed = ValueError(
+            f"upload receipt ledger {uploads_path.name} has a malformed line; "
+            "refusing to continue because a skipped receipt would disable the same-name overwrite guard"
+        )
         try:
             row = orjson.loads(line)
-        except orjson.JSONDecodeError:
+        except orjson.JSONDecodeError as exc:
+            if strict:
+                raise malformed from exc
             continue
-        if (
+        if not (
             isinstance(row, dict)
             and isinstance(row.get("remote_path"), str)
             and isinstance(row.get("plaintext_sha256"), str)
             and isinstance(row.get("remote_sha256"), str)
         ):
-            pt = row["plaintext_sha256"].strip().lower()
-            rt = row["remote_sha256"].strip().lower()
-            if _SHA256_HEX_RE.fullmatch(pt) and _SHA256_HEX_RE.fullmatch(rt):
-                receipts[(row["remote_path"], pt)] = rt
+            if strict:
+                raise malformed
+            continue
+        pt = row["plaintext_sha256"].strip().lower()
+        rt = row["remote_sha256"].strip().lower()
+        if not (_SHA256_HEX_RE.fullmatch(pt) and _SHA256_HEX_RE.fullmatch(rt)):
+            if strict:
+                raise malformed
+            continue
+        receipts[(row["remote_path"], pt)] = rt
     return receipts
 
 
@@ -1303,7 +1331,7 @@ def verify_offload(
     candidates = plan_candidates(policy, host, now, home=home, rule_id=rule_id)
     collisions = _colliding_remotes(candidates)
     sdir = state_dir(state_root)
-    receipts = _load_upload_receipts(sdir / "uploads.jsonl")
+    receipts = _load_upload_receipts(sdir / "uploads.jsonl", strict=False)
     client_id, client_secret, token = load_credentials(env)
 
     actions: list[OffloadFileAction] = []

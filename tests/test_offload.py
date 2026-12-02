@@ -445,6 +445,33 @@ def test_unreadable_receipt_ledger_stops_the_run(tmp_path: Path) -> None:
     assert core._load_upload_receipts(tmp_path / "missing.jsonl") == {}
 
 
+def test_malformed_receipt_line_stops_the_run(tmp_path: Path) -> None:
+    good = "a" * 64
+    row = {"remote_path": "r/x", "plaintext_sha256": good, "remote_sha256": good}
+    for bad in (
+        "{not json",
+        "[]",
+        '{"remote_path": "r/x"}',
+        json.dumps({**row, "remote_sha256": "zz"}),
+    ):
+        ledger = tmp_path / "uploads.jsonl"
+        ledger.write_text(json.dumps(row) + "\n" + bad + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="malformed"):
+            core._load_upload_receipts(ledger)
+    ledger.write_text(json.dumps(row) + "\n\n", encoding="utf-8")
+    assert core._load_upload_receipts(ledger) == {("r/x", good): good}
+
+
+def test_symlinked_parent_of_source_dir_is_never_traversed(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    _write_archive(outside / "inner/x.tar.zst", b"x", age_days=5)
+    (tmp_path / "linkparent").symlink_to(outside)
+    policy = core.load_policy(
+        _make_policy_file(tmp_path, min_age_days=1, source_dir="linkparent/inner")
+    )
+    assert core.plan_candidates(policy, OffloadHost.MAC, NOW, home=tmp_path) == []
+
+
 def test_receipt_write_failure_keeps_local_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

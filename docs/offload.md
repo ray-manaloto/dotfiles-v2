@@ -19,6 +19,8 @@ the Mac host and `pc` to Google Drive (`My Drive/Offload/`) using pinned `rclone
     by default (`mode: "copy"` only — never deletes local files on `pc`).
 - **Limits:** `max_transfer = "700G"` (`--cutoff-mode=soft`), `tps_limit = 10`,
   `drive_chunk_size = "64M"`, `quota_warn_percent = 80`, `quota_fail_percent = 92`.
+  The first archive of a run is always attempted even if it alone exceeds `max_transfer` (soft cutoff: an
+  in-flight file completes), so an oversized archive can never wedge the queue; later archives obey the budget.
 
 ## 3-Stage Pipeline and Safety Invariants
 
