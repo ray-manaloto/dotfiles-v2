@@ -1,0 +1,276 @@
+"""Project guests (D30): container:up --project naming and mounts, and the guest gh token wrapper."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_container_up_preflight import (
+    CONTAINER_UP,
+    REPO_ROOT,
+    _harness,
+    _records,
+    _write_executable,
+)
+
+GH_WRAPPER = REPO_ROOT / "unix/home/.config/agent-secrets/bin/gh"
+CONTAINER_DOWN = REPO_ROOT / "tasks/container/down"
+# Split so secret scanners never see a token-shaped literal.
+FAKE_TOKEN = "ghs" + "_" + "not-a-real-one"
+
+
+def _run_up(env: dict[str, str], **usage: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/bash", str(CONTAINER_UP)],
+        cwd=REPO_ROOT,
+        env={**env, **{f"usage_{k}": v for k, v in usage.items()}},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def _with_ssh_log(env: dict[str, str], tmp_path: Path) -> Path:
+    ssh_log = tmp_path / "ssh.log"
+    tools = Path(env["PATH"].split(":", 1)[0])
+    _write_executable(
+        tools / "ssh",
+        """#!/bin/sh
+printf '%s\\n' "$*" >>"$SSH_LOG"
+case "$*" in
+  *agents:register*) printf '%s' "$KEYS" ;;
+  *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
+esac
+exit 0
+""",
+    )
+    env["SSH_LOG"] = str(ssh_log)
+    return ssh_log
+
+
+def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    ssh_log = _with_ssh_log(env, tmp_path)
+    result = _run_up(env, target="pc", project="ray-manaloto/Cpp_Core.x")
+
+    # The docker stub stops at `run -d`, before any state changes.
+    assert result.returncode != 0
+    pc = [args for host, args in _records(log) if host == "ssh://pc"]
+    build = next(args for args in pc if "buildx build" in args)
+    launch = next(args for args in pc if "run -d" in args)
+    name = "proj-cpp-core-x"
+    assert "-t dotfiles-v2:proj-cpp-core-x " in build
+    assert f"--name {name} " in launch
+    assert f"--hostname {name}-pc " in launch
+    assert "-e container=docker" in launch
+    assert "--privileged" not in launch
+    assert f"-v {name}-project:/project" in launch
+    assert "--label io.dotfiles-v2.project=ray-manaloto/Cpp_Core.x" in launch
+    for vol, dst in (
+        ("claude", "/home/dev/.claude"),
+        ("codex", "/home/dev/.codex"),
+        ("tailscale", "/home/dev/.local/state/tailscale"),
+        ("build", "/build"),
+    ):
+        assert f"-v {name}-{vol}:{dst}" in launch
+    assert f"-v /tmp/pc-home/dev/containers/{name}:/workspace" in launch
+    assert "dotfiles-v2-" not in launch.replace("dotfiles-v2:", "")
+    ssh_calls = ssh_log.read_text(encoding="utf-8")
+    assert f"agents:register '{name}' 'ray-manaloto/Cpp_Core.x'" in ssh_calls
+    assert "dotfiles-v2/.git" not in ssh_calls
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert (state / f"buildx-{name}.metadata.json").is_file()
+    assert not (state / "buildx-pc.metadata.json").exists()
+
+
+def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    ssh_log = _with_ssh_log(env, tmp_path)
+    result = _run_up(env, target="pc")
+
+    assert result.returncode != 0
+    pc = [args for host, args in _records(log) if host == "ssh://pc"]
+    build = next(args for args in pc if "buildx build" in args)
+    launch = next(args for args in pc if "run -d" in args)
+    assert "-t dotfiles-v2:dev " in build
+    assert "--name dotfiles-v2 " in launch
+    assert "/project" not in launch
+    assert "io.dotfiles-v2.project" not in launch
+    assert (
+        "agents:register 'dotfiles-v2' 'ray-manaloto/dotfiles-v2'"
+        in ssh_log.read_text(encoding="utf-8")
+    )
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert (state / "buildx-pc.metadata.json").is_file()
+
+
+@pytest.mark.parametrize(
+    ("usage", "message"),
+    [
+        ({"target": "mac", "project": "o/r"}, "pc only"),
+        ({"target": "all", "project": "o/r"}, "pc only"),
+        ({"target": "pc", "project": "not-a-slug"}, "must be owner/repo"),
+        ({"target": "pc", "project": "o/r;x"}, "must be owner/repo"),
+        ({"target": "pc", "project": "o/..."}, "cannot derive"),
+        (
+            {"target": "pc", "project": "ray-manaloto/dotfiles-v2"},
+            "is the dotfiles-v2 container",
+        ),
+    ],
+)
+def test_project_flag_is_validated_before_any_build(
+    tmp_path: Path, usage: dict[str, str], message: str
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run_up(env, **usage)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert not log.exists() or not log.read_text(encoding="utf-8")
+
+
+def test_container_down_refuses_without_yes_and_never_targets_dotfiles_v2(
+    tmp_path: Path,
+) -> None:
+    base = {**os.environ, "PATH": f"{tmp_path}:{os.defpath}"}
+    _write_executable(
+        tmp_path / "docker", "#!/bin/sh\necho docker-called >&2\nexit 9\n"
+    )
+    _write_executable(tmp_path / "ssh", "#!/bin/sh\necho ssh-called >&2\nexit 9\n")
+    no_yes = subprocess.run(
+        ["/bin/bash", str(CONTAINER_DOWN)],
+        env={**base, "usage_project": "o/r"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert no_yes.returncode == 1
+    assert "pass --yes" in no_yes.stderr
+    assert "called" not in no_yes.stderr
+    bad = subprocess.run(
+        ["/bin/bash", str(CONTAINER_DOWN)],
+        env={**base, "usage_project": "../x", "usage_yes": "true"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert bad.returncode == 1
+    assert "called" not in bad.stderr
+
+
+def test_container_down_refuses_an_unlabelled_or_foreign_container(
+    tmp_path: Path,
+) -> None:
+    for label, expect in (
+        ("", "no io.dotfiles-v2.project label"),
+        ("o/other", "belongs to o/other"),
+    ):
+        _write_executable(
+            tmp_path / "docker",
+            f"""#!/bin/sh
+case "$*" in
+  *'container inspect --format'*) printf '%s\\n' '{label or "<no value>"}' ;;
+  *'container inspect'*) exit 0 ;;
+  *) echo docker-mutated >&2; exit 9 ;;
+esac
+""",
+        )
+        _write_executable(tmp_path / "ssh", "#!/bin/sh\necho ssh-called >&2\nexit 9\n")
+        res = subprocess.run(
+            ["/bin/bash", str(CONTAINER_DOWN)],
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}:{os.defpath}",
+                "usage_project": "o/r",
+                "usage_yes": "true",
+            },
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert res.returncode == 1
+        assert expect in res.stderr
+        assert "mutated" not in res.stderr
+        assert "ssh-called" not in res.stderr
+
+
+def _wrapper_env(tmp_path: Path, secrets: Path | None) -> tuple[dict[str, str], Path]:
+    real = tmp_path / "real"
+    real.mkdir()
+    out = tmp_path / "seen"
+    _write_executable(
+        real / "gh",
+        f"""#!/bin/sh
+{{ printf 'token=%s\\n' "${{GH_TOKEN:-<unset>}}"; printf 'github=%s\\n' "${{GITHUB_TOKEN:-<unset>}}"; printf 'argv=%s\\n' "$*"; }} >"{out}"
+""",
+    )
+    wrapper_dir = tmp_path / "wrap"
+    wrapper_dir.mkdir()
+    (wrapper_dir / "gh").write_bytes(GH_WRAPPER.read_bytes())
+    (wrapper_dir / "gh").chmod(0o755)
+    env = {
+        "PATH": f"{wrapper_dir}:{wrapper_dir}/.:{real}:{os.defpath}",
+        "HOME": str(tmp_path),
+        "GITHUB_TOKEN": "stale" + "-value",
+    }
+    if secrets is not None:
+        env["AGENT_SECRETS_DIR"] = str(secrets)
+    return env, out
+
+
+def _seen(out: Path) -> dict[str, str]:
+    return dict(
+        line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines()
+    )
+
+
+def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
+    secrets = tmp_path / "agent-secrets"
+    secrets.mkdir()
+    (secrets / "gh-token").write_text(FAKE_TOKEN, encoding="utf-8")
+    env, out = _wrapper_env(tmp_path, secrets)
+
+    subprocess.run(["gh", "api", "user"], env=env, check=True)
+    seen = _seen(out)
+    assert seen["token"] == FAKE_TOKEN
+    assert seen["github"] == "<unset>"
+    assert seen["argv"] == "api user"
+    assert FAKE_TOKEN not in seen["argv"]
+
+    # The host rotates the file; the next call uses the new token, not a cached one.
+    (secrets / "gh-token").write_text(FAKE_TOKEN + "-rotated", encoding="utf-8")
+    subprocess.run(["gh", "auth", "git-credential", "get"], env=env, check=True)
+    assert _seen(out)["token"] == FAKE_TOKEN + "-rotated"
+
+
+@pytest.mark.skipif(
+    Path("/run/agent-secrets/gh-token").exists(),
+    reason="inside a guest the real token folder is found",
+)
+def test_gh_wrapper_without_a_token_file_is_plain_gh(tmp_path: Path) -> None:
+    env, out = _wrapper_env(tmp_path, tmp_path / "missing")
+    subprocess.run(["gh", "--version"], env=env, check=True)
+    seen = _seen(out)
+    assert seen["token"] == "<unset>"
+    assert seen["github"] == "stale-value"
+    assert seen["argv"] == "--version"
+
+
+def test_gh_wrapper_fails_cleanly_when_no_real_gh(tmp_path: Path) -> None:
+    wrapper_dir = tmp_path / "wrap"
+    wrapper_dir.mkdir()
+    (wrapper_dir / "gh").write_bytes(GH_WRAPPER.read_bytes())
+    (wrapper_dir / "gh").chmod(0o755)
+    res = subprocess.run(
+        [str(wrapper_dir / "gh"), "--version"],
+        env={"PATH": f"{wrapper_dir}:/nonexistent", "HOME": str(tmp_path)},
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert res.returncode == 127
+    assert "no gh found" in res.stderr

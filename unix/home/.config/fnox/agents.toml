@@ -73,3 +73,18 @@ duration = "1h"
 contents = "write"
 pull_requests = "write"
 workflows = "write"
+
+# First project guest under D30 (docs/project-containers.md). Mints once the owner has created the
+# repository and added it to the ray-manaloto-agents installation.
+[leases.gh-agent-pipelines]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["agent-pipelines"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-agent-pipelines.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"

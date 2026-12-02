@@ -242,6 +242,24 @@
     },
     {
       "host": "pc",
+      "kind": "container",
+      "name": "proj-*",
+      "lifecycle": "persistent",
+      "purpose": "Project guests (D30): one dotfiles-v2 container per repository, made by container:up --project and removed only by container:down.",
+      "source": "tasks/container/up",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "proj-*",
+      "lifecycle": "persistent",
+      "purpose": "Project guest data volumes (project checkout, agent state, Tailscale identity), removed only by container:down --volumes.",
+      "source": "tasks/container/up",
+      "optional": true
+    },
+    {
+      "host": "pc",
       "kind": "image",
       "name": "dotfiles-v2-cpp-cert",
       "lifecycle": "ephemeral",

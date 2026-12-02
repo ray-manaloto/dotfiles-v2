@@ -2,7 +2,7 @@
 #MISE description="Open an interactive shell (or run a command) inside pc or mac container"
 #USAGE flag "--target <target>" default="pc" help="Target container: pc or mac"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
-#USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace: dotfiles-v2, kb-v2, or cpp-core"
+#USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace in the dotfiles-v2 container (dotfiles-v2, kb-v2, cpp-core), or owner/repo for its project guest proj-<repo> (pc)"
 #USAGE arg "[cmd]" help="Optional command to execute inside the container"
 set -euo pipefail
 
@@ -40,8 +40,19 @@ kb-v2 | knowledge-base-v2)
 cpp-core)
 	proj_cd='proj_dir="$(for d in /workspace-cpp "$HOME/dev/cpp-core"; do [ -d "$d" ] && { printf %s "$d"; break; }; done)"; [ -n "${proj_dir}" ] && [ -d "${proj_dir}" ] || { printf "%s\n" "tasks/container/shell: missing cpp-core workspace" >&2; exit 1; }; cd "${proj_dir}"'
 	;;
+*/*)
+	# A project guest from `container:up --project owner/repo` (docs/project-containers.md): its own
+	# container, with the project checkout at /project.
+	if [[ ${target} != pc || ! ${project} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
+		echo "project guests run on pc and take owner/repo, got '${project}' (--target ${target})" >&2
+		exit 1
+	fi
+	name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')"
+	name="${name%-}"
+	proj_cd='proj_dir=/project; [ -d "${proj_dir}/.git" ] || { printf "%s\n" "tasks/container/shell: missing project checkout /project" >&2; exit 1; }; cd "${proj_dir}"'
+	;;
 *)
-	echo "unknown project '${project}' (expected dotfiles-v2, kb-v2, or cpp-core)" >&2
+	echo "unknown project '${project}' (expected dotfiles-v2, kb-v2, cpp-core, or owner/repo)" >&2
 	exit 1
 	;;
 esac

@@ -3,21 +3,55 @@
 #MISE secrets=["TAILSCALE_API_KEY"]
 #USAGE flag "--target <target>" default="pc" help="Target environment: pc, mac, or all"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
-#USAGE flag "--tag <tag>" default="dotfiles-v2:dev" help="Docker image tag"
+#USAGE flag "--tag <tag>" help="Docker image tag (default dotfiles-v2:dev; with --project, dotfiles-v2:proj-<repo>)"
 #USAGE flag "--ref <ref>" help="Git branch or ref to check out in container workspace (default: current branch; must match local HEAD)"
 #USAGE flag "--allow-drift" help="Build even if the local tree is dirty or differs from origin/<ref> (image and /workspace may diverge)"
 #USAGE flag "--codex-state-backed-up" help="Allow replacing a legacy container after backing up or checking its Codex state"
 #USAGE flag "--cuda" help="Include the pinned CUDA 12.9 OpenMP tools and GPU 0 on pc (also with --target all)"
 #USAGE flag "--no-cuda" help="Return the pc container to the standard image without GPU access"
+#USAGE flag "--project <owner/repo>" help="Bring up the project guest proj-<repo> on pc for this repository instead of the dotfiles-v2 container (docs/project-containers.md)"
 set -euo pipefail
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
-tag="${usage_tag:-dotfiles-v2:dev}"
 name="dotfiles-v2"
 codex_volume_format='{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}'
 repo_url="https://github.com/ray-manaloto/dotfiles-v2.git"
 slug_repo="ray-manaloto/dotfiles-v2"
+# Project guests (D30, docs/project-containers.md): the same image and dotfiles-v2 environment, one
+# container per repository. /workspace stays a dotfiles-v2 checkout (the mise config dir links into it);
+# the project is cloned inside the guest, with the guest's own token, into the proj-<repo>-project volume
+# at /project. Unattended jobs (container:sync, env:doctor, lock-step sync) address only dotfiles-v2.
+project="${usage_project:-}"
+project_repo=""
+if [[ -n ${project} ]]; then
+	if [[ ! ${project} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
+		echo "container:up: --project must be owner/repo, got '${project}'" >&2
+		exit 1
+	fi
+	if [[ ${target} != pc ]]; then
+		echo "container:up: --project runs project guests on pc only (--target pc)" >&2
+		exit 1
+	fi
+	if [[ ${project} == "${slug_repo}" ]]; then
+		echo "container:up: ${slug_repo} is the dotfiles-v2 container; omit --project" >&2
+		exit 1
+	fi
+	project_repo="${project}"
+	# Container, volume and Tailscale names: lowercase DNS-label characters only.
+	name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')"
+	name="${name%-}"
+	if [[ ! ${name} =~ ^proj-[a-z0-9][a-z0-9-]*$ || ${#name} -gt 60 ]]; then
+		echo "container:up: cannot derive a container name from '${project}' (got '${name}')" >&2
+		exit 1
+	fi
+	slug_repo="${project}"
+fi
+tag="${usage_tag:-}"
+if [[ -z ${tag} ]]; then
+	tag="dotfiles-v2:dev"
+	[[ -z ${project_repo} ]] || tag="dotfiles-v2:${name}"
+fi
 root="$(git rev-parse --show-toplevel)"
 seccomp_profile="${root}/docker/ubuntu/seccomp.json"
 if [[ ${usage_cuda:-false} == true && ${usage_no_cuda:-false} == true ]]; then
@@ -191,6 +225,28 @@ run_phase2_bootstrap() {
 	' bash "${repo_url}"
 }
 
+# Project guests: clone the project into /project inside the guest, over https with the guest's own
+# GitHub App token (gh wrapper + `!gh auth git-credential`), so a private repository needs no host login.
+# An existing checkout is never touched: agents' work lives there.
+ensure_project_checkout() {
+	local -a dcmd=("$@")
+	[[ -n ${project_repo} ]] || return 0
+	# A new named volume mounts root-owned; hand only its top folder to dev.
+	# shellcheck disable=SC2016
+	"${dcmd[@]}" exec -u 0 "${name}" /bin/sh -euc '[ "$(stat -c %U /project)" = dev ] || chown dev:dev /project' </dev/null
+	# shellcheck disable=SC2016
+	"${dcmd[@]}" exec -w /project "${name}" /bin/bash -euo pipefail -c '
+		if [ -d /project/.git ]; then
+			printf "container:up: /project already holds %s; left as is\n" "$(git -C /project config --get remote.origin.url || echo "a checkout")" >&2
+		elif [ -n "$(ls -A /project)" ]; then
+			echo "container:up: /project is not empty and not a git checkout; refusing to clone over it" >&2
+			exit 1
+		else
+			GIT_TERMINAL_PROMPT=0 git clone -q "https://github.com/$1.git" /project
+		fi
+	' bash "${project_repo}" </dev/null
+}
+
 needs_recreate() {
 	local want_image="$1" want_keys="$2" want_hostname="$3" want_cuda="$4"
 	shift 4
@@ -211,6 +267,11 @@ needs_recreate() {
 	have_init="$("${dcmd[@]}" container inspect --format '{{.HostConfig.Init}}' "${name}" 2>/dev/null || true)"
 	have_hostname="$("${dcmd[@]}" container inspect --format '{{.Config.Hostname}}' "${name}" 2>/dev/null || true)"
 	have_mise_env="$("${dcmd[@]}" container inspect --format '{{range .Config.Env}}{{if eq . "MISE_ENV=container"}}{{.}}{{end}}{{end}}' "${name}" 2>/dev/null || true)"
+	if [[ -n ${project_repo} ]]; then
+		local have_project_volume
+		have_project_volume="$("${dcmd[@]}" container inspect --format '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/project")}}{{.Name}}{{end}}{{end}}' "${name}" 2>/dev/null || true)"
+		[[ ${have_project_volume} == "${name}-project" ]] || return 0
+	fi
 	[[ ${runtime_matches} != true || ${have_secrets_src} != "${want_keys}" || ${have_board_dst} != "/home/dev/.config/board" || ${have_claude_dst} != "/home/dev/.claude" || ${have_codex_volume} != "${name}-codex" || ${have_opencode_dst} != "/home/dev/.local/share/opencode" || ${have_zcode_dst} != "/home/dev/.zcode" || ${have_ts_dst} != "/home/dev/.local/state/tailscale" || ${have_build_volume} != "${name}-build" || ${have_init} != "true" || ${have_hostname} != "${want_hostname}" || ${have_mise_env} != "MISE_ENV=container" ]]
 }
 
@@ -366,7 +427,10 @@ fi
 
 up_pc() {
 	local remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file meta_tmp iid_tmp build_succeeded existing_snapshot existing_cuda
-	local -a pc_build=("${build_args[@]}") build_env=(env) gpu_flags=()
+	local -a pc_build=("${build_args[@]}") build_env=(env) gpu_flags=() project_args=()
+	if [[ -n ${project_repo} ]]; then
+		project_args=(-v "${name}-project:/project" --label "io.dotfiles-v2.project=${project_repo}")
+	fi
 	local cuda="${usage_cuda:-false}"
 	existing_snapshot="$(snapshot_container env "DOCKER_HOST=ssh://${host}" docker)" || return 1
 	IFS='|' read -r _ existing_cuda _ <<<"${existing_snapshot}"
@@ -383,7 +447,9 @@ up_pc() {
 	remote_dir="${remote_home}/dev/containers/${name}"
 
 	mkdir -p "${inventory_state_dir}"
+	# A project guest keeps its own build record so env:inventory still describes the dotfiles-v2 build.
 	meta_file="${inventory_state_dir}/buildx-pc.metadata.json"
+	[[ -z ${project_repo} ]] || meta_file="${inventory_state_dir}/buildx-${name}.metadata.json"
 	meta_tmp="$(mktemp "${inventory_state_dir}/.buildx-pc.metadata.XXXXXX")"
 	iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-pc.iid.XXXXXX")"
 	build_succeeded=0
@@ -438,6 +504,7 @@ up_pc() {
 			-v "${name}-opencode:/home/dev/.local/share/opencode" \
 			-v "${name}-zcode:/home/dev/.zcode" \
 			-v "${name}-tailscale:/home/dev/.local/state/tailscale" \
+			${project_args[@]+"${project_args[@]}"} \
 			"${want_image}" >/dev/null
 	else
 		start_existing_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
@@ -445,7 +512,11 @@ up_pc() {
 
 	ensure_tailscale_container "${ts_hostname}" env "DOCKER_HOST=ssh://${host}" docker
 	run_phase2_bootstrap env "DOCKER_HOST=ssh://${host}" docker
+	ensure_project_checkout env "DOCKER_HOST=ssh://${host}" docker
 	DOCKER_HOST="ssh://${host}" docker ps --filter "name=^${name}$" --format 'pc: {{.Names}} {{.Status}} {{.Image}}'
+	if [[ -n ${project_repo} ]]; then
+		printf 'Enter: mise run container:shell --project %s   (or: ssh dev@%s, then cd /project)\n' "${project_repo}" "${ts_hostname}"
+	fi
 }
 
 up_mac() {

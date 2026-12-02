@@ -4,6 +4,15 @@
 # On the Mac and pc hosts neither path exists, so this file does nothing there.
 for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 	[ -d "${_as_dir}" ] || continue
+	# gh (and git, through `!gh auth git-credential`) use the guest's GitHub App token through the gh
+	# wrapper in ~/.config/agent-secrets/bin, which reads gh-token at each call. Put it ahead of the mise
+	# shims; containers already do in /etc/profile.d/dotfiles-v2-env.sh and the image PATH.
+	if [ -s "${_as_dir}/gh-token" ] && [ -x "${HOME:-/nonexistent}/.config/agent-secrets/bin/gh" ]; then
+		case ":${PATH}:" in
+		*":${HOME}/.config/agent-secrets/bin:"*) ;;
+		*) PATH="${HOME}/.config/agent-secrets/bin:${PATH}" && export PATH ;;
+		esac
+	fi
 	if [ -s "${_as_dir}/claude-oauth-token" ]; then
 		CLAUDE_CODE_OAUTH_TOKEN="$(cat "${_as_dir}/claude-oauth-token")"
 		export CLAUDE_CODE_OAUTH_TOKEN

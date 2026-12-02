@@ -1,0 +1,88 @@
+# Project containers
+
+Every project other than dotfiles-v2 runs its agents inside its own dotfiles-v2 container on pc (D30).
+The environment (tools, harnesses, rules, skills) comes from dotfiles-v2; the project only brings its
+repository. The dotfiles-v2 container itself is unchanged by this.
+
+## What a project guest is
+
+`mise run container:up --project owner/repo` (pc only) builds the same image as the dotfiles-v2
+container and starts a separate guest named `proj-<repo>` (lowercase, `.` and `_` become `-`):
+
+| Piece | Project guest | dotfiles-v2 container |
+|---|---|---|
+| Container | `proj-<repo>` | `dotfiles-v2` |
+| Image tag | `dotfiles-v2:proj-<repo>` (or `--tag`) | `dotfiles-v2:dev` |
+| `/workspace` | its own dotfiles-v2 checkout, `~/dev/containers/proj-<repo>` on pc | `~/dev/containers/dotfiles-v2` |
+| Project checkout | `/project`, volume `proj-<repo>-project`, cloned inside the guest | - |
+| Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale}` | `dotfiles-v2-*` |
+| Secrets | `agents:register proj-<repo> owner/repo` → `/run/agent-secrets` (read-only) | `agents:register dotfiles-v2 ...` |
+| GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
+| Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
+
+The same container rules apply: `-e container=docker`, never `--privileged`, the non-root `dev`
+user, the debugger seccomp profile, and `--restart unless-stopped`. `/project` is cloned only when the
+volume is empty; an existing checkout is never reset, because agents' work lives there.
+
+Unattended jobs (`container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
+`dotfiles-v2` container, so they never recreate or change a project guest. Re-run
+`container:up --project owner/repo` by hand to move a guest to a newer dotfiles-v2 commit; it keeps the
+volumes and recreates the container only when its image or runtime settings changed. The fleet
+registry declares `proj-*` containers and volumes, so `host:reclaim` leaves them alone.
+
+## GitHub and Claude logins inside a guest
+
+- **gh and git:** the host writes a 1-hour GitHub App installation token, limited to the guest's
+  repository, to `/run/agent-secrets/gh-token` and rewrites it every 30 minutes. The guest's `gh` is a
+  wrapper (`~/.config/agent-secrets/bin/gh`, first on `PATH`) that reads the file at each call and
+  passes the token to the real gh in its environment, so a long-running agent never holds an expired
+  token and the token is never in argv or `docker inspect`. git uses it through the managed
+  `credential.https://github.com.helper = !gh auth git-credential`. Do not run `gh auth login` or
+  `gh auth setup-git` in a guest.
+- **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
+  `oauth_token`. Never pass `--bare`, which skips OAuth.
+- Details of the host side: [secrets.md](secrets.md).
+
+## Entering a project guest
+
+From the Mac host (or any machine with the repo and Docker over SSH to pc):
+
+```sh
+mise run container:shell --project owner/repo            # interactive login shell in /project
+mise run container:shell --project owner/repo 'gh pr list'
+```
+
+That is `docker exec -it proj-<repo> bash -lc 'cd /project && exec bash -il'` on pc. Over Tailscale SSH,
+as `dev`: `ssh dev@proj-<repo>-pc`, then `cd /project`. A Herdr tab for an agent:
+
+```sh
+herdr-app do tab.new --space <id> --name <repo> --folder ~ --argv '["ssh", "-t", "dev@proj-<repo>-pc", "cd /project && claude"]'
+```
+
+## Starting a new project
+
+Owner-only steps, once per repository:
+
+1. Create the repository on GitHub.
+2. Add it to the `ray-manaloto-agents` GitHub App installation (Settings → GitHub Apps → Configure →
+   Repository access).
+3. Doppler: nothing new when the guest needs only the App token and the Claude login, which every guest
+   gets from `agent-containers/prd`. A project that needs its own secrets adds them there with
+   `secret:set --owner` (see [secrets.md](secrets.md#owner-only-steps)).
+
+Agent steps:
+
+1. Add `[leases.gh-<repo>]` (and its `.permissions` table) to `unix/home/.config/fnox/agents.toml`
+   and ship it, then `mise run pc:sync` so pc's copy has it.
+2. `mise run container:up --project owner/repo`.
+3. Enter with `mise run container:shell --project owner/repo`.
+
+## Removing a project guest
+
+```sh
+mise run container:down --project owner/repo --yes            # container and token folder
+mise run container:down --project owner/repo --volumes --yes  # also /project, agent state, Tailscale identity and the host checkout
+```
+
+`container:down` removes only a container labelled `io.dotfiles-v2.project=owner/repo`. With
+`--volumes` the host checkout is moved to pc's trash with `pc:trash`.

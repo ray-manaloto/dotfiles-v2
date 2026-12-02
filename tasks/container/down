@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#MISE description="Remove a project guest (proj-<repo>) from pc: its container, secrets registration and, with --volumes, its data volumes and host checkout"
+#USAGE flag "--project <owner/repo>" required=#true help="Repository whose project guest to remove (never the dotfiles-v2 container)"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
+#USAGE flag "--volumes" help="Also delete the guest's named volumes (its /project checkout, agent state and Tailscale identity) and soft-delete its host dotfiles-v2 checkout with pc:trash"
+#USAGE flag "--yes" help="Required: confirm the removal"
+set -euo pipefail
+# Counterpart of `container:up --project` (docs/project-containers.md). Interactive use only: no unattended
+# job removes or recreates containers. The dotfiles-v2 container is never a target.
+host="${usage_host:-pc}"
+project="${usage_project:?}"
+if [[ ! ${project} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
+	echo "container:down: --project must be owner/repo, got '${project}'" >&2
+	exit 1
+fi
+name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')"
+name="${name%-}"
+if [[ ! ${name} =~ ^proj-[a-z0-9][a-z0-9-]*$ ]]; then
+	echo "container:down: cannot derive a project guest name from '${project}'" >&2
+	exit 1
+fi
+if [[ ${usage_yes:-false} != true ]]; then
+	echo "container:down: would remove ${name} on ${host}$([[ ${usage_volumes:-false} == true ]] && printf ' with its volumes and host checkout'); pass --yes" >&2
+	exit 1
+fi
+dcmd=(env "DOCKER_HOST=ssh://${host}" docker)
+
+# Only a container this task's counterpart made: the label names the same repository.
+label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${name}" 2>/dev/null || true)"
+if [[ -n ${label} && ${label} != "<no value>" ]]; then
+	if [[ ${label} != "${project}" ]]; then
+		echo "container:down: ${name} belongs to ${label}, not ${project}; refusing" >&2
+		exit 1
+	fi
+	"${dcmd[@]}" rm -f "${name}" >/dev/null
+	echo "container:down: removed container ${name}"
+elif "${dcmd[@]}" container inspect "${name}" >/dev/null 2>&1; then
+	echo "container:down: ${name} exists but has no io.dotfiles-v2.project label; refusing" >&2
+	exit 1
+else
+	echo "container:down: no container ${name}"
+fi
+
+# The guest's token folder (host-written copies only; register mints new ones next time).
+ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:register '${name}' --unregister" </dev/null
+echo "container:down: unregistered ${name} from agent-secrets"
+
+if [[ ${usage_volumes:-false} == true ]]; then
+	for v in build board claude codex opencode zcode tailscale project; do
+		if "${dcmd[@]}" volume inspect "${name}-${v}" >/dev/null 2>&1; then
+			"${dcmd[@]}" volume rm "${name}-${v}" >/dev/null
+			echo "container:down: removed volume ${name}-${v}"
+		fi
+	done
+	# shellcheck disable=SC2088 # pc:trash resolves ~ on the host
+	if ssh -o BatchMode=yes "${host}" "test -d ~/dev/containers/${name}" </dev/null; then
+		mise run pc:trash --host "${host}" "~/dev/containers/${name}"
+	fi
+fi
