@@ -749,7 +749,7 @@ timeout = "30s"
 hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscale if pegged. Details: `mise run doctor:explain host-dns`."
 
 [doctor.checks.mcp-policy]
-description = "Enabled MCP servers and plugins match the approved policy"
+description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"
 hint = "Follow the fix command in each diagnostic and record approved decisions in unix/home/.config/mise/assets/mcp-policy.json."

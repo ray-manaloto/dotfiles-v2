@@ -2275,6 +2275,35 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     assert "use OpenCode v2 mcp.servers for MCP declarations" in errors[1]
 
 
+def test_mcp_policy_rejects_mixed_wildcard_permission_rule(
+    monkeypatch, tmp_path
+) -> None:
+    """A `*` mixed with the trailing `:*` prefix form is matched literally by Claude Code (#442)."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    root = Path(__file__).resolve().parents[1]
+    assets = "unix/home/.config/mise/assets"
+    shutil.copytree(root / assets, tmp_path / assets)
+    permissions = tmp_path / assets / "claude/settings-common.json"
+    data = json.loads(permissions.read_text(encoding="utf-8"))
+    deny = data["permissions"]["deny"]
+    assert "Bash(* push *)" in deny
+
+    def rule_errors() -> list[str]:
+        return [e for e in doc_mod.check_mcp_policy(tmp_path)[0] if "permissions." in e]
+
+    assert rule_errors() == []
+    deny.append("Bash(* push * :*)")
+    permissions.write_text(json.dumps(data), encoding="utf-8")
+    errors = rule_errors()
+    assert len(errors) == 1
+    assert "Bash(* push * :*)" in errors[0]
+    assert "use `*` alone" in errors[0]
+    deny[-1] = "Bash(git push:*)"
+    permissions.write_text(json.dumps(data), encoding="utf-8")
+    assert rule_errors() == []
+
+
 @pytest.mark.parametrize(
     ("edit", "needle"),
     [

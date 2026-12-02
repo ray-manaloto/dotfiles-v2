@@ -5321,6 +5321,32 @@ def _mcp_live_fix(harness: str, kind: str, name: str, label: str) -> str:
     return f"${{EDITOR:-vi}} {label}"
 
 
+def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
+    """Flag Claude permission rules that mix a mid-pattern `*` with the trailing `:*` prefix form.
+
+    Claude Code matches such a rule as a literal prefix (the `*` is not expanded), so a deny rule
+    like `Bash(* push * :*)` silently blocks nothing (#442). Use `Bash(* push *)` instead.
+    """
+    permissions = data.get("permissions")
+    if not isinstance(permissions, dict):
+        return []
+    errors: list[str] = []
+    for kind in ("allow", "deny", "ask"):
+        rules = permissions.get(kind)
+        if not isinstance(rules, list):
+            continue
+        for rule in rules:
+            if not isinstance(rule, str) or not rule.endswith(":*)"):
+                continue
+            if "*" in rule[:-3]:
+                errors.append(
+                    f"mcp-policy: {label}: permissions.{kind} rule {rule!r} mixes `*` with the "
+                    "trailing `:*` prefix syntax and is matched literally; use `*` alone "
+                    f"(e.g. `Bash(* push *)`); fix with `${{EDITOR:-vi}} {label}`"
+                )
+    return errors
+
+
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     """Compare enabled MCP and plugin names against the repository policy."""
     try:
@@ -5378,6 +5404,8 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"mcp-policy: cannot read declarations in {label}; fix with `${{EDITOR:-vi}} {label}`"
             )
             return
+        if harness == "claude" and not live and not manifest:
+            errors.extend(_claude_permission_rule_errors(label, data))
         if (
             harness == "opencode"
             and not manifest

@@ -163,7 +163,7 @@
       "Bash(* push * -f*)",
       "Bash(* push +*)",
       "Bash(* push * +*)",
-      "Bash(* push * :*)"
+      "Bash(* push *)"
     ]
   }
 }
