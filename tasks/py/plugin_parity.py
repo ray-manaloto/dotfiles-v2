@@ -25,7 +25,7 @@ TARGET_HOSTS = {
     "mac": {"os": "linux", "arch": "arm64", "env": "container"},
     "pc": {"os": "linux", "arch": "amd64", "env": "container"},
 }
-LABELS = {"host": "mac", "vm": "vm", "mac": "ctr-mac", "pc": "ctr-pc"}
+LABELS = {"host": "mac-host", "vm": "vm", "mac": "ctr-mac", "pc": "ctr-pc"}
 
 
 REPO = Path(__file__).resolve().parents[2]  # the checkout this script runs from
@@ -45,8 +45,8 @@ def plugin_versions(harness: dict) -> dict[str, str | None]:
     """id -> version of the enabled plugins one harness reports (name only for agy)."""
     out: dict[str, str | None] = {}
     for p in harness.get("plugins") or []:
-        if p.get("enabled") is False:
-            continue
+        if p.get("enabled") is False or p.get("scope") not in (None, "user"):
+            continue  # project/local-scope entries must not mask the user-scope install
         out.setdefault(str(p["id"]), p.get("version"))
     return out
 
@@ -62,17 +62,26 @@ def drift(manifest: dict, lib, inventories: list[dict]) -> list[str]:
         return [
             "plugin parity: the Mac host inventory is unavailable (reference missing)"
         ]
-    lines: list[str] = []
+    # Fail closed: a target that was not inventoried was never compared.
+    lines: list[str] = [
+        f"plugin parity: target {LABELS[t]} is unreachable or missing from the inventory"
+        for t in TARGET_HOSTS
+        if t not in seen
+    ]
     for hname in HARNESSES:
         spec = manifest.get(hname, {})
         declared = list(spec.get("plugins", []))
         for target, harnesses in seen.items():
             have = plugin_versions(harnesses.get(hname, {}))
             host_have = plugin_versions(seen["host"].get(hname, {}))
-            if not harnesses.get(hname, {}).get("installed"):
-                continue  # the harness itself is absent; CLI presence is its own check
+            installed = bool(harnesses.get(hname, {}).get("installed"))
             for pid in declared:
                 if not lib._applies(spec, pid, TARGET_HOSTS[target]):
+                    continue
+                if not installed:
+                    lines.append(
+                        f"{hname} plugin {pid} on {LABELS[target]}: {hname} not installed"
+                    )
                     continue
                 label = f"{hname} plugin {pid} on {LABELS[target]}"
                 if pid not in have:
@@ -80,7 +89,7 @@ def drift(manifest: dict, lib, inventories: list[dict]) -> list[str]:
                 elif target != "host" and pid in host_have:
                     want, got = host_have[pid], have[pid]
                     if want is not None and got != want:
-                        lines.append(f"{label}: {got or 'unversioned'} != mac {want}")
+                        lines.append(f"{label}: {got or 'unversioned'} != host {want}")
     return lines
 
 
@@ -93,6 +102,8 @@ def collect(root: Path) -> list[dict]:
         timeout=600,
         check=False,
     )
+    if proc.returncode != 0:
+        raise ValueError(f"env:inventory exited {proc.returncode}")
     return json.loads(proc.stdout)["inventories"]
 
 
@@ -117,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
         OSError,
         ValueError,
         KeyError,
+        TypeError,
+        AttributeError,
         ImportError,
         subprocess.SubprocessError,
     ) as exc:

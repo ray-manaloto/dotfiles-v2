@@ -17,7 +17,7 @@ pp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pp)
 
 MANIFEST = {
-    "claude": {"plugins": ["a@m"]},
+    "claude": {"plugins": []},
     "codex": {"plugins": []},
     "agy": {
         "plugins": {"egm": "x", "macos-only": "x"},
@@ -45,33 +45,56 @@ def _drift(inventories: list[dict]) -> list[str]:
     return pp.drift(MANIFEST, pp.load_lib(ROOT), inventories)
 
 
+def _fleet(**over: Sequence[tuple[str, str | None]]) -> list[dict]:
+    """All four inventory targets in parity; `over` replaces one target's agy plugins."""
+    base = {
+        "host": [("egm", "0.2.0"), ("macos-only", "1")],
+        "vm": [("egm", "0.2.0"), ("macos-only", "1")],
+        "mac": [("egm", "0.2.0")],
+        "pc": [("egm", "0.2.0")],
+    }
+    base.update(over)
+    return [_inv(t, p) for t, p in base.items()]
+
+
 def test_matching_targets_are_in_parity() -> None:
-    plugins = [("egm", "0.2.0"), ("macos-only", "1")]
-    inv = [_inv("host", plugins), _inv("vm", plugins), _inv("pc", [("egm", "0.2.0")])]
-    assert _drift(inv) == []  # macos-only does not apply to the linux container
+    assert _drift(_fleet()) == []  # macos-only does not apply to the linux containers
 
 
 def test_egm_version_drift_is_a_failure() -> None:
     """The reported bug: egm 0.1.1 on a target while the host runs 0.2.0."""
-    inv = [
-        _inv("host", [("egm", "0.2.0"), ("macos-only", "1")]),
-        _inv("vm", [("egm", "0.1.1"), ("macos-only", "1")]),
-    ]
-    assert _drift(inv) == ["agy plugin egm on vm: 0.1.1 != mac 0.2.0"]
+    vm: list[tuple[str, str | None]] = [("egm", "0.1.1"), ("macos-only", "1")]
+    assert _drift(_fleet(vm=vm)) == ["agy plugin egm on vm: 0.1.1 != host 0.2.0"]
 
 
 def test_missing_plugin_and_missing_host_are_failures() -> None:
-    host = _inv("host", [("egm", "0.2.0"), ("macos-only", "1")])
-    assert _drift([host, _inv("pc", [])]) == [
-        "agy plugin egm on ctr-pc: missing or disabled"
+    assert _drift(_fleet(pc=[])) == ["agy plugin egm on ctr-pc: missing or disabled"]
+    no_host = [i for i in _fleet() if i["target"] != "host"]
+    assert "reference missing" in _drift(no_host)[0]
+
+
+def test_unreachable_target_and_absent_harness_fail_closed() -> None:
+    down = [{**i, "reachable": False} if i["target"] == "vm" else i for i in _fleet()]
+    assert _drift(down) == [
+        "plugin parity: target vm is unreachable or missing from the inventory"
     ]
-    assert "reference missing" in _drift([_inv("pc", [("egm", "1")])])[0]
+    bare = [
+        _inv(t, [], installed=False) if t == "mac" else i
+        for t, i in ((i["target"], i) for i in _fleet())
+    ]
+    assert _drift(bare) == ["agy plugin egm on ctr-mac: agy not installed"]
 
 
-def test_surplus_plugins_and_unreachable_targets_are_ignored() -> None:
-    host = _inv("host", [("egm", "0.2.0"), ("macos-only", "1"), ("extra", "9")])
-    down = {**_inv("vm", []), "reachable": False}
-    assert _drift([host, down]) == []
+def test_surplus_and_project_scope_plugins_do_not_count() -> None:
+    inv = _fleet(host=[("egm", "0.2.0"), ("macos-only", "1"), ("extra", "9")])
+    assert _drift(inv) == []
+    scoped = _fleet()
+    for i in scoped:
+        if i["target"] == "pc":
+            i["harnesses"]["agy"]["plugins"] = [
+                {"id": "egm", "version": "0.2.0", "enabled": True, "scope": "project"}
+            ]
+    assert _drift(scoped) == ["agy plugin egm on ctr-pc: missing or disabled"]
 
 
 def test_cli_exit_code_follows_drift(tmp_path: Path) -> None:

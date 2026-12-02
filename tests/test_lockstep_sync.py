@@ -21,6 +21,23 @@ from dotfiles_py.generated import LockstepReceipt
 REPO = Path(__file__).resolve().parents[1]
 LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
 
+# Prints an in-parity env:inventory: every manifest-declared plugin on all four targets.
+PARITY_OK = """
+import json, pathlib
+m = json.loads(pathlib.Path(REPO_MANIFEST).read_text())
+def h(ids): return {"installed": True, "plugins": [{"id": i, "version": "1"} for i in ids]}
+hs = {"claude": h(m["claude"]["plugins"]), "codex": h(m["codex"]["plugins"]), "agy": h(m["agy"]["plugins"])}
+print(json.dumps({"inventories": [{"target": t, "reachable": True, "harnesses": hs} for t in ("host", "vm", "mac", "pc")]}))
+""".replace(
+    "REPO_MANIFEST",
+    repr(
+        str(
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/reviewer-plugins.json"
+        )
+    ),
+)
+
 FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR run TASK ARGS...` or `-C DIR dot status`; records every call.
 echo "$*" >> "$FAKE_DIR/calls"
@@ -42,7 +59,7 @@ case "$task" in
     if [ -e "$FAKE_DIR/parity-drift" ]; then
       echo '{"inventories":[{"target":"host","reachable":true,"harnesses":{"agy":{"installed":true,"plugins":[]}}}]}'
     else
-      echo '{"inventories":[{"target":"host","reachable":true,"harnesses":{}}]}'
+      python3 -I -B -c "$FAKE_PARITY_OK"
     fi
     exit 0 ;;
   *) exit 0 ;;
@@ -125,6 +142,7 @@ class Env:
             "HOME": str(self.home),
             "XDG_STATE_HOME": str(self.state),
             "FAKE_DIR": str(self.fake),
+            "FAKE_PARITY_OK": PARITY_OK,
             "FAKE_ROOT": str(self.root),
             "DOTFILES_GATE_SLOTS_DIR": str(tmp / "no-slots"),
             "DOTFILES_LOCKSTEP_CI_POLL": "0.1",
