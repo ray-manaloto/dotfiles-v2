@@ -125,6 +125,7 @@
         "source_dir": {
           "type": "string",
           "minLength": 1,
+          "pattern": "^(?![/~])(?!.*(^|/)\\.\\.(/|$)).+$",
           "description": "Home-relative directory path containing candidate archives (no ~ prefix, leading /, or ..)."
         },
         "include_globs": {

@@ -220,6 +220,10 @@ def load_policy(path: Path | None = None) -> OffloadPolicy:
         _validate_rel_subpath(
             rule.remote_prefix, field=f"{target} rule {rule.id}: remote_prefix"
         )
+        if rule.host is OffloadHost.PC and rule.mode is not OffloadMode.COPY:
+            raise ValueError(
+                f"{target} rule {rule.id}: pc rules are copy-only (mode must be 'copy')"
+            )
         if any(not g.strip() for g in rule.include_globs):
             raise ValueError(
                 f"{target} rule {rule.id}: include_globs cannot contain blank patterns"
@@ -633,8 +637,11 @@ def _load_upload_receipts(uploads_path: Path) -> dict[tuple[str, str], str]:
         return receipts
     try:
         lines = uploads_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return receipts
+    except OSError as exc:
+        raise ValueError(
+            f"upload receipt ledger {uploads_path.name} exists but is unreadable ({exc}); "
+            "refusing to continue because an empty ledger would disable the same-name overwrite guard"
+        ) from exc
     for line in lines:
         if not line.strip():
             continue
@@ -956,13 +963,17 @@ def _process_candidate_apply(
                     if v_note and "mismatch" in v_note
                     else OffloadErrorCode.ERR_VERIFY_FAILED
                 )
-                return fail_action(
-                    code,
-                    v_note or "remote verification failed",
-                    sha256=expected_remote_sha,
-                    remote_sha256=remote_sha,
-                    rule_id=cand.rule.id,
-                    remote=cand.remote_full,
+                return (
+                    *fail_action(
+                        code,
+                        v_note or "remote verification failed",
+                        sha256=expected_remote_sha,
+                        remote_sha256=remote_sha,
+                        rule_id=cand.rule.id,
+                        remote=cand.remote_full,
+                    )[:2],
+                    uploaded_bytes,
+                    False,
                 )
 
         assert remote_sha is not None

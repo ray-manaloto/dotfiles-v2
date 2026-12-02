@@ -405,6 +405,34 @@ def test_missing_credentials_skip_scheduled_and_fail_interactive(
     assert "docs/offload.md" in capsys.readouterr().err
 
 
+def test_pc_offload_mode_rule_is_rejected(tmp_path: Path) -> None:
+    policy_path = _make_policy_file(tmp_path, host="pc", mode="offload")
+    with pytest.raises(ValueError, match="pc rules are copy-only"):
+        core.load_policy(policy_path)
+    core.load_policy(_make_policy_file(tmp_path, host="pc", mode="copy"))
+
+
+def test_source_dir_schema_pattern_rejects_escapes(tmp_path: Path) -> None:
+    for bad in ("../backups", "/abs", "~/x", "a/../b"):
+        policy_path = _make_policy_file(tmp_path, source_dir=bad)
+        with pytest.raises(ValueError):
+            core.load_policy(policy_path)
+
+
+def test_unreadable_receipt_ledger_stops_the_run(tmp_path: Path) -> None:
+    ledger = tmp_path / "uploads.jsonl"
+    ledger.write_text("{}\n", encoding="utf-8")
+    ledger.chmod(0)
+    try:
+        if os.access(ledger, os.R_OK):
+            pytest.skip("running with privileges that ignore file modes")
+        with pytest.raises(ValueError, match="unreadable"):
+            core._load_upload_receipts(ledger)
+    finally:
+        ledger.chmod(0o600)
+    assert core._load_upload_receipts(tmp_path / "missing.jsonl") == {}
+
+
 def test_receipt_write_failure_keeps_local_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

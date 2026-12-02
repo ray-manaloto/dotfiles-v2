@@ -49,7 +49,9 @@ if [[ ! -x ${venv_py} ]]; then
 		if [[ ${usage_json:-false} == "true" ]]; then
 			ts="$(date -u +%Y%m%dT%H%M%S.000000000Z)"
 			ns="$(($(date -u +%s) * 1000000000))"
-			printf '{"command":"run","host":null,"apply":true,"actions":[],"quota":null,"timestamp":"%s","timestamp_unix_ns":%s,"errors":[{"code":"ERR_HOST_UNSUPPORTED","message":"not a Mac/pc offload host","detail":null}],"returns":[{"code":"RET_SKIPPED","message":"not a Mac/pc offload host","detail":null}]}\n' "${ts}" "${ns}"
+			apply_json=false
+			[[ ${usage_apply:-false} == "true" ]] && apply_json=true
+			printf '{"command":"run","host":null,"apply":%s,"actions":[],"quota":null,"timestamp":"%s","timestamp_unix_ns":%s,"errors":[{"code":"ERR_HOST_UNSUPPORTED","message":"not a Mac/pc offload host","detail":null}],"returns":[{"code":"RET_SKIPPED","message":"not a Mac/pc offload host","detail":null}]}\n' "${apply_json}" "${ts}" "${ns}"
 		else
 			echo "SKIP: offload:run --scheduled (not a Mac/pc offload host and no ${repo_root}/.venv)"
 		fi

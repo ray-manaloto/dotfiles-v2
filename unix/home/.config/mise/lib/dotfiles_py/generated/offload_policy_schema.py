@@ -78,13 +78,16 @@ class OffloadRule(BaseModel):
         extra="forbid",
         populate_by_name=True,
         frozen=True,
+        regex_engine="python-re",
     )
     id: Annotated[StrictStr, Field(min_length=1)]
     """
     Unique rule identifier.
     """
     host: OffloadHost
-    source_dir: Annotated[StrictStr, Field(min_length=1)]
+    source_dir: Annotated[
+        StrictStr, Field(min_length=1, pattern="^(?![/~])(?!.*(^|/)\\.\\.(/|$)).+$")
+    ]
     """
     Home-relative directory path containing candidate archives (no ~ prefix, leading /, or ..).
     """
