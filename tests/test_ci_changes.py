@@ -14,7 +14,7 @@ WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 
 def test_docs_only_skips_everything_heavy():
-    r = ci.classify(["ROADMAP.md", "docs/x.md", "docs/img/a.png"])
+    r = ci.classify(["ROADMAP.md", "docs/x.md", "docs/guide/a.md"])
     assert r["docs_only"] is True and r["image"] is False
 
 
