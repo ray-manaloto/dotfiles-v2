@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from typing import Any
 REGISTRY_PATH = Path("unix/home/.config/mise/assets/deps-bulk-fixups.json")
 REGISTRY_SCHEMA_REFERENCE = "../../../../../schemas/deps_bulk_fixups.schema.json"
 _TAILSCALE_FLOOR = (1, 104, 4)
+_SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _FIXUPS_REQUIRING_FILES = frozenset({"version_sync", "lockstep_note"})
 _MISE_FLOOR_TARGETS = (
     Path("mise.toml"),
@@ -94,12 +95,71 @@ def apply(repo_root: Path, row: dict[str, Any]) -> list[str]:
         "host_mise_floor_preflight": _apply_host_mise_preflight_note,
         "llvm_release_hashes": _apply_llvm_release_hashes,
         "lockstep_note": _apply_lockstep_note,
-        "tailscale_asset_check": _apply_tailscale_asset_check,
+        "tailscale_asset_check": _tailscale_note,
     }
     handler = handlers.get(kind)
     if handler is None:
         raise RuntimeError(f"Unknown fixup kind for {name}: {kind!r}")
     return handler(repo_root, row, fixup)
+
+
+class PrerequisiteUnavailable(RuntimeError):
+    """A prerequisite lookup failed because its upstream could not be read."""
+
+
+def before_apply(repo_root: Path, row: dict[str, Any]) -> list[str]:
+    """Run dependency-specific prerequisites before native apply or relock."""
+    name = str(row.get("name") or "")
+    fixups = load_registry(repo_root)
+    fixup = fixups.get(name)
+    if fixup is None:
+        fixup = next(
+            (
+                item
+                for item in fixups.values()
+                if isinstance(item, dict) and name in item.get("aliases", [])
+            ),
+            None,
+        )
+    if fixup is None and name.startswith("pypi:"):
+        fixup = fixups.get("pypi:*")
+    if not isinstance(fixup, dict):
+        return []
+    kind = fixup.get("kind")
+    if kind == "mise_pypi_relock":
+        if not shutil.which("uv"):
+            raise RuntimeError("uv must be on PATH before relocking a mise PyPI tool")
+        return ["uv is available for isolated mise PyPI relocking."]
+    if kind == "tailscale_asset_check":
+        return _apply_tailscale_asset_check(repo_root, row, fixup)
+    if kind == "lockstep_note":
+        return _before_hk_apply(repo_root, row)
+    return []
+
+
+def _before_hk_apply(repo_root: Path, row: dict[str, Any]) -> list[str]:
+    """Stop hk bumps until the in-repo baseline can match the selected pin."""
+    new = str(row.get("new") or "")
+    if not new:
+        raise RuntimeError("hk prerequisite check requires a selected version")
+    source = (_repo_file(repo_root, "tasks/py/doctor_checks.py")).read_text(
+        encoding="utf-8"
+    )
+    match = re.search(
+        r'^GATE_INERT_BASELINE_HK = "([0-9]+(?:\.[0-9]+){2})"$', source, re.MULTILINE
+    )
+    if not match:
+        raise RuntimeError("Cannot read the committed hk inert baseline version")
+    baseline = match.group(1)
+    if new != baseline:
+        raise RuntimeError(
+            f"hk {new} is blocked before mutation: committed GATE_INERT_BASELINE_HK is {baseline}. "
+            "Coordinate the knowledge-base-v2 hk-pin-match check, regenerate its accepted baseline, "
+            "then update this repo's [tools].hk, hk.pkl Builtins import, and baseline together."
+        )
+    return [
+        f"hk {new} matches the current inert baseline; coordinate the knowledge-base-v2 hk-pin-match check."
+    ]
 
 
 def _apply_host_mise_preflight_note(
@@ -191,14 +251,14 @@ def _apply_version_sync(
             )
         updated = pattern.sub(lambda match: f'{match.group(1)}"{new}"', content)
         path.write_text(updated, encoding="utf-8")
-    return ["Synchronized all three Ollama version pins."]
+    return [
+        f"Synchronized {row.get('name', 'dependency')} version pins across {len(files)} configured files."
+    ]
 
 
 def _apply_mise_pypi_relock(
     _repo_root: Path, row: dict[str, Any], _fixup: dict[str, Any]
 ) -> list[str]:
-    if not shutil.which("uv"):
-        raise RuntimeError("uv must be on PATH for isolated mise PyPI relocking")
     return [
         f"Include {row.get('name')} in the isolated per-environment mise relock with uv on PATH."
     ]
@@ -214,17 +274,30 @@ def _apply_llvm_release_hashes(
     path = _repo_file(repo_root, "docker/ubuntu/Dockerfile")
     content = path.read_text(encoding="utf-8")
     content = _replace_arg(content, "LLVM_VER", old, new)
-    hashes = {
-        "LLVM_SHA256_AMD64": _sha256_url(
-            f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{new}/LLVM-{new}-Linux-X64.tar.zst"
-        ),
-        "LLVM_SHA256_ARM64": _sha256_url(
-            f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{new}/LLVM-{new}-Linux-ARM64.tar.zst"
-        ),
-        "LLVM_SRC_SHA256": _sha256_url(
-            f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{new}/llvm-project-{new}.src.tar.xz"
-        ),
+    release = _github_json(f"repos/llvm/llvm-project/releases/tags/llvmorg-{new}")
+    if not isinstance(release, dict) or release.get("tag_name") != f"llvmorg-{new}":
+        raise RuntimeError(f"LLVM release metadata does not identify llvmorg-{new}")
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        raise RuntimeError(f"LLVM release llvmorg-{new} has no valid asset list")
+    by_name = {
+        asset.get("name"): asset.get("digest")
+        for asset in assets
+        if isinstance(asset, dict)
     }
+    expected = {
+        "LLVM_SHA256_AMD64": f"LLVM-{new}-Linux-X64.tar.zst",
+        "LLVM_SHA256_ARM64": f"LLVM-{new}-Linux-ARM64.tar.zst",
+        "LLVM_SRC_SHA256": f"llvm-project-{new}.src.tar.xz",
+    }
+    hashes = {}
+    for arg, asset_name in expected.items():
+        digest = by_name.get(asset_name)
+        if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+            raise RuntimeError(
+                f"LLVM release metadata has no published SHA-256 for {asset_name}"
+            )
+        hashes[arg] = digest.removeprefix("sha256:")
     for name, digest in hashes.items():
         content = _replace_arg(content, name, None, digest)
     path.write_text(content, encoding="utf-8")
@@ -248,15 +321,23 @@ def _replace_arg(
     return pattern.sub(lambda match: f"{match.group(1)}{replacement}", content)
 
 
-def _sha256_url(url: str) -> str:
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "dotfiles-v2-deps-bulk"}
-    )
-    digest = hashlib.sha256()
-    with urllib.request.urlopen(request, timeout=60) as response:
-        while chunk := response.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _github_json(path: str) -> Any:
+    try:
+        result = subprocess.run(
+            ["gh", "api", path],
+            check=True,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=35,
+        )
+        return json.loads(result.stdout)
+    except subprocess.CalledProcessError as exc:
+        if "404" in str(exc.stderr):
+            return None
+        raise PrerequisiteUnavailable("GitHub release metadata lookup failed") from exc
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        raise PrerequisiteUnavailable("GitHub release metadata lookup failed") from exc
 
 
 def _apply_lockstep_note(
@@ -304,9 +385,23 @@ def _apply_tailscale_asset_check(
     _repo_root: Path, row: dict[str, Any], _fixup: dict[str, Any]
 ) -> list[str]:
     version = str(row.get("new") or "")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise RuntimeError("Tailscale version must be a numeric x.y.z release")
     parts = tuple(int(part) for part in version.split("."))
     if len(parts) != 3 or parts < _TAILSCALE_FLOOR:
         raise RuntimeError("Tailscale version must be numeric and >= 1.104.4")
+    release = _github_json(f"repos/tailscale/tailscale/releases/tags/v{version}")
+    if release is None:
+        raise RuntimeError(f"Tailscale v{version} is not a published GitHub release")
+    if (
+        not isinstance(release, dict)
+        or release.get("tag_name") != f"v{version}"
+        or release.get("draft") is not False
+        or release.get("prerelease") is not False
+    ):
+        raise RuntimeError(
+            f"Tailscale v{version} is not a published stable GitHub release"
+        )
     missing = []
     for arch in ("amd64", "arm64"):
         url = f"https://pkgs.tailscale.com/stable/tailscale_{version}_{arch}.tgz"
@@ -314,13 +409,30 @@ def _apply_tailscale_asset_check(
         try:
             with urllib.request.urlopen(request, timeout=20):
                 pass
-        except Exception as exc:
-            missing.append(f"{arch} ({type(exc).__name__})")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                missing.append(arch)
+            else:
+                raise PrerequisiteUnavailable(
+                    f"Tailscale {arch} package lookup returned HTTP {exc.code}"
+                ) from exc
+        except (OSError, TimeoutError) as exc:
+            raise PrerequisiteUnavailable(
+                f"Tailscale {arch} package lookup failed"
+            ) from exc
     if missing:
         raise RuntimeError(
-            f"Tailscale {version} stable asset check failed for {', '.join(missing)}"
+            f"Tailscale v{version} stable package is missing for {', '.join(missing)}"
         )
-    return [f"Confirmed published amd64 and arm64 Tailscale {version} assets."]
+    return [
+        f"Confirmed stable Tailscale GitHub release v{version} and amd64/arm64 package assets."
+    ]
+
+
+def _tailscale_note(
+    _repo_root: Path, row: dict[str, Any], _fixup: dict[str, Any]
+) -> list[str]:
+    return [f"Tailscale {row.get('new')} passed its pre-apply release check."]
 
 
 def _repo_file(repo_root: Path, relative_path: str) -> Path:

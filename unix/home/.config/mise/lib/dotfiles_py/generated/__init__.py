@@ -107,7 +107,16 @@ from .deps_bulk_fixups_schema import (
     DepsBulkFixupKind,
     DepsBulkFixupRegistry,
 )
-from .deps_bulk_schema import CandidateKind, DependencyItem, DepsBulkSummary, Status
+from .deps_bulk_schema import (
+    CandidateKind,
+    DependencyItem,
+    DependencyMember,
+    DepsBulkSummary,
+    ExecutionPhase,
+    ExecutionState,
+    GateStatus,
+    Status,
+)
 from .deps_release_delta_schema import (
     DepsReleaseDeltaModels,
     HitSource,
@@ -415,6 +424,7 @@ __all__ = [
     "ContainerOciMetadata",
     "Decision",
     "DependencyItem",
+    "DependencyMember",
     "DepsAptPinModels",
     "DepsAuditErrorCode",
     "DepsAuditErrorEntry",
@@ -470,6 +480,8 @@ __all__ = [
     "EnvTargetState",
     "EnvelopeMetadata",
     "ErrorEntry",
+    "ExecutionPhase",
+    "ExecutionState",
     "FixShas1",
     "FixedBlockingFinding",
     "FixedMinorFinding",
@@ -489,6 +501,7 @@ __all__ = [
     "FleetTargetReport",
     "FleetWorkload",
     "ForeignAgentHooks",
+    "GateStatus",
     "GraphSnapshot",
     "Harness",
     "HarnessKind",

@@ -4,6 +4,8 @@ import json
 import os
 import re
 import subprocess
+import urllib.parse
+import urllib.request
 
 import deps_bulk_policy as policy
 
@@ -13,6 +15,13 @@ VERSION = r"v?[0-9]+(?:\.[0-9]+){1,3}"
 REPO = r"[\w.-]+/[\w.-]+"
 CORE = "ghcr.io/jdx/mise"
 ACTION = rf"^\s*(?:-\s+)?uses:\s+(?<depName>{REPO})@(?<currentDigest>{SHA})[ \t]+#\s*(?<currentValue>{VERSION})[ \t]*$"
+ACTION_USE = re.compile(
+    r"^\s*(?:-\s+)?uses:\s+(?P<ref>[^\s#]+)(?:[ \t]+#\s*(?P<comment>.*))?[ \t]*$",
+    re.MULTILINE,
+)
+RELEASE_PAGE_SIZE = 100
+RELEASE_PAGE_LIMIT = 10
+REGISTRY_PAGE_LIMIT = 10
 
 
 def pattern(expr):
@@ -80,6 +89,7 @@ def sites(root):
                         match=m,
                         old=groups.get("currentValue") or groups["currentDigest"],
                         extract=manager.get("extractVersionTemplate"),
+                        versioning=manager.get("versioningTemplate"),
                     )
 
 
@@ -92,6 +102,156 @@ def gh(path):
         check=True,
     )
     return json.loads(result.stdout)
+
+
+def github_releases(repo):
+    """Read releases or fail closed when GitHub truncates the inventory."""
+    releases = []
+    for page in range(1, RELEASE_PAGE_LIMIT + 1):
+        result = gh(f"repos/{repo}/releases?per_page={RELEASE_PAGE_SIZE}&page={page}")
+        if not isinstance(result, list) or any(
+            not isinstance(item, dict) for item in result
+        ):
+            raise ValueError("GitHub releases response has an invalid shape")
+        for item in result:
+            if (
+                not isinstance(item.get("tag_name"), str)
+                or not isinstance(item.get("draft"), bool)
+                or not isinstance(item.get("prerelease"), bool)
+            ):
+                raise ValueError("GitHub release is missing required fields")
+            assets = item.get("assets")
+            if not isinstance(assets, list) or any(
+                not isinstance(asset, dict) or not isinstance(asset.get("name"), str)
+                for asset in assets
+            ):
+                raise ValueError(
+                    f"GitHub release {item['tag_name']} has an invalid assets list"
+                )
+        releases.extend(result)
+        if len(result) < RELEASE_PAGE_SIZE:
+            return releases
+    raise ValueError(
+        f"GitHub releases inventory is truncated after {RELEASE_PAGE_LIMIT} pages"
+    )
+
+
+def _registry_tags(image):
+    """Read GHCR tags using its public OCI token and registry API."""
+    parsed = urllib.parse.urlsplit("https://" + image)
+    repository = parsed.path.strip("/")
+    if (
+        parsed.netloc != "ghcr.io"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or not repository
+        or any(part in {".", ".."} for part in repository.split("/"))
+    ):
+        raise ValueError("unsupported container registry")
+    token_url = "https://ghcr.io/token?" + urllib.parse.urlencode(
+        {"scope": f"repository:{repository}:pull"}
+    )
+    token_request = urllib.request.Request(
+        token_url, headers={"User-Agent": "dotfiles-v2-deps-bulk"}
+    )
+    try:
+        with urllib.request.urlopen(token_request, timeout=30) as response:
+            token_body = json.loads(response.read())
+        if not isinstance(token_body, dict):
+            raise ValueError("GHCR returned an invalid token response")
+        token = token_body.get("token") or token_body.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise ValueError("GHCR did not return a pull token")
+        next_url = f"https://ghcr.io/v2/{repository}/tags/list?n=1000"
+        tags = []
+        expected_path = f"/v2/{repository}/tags/list"
+        for _ in range(REGISTRY_PAGE_LIMIT):
+            parsed_next = urllib.parse.urlsplit(next_url)
+            if (
+                parsed_next.scheme != "https"
+                or parsed_next.netloc != "ghcr.io"
+                or parsed_next.path != expected_path
+                or parsed_next.username is not None
+                or parsed_next.password is not None
+                or parsed_next.fragment
+            ):
+                raise ValueError("GHCR returned an out-of-scope pagination link")
+            request = urllib.request.Request(
+                next_url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "User-Agent": "dotfiles-v2-deps-bulk",
+                },
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                body = json.loads(response.read())
+                link = response.headers.get("Link")
+            if (
+                not isinstance(body, dict)
+                or body.get("name") != repository
+                or not isinstance(body.get("tags"), list)
+                or any(not isinstance(tag, str) for tag in body["tags"])
+            ):
+                raise ValueError("GHCR returned an invalid tag list")
+            tags.extend(body["tags"])
+            if not link:
+                return tags
+            match = re.search(r"<([^>]+)>;\s*rel=\"next\"", link)
+            if not match:
+                raise ValueError("GHCR returned an invalid pagination link")
+            next_url = urllib.parse.urljoin(next_url, match.group(1))
+        raise ValueError(
+            f"GHCR tag inventory is truncated after {REGISTRY_PAGE_LIMIT} pages"
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("GHCR tag lookup failed") from exc
+
+
+def _docker_version(tag, versioning):
+    if not versioning:
+        if re.fullmatch(VERSION, tag):
+            return version_key(tag)
+        return None
+    if not isinstance(versioning, str) or not versioning.startswith("regex:"):
+        raise ValueError("Docker pin has no supported registry versioning rule")
+    match = pattern(versioning.removeprefix("regex:")).fullmatch(tag)
+    if not match:
+        return None
+    try:
+        return tuple(int(match[name]) for name in ("major", "minor", "patch"))
+    except (KeyError, ValueError) as exc:
+        raise ValueError(
+            "Docker versioning rule must capture major, minor and patch"
+        ) from exc
+
+
+def _docker_resolve(site):
+    image = site["repo"]
+    tags = _registry_tags(image)
+    candidates = [
+        (version, tag)
+        for tag in tags
+        if (version := _docker_version(tag, site.get("versioning"))) is not None
+    ]
+    if not candidates:
+        raise ValueError(
+            "container registry has no stable tags matching the configured version rule"
+        )
+    _, new = max(candidates)
+    old = site["old"]
+    if old not in tags:
+        raise ValueError(f"pinned container tag {old!r} is missing from the registry")
+    digest = image_digest(f"{image}:{new}")
+    if not re.fullmatch(DIGEST, digest):
+        raise ValueError("registry returned an invalid manifest digest")
+    package = image.removeprefix("ghcr.io/")
+    return (
+        new,
+        f"https://github.com/{package}/pkgs/container/{image.rsplit('/', 1)[-1]}",
+        {"digest": digest},
+    )
 
 
 def image_digest(ref):
@@ -120,12 +280,15 @@ def resolve(group):
     repo = "jdx/mise" if name == "mise" else site["repo"].removeprefix("ghcr.io/")
     if not re.fullmatch(REPO, repo):
         raise ValueError("unrecognized upstream repository")
+    if kind == "docker":
+        return _docker_resolve(site)
     if kind == "git-refs":
-        sha = gh(f"repos/{repo}/commits/{site['branch']}")["sha"]
-        if not re.fullmatch(SHA, sha):
+        commit = gh(f"repos/{repo}/commits/{site['branch']}")
+        sha = commit.get("sha") if isinstance(commit, dict) else None
+        if not isinstance(sha, str) or not re.fullmatch(SHA, sha):
             raise ValueError("upstream returned an invalid commit")
         return sha, f"https://github.com/{repo}/compare/{old}...{sha}", {"digest": sha}
-    releases = gh(f"repos/{repo}/releases?per_page=50")
+    releases = github_releases(repo)
     compatible = []
     for release in releases:
         if release["draft"] or release["prerelease"]:
@@ -148,7 +311,7 @@ def resolve(group):
     if version_key(new) < version_key(old):
         raise ValueError("upstream stable release is older than the pinned version")
     extra = {}
-    if old != new and kind == "github-release-attachments":
+    if kind == "github-release-attachments":
         for arch in ("darwin-arm64", "linux-x64"):
             digest = next(
                 (
@@ -158,17 +321,15 @@ def resolve(group):
                 ),
                 "",
             )
-            if not re.fullmatch(DIGEST, digest or ""):
+            if not isinstance(digest, str) or not re.fullmatch(DIGEST, digest):
                 raise ValueError(f"missing verified release digest for {arch}")
             extra[arch] = digest.split(":")[1]
     if kind == "github-actions":
-        sha = gh(f"repos/{repo}/commits/{tag}")["sha"]
-        if not re.fullmatch(SHA, sha):
+        commit = gh(f"repos/{repo}/commits/{tag}")
+        sha = commit.get("sha") if isinstance(commit, dict) else None
+        if not isinstance(sha, str) or not re.fullmatch(SHA, sha):
             raise ValueError("upstream returned an invalid Action commit")
         extra["digest"] = sha
-    elif any(s["kind"] == "docker" for s in group):
-        image = CORE if name == "mise" else name
-        extra["digest"] = image_digest(f"{image}:{new}")
     return new, f"https://github.com/{repo}/releases/tag/{tag}", extra
 
 
@@ -200,6 +361,10 @@ def discover(root):
             source="github-action"
             if group[0]["kind"] == "github-actions"
             else "renovate-regex",
+            owned_paths=sorted({site["location"] for site in group}),
+            site_expectations=sorted(
+                (site["location"], site["match"].group(0)) for site in group
+            ),
         )
         try:
             new, url, metadata = resolve(group)
@@ -239,25 +404,84 @@ def discover(root):
                         else "",
                     )
                 )
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            subprocess.SubprocessError,
+        ) as exc:
             reason = (
                 f"upstream lookup failed ({type(exc).__name__})"
                 if isinstance(exc, subprocess.SubprocessError)
                 else str(exc)
             )
             rows.append(dict(row, status="error", reason=reason))
+    rows.extend(_unsupported_action_rows(root))
+    return rows
+
+
+def _unsupported_action_rows(root):
+    """Report external workflow refs outside the immutable SHA format we resolve."""
+    paths = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).split(b"\0")
+    rows = []
+    for raw in paths:
+        if not raw:
+            continue
+        location = os.fsdecode(raw)
+        if not re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", location):
+            continue
+        content = (root / location).read_text()
+        supported_starts = {
+            match.start() for match in pattern(ACTION).finditer(content)
+        }
+        for match in ACTION_USE.finditer(content):
+            ref = match.group("ref")
+            if ref.startswith(("./", "docker://")) or "@" not in ref:
+                continue
+            if match.start() in supported_starts:
+                continue
+            name, version = ref.rsplit("@", 1)
+            rows.append(
+                dict(
+                    name=name,
+                    old=version,
+                    new=None,
+                    url=None,
+                    location=location,
+                    source="github-action",
+                    status="error",
+                    source_status="error",
+                    owned_paths=[location],
+                    site_expectations=[(location, match.group(0))],
+                    reason=(
+                        "unsupported GitHub Action reference; bulk pin resolution requires "
+                        "an owner/repo@40-hex-SHA with a dotted version comment"
+                    ),
+                )
+            )
     return rows
 
 
 def apply(root, row):
     changes = {}
+    selected_sites = []
     for site in sites(root):
         if site["name"] == row["name"] and site["old"] == row.get(
             "old_pin", row["old"]
         ):
+            selected_sites.append(site)
             changes.setdefault(site["location"], []).extend(
                 replacements(site, row.get("new_pin", row["new"]), row["metadata"])
             )
+    expected = row.get("site_expectations")
+    if expected is not None:
+        current = sorted(
+            (site["location"], site["match"].group(0)) for site in selected_sites
+        )
+        if current != sorted(tuple(item) for item in expected):
+            raise ValueError("pinned reference changed after discovery")
     if not changes:
         raise ValueError("pinned version changed after discovery")
     for rel, edits in changes.items():

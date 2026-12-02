@@ -13,8 +13,35 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 _APT_ARCH_VERSION = re.compile(r"(?:^|[,;]\s*)(amd64|arm64)=([^,;\s]+)", re.IGNORECASE)
+_ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+_URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'\x00-\x1f]+", re.IGNORECASE)
+_ABSOLUTE_PATH = re.compile(
+    r"(?<![\w])(?:/(?:Users|home|private|tmp|var/tmp)/[^\s,;:'\"<>]+|[A-Za-z]:\\[^\s,;:'\"<>]+)"
+)
+_SECRET_VALUE = re.compile(
+    r"(?i)\b(?:authorization|token|password|passwd|secret|api[_-]?key)\b\s*[:=]\s*[^\s,;]+|"
+    r"\bBearer\s+[A-Za-z0-9._~+/=-]+|\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,})"
+)
+_SAFE_RELEASE_HOSTS = frozenset(
+    {
+        "github.com",
+        "www.github.com",
+        "pypi.org",
+        "www.npmjs.com",
+        "npmjs.com",
+        "packages.ubuntu.com",
+        "crates.io",
+        "hub.docker.com",
+        "gitlab.com",
+        "go.dev",
+        "rubygems.org",
+        "www.nuget.org",
+        "nuget.org",
+    }
+)
 _NODE_JSON5 = """
 const { createRequire } = require('node:module');
 const fs = require('node:fs');
@@ -66,23 +93,18 @@ def _format_timestamp(ns: int) -> str:
     return f"{moment:%Y%m%dT%H%M%S}.{fraction:09d}{moment:%z}"
 
 
-def _hold_patterns(config: dict[str, Any]) -> list[str]:
-    patterns = []
-    for rule in config.get("packageRules", []):
-        if not isinstance(rule, dict):
-            continue
-        description = str(rule.get("description", ""))
-        held = (
-            bool(rule.get("dependencyDashboardApproval"))
-            or bool(re.match(r"HOLD\b", description, re.IGNORECASE))
-            or "held deps out of the all-non-major group" in description.lower()
-        )
-        if held:
-            for key in ("matchDepNames", "matchPackageNames"):
-                values = rule.get(key, [])
-                if isinstance(values, list):
-                    patterns.extend(value for value in values if isinstance(value, str))
-    return patterns
+def _approval_rules(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return only rules that actually require dashboard approval.
+
+    Descriptions and group-separation rules are explanatory text, not policy.
+    Keep all Renovate match dimensions together so a rule's manager, datasource,
+    package, dependency, and update-type scope is not flattened away.
+    """
+    return [
+        rule
+        for rule in config.get("packageRules", [])
+        if isinstance(rule, dict) and rule.get("dependencyDashboardApproval") is True
+    ]
 
 
 def _row_names(row: dict[str, Any], *, include_members: bool = True) -> set[str]:
@@ -116,6 +138,34 @@ def _row_names(row: dict[str, Any], *, include_members: bool = True) -> set[str]
     return names
 
 
+def _row_identity(row: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        str(row.get(key, "")).casefold()
+        for key in ("source", "name", "environment", "location")
+    )
+
+
+def _row_aliases(row: dict[str, Any]) -> set[str]:
+    """Return explicit names and conventional manager/package aliases."""
+    aliases = _row_names(row, include_members=False)
+    package = row.get("package_name") or row.get("package") or row.get("packageName")
+    if isinstance(package, str) and package.strip():
+        package = package.strip().casefold()
+        aliases.add(package)
+        if "/" in package:
+            aliases.add(package.rsplit("/", 1)[-1])
+    for key in ("name", "dep_name", "depName"):
+        value = row.get(key)
+        if not isinstance(value, str):
+            continue
+        normalized = value.strip().casefold()
+        # `github:owner/repo` has an unambiguous conventional shorthand when
+        # that shorthand identifies only one dependency in this inventory.
+        if normalized.startswith("github:") and "/" in normalized:
+            aliases.add(normalized.split(":", 1)[1].rsplit("/", 1)[-1])
+    return aliases
+
+
 def _pattern_matches(name: str, pattern: str) -> bool:
     """Match Renovate exact, glob, and slash-delimited regex pattern forms."""
     if pattern.startswith("/") and pattern.endswith("/") and len(pattern) > 2:
@@ -126,13 +176,74 @@ def _pattern_matches(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name.casefold(), pattern.casefold())
 
 
-def _matches_hold(row: dict[str, Any], patterns: list[str]) -> str | None:
-    names = _row_names(row)
-    for pattern in patterns:
-        for name in names:
-            if _pattern_matches(name, pattern):
-                return pattern
-    return None
+def _source_managers(row: dict[str, Any]) -> set[str]:
+    manager = row.get("manager")
+    if isinstance(manager, str) and manager:
+        return {manager.casefold()}
+    source = str(row.get("source", "")).casefold()
+    if source in {"mise", "mise-tool"}:
+        return {"mise"}
+    if source == "uv-package":
+        return {"pep621", "uv"}
+    if source == "uv-lock":
+        return {"pep621", "uv", "pip_requirements"}
+    return set()
+
+
+def _matches_rule_dimension(
+    rule: dict[str, Any], key: str, candidates: set[str]
+) -> bool:
+    patterns = rule.get(key)
+    if patterns is None:
+        return True
+    if not isinstance(patterns, list) or not all(
+        isinstance(pattern, str) for pattern in patterns
+    ):
+        return False
+    return any(
+        _pattern_matches(candidate.casefold(), pattern)
+        for candidate in candidates
+        for pattern in patterns
+    )
+
+
+def _approval_rule_matches(rule: dict[str, Any], row: dict[str, Any]) -> bool:
+    aliases = _row_aliases(row)
+    dep_names = {
+        str(row[key]).casefold()
+        for key in ("name", "dep_name", "depName")
+        if isinstance(row.get(key), str)
+    } | aliases
+    package_names = {
+        str(row[key]).casefold()
+        for key in ("package", "package_name", "packageName")
+        if isinstance(row.get(key), str)
+    } | aliases
+    datasources = {
+        str(row[key]).casefold()
+        for key in ("datasource", "data_source")
+        if isinstance(row.get(key), str)
+    }
+    update_types = {value for value in (_update_type(row),) if value}
+    dimensions = (
+        ("matchManagers", _source_managers(row)),
+        ("matchDatasources", datasources),
+        ("matchDepNames", dep_names),
+        ("matchPackageNames", package_names),
+        ("matchUpdateTypes", update_types),
+    )
+    return all(
+        _matches_rule_dimension(rule, key, candidates) for key, candidates in dimensions
+    )
+
+
+def _unique_only_aliases(rows: list[dict[str, Any]]) -> dict[str, set[tuple[str, ...]]]:
+    identities: dict[str, set[tuple[str, ...]]] = {}
+    for row in rows:
+        identity = _row_identity(row)
+        for alias in _row_aliases(row):
+            identities.setdefault(alias, set()).add(identity)
+    return identities
 
 
 def _apt_arch_versions(value: Any) -> dict[str, str]:
@@ -142,13 +253,11 @@ def _apt_arch_versions(value: Any) -> dict[str, str]:
     }
 
 
-def _version_major(value: str, *, apt_version: bool = False) -> tuple[int, int] | None:
-    """Extract Debian epoch and upstream major while rejecting opaque refs."""
+def _version_major(value: str, *, apt_version: bool = False) -> int | None:
+    """Extract upstream major; Debian epoch changes are not major updates."""
     text = value.strip()
-    epoch = 0
     epoch_match = re.match(r"^(\d+):(.*)$", text)
     if epoch_match:
-        epoch = int(epoch_match.group(1))
         text = epoch_match.group(2)
     match = re.match(r"^v?(\d+)(?:\.(\d+))?", text, re.IGNORECASE)
     if not match:
@@ -157,7 +266,7 @@ def _version_major(value: str, *, apt_version: bool = False) -> tuple[int, int] 
     # numeric Git reference. Generic versions need a dotted form for confidence.
     if not apt_version and not match.group(2):
         return None
-    return epoch, int(match.group(1))
+    return int(match.group(1))
 
 
 def _is_major_version(old: Any, new: Any) -> bool:
@@ -165,8 +274,7 @@ def _is_major_version(old: Any, new: Any) -> bool:
     old_arches, new_arches = _apt_arch_versions(old_text), _apt_arch_versions(new_text)
     if old_arches or new_arches:
         return any(
-            _version_major(old_arches[architecture], apt_version=True)
-            != _version_major(new_arches[architecture], apt_version=True)
+            _major_pair(old_arches[architecture], new_arches[architecture], apt=True)
             for architecture in old_arches.keys() & new_arches.keys()
         )
     old_major = _version_major(old_text)
@@ -174,18 +282,66 @@ def _is_major_version(old: Any, new: Any) -> bool:
     return old_major is not None and new_major is not None and old_major != new_major
 
 
+def _major_pair(old: Any, new: Any, *, apt: bool = False) -> bool:
+    old_major = _version_major(str(old), apt_version=apt)
+    new_major = _version_major(str(new), apt_version=apt)
+    return old_major is not None and new_major is not None and old_major != new_major
+
+
+def _version_set(value: Any) -> set[str]:
+    return {part.strip() for part in str(value or "").split(",") if part.strip()}
+
+
+def _update_type(row: dict[str, Any]) -> str | None:
+    update_type = row.get("update_type") or row.get("updateType")
+    if isinstance(update_type, str) and update_type:
+        return update_type.casefold()
+    if _is_major(row):
+        return "major"
+    old, new = (
+        _version_major(str(row.get("old") or "")),
+        _version_major(str(row.get("new") or "")),
+    )
+    if old is not None and new is not None and old != new:
+        return "major"
+    old_match = re.match(r"^\d+(?:\.(\d+))?(?:\.(\d+))?", str(row.get("old") or ""))
+    new_match = re.match(r"^\d+(?:\.(\d+))?(?:\.(\d+))?", str(row.get("new") or ""))
+    if not old_match or not new_match:
+        return None
+    old_minor, old_patch = (int(x or 0) for x in old_match.groups())
+    new_minor, new_patch = (int(x or 0) for x in new_match.groups())
+    if old_minor != new_minor:
+        return "minor"
+    if old_patch != new_patch:
+        return "patch"
+    return None
+
+
 def _is_major(row: dict[str, Any]) -> bool:
-    if isinstance(row.get("major"), bool):
-        # A false adapter flag must not override a clearly major version pair.
-        # Keep opaque refs safe: _is_major_version requires dotted versions.
-        return row["major"] or _is_major_version(row.get("old"), row.get("new"))
     if row.get("aggregate") and isinstance(row.get("members"), list):
-        return any(
-            member.get("source_status") in {"drifted", "skewed"}
-            and _is_major_version(member.get("old"), member.get("new"))
-            for member in row["members"]
-            if isinstance(member, dict)
+        members = [member for member in row["members"] if isinstance(member, dict)]
+        if members:
+            return any(
+                _is_major(member)
+                for member in members
+                if member.get("source_status", member.get("status"))
+                in {None, "outdated", "drifted", "skewed"}
+            )
+    if row.get("source") == "uv-lock":
+        old_versions, new_versions = (
+            _version_set(row.get("old")),
+            _version_set(row.get("new")),
         )
+        old_changed = old_versions - new_versions
+        new_changed = new_versions - old_versions
+        old_majors = {_version_major(version) for version in old_changed} - {None}
+        new_majors = {_version_major(version) for version in new_changed} - {None}
+        if old_majors and new_majors:
+            return old_majors != new_majors
+    if isinstance(row.get("major"), bool) and row["major"]:
+        return True
+    # An adapter's `major: false` is not authoritative when it describes only
+    # the first member of a multi-target row.
     return _is_major_version(row.get("old"), row.get("new"))
 
 
@@ -251,16 +407,22 @@ def plan(
 ) -> list[dict[str, Any]]:
     """Return rows with stable selection statuses and reasons."""
     config = read_config(root)
-    held_patterns = _hold_patterns(config)
+    approval_rules = _approval_rules(config)
     only_names = {name.casefold() for name in only}
     exclude_names = {name.casefold() for name in exclude}
+    aliases = _unique_only_aliases(rows)
     planned = []
     for original in rows:
         row = dict(original)
         name = str(row.get("name", ""))
         normalized = name.casefold()
-        aliases = _row_names(row, include_members=False)
-        explicit = normalized in only_names or bool(aliases.intersection(only_names))
+        row_aliases = _row_aliases(row)
+        explicit_aliases = {
+            alias for alias in row_aliases if len(aliases.get(alias, set())) == 1
+        }
+        explicit = normalized in only_names or bool(
+            explicit_aliases.intersection(only_names)
+        )
         members = _member_names(row)
         matched_exclusions = members.intersection(exclude_names)
         matched_only_members = members.intersection(only_names)
@@ -284,7 +446,7 @@ def plan(
         elif source_status in {"observed", "approved", "held"}:
             row["status"] = source_status
             row.setdefault("reason", "read-only Renovate dashboard observation")
-        elif normalized in exclude_names or aliases.intersection(exclude_names):
+        elif normalized in exclude_names or row_aliases.intersection(exclude_names):
             row.update(status="skipped", reason="excluded by --exclude")
         elif matched_exclusions:
             names = ", ".join(sorted(matched_exclusions))
@@ -309,9 +471,25 @@ def plan(
                 status="skipped", reason="major updates require --include-majors"
             )
         else:
-            held = _matches_hold(row, held_patterns)
-            if held and not include_held and not explicit:
-                row.update(status="skipped", reason=f"held by Renovate policy: {held}")
+            held_rule = next(
+                (rule for rule in approval_rules if _approval_rule_matches(rule, row)),
+                None,
+            )
+            if held_rule is not None and not include_held and not explicit:
+                held_names = (
+                    ", ".join(
+                        sorted(
+                            pattern
+                            for key in ("matchDepNames", "matchPackageNames")
+                            for pattern in held_rule.get(key, [])
+                            if isinstance(pattern, str)
+                        )
+                    )
+                    or "matching Renovate rule"
+                )
+                row.update(
+                    status="skipped", reason=f"held by Renovate approval: {held_names}"
+                )
             else:
                 row.update(status="selected", reason="selected by dependency policy")
         planned.append(row)
@@ -332,7 +510,7 @@ def print_plan(rows: list[dict[str, Any]]) -> None:
     }
 
     def clipped(value: Any, width: int) -> str:
-        text = str(value).replace("\n", " ")
+        text = _clean_public_text(value, limit=width + 1)
         if len(text) <= width:
             return text
         return text[: max(0, width - 1)] + "…"
@@ -359,28 +537,118 @@ def print_plan(rows: list[dict[str, Any]]) -> None:
                 value.ljust(widths[index]) for index, value in enumerate(values_row)
             )
         )
+        members = row.get("members")
+        if isinstance(members, list):
+            for member in members:
+                if not isinstance(member, dict):
+                    continue
+                member_name = _clean_public_text(member.get("name", ""), limit=200)
+                old = _clean_public_text(member.get("old", ""), limit=400)
+                new = _clean_public_text(member.get("new", ""), limit=400)
+                print(f"    member: {member_name}  {old} → {new}")
         reason = row.get("reason")
         if reason and row.get("status") != "selected":
-            print(f"  reason: {clipped(reason, 160)}")
+            print(f"  reason: {clipped(safe_reason(reason), 160)}")
     if not rows:
         print("No dependency updates discovered.")
 
 
-def _public_row(row: dict[str, Any]) -> dict[str, Any]:
-    keys = (
-        "name",
-        "source",
-        "old",
-        "new",
-        "location",
-        "url",
-        "status",
-        "reason",
-        "source_status",
-        "major",
-        "candidate_kind",
+def _clean_public_text(value: Any, *, limit: int = 500) -> str:
+    """Remove control sequences, credentials, URLs and host-local paths."""
+    if not isinstance(value, str):
+        return ""
+    # Redact URLs before removing terminal escapes so an escape sequence
+    # cannot concatenate a URL with a following credential-like diagnostic.
+    text = _URL_IN_TEXT.sub("[link omitted]", value)
+    text = _ANSI_ESCAPE.sub("", text)
+    text = "".join(
+        char if char in "\t " or char.isprintable() else " " for char in text
     )
-    return {key: row.get(key) for key in keys if key in row}
+    text = _SECRET_VALUE.sub("[secret omitted]", text)
+    text = _ABSOLUTE_PATH.sub("[path omitted]", text)
+    text = " ".join(text.split())
+    return text[:limit]
+
+
+def safe_reason(value: Any) -> str | None:
+    """Return a bounded, display-safe reason with credential-like details removed."""
+    text = _clean_public_text(value)
+    return text or None
+
+
+def safe_url(value: Any) -> str | None:
+    """Allow known public release hosts; discard credentials and query data."""
+    if not isinstance(value, str) or any(
+        ord(char) < 32 or char.isspace() for char in value
+    ):
+        return None
+    try:
+        parsed = urlsplit(value)
+        hostname = (parsed.hostname or "").casefold().rstrip(".")
+        if (
+            parsed.scheme.casefold() != "https"
+            or hostname not in _SAFE_RELEASE_HOSTS
+            or parsed.username is not None
+            or parsed.password is not None
+            or not parsed.path.startswith("/")
+        ):
+            return None
+        port = parsed.port
+    except ValueError:
+        return None
+    netloc = hostname + (f":{port}" if port and port != 443 else "")
+    safe_path = _clean_public_text(parsed.path, limit=500)
+    if "[" in safe_path or "]" in safe_path:
+        return None
+    return urlunsplit(("https", netloc, safe_path, "", ""))
+
+
+_PUBLIC_ROW_FIELDS = (
+    "name",
+    "source",
+    "old",
+    "new",
+    "location",
+    "url",
+    "status",
+    "reason",
+    "source_status",
+    "major",
+    "candidate_kind",
+    "environment",
+    "manager",
+    "datasource",
+    "package_name",
+    "update_type",
+)
+
+
+def _public_member(member: dict[str, Any]) -> dict[str, Any]:
+    public: dict[str, Any] = {}
+    for key in _PUBLIC_ROW_FIELDS:
+        if key not in member:
+            continue
+        value = member[key]
+        if key == "url":
+            public[key] = safe_url(value)
+        elif key == "reason":
+            public[key] = safe_reason(value)
+        elif isinstance(value, str):
+            public[key] = _clean_public_text(value)
+        elif value is None or isinstance(value, bool):
+            public[key] = value
+    return public
+
+
+def public_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Project arbitrary adapter data into the safe, schema-owned public shape."""
+    public = _public_member(row)
+    members = row.get("members")
+    if isinstance(members, list):
+        public["members"] = [
+            _public_member(member) for member in members if isinstance(member, dict)
+        ]
+    return public
 
 
 def write_summary(
@@ -389,6 +657,7 @@ def write_summary(
     started: str,
     *,
     run_error: str | None = None,
+    execution: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write the machine-readable run summary and return its public contents."""
     finished_ns = time.time_ns()
@@ -401,7 +670,7 @@ def write_summary(
                 "name": "deps:bulk",
                 "source": "coordinator",
                 "status": "error",
-                "reason": run_error,
+                "reason": safe_reason(run_error),
             }
         )
     error_codes = {
@@ -415,13 +684,19 @@ def write_summary(
         "started_at": started,
         "finished_at": _format_timestamp(finished_ns),
         "complete": not incomplete,
-        "run_error": run_error,
-        "items": [_public_row(row) for row in rows],
+        "run_error": safe_reason(run_error),
+        "items": [public_row(row) for row in rows],
         "errors": [
             {
                 "code": error_codes[row["status"]],
-                "message": str(row.get("reason") or row.get("name") or row["status"]),
-                "detail": {"name": row.get("name"), "source": row.get("source")},
+                "message": safe_reason(
+                    row.get("reason") or row.get("name") or row["status"]
+                )
+                or "Dependency source reported an incomplete result",
+                "detail": {
+                    "name": _clean_public_text(row.get("name", "")),
+                    "source": _clean_public_text(row.get("source", "")),
+                },
             }
             for row in incomplete
         ],
@@ -435,6 +710,14 @@ def write_summary(
             }
         ],
     }
+    if execution is not None:
+        allowed = {"phase", "base", "head", "branch", "gate", "ship"}
+        summary["execution"] = {
+            key: _clean_public_text(execution[key], limit=160)
+            if isinstance(execution.get(key), str)
+            else None
+            for key in allowed
+        }
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")

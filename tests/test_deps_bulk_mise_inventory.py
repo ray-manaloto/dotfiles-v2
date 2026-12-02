@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 
-from tasks_py_loader import load_module
 
-inventory = load_module("deps_bulk_mise_inventory")
-mise = load_module("deps_bulk_mise")
+def _load_module(name: str):
+    path = Path(__file__).resolve().parents[1] / "tasks" / "py" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+inventory = _load_module("deps_bulk_mise_inventory")
+mise = _load_module("deps_bulk_mise")
 CPP_TOOL = "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"
 CPP_SHA = "6eec09e90f98d53190662fef4519432c840fde71"
 
@@ -166,13 +175,101 @@ def test_reconcile_overwrites_mutable_candidate_for_immutable_git_sha(
     assert CPP_TOOL not in calls
 
 
+def test_inventory_resolves_environment_lock_to_inherited_config_owner(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    config = root / inventory.CONFIG_RELATIVE
+    (config / "config.toml").write_text('[tools]\npython = "3.14"\n')
+    (config / "mise.pc.lock").write_text(
+        '[[tools.python]]\nversion = "3.14.2"\nbackend = "aqua:python/cpython"\n'
+    )
+
+    record = inventory._inventory(config)["pc\0python"]
+
+    assert record["request"] == "3.14"
+    assert record["config_file"] == "config.toml"
+    assert record["location"] == str(inventory.CONFIG_RELATIVE / "config.toml")
+    assert record["lock_location"] == str(inventory.CONFIG_RELATIVE / "mise.pc.lock")
+    assert record["lock_version"] == "3.14.2"
+
+
+def test_immutable_inherited_pin_uses_config_sha_not_environment_lock_tag() -> None:
+    inherited = {
+        "name": CPP_TOOL,
+        "environment": "container",
+        "request": CPP_SHA,
+        "config_file": "config.toml",
+        "location": str(inventory.CONFIG_RELATIVE / "config.toml"),
+        "lock_version": "p2996-linux-arm64-8b6bef756dc36eb3",
+    }
+    base = {**inherited, "environment": ""}
+
+    assert inventory._immutable_observation(inherited) is None
+    observation = inventory._immutable_observation(base)
+    assert observation is not None
+    assert observation["old"] == observation["new"] == CPP_SHA
+
+
+def test_inventory_version_comparison_preserves_dates_prereleases_and_prefixes() -> (
+    None
+):
+    assert inventory._same_version("2026-10-29", "2026-11-30") is False
+    assert inventory._same_version("v4.0.0-50", "4.0.0") is False
+    assert inventory._same_version("v4.0", "4.0.0") is True
+
+
+def test_inventory_host_filter_normalizes_os_and_arch_aliases(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(inventory, "_host_arch", lambda: "x64")
+
+    assert (
+        inventory._is_host_only(
+            {"os": ["darwin/amd64"], "platforms": [], "environment": ""},
+            "macos",
+        )
+        is False
+    )
+    assert (
+        inventory._is_host_only(
+            {"os": ["darwin/arm64"], "platforms": [], "environment": ""},
+            "macos",
+        )
+        is True
+    )
+
+
+def test_declared_environments_and_bootstrap_packages_are_observed(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / mise.CONFIG_RELATIVE
+    config.mkdir(parents=True)
+    (config / "config.vm.toml").write_text(
+        '[bootstrap.packages]\n"brew:tailscale" = "1.104.7"\n'
+    )
+    (config / "config.broken.toml").write_text("[tools\n")
+    (config / "mise.pc.lock").write_text("lockfile_version = 5\n")
+
+    assert mise._environments(config) == ["", "broken", "pc", "vm"]
+    rows = mise._bootstrap_observations(config)
+    tailscale = next(row for row in rows if row["name"] == "brew:tailscale")
+    assert tailscale["environment"] == "vm"
+    assert tailscale["status"] == tailscale["source_status"] == "observed"
+    assert "not a pinned [tools] version" in tailscale["reason"]
+
+
 def test_reconcile_surfaces_query_failures_instead_of_silently_dropping(
     tmp_path: Path,
 ) -> None:
     root = _root(tmp_path)
     fake = tmp_path / "mise-fail"
     fake.write_text(
-        "#!/usr/bin/env python3\nimport sys\nprint('backend unavailable', file=sys.stderr)\nsys.exit(7)\n",
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "secret = 'not' + '-a-real-one'\n"
+        "print('backend unavailable https://' + 'user:' + secret + '@example.invalid/path?token=' + secret, file=sys.stderr)\n"
+        "sys.exit(7)\n",
         encoding="utf-8",
     )
     fake.chmod(0o755)
@@ -193,6 +290,28 @@ def test_reconcile_surfaces_query_failures_instead_of_silently_dropping(
     errors = [row for row in rows if row["status"] == "error"]
     assert {row["environment"] for row in errors} == {"container", "pc"}
     assert sum(row["environment"] == "pc" for row in errors) == 1
-    assert any("backend unavailable" in row["reason"] for row in errors)
+    assert any("exit 7" in row["reason"] for row in errors)
+    assert all("example.invalid" not in row["reason"] for row in errors)
+    assert all("token=" not in row["reason"] for row in errors)
     assert any("original discovery failure" in row["reason"] for row in errors)
     assert any(row["status"] == "observed" and row["name"] == CPP_TOOL for row in rows)
+
+
+def test_reconcile_reports_malformed_lock_tool_records_as_errors(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    fake = _fake_mise(tmp_path)
+    lock = root / inventory.CONFIG_RELATIVE / "mise.lock"
+    lock.write_text(
+        lock.read_text(encoding="utf-8") + '\n[tools.ghost]\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    rows = inventory.reconcile(root, [], str(fake), mise._isolated_config)
+
+    errors = [row for row in rows if row["status"] == "error"]
+    assert len(errors) == 1
+    assert errors[0]["source_status"] == "error"
+    assert "mise.lock" in errors[0]["reason"]
+    assert "ghost" in errors[0]["reason"]

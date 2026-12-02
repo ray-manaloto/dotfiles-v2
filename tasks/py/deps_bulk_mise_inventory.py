@@ -17,6 +17,7 @@ CONFIG_RELATIVE = Path("unix/home/.config/mise")
 _CONFIG_FILE = re.compile(r"config(?:\.([A-Za-z0-9_-]+))?\.toml\Z")
 _LOCK_FILE = re.compile(r"mise(?:\.([A-Za-z0-9_-]+))?\.lock\Z")
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
+_VERSION_PARTS = re.compile(r"^[v=\s]*(\d+(?:\.\d+)*)(.*)$")
 _IMMUTABLE_CPP_STANDARD = "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"
 
 
@@ -41,7 +42,7 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
         document = _json_toml(config)
         tools = document.get("tools", {})
         if not isinstance(tools, dict):
-            continue
+            raise ValueError(f"invalid tools table in {config.name}")
         for raw_name, spec in tools.items():
             name = str(raw_name)
             request = (
@@ -52,6 +53,9 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
             os_scope = spec.get("os", []) if isinstance(spec, dict) else []
             if not isinstance(os_scope, list):
                 os_scope = []
+            platform_scope = spec.get("platforms", {}) if isinstance(spec, dict) else {}
+            if not isinstance(platform_scope, dict):
+                platform_scope = {}
             records.setdefault(
                 f"{env_name}\0{name}",
                 {
@@ -60,6 +64,7 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
                     "request": request,
                     "location": str(CONFIG_RELATIVE / config.name),
                     "os": [str(value) for value in os_scope],
+                    "platforms": [str(value) for value in platform_scope],
                     "config_file": config.name,
                     "lock_version": "",
                     "backend": "",
@@ -75,23 +80,37 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
         document = _json_toml(lock)
         tools = document.get("tools", {})
         if not isinstance(tools, dict):
-            continue
+            raise ValueError(f"invalid tools table in {lock.name}")
         for raw_name, entries in tools.items():
             if not isinstance(entries, list):
-                continue
+                raise ValueError(
+                    f"invalid tool entry for {raw_name} in {lock.name}: expected an array"
+                )
             name = str(raw_name)
             for entry in entries:
                 if not isinstance(entry, dict):
-                    continue
+                    raise ValueError(
+                        f"invalid lock record for {name} in {lock.name}: expected an object"
+                    )
                 key = f"{env_name}\0{name}"
+                inherited = records.get(f"\0{name}") if env_name else None
                 record = records.setdefault(
                     key,
                     {
+                        **inherited,
+                        "environment": env_name,
+                        "lock_version": "",
+                        "backend": "",
+                        "lock_location": "",
+                    }
+                    if inherited is not None
+                    else {
                         "name": name,
                         "environment": env_name,
                         "request": "",
                         "location": str(CONFIG_RELATIVE / lock.name),
                         "os": [],
+                        "platforms": [],
                         "config_file": "",
                         "lock_version": "",
                         "backend": "",
@@ -114,19 +133,61 @@ def _major(old: str, new: str) -> bool:
     return bool(old_match and new_match and old_match[1] != new_match[1])
 
 
+def _same_version(old: str, new: str) -> bool:
+    """Compare numeric versions while preserving date and prerelease suffixes."""
+    old_match = _VERSION_PARTS.fullmatch(old)
+    new_match = _VERSION_PARTS.fullmatch(new)
+    if not old_match or not new_match:
+        return old == new
+    if old_match.group(2) != new_match.group(2):
+        return False
+    old_parts = tuple(int(part) for part in old_match.group(1).split("."))
+    new_parts = tuple(int(part) for part in new_match.group(1).split("."))
+    width = max(len(old_parts), len(new_parts))
+    return old_parts + (0,) * (width - len(old_parts)) == new_parts + (0,) * (
+        width - len(new_parts)
+    )
+
+
 def _host_os() -> str:
     return "macos" if sys.platform == "darwin" else platform.system().lower()
 
 
+def _host_arch() -> str:
+    machine = platform.machine().lower()
+    if machine in {"aarch64", "arm64"}:
+        return "arm64"
+    if machine in {"x86_64", "amd64"}:
+        return "x64"
+    return machine
+
+
 def _is_host_only(record: dict[str, Any], host_os: str) -> bool:
     scopes = record.get("os", [])
-    if scopes and not any(str(scope).split("/", 1)[0] == host_os for scope in scopes):
+    host_arch = _host_arch()
+
+    def matches(scope: str) -> bool:
+        normalized = _normalize_platform(scope)
+        host_platform = _normalize_platform(f"{host_os}/{host_arch}")
+        return normalized in (host_platform, host_os)
+
+    if scopes and not any(matches(str(scope)) for scope in scopes):
+        return True
+    platforms = record.get("platforms", [])
+    platform_names = {_normalize_platform(str(value)) for value in platforms}
+    host_platform = _normalize_platform(f"{host_os}/{host_arch}")
+    if platform_names and host_platform not in platform_names:
         return True
     return bool(
         host_os != "linux"
         and record.get("environment") in {"pc", "container"}
         and record.get("config_file")
     )
+
+
+def _normalize_platform(value: str) -> str:
+    normalized = value.lower().replace("/", "-").replace("darwin", "macos")
+    return normalized.replace("amd64", "x64").replace("aarch64", "arm64")
 
 
 def _release_url(backend: str, name: str) -> str:
@@ -202,12 +263,13 @@ def _query_environment(
                         check=False,
                     )
                 except (OSError, subprocess.SubprocessError) as exc:
-                    return [], f"cannot widen isolated mise OS selector: {exc}"
+                    return [], (
+                        f"cannot widen isolated mise OS selector ({type(exc).__name__})"
+                    )
                 if process.returncode:
-                    detail = (process.stderr or process.stdout).strip().splitlines()
                     return [], (
                         "mise config set could not widen isolated OS selector: "
-                        + " | ".join(detail[-3:])
+                        f"exit {process.returncode}"
                     )
 
             names = sorted({str(record["name"]) for record in records})
@@ -230,13 +292,11 @@ def _query_environment(
                         check=False,
                     )
                 except (OSError, subprocess.SubprocessError) as exc:
-                    return [], f"cannot run mise outdated inventory: {exc}"
-                if process.returncode:
-                    detail = (process.stderr or process.stdout).strip().splitlines()
                     return [], (
-                        f"mise outdated inventory exited {process.returncode}: "
-                        + " | ".join(detail[-3:])
+                        f"cannot run mise outdated inventory ({type(exc).__name__})"
                     )
+                if process.returncode:
+                    return [], (f"mise outdated inventory exited {process.returncode}")
                 try:
                     payload = json.loads(process.stdout)
                 except json.JSONDecodeError as exc:
@@ -251,7 +311,7 @@ def _query_environment(
                     latest = str(item.get("latest") or "")
                     bump_request = str(item.get("bump") or "")
                     old = requested or current
-                    if not latest or not old or old == latest:
+                    if not latest or not old or _same_version(old, latest):
                         continue
                     source = item.get("source")
                     location = (
@@ -265,6 +325,9 @@ def _query_environment(
                             "source": "mise-tool",
                             "old": old,
                             "new": latest,
+                            "config_request": requested or current,
+                            "resolved_version": latest,
+                            "bump_request": bump_request if use_bump else "",
                             "requested": requested,
                             "current": current,
                             "request_after": bump_request if use_bump else "",
@@ -287,7 +350,9 @@ def _query_environment(
 def _immutable_observation(record: dict[str, Any]) -> dict[str, Any] | None:
     if record["name"] != _IMMUTABLE_CPP_STANDARD:
         return None
-    version = str(record["lock_version"] or record["request"])
+    if record.get("config_file") == "config.toml" and record["environment"]:
+        return None
+    version = str(record["request"] or record["lock_version"])
     if not _SHA.fullmatch(version):
         return None
     return {
@@ -322,7 +387,24 @@ def reconcile(
     config_dir = Path(root) / CONFIG_RELATIVE
     if not config_dir.is_dir():
         return rows
-    inventory = _inventory(config_dir)
+    try:
+        inventory = _inventory(config_dir)
+    except ValueError as exc:
+        rows.append(
+            {
+                "name": "mise inventory",
+                "source": "mise-tool",
+                "old": "",
+                "new": "",
+                "location": str(CONFIG_RELATIVE),
+                "environment": "",
+                "url": "",
+                "status": "error",
+                "source_status": "error",
+                "reason": str(exc),
+            }
+        )
+        return rows
     records = list(inventory.values())
     immutable_by_key = {
         (record["name"], record["environment"]): observation
@@ -365,6 +447,10 @@ def reconcile(
                 existing.add(identity)
             continue
         env_name = str(record["environment"])
+        if env_name and record.get("config_file") == "config.toml":
+            # The base config owns this inherited request; the base scan queries
+            # it once and relock/apply later covers its environment lock scopes.
+            continue
         if not record.get("config_file") or _is_host_only(record, host_os):
             grouped.setdefault(env_name, []).append(record)
 

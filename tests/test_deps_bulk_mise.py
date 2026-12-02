@@ -2,21 +2,15 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import tomllib
 from pathlib import Path
 
 import pytest
+from tasks_py_loader import load_module
 
-REPO = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    "deps_bulk_mise", REPO / "tasks/py/deps_bulk_mise.py"
-)
-assert SPEC is not None and SPEC.loader is not None
-deps_bulk_mise = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(deps_bulk_mise)
+deps_bulk_mise = load_module("deps_bulk_mise")
 
 
 def _fixture_root(tmp_path: Path) -> Path:
@@ -34,9 +28,11 @@ def _fake_mise(tmp_path: Path) -> Path:
         "#!/usr/bin/env python3\n"
         "import json, os, pathlib, sys\n"
         "if sys.argv[1] == 'outdated':\n"
-        "    pathlib.Path(__file__ + '.capture').write_text(json.dumps({'home': os.environ['HOME'], 'data': os.environ['MISE_DATA_DIR'], 'auto_install': os.environ['MISE_AUTO_INSTALL']}))\n"
+        "    pathlib.Path(__file__ + '.capture').write_text(json.dumps({'home': os.environ['HOME'], 'data': os.environ['MISE_DATA_DIR'], 'auto_install': os.environ['MISE_AUTO_INSTALL'], 'https_proxy_present': bool(os.environ.get('HTTPS_PROXY')), 'ca_present': bool(os.environ.get('NODE_EXTRA_CA_CERTS')), 'ssh_agent_present': bool(os.environ.get('SSH_AUTH_SOCK')), 'global_config_present': bool(os.environ.get('GIT_CONFIG_GLOBAL'))}))\n"
         "    if os.environ.get('MISE_ENV') == 'pc':\n"
-        "        print('temporary lookup failure', file=sys.stderr); raise SystemExit(5)\n"
+        "        secret = 'not' + '-a-real-one'\n"
+        "        url = 'https://' + 'user:' + secret + '@example.invalid/tool?token=' + secret\n"
+        "        print('temporary lookup failure ' + url, file=sys.stderr); raise SystemExit(5)\n"
         "    latest = '3.15.0' if '--bump' in sys.argv else '3.14.2'\n"
         "    print(json.dumps({'python': {'requested': '3.14.0', 'current': '3.14.0', 'latest': latest, 'bump': '3.15.0' if '--bump' in sys.argv else None, 'source': {'path': str(pathlib.Path.cwd() / 'config.toml')}}}))\n"
         "elif sys.argv[1] == 'config':\n"
@@ -54,6 +50,7 @@ def _fake_mise(tmp_path: Path) -> Path:
         "elif sys.argv[1] == 'lock':\n"
         "    import re\n"
         "    tool, version = sys.argv[-1].rsplit('@', 1)\n"
+        "    resolved = {'3.14': '3.14.2', '3': '3.14.2', '3.15': '3.15.0'}.get(version, version)\n"
         "    tool = tool.removeprefix('pypi:')\n"
         "    config_name = 'config.' + os.environ['MISE_ENV'] + '.toml' if os.environ.get('MISE_ENV') else 'config.toml'\n"
         "    config = pathlib.Path.cwd() / config_name\n"
@@ -63,8 +60,9 @@ def _fake_mise(tmp_path: Path) -> Path:
         "    lock_name = 'mise.' + os.environ['MISE_ENV'] + '.lock' if os.environ.get('MISE_ENV') else 'mise.lock'\n"
         "    prior = pathlib.Path.cwd() / lock_name\n"
         "    prior_content = prior.read_text() if prior.exists() else ''\n"
+        "    if not prior_content.strip(): prior_content = 'lockfile_version = 5\\n'\n"
         "    prior_content = re.sub(r'(?ms)^\\[tools\\.' + re.escape(tool) + r'\\]\\n.*?(?=^\\[|\\Z)', '', prior_content)\n"
-        "    lock_content = prior_content.rstrip() + ('\\n\\n' if prior_content.strip() else '') + '[tools.' + tool + ']\\nversion = \\\"' + version + '\\\"\\n'\n"
+        "    lock_content = prior_content.rstrip() + ('\\n\\n' if prior_content.strip() else '') + '[tools.' + tool + ']\\nversion = \\\"' + resolved + '\\\"\\n'\n"
         "    if pathlib.Path(__file__ + '.collateral').exists(): lock_content += '[tools.ruff]\\nversion = \\\"0.15.0\\\"\\n'\n"
         "    (pathlib.Path.cwd() / lock_name).write_text(lock_content)\n"
         "    pathlib.Path(__file__ + '.capture').write_text(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}))\n"
@@ -83,6 +81,10 @@ def test_discovery_isolates_environment_and_keeps_successes(
     root = _fixture_root(tmp_path)
     fake = _fake_mise(tmp_path)
     monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "must-not-be-used"))
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1055")
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(tmp_path / "test-ca.pem"))
+    monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "ssh-agent.sock"))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global-gitconfig"))
 
     rows = deps_bulk_mise.discover(root, str(fake))
 
@@ -100,11 +102,17 @@ def test_discovery_isolates_environment_and_keeps_successes(
     assert candidates[1]["requires_bump"] is True
     assert candidates[0]["location"] == "unix/home/.config/mise/config.toml"
     assert [row["environment"] for row in errors] == ["pc"]
-    assert "exited 5" in errors[0]["reason"]
+    assert errors[0]["reason"] == "mise outdated exited 5"
+    assert "example.invalid" not in errors[0]["reason"]
+    assert "token=" not in errors[0]["reason"]
     isolated = json.loads(fake.with_suffix(fake.suffix + ".capture").read_text())
     assert isolated["home"] != str(Path.home())
     assert isolated["data"] != str(tmp_path / "must-not-be-used")
     assert isolated["auto_install"] == "0"
+    assert isolated["https_proxy_present"] is True
+    assert isolated["ca_present"] is True
+    assert isolated["ssh_agent_present"] is False
+    assert isolated["global_config_present"] is False
 
 
 def test_apply_uses_env_and_major_flag_in_disposable_checkout(tmp_path: Path) -> None:
@@ -118,6 +126,8 @@ def test_apply_uses_env_and_major_flag_in_disposable_checkout(tmp_path: Path) ->
         "new": "0.15.0",
         "environment": "pc",
         "location": "unix/home/.config/mise/config.pc.toml",
+        "candidate_kind": "bump",
+        "bump_request": "0.15.0",
         "requires_bump": True,
     }
 
@@ -138,6 +148,94 @@ def test_apply_uses_env_and_major_flag_in_disposable_checkout(tmp_path: Path) ->
         "# isolated update"
         not in (tmp_path / deps_bulk_mise.CONFIG_RELATIVE / "config.toml").read_text()
     )
+
+
+@pytest.mark.parametrize(
+    ("selector", "resolved", "candidate_kind", "bump_request", "target"),
+    [
+        ("3.14", "3.14.2", "in-range", "", "3.14"),
+        ("3", "3.15.0", "bump", "3.15", "3.15"),
+    ],
+)
+def test_apply_preserves_selector_and_locks_resolved_version(
+    tmp_path: Path,
+    selector: str,
+    resolved: str,
+    candidate_kind: str,
+    bump_request: str,
+    target: str,
+) -> None:
+    root = _fixture_root(tmp_path)
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
+    (config_dir / "config.toml").write_text(f'[tools]\npython = "{selector}"\n')
+    fake = _fake_mise(tmp_path)
+    row = {
+        "source": "mise-tool",
+        "status": "candidate",
+        "name": "python",
+        "old": selector,
+        "new": resolved,
+        "config_request": selector,
+        "resolved_version": resolved,
+        "bump_request": bump_request,
+        "candidate_kind": candidate_kind,
+        "environment": "",
+        "location": "unix/home/.config/mise/config.toml",
+    }
+
+    deps_bulk_mise.apply(root, row, str(fake))
+
+    captured = json.loads(fake.with_suffix(fake.suffix + ".capture").read_text())
+    assert captured["argv"] == ["lock", "--global", f"python@{target}"]
+    assert (
+        tomllib.loads((config_dir / "config.toml").read_text())["tools"]["python"]
+        == target
+    )
+    assert f'version = "{resolved}"' in (config_dir / "mise.lock").read_text()
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "same"),
+    [
+        ("2026-10-29", "2026-11-30", False),
+        ("v4.0.0-50", "4.0.0", False),
+        ("v4.0", "4.0.0", True),
+        ("v4.0.0", "4.0.0", True),
+    ],
+)
+def test_same_version_keeps_date_and_prerelease_changes_visible(
+    old: str, new: str, same: bool
+) -> None:
+    assert deps_bulk_mise._same_version(old, new) is same
+
+
+def test_discovery_reports_inherited_request_once_at_config_owner(
+    tmp_path: Path,
+) -> None:
+    root = _fixture_root(tmp_path)
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
+    (config_dir / "config.toml").write_text('[tools]\npython = "3.14"\n')
+    (config_dir / "mise.pc.lock").write_text('[[tools.python]]\nversion = "3.14.0"\n')
+    fake = tmp_path / "mise-inherited"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib, sys\n"
+        "bump = '--bump' in sys.argv\n"
+        "latest = '3.15.0' if bump else '3.14.2'\n"
+        "print(json.dumps({'python': {'requested': '3.14', 'current': '3.14', "
+        "'latest': latest, 'bump': '3.15' if bump else None, "
+        "'source': {'path': str(pathlib.Path.cwd() / 'config.toml')}}}))\n"
+    )
+    fake.chmod(0o755)
+
+    rows = deps_bulk_mise.discover(root, str(fake))
+    candidates = [row for row in rows if row["name"] == "python"]
+
+    assert [(row["environment"], row["candidate_kind"]) for row in candidates] == [
+        ("", "in-range"),
+        ("", "bump"),
+    ]
+    assert all(row["location"].endswith("config.toml") for row in candidates)
 
 
 def test_apply_rejects_error_rows(tmp_path: Path) -> None:
@@ -227,3 +325,129 @@ def test_relock_rejects_unselected_lock_changes(tmp_path: Path) -> None:
             ],
             str(fake),
         )
+
+
+def test_relock_resolves_inherited_lock_owners_and_skips_overridden_envs(
+    tmp_path: Path,
+) -> None:
+    root = _fixture_root(tmp_path)
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
+    (config_dir / "config.toml").write_text('[tools]\npython = "3.14.0"\n')
+    (config_dir / "config.pc.toml").write_text('[tools]\npython = "3.13.0"\n')
+    (config_dir / "config.container.toml").write_text('[tools]\nruff = "0.14.0"\n')
+    (config_dir / "mise.lock").write_text('[tools.python]\nversion = "3.14.0"\n')
+    (config_dir / "mise.pc.lock").write_text('[tools.python]\nversion = "3.13.0"\n')
+    (config_dir / "mise.container.lock").write_text(
+        '[tools.python]\nversion = "3.14.0"\n'
+    )
+
+    assert deps_bulk_mise._lock_owners(config_dir, "python") == {"", "container"}
+
+
+@pytest.mark.parametrize(
+    ("lock_text", "message"),
+    [
+        (
+            '[[tools.python]]\nversion = "3.14.2"\n'
+            '[tools.python.platforms.macos-arm64]\nchecksum = "x"\n',
+            "missing linux-arm64, linux-x64",
+        ),
+        (
+            '[[tools.python]]\nversion = "3.14.2"\n'
+            '[tools.python.platforms.linux-arm64]\nchecksum = "x"\n'
+            '[tools.python.platforms.linux-x64]\nchecksum = "x"\n'
+            '[tools.python.platforms.macos-arm64]\nchecksum = "x"\n'
+            '[tools.python.platforms.macos-x64]\nchecksum = "x"\n',
+            "unexpected macos-x64",
+        ),
+    ],
+)
+def test_assert_locked_version_requires_exact_declared_platform_coverage(
+    tmp_path: Path, lock_text: str, message: str
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.toml").write_text(
+        'lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]\n'
+        '[tools]\npython = "3.14.2"\n'
+    )
+    (config_dir / "mise.lock").write_text(lock_text)
+
+    with pytest.raises(RuntimeError, match=message):
+        deps_bulk_mise._assert_locked_version(config_dir, "", "python", "3.14.2")
+
+
+def test_assert_locked_version_filters_lock_coverage_by_configured_architecture(
+    tmp_path: Path,
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.toml").write_text(
+        'lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]\n'
+        '[tools]\npython = { version = "3.14.2", os = ["linux/arm64"] }\n'
+    )
+    (config_dir / "mise.lock").write_text(
+        '[[tools.python]]\nversion = "3.14.2"\n'
+        '[tools.python.platforms.linux-arm64]\nchecksum = "x"\n'
+    )
+
+    deps_bulk_mise._assert_locked_version(config_dir, "", "python", "3.14.2")
+
+
+def test_assert_locked_version_rejects_missing_required_sidecar_metadata(
+    tmp_path: Path,
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.toml").write_text('[tools]\n"npm:tool" = "1.2.0"\n')
+    (config_dir / "mise.lock").write_text(
+        '[[tools."npm:tool"]]\nversion = "1.2.0"\nbackend = "npm:tool"\n'
+    )
+
+    with pytest.raises(RuntimeError, match="missing required aube sidecar metadata"):
+        deps_bulk_mise._assert_locked_version(config_dir, "", "npm:tool", "1.2.0")
+
+
+def test_publish_lock_changes_rejects_deleted_managed_lock(tmp_path: Path) -> None:
+    config_dir = tmp_path / "target"
+    scratch_dir = tmp_path / "scratch"
+    config_dir.mkdir()
+    scratch_dir.mkdir()
+    lock = Path("mise.lock")
+    before = {lock: b'lockfile_version = 5\n[tools.python]\nversion = "3.14.0"\n'}
+    after: dict[Path, bytes] = {}
+
+    with pytest.raises(RuntimeError, match=r"removed managed files: mise\.lock"):
+        deps_bulk_mise._publish_lock_changes(
+            config_dir, scratch_dir, before, after, {"python": "3.14.2"}
+        )
+
+
+def test_publish_lock_changes_rejects_lockfile_metadata_change(tmp_path: Path) -> None:
+    config_dir = tmp_path / "target"
+    scratch_dir = tmp_path / "scratch"
+    config_dir.mkdir()
+    scratch_dir.mkdir()
+    lock = Path("mise.lock")
+    before = {lock: b'lockfile_version = 5\n[tools.python]\nversion = "3.14.0"\n'}
+    after = {lock: b'lockfile_version = 6\n[tools.python]\nversion = "3.14.2"\n'}
+
+    with pytest.raises(RuntimeError, match="metadata outside \\[tools\\]"):
+        deps_bulk_mise._publish_lock_changes(
+            config_dir, scratch_dir, before, after, {"python": "3.14.2"}
+        )
+
+
+def test_publish_lock_changes_accepts_a_new_valid_scoped_lock(tmp_path: Path) -> None:
+    config_dir = tmp_path / "target"
+    scratch_dir = tmp_path / "scratch"
+    config_dir.mkdir()
+    scratch_dir.mkdir()
+    lock = Path("mise.vm.lock")
+    after = {lock: b'lockfile_version = 5\n[tools.python]\nversion = "3.14.2"\n'}
+
+    deps_bulk_mise._publish_lock_changes(
+        config_dir, scratch_dir, {}, after, {"python": "3.14.2"}
+    )
+
+    assert (config_dir / lock).read_bytes() == after[lock]

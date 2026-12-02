@@ -3,7 +3,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+from email.message import Message
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request
 
 import pytest
@@ -161,55 +163,162 @@ def test_llvm_fixup_updates_release_version_and_three_hashes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _registry(tmp_path)
-    path = tmp_path / "docker/ubuntu/Dockerfile"
-    path.parent.mkdir(parents=True)
-    path.write_text(
+    dockerfile = tmp_path / "docker/ubuntu/Dockerfile"
+    dockerfile.parent.mkdir(parents=True)
+    dockerfile.write_text(
         "ARG LLVM_VER=23.1.7\n"
         "ARG LLVM_SHA256_AMD64=old-amd64\n"
         "ARG LLVM_SHA256_ARM64=old-arm64\n"
         "ARG LLVM_SRC_SHA256=old-source\n",
         encoding="utf-8",
     )
-    digests = iter(["a" * 64, "b" * 64, "c" * 64])
-    monkeypatch.setattr(deps_bulk_fixups, "_sha256_url", lambda _url: next(digests))
+    monkeypatch.setattr(
+        deps_bulk_fixups,
+        "_github_json",
+        lambda request_path: (
+            {
+                "tag_name": "llvmorg-23.1.8",
+                "assets": [
+                    {
+                        "name": "LLVM-23.1.8-Linux-X64.tar.zst",
+                        "digest": "sha256:" + "a" * 64,
+                    },
+                    {
+                        "name": "LLVM-23.1.8-Linux-ARM64.tar.zst",
+                        "digest": "sha256:" + "b" * 64,
+                    },
+                    {
+                        "name": "llvm-project-23.1.8.src.tar.xz",
+                        "digest": "sha256:" + "c" * 64,
+                    },
+                ],
+            }
+            if request_path == "repos/llvm/llvm-project/releases/tags/llvmorg-23.1.8"
+            else None
+        ),
+    )
     deps_bulk_fixups.apply(tmp_path, {"name": "llvm", "old": "23.1.7", "new": "23.1.8"})
-    result = path.read_text(encoding="utf-8")
+    result = dockerfile.read_text(encoding="utf-8")
     assert "ARG LLVM_VER=23.1.8" in result
     assert f"ARG LLVM_SHA256_AMD64={'a' * 64}" in result
     assert f"ARG LLVM_SHA256_ARM64={'b' * 64}" in result
     assert f"ARG LLVM_SRC_SHA256={'c' * 64}" in result
 
 
-def test_tailscale_floor_and_asset_existence_are_enforced(
+def test_llvm_fixup_rejects_missing_published_asset_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _registry(tmp_path)
+    path = tmp_path / "docker/ubuntu/Dockerfile"
+    path.parent.mkdir(parents=True)
+    original = "ARG LLVM_VER=23.1.7\nARG LLVM_SHA256_AMD64=old\nARG LLVM_SHA256_ARM64=old\nARG LLVM_SRC_SHA256=old\n"
+    path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(
+        deps_bulk_fixups,
+        "_github_json",
+        lambda _path: {"tag_name": "llvmorg-23.1.8", "assets": []},
+    )
+    with pytest.raises(RuntimeError, match="no published SHA-256"):
+        deps_bulk_fixups.apply(
+            tmp_path, {"name": "llvm", "old": "23.1.7", "new": "23.1.8"}
+        )
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_tailscale_floor_and_github_release_prerequisite_are_enforced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _registry(tmp_path)
     calls: list[str] = []
 
+    def github_json(path: str) -> dict[str, object]:
+        calls.append(path)
+        return {"tag_name": "v1.106.3", "draft": False, "prerelease": False}
+
+    assets: list[str] = []
+
     class Response:
-        def __enter__(self) -> Response:
+        def __enter__(self):
             return self
 
-        def __exit__(self, *_args: object) -> None:
+        def __exit__(self, *_args):
             return None
 
     def urlopen(request: Request, timeout: int) -> Response:
-        calls.append(request.full_url)
         assert timeout == 20
+        assert request.get_method() == "HEAD"
+        assets.append(request.full_url)
         return Response()
 
+    monkeypatch.setattr(deps_bulk_fixups, "_github_json", github_json)
     monkeypatch.setattr(deps_bulk_fixups.urllib.request, "urlopen", urlopen)
-    deps_bulk_fixups.apply(
+    deps_bulk_fixups.before_apply(
         tmp_path,
         {"name": "brew:tailscale", "old": "1.104.7", "new": "1.106.3"},
     )
-    assert len(calls) == 2
-    assert any("amd64" in url for url in calls)
-    assert any("arm64" in url for url in calls)
+    assert calls == ["repos/tailscale/tailscale/releases/tags/v1.106.3"]
+    assert set(assets) == {
+        "https://pkgs.tailscale.com/stable/tailscale_1.106.3_amd64.tgz",
+        "https://pkgs.tailscale.com/stable/tailscale_1.106.3_arm64.tgz",
+    }
 
     with pytest.raises(RuntimeError, match=r">= 1\.104\.4"):
-        deps_bulk_fixups.apply(
+        deps_bulk_fixups.before_apply(
             tmp_path, {"name": "tailscale", "old": "1.104.7", "new": "1.104.3"}
+        )
+
+
+def test_tailscale_missing_published_arch_asset_blocks_before_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _registry(tmp_path)
+    monkeypatch.setattr(
+        deps_bulk_fixups,
+        "_github_json",
+        lambda _path: {"tag_name": "v1.106.3", "draft": False, "prerelease": False},
+    )
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    def urlopen(request: Request, timeout: int) -> Response:
+        if "_arm64.tgz" in request.full_url:
+            raise HTTPError(request.full_url, 404, "Not Found", Message(), None)
+        return Response()
+
+    monkeypatch.setattr(deps_bulk_fixups.urllib.request, "urlopen", urlopen)
+    with pytest.raises(RuntimeError, match="missing for arm64"):
+        deps_bulk_fixups.before_apply(
+            tmp_path, {"name": "tailscale", "old": "1.104.7", "new": "1.106.3"}
+        )
+
+
+def test_hk_prerequisite_blocks_before_mutation_until_baseline_matches(
+    tmp_path: Path,
+) -> None:
+    _registry(tmp_path)
+    checks = tmp_path / "tasks/py/doctor_checks.py"
+    checks.parent.mkdir(parents=True, exist_ok=True)
+    checks.write_text('GATE_INERT_BASELINE_HK = "2.14.0"\n', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="knowledge-base-v2 hk-pin-match"):
+        deps_bulk_fixups.before_apply(
+            tmp_path, {"name": "hk", "old": "2.14.0", "new": "2.15.0"}
+        )
+    assert checks.read_text(encoding="utf-8") == 'GATE_INERT_BASELINE_HK = "2.14.0"\n'
+
+
+def test_pypi_prerequisite_fails_before_apply_when_uv_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _registry(tmp_path)
+    monkeypatch.setattr(deps_bulk_fixups.shutil, "which", lambda _name: None)
+    with pytest.raises(RuntimeError, match="before relocking"):
+        deps_bulk_fixups.before_apply(
+            tmp_path, {"name": "pypi:ruff", "old": "0.1", "new": "0.2"}
         )
 
 

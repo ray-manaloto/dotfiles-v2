@@ -26,6 +26,10 @@
       "description": "False when any source could not produce a complete inventory result."
     },
     "run_error": { "type": ["string", "null"] },
+    "execution": {
+      "$ref": "#/$defs/ExecutionState",
+      "description": "Last durable coordinator phase and the branch identities and gate dispositions known at that point."
+    },
     "items": {
       "type": "array",
       "items": { "$ref": "#/$defs/DependencyItem" }
@@ -40,6 +44,63 @@
     }
   },
   "$defs": {
+    "ExecutionState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "base", "head", "branch", "gate", "ship"],
+      "properties": {
+        "phase": { "anyOf": [{ "$ref": "#/$defs/ExecutionPhase" }, { "type": "null" }] },
+        "base": { "type": ["string", "null"] },
+        "head": { "type": ["string", "null"] },
+        "branch": { "type": ["string", "null"] },
+        "gate": { "$ref": "#/$defs/GateStatus" },
+        "ship": { "$ref": "#/$defs/GateStatus" }
+      }
+    },
+    "ExecutionPhase": {
+      "type": "string",
+      "enum": [
+        "discovery",
+        "preflight",
+        "created",
+        "applying",
+        "committed",
+        "verified",
+        "shipping",
+        "ready"
+      ]
+    },
+    "GateStatus": {
+      "type": ["string", "null"],
+      "enum": ["not-run", "running", "passed", "failed", null]
+    },
+    "Status": {
+      "type": "string",
+      "enum": [
+        "outdated",
+        "current",
+        "unknown",
+        "error",
+        "failed",
+        "observed",
+        "approved",
+        "held",
+        "selected",
+        "skipped",
+        "applied",
+        "dropped"
+      ]
+    },
+    "MemberStatus": {
+      "anyOf": [{ "$ref": "#/$defs/Status" }, { "type": "null" }]
+    },
+    "CandidateKind": {
+      "type": "string",
+      "enum": ["in-range", "bump"]
+    },
+    "MemberCandidateKind": {
+      "anyOf": [{ "$ref": "#/$defs/CandidateKind" }, { "type": "null" }]
+    },
     "DependencyItem": {
       "type": "object",
       "additionalProperties": false,
@@ -51,27 +112,43 @@
         "new": { "type": ["string", "null"] },
         "location": { "type": ["string", "null"] },
         "url": { "type": ["string", "null"] },
-        "status": {
-          "type": "string",
-          "enum": [
-            "outdated",
-            "current",
-            "unknown",
-            "error",
-            "failed",
-            "observed",
-            "approved",
-            "held",
-            "selected",
-            "skipped",
-            "applied",
-            "dropped"
-          ]
-        },
+        "environment": { "type": ["string", "null"] },
+        "manager": { "type": ["string", "null"] },
+        "datasource": { "type": ["string", "null"] },
+        "package_name": { "type": ["string", "null"] },
+        "update_type": { "type": ["string", "null"] },
+        "status": { "$ref": "#/$defs/Status" },
         "reason": { "type": ["string", "null"] },
-        "source_status": { "type": "string" },
-        "major": { "type": "boolean" },
-        "candidate_kind": { "type": "string", "enum": ["in-range", "bump"] }
+        "source_status": { "type": ["string", "null"] },
+        "major": { "type": ["boolean", "null"] },
+        "candidate_kind": { "$ref": "#/$defs/CandidateKind" },
+        "members": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DependencyMember" }
+        }
+      }
+    },
+    "DependencyMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "source": { "type": ["string", "null"] },
+        "old": { "type": ["string", "null"] },
+        "new": { "type": ["string", "null"] },
+        "location": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"] },
+        "status": { "$ref": "#/$defs/MemberStatus" },
+        "reason": { "type": ["string", "null"] },
+        "source_status": { "type": ["string", "null"] },
+        "major": { "type": ["boolean", "null"] },
+        "candidate_kind": { "$ref": "#/$defs/MemberCandidateKind" },
+        "environment": { "type": ["string", "null"] },
+        "manager": { "type": ["string", "null"] },
+        "datasource": { "type": ["string", "null"] },
+        "package_name": { "type": ["string", "null"] },
+        "update_type": { "type": ["string", "null"] }
       }
     }
   }

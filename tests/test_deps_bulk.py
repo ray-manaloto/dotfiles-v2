@@ -1,5 +1,6 @@
 """Bulk gate isolation and command-line safety through the orchestration entry point."""
 
+import json
 import subprocess
 from types import SimpleNamespace
 
@@ -9,11 +10,32 @@ from tasks_py_loader import load_module
 bulk = load_module("deps_bulk")
 
 
+def _git_repo(root, files):
+    subprocess.run(["git", "init", "-q", root], check=True)
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    subprocess.run(["git", "add", "--", *files], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        cwd=root,
+        check=True,
+    )
+
+
 def test_failed_bump_restores_only_its_files(tmp_path, monkeypatch):
-    subprocess.run(["git", "init", "-q", tmp_path], check=True)
     pin = tmp_path / "shared pin"
-    pin.write_text("base\n")
-    subprocess.run(["git", "add", "--", pin.name], cwd=tmp_path, check=True)
+    _git_repo(tmp_path, {pin.name: "base\n"})
     sidecar = tmp_path / "unix/home/.config/mise/locks/example/new.lock"
 
     def apply(root, row):
@@ -33,7 +55,20 @@ def test_failed_bump_restores_only_its_files(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bulk, "gates", gate)
     monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
-    rows = [dict(name=n, source="test") for n in ("good", "broken", "partial", "later")]
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
+    rows = [
+        dict(
+            name=n,
+            source="test",
+            location=pin.name,
+            owned_paths=(
+                [str(sidecar.relative_to(tmp_path))]
+                if n in {"broken", "partial"}
+                else []
+            ),
+        )
+        for n in ("good", "broken", "partial", "later")
+    ]
     bulk.apply_group(
         tmp_path, rows, {"test": SimpleNamespace(apply=apply)}, lambda: None
     )
@@ -45,6 +80,193 @@ def test_failed_bump_restores_only_its_files(tmp_path, monkeypatch):
     assert (
         bulk.command(tmp_path, "git", "show", ":shared pin", capture=True)
         == pin.read_bytes()
+    )
+
+
+def test_controlled_abort_restores_current_staged_trial(tmp_path, monkeypatch):
+    pin = tmp_path / "pin.txt"
+    _git_repo(tmp_path, {pin.name: "base\n"})
+    baseline = (
+        bulk.command(tmp_path, "git", "write-tree", capture=True).decode().strip()
+    )
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
+
+    def abort(root, row):
+        pin.write_text("candidate\n")
+        raise subprocess.CalledProcessError(75, ["resolver"])
+
+    row = dict(name="demo", source="test", location=pin.name, status="selected")
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {"test": SimpleNamespace(apply=abort)},
+            lambda: None,
+        )
+    assert error.value.returncode == 75
+    assert pin.read_text() == "base\n"
+    assert (
+        bulk.command(tmp_path, "git", "write-tree", capture=True).decode().strip()
+        == baseline
+    )
+    assert row["status"] == "selected"
+
+
+def test_branch_switch_aborts_without_rolling_back_new_branch(tmp_path, monkeypatch):
+    pin = tmp_path / "pin.txt"
+    _git_repo(tmp_path, {pin.name: "base\n"})
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
+    monkeypatch.setattr(
+        bulk.fixups,
+        "apply",
+        lambda *args: pytest.fail("ran fixup on a switched branch"),
+    )
+
+    def switch_branch(root, row):
+        pin.write_text("candidate\n")
+        subprocess.run(["git", "switch", "-c", "unexpected"], cwd=root, check=True)
+
+    row = dict(name="demo", source="test", location=pin.name)
+    with pytest.raises(bulk.WorktreeIdentityChanged, match="branch or HEAD changed"):
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {"test": SimpleNamespace(apply=switch_branch)},
+            lambda: None,
+        )
+    assert bulk.branch_identity(tmp_path)["branch"] == "unexpected"
+    assert pin.read_text() == "candidate\n"
+
+
+def test_controlled_abort_restores_earlier_units_but_keeps_prior_accepted_index(
+    tmp_path, monkeypatch
+):
+    _git_repo(
+        tmp_path,
+        {
+            "prior.txt": "base\n",
+            "first.txt": "base\n",
+            "second.txt": "base\n",
+        },
+    )
+    prior = tmp_path / "prior.txt"
+    prior.write_text("accepted earlier\n")
+    subprocess.run(["git", "add", "--", "prior.txt"], cwd=tmp_path, check=True)
+    baseline = (
+        bulk.command(tmp_path, "git", "write-tree", capture=True).decode().strip()
+    )
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+
+    def apply(root, row):
+        path = root / row["location"]
+        path.write_text("candidate\n")
+        if row["name"] == "second":
+            raise subprocess.CalledProcessError(75, ["resolver"])
+
+    rows = [
+        dict(name="first", source="test", location="first.txt", status="selected"),
+        dict(name="second", source="test", location="second.txt", status="selected"),
+    ]
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        bulk.apply_group(
+            tmp_path,
+            rows,
+            {"test": SimpleNamespace(apply=apply)},
+            lambda: None,
+        )
+
+    assert error.value.returncode == 75
+    assert (tmp_path / "first.txt").read_text() == "base\n"
+    assert (tmp_path / "second.txt").read_text() == "base\n"
+    assert prior.read_text() == "accepted earlier\n"
+    assert (
+        bulk.command(tmp_path, "git", "write-tree", capture=True).decode().strip()
+        == baseline
+    )
+    assert [row["status"] for row in rows] == ["selected", "selected"]
+
+
+def test_checkpoint_rejects_staged_out_of_scope_change_and_preserves_it_on_rollback(
+    tmp_path,
+):
+    _git_repo(tmp_path, {"pin.txt": "base\n", "unrelated.txt": "base\n"})
+    baseline = (
+        bulk.command(tmp_path, "git", "write-tree", capture=True).decode().strip()
+    )
+    (tmp_path / "pin.txt").write_text("selected\n")
+    (tmp_path / "unrelated.txt").write_text("concurrent\n")
+    subprocess.run(["git", "add", "--", "unrelated.txt"], cwd=tmp_path, check=True)
+
+    with pytest.raises(RuntimeError, match="outside selected ownership"):
+        bulk.checkpoint(tmp_path, baseline, {"pin.txt"})
+    with pytest.raises(RuntimeError, match="left unrelated changes for inspection"):
+        bulk.rollback(tmp_path, baseline, {"pin.txt"})
+
+    assert (tmp_path / "pin.txt").read_text() == "base\n"
+    assert (tmp_path / "unrelated.txt").read_text() == "concurrent\n"
+    assert "unrelated.txt" in bulk.git_paths(
+        tmp_path, "diff", "--cached", "--name-only", "--no-renames", baseline
+    )
+
+
+def test_snapshot_binds_head_index_worktree_and_rejects_hidden_index_flags(tmp_path):
+    _git_repo(tmp_path, {"input.txt": "source\n"})
+    snapshot = bulk.snapshot_source(tmp_path)
+    assert bulk.verify_snapshot(tmp_path, snapshot) == snapshot
+
+    (tmp_path / "input.txt").write_text("changed\n")
+    with pytest.raises(RuntimeError, match="source snapshot changed"):
+        bulk.verify_snapshot(tmp_path, snapshot)
+    (tmp_path / "input.txt").write_text("source\n")
+    subprocess.run(
+        ["git", "update-index", "--assume-unchanged", "input.txt"],
+        cwd=tmp_path,
+        check=True,
+    )
+    with pytest.raises(RuntimeError, match="hidden or non-normal index"):
+        bulk.snapshot_source(tmp_path)
+
+
+def test_new_worktree_allocates_distinct_date_prefixed_branches(tmp_path, monkeypatch):
+    _git_repo(tmp_path, {"README": "base\n"})
+    original_command = bulk.command
+    created = []
+
+    def run(root, *args, **kwargs):
+        if args[:3] == ("mise", "run", "worktree:new"):
+            slug = args[-1]
+            target = tmp_path.parent / f"{slug}-checkout"
+            subprocess.run(
+                [
+                    "git",
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    f"wt/{slug}",
+                    str(target),
+                    args[-2],
+                ],
+                cwd=tmp_path,
+                check=True,
+            )
+            created.append((slug, target))
+            return b""
+        return original_command(root, *args, **kwargs)
+
+    monkeypatch.setattr(bulk, "command", run)
+    first = bulk.new_worktree(tmp_path, bulk.branch_identity(tmp_path)["head"])
+    second = bulk.new_worktree(tmp_path, bulk.branch_identity(tmp_path)["head"])
+    assert first != second
+    assert len({slug for slug, _ in created}) == 2
+    assert all(
+        slug.startswith(f"deps-bulk-{bulk.date.today().isoformat()}-")
+        for slug, _ in created
+    )
+    assert all(
+        bulk.branch_identity(path)["head"] == bulk.branch_identity(tmp_path)["head"]
+        for _, path in created
     )
 
 
@@ -98,6 +320,76 @@ def test_pr_body_lists_each_applied_ubuntu_pin(tmp_path):
         assert f"{member['name']} 1.0 → 1.1 (<{member['url']}>)" in body
 
 
+def test_pr_body_prefers_release_delta_for_selected_version(tmp_path, monkeypatch):
+    tools = tmp_path / "unix/home/.config/mise/assets/release-review-tools.json"
+    tools.parent.mkdir(parents=True)
+    tools.write_text('{"tools":[{"id":"mise"}]}')
+    releases = b'{"items":[{"releases":[{"version":"2","url":"https://github.com/jdx/mise/releases/tag/v2"}]}]}'
+    monkeypatch.setattr(bulk, "command", lambda *args, **kwargs: releases)
+    row = dict(
+        name="mise",
+        old="1",
+        new="2",
+        status="applied",
+        url="https://github.com/jdx/mise/releases",
+    )
+    assert "(<https://github.com/jdx/mise/releases/tag/v2>)" in bulk.pr_body(
+        tmp_path, [row]
+    )
+
+
+def test_dropped_group_reports_members_without_private_diagnostics(tmp_path):
+    tools = tmp_path / "unix/home/.config/mise/assets/release-review-tools.json"
+    tools.parent.mkdir(parents=True)
+    tools.write_text('{"tools":[]}')
+    private = "not" + "-a-real-one"
+    row = dict(
+        name="apt:ubuntu",
+        status="dropped",
+        reason=f"resolver refused https://user:{private}@example.org/index",
+        members=[
+            dict(name="curl", old="1", new="2"),
+            dict(name="git", old="3", new="4"),
+        ],
+    )
+    body = bulk.pr_body(tmp_path, [row])
+    assert private not in body
+    assert "curl 1 → 2" in body and "git 3 → 4" in body
+
+
+def test_incomplete_source_stops_apply_before_branch_creation(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        bulk, "snapshot_source", lambda root: {"status": b"", "head": "ab" * 20}
+    )
+    monkeypatch.setattr(
+        bulk,
+        "command",
+        lambda root, *args, **kwargs: b"" if "status" in args else b"ab" * 20,
+    )
+    rows = [
+        dict(
+            name="toy", source="fixture", status="selected", reason="", old="1", new="2"
+        ),
+        dict(
+            name="inventory",
+            source="fixture",
+            status="error",
+            reason="source unavailable",
+        ),
+    ]
+    monkeypatch.setattr(bulk.mise_tools, "discover", lambda root: rows)
+    monkeypatch.setattr(bulk.other_sources, "discover", lambda root: [])
+    monkeypatch.setattr(bulk.pins, "discover", lambda root: [])
+    monkeypatch.setattr(bulk.policy, "plan", lambda root, rows, *args: rows)
+    monkeypatch.setattr(
+        bulk, "apply_selected", lambda *args: pytest.fail("started an incomplete apply")
+    )
+    args = SimpleNamespace(
+        apply=True, only=[], exclude=[], include_majors=False, include_held=False
+    )
+    assert bulk.execute(tmp_path, args) == 2
+
+
 @pytest.mark.parametrize(
     "args", [["--ship"], ["--apply", "--dry-run"], ["--apply", "--only", ","]]
 )
@@ -105,6 +397,70 @@ def test_conflicting_modes_exit_before_discovery(args):
     with pytest.raises(SystemExit) as error:
         bulk.main(args)
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_empty_or_dropped_apply_never_commits_or_ships(tmp_path, monkeypatch, selected):
+    _git_repo(tmp_path, {".gitignore": ".planning/\n"})
+    head = bulk.branch_identity(tmp_path)["head"]
+    candidate = dict(
+        name="toy", source="fixture", old="1", new="2", status="selected", reason=""
+    )
+    monkeypatch.setattr(
+        bulk.mise_tools, "discover", lambda root: [candidate] if selected else []
+    )
+    monkeypatch.setattr(bulk.other_sources, "discover", lambda root: [])
+    monkeypatch.setattr(bulk.pins, "discover", lambda root: [])
+    monkeypatch.setattr(bulk.policy, "plan", lambda root, rows, *args: rows)
+    monkeypatch.setattr(bulk.fixups, "preflight", lambda root, rows: None)
+    target = tmp_path / ".planning" / "target"
+
+    def allocate(root, base):
+        assert selected and base == head
+        subprocess.run(
+            [
+                "git",
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt/deps-bulk-test",
+                str(target),
+                base,
+            ],
+            cwd=root,
+            check=True,
+        )
+        return target
+
+    monkeypatch.setattr(bulk, "new_worktree", allocate)
+
+    def drop(target, rows, adapters, save):
+        rows[0].update(status="dropped", reason="fixture verification failure")
+        save()
+
+    monkeypatch.setattr(bulk, "apply_group", drop)
+    monkeypatch.setattr(bulk, "pr_body", lambda target, rows: "Dropped toy\n")
+    args = SimpleNamespace(
+        apply=True,
+        ship=True,
+        only=[],
+        exclude=[],
+        include_majors=False,
+        include_held=False,
+    )
+    assert bulk.execute(tmp_path, args) == (1 if selected else 0)
+    summary = json.loads(
+        next(tmp_path.glob(".planning/deps-bulk/*/summary.json")).read_text()
+    )
+    assert summary["execution"]["ship"] == "not-run"
+    if selected:
+        assert summary["items"][0]["reason"] == "fixture verification failure"
+        assert summary["run_error"] == "No selected upgrades passed verification"
+        assert bulk.branch_identity(target)["head"] == head
+    else:
+        assert summary["run_error"] is None
+        assert not target.exists()
 
 
 def test_default_dry_run_writes_summary_without_creating_branch(tmp_path, monkeypatch):
@@ -147,5 +503,14 @@ def test_mise_floor_refusal_precedes_worktree_and_all_bumps(tmp_path, monkeypatc
     monkeypatch.setattr(bulk, "apply_group", lambda *a: pytest.fail("applied a bump"))
     with pytest.raises(RuntimeError, match=r"mise self-update 2026\.12\.1"):
         bulk.apply_selected(
-            tmp_path, None, "base", selected, selected, {}, tmp_path, None, ""
+            tmp_path,
+            None,
+            "base",
+            selected,
+            selected,
+            {},
+            tmp_path,
+            tmp_path / "summary.json",
+            "",
+            {},
         )

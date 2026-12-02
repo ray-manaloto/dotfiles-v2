@@ -63,12 +63,12 @@ def test_policy_skips_major_and_held_items_but_explicit_only_can_select_hold(
 
     assert [row["status"] for row in planned] == [
         "skipped",
-        "skipped",
+        "selected",
         "skipped",
         "selected",
     ]
-    assert "held by Renovate policy" in planned[0]["reason"]
-    assert "held by Renovate policy" in planned[1]["reason"]
+    assert "held by Renovate approval" in planned[0]["reason"]
+    assert planned[1]["reason"] == "selected by dependency policy"
     assert "major updates" in planned[2]["reason"]
 
     explicitly_selected = deps_bulk_policy.plan(
@@ -86,7 +86,7 @@ def test_hold_policy_matches_renovate_regexes_and_source_aliases(
         tmp_path,
         """{
           packageRules: [
-            { description: 'HOLD GitHub tools', matchDepNames: ['/^github:/'], dependencyDashboardApproval: true },
+            { description: 'HOLD GitHub tools', matchManagers: ['mise'], matchDepNames: ['/^github:/'], dependencyDashboardApproval: true },
           ],
         }""",
     )
@@ -104,8 +104,85 @@ def test_hold_policy_matches_renovate_regexes_and_source_aliases(
     )
 
     assert held[0]["status"] == "skipped"
-    assert "held by Renovate policy" in held[0]["reason"]
+    assert "held by Renovate approval" in held[0]["reason"]
     assert explicitly_selected[0]["status"] == "selected"
+
+
+def test_only_short_package_alias_is_used_only_when_unambiguous(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    rows = [
+        {
+            "name": "github:kenn-io/agentsview",
+            "source": "mise-tool",
+            "old": "1.0.0",
+            "new": "1.1.0",
+        },
+        {
+            "name": "github:other/agentsview",
+            "source": "mise-tool",
+            "old": "1.0.0",
+            "new": "1.1.0",
+        },
+    ]
+
+    ambiguous = deps_bulk_policy.plan(root, rows, ["agentsview"], [], True, True)
+    exact = deps_bulk_policy.plan(
+        root, rows, ["github:kenn-io/agentsview"], [], True, True
+    )
+
+    assert [row["status"] for row in ambiguous] == ["skipped", "skipped"]
+    assert [row["status"] for row in exact] == ["selected", "skipped"]
+
+
+def test_hold_requires_dashboard_approval_and_honors_scoped_match_fields(
+    tmp_path: Path,
+) -> None:
+    root = _project(
+        tmp_path,
+        """{
+          packageRules: [
+            { description: 'HOLD only exact mise tools', matchManagers: ['mise'], matchDepNames: ['tool'], matchUpdateTypes: ['major'], dependencyDashboardApproval: true },
+            { description: 'not an approval rule', matchPackageNames: ['ubuntu'] },
+          ],
+        }""",
+    )
+    rows = [
+        {"name": "tool", "source": "mise-tool", "old": "1.0.0", "new": "2.0.0"},
+        {"name": "tool", "source": "mise-tool", "old": "1.0.0", "new": "1.1.0"},
+        {"name": "apt:ubuntu", "source": "apt-pin", "old": "26.10", "new": "26.11"},
+    ]
+
+    planned = deps_bulk_policy.plan(root, rows, [], [], True, False)
+
+    assert [row["status"] for row in planned] == ["skipped", "selected", "selected"]
+    assert "held by Renovate approval" in planned[0]["reason"]
+
+
+def test_major_policy_ignores_debian_epoch_and_checks_all_uv_lock_versions(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    rows = [
+        {
+            "name": "apt:curl",
+            "source": "apt-pin",
+            "old": "amd64=1:1.2.3",
+            "new": "amd64=2:1.9.0",
+        },
+        {
+            "name": "shared",
+            "source": "uv-lock",
+            "old": "1.8.0, 2.4.0",
+            "new": "1.9.0, 3.0.0",
+        },
+    ]
+
+    planned = deps_bulk_policy.plan(root, rows, [], [], False, False)
+
+    assert [row["status"] for row in planned] == ["selected", "skipped"]
+    assert "major updates" in planned[1]["reason"]
 
 
 def test_only_and_exclude_accept_unprefixed_adapter_aliases(tmp_path: Path) -> None:
@@ -436,6 +513,109 @@ def test_plan_table_caps_long_dashboard_markup(
     assert "[dependency dashboard]" in output[2]
     assert output[2].endswith("…")
     assert output[3].endswith("…")
+
+
+def test_plan_prints_each_typed_aggregate_member(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    deps_bulk_policy.print_plan(
+        [
+            {
+                "name": "apt:ubuntu",
+                "old": "many packages",
+                "new": "many updated packages",
+                "source": "apt-pin",
+                "status": "selected",
+                "location": "config.container.toml",
+                "members": [
+                    {"name": "apt:curl", "old": "amd64=1.2.3", "new": "amd64=1.2.4"},
+                    {"name": "apt:git", "old": "arm64=2.3.4", "new": "arm64=3.0.0"},
+                ],
+            }
+        ]
+    )
+
+    output = capsys.readouterr().out
+    assert "member: apt:curl  amd64=1.2.3 → amd64=1.2.4" in output
+    assert "member: apt:git  arm64=2.3.4 → arm64=3.0.0" in output
+
+
+def test_public_outputs_sanitize_reasons_and_allowlist_release_links(
+    tmp_path: Path,
+) -> None:
+    row = {
+        "name": "tool",
+        "source": "mise-tool",
+        "old": "1.0.0",
+        "new": "1.1.0",
+        "status": "failed",
+        "reason": (
+            "resolver failed for /Users/alice/.cache/private\n"
+            "https://build-user:synthetic-secret@registry.example/path?token=synthetic-query\x1b[31m"
+            "Bearer synthetic-bearer"
+        ),
+        "url": "https://github.com/org/repo/releases?access_token=synthetic-query#notes",
+    }
+    output = tmp_path / "summary.json"
+
+    summary = deps_bulk_policy.write_summary(
+        output, [row], "20261202T120000.000000001-0600"
+    )
+    serialized = output.read_text(encoding="utf-8")
+
+    assert "synthetic-secret" not in serialized
+    assert "synthetic-query" not in serialized
+    assert "synthetic-bearer" not in serialized
+    assert "/Users/alice" not in serialized
+    assert summary["items"][0]["url"] == "https://github.com/org/repo/releases"
+    assert "registry.example" not in summary["items"][0]["reason"]
+    assert deps_bulk_policy.safe_url("https://example.invalid/release") is None
+
+
+def test_summary_preserves_execution_and_typed_member_identity(tmp_path: Path) -> None:
+    summary = deps_bulk_policy.write_summary(
+        tmp_path / "summary.json",
+        [
+            {
+                "name": "apt:ubuntu",
+                "source": "apt-pin",
+                "old": "apt:curl: amd64=1.0",
+                "new": "apt:curl: amd64=1.1",
+                "status": "selected",
+                "environment": "container",
+                "members": [
+                    {
+                        "name": "apt:curl",
+                        "source": "apt-pin",
+                        "old": "amd64=1.0",
+                        "new": "amd64=1.1",
+                        "status": "selected",
+                    }
+                ],
+            }
+        ],
+        "20261202T120000.000000001-0600",
+        execution={
+            "phase": "verified",
+            "base": "a" * 40,
+            "head": "b" * 40,
+            "branch": "wt/deps-bulk-2026-12-02-1",
+            "gate": "passed",
+            "ship": "not-run",
+            "private": "not public",
+        },
+    )
+
+    assert summary["execution"] == {
+        "phase": "verified",
+        "base": "a" * 40,
+        "head": "b" * 40,
+        "branch": "wt/deps-bulk-2026-12-02-1",
+        "gate": "passed",
+        "ship": "not-run",
+    }
+    assert summary["items"][0]["environment"] == "container"
+    assert summary["items"][0]["members"][0]["source"] == "apt-pin"
 
 
 def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:

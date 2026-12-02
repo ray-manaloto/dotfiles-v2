@@ -25,6 +25,10 @@ _COMMAND_TIMEOUT_SECONDS = 180
 _UBUNTU_HOST_KEYRING = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
 
 
+class ResolverInfrastructureError(RuntimeError):
+    """A uv command could not run because its execution or transport failed."""
+
+
 def _env() -> dict[str, str]:
     env = dict(os.environ)
     env["MISE_AUTO_INSTALL"] = "0"
@@ -110,15 +114,7 @@ def _uv_lock_items(repo: Path, pyproject: dict[str, Any]) -> list[dict[str, Any]
         for filename in ("pyproject.toml", "uv.lock"):
             source = repo / filename
             (scratch / filename).write_bytes(source.read_bytes())
-        env = _env()
-        isolated_home = scratch / "home"
-        isolated_home.mkdir()
-        env["HOME"] = str(isolated_home)
-        env["MISE_DATA_DIR"] = str(scratch / "mise-data")
-        env["MISE_CONFIG_DIR"] = str(scratch / "mise-config")
-        env["UV_CACHE_DIR"] = str(scratch / "uv-cache")
-        env["UV_PROJECT_ENVIRONMENT"] = str(scratch / ".venv")
-        env["UV_NO_SYNC"] = "1"
+        env = _uv_env(scratch, scratch)
         command = ["uv", "lock", "--upgrade", "--no-progress"]
         try:
             process = subprocess.run(
@@ -163,6 +159,16 @@ def _uv_lock_items(repo: Path, pyproject: dict[str, Any]) -> list[dict[str, Any]
         old_versions = old_packages.get(name, set())
         new_versions = new_packages.get(name, set())
         if old_versions == new_versions:
+            continue
+        if not old_versions or not new_versions:
+            rows.append(
+                _error_row(
+                    "uv-lock",
+                    f"uv lock dependency {name}",
+                    "uv.lock",
+                    "uv resolver added or removed a package; review the lock change explicitly",
+                )
+            )
             continue
         old = ", ".join(sorted(old_versions)) or None
         new = ", ".join(sorted(new_versions)) or None
@@ -213,11 +219,62 @@ def _locked_versions(lockfile: dict[str, Any]) -> dict[str, set[str]]:
     return packages
 
 
+def _lock_records(lockfile: dict[str, Any]) -> dict[str, list[str]]:
+    """Return complete, order-independent package records from a uv lock."""
+    packages: dict[str, list[str]] = {}
+    for package in lockfile.get("package", []):
+        if not isinstance(package, dict) or not isinstance(package.get("name"), str):
+            continue
+        packages.setdefault(package["name"], []).append(
+            json.dumps(package, sort_keys=True, separators=(",", ":"))
+        )
+    return {name: sorted(records) for name, records in packages.items()}
+
+
+def _uv_lock_state(repo: Path) -> tuple[dict[str, list[str]], dict[str, set[str]]]:
+    lockfile = repo / "uv.lock"
+    if not lockfile.is_file():
+        raise RuntimeError("uv update cannot be isolated because uv.lock is missing")
+    data = tomllib.loads(lockfile.read_text(encoding="utf-8"))
+    return _lock_records(data), _locked_versions(data)
+
+
+def _uv_lock_metadata(repo: Path) -> dict[str, Any]:
+    data = tomllib.loads((repo / "uv.lock").read_text(encoding="utf-8"))
+    return {key: value for key, value in data.items() if key != "package"}
+
+
 def _uv_lock_snapshot(repo: Path) -> dict[str, set[str]]:
     lockfile = repo / "uv.lock"
     if not lockfile.is_file():
         raise RuntimeError("uv update cannot be isolated because uv.lock is missing")
     return _locked_versions(tomllib.loads(lockfile.read_text(encoding="utf-8")))
+
+
+def _uv_env(repo: Path, scratch: Path) -> dict[str, str]:
+    """Isolate uv's project, home, cache and managed installs while keeping transport."""
+    env = _env()
+    for key in tuple(env):
+        if key.startswith("UV_"):
+            env.pop(key)
+    home = scratch / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    env.update(
+        {
+            "HOME": str(home),
+            "XDG_CACHE_HOME": str(scratch / "xdg-cache"),
+            "UV_PROJECT": str(repo.resolve()),
+            "UV_CACHE_DIR": str(scratch / "uv-cache"),
+            "UV_PROJECT_ENVIRONMENT": str(scratch / ".venv"),
+            "UV_PYTHON_INSTALL_DIR": str(scratch / "uv-python"),
+            "UV_TOOL_DIR": str(scratch / "uv-tools"),
+            "UV_NO_SYNC": "1",
+            "UV_PYTHON_DOWNLOADS": "never",
+            "MISE_DATA_DIR": str(scratch / "mise-data"),
+            "MISE_CONFIG_DIR": str(scratch / "mise-config"),
+        }
+    )
+    return env
 
 
 def _uv_project_has_exact_requirement(
@@ -282,6 +339,141 @@ def _verify_uv_apply(
         raise RuntimeError(f"uv update changed collateral lock packages: {names}")
 
 
+def _record_map(records: dict[str, list[str]]) -> dict[str, list[str]]:
+    normalized: dict[str, list[str]] = {}
+    for name, values in records.items():
+        normalized.setdefault(_normalize_name(name), []).extend(values)
+    return {name: sorted(values) for name, values in normalized.items()}
+
+
+def _validate_uv_transaction(
+    repo: Path,
+    before_records: dict[str, list[str]],
+    before_metadata: dict[str, Any],
+    selected: dict[str, tuple[str, set[str], str | None, str]],
+) -> None:
+    after_records, after_versions = _uv_lock_state(repo)
+    normalized_selected = {
+        _normalize_name(name): data for name, data in selected.items()
+    }
+    normalized_after = {
+        _normalize_name(name): versions for name, versions in after_versions.items()
+    }
+    for normalized_name, (
+        package,
+        expected,
+        group,
+        extras,
+    ) in normalized_selected.items():
+        actual = normalized_after.get(normalized_name, set())
+        if actual != expected:
+            raise RuntimeError(
+                f"uv update did not resolve {package} to the selected version set"
+            )
+        if (
+            group is not _NO_PROJECT_REQUIREMENT
+            and not _uv_project_has_exact_requirement(
+                repo,
+                package,
+                next(iter(expected)) if len(expected) == 1 else "",
+                group,
+                extras,
+            )
+        ):
+            raise RuntimeError(
+                f"uv update did not record the exact selected version for {package}"
+            )
+
+    before = _record_map(before_records)
+    after = _record_map(after_records)
+    changed = {
+        name
+        for name in before.keys() | after.keys()
+        if before.get(name) != after.get(name) and name not in normalized_selected
+    }
+    if changed:
+        names = ", ".join(sorted(changed))
+        raise RuntimeError(f"uv update changed collateral lock records: {names}")
+    if _uv_lock_metadata(repo) != before_metadata:
+        raise RuntimeError("uv update changed collateral lock metadata")
+
+
+_NO_PROJECT_REQUIREMENT = object()
+
+
+def apply_group(repo_root: Path, rows: list[dict[str, Any]]) -> None:
+    """Apply selected uv updates as one lock transaction, then verify the final set."""
+    root = repo_root.resolve()
+    if not rows:
+        return
+    selected: dict[str, tuple[str, set[str], Any, str]] = {}
+    direct_rows: list[tuple[str, str, str | None, str]] = []
+    upgrade_names: list[str] = []
+    for row in rows:
+        source = row.get("source")
+        package = str(row.get("name") or "")
+        status = row.get("status")
+        source_status = row.get("source_status", status)
+        if (
+            source not in {"uv-package", "uv-lock"}
+            or not package
+            or status not in {"outdated", "selected"}
+            or source_status != "outdated"
+        ):
+            raise ValueError(f"uv row is not an actionable update: {package or row}")
+        normalized = _normalize_name(package)
+        if normalized in selected:
+            raise ValueError(f"duplicate uv update selected for {package}")
+        version = str(row.get("new") or "")
+        expected = {part.strip() for part in version.split(",") if part.strip()}
+        if not expected:
+            raise ValueError(f"uv update has no selected version: {package}")
+        group: Any = _NO_PROJECT_REQUIREMENT
+        extras = ""
+        if source == "uv-package":
+            if len(expected) != 1:
+                raise ValueError(
+                    f"uv package update has multiple target versions: {package}"
+                )
+            group = str(row["group"]) if row.get("group") else None
+            extras = str(row.get("extras") or "")
+            direct_rows.append((package, next(iter(expected)), group, extras))
+        selected[package] = (package, expected, group, extras)
+        upgrade_names.append(package)
+
+    before_records, _before_versions = _uv_lock_state(root)
+    before_metadata = _uv_lock_metadata(root)
+    for package, version, group, extras in direct_rows:
+        requirement = package + (f"[{extras}]" if extras else "") + f"=={version}"
+        command = [
+            "uv",
+            "add",
+            "--frozen",
+            "--no-sync",
+            "--no-install-project",
+            "--bounds",
+            "exact",
+        ]
+        if group:
+            command.extend(["--group", group])
+        command.append(requirement)
+        _run_update(root, command)
+
+    _run_update(
+        root,
+        [
+            "uv",
+            "lock",
+            *[
+                part
+                for package in upgrade_names
+                for part in ("--upgrade-package", package)
+            ],
+        ],
+    )
+    _validate_uv_transaction(root, before_records, before_metadata, selected)
+
+
 _REQUIREMENT = re.compile(
     r"^(?P<name>[A-Za-z0-9_.-]+)(?:\[(?P<extras>[A-Za-z0-9_,.-]+)\])?\s*==\s*(?P<version>[^\s;,]+)"
 )
@@ -319,24 +511,53 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
         ]
 
     rows: list[dict[str, Any]] = []
+    items = payload.get("items")
+    errors = payload.get("errors")
+    if not isinstance(items, list) or not isinstance(errors, list):
+        return [
+            _error_row(
+                "apt-pin",
+                "apt-pin discovery",
+                "apt-pin",
+                "apt-pin check returned an invalid response shape",
+            )
+        ]
+    malformed = False
     ubuntu_members: list[dict[str, Any]] = []
-    for item in payload.get("items", []):
-        if not isinstance(item, dict):
+    for item in items:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("file_path"), str)
+            or not item["file_path"]
+            or not isinstance(item.get("package"), str)
+            or not item["package"]
+            or item.get("status")
+            not in {"current", "updated", "drifted", "skewed", "error", "unavailable"}
+            or item.get("action")
+            not in {
+                "unchanged",
+                "update",
+                "convert-latest",
+                "split-arch",
+                "collapse-arch",
+            }
+        ):
+            malformed = True
             continue
-        status = item.get("status", "outdated")
-        if item.get("action") not in {
-            "update",
-            "split-arch",
-            "collapse-arch",
-        } and status not in {
-            "drifted",
-            "skewed",
-            "unavailable",
-        }:
+        status = item["status"]
+        action = item["action"]
+        group = item.get("group") or "ubuntu"
+        if group not in {"ubuntu", "llvm"}:
+            malformed = True
+            continue
+        if (
+            group != "ubuntu"
+            and item.get("action") not in {"update", "split-arch", "collapse-arch"}
+            and status not in {"drifted", "skewed", "unavailable", "error"}
+        ):
             continue
         old = _join_arches(item.get("current_amd64"), item.get("current_arm64"))
         new = _join_arches(item.get("candidate_amd64"), item.get("candidate_arm64"))
-        group = item.get("group") or "ubuntu"
         member = {
             "name": f"apt:{item.get('package', '')}",
             "old": old,
@@ -348,7 +569,12 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
         }
         if group == "ubuntu":
             ubuntu_members.append(member)
-        else:
+        elif action in {"update", "split-arch", "collapse-arch"} or status in {
+            "drifted",
+            "skewed",
+            "unavailable",
+            "error",
+        }:
             rows.append(
                 {
                     **member,
@@ -361,9 +587,24 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                     "note": strategy_note,
                 }
             )
-    if ubuntu_members:
+    if malformed:
+        rows.append(
+            _error_row(
+                "apt-pin",
+                "apt-pin discovery",
+                "apt-pin",
+                "apt-pin check contained a malformed item; results may be incomplete",
+            )
+        )
+    ubuntu_changed = any(
+        member["source_status"] in {"drifted", "skewed", "unavailable", "error"}
+        or member.get("new") != member.get("old")
+        for member in ubuntu_members
+    )
+    if ubuntu_members and ubuntu_changed:
         incomplete = strategy == "container" or any(
-            member["source_status"] == "unavailable" for member in ubuntu_members
+            member["source_status"] in {"unavailable", "error"}
+            for member in ubuntu_members
         )
         has_drift = any(
             member["source_status"] in {"drifted", "skewed"}
@@ -378,8 +619,17 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                 "container resolver supplied candidate versions but did not validate "
                 "APT::Snapshot; exact Ubuntu pin discovery is incomplete"
             )
-        elif any(member["source_status"] == "unavailable" for member in ubuntu_members):
+        elif any(
+            member["source_status"] in {"unavailable", "error"}
+            for member in ubuntu_members
+        ):
             aggregate_reason = "at least one Ubuntu pin is unavailable; the aggregate cannot be applied"
+        snapshot = payload.get("snapshot")
+        if isinstance(snapshot, dict):
+            snapshot_current = snapshot.get("current")
+            snapshot_target = snapshot.get("target")
+        else:
+            snapshot_current = snapshot_target = None
         rows.append(
             {
                 "name": "apt:ubuntu",
@@ -393,12 +643,14 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                 "group": "ubuntu",
                 "aggregate": True,
                 "members": ubuntu_members,
+                "snapshot_current": snapshot_current,
+                "snapshot_target": snapshot_target,
                 "verification": strategy,
                 "note": strategy_note,
                 "reason": aggregate_reason,
             }
         )
-    for error in payload.get("errors", []):
+    for error in errors:
         if isinstance(error, dict):
             rows.append(
                 _error_row(
@@ -409,6 +661,15 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                         error.get("message")
                         or f"apt-pin check reported {error.get('code') or 'an error'}"
                     ),
+                )
+            )
+        else:
+            rows.append(
+                _error_row(
+                    "apt-pin",
+                    "apt-pin discovery",
+                    "apt-pin",
+                    "apt-pin check returned a malformed error entry",
                 )
             )
     if strategy == "container":
@@ -431,7 +692,12 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                 ),
             }
         )
-    if process.returncode and not rows:
+    if process.returncode not in {0, 1} or (
+        process.returncode == 1
+        and not any(
+            row.get("status") not in {"error", "unknown", "observed"} for row in rows
+        )
+    ):
         rows.append(
             _error_row(
                 "apt-pin", "apt-pin discovery", "apt-pin", f"exit {process.returncode}"
@@ -441,15 +707,17 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
 
 
 def _run_apt_check(
-    repo: Path, resolver: str
+    repo: Path, resolver: str, *, group: str | None = None
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any] | None, str, str | None]:
     if resolver != "direct":
-        process, payload = _run_apt_check_command(repo, resolver)
+        process, payload = _run_apt_check_command(repo, resolver, group=group)
         return process, payload, resolver, None
 
     host_keyring = _UBUNTU_HOST_KEYRING
     if host_keyring.is_file():
-        process, payload = _run_apt_check_command(repo, "direct", host_keyring)
+        process, payload = _run_apt_check_command(
+            repo, "direct", host_keyring, group=group
+        )
         missing_keyring = _missing_ubuntu_keyring(payload)
         if not missing_keyring:
             return process, payload, "direct", None
@@ -465,12 +733,14 @@ def _run_apt_check(
         if extraction_error is None:
             extraction_error = _extract_ubuntu_keyring(repo, keyring)
         if extraction_error is None:
-            process, payload = _run_apt_check_command(repo, "direct", keyring)
+            process, payload = _run_apt_check_command(
+                repo, "direct", keyring, group=group
+            )
             if not _missing_ubuntu_keyring(payload):
                 return process, payload, "direct", None
             extraction_error = "extracted Ubuntu archive keyring was not accepted"
 
-    fallback, fallback_payload, _, _ = _run_apt_check(repo, "container")
+    fallback, fallback_payload, _, _ = _run_apt_check(repo, "container", group=group)
     if fallback_payload is not None and fallback.returncode == 0:
         note = (
             "Container resolver supplied candidate versions but did not validate "
@@ -491,11 +761,17 @@ def _run_apt_check(
 
 
 def _run_apt_check_command(
-    repo: Path, resolver: str, keyring: Path | None = None
+    repo: Path,
+    resolver: str,
+    keyring: Path | None = None,
+    *,
+    group: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any] | None]:
     command = ["mise", "run", "deps:apt-pin", "--check", "--json", "--repo", str(repo)]
     if resolver != "direct":
         command.extend(["--resolver", resolver])
+    if group:
+        command.extend(["--group", group])
     env = _env()
     if keyring is not None:
         env["DEPS_APT_PIN_KEYRING_UBUNTU"] = str(keyring)
@@ -631,6 +907,8 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
             "open",
             "--search",
             "author:app/renovate",
+            "--limit",
+            "1000",
             "--json",
             "number,title,url,body,headRefName",
         ],
@@ -639,9 +917,41 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
         rows.append(
             _error_row("renovate-pr", "open Renovate PRs", "renovate-pr", error)
         )
-    elif isinstance(prs, list):
+    elif not isinstance(prs, list):
+        rows.append(
+            _error_row(
+                "renovate-pr",
+                "open Renovate PRs",
+                "renovate-pr",
+                "gh returned an invalid PR list",
+            )
+        )
+    else:
+        if len(prs) >= 1000:
+            rows.append(
+                _error_row(
+                    "renovate-pr",
+                    "open Renovate PRs",
+                    "renovate-pr",
+                    "gh PR list reached the 1000-item limit; inventory may be truncated",
+                )
+            )
         for pr in prs:
-            if not isinstance(pr, dict):
+            if (
+                not isinstance(pr, dict)
+                or not isinstance(pr.get("number"), int)
+                or not isinstance(pr.get("title"), str)
+                or not isinstance(pr.get("url"), str)
+                or not isinstance(pr.get("headRefName"), str)
+            ):
+                rows.append(
+                    _error_row(
+                        "renovate-pr",
+                        "open Renovate PRs",
+                        "renovate-pr",
+                        "gh returned a malformed Renovate PR entry",
+                    )
+                )
                 continue
             title = pr.get("title")
             readable_title = " ".join(title.split()) if isinstance(title, str) else ""
@@ -672,6 +982,8 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
             "open",
             "--search",
             'in:title "Dependency Dashboard"',
+            "--limit",
+            "1000",
             "--json",
             "number,title,url,body",
         ],
@@ -685,12 +997,61 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                 error,
             )
         )
-    elif isinstance(issues, list):
+    elif not isinstance(issues, list):
+        rows.append(
+            _error_row(
+                "renovate-dashboard",
+                "dependency dashboard",
+                "renovate-dashboard",
+                "gh returned an invalid issue list",
+            )
+        )
+    else:
+        if len(issues) >= 1000:
+            rows.append(
+                _error_row(
+                    "renovate-dashboard",
+                    "dependency dashboard",
+                    "renovate-dashboard",
+                    "gh issue list reached the 1000-item limit; inventory may be truncated",
+                )
+            )
         for issue in issues:
-            if not isinstance(issue, dict):
+            if (
+                not isinstance(issue, dict)
+                or not isinstance(issue.get("number"), int)
+                or not isinstance(issue.get("title"), str)
+                or not isinstance(issue.get("url"), str)
+                or not isinstance(issue.get("body"), str)
+            ):
+                rows.append(
+                    _error_row(
+                        "renovate-dashboard",
+                        "dependency dashboard",
+                        "renovate-dashboard",
+                        "gh returned a malformed dashboard issue",
+                    )
+                )
                 continue
-            body = str(issue.get("body") or "")
+            if issue["title"].strip().casefold() != "dependency dashboard":
+                rows.append(
+                    _error_row(
+                        "renovate-dashboard",
+                        "dependency dashboard",
+                        "renovate-dashboard",
+                        "search result did not identify the Dependency Dashboard",
+                    )
+                )
+                continue
+            body = issue["body"]
+            awaiting_approval = False
             for line in body.splitlines():
+                heading = re.match(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$", line)
+                if heading:
+                    awaiting_approval = (
+                        heading.group(1).strip().casefold() == "awaiting approval"
+                    )
+                    continue
                 comments = _DASHBOARD_HTML_COMMENT.findall(line)
                 if any(
                     _DASHBOARD_CONTROL_COMMENT.fullmatch(comment[4:-3].strip())
@@ -704,7 +1065,8 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                 entry = _DASHBOARD_HTML_COMMENT.sub("", entry).strip()
                 if not entry or _DASHBOARD_CONTROL_ENTRY.match(entry):
                     continue
-                is_hold = bool(_DASHBOARD_HOLD.match(entry))
+                explicit_hold = bool(_DASHBOARD_HOLD.match(entry))
+                is_hold = explicit_hold or awaiting_approval
                 rows.append(
                     {
                         "name": entry,
@@ -722,7 +1084,9 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                         ),
                         "reason": (
                             "unchecked dashboard item explicitly marked as a hold"
-                            if is_hold and checked.lower() != "x"
+                            if explicit_hold and checked.lower() != "x"
+                            else "unchecked item is awaiting Dependency Dashboard approval"
+                            if awaiting_approval and checked.lower() != "x"
                             else None
                         ),
                     }
@@ -731,15 +1095,6 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
 
 
 _DASHBOARD_CHECKBOX = re.compile(r"^\s*-\s*\[([ xX])\]\s+(.+?)\s*$")
-_DASHBOARD_HTML_COMMENT = re.compile(r"<!--.*?-->")
-_DASHBOARD_CONTROL_COMMENT = re.compile(r"(?:manual job|rebase-all)", re.IGNORECASE)
-_DASHBOARD_CONTROL_ENTRY = re.compile(
-    r"(?:^|\b)(?:rebase(?:[- ]all)?|manual job)\b", re.IGNORECASE
-)
-_DASHBOARD_HOLD = re.compile(
-    r"^(?:hold|held|keep current|do not update|skip(?: this)? update)\b",
-    re.IGNORECASE,
-)
 _DASHBOARD_HTML_COMMENT = re.compile(r"<!--.*?-->")
 _DASHBOARD_CONTROL_COMMENT = re.compile(r"(?:manual job|rebase-all)", re.IGNORECASE)
 _DASHBOARD_CONTROL_ENTRY = re.compile(
@@ -783,62 +1138,8 @@ def apply(repo_root: Path, row: dict[str, Any]) -> None:
     """Apply one supported update through the source's existing tool."""
     root = repo_root.resolve()
     source = row.get("source")
-    if source == "uv-package":
-        group = row.get("group")
-        extras = str(row.get("extras") or "")
-        package = str(row.get("name") or "")
-        version = str(row.get("new") or "")
-        requirement = package + (f"[{extras}]" if extras else "") + f"=={version}"
-        if (
-            not package
-            or not version
-            or row.get("status") not in {"outdated", "selected"}
-            or row.get("source_status", row.get("status")) != "outdated"
-        ):
-            raise ValueError(f"uv row is not an actionable update: {row.get('name')}")
-        command = [
-            "uv",
-            "add",
-            "--no-sync",
-            "--no-install-project",
-            "--bounds",
-            "exact",
-        ]
-        if group:
-            command.extend(["--group", str(group)])
-        command.append(requirement)
-        before = _uv_lock_snapshot(root)
-        _run_update(root, command)
-        _verify_uv_apply(
-            root,
-            before,
-            package,
-            {version},
-            project_version=version,
-            group=str(group) if group else None,
-            extras=extras,
-        )
-        return
-    if source == "uv-lock":
-        package = str(row.get("name") or "")
-        source_status = row.get("source_status", row.get("status"))
-        if (
-            not package
-            or row.get("status") not in {"outdated", "selected"}
-            or source_status != "outdated"
-        ):
-            raise ValueError(
-                f"uv lock row is not an actionable update: {row.get('name')}"
-            )
-        version = str(row.get("new") or "")
-        if not version:
-            raise ValueError(f"uv lock row has no selected version: {package}")
-        expected_versions = {
-            part.strip() for part in version.split(",") if part.strip()
-        }
-        before = _uv_lock_snapshot(root)
-        _run_update(root, ["uv", "lock", "--upgrade-package", package])
-        _verify_uv_apply(root, before, package, expected_versions)
+    if source in {"uv-package", "uv-lock"}:
+        apply_group(root, [row])
         return
     if source == "apt-pin":
         source_status = row.get("source_status", row.get("status"))
@@ -855,6 +1156,13 @@ def apply(repo_root: Path, row: dict[str, Any]) -> None:
                 raise ValueError(
                     "Ubuntu apt pins require an explicit aggregate apt:ubuntu selection"
                 )
+            expected_snapshot = row.get("snapshot_current")
+            if not isinstance(expected_snapshot, str) or not expected_snapshot:
+                raise RuntimeError(
+                    "Ubuntu apt plan is missing its signed snapshot identity"
+                )
+            if _apt_snapshot_id(root) != expected_snapshot:
+                raise RuntimeError("Ubuntu APT::Snapshot changed since discovery")
             _run_ubuntu_apt_update(
                 root,
                 [
@@ -895,6 +1203,15 @@ def apply(repo_root: Path, row: dict[str, Any]) -> None:
 
 
 def _run_ubuntu_apt_update(repo: Path, command: list[str]) -> None:
+    host_keyring = _UBUNTU_HOST_KEYRING
+    if host_keyring.is_file():
+        _run_update(
+            repo,
+            command,
+            env_overrides={"DEPS_APT_PIN_KEYRING_UBUNTU": str(host_keyring)},
+        )
+        return
+
     with tempfile.TemporaryDirectory(prefix="deps-bulk-apt-apply-") as temporary:
         keyring = Path(temporary) / "ubuntu-archive-keyring.gpg"
         extraction_error = _extract_ubuntu_keyring(repo, keyring)
@@ -920,33 +1237,73 @@ def _parse_arches(value: Any) -> dict[str, str]:
     return versions
 
 
+_APT_SNAPSHOT = re.compile(
+    r'^APT::Snapshot "(?P<id>[0-9]{8}T[0-9]{6}Z)";$', re.MULTILINE
+)
+
+
+def _apt_snapshot_id(repo: Path) -> str | None:
+    path = repo / "unix/home/.config/mise/assets/container/apt-snapshot.conf"
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = _APT_SNAPSHOT.search(content)
+    return match["id"] if match else None
+
+
 def _verify_apt_row(repo: Path, row: dict[str, Any]) -> None:
-    process, payload, strategy, note = _run_apt_check(repo, "direct")
+    group = row.get("group")
+    process, payload, strategy, note = _run_apt_check(
+        repo, "direct", group=group if isinstance(group, str) else None
+    )
     if strategy != "direct" or payload is None:
         raise RuntimeError(
             "signed apt verification could not complete"
             + (f": {note}" if note else f" (exit {process.returncode})")
         )
+    if process.returncode != 0:
+        raise RuntimeError(
+            f"signed apt verification exited {process.returncode}; selected group is not current"
+        )
     errors = payload.get("errors", [])
     if errors:
         raise RuntimeError("signed apt verification reported errors")
+    snapshot = payload.get("snapshot")
+    if group == "ubuntu":
+        expected_snapshot = row.get("snapshot_target")
+        if (
+            not isinstance(snapshot, dict)
+            or not isinstance(expected_snapshot, str)
+            or snapshot.get("current") != expected_snapshot
+            or _apt_snapshot_id(repo) != expected_snapshot
+        ):
+            raise RuntimeError(
+                "signed apt verification did not confirm the planned snapshot"
+            )
     members = row.get("members")
     if not isinstance(members, list):
         members = [row]
     observed = {
-        item.get("package"): item
+        (item.get("file_path"), item.get("package")): item
         for item in payload.get("items", [])
-        if isinstance(item, dict) and isinstance(item.get("package"), str)
+        if isinstance(item, dict)
+        and isinstance(item.get("file_path"), str)
+        and isinstance(item.get("package"), str)
     }
+    expected_keys: set[tuple[str, str]] = set()
     for member in members:
         if not isinstance(member, dict):
             raise RuntimeError("selected apt update has an invalid aggregate member")
         package = str(member.get("package") or "")
+        location = str(member.get("location") or "")
         expected = _parse_arches(member.get("new"))
-        actual_item = observed.get(package)
-        if not package or not expected or actual_item is None:
+        if package and location:
+            expected_keys.add((location, package))
+        actual_item = observed.get((location, package))
+        if not package or not location or not expected or actual_item is None:
             raise RuntimeError(
-                "signed apt verification did not return the selected package versions"
+                "signed apt verification did not return the selected package and file"
             )
         actual = {
             arch: str(actual_item.get(f"current_{arch}"))
@@ -955,8 +1312,11 @@ def _verify_apt_row(repo: Path, row: dict[str, Any]) -> None:
         }
         if actual != expected or actual_item.get("status") != "current":
             raise RuntimeError(
-                f"signed apt verification did not confirm selected versions for {package}"
+                "signed apt verification did not confirm selected versions for "
+                f"{package} in {location}"
             )
+    if group == "ubuntu" and set(observed) != expected_keys:
+        raise RuntimeError("signed apt verification found an unplanned Ubuntu pin set")
 
 
 def _run_update(
@@ -965,15 +1325,45 @@ def _run_update(
     env = _env()
     if env_overrides:
         env.update(env_overrides)
-    process = subprocess.run(
-        command,
-        cwd=repo,
-        env=env,
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        timeout=_COMMAND_TIMEOUT_SECONDS,
-        check=False,
-    )
+    if command[0] == "uv":
+        with tempfile.TemporaryDirectory(prefix="deps-bulk-uv-apply-") as temporary:
+            env = _uv_env(repo, Path(temporary))
+            try:
+                process = subprocess.run(
+                    command,
+                    cwd=repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=_COMMAND_TIMEOUT_SECONDS,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise ResolverInfrastructureError(
+                    f"uv resolver infrastructure failed ({type(exc).__name__})"
+                ) from exc
+    else:
+        process = subprocess.run(
+            command,
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_COMMAND_TIMEOUT_SECONDS,
+            check=False,
+        )
     if process.returncode:
+        if command[0] == "uv" and (
+            process.returncode in {70, 75, 126, 127}
+            or process.returncode < 0
+            or re.search(
+                r"(?i)(proxy|certificate|tls|timed?\s*out|connection|network|dns|name resolution)",
+                process.stderr,
+            )
+        ):
+            raise ResolverInfrastructureError(
+                f"uv resolver infrastructure failed with exit code {process.returncode}"
+            )
         raise RuntimeError(f"{command[0]} update exited {process.returncode}")

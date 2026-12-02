@@ -140,6 +140,29 @@ def test_publish_rejects_sidecar_path_for_wrong_version(
         sidecars._lock_refs(config)
 
 
+@pytest.mark.parametrize(
+    ("tool", "backend", "required"),
+    [
+        ("npm:tool", "npm:tool", "aube"),
+        ("pypi:tool", "pypi:tool", "uv"),
+    ],
+)
+def test_publish_rejects_lock_entries_missing_required_sidecar_reference(
+    tmp_path: Path, tool: str, backend: str, required: str
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    _locks(
+        config,
+        f'[[tools."{tool}"]]\nversion = "1.0.0"\nbackend = "{backend}"\n',
+    )
+
+    with pytest.raises(
+        ValueError, match=f"missing required {required} sidecar metadata"
+    ):
+        sidecars._lock_refs(config)
+
+
 def test_publish_accepts_aube_version_directory_with_hash_suffix(
     tmp_path: Path,
 ) -> None:

@@ -54,12 +54,30 @@ def _lock_refs(config_dir: Path) -> list[dict[str, str]]:
         if not isinstance(tools, dict):
             raise ValueError(f"{lock_path.name} has no tools table")
         for tool, entries in tools.items():
-            if not isinstance(entries, list):
-                continue
+            entries = entries if isinstance(entries, list) else [entries]
             for entry in entries:
                 if not isinstance(entry, dict):
-                    continue
+                    raise ValueError(
+                        f"{lock_path.name} has invalid lock entry for {tool}"
+                    )
                 version = str(entry.get("version", ""))
+                backend = entry.get("backend", str(tool))
+                if not isinstance(backend, str):
+                    raise ValueError(
+                        f"{lock_path.name} has invalid backend metadata for {tool}"
+                    )
+                required_kind = (
+                    "aube"
+                    if backend.startswith("npm:")
+                    else "uv"
+                    if backend.startswith("pypi:")
+                    else None
+                )
+                if required_kind and required_kind not in entry:
+                    raise ValueError(
+                        f"{lock_path.name} is missing required {required_kind} "
+                        f"sidecar metadata for {tool}"
+                    )
                 for kind in ("aube", "uv"):
                     info = entry.get(kind)
                     if info is None:

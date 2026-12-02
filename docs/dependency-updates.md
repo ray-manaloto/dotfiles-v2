@@ -50,6 +50,13 @@ re-add a rule the preset covers; change the preset instead.
 | `mise` version pins (`MISE_VER`, `mise-action`, `env:doctor`, `AGENTS.md`, skill prose) | regex managers here; they use the `jdx/mise` and `ghcr.io/jdx/mise` packages, so the preset's one `mise` group covers them |
 | apt pins `"apt:<pkg>" = "<version>"` in `config.container*.toml` | regex manager with the `deb` datasource |
 
+For GHCR Docker pins, `deps:bulk` reads the registry tag inventory and uses the
+configured Renovate `versioningTemplate` to select the newest matching tag. It
+then resolves that tag's manifest digest, including when only the digest changed.
+Registry pagination is accepted only for the same GHCR repository path, and the
+registry token is sent only after that check. The Scrutiny `-omnibus` tag uses
+this path instead of relying on a matching GitHub release.
+
 ## Coordinated bulk updates
 
 Use Renovate for routine updates that fit its existing groups and checks. Use
@@ -63,8 +70,9 @@ requires for that exact commit. If the receipt gate stops the first
 `--apply --ship` run, keep the printed worktree and PR body, complete the
 receipt steps in the [shipping protocol](pr-shipping-protocol.md#steps), then
 resume from that same worktree with `MISE_YES=1 mise run gate:slot -- mise run pr:ship --title "chore(deps): update selected dependencies" --body-file <printed-pr-body-path> </dev/null`.
-Do not repeat `--apply` to resume: its date-based branch may already exist, and
-rerunning does not resume the committed run. Majors require
+Each `--apply` starts a new batch. Use the branch and commit in the JSON summary
+to retry verification or shipping for an existing batch. Incomplete discovery
+exits before the task creates a worktree. Majors require
 `--include-majors`. Select a held dependency with `--only <name>`, or include
 all held dependencies with `--include-held`. When selecting a new mise version,
 first run `mise self-update <version>` if the host binary is older.
@@ -115,6 +123,9 @@ that require owner review.
   push cancelled the in-flight CI run (`cancel-in-progress` in `ci.yml`).
 - `tailscale` is held on the dashboard while its release asset 404s on
   `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
+  Before a bulk relock, the task also requires the exact stable GitHub release
+  and successful HEAD checks for both official `amd64` and `arm64` package
+  assets on `pkgs.tailscale.com`.
 - `minimumReleaseAge` is `1 hour` (the preset, matching mise's global
   `minimum_release_age = "1h"`), and none for `ray-manaloto/**` and `jdx/**` packages
   (mise's per-tool `"0s"` overrides). `minimumReleaseAgeBehaviour` is
