@@ -5539,8 +5539,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
 
 
 _MCP_RULE_ANCHORS = (
-    "i dont w"
-    + "nat to block mcp service otherwise",  # verbatim owner quote (typo kept)
+    "i dont wnat to block mcp service otherwise",
     "i dont want those claude.ai mcp services unless we really need them",
     "use sdk/cli over mcp if that is a better alternative",
 )
