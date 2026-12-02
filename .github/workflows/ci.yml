@@ -8,6 +8,9 @@ on:
     branches:
       - main
       - wt/**
+  merge_group:
+    types:
+      - checks_requested
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -244,40 +247,90 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Cache APT package archives
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         id: cache-apt
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/apt-cache/archives/*.deb
-          key: buildkit-cache-v2-${{ matrix.arch }}-apt-main-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config.container*.toml', 'unix/home/.config/mise/config.ubuntu-cache.toml', 'unix/home/.config/mise/assets/container/apt-snapshot.conf') }}
+          key: buildkit-cache-v3-${{ matrix.arch }}-apt-main-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config.container*.toml', 'unix/home/.config/mise/config.ubuntu-cache.toml', 'unix/home/.config/mise/assets/container/apt-snapshot.conf') }}
           restore-keys: |
-            buildkit-cache-v2-${{ matrix.arch }}-apt-main-
+            buildkit-cache-v3-${{ matrix.arch }}-apt-main-
+
+      - name: Restore APT package archives for read-only events
+        if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+        id: cache-apt-readonly
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/apt-cache/archives/*.deb
+          key: buildkit-cache-v3-${{ matrix.arch }}-apt-main-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config.container*.toml', 'unix/home/.config/mise/config.ubuntu-cache.toml', 'unix/home/.config/mise/assets/container/apt-snapshot.conf') }}
+          restore-keys: |
+            buildkit-cache-v3-${{ matrix.arch }}-apt-main-
 
       - name: Cache LLVM APT package archives
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         id: cache-apt-llvm
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/apt-cache-llvm/archives/*.deb
-          key: buildkit-cache-v2-${{ matrix.arch }}-apt-llvm-${{ hashFiles('docker/ubuntu/Dockerfile') }}
+          key: buildkit-cache-v3-${{ matrix.arch }}-apt-llvm-${{ hashFiles('docker/ubuntu/Dockerfile') }}
           restore-keys: |
-            buildkit-cache-v2-${{ matrix.arch }}-apt-llvm-
+            buildkit-cache-v3-${{ matrix.arch }}-apt-llvm-
+
+      - name: Restore LLVM APT package archives for read-only events
+        if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+        id: cache-apt-llvm-readonly
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/apt-cache-llvm/archives/*.deb
+          key: buildkit-cache-v3-${{ matrix.arch }}-apt-llvm-${{ hashFiles('docker/ubuntu/Dockerfile') }}
+          restore-keys: |
+            buildkit-cache-v3-${{ matrix.arch }}-apt-llvm-
 
       - name: Cache mise downloads
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         id: cache-mise
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: buildkit-cache-mount/mise-downloads/downloads-cas/**/*
-          key: buildkit-cache-v2-${{ matrix.arch }}-mise-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          path: |
+            buildkit-cache-mount/mise-downloads/downloads-cas/blobs/**/*
+            buildkit-cache-mount/mise-downloads/downloads-cas/pins/**/*.json
+            buildkit-cache-mount/mise-downloads/downloads-cas/urls/*.json
+          key: buildkit-cache-v3-${{ matrix.arch }}-mise-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
           restore-keys: |
-            buildkit-cache-v2-${{ matrix.arch }}-mise-
+            buildkit-cache-v3-${{ matrix.arch }}-mise-
+
+      - name: Restore mise downloads for read-only events
+        if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+        id: cache-mise-readonly
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            buildkit-cache-mount/mise-downloads/downloads-cas/blobs/**/*
+            buildkit-cache-mount/mise-downloads/downloads-cas/pins/**/*.json
+            buildkit-cache-mount/mise-downloads/downloads-cas/urls/*.json
+          key: buildkit-cache-v3-${{ matrix.arch }}-mise-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          restore-keys: |
+            buildkit-cache-v3-${{ matrix.arch }}-mise-
 
       - name: Cache uv downloads
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         id: cache-uv
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: buildkit-cache-mount/uv-cache/**/*
-          key: buildkit-cache-v2-${{ matrix.arch }}-uv-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          path: buildkit-cache-mount/uv-cache/archive-v0/**/*
+          key: buildkit-cache-v3-${{ matrix.arch }}-uv-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
           restore-keys: |
-            buildkit-cache-v2-${{ matrix.arch }}-uv-
+            buildkit-cache-v3-${{ matrix.arch }}-uv-
+
+      - name: Restore uv downloads for read-only events
+        if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+        id: cache-uv-readonly
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/uv-cache/archive-v0/**/*
+          key: buildkit-cache-v3-${{ matrix.arch }}-uv-${{ hashFiles('docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          restore-keys: |
+            buildkit-cache-v3-${{ matrix.arch }}-uv-
 
       - name: Restore BuildKit cache mounts
         uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723  # v3.4.0
@@ -291,7 +344,7 @@ jobs:
               "buildkit-cache-mount/uv-cache": {"target": "/home/dev/.cache/uv", "id": "uv-cache-${{ matrix.arch }}", "uid": 1000, "gid": 1000}
             }
           utility-image: ghcr.io/containerd/busybox@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
-          skip-extraction: ${{ steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-mise.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true' }}
+          skip-extraction: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || ((steps.cache-apt.outputs.cache-hit == 'true' || steps.cache-apt-readonly.outputs.cache-hit == 'true') && (steps.cache-apt-llvm.outputs.cache-hit == 'true' || steps.cache-apt-llvm-readonly.outputs.cache-hit == 'true') && (steps.cache-mise.outputs.cache-hit == 'true' || steps.cache-mise-readonly.outputs.cache-hit == 'true') && (steps.cache-uv.outputs.cache-hit == 'true' || steps.cache-uv-readonly.outputs.cache-hit == 'true')) }}
 
       # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
       - name: Build docker/ubuntu/Dockerfile
@@ -303,9 +356,10 @@ jobs:
           push: false
           tags: dotfiles-v2:ci
           cache-from: type=gha,scope=${{ matrix.scope }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}
 
       - name: Bound exported BuildKit cache mounts
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-mise.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}
         env:
           BUILDER: ${{ steps.buildx.outputs.name }}
           PLATFORM: ${{ matrix.platform }}

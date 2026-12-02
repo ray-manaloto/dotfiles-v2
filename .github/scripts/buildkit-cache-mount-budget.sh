@@ -12,11 +12,14 @@ apt-main | apt-llvm)
 	;;
 mise)
 	directory="$root/opt/mise/cache/downloads-cas"
-	find_args=(-type f)
+	find_args=(-type f
+		\( -path "$directory/blobs/*"
+		-or -path "$directory/pins/*/*.json"
+		-or -path "$directory/urls/*.json" \))
 	;;
 uv)
 	directory="$root/home/dev/.cache/uv"
-	find_args=(-type f)
+	find_args=(-type f -path "$directory/archive-v0/*")
 	;;
 *)
 	printf 'unknown cache store: %s\n' "$store" >&2
@@ -28,6 +31,11 @@ esac
 	printf 'budget must be bytes: %s\n' "$budget" >&2; exit 2
 }
 mkdir -p "$directory"
+if [[ $store == mise ]]; then
+	mkdir -p "$directory/blobs" "$directory/pins" "$directory/urls"
+elif [[ $store == uv ]]; then
+	mkdir -p "$directory/archive-v0"
+fi
 
 measure_bytes() {
 	find "$directory" "${find_args[@]}" -printf '%s\n' | awk '{ total += $1 } END { printf "%.0f\n", total + 0 }'
@@ -52,6 +60,15 @@ if ((before > budget)); then
 		find "$directory" -mindepth 1 -delete
 		;;
 	esac
+fi
+
+if [[ $store == mise ]]; then
+	# Indexes do not identify reusable downloads without their content blobs.
+	# Remove stale indexes so an empty CAS cannot become a permanent cache hit.
+	mkdir -p "$directory/blobs" "$directory/pins" "$directory/urls"
+	if ! find "$directory/blobs" -type f -print -quit | grep -q .; then
+		find "$directory/pins" "$directory/urls" -mindepth 1 -type f -delete
+	fi
 fi
 
 after="$(measure_bytes)"

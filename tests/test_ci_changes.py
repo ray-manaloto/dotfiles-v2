@@ -33,6 +33,54 @@ def test_mixed_docs_and_dockerfile_builds_image():
     assert r == {**r, "docs_only": False, "image": True}
 
 
+def test_buildkit_cache_budget_script_edit_builds_image():
+    r = ci.classify([".github/scripts/buildkit-cache-mount-budget.sh"])
+    assert r["docs_only"] is False and r["image"] is True
+
+
+def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits():
+    assert "buildkit-cache-mount/mise-downloads/downloads-cas/blobs/**/*" in WORKFLOW
+    assert (
+        "buildkit-cache-mount/mise-downloads/downloads-cas/pins/**/*.json" in WORKFLOW
+    )
+    assert "buildkit-cache-mount/mise-downloads/downloads-cas/urls/*.json" in WORKFLOW
+    assert "buildkit-cache-mount/uv-cache/archive-v0/**/*" in WORKFLOW
+
+    skip_line = next(
+        line.strip() for line in WORKFLOW.splitlines() if "skip-extraction:" in line
+    )
+    assert "github.event_name != 'push' || github.ref != 'refs/heads/main'" in skip_line
+    for cache_id in ("cache-apt", "cache-apt-llvm", "cache-mise", "cache-uv"):
+        assert f"steps.{cache_id}-readonly.outputs.cache-hit == 'true'" in skip_line
+
+    lines = WORKFLOW.splitlines()
+    budget_index = next(
+        i
+        for i, line in enumerate(lines)
+        if "Bound exported BuildKit cache mounts" in line
+    )
+    next_line = lines[budget_index + 1].strip()
+    assert (
+        next_line
+        == "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-mise.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}"
+    )
+
+
+def test_cache_writes_are_limited_to_main_pushes():
+    cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+    assert WORKFLOW.count(f"uses: actions/cache@{cache_sha}") == 4
+    assert WORKFLOW.count(f"uses: actions/cache/restore@{cache_sha}") == 4
+    assert (
+        WORKFLOW.count(
+            "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
+        )
+        == 4
+    )
+    assert "cache-from: type=gha,scope=${{ matrix.scope }}" in WORKFLOW
+    assert "format('type=gha,mode=max,scope={0}', matrix.scope)" in WORKFLOW
+    assert "merge_group:\n    types:\n      - checks_requested" in WORKFLOW
+
+
 def test_python_only_change_skips_image_but_runs_gates():
     r = ci.classify(["tasks/py/gate_slot.py"])
     assert r["docs_only"] is False and r["image"] is False
