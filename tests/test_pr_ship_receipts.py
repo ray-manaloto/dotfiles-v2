@@ -385,6 +385,8 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     assert repo.git("status", "--porcelain", "--ignored").count("mise.local.toml") == 1
     (repo.work / ".git/info/exclude").write_text("hk.local.pkl\nmise.local.toml\n")
     assert call("check") != 0
+    (repo.work / "mise.local.toml").write_text('[tasks.shadow]\nrun = "true"\n')
+    assert call("check") != 0
     (repo.work / "mise.local.toml").write_text('[env]\nPLAN_ID = "demo-plan"\n')
     assert call("check") == 0
     (repo.work / "mise.local.toml").unlink()
@@ -467,6 +469,8 @@ def test_suite_arguments_run_uncached_and_are_forwarded(
         "--offline",
         "--locked",
         "pytest",
+        "-c",
+        "pyproject.toml",
         "-n",
         "auto",
         "tests/test_gate_slot.py",
@@ -501,6 +505,8 @@ def test_suite_arguments_run_uncached_and_are_forwarded(
         "--offline",
         "--locked",
         "pytest",
+        "-c",
+        "pyproject.toml",
         "-n",
         "auto",
     ]

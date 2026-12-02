@@ -68,10 +68,8 @@ def hidden_input_error(cwd: Path) -> str:
                 data = tomllib.loads(path.read_text())
             except OSError, tomllib.TOMLDecodeError:
                 return f"{path.name} cannot be read (fail closed)"
-            if "doctor" in data:
-                return (
-                    f"{path.name} defines doctor checks that can shadow committed ones"
-                )
+            if "doctor" in data or "tasks" in data:
+                return f"{path.name} defines doctor checks or tasks that can shadow committed ones"
     return ""
 
 
