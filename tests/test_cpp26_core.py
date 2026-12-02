@@ -75,6 +75,18 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "unix/home/.config/mise/config.container-cpp.toml",
+            '"apt:make" = "',
+            '"apt:libc++-dev" = "1:23.1.7-1"\n"apt:make" = "',
+            "must not install apt LLVM package 'apt:libc++-dev'",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            '"apt:make" = "',
+            '"apt:python3-lldb" = "1:23.1.7-1"\n"apt:make" = "',
+            "must not install apt LLVM package 'apt:python3-lldb'",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
             "[bootstrap.packages]\n",
             '[bootstrap.apt.sources.llvm]\nuris = "https://apt.llvm.org/resolute/"\n\n[bootstrap.packages]\n',
             "must not add an apt.llvm.org source",

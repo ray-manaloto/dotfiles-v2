@@ -6427,22 +6427,26 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                             )
                     for key in pkgs:
                         if re.search(r"-23(-|$|:)", key) or re.match(
-                            r"apt:(clang|lld|lldb|llvm|libclang|libomp|bolt)", key
+                            r"apt:(clang|lld|lldb|llvm|libclang|libomp|bolt|libc\+\+|python3-lldb|libllvm|libfuzzer)",
+                            key,
                         ):
                             errors.append(
                                 f"cpp26-core: config.container-cpp.toml must not install apt LLVM package {key!r} "
                                 "(the llvm-tarball stage owns the toolchain)"
                             )
-                    for key, ver in pkgs.items():
-                        if (
-                            not isinstance(ver, str)
-                            or ver != ver.strip()
-                            or ver.endswith("-")
-                            or not _DEBIAN_EXACT_VERSION_RE.fullmatch(ver)
-                        ):
-                            errors.append(
-                                f"cpp26-core: {key!r} must use plain exact string version pin (got {ver!r})"
-                            )
+                    for key, raw in pkgs.items():
+                        # A pin is an exact string or a per-architecture inline
+                        # table whose every value is an exact string.
+                        for ver in raw.values() if isinstance(raw, dict) else (raw,):
+                            if (
+                                not isinstance(ver, str)
+                                or ver != ver.strip()
+                                or ver.endswith("-")
+                                or not _DEBIAN_EXACT_VERSION_RE.fullmatch(ver)
+                            ):
+                                errors.append(
+                                    f"cpp26-core: {key!r} must use plain exact string version pin (got {ver!r})"
+                                )
 
     if not cache_cfg_path.is_file():
         errors.append(
