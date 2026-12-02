@@ -236,6 +236,16 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main`, when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
   stays silent on a host that never ran `sync:all`.
+- **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every
+  5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
+  when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,
+  unless that sha is already the last all-target success, calls `sync:all --trigger` (coalesced, CI-gated). The
+  `sync-watch-fallback` cron (every 2 hours) also retriggers when the last success still differs from `main`, which retries a failed
+  run. `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
+  resources, so it cannot see a push to `main`; a GitHub webhook needs a public ingress and a secret (owner step, not done).
+  Subscribe without touching the producer: `tail -F ~/.local/state/dotfiles-v2/events/events.jsonl`, or drop an executable in
+  `~/.config/dotfiles-v2/hooks/dev.dotfiles-v2.main.changed.d/` (or `all.d/`); it gets the event JSON on stdin, a 30 s limit, and
+  a failing hook never blocks the sync (`tasks/py/event_source.py`; the harness release watcher reuses `emit()`).
 - **Known limits (follow-up):** remote target HEADs are not probed (the pinned leaf is trusted, `synced_sha` is run-level); a manual
   `sync:all` pins nothing and takes neither the runner lock nor a gate slot.
 
