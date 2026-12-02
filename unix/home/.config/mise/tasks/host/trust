@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="Trust the owner's repos and all their git worktrees once, for every AI harness that needs it (agy exact-folder list, Codex repo entries)"
+#MISE description="Trust the owner's repos and all their git worktrees once, for every AI harness that needs it (agy exact-folder list, Codex and Claude Code repo entries)"
 #USAGE flag "--check" help="Report missing trust only (exit 1 if any); change nothing"
 # One source of truth: mise's `trusted_config_paths` (unix/home/.config/mise/config.toml).
-# - mise and Claude Code trust by prefix or parent folder, so those roots already cover every
-#   repo and worktree under them.
+# - mise shares a main checkout's trust with its git worktrees natively (checked live on mise 2026.12.0), and its
+#   trusted_config_paths prefix list covers everything under the roots.
+# - Claude Code keys trust on the git root of the main checkout (a worktree uses the main checkout's
+#   root), so one `projects.<repo>.hasTrustDialogAccepted` entry per repo covers every worktree.
 # - Codex keys trust by repository; worktrees inherit their main repo's trust.
 # - agy (Antigravity CLI) trusts exact folders only, so every root, repo and worktree is listed.
 # Repos count as the owner's when their origin is a ray-manaloto or sortakool GitHub repo;
@@ -34,6 +36,8 @@ if [[ ${check} != true && -z ${DOTFILES_HOST_TRUST_LOCKED:-} ]]; then
 fi
 agy_settings="${HOME}/.gemini/antigravity-cli/settings.json"
 codex_config="${HOME}/.codex/config.toml"
+# Claude Code keeps per-project state in $CLAUDE_CONFIG_DIR/.claude.json, else ~/.claude.json.
+claude_state="${CLAUDE_CONFIG_DIR:-${HOME}}/.claude.json"
 owner_re='^((https|ssh)://)?([^@/]+@)?github\.com[:/](ray-manaloto|sortakool)/'
 
 # add_unique <array-name> <value>: append unless already present (bash 3.2 has no assoc arrays).
@@ -130,14 +134,24 @@ if [[ -f ${codex_config} ]]; then
 	done
 fi
 
+missing_claude=()
+for repo in ${repos[@]+"${repos[@]}"}; do
+	# A missing state file means every repo is missing; Claude Code creates it on first run.
+	if [[ -f ${claude_state} ]] && jq -e --arg r "${repo}" '.projects[$r].hasTrustDialogAccepted == true' "${claude_state}" >/dev/null 2>&1; then
+		continue
+	fi
+	missing_claude+=("${repo}")
+done
+
 if [[ ${check} == true ]]; then
 	tilde="~"
 	for p in ${missing_agy[@]+"${missing_agy[@]}"}; do echo "MISSING agy   ${p/#${HOME}/${tilde}}"; done
 	for p in ${missing_codex[@]+"${missing_codex[@]}"}; do echo "MISSING codex ${p/#${HOME}/${tilde}}"; done
-	if ((${#missing_agy[@]} + ${#missing_codex[@]} > 0)); then
+	for p in ${missing_claude[@]+"${missing_claude[@]}"}; do echo "MISSING claude ${p/#${HOME}/${tilde}}"; done
+	if ((${#missing_agy[@]} + ${#missing_codex[@]} + ${#missing_claude[@]} > 0)); then
 		exit 1
 	fi
-	echo "host:trust: ${#paths[@]} folders trusted for agy, ${#repos[@]} repos for Codex"
+	echo "host:trust: ${#paths[@]} folders trusted for agy, ${#repos[@]} repos for Codex and Claude Code"
 	exit 0
 fi
 
@@ -167,3 +181,50 @@ done
 if [[ -f ${codex_config} ]]; then
 	echo "codex: ${#missing_codex[@]} repo(s) added"
 fi
+if ((${#missing_claude[@]} > 0)); then
+	# Documented pre-trust (Claude Code permissions docs, "What runs before you trust a folder"):
+	# set projects["<repo>"].hasTrustDialogAccepted. Only main checkouts are keyed, because every
+	# worktree resolves to its main checkout. Existing entries keep all their other fields.
+	target="${claude_state}"
+	if [[ -L ${target} ]]; then
+		# Update the referent, never replace the link; skip when this readlink cannot resolve it.
+		resolved="$(readlink -f "${target}" 2>/dev/null || true)"
+		if [[ -z ${resolved} ]]; then
+			echo "host:trust: skipping Claude Code trust, cannot resolve the symlink ${target}" >&2
+			exit 0
+		fi
+		target="${resolved}"
+	fi
+	mkdir -p "$(dirname "${target}")"
+	# Exclusive create (noclobber): an existing or just-created state file is never truncated.
+	(
+		set -C
+		umask 077
+		printf '{}\n' >"${target}"
+	) 2>/dev/null || true
+	claude_done=false
+	if ! jq -e '(.projects // {}) | type == "object"' "${target}" >/dev/null 2>&1; then
+		# Never overwrite a state file we cannot parse, and never fail a guest bootstrap over it.
+		echo "host:trust: skipping Claude Code trust, ${target} is not a JSON object with an object projects field" >&2
+	else
+		# Claude Code rewrites this file while it runs, so re-read and retry if it changed under us.
+		for _attempt in 1 2 3; do
+			before="$(cksum <"${target}")"
+			ctmp="$(mktemp "${target}.XXXXXX")"
+			if printf '%s\n' "${missing_claude[@]}" | jq -R . | jq -s . |
+				jq --slurpfile add /dev/stdin '
+					reduce $add[0][] as $r (.; .projects[$r] = ((.projects[$r] // {}) + {hasTrustDialogAccepted: true}))
+				' "${target}" >"${ctmp}" && [[ $(cksum <"${target}") == "${before}" ]]; then
+				chmod 0600 "${ctmp}"
+				mv "${ctmp}" "${target}"
+				claude_done=true
+				break
+			fi
+			rm -f "${ctmp}"
+		done
+		if [[ ${claude_done} != true ]]; then
+			echo "host:trust: could not update ${target} (it kept changing); rerun host:trust" >&2
+		fi
+	fi
+fi
+echo "claude: ${#missing_claude[@]} repo(s) pending or added"
