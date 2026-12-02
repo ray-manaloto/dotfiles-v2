@@ -557,7 +557,25 @@ hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a secon
 # mise is pinned (Renovate, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
 disable_update_warning = true
 # ~/.local/bin wrappers (see [wrappers]) own these names; a mise shim would be shadowed and trip `mise doctor`.
-shims.exclude = ["agentsview", "board", "vb"]
+# The clang-p2996 tool (reflection lane; config.container.toml pins linux, this file macOS) must never own an
+# unversioned LLVM name: official LLVM 23 (/usr/lib/llvm-23/bin in containers, Homebrew/Apple on the Mac)
+# owns clang, clang++, clangd, clang-tidy, clang-format, lldb, lldb-dap, opt and llvm-bolt. mise still installs
+# the tool and `mise x`, `mise which --tool` and `mise run cpp:reflection` reach it; its unique names
+# (include-what-you-use, flang, mlir-opt) keep their shims. Keep this one list: a later config layer replaces it.
+shims.exclude = [
+  "agentsview",
+  "board",
+  "clang",
+  "clang++",
+  "clang-format",
+  "clang-tidy",
+  "clangd",
+  "lldb",
+  "lldb-dap",
+  "llvm-bolt",
+  "opt",
+  "vb",
+]
 auto_install_disable_tools = [
   "agy",
   "antigravity-cli",
