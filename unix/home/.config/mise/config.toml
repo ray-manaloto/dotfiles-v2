@@ -7,14 +7,14 @@ min_version = "2026.12.0"
 locked = true
 
 [tools]
-"aqua:anthropics/anthropic-cli" = "2.14.1"
+"aqua:anthropics/anthropic-cli" = "2.15.0"
 "aqua:docker/buildx" = { version = "0.39.1", os = [
   "macos",
 ], postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' } }
 "aqua:owenlamont/ryl" = "0.30.0"
-age = "1.3.2"
+age = "1.4.0"
 agent-browser = "0.45.0"
-aube = { version = "2.11.0", workflow = [
+aube = { version = "2.11.2", workflow = [
   "release-plz.yml@refs/heads/main",
   "release.yml@refs/heads/main",
 ], minimum_release_age = "0s" }
@@ -40,7 +40,7 @@ fzf = "0.75.0"
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
 "github:DeusData/codebase-memory-mcp" = { version = "0.12.1", minimum_release_age = "0s", platforms = { macos-arm64 = { asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz" }, linux-arm64 = { asset_pattern = "codebase-memory-mcp-linux-arm64-portable.tar.gz" }, linux-x64 = { asset_pattern = "codebase-memory-mcp-linux-amd64-portable.tar.gz" } }, postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.17.2", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
-"github:agent-sh/agnix" = { version = "0.62.0", minimum_release_age = "0s" }
+"github:agent-sh/agnix" = { version = "0.62.1", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and Renovate bumps
 # the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
@@ -50,7 +50,7 @@ fzf = "0.75.0"
 "github:microsoft/vcpkg-tool" = { version = "2026-10-29", additional_asset_patterns = [
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
-"github:openai/openai-cli" = { version = "1.57.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
+"github:openai/openai-cli" = { version = "1.58.5", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
 "github:ray-manaloto/shipkit" = { version = "0.1.2", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.106.0"
@@ -64,7 +64,7 @@ kingfisher = "2.20.0"
 lychee = "0.24.2"
 mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
-node = "26.13.1"
+node = "26.14.0"
 "npm:@vercel/board" = { version = "0.57.0", minimum_release_age = "0s" }
 "npm:apify-cli" = "1.14.0"
 "npm:ctx7" = { version = "0.13.1", minimum_release_age = "0s" }
@@ -72,7 +72,7 @@ node = "26.13.1"
 "npm:openwiki" = { version = "0.9.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.6.4", trust_policy_excludes = [
+"npm:renovate" = { version = "45.11.2", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
 "npm:skills" = { version = "1.9.1", minimum_release_age = "0s" }
@@ -81,7 +81,7 @@ osv-scanner = "2.7.1"
 oxfmt = "0.80.0"
 "packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"
-"pypi:gcovr" = { version = "8.8", python = "3.14" }
+"pypi:gcovr" = { version = "8.9", python = "3.14" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
 # Linux gets swig from apt (config.container-cpp.toml).
 "pypi:swig" = { version = "4.5.1", os = ["macos"] }
@@ -93,7 +93,7 @@ pinact = "5.0.2"
   "macos",
   "linux/x64",
 ] }
-pitchfork = { version = "2.36.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+pitchfork = { version = "2.37.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 pkl = "0.33.1"
 pnpm = { version = "12.25.1", os = ["macos"] }
 prettier = "3.10.1"
@@ -104,15 +104,15 @@ ruff = "0.17.6"
 rumdl = "v0.3.10"
 sccache = "0.20.1"
 shellcheck = "0.11.0"
-shfmt = "3.14.1"
+shfmt = "3.15.0"
 starship = "1.27.0"
 syft = "1.57.2"
 tart = { version = "2.42.0", os = ["macos"] }
 tombi = "1.11.3"
 ty = "0.0.115"
-typos = "1.52.2"
+typos = "1.53.0"
 usage = { version = "7.5.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
-uv = "0.13.10"
+uv = "0.13.12"
 yt-dlp = "2026.11.23"
 zizmor = "1.33.1"
 zoxide = "0.10.0"

@@ -37,7 +37,7 @@ fi
 
 # mise runs file tasks from the config root; resolve caller-relative paths against the caller's cwd.
 caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
-abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "${caller_cwd}" "$1" ;; esac }
+abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "${caller_cwd}" "$1" ;; esac; }
 prompt_file="$(abspath "${usage_prompt_file:?}")"
 review_cwd="$(abspath "${usage_cwd:-.}")"
 
