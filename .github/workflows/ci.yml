@@ -26,8 +26,36 @@ defaults:
     shell: bash
 
 jobs:
+  # Path gate: docs-only changes skip the heavy jobs and non-image changes skip the image build.
+  # Skipped jobs report as skipped, which satisfies the required checks. Anything uncertain
+  # (merge_group, workflow_dispatch, no base, git failure) runs everything.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      image: ${{ steps.classify.outputs.image }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I -B tasks/py/ci_changes.py --event "${EVENT_NAME}" --base "${BASE_SHA}"
+
   lint-and-test:
     name: Lint, Gates, and Tests
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -100,6 +128,8 @@ jobs:
 
   bootstrap-convergence:
     name: Bootstrap Convergence
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -148,6 +178,8 @@ jobs:
 
   image-build:
     name: Image Build (${{ matrix.platform }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.image != 'false' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -185,6 +217,8 @@ jobs:
 
   compose-config:
     name: Compose Config
+    needs: [changes]
+    if: ${{ needs.changes.outputs.image != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -209,7 +243,7 @@ jobs:
   image-build-gate:
     name: Image Build
     if: ${{ always() }}
-    needs: [image-build, compose-config]
+    needs: [changes, image-build, compose-config]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -219,6 +253,7 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "results: ${RESULTS}"
+          # A job skipped by the path gate is a pass; failure, cancelled or a failed gate is not.
           for r in ${RESULTS}; do
-            [[ "${r}" == "success" ]] || exit 1
+            [[ "${r}" == "success" || "${r}" == "skipped" ]] || exit 1
           done
