@@ -15,9 +15,10 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 |---|---|---|
 | Container | `proj-<repo>` | `dotfiles-v2` |
 | Image tag | `dotfiles-v2:proj-<repo>` (or `--tag`) | `dotfiles-v2:dev` |
-| `/workspace` | its own dotfiles-v2 checkout, `~/dev/containers/proj-<repo>` on pc | `~/dev/containers/dotfiles-v2` |
+| `/workspace` | its own dotfiles-v2 checkout in volume `proj-<repo>-workspace`, cloned and updated only inside containers | `~/dev/containers/dotfiles-v2` on pc |
 | Project checkout | `/project`, volume `proj-<repo>-project`, cloned inside the guest | - |
 | Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale}` | `dotfiles-v2-*` |
+| Lock | `~/.local/state/dotfiles-v2/project-locks/proj-<repo>` on pc while `up` or `down` runs | - |
 | Secrets | `agents:register proj-<repo> owner/repo` → `/run/agent-secrets` (read-only) | `agents:register dotfiles-v2 ...` |
 | GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
 | Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
@@ -109,13 +110,15 @@ Agent steps:
 ## Removing a project guest
 
 ```sh
-mise run container:down --project owner/repo --yes            # container and token folder
-mise run container:down --project owner/repo --volumes --yes  # also /project, agent state, Tailscale identity and the host checkout
+mise run container:down --project ray-manaloto/<repo> --yes            # container and token folder
+mise run container:down --project ray-manaloto/<repo> --volumes --yes  # also /workspace, /project, agent state and Tailscale identity
 ```
 
 `container:up` labels the container and each volume it creates `io.dotfiles-v2.project=<owner/repo>`
-(lowercased) and records the project in the host checkout's local git config (`dotfiles-v2.project`).
-It refuses to start, replace or attach a same-named container or volume that carries another label.
-`container:down` removes only objects with that label, by the container ID it checked, and moves the host
-checkout to pc's trash with `pc:trash` only when its recorded project matches. A Docker or SSH error, or
-a same-named object it may not remove, makes it exit non-zero and name what was left.
+(lowercased). It refuses to start, replace or attach a same-named container or volume that carries another
+label, and it never runs git on the host against files a guest can write: the guest's dotfiles-v2
+checkout lives in its workspace volume and is cloned or updated by a throwaway container of the new image.
+`container:up` and `container:down` for one project hold the same lock on pc. `container:down` removes only
+objects with that label, by the container ID it checked, and unregisters the token folder only when it is
+registered for the same repository. A Docker or SSH error, or a same-named object it may not remove, makes
+it exit non-zero and name what was left.

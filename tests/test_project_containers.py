@@ -107,6 +107,7 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert "--label io.dotfiles-v2.project=ray-manaloto/cpp-core" in launch
     created = [args for args in pc if "volume create" in args]
     for vol in (
+        "workspace",
         "build",
         "board",
         "claude",
@@ -129,12 +130,22 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
         ("build", "/build"),
     ):
         assert f"-v {name}-{vol}:{dst}" in launch
-    assert f"-v /tmp/pc-home/dev/containers/{name}:/workspace" in launch
+    # The guest's dotfiles-v2 checkout is its own volume, filled by a throwaway container, never a
+    # host checkout the guest could write.
+    assert f"-v {name}-workspace:/workspace" in launch
+    assert "/tmp/pc-home/dev/containers" not in launch
+    helpers = [
+        args
+        for args in pc
+        if f"-v {name}-workspace:/workspace" in args and "run --rm" in args
+    ]
+    assert any(a.rstrip().endswith("/bin/bash -euo pipefail -c") for a in helpers)
+    assert any("-u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin" in a for a in helpers)
     assert "dotfiles-v2-" not in launch.replace("dotfiles-v2:", "")
     ssh_calls = ssh_log.read_text(encoding="utf-8")
     assert f"agents:register '{name}' 'ray-manaloto/cpp-core'" in ssh_calls
-    # A new host checkout is marked as this project's (and only a new one).
-    assert "config --local dotfiles-v2.project 'ray-manaloto/cpp-core'" in ssh_calls
+    assert "dotfiles-v2.project" not in ssh_calls
+    assert "mkdir '.local/state/dotfiles-v2/project-locks/proj-cpp-core'" in ssh_calls
     assert "dotfiles-v2/.git" not in ssh_calls
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
     assert (state / f"buildx-{name}.metadata.json").is_file()
@@ -210,7 +221,10 @@ def test_container_down_refuses_without_yes_and_never_targets_dotfiles_v2(
     _write_executable(
         tmp_path / "docker", "#!/bin/sh\necho docker-called >&2\nexit 9\n"
     )
-    _write_executable(tmp_path / "ssh", "#!/bin/sh\necho ssh-called >&2\nexit 9\n")
+    _write_executable(
+        tmp_path / "ssh",
+        '#!/bin/sh\ncase "$*" in *project-locks*) exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+    )
     no_yes = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
         env={**base, "usage_project": "ray-manaloto/r"},
@@ -249,7 +263,10 @@ case "$*" in
 esac
 """,
         )
-        _write_executable(tmp_path / "ssh", "#!/bin/sh\necho ssh-called >&2\nexit 9\n")
+        _write_executable(
+            tmp_path / "ssh",
+            '#!/bin/sh\ncase "$*" in *project-locks*) exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+        )
         res = subprocess.run(
             ["/bin/bash", str(CONTAINER_DOWN)],
             env={
@@ -353,7 +370,10 @@ def test_container_down_aborts_when_docker_cannot_answer(tmp_path: Path) -> None
         tmp_path / "docker",
         "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n",
     )
-    _write_executable(tmp_path / "ssh", "#!/bin/sh\necho ssh-called >&2\nexit 9\n")
+    _write_executable(
+        tmp_path / "ssh",
+        '#!/bin/sh\ncase "$*" in *project-locks*) exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+    )
     res = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
         env={
@@ -432,7 +452,7 @@ def test_project_up_never_touches_a_foreign_container_or_volume(tmp_path: Path) 
     _with_volume_stub(env, volume_label="ray-manaloto/other")
     res = _run_up(env, target="pc", project="ray-manaloto/cpp-core")
     assert res.returncode != 0
-    assert "volume proj-cpp-core-build is not labelled" in res.stderr
+    assert "volume proj-cpp-core-workspace is not labelled" in res.stderr
     assert not any("buildx build" in args for _, args in _records(log))
 
 
@@ -480,21 +500,26 @@ esac
     assert "teardown of proj-r is incomplete" in res.stderr
 
 
-def test_project_up_refuses_a_host_checkout_it_does_not_own(tmp_path: Path) -> None:
+def test_project_up_waits_for_no_one_when_the_project_lock_is_held(
+    tmp_path: Path,
+) -> None:
     env, log = _harness(tmp_path)
     ssh_log = _with_ssh_log(env, tmp_path)
     _with_volume_stub(env)
-    res = _run_up(
-        {**env, "CHECKOUT_OWNER": "<unmarked>"},
-        target="pc",
-        project="ray-manaloto/cpp-core",
+    tools = Path(env["PATH"].split(":", 1)[0])
+    ssh = (tools / "ssh").read_text(encoding="utf-8")
+    (tools / "ssh").write_text(
+        ssh.replace(
+            'case "$*" in\n', 'case "$*" in\n  *project-locks*) exit 1 ;;\n', 1
+        ),
+        encoding="utf-8",
     )
+    res = _run_up(env, target="pc", project="ray-manaloto/cpp-core")
     assert res.returncode != 0
-    assert "is not this project's checkout" in res.stderr
-    calls = ssh_log.read_text(encoding="utf-8")
-    assert "fetch" not in calls and "clone" not in calls
-    assert "agents:register" not in calls
-    assert not any("buildx build" in args for _, args in _records(log))
+    assert "holds ~/.local/state/dotfiles-v2/project-locks/proj-cpp-core" in res.stderr
+    assert "agents:register" not in ssh_log.read_text(encoding="utf-8")
+    records = [args for _, args in _records(log)] if log.exists() else []
+    assert not any("buildx build" in a or "volume create" in a for a in records)
 
 
 def test_container_down_keeps_a_registration_for_another_repository(

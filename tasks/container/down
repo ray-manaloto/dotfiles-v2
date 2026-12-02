@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Remove a project guest (proj-<repo>) from pc: its container, secrets registration and, with --volumes, its data volumes and host checkout"
+#MISE description="Remove a project guest (proj-<repo>) from pc: its container, secrets registration and, with --volumes, its data volumes"
 #USAGE flag "--project <owner/repo>" required=#true help="Repository whose project guest to remove (never the dotfiles-v2 container)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
-#USAGE flag "--volumes" help="Also delete the guest's named volumes (its /project checkout, agent state and Tailscale identity) and soft-delete its host dotfiles-v2 checkout with pc:trash"
+#USAGE flag "--volumes" help="Also delete the guest's labelled volumes (its /workspace and /project checkouts, agent state and Tailscale identity)"
 #USAGE flag "--yes" help="Required: confirm the removal"
 set -euo pipefail
 # Counterpart of `container:up --project` (docs/project-containers.md). Interactive use only: no unattended
@@ -17,10 +17,18 @@ fi
 project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
 name="proj-${project#*/}"
 if [[ ${usage_yes:-false} != true ]]; then
-	echo "container:down: would remove ${name} on ${host}$([[ ${usage_volumes:-false} == true ]] && printf ' with its volumes and host checkout'); pass --yes" >&2
+	echo "container:down: would remove ${name} on ${host}$([[ ${usage_volumes:-false} == true ]] && printf ' with its volumes'); pass --yes" >&2
 	exit 1
 fi
 dcmd=(env "DOCKER_HOST=ssh://${host}" docker)
+
+# The same per-project lock as container:up, so teardown never races a bring-up of this guest.
+lock=".local/state/dotfiles-v2/project-locks/${name}"
+if ! ssh -o BatchMode=yes "${host}" "mkdir -p .local/state/dotfiles-v2/project-locks && mkdir '${lock}'" </dev/null; then
+	echo "container:down: another container:up or container:down holds ~/${lock} on ${host}; if none is running, remove that folder" >&2
+	exit 1
+fi
+trap 'ssh -o BatchMode=yes "${host}" "rmdir '"'"'${lock}'"'"'" </dev/null || true' EXIT
 
 # A Docker error must never read as "no container": `ls` fails when the daemon is unreachable and prints
 # nothing only when the container is really absent.
@@ -79,7 +87,7 @@ if [[ ${usage_volumes:-false} == true ]]; then
 		echo "container:down: could not list volumes on ${host}; no volume removed" >&2
 		incomplete=1
 	else
-		for v in build board claude codex opencode zcode tailscale project; do
+		for v in workspace build board claude codex opencode zcode tailscale project; do
 			vol="${name}-${v}"
 			if grep -qxF -- "${vol}" <<<"${owned}"; then
 				if "${dcmd[@]}" volume rm "${vol}" >/dev/null; then
@@ -93,18 +101,6 @@ if [[ ${usage_volumes:-false} == true ]]; then
 				incomplete=1
 			fi
 		done
-	fi
-	# The host dotfiles-v2 checkout carries its project in local git config (set by container:up).
-	# shellcheck disable=SC2088 # resolved by the remote shell and by pc:trash on the host
-	dir="~/dev/containers/${name}"
-	if ! owner="$(ssh -o BatchMode=yes "${host}" "if [ -d ${dir} ]; then git -C ${dir} config --get dotfiles-v2.project || echo '<none>'; else echo '<absent>'; fi" </dev/null)"; then
-		echo "container:down: could not check ${dir} on ${host}; not removed" >&2
-		incomplete=1
-	elif [[ ${owner} == "${project}" ]]; then
-		mise run pc:trash --host "${host}" "${dir}" || incomplete=1
-	elif [[ ${owner} != "<absent>" ]]; then
-		echo "container:down: ${dir} on ${host} belongs to '${owner}', not ${project}; not removed" >&2
-		incomplete=1
 	fi
 	if ((incomplete)); then
 		echo "container:down: teardown of ${name} is incomplete (see above)" >&2
