@@ -148,8 +148,6 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
 
 def test_mise_task_passes_prepush_stdin_and_remote_to_scanner(tmp_path: Path) -> None:
     repo = SCRIPT.parents[1]
-    git_env = isolated_env()
-    git_env.update({"GIT_DIR": str(tmp_path / ".git"), "GIT_WORK_TREE": str(tmp_path)})
 
     def git(*args: str) -> str:
         result = subprocess.run(
