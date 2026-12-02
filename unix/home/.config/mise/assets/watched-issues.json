@@ -42,6 +42,24 @@
       ]
     },
     {
+      "id": "renovate-mise-lock-uv",
+      "upstream": { "repo": "renovatebot/renovate", "number": 47884 },
+      "state": "open",
+      "fixed_in": null,
+      "verified_pin": null,
+      "pin": null,
+      "workarounds": [
+        {
+          "path": ".github/renovate.json5",
+          "note": "keeps mise pypi:* tool bumps out of the automerged group because Renovate's mise lock runs without uv and drops their locks/pypi-* uv graph"
+        },
+        {
+          "path": "docs/dependency-updates.md",
+          "note": "documents relocking a Renovate pypi branch with uv on PATH"
+        }
+      ]
+    },
+    {
       "id": "agentsview-opencode-surrogate",
       "upstream": { "repo": "kenn-io/agentsview", "number": 3437 },
       "fix_pr": 3450,

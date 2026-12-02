@@ -1856,8 +1856,9 @@ B2_DRIFT_CASES = {
     "otel_in_other_service": (
         (
             PC_COMPOSE_REL,
-            "    image: valkey/valkey:8.1.4-alpine",
-            "    labels: [grafana/alloy]\n    image: valkey/valkey:8.1.4-alpine",
+            # Anchor on the container name, not the image tag, so a Renovate valkey bump keeps the fixture.
+            "    container_name: pc-hub-valkey\n",
+            "    labels: [grafana/alloy]\n    container_name: pc-hub-valkey\n",
         ),
         "service `valkey`",
     ),
