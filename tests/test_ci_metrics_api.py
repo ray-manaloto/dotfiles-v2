@@ -7,6 +7,15 @@ from tasks_py_loader import load_module
 ci_metrics = load_module("ci_metrics")
 
 
+def _freeze_api_cutoff(monkeypatch) -> None:
+    class FixedDateTime(ci_metrics.dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 2, tzinfo=tz)
+
+    monkeypatch.setattr(ci_metrics.dt, "datetime", FixedDateTime)
+
+
 def test_run_bounds_subprocess_and_sanitizes_error_output(monkeypatch) -> None:
     def stalled(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
@@ -29,6 +38,48 @@ def test_run_does_not_copy_subprocess_stderr(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match=r"failed \(exit 1\)") as error:
         ci_metrics._run(["gh", "api", "repos/example/repo"])
     assert "private-token" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("remote", "expected"),
+    [
+        ("https://github.com/example-org/project.name.git", "example-org/project.name"),
+        ("git://github.com/example-org/project.name.git", "example-org/project.name"),
+        (
+            "ssh://git@github.com/example-org/project.name.git",
+            "example-org/project.name",
+        ),
+        ("git@github.com:example-org/project.name.git", "example-org/project.name"),
+        ("github.com:example-org/project.name", "example-org/project.name"),
+    ],
+)
+def test_repository_accepts_supported_github_remote_forms(
+    monkeypatch, remote, expected
+) -> None:
+    monkeypatch.setattr(ci_metrics, "_run", lambda _command: remote)
+
+    assert ci_metrics.repository() == expected
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://github.com.evil.example/example/repository.git",
+        "https://evilgithub.com/example/repository.git",
+        "https://api.github.com/example/repository.git",
+        "https://github.com/example/repository/extra.git",
+        "http://github.com/example/repository.git",
+        "https://github.com/example/repo?query=bad",
+    ],
+)
+def test_repository_rejects_unsupported_hosts_and_urls_without_echoing_remote(
+    monkeypatch, remote
+) -> None:
+    monkeypatch.setattr(ci_metrics, "_run", lambda _command: remote)
+
+    with pytest.raises(RuntimeError, match="GitHub repository") as error:
+        ci_metrics.repository()
+    assert remote not in str(error.value)
 
 
 def test_recent_runs_uses_fixed_cutoff_deduplicates_and_fills_limit(
@@ -78,6 +129,14 @@ def test_paged_items_rejects_malformed_nested_entries(monkeypatch) -> None:
 
     with pytest.raises(RuntimeError, match="non-object jobs entry"):
         ci_metrics.paged_items("repos/example/repo/jobs", "jobs")
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_api_rejects_non_finite_json_numbers(monkeypatch, constant) -> None:
+    monkeypatch.setattr(ci_metrics, "_run", lambda _command: f'{{"value":{constant}}}')
+
+    with pytest.raises(RuntimeError, match="invalid JSON"):
+        ci_metrics.api("repos/example/repository/actions/runs")
 
 
 def test_run_jobs_queries_only_sampled_attempts_and_preserves_unknown(
@@ -142,6 +201,8 @@ def test_run_jobs_rejects_attempt_contradicting_exact_endpoint(monkeypatch) -> N
 def test_main_reports_invalid_job_fields_without_traceback(
     monkeypatch, tmp_path, capsys, job, message
 ) -> None:
+    _freeze_api_cutoff(monkeypatch)
+
     def fake_run(command, **kwargs):
         if command[0] == "git":
             return subprocess.CompletedProcess(
@@ -181,6 +242,8 @@ def test_main_reports_invalid_job_fields_without_traceback(
 def test_main_handles_attempt_identity_edges_without_traceback(
     monkeypatch, tmp_path, capsys, exact_attempt
 ) -> None:
+    _freeze_api_cutoff(monkeypatch)
+
     def fake_run(command, **kwargs):
         if command[0] == "git":
             return subprocess.CompletedProcess(
@@ -258,6 +321,8 @@ def test_main_handles_attempt_identity_edges_without_traceback(
 def test_main_reports_invalid_api_shapes_without_traceback(
     monkeypatch, tmp_path, capsys, response, message
 ) -> None:
+    _freeze_api_cutoff(monkeypatch)
+
     def fake_run(command, **kwargs):
         if command[0] == "git":
             return subprocess.CompletedProcess(

@@ -1,3 +1,5 @@
+from concurrent.futures import Future
+
 import pytest
 from tasks_py_loader import load_module
 
@@ -10,7 +12,7 @@ def test_summarize_tracks_amd64_build_duration_by_day_and_commit() -> None:
             "run": {
                 "id": 12,
                 "run_number": 12,
-                "run_attempt": 2,
+                "run_attempt": 1,
                 "created_at": "2026-12-02T12:00:00Z",
                 "run_started_at": "2026-12-02T12:02:00Z",
                 "head_sha": "abc123",
@@ -20,7 +22,7 @@ def test_summarize_tracks_amd64_build_duration_by_day_and_commit() -> None:
             "jobs": [
                 {
                     "name": "Image Build (linux/amd64)",
-                    "run_attempt": 2,
+                    "run_attempt": 1,
                     "status": "completed",
                     "conclusion": "success",
                     "started_at": "2026-12-02T12:02:00Z",
@@ -65,8 +67,31 @@ def test_summarize_tracks_amd64_build_duration_by_day_and_commit() -> None:
     assert report["amd64_runs"][0]["api_head_sha"] == "abc123"
     assert report["amd64_runs"][0]["checkout_sha"] is None
     assert report["amd64_runs"][0]["pull_requests"] == [418]
-    assert report["amd64_runs"][0]["attempt"] == 2
+    assert report["amd64_runs"][0]["attempt"] == 1
     assert report["step_durations"][0]["median_seconds"] == 2100.0
+
+
+def test_rerun_is_excluded_from_first_workflow_start_latency() -> None:
+    report = ci_metrics.summarize(
+        [
+            {
+                "run": {
+                    "id": 13,
+                    "run_attempt": 2,
+                    "created_at": "2026-12-01T12:00:00Z",
+                    "run_started_at": "2026-12-02T12:00:00Z",
+                },
+                "jobs": [],
+            }
+        ],
+        3600,
+    )
+
+    assert report["workflow_start_latency_seconds"] == {
+        "sample_count": 0,
+        "median": None,
+        "p90": None,
+    }
 
 
 def test_seconds_accepts_missing_or_invalid_timestamps() -> None:
@@ -279,16 +304,31 @@ def test_unscoped_job_attempt_does_not_identify_an_unmarked_sibling() -> None:
     assert [job["attempt"] for job in report["jobs"]] == [2, None]
 
 
+def test_unscoped_jobs_from_multiple_attempts_keep_job_attempts() -> None:
+    report = ci_metrics.summarize(
+        [
+            {
+                "run": {"id": 21},
+                "jobs": [
+                    {"name": "first attempt", "run_attempt": 1},
+                    {"name": "second attempt", "run_attempt": 2},
+                ],
+            }
+        ],
+        3600,
+    )
+
+    assert report["runs"][0]["attempt"] is None
+    assert [job["attempt"] for job in report["jobs"]] == [1, 2]
+
+
 @pytest.mark.parametrize(
     "history",
     [
         [
             {
-                "run": {"id": 18},
-                "jobs": [
-                    {"name": "first", "run_attempt": 1},
-                    {"name": "second", "run_attempt": 2},
-                ],
+                "run": {"id": 18, "run_attempt": 1},
+                "jobs": [{"name": "conflicting", "run_attempt": 2}],
             }
         ],
         [
@@ -302,6 +342,48 @@ def test_unscoped_job_attempt_does_not_identify_an_unmarked_sibling() -> None:
 def test_conflicting_attempt_identity_is_reported_as_sanitized_error(history) -> None:
     with pytest.raises(RuntimeError, match="conflicting"):
         ci_metrics.summarize(history, 3600)
+
+
+def test_main_cancels_unstarted_job_requests_after_collection_failure(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    futures = []
+
+    class ControlledPool:
+        def __init__(self, max_workers):
+            assert max_workers == 8
+            self.closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            self.closed = True
+
+        def submit(self, _function, _repo, _run):
+            future = Future()
+            if not futures:
+                future.set_exception(RuntimeError("bad job response"))
+            futures.append(future)
+            return future
+
+    pool = ControlledPool(8)
+    monkeypatch.setattr(ci_metrics, "ThreadPoolExecutor", lambda **_kwargs: pool)
+    monkeypatch.setattr(ci_metrics, "repository", lambda: "example/repository")
+    monkeypatch.setattr(
+        ci_metrics,
+        "recent_runs",
+        lambda _repo, _limit: [{"id": index} for index in range(4)],
+    )
+
+    result = ci_metrics.main(["--output", str(tmp_path / "report.md")])
+    captured = capsys.readouterr()
+
+    assert result == 1
+    assert "bad job response" in captured.err
+    assert futures[0].exception() is not None
+    assert all(future.cancelled() for future in futures[1:])
+    assert pool.closed
 
 
 def test_daily_platform_dates_and_amd64_order_use_utc_execution_time() -> None:

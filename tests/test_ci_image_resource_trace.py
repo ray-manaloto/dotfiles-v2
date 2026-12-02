@@ -88,8 +88,11 @@ def test_report_includes_resource_samples_and_build_metadata(
     assert "Platform: `linux/amd64`" in summary
     assert "Peak sampled memory used: 4.00 GiB" in summary
     assert "BuildKit history: unavailable (`history-not-collected`)" in summary
-    assert "Raw resource trace artifact: included" in summary
-    assert result["resource_trace_artifact"] == {"included": True}
+    assert (
+        "Raw resource trace file present locally at report time: yes; upload status: see artifact upload step"
+        in summary
+    )
+    assert result["resource_trace_file"] == {"present_locally": True}
     assert result["buildkit"] == {
         "available": False,
         "reason": "history-not-collected",
@@ -122,7 +125,7 @@ def test_missing_build_metadata_is_recorded_as_unavailable(
         "BuildKit history: unavailable (`build-ref-unavailable`)"
         in args.summary.read_text(encoding="utf-8")
     )
-    assert result["resource_trace_artifact"] == {"included": False}
+    assert result["resource_trace_file"] == {"present_locally": False}
 
 
 def test_history_report_keeps_attempt_and_configuration_evidence(
@@ -422,6 +425,10 @@ def test_image_telemetry_steps_do_not_change_image_build_result() -> None:
 
     assert "continue-on-error" not in by_name["Build docker/ubuntu/Dockerfile"]
     assert by_name["Start runner resource sampling"]["background"] is True
+    assert (
+        "exec python3 -I -B tasks/py/ci_image_resource_trace.py"
+        in by_name["Start runner resource sampling"]["run"]
+    )
     assert by_name["Upload pre-build checkpoint"]["background"] is True
     assert by_name["Upload pre-build checkpoint"]["if"] == (
         "${{ steps.checkpoint-report.outputs.valid == 'true' }}"
@@ -467,6 +474,10 @@ def test_image_telemetry_steps_do_not_change_image_build_result() -> None:
     )
     assert "pre-build.json" in by_name["Record pre-build resource checkpoint"]["run"]
     assert (
+        "only a completed pre-build checkpoint upload is a durable artifact"
+        in by_name["Record pre-build resource checkpoint"]["run"]
+    )
+    assert (
         "checkpoint-summary.md"
         in by_name["Record pre-build resource checkpoint"]["run"]
     )
@@ -482,6 +493,10 @@ def test_image_telemetry_steps_do_not_change_image_build_result() -> None:
     )
     assert "remaining >= 300" in by_name["Check post-build telemetry budget"]["run"]
     assert "remaining >= 420" in by_name["Check post-build telemetry budget"]["run"]
+    assert (
+        "Check the pre-build checkpoint upload step for artifact availability"
+        in by_name["Check post-build telemetry budget"]["run"]
+    )
     changes = workflow["jobs"]["changes"]
     assert changes["outputs"]["deadline_lower_bound"] == (
         "${{ steps.deadline-clock.outputs.deadline_lower_bound }}"
@@ -595,13 +610,20 @@ def test_sampler_emits_bounded_numeric_frames_and_final_status(
     monkeypatch.setattr(telemetry, "sample", fake_sample)
     monkeypatch.setattr(telemetry, "_write_sample_frame", stop_after_frame)
 
-    telemetry.collect(
-        output,
-        10,
-        status_output=status,
-        console_interval=60,
-        max_console_frames=1,
-    )
+    previous_handlers = {
+        signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        telemetry.collect(
+            output,
+            10,
+            status_output=status,
+            console_interval=60,
+            max_console_frames=1,
+        )
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
 
     console = capsys.readouterr().out
     assert "RESOURCE_SAMPLE sequence=1" in console

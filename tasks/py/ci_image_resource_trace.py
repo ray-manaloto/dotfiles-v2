@@ -262,7 +262,7 @@ def collect(
     signal.signal(signal.SIGINT, stop)
     previous = None
     try:
-        with output.open("a", encoding="utf-8") as stream:
+        with output.open("w", encoding="utf-8") as stream:
             while not stopping:
                 record, previous = sample(previous)
                 sequence += 1
@@ -436,6 +436,8 @@ def _read_trace(
     )
     if valid_status_count and len(records) != reported_sample_count:
         integrity["reasons"].append("sample-count-mismatch")
+    elif status.get("state") == "stopped" and not valid_status_count:
+        integrity["reasons"].append("sampler-sample-count-unavailable")
     if (
         isinstance(start_ns, int)
         and not isinstance(start_ns, bool)
@@ -1063,7 +1065,7 @@ def report(args: argparse.Namespace) -> dict[str, Any]:
         if _valid_build_ref(build_ref)
         else "build-ref-unavailable",
     }
-    raw_trace_included = args.resource_trace.is_file()
+    raw_trace_present = args.resource_trace.is_file()
     result = {
         "schema_version": 1,
         "run_id": args.run_id,
@@ -1074,7 +1076,7 @@ def report(args: argparse.Namespace) -> dict[str, Any]:
         "checkout_sha": checkout_sha,
         "resource_samples": trace,
         "resource_trace": trace_integrity,
-        "resource_trace_artifact": {"included": raw_trace_included},
+        "resource_trace_file": {"present_locally": raw_trace_present},
         "build_metadata": build_metadata,
         "buildkit": buildkit,
     }
@@ -1104,7 +1106,7 @@ def report(args: argparse.Namespace) -> dict[str, Any]:
             else " (target interval unavailable)"
         ),
         f"- Resource trace integrity: {trace_integrity['state']}",
-        f"- Raw resource trace artifact: {'included' if raw_trace_included else 'not included'}",
+        f"- Raw resource trace file present locally at report time: {'yes' if raw_trace_present else 'no'}; upload status: see artifact upload step",
     ]
     if trace_integrity["reasons"]:
         lines.append(

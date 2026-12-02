@@ -303,7 +303,7 @@ jobs:
         run: |
           telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
           mkdir -p "${telemetry_dir}"
-          python3 -I -B tasks/py/ci_image_resource_trace.py \
+          exec python3 -I -B tasks/py/ci_image_resource_trace.py \
             --output "${telemetry_dir}/runner-resource.jsonl" \
             --sampler-status "${telemetry_dir}/sampler-status.json" \
             --interval 10 \
@@ -372,7 +372,7 @@ jobs:
           echo "fallback=${fallback}" >> "${GITHUB_OUTPUT}"
           echo "history=${history}" >> "${GITHUB_OUTPUT}"
           if [[ "${fallback}" != true ]]; then
-            echo "Fallback telemetry skipped: no valid deadline lower bound or fewer than 300 conservative seconds remain. Pre-build checkpoint/log evidence remains available."
+            echo "Fallback telemetry artifact skipped: no valid deadline lower bound or fewer than 300 conservative seconds remain. Check the pre-build checkpoint upload step for artifact availability; job logs retain flushed samples and live BuildKit progress."
           fi
           if [[ "${history}" != true ]]; then
             echo "Optional BuildKit history skipped: no valid deadline lower bound or fewer than 420 conservative seconds remain."

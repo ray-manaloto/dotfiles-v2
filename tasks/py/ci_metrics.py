@@ -42,10 +42,25 @@ def _run(command: list[str], *, timeout: int = SUBPROCESS_TIMEOUT_SECONDS) -> st
 
 def repository() -> str:
     remote = _run(["git", "remote", "get-url", "origin"]).strip()
-    match = re.search(r"(?:github\.com[:/])([^/]+/[^/.]+?)(?:\.git)?$", remote)
+    return _repository_from_remote(remote)
+
+
+def _repository_from_remote(remote: str) -> str:
+    match = re.fullmatch(
+        r"(?:(?:https|ssh|git)://(?:[^/@]+@)?github\.com/|(?:[^@/:]+@)?github\.com:)"
+        r"([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/?",
+        remote,
+        flags=re.IGNORECASE,
+    )
     if not match:
         raise RuntimeError("origin is not a GitHub repository")
-    return match.group(1)
+    owner, name = match.groups()
+    if owner in {".", ".."} or name in {".", ".."}:
+        raise RuntimeError("origin is not a GitHub repository")
+    name = name.removesuffix(".git")
+    if not name:
+        raise RuntimeError("origin is not a GitHub repository")
+    return f"{owner}/{name}"
 
 
 def api(endpoint: str, **params: str) -> dict[str, Any]:
@@ -53,12 +68,16 @@ def api(endpoint: str, **params: str) -> dict[str, Any]:
     for name, value in params.items():
         command.extend(["-f", f"{name}={value}"])
     try:
-        payload = json.loads(_run(command))
-    except json.JSONDecodeError as exc:
+        payload = json.loads(_run(command), parse_constant=_reject_json_constant)
+    except ValueError as exc:
         raise RuntimeError(f"gh api returned invalid JSON for {endpoint}") from exc
     if not isinstance(payload, dict):
         raise RuntimeError(f"gh api returned a non-object JSON response for {endpoint}")
     return payload
+
+
+def _reject_json_constant(_value: str) -> None:
+    raise ValueError("non-finite JSON number")
 
 
 def paged_items(
@@ -297,7 +316,9 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
                 )
             attempt = run_attempt
         elif len(observed_attempts) > 1:
-            raise RuntimeError("workflow jobs contain conflicting run_attempt values")
+            # An unscoped jobs response can contain multiple attempts. Preserve
+            # each job's own identity without guessing a run-level attempt.
+            attempt = None
         else:
             attempt = next(iter(observed_attempts), None)
         run_status = {
@@ -310,8 +331,10 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
             "conclusion": run.get("conclusion"),
             "attempt": attempt,
             "pull_requests": [pr.get("number") for pr in run.get("pull_requests", [])],
-            "workflow_start_latency_seconds": seconds(
-                run.get("created_at"), run.get("run_started_at")
+            "workflow_start_latency_seconds": (
+                seconds(run.get("created_at"), run.get("run_started_at"))
+                if run_attempt is None or run_attempt == 1
+                else None
             ),
         }
         runs.append(run_status)
@@ -640,10 +663,21 @@ def main(argv: list[str] | None = None) -> int:
         with ThreadPoolExecutor(max_workers=8) as pool:
             futures = [pool.submit(run_jobs, repo, run) for run in runs]
             for future in as_completed(futures):
-                history.append(future.result())
+                try:
+                    history.append(future.result())
+                except BaseException:
+                    for pending in futures:
+                        pending.cancel()
+                    raise
         history.sort(key=lambda item: item["run"].get("created_at", ""), reverse=True)
         report = summarize(history, image_build_timeout_seconds())
-        content = json.dumps(report, indent=2) + "\n" if args.json else markdown(report)
+        if args.json:
+            try:
+                content = json.dumps(report, indent=2, allow_nan=False) + "\n"
+            except ValueError as exc:
+                raise RuntimeError("report contains a non-finite JSON number") from exc
+        else:
+            content = markdown(report)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(content, encoding="utf-8")
         sys.stdout.write(f"Wrote {args.output}\n")

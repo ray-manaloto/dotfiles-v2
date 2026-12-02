@@ -263,6 +263,42 @@ def test_status_trace_drops_rows_with_boolean_sequences(tmp_path: Path) -> None:
     assert integrity["state"] == "partial"
 
 
+def test_stopped_trace_requires_a_valid_reported_sample_count(tmp_path: Path) -> None:
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text(
+        json.dumps(
+            {
+                "sequence": 1,
+                "sampled_at": "2026-12-02T12:00:01Z",
+                "sampled_monotonic_ns": 20,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    status_path = tmp_path / "status.json"
+    status = {
+        "state": "stopped",
+        "started_monotonic_ns": 10,
+        "stopped_monotonic_ns": 20,
+        "interval_ns": 10,
+    }
+
+    missing_count = object()
+    for invalid_count in (missing_count, None, True, -1, "1"):
+        candidate: dict[str, object] = {**status}
+        if invalid_count is not missing_count:
+            candidate["sample_count"] = invalid_count
+        status_path.write_text(json.dumps(candidate), encoding="utf-8")
+
+        records, integrity = telemetry._read_trace(trace, status_path)
+
+        assert len(records) == 1
+        assert integrity["coverage_pct"] == 100.0
+        assert "sampler-sample-count-unavailable" in integrity["reasons"]
+        assert integrity["state"] == "partial"
+
+
 def test_negative_monotonic_times_do_not_count_toward_trace_coverage(
     tmp_path: Path,
 ) -> None:
@@ -347,12 +383,18 @@ def test_collector_does_not_sleep_with_negative_delay_at_deadline_race(
     status = tmp_path / "status.json"
     handlers = {}
     sleep_delays = []
-    monotonic_values = iter((10.0, 10.9, 11.1))
+    monotonic_values = iter((10.0, 10.9, 11.1, 11.2))
+    monotonic_reads = []
+    sample_count = 0
 
     def register_handler(signum, handler):
         handlers[signum] = handler
 
     def fake_sample(_previous):
+        nonlocal sample_count
+        sample_count += 1
+        if sample_count == 2:
+            handlers[signal.SIGTERM](None, None)
         return (
             {
                 "sampled_at": "2026-12-02T12:00:00Z",
@@ -369,11 +411,15 @@ def test_collector_does_not_sleep_with_negative_delay_at_deadline_race(
     def interrupting_sleep(delay):
         assert delay > 0
         sleep_delays.append(delay)
-        handlers[signal.SIGTERM](None, None)
+
+    def fake_monotonic():
+        value = next(monotonic_values)
+        monotonic_reads.append(value)
+        return value
 
     monkeypatch.setattr(telemetry.signal, "signal", register_handler)
     monkeypatch.setattr(telemetry, "sample", fake_sample)
-    monkeypatch.setattr(telemetry.time, "monotonic", lambda: next(monotonic_values))
+    monkeypatch.setattr(telemetry.time, "monotonic", fake_monotonic)
     monkeypatch.setattr(telemetry.time, "monotonic_ns", lambda: 1_000_000_000)
     monkeypatch.setattr(telemetry.time, "sleep", interrupting_sleep)
 
@@ -381,4 +427,24 @@ def test_collector_does_not_sleep_with_negative_delay_at_deadline_race(
 
     assert len(sleep_delays) == 1
     assert 0.09 < sleep_delays[0] < 0.11
-    assert json.loads(status.read_text(encoding="utf-8"))["state"] == "stopped"
+    assert monotonic_reads == [10.0, 10.9, 11.1, 11.2]
+    assert sample_count == 2
+    final_status = json.loads(status.read_text(encoding="utf-8"))
+    assert final_status["state"] == "stopped"
+    assert final_status["sample_count"] == 2
+
+
+def test_collect_restarts_trace_at_sequence_one(tmp_path: Path, monkeypatch) -> None:
+    output = tmp_path / "trace.jsonl"
+    handlers = {}
+    observations = iter((10, 20))
+    monkeypatch.setattr(telemetry.signal, "signal", handlers.__setitem__)
+
+    def sample_once(_previous):
+        handlers[telemetry.signal.SIGTERM](None, None)
+        return {"disk_read_bytes": next(observations)}, None
+
+    monkeypatch.setattr(telemetry, "sample", sample_once)
+    telemetry.collect(output, 1, max_console_frames=0)
+    telemetry.collect(output, 1, max_console_frames=0)
+    assert json.loads(output.read_text()) == {"disk_read_bytes": 20, "sequence": 1}
