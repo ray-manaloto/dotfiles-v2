@@ -248,7 +248,7 @@ Mend-hosted Renovate cannot run `postUpgradeTasks`, and its `mise lock` runs wit
   Renovate rebases it; the `renovate[bot]` actor id is what authenticates the push). The App
   key is reachable only through the default branch's publish workflow and the environment's
   branch rule.
-- A backend that emits a lock sidecar other than the four names above makes the publish step fail
+- A backend that emits a lock sidecar other than the four sidecar names listed in the publish-workflow bullet makes the publish step fail
   until the allowlist in `renovate-relock-publish.yml` learns it.
 - Remove both workflows, the environment and the `gitIgnoredAuthors` entry once
   renovatebot/renovate#47884 ships.
