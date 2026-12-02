@@ -967,6 +967,7 @@ def _process_candidate_apply(
 
         assert remote_sha is not None
         verified_ts, verified_ns = now_ns_pair()
+        receipt_saved = True
         if not already_verified:
             upload_receipts[(cand.remote_full, plaintext_sha)] = remote_sha
             try:
@@ -983,6 +984,7 @@ def _process_candidate_apply(
                     },
                 )
             except OSError as exc:
+                receipt_saved = False
                 errors.append(
                     _err(
                         OffloadErrorCode.ERR_MANIFEST_FAILED,
@@ -995,6 +997,7 @@ def _process_candidate_apply(
         if (
             cand.rule.mode is OffloadMode.OFFLOAD
             and cand.age_days >= cand.rule.min_age_days
+            and receipt_saved
         ):
             if (toctou_msg := _check_candidate_unchanged(cand)) is not None:
                 return (
@@ -1067,7 +1070,9 @@ def _process_candidate_apply(
             )
 
         note = (
-            "verified (copy mode; local copy kept)"
+            "verified (upload receipt not saved; local copy kept)"
+            if not receipt_saved
+            else "verified (copy mode; local copy kept)"
             if cand.rule.mode is OffloadMode.COPY
             else f"verified (age {cand.age_days:.1f}d < min_age_days {cand.rule.min_age_days}d; local copy kept)"
         )

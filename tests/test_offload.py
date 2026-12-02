@@ -405,6 +405,62 @@ def test_missing_credentials_skip_scheduled_and_fail_interactive(
     assert "docs/offload.md" in capsys.readouterr().err
 
 
+def test_receipt_write_failure_keeps_local_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy_path = _make_policy_file(tmp_path, mode="offload", min_age_days=1)
+    policy = core.load_policy(policy_path)
+    f = _write_archive(tmp_path / "backups/c.tar.zst", b"keepme", age_days=5)
+    real_append = core._append_jsonl
+
+    def flaky(path: Path, payload: dict[str, Any]) -> None:
+        if path.name == "uploads.jsonl":
+            raise OSError("disk full")
+        real_append(path, payload)
+
+    monkeypatch.setattr(core, "_append_jsonl", flaky)
+    resp = core.run_offload(
+        policy,
+        OffloadHost.MAC,
+        FakeRunner(),
+        NOW,
+        apply=True,
+        home=tmp_path,
+        state_root=tmp_path / "state",
+        env=_fake_env(),
+    )
+    assert f.exists()
+    assert resp.actions[0].status is not OffloadActionStatus.DELETED
+    assert any(e.code is OffloadErrorCode.ERR_MANIFEST_FAILED for e in resp.errors)
+
+
+def test_quota_check_local_oserror_honors_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy_path = _make_policy_file(tmp_path)
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise OSError("state dir unreadable")
+
+    monkeypatch.setattr(cli, "_setup_logging", boom)
+    kwargs: dict[str, Any] = {
+        "runner": FakeRunner(),
+        "env": _fake_env(),
+        "home": tmp_path,
+        "state_root": tmp_path / "state",
+        "platform": "darwin",
+    }
+    rc = cli.quota_main(["--check", "--policy", str(policy_path)], **kwargs)
+    assert rc == 0
+    assert "WARN  drive-quota (local error:" in capsys.readouterr().out
+    rc_json = cli.quota_main(
+        ["--check", "--json", "--policy", str(policy_path)], **kwargs
+    )
+    assert rc_json == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["errors"]
+
+
 def test_same_remote_name_with_different_content_never_overwrites(
     tmp_path: Path,
 ) -> None:

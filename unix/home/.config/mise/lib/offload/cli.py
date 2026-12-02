@@ -451,8 +451,17 @@ def _execute_quota(**kwargs: Any) -> int:
         return _execute_quota_inner(**kwargs)
     except OSError as exc:
         if kwargs.get("check"):
-            sys.stdout.write(f"WARN  drive-quota (local error: {exc})\n")
-            return 0
+            return _log_and_fail(
+                "offload.quota",
+                "offload_quota",
+                command=OffloadCommand.QUOTA,
+                code=OffloadErrorCode.ERR_QUOTA_FAILED,
+                message=f"local error: {exc}",
+                ret_code=CommonReturnCode.RET_PARTIAL,
+                exit_code=0,
+                json_out=bool(kwargs.get("json_out")),
+                stdout_line=f"WARN  drive-quota (local error: {exc})",
+            )
         raise
 
 
