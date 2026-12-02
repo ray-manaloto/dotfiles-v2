@@ -389,25 +389,25 @@ url_api = "https://api.github.com/repos/sharkdp/fd/releases/assets/719971048"
 provenance = "github-attestations"
 
 [[tools.fnox]]
-version = "1.50.0"
+version = "1.51.0"
 backend = "packslip:github.com/jdx/fnox"
-specifiers = ["1.50.0"]
+specifiers = ["1.51.0"]
 
 [tools.fnox."platforms.linux-arm64"]
-checksum = "sha256:605b3f5fdd8cf4806d7be63ca4ef52c6fa26d86ac7c97a04a3263daf990233dd"
-url = "https://github.com/jdx/fnox/releases/download/v1.50.0/fnox-aarch64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:b3146b9a6fa997e7a009452e28bc3a40e1bfd5cf292a6a4887095f31037ef603"
+url = "https://github.com/jdx/fnox/releases/download/v1.51.0/fnox-aarch64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/fnox/.github/workflows/release.yml"
 repository_ids = { repository = "1078762196" }
 
 [tools.fnox."platforms.linux-x64"]
-checksum = "sha256:f08da606e120c676fc3a4f3def970a4ade82e3857841a3961afbdd337a88e30b"
-url = "https://github.com/jdx/fnox/releases/download/v1.50.0/fnox-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:4189a764686b6b0d1fef7c5001edb52f3f797fb66e7c64b2a8a2e6d1832e3fc9"
+url = "https://github.com/jdx/fnox/releases/download/v1.51.0/fnox-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/fnox/.github/workflows/release.yml"
 repository_ids = { repository = "1078762196" }
 
 [tools.fnox."platforms.macos-arm64"]
-checksum = "sha256:cf8301a5355c3249284b4102c871b0c4b5e5924cd7b61397f7539f4328041eff"
-url = "https://github.com/jdx/fnox/releases/download/v1.50.0/fnox-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:1e76b65cdb5416b689b80269da1b3e08306064cac057cab527368d47f15ef299"
+url = "https://github.com/jdx/fnox/releases/download/v1.51.0/fnox-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/fnox/.github/workflows/release.yml"
 repository_ids = { repository = "1078762196" }
 
@@ -695,89 +695,89 @@ url_api = "https://api.github.com/repos/github/gh-stack/releases/assets/67982670
 provenance = "github-attestations"
 
 [[tools."github:kenn-io/agentsview"]]
-version = "0.48.0"
+version = "0.49.1"
 backend = "github:kenn-io/agentsview"
-specifiers = ["0.48.0"]
+specifiers = ["0.49.1"]
 
 [tools."github:kenn-io/agentsview"."platforms.linux-arm64"]
-checksum = "sha256:877ca0f8581251ba37c31b2a970a22bfca053fa6b142cd10063445def7a53348"
+checksum = "sha256:7ab6b377057bee5566c441e6cc0962825cd8bca59b17aef1a5b1830fb2fc2ebd"
 checksum_source = "mise-versions"
-url = "https://github.com/kenn-io/agentsview/releases/download/v0.48.0/agentsview_0.48.0_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/780602907"
+url = "https://github.com/kenn-io/agentsview/releases/download/v0.49.1/agentsview_0.49.1_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/815331493"
 
 [tools."github:kenn-io/agentsview"."platforms.linux-x64"]
-checksum = "sha256:4ea250e9de87530d2850ad3903185982db89a99b45d41363458e05cd18f5e5fc"
+checksum = "sha256:600e55c450292969b0e6e6cf8b45adcbda6621eae19b46229ceb8f96184b1b29"
 checksum_source = "mise-versions"
-url = "https://github.com/kenn-io/agentsview/releases/download/v0.48.0/agentsview_0.48.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/780602862"
+url = "https://github.com/kenn-io/agentsview/releases/download/v0.49.1/agentsview_0.49.1_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/815331461"
 
 [tools."github:kenn-io/agentsview"."platforms.macos-arm64"]
-checksum = "sha256:9b9ad0e0966f53da8accec72b56431e69f5b7db72071df40699209c503b709e1"
+checksum = "sha256:513c69e3b72d7826853f9132b932f993907a11d01399d46a27d63c5b8d6fcff0"
 checksum_source = "mise-versions"
-url = "https://github.com/kenn-io/agentsview/releases/download/v0.48.0/agentsview_0.48.0_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/780602652"
+url = "https://github.com/kenn-io/agentsview/releases/download/v0.49.1/agentsview_0.49.1_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/815331322"
 
 [[tools."github:microsoft/vcpkg-tool"]]
-version = "2026-10-29"
+version = "2026-11-30"
 backend = "github:microsoft/vcpkg-tool"
-specifiers = ["2026-10-29"]
+specifiers = ["2026-11-30"]
 
 [tools."github:microsoft/vcpkg-tool".options]
 additional_asset_patterns = "vcpkg-standalone-bundle.tar.gz"
 asset_pattern = "vcpkg-glibc-arm64"
 
 [tools."github:microsoft/vcpkg-tool"."platforms.linux-arm64"]
-checksum = "sha256:e59a1f42de574dbceec05e4f90630898a33150f27c5a999e0f2d9b80a17001e3"
-url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-10-29/vcpkg-glibc-arm64"
-url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/690264305"
+checksum = "sha256:c94e9b3b1b7cc539da60a762c4e0a015d7154e6e4bf8ffe667d4bdea58e20911"
+url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpkg-glibc-arm64"
+url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812345183"
 provenance = "github-attestations"
 
 [[tools."github:microsoft/vcpkg-tool"."platforms.linux-arm64".additional_artifacts]]
-checksum = "sha256:3e128d4e44dfb0400bfef92d00e259a7095db2a2ca218e0c483145aa16e41b62"
-url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-10-29/vcpkg-standalone-bundle.tar.gz"
-url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/690264684"
+checksum = "sha256:37cf4ec6b9b671afed71771dcb1e14e7f8d43e33645d964a3b05ac39f1fab43d"
+url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpkg-standalone-bundle.tar.gz"
+url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812345749"
 provenance = "github-attestations"
 
 [[tools."github:microsoft/vcpkg-tool"]]
-version = "2026-10-29"
+version = "2026-11-30"
 backend = "github:microsoft/vcpkg-tool"
-specifiers = ["2026-10-29"]
+specifiers = ["2026-11-30"]
 
 [tools."github:microsoft/vcpkg-tool".options]
 additional_asset_patterns = "vcpkg-standalone-bundle.tar.gz"
 asset_pattern = "vcpkg-glibc"
 
 [tools."github:microsoft/vcpkg-tool"."platforms.linux-x64"]
-checksum = "sha256:8b10d43c1392a2d51622b1e439cb952289dcf56cbb595eb935847e79fe00d303"
-url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-10-29/vcpkg-glibc"
-url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/690264152"
+checksum = "sha256:3a5511d35669995261b4e9befe2a947d0f30633b5cd7f316cdbe27d21aff7d81"
+url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpkg-glibc"
+url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812345013"
 provenance = "github-attestations"
 
 [[tools."github:microsoft/vcpkg-tool"."platforms.linux-x64".additional_artifacts]]
-checksum = "sha256:3e128d4e44dfb0400bfef92d00e259a7095db2a2ca218e0c483145aa16e41b62"
-url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-10-29/vcpkg-standalone-bundle.tar.gz"
-url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/690264684"
+checksum = "sha256:37cf4ec6b9b671afed71771dcb1e14e7f8d43e33645d964a3b05ac39f1fab43d"
+url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpkg-standalone-bundle.tar.gz"
+url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812345749"
 provenance = "github-attestations"
 
 [[tools."github:microsoft/vcpkg-tool"]]
-version = "2026-10-29"
+version = "2026-11-30"
 backend = "github:microsoft/vcpkg-tool"
-specifiers = ["2026-10-29"]
+specifiers = ["2026-11-30"]
 
 [tools."github:microsoft/vcpkg-tool".options]
 additional_asset_patterns = "vcpkg-standalone-bundle.tar.gz"
 asset_pattern = "vcpkg-macos"
 
 [tools."github:microsoft/vcpkg-tool"."platforms.macos-arm64"]
-checksum = "sha256:754638ffd0d4c85ee194a2a215d4a6727b1d33829944667d74e7397459e54005"
-url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-10-29/vcpkg-macos"
-url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/690264531"
+checksum = "sha256:12937c49856d2be825c337cecb39f853d544a9263a3b8b511fe7e38911dacaeb"
+url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpkg-macos"
+url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812345541"
 provenance = "github-attestations"
 
 [[tools."github:microsoft/vcpkg-tool"."platforms.macos-arm64".additional_artifacts]]
-checksum = "sha256:3e128d4e44dfb0400bfef92d00e259a7095db2a2ca218e0c483145aa16e41b62"
-url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-10-29/vcpkg-standalone-bundle.tar.gz"
-url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/690264684"
+checksum = "sha256:37cf4ec6b9b671afed71771dcb1e14e7f8d43e33645d964a3b05ac39f1fab43d"
+url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpkg-standalone-bundle.tar.gz"
+url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812345749"
 provenance = "github-attestations"
 
 [[tools."github:openai/openai-cli"]]
@@ -869,25 +869,25 @@ url_api = "https://api.github.com/repos/hadolint/hadolint/releases/assets/496546
 provenance = "github-attestations"
 
 [[tools.hk]]
-version = "2.14.0"
+version = "2.15.0"
 backend = "packslip:github.com/jdx/hk"
-specifiers = ["2.14.0"]
+specifiers = ["2.15.0"]
 
 [tools.hk."platforms.linux-arm64"]
-checksum = "sha256:a5503bc4a6cef77697aed92c966f7b444b3fdea4b62b63d9fb0b2b1af7f08c83"
-url = "https://github.com/jdx/hk/releases/download/v2.14.0/hk-aarch64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:5f438dbaee53997ae8caa388efb01f1e45ff41325672d4b9f5a061dfb8d4ed7b"
+url = "https://github.com/jdx/hk/releases/download/v2.15.0/hk-aarch64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/hk/.github/workflows/release.yml"
 repository_ids = { repository = "922514152" }
 
 [tools.hk."platforms.linux-x64"]
-checksum = "sha256:230e89eaa3bf78aea23ac1584c8de9dd49141487f6067083003d8bdb38fa6c34"
-url = "https://github.com/jdx/hk/releases/download/v2.14.0/hk-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:9fb1a9b2466442cce5b3c57db3550a4a248c0566f2ba7ca4a31aa39fb23e1f08"
+url = "https://github.com/jdx/hk/releases/download/v2.15.0/hk-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/hk/.github/workflows/release.yml"
 repository_ids = { repository = "922514152" }
 
 [tools.hk."platforms.macos-arm64"]
-checksum = "sha256:82a6ceb4a69bcf9667502f5bdf487a7d1a3aa5078197e981cf0538086d90b778"
-url = "https://github.com/jdx/hk/releases/download/v2.14.0/hk-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:129615f1d6eaa9d181e0cd34f792b4993aa381523f7187096cc51d757d883e5e"
+url = "https://github.com/jdx/hk/releases/download/v2.15.0/hk-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/hk/.github/workflows/release.yml"
 repository_ids = { repository = "922514152" }
 
@@ -1123,10 +1123,10 @@ allow_builds = '["better-sqlite3"]'
 repository = "github.com/langchain-ai/openwiki"
 
 [[tools."npm:renovate"]]
-version = "45.12.0"
-aube = { path = "locks/npm-renovate/45.12.0~aa673d8d", digest = "sha256:bbb6fbc383dde4329ceeff8bc727553a09f37faf08f8081d8b4d27690916f896" }
+version = "45.12.1"
+aube = { path = "locks/npm-renovate/45.12.1~aa673d8d", digest = "sha256:f4095247f87bdd4aa4e31349492126cf48c0038874b7323acc86f2ff57a86eb5" }
 backend = "npm:renovate"
-specifiers = ["45.12.0"]
+specifiers = ["45.12.1"]
 
 [tools."npm:renovate".options]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
@@ -1167,10 +1167,10 @@ url = "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanne
 url_api = "https://api.github.com/repos/google/osv-scanner/releases/assets/726165290"
 
 [[tools.oxfmt]]
-version = "0.80.0"
-aube = { path = "locks/oxfmt/0.80.0", digest = "sha256:fa6a6ae0fbf529982a681ada265799f34785c81627f2d3671cd17bfd44c11d9e" }
+version = "0.81.0"
+aube = { path = "locks/oxfmt/0.81.0", digest = "sha256:f5ce8443939e5c8ac1b4a53f915abd71d5b5703321dba9269e363616ccffcc10" }
 backend = "npm:oxfmt"
-specifiers = ["0.80.0"]
+specifiers = ["0.81.0"]
 
 [[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"]]
 version = "21.20261103.0"
@@ -1302,10 +1302,10 @@ uv = { path = "locks/pypi-gcovr/8.9~04848359", digest = "sha256:1c810ed3ca10401e
 python = "3.14"
 
 [[tools."pypi:repowise"]]
-version = "0.62.0"
+version = "0.63.0"
 backend = "pypi:repowise"
-specifiers = ["0.62.0"]
-uv = { path = "locks/pypi-repowise/0.62.0~f32a6c7c", digest = "sha256:998449166ab9611412d5b7da659591d18ba388587cc93a96b3376df4cfb28006" }
+specifiers = ["0.63.0"]
+uv = { path = "locks/pypi-repowise/0.63.0~f32a6c7c", digest = "sha256:13a896a98c0d542fb063b8cb4b9d244958e5cc97d03cf0b4f642255637cc042a" }
 
 [tools."pypi:repowise".options]
 python = "3.13"
@@ -1618,26 +1618,26 @@ url_api = "https://api.github.com/repos/tombi-toml/tombi/releases/assets/7556263
 provenance = "github-attestations"
 
 [[tools.ty]]
-version = "0.0.115"
+version = "1.0.0"
 backend = "aqua:astral-sh/ty"
-specifiers = ["0.0.115"]
+specifiers = ["1.0.0"]
 
 [tools.ty."platforms.linux-arm64"]
-checksum = "sha256:a44f9340fe30a936e592b59a796c055fc3d73185aae873a3d3781efb95316b51"
-url = "https://github.com/astral-sh/ty/releases/download/0.0.115/ty-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/814162009"
+checksum = "sha256:a3e860f226e423b5dcb2f44683cd11af965731cd520b27021949d1fb7d79889d"
+url = "https://github.com/astral-sh/ty/releases/download/1.0.0/ty-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/818317357"
 provenance = "github-attestations"
 
 [tools.ty."platforms.linux-x64"]
-checksum = "sha256:55fcdbfce635c78bf0a26e3b1a91aae449cbb2fb69f42d795cefa5cf0ae71cd3"
-url = "https://github.com/astral-sh/ty/releases/download/0.0.115/ty-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/814162304"
+checksum = "sha256:ad58868bf4a0bf9655d21a310f9e5970f92cb22ba3d3202cd63f2de61a3046b2"
+url = "https://github.com/astral-sh/ty/releases/download/1.0.0/ty-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/818317665"
 provenance = "github-attestations"
 
 [tools.ty."platforms.macos-arm64"]
-checksum = "sha256:f079c77308f52972380c5dced1acf0b3b8d4dcd258c5b51d1fd6711c4b1524f2"
-url = "https://github.com/astral-sh/ty/releases/download/0.0.115/ty-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/814161934"
+checksum = "sha256:128f11704f9619b6db0521f8f848e88cdb0f17ad0d55b20351a0a8bbd54fbe8d"
+url = "https://github.com/astral-sh/ty/releases/download/1.0.0/ty-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/818317307"
 provenance = "github-attestations"
 
 [[tools.typos]]

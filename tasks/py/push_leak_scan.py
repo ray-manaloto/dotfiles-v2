@@ -115,6 +115,21 @@ def push_log_opts(hook_stdin: str, remote: str) -> list[str] | None:
     return [*tips, "--not", *bases]
 
 
+def pushed_commits(hook_stdin: str, remote: str) -> set[str] | None:
+    """Resolve the same exact-target range used by the push leak gate to commit IDs."""
+    opts = push_log_opts(hook_stdin, remote)
+    if opts is None:
+        return None
+    result = subprocess.run(
+        ["git", "rev-list", "--stdin"],
+        input="\n".join(opts) + "\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return set(result.stdout.splitlines())
+
+
 def range_log_opts(from_ref: str, to_ref: str) -> list[str]:
     """Fallback for runs without hook input: the hk range.
 

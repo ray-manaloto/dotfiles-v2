@@ -31,6 +31,7 @@ from pc_hub.config import (
     CODEBASE_MEMORY_MCP_VERSION,
     LGTM_IMAGE,
     LIVE_TELEMETRY_CONTAINERS,
+    OLLAMA_VERSION,
     OTELCOL_CONFIG_SHA256,
     OTELCOL_IMAGE,
     PC_HUB_STACK_FILES,
@@ -202,6 +203,10 @@ def test_render_env_systemd_and_launchd_plists() -> None:
     assert "Environment=OLLAMA_HOST=127.0.0.1:11434" in ollama_unit
     assert "Environment=OLLAMA_NO_CLOUD=1" in ollama_unit
     assert "ExecStart=/home/dev/.local/bin/ollama serve" in ollama_unit
+    assert (
+        f"Description=dotfiles-v2 Ollama v{OLLAMA_VERSION} local embeddings server"
+        in ollama_unit
+    )
     board_unit = units["dev.mise.vercel-board.service"]
     assert "BOARD_PORT=4100" in board_unit
     # The hub board runs the vb that hub:up installs, not whatever pc's mise config pins.

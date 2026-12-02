@@ -1,13 +1,32 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # Ubuntu 26.10 non-privileged container environment (`MISE_ENV=container`).
 
+[tool_alias]
+tailscale = "http:tailscale"
+
 [tools]
-tailscale = { version = "1.104.7", os = ["linux"] }
+
 # Keep this version equal to the macOS pin in config.toml; the reflection probe reads either file.
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
   "linux/x64",
   "linux/arm64",
 ] }
+
+[tools.tailscale]
+version = "1.106.3"
+os = ["linux"]
+
+[tools.tailscale.platforms.linux-arm64]
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
+checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz.sha256"
+format = "tar.gz"
+strip_components = 1
+
+[tools.tailscale.platforms.linux-x64]
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"
+checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz.sha256"
+format = "tar.gz"
+strip_components = 1
 
 [bootstrap.packages]
 "apt:ca-certificates" = "20261130ubuntu0.26.10.1"

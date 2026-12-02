@@ -91,6 +91,18 @@ def _http_json(url: str) -> Any | None:
         return None
 
 
+def _http_text(url: str) -> str | None:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "dotfiles-v2-deps-audit/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
+            return resp.read().decode("utf-8")
+    except OSError, UnicodeError, urllib.error.URLError, http.client.HTTPException:
+        return None
+
+
 def _http_head_exists(url: str) -> bool | None:
     """Check whether `url` exists via HTTP HEAD (`False` on 404/410, `None` on transport error)."""
     req = urllib.request.Request(
@@ -407,14 +419,51 @@ def _load_locked_versions(mise_dir: Path) -> dict[str, set[str]] | None:
     return locked
 
 
-def _tailscale_tarball_available(version: str) -> bool | None:
+def _tailscale_channel_latest(channel: str) -> str | None:
+    if channel not in {"stable", "release-candidate", "unstable"}:
+        return None
+    listing = _http_text(f"https://pkgs.tailscale.com/{channel}/")
+    if listing is None:
+        return None
+    by_arch = {
+        arch: set(re.findall(rf"tailscale_([0-9]+(?:\.[0-9]+)+)_{arch}\.tgz", listing))
+        for arch in ("amd64", "arm64")
+    }
+    common = by_arch["amd64"] & by_arch["arm64"]
+    if not common:
+        return None
+    return max(common, key=lambda ver: tuple(int(part) for part in ver.split(".")))
+
+
+def _tailscale_channel(spec: Any) -> str:
+    if isinstance(spec, dict):
+        platforms = spec.get("platforms")
+        if isinstance(platforms, dict):
+            channels = {
+                match.group(1)
+                for platform in platforms.values()
+                if isinstance(platform, dict)
+                and isinstance(platform.get("url"), str)
+                and (
+                    match := re.search(
+                        r"https://pkgs\.tailscale\.com/(stable|release-candidate|unstable)/",
+                        platform["url"],
+                    )
+                )
+            }
+            if len(channels) == 1:
+                return channels.pop()
+    return "stable"
+
+
+def _tailscale_tarball_available(version: str, channel: str) -> bool | None:
     norm = _normalize_ver(version)
     if not norm:
         return None
     saw_missing = False
     saw_ok = True
     for arch in ("amd64", "arm64"):
-        url = f"https://pkgs.tailscale.com/stable/tailscale_{norm}_{arch}.tgz"
+        url = f"https://pkgs.tailscale.com/{channel}/tailscale_{norm}_{arch}.tgz"
         res = _http_head_exists(url)
         if res is False:
             saw_missing = True
@@ -430,6 +479,7 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     if not mise_dir.is_dir():
         return []
     raw_entries: list[tuple[str, str, list[str], str, bool]] = []
+    tailscale_channels: dict[str, str] = {}
     for cfg_path in sorted(mise_dir.glob("config*.toml")):
         rel = cfg_path.relative_to(repo_root).as_posix()
         try:
@@ -440,6 +490,8 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         if isinstance(tools, dict):
             for name, spec in tools.items():
                 key = str(name)
+                if key == "tailscale":
+                    tailscale_channels[rel] = _tailscale_channel(spec)
                 if isinstance(spec, str):
                     ver = spec
                     prerelease = False
@@ -483,6 +535,8 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         seen_q: set[str] = set()
         for key, _ver, _scope, _rel, pre in raw_entries:
             if key.startswith(("apt:", "brew:", "brew-cask:")):
+                continue
+            if key == "tailscale":
                 continue
             if key not in seen_q:
                 seen_q.add(key)
@@ -531,7 +585,16 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                 status = DepsAuditStatus.CURRENT
                 note = "offline mode"
         else:
-            latest_ver, err_note = remote_results.get(key, (None, None))
+            channel = tailscale_channels.get(rel, "stable")
+            if key == "tailscale":
+                latest_ver = _tailscale_channel_latest(channel)
+                err_note = (
+                    None
+                    if latest_ver
+                    else f"could not read {channel} Tailscale release listing"
+                )
+            else:
+                latest_ver, err_note = remote_results.get(key, (None, None))
             if err_note:
                 status = DepsAuditStatus.UNKNOWN
                 note = err_note
@@ -542,7 +605,7 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
             ):
                 if (
                     key == "tailscale"
-                    and _tailscale_tarball_available(latest_ver) is False
+                    and _tailscale_tarball_available(latest_ver, channel) is False
                 ):
                     status = DepsAuditStatus.PINNED_HELD
                     note = (

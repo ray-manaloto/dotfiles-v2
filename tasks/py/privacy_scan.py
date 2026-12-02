@@ -8,6 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import push_leak_scan
+
 HINT = "privacy:scan: replace each host path with ~ or a {{ env.HOME }} template"
 # Short values (a CI runner's HOME, say) would match ordinary text; only real paths are kept.
 SHORTEST = 8
@@ -57,8 +60,26 @@ def tracked() -> dict[str, str]:
     }
 
 
-def privacy_scan(pattern_text: str, files: str, *, outgoing: bool) -> None:
-    """Report each private path in the given or tracked files, or in each commit not yet on a remote."""
+def pushed_commits(stdin: bytes, hook_args: str) -> set[str]:
+    """Resolve commits with the same target-aware range logic as push_leak_scan.py."""
+    if not stdin.strip():
+        raise ValueError("no pre-push ref updates received")
+    words = hook_args.split(maxsplit=1)
+    if len(words) < 2:
+        raise ValueError("missing pre-push remote name and URL")
+    commits = push_leak_scan.pushed_commits(stdin.decode("ascii"), words[1])
+    return commits or set()
+
+
+def privacy_scan(
+    pattern_text: str,
+    files: str,
+    *,
+    outgoing: bool,
+    pre_push: bytes = b"",
+    hook_args: str = "",
+) -> None:
+    """Report private paths in selected files or commits named by Git's pre-push input."""
     patterns = [
         line.encode() for line in pattern_text.split("\n") if len(line) >= SHORTEST
     ]
@@ -67,9 +88,12 @@ def privacy_scan(pattern_text: str, files: str, *, outgoing: bool) -> None:
         raise SystemExit(2)
     found: list[str] = []
     if outgoing:
-        for commit in subprocess.check_output(
-            ["git", "rev-list", "--branches", "--tags", "--not", "--remotes"], text=True
-        ).split():
+        try:
+            commits = pushed_commits(pre_push, hook_args)
+        except (ValueError, UnicodeDecodeError, subprocess.CalledProcessError) as error:
+            sys.stderr.write("privacy:scan: cannot determine pushed commits\n")
+            raise SystemExit(2) from error
+        for commit in commits:
             # git show prints the patch too, so a path added or removed in the diff counts.
             shown = subprocess.run(
                 [
@@ -88,10 +112,7 @@ def privacy_scan(pattern_text: str, files: str, *, outgoing: bool) -> None:
                 check=True,
             ).stdout
             if any(p in shown for p in patterns):
-                summary = subprocess.check_output(
-                    ["git", "log", "-1", "--format=%h %s", commit], text=True
-                ).rstrip("\n")
-                found.append(f"commit {summary} holds a private path")
+                found.append(f"commit {commit[:12]} holds a private path")
     else:
         staged = tracked()
         # A partial commit can publish different bytes than those currently on disk.
@@ -105,16 +126,29 @@ def privacy_scan(pattern_text: str, files: str, *, outgoing: bool) -> None:
         for name in given(files) if files else staged:
             path = Path(name)
             index_name = os.path.relpath(path)
-            exists = path.is_file()
-            lines = set(leaks(path.read_bytes(), patterns)) if exists else set()
+            if (
+                not path.is_symlink()
+                and not path.is_file()
+                and index_name not in staged
+            ):
+                sys.stderr.write(
+                    "privacy:scan: explicit input is missing from disk and index\n"
+                )
+                raise SystemExit(2)
+            if path.is_symlink():
+                lines = set(leaks(os.fsencode(os.readlink(path)), patterns))
+            else:
+                lines = (
+                    set(leaks(path.read_bytes(), patterns)) if path.is_file() else set()
+                )
             if index_name in staged and (
-                index_name in changed or not exists or path.is_symlink()
+                index_name in changed or not path.is_file() or path.is_symlink()
             ):
                 data = subprocess.check_output(
                     ["git", "cat-file", "blob", staged[index_name]]
                 )
                 lines.update(leaks(data, patterns))
-            found.extend(f"{name}:{n} holds a private path" for n in sorted(lines))
+            found.extend(f"file:{n} holds a private path" for n in sorted(lines))
     if found:
         # Bytes, so a name that is not UTF-8 is printed as git stores it.
         sys.stderr.flush()
@@ -124,8 +158,11 @@ def privacy_scan(pattern_text: str, files: str, *, outgoing: bool) -> None:
 
 
 if __name__ == "__main__":
+    outgoing = bool(os.environ.get("usage_outgoing"))  # noqa: SIM112 - mise flag
     privacy_scan(
         os.environ["PRIVATE_PATTERNS"],
         os.environ.get("usage_file", ""),  # noqa: SIM112 - mise argument
-        outgoing=bool(os.environ.get("usage_outgoing")),  # noqa: SIM112 - mise flag
+        outgoing=outgoing,
+        pre_push=sys.stdin.buffer.read() if outgoing else b"",
+        hook_args=os.environ.get("usage_hook_args", ""),  # noqa: SIM112 - mise argument
     )

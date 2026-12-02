@@ -203,6 +203,16 @@ def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
         lambda url: {"info": {"version": "0.11"}} if "dirty-equals" in url else None,
     )
     monkeypatch.setattr(auditor, "_http_head_exists", lambda _url: False)
+    monkeypatch.setattr(
+        auditor,
+        "_http_text",
+        lambda url: (
+            '<a href="tailscale_1.106.0_amd64.tgz">amd64</a>'
+            '<a href="tailscale_1.106.0_arm64.tgz">arm64</a>'
+            if "/stable/" in url
+            else None
+        ),
+    )
 
     online = audit_dependencies(
         tmp_path,
@@ -226,6 +236,46 @@ def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
     assert by_name["dirty-equals"].status == DepsAuditStatus.CURRENT
     assert by_name["tailscale"].status == DepsAuditStatus.PINNED_HELD
     assert online.summary.returns[0].code == DepsAuditReturnCode.RET_PARTIAL
+
+
+def test_deps_audit_tailscale_uses_configured_release_channel(
+    tmp_path: Path, monkeypatch
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.container.toml").write_text(
+        '[tools.tailscale]\nversion = "1.106.3"\n'
+        "[tools.tailscale.platforms.linux-x64]\n"
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"\n'
+        "[tools.tailscale.platforms.linux-arm64]\n"
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"\n',
+        encoding="utf-8",
+    )
+    seen_urls: list[str] = []
+
+    def http_text(url: str) -> str:
+        seen_urls.append(url)
+        assert "/release-candidate/" in url
+        return (
+            '<a href="tailscale_1.106.4_amd64.tgz">amd64</a>'
+            '<a href="tailscale_1.106.4_arm64.tgz">arm64</a>'
+        )
+
+    def head_exists(url: str) -> bool:
+        seen_urls.append(url)
+        return "/release-candidate/tailscale_1.106.4_" in url
+
+    monkeypatch.setattr(auditor, "_http_text", http_text)
+    monkeypatch.setattr(auditor, "_http_head_exists", head_exists)
+
+    items = auditor._audit_mise_tools(tmp_path, offline=False)
+
+    tailscale = next(item for item in items if item.name == "tailscale")
+    assert tailscale.current_version == "1.106.3"
+    assert tailscale.latest_version == "1.106.4"
+    assert tailscale.status == DepsAuditStatus.OUTDATED
+    assert any(url.endswith("/release-candidate/") for url in seen_urls)
+    assert all("/release-candidate/" in url for url in seen_urls)
 
 
 def test_deps_audit_cli_help_and_repo_offline_json(tmp_path: Path) -> None:

@@ -282,7 +282,7 @@ if [[ ! -x "${REMOTE_HOME}/.local/bin/agentsview" ]]; then
 fi
 # Ollama (loopback embeddings server for AgentsView semantic search). The release tarball
 # ships lib/ollama/cuda_* beside bin/ollama, so link the binary in place rather than copying it.
-ollama_ver="0.40.18"
+ollama_ver="0.40.19"
 if [[ $(readlink "${REMOTE_HOME}/.local/bin/ollama" 2>/dev/null) != */ollama/${ollama_ver}/bin/ollama ]]; then
 	MISE_YES=1 mise -C "${REMOTE_HOME}" install "ollama@${ollama_ver}" >/dev/null
 	ollama_dir="$(mise -C "${REMOTE_HOME}" where "ollama@${ollama_ver}")"

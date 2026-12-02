@@ -20,14 +20,18 @@ signer = "sigstore-oidc:https://github.com/ray-manaloto/toolchains/.github/workf
 repository_ids = { repository = "1479802645" }
 
 [[tools.tailscale]]
-version = "1.104.7"
-backend = "aqua:tailscale/tailscale"
-specifiers = ["1.104.7"]
+version = "1.106.3"
+backend = "http:tailscale"
+specifiers = ["1.106.3"]
+
+[tools.tailscale.options]
+format = "tar.gz"
+strip_components = "1"
 
 [tools.tailscale."platforms.linux-arm64"]
-checksum = "sha256:d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484"
-url = "https://pkgs.tailscale.com/stable/tailscale_1.104.7_arm64.tgz"
+checksum = "sha256:d02e91069fcb8cb6031cfc00d406db240905adc2f89d5937bd6a5d402ef4f2cb"
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
 
 [tools.tailscale."platforms.linux-x64"]
-checksum = "sha256:e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c"
-url = "https://pkgs.tailscale.com/stable/tailscale_1.104.7_amd64.tgz"
+checksum = "sha256:ac5448a454988d2463aca4676ba90a930d4c810169c1fd691c20c046692435e2"
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"

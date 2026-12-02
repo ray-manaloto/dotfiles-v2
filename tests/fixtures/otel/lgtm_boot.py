@@ -439,6 +439,9 @@ def run() -> dict:
     stack = prepare_stack(work)
     state = work / "state"
     (state / "lgtm_data").mkdir(parents=True)
+    caddy_state = state / "caddy"
+    caddy_state.mkdir()
+    shutil.copy2(stack / "Caddyfile.b1", caddy_state / "Caddyfile")
     secret_dir = work / "secrets"
     values = fresh_values()
     env = {
