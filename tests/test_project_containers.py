@@ -50,11 +50,36 @@ exit 0
     return ssh_log
 
 
+def _with_volume_stub(env: dict[str, str], volume_label: str = "") -> None:
+    """Answer `volume inspect` / `volume create` ahead of the shared docker stub.
+
+    With no label every project volume is absent and gets created; with a label every
+    one already exists and carries it.
+    """
+    tools = Path(env["PATH"].split(":", 1)[0])
+    (tools / "docker").rename(tools / "docker-harness")
+    _write_executable(
+        tools / "docker",
+        """#!/bin/sh
+case "$*" in
+  *'volume inspect'*)
+    [ -n "${VOL_LABEL:-}" ] || exit 1
+    printf '%s\\n' "$VOL_LABEL"; exit 0 ;;
+  *'volume create'*)
+    printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"; exit 0 ;;
+esac
+exec "${0%/*}/docker-harness" "$@"
+""",
+    )
+    env["VOL_LABEL"] = volume_label
+
+
 def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     tmp_path: Path,
 ) -> None:
     env, log = _harness(tmp_path)
     ssh_log = _with_ssh_log(env, tmp_path)
+    _with_volume_stub(env)
     result = _run_up(env, target="pc", project="ray-manaloto/Cpp-Core")
 
     # The docker stub stops at `run -d`, before any state changes.
@@ -69,7 +94,25 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert "-e container=docker" in launch
     assert "--privileged" not in launch
     assert f"-v {name}-project:/project" in launch
-    assert "--label io.dotfiles-v2.project=ray-manaloto/Cpp-Core" in launch
+    # One spelling everywhere: the lease is gh-cpp-core, so the slug is lowercased.
+    assert "--label io.dotfiles-v2.project=ray-manaloto/cpp-core" in launch
+    created = [args for args in pc if "volume create" in args]
+    for vol in (
+        "build",
+        "board",
+        "claude",
+        "codex",
+        "opencode",
+        "zcode",
+        "tailscale",
+        "project",
+    ):
+        assert (
+            f"volume create --label io.dotfiles-v2.project=ray-manaloto/cpp-core {name}-{vol}"
+            in created
+        )
+    # Volumes and ownership are settled before the image build.
+    assert pc.index(created[-1]) < pc.index(build)
     for vol, dst in (
         ("claude", "/home/dev/.claude"),
         ("codex", "/home/dev/.codex"),
@@ -80,7 +123,8 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert f"-v /tmp/pc-home/dev/containers/{name}:/workspace" in launch
     assert "dotfiles-v2-" not in launch.replace("dotfiles-v2:", "")
     ssh_calls = ssh_log.read_text(encoding="utf-8")
-    assert f"agents:register '{name}' 'ray-manaloto/Cpp-Core'" in ssh_calls
+    assert f"agents:register '{name}' 'ray-manaloto/cpp-core'" in ssh_calls
+    assert "config dotfiles-v2.project 'ray-manaloto/cpp-core'" in ssh_calls
     assert "dotfiles-v2/.git" not in ssh_calls
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
     assert (state / f"buildx-{name}.metadata.json").is_file()
@@ -351,3 +395,76 @@ def test_env_sh_moves_the_wrapper_ahead_of_shims_again(tmp_path: Path) -> None:
     assert parts[0] == str(wrapper)
     assert parts.count(str(wrapper)) == 1
     assert parts[1:] == [shims, "/usr/bin", "/bin"]
+
+
+def test_project_up_never_touches_a_foreign_container_or_volume(tmp_path: Path) -> None:
+    # A same-named container whose label cannot be confirmed: nothing is built, removed or registered.
+    env, log = _harness(tmp_path)
+    ssh_log = _with_ssh_log(env, tmp_path)
+    _with_volume_stub(env)
+    res = _run_up(
+        {**env, "SIMULATE_EXISTING": "true"},
+        target="pc",
+        project="ray-manaloto/cpp-core",
+    )
+    assert res.returncode != 0
+    assert "could not inspect proj-cpp-core" in res.stderr
+    records = [args for _, args in _records(log)]
+    assert not any(
+        "buildx build" in a or a.startswith("rm ") or "run -d" in a for a in records
+    )
+    assert "agents:register" not in ssh_log.read_text(encoding="utf-8")
+
+    # A same-named volume labelled for another project: refused before the build.
+    (tmp_path / "v").mkdir()
+    env, log = _harness(tmp_path / "v")
+    _with_ssh_log(env, tmp_path / "v")
+    _with_volume_stub(env, volume_label="ray-manaloto/other")
+    res = _run_up(env, target="pc", project="ray-manaloto/cpp-core")
+    assert res.returncode != 0
+    assert "volume proj-cpp-core-build is not labelled" in res.stderr
+    assert not any("buildx build" in args for _, args in _records(log))
+
+
+def test_container_down_volumes_removes_only_labelled_ones_and_reports_the_rest(
+    tmp_path: Path,
+) -> None:
+    rm_log = tmp_path / "rm.log"
+    _write_executable(
+        tmp_path / "docker",
+        f"""#!/bin/sh
+case "$*" in
+  *'container ls'*) exit 0 ;;
+  *'volume ls --quiet --filter label='*) printf 'proj-r-claude\\nproj-r-project\\nproj-r-x-build\\n' ;;
+  *'volume ls --quiet --filter name='*) printf 'proj-r-claude\\nproj-r-project\\nproj-r-build\\nproj-r-x-build\\n' ;;
+  *'volume rm'*) printf '%s\\n' "$*" >>"{rm_log}" ;;
+  *) echo "unexpected docker $*" >&2; exit 9 ;;
+esac
+""",
+    )
+    _write_executable(
+        tmp_path / "ssh",
+        "#!/bin/sh\ncase \"$*\" in *agents:register*) exit 0 ;; *) printf '<absent>\\n' ;; esac\n",
+    )
+    res = subprocess.run(
+        ["/bin/bash", str(CONTAINER_DOWN)],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "usage_project": "ray-manaloto/r",
+            "usage_yes": "true",
+            "usage_volumes": "true",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    removed = rm_log.read_text(encoding="utf-8").split()
+    assert "proj-r-claude" in removed
+    assert "proj-r-project" in removed
+    # Unlabelled proj-r-build stays and makes the run fail; proj-r-x-build is another guest's.
+    assert "proj-r-build" not in removed
+    assert "proj-r-x-build" not in removed
+    assert res.returncode == 1
+    assert "volume proj-r-build is not labelled" in res.stderr
+    assert "teardown of proj-r is incomplete" in res.stderr

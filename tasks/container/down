@@ -14,7 +14,8 @@ if [[ ! ${project} =~ ^ray-manaloto/[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
 	echo "container:down: --project must be ray-manaloto/<repo> (letters, digits, '-'), got '${project}'" >&2
 	exit 1
 fi
-name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]')"
+project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
+name="proj-${project#*/}"
 if [[ ${usage_yes:-false} != true ]]; then
 	echo "container:down: would remove ${name} on ${host}$([[ ${usage_volumes:-false} == true ]] && printf ' with its volumes and host checkout'); pass --yes" >&2
 	exit 1
@@ -27,10 +28,14 @@ if ! ids="$("${dcmd[@]}" container ls --all --no-trunc --filter "name=^/${name}$
 	echo "container:down: could not list containers on ${host}; nothing changed" >&2
 	exit 1
 fi
+if [[ ${ids} == *$'\n'* ]]; then
+	echo "container:down: more than one container matches ${name}; nothing changed" >&2
+	exit 1
+fi
 if [[ -n ${ids} ]]; then
-	# Only a container this task's counterpart made: the label names the same repository (GitHub
-	# names ignore case).
-	label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${name}")" || {
+	# Only a container this task's counterpart made: the label names the same repository. Inspect and
+	# remove by the listed ID, so a container replaced in between is never the one removed.
+	label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${ids}")" || {
 		echo "container:down: could not inspect ${name}; nothing changed" >&2
 		exit 1
 	}
@@ -38,11 +43,11 @@ if [[ -n ${ids} ]]; then
 		echo "container:down: ${name} has no io.dotfiles-v2.project label; refusing" >&2
 		exit 1
 	fi
-	if [[ "$(printf '%s' "${label}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')" ]]; then
+	if [[ ${label} != "${project}" ]]; then
 		echo "container:down: ${name} belongs to ${label}, not ${project}; refusing" >&2
 		exit 1
 	fi
-	"${dcmd[@]}" rm -f "${name}" >/dev/null
+	"${dcmd[@]}" rm -f "${ids}" >/dev/null
 	echo "container:down: removed container ${name}"
 else
 	echo "container:down: no container ${name}"
@@ -53,14 +58,44 @@ ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agen
 echo "container:down: unregistered ${name} from agent-secrets"
 
 if [[ ${usage_volumes:-false} == true ]]; then
-	for v in build board claude codex opencode zcode tailscale project; do
-		if "${dcmd[@]}" volume inspect "${name}-${v}" >/dev/null 2>&1; then
-			"${dcmd[@]}" volume rm "${name}-${v}" >/dev/null
-			echo "container:down: removed volume ${name}-${v}"
-		fi
-	done
-	# shellcheck disable=SC2088 # pc:trash resolves ~ on the host
-	if ssh -o BatchMode=yes "${host}" "test -d ~/dev/containers/${name}" </dev/null; then
-		mise run pc:trash --host "${host}" "~/dev/containers/${name}"
+	incomplete=0
+	# Only volumes container:up created and labelled for this project; a failed lookup is reported,
+	# never read as "absent".
+	# (`volume ls --filter name=` matches substrings, so names are compared exactly here.)
+	if ! owned="$("${dcmd[@]}" volume ls --quiet --filter "label=io.dotfiles-v2.project=${project}")" ||
+		! named="$("${dcmd[@]}" volume ls --quiet --filter "name=${name}-")"; then
+		echo "container:down: could not list volumes on ${host}; no volume removed" >&2
+		incomplete=1
+	else
+		for v in build board claude codex opencode zcode tailscale project; do
+			vol="${name}-${v}"
+			if grep -qxF -- "${vol}" <<<"${owned}"; then
+				if "${dcmd[@]}" volume rm "${vol}" >/dev/null; then
+					echo "container:down: removed volume ${vol}"
+				else
+					echo "container:down: could not remove volume ${vol}" >&2
+					incomplete=1
+				fi
+			elif grep -qxF -- "${vol}" <<<"${named}"; then
+				echo "container:down: volume ${vol} is not labelled io.dotfiles-v2.project=${project}; not removed" >&2
+				incomplete=1
+			fi
+		done
+	fi
+	# The host dotfiles-v2 checkout carries its project in local git config (set by container:up).
+	# shellcheck disable=SC2088 # resolved by the remote shell and by pc:trash on the host
+	dir="~/dev/containers/${name}"
+	if ! owner="$(ssh -o BatchMode=yes "${host}" "if [ -d ${dir} ]; then git -C ${dir} config --get dotfiles-v2.project || echo '<none>'; else echo '<absent>'; fi" </dev/null)"; then
+		echo "container:down: could not check ${dir} on ${host}; not removed" >&2
+		incomplete=1
+	elif [[ ${owner} == "${project}" ]]; then
+		mise run pc:trash --host "${host}" "${dir}" || incomplete=1
+	elif [[ ${owner} != "<absent>" ]]; then
+		echo "container:down: ${dir} on ${host} belongs to '${owner}', not ${project}; not removed" >&2
+		incomplete=1
+	fi
+	if ((incomplete)); then
+		echo "container:down: teardown of ${name} is incomplete (see above)" >&2
+		exit 1
 	fi
 fi

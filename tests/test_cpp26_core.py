@@ -230,7 +230,9 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
     )
     parts = out.split(":")
     assert len(parts) == len(set(parts)), f"duplicate PATH entries: {parts}"
-    assert parts[:5] == [
+    assert parts[:6] == [
+        # The agent-secrets gh wrapper (rotating guest GitHub token) precedes the shims.
+        "/home/dev/.config/agent-secrets/bin",
         "/opt/mise/shims",
         "/home/dev/.opencode/bin",
         "/home/dev/.local/bin",

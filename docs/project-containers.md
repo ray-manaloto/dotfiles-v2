@@ -86,5 +86,9 @@ mise run container:down --project owner/repo --yes            # container and to
 mise run container:down --project owner/repo --volumes --yes  # also /project, agent state, Tailscale identity and the host checkout
 ```
 
-`container:down` removes only a container labelled `io.dotfiles-v2.project=owner/repo`. With
-`--volumes` the host checkout is moved to pc's trash with `pc:trash`.
+`container:up` labels the container and each volume it creates `io.dotfiles-v2.project=<owner/repo>`
+(lowercased) and records the project in the host checkout's local git config (`dotfiles-v2.project`).
+It refuses to start, replace or attach a same-named container or volume that carries another label.
+`container:down` removes only objects with that label, by the container ID it checked, and moves the host
+checkout to pc's trash with `pc:trash` only when its recorded project matches. A Docker or SSH error, or
+a same-named object it may not remove, makes it exit non-zero and name what was left.
