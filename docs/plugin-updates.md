@@ -101,3 +101,16 @@ the newest commit touching its manifest (or the first time this host saw the new
 a metadata-only manifest edit can make an old release look newer; the gate never goes green on
 an unknown age. WARNs are advisory: `mise doctor project` hides passing-check output, so read
 them with `mise run doctor:explain freshness` or in the post-commit and post-merge hook output.
+
+Accepted gaps, each tracked for a later slug (`cache-gc`, `schedule`) or a Codex CLI change:
+
+- After a partial `skills check` failure (non-zero exit with some update lines), first-seen clocks of
+  skills from sources the check never reached are reset, so their age restarts.
+- A non-GitHub Codex marketplace has no upstream date, so its age clock restarts on every new
+  upstream commit and an actively developed upstream can stay WARN-only.
+- First-seen entries for Codex marketplace SHAs grow with each upstream commit seen; pruning belongs
+  to `cache-gc`.
+- Pre-push validates the policy asset in the checkout, not the blob of every outgoing ref; pushing a
+  branch other than the checked-out one can bypass the expiry check until the next doctor run.
+- Version comparison is numeric-first; two prerelease tags of the same release (`1.2.3-rc.1` against
+  `1.2.3-rc.2`) are not ordered and compare as equal.
