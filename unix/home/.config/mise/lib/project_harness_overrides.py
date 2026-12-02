@@ -73,7 +73,8 @@ _TOKEN_SHAPES = (
     ),
 )
 _SECRET_KEY = re.compile(
-    r"(token|secret|passw(or)?d|api[_-]?key|authorization|credentials?|private[_-]?key)s?$",
+    r"(token|secret([_-]?(access[_-]?)?key)?|pass(w(or)?d)?|(api|access)[_-]?key"
+    r"|authorization|credentials?|private[_-]?key)s?([_-]?(value|\d+))?$",
     re.I,
 )
 # Keys that name an env var or a helper command rather than hold the credential.
@@ -239,7 +240,7 @@ def scan_secrets(data: Any, rel: str, out: Findings) -> None:
             and len(value) >= min_len
             and not _ENV_REF.search(value)
             and not value.startswith(("/", "~", "./", "-"))
-            and " " not in value
+            and (" " not in value or re.search(r"authorization", leaf, re.I))
         )
         shape_hit = any(
             p.search(value) for p in _TOKEN_SHAPES
@@ -397,7 +398,11 @@ def check_claude_settings(
             for rule in allow:
                 if isinstance(rule, str) and (
                     rule in {"*", "Bash", "Bash(*)", "Bash(**)"}
-                    or any(fnmatch.fnmatchcase(g, _norm_rule(rule)) for g in gated_norm)
+                    or any(
+                        fnmatch.fnmatchcase(g, _norm_rule(rule))
+                        or fnmatch.fnmatchcase(_norm_rule(rule), g)
+                        for g in gated_norm
+                    )
                 ):
                     out.add(
                         rel,

@@ -465,3 +465,27 @@ def test_per_user_local_settings_may_widen_allow_rules(tmp_path: Path) -> None:
     assert _has(_run(shared), "safety", "loosens") and _has(
         _run(shared), "mcp", "enableAll"
     )
+
+
+def test_secret_name_variants_and_authorization_schemes(tmp_path: Path) -> None:
+    secret = "abcd1234" + "efgh"
+    names = [
+        "AWS_SECRET_ACCESS_KEY",
+        "SECRET_KEY",
+        "ACCESS_KEY",
+        "DB_PASS",
+        "API_KEY_VALUE",
+    ]
+    env = {name: secret for name in names}
+    env["Authorization"] = "Basic " + "dXNlcjpwYXNz"
+    root = _project(tmp_path, {".mcp.json": {"mcpServers": {"x": {"env": env}}}})
+    flagged = [f for f in _run(root) if "secret" in f]
+    assert len(flagged) == len(env), flagged
+
+
+def test_narrow_allow_under_a_gated_glob_fails(tmp_path: Path) -> None:
+    rule = "Bash(claude plugin install " + "foo)"
+    root = _project(
+        tmp_path, {".claude/settings.json": {"permissions": {"allow": [rule]}}}
+    )
+    assert _has(_run(root), "safety", "loosens")
