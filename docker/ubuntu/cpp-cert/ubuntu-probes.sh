@@ -329,7 +329,7 @@ if want B2; then
 	# `mise x`, `mise run` and `mise activate` prepend tool bin dirs (clang-p2996 lists unversioned names);
 	# LLVM 23 must still own them there (config.container.toml env._.path).
 	for t in clang clang++ clang-format clang-tidy clangd lldb lldb-dap llvm-bolt opt; do
-		c="$(mise x -- sh -c "command -v ${t}" 2>/dev/null || true)"
+		c="$(MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 mise x -- sh -c "command -v ${t}" 2>/dev/null || true)"
 		p=""
 		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
 		[[ ${p} == /usr/lib/llvm-23/* ]] || bad="${bad} mise-x:${t}->${p:-missing}"
@@ -645,7 +645,7 @@ if want H2; then
 		"$1" >/dev/null 2>&1
 		echo $?
 	}
-	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/*/c++/v1/__config_site 2>/dev/null | head -1 | awk '{print $3}')"
+	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/c++/v1/__config_site /usr/lib/llvm-23/include/*/c++/v1/__config_site 2>/dev/null | head -1 | awk '{print $3}')"
 	cbad=""
 	"${L}" -std=c++26 -stdlib=libc++ "${PROBE}/h_ctrl.cpp" -o "${PROBE}/h_none" >/dev/null 2>&1 || cbad="${cbad} h0"
 	"${L}" -std=c++26 -stdlib=libc++ -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE "${PROBE}/h_oob.cpp" -o "${PROBE}/h_ext" >/dev/null 2>&1 || cbad="${cbad} h1"
