@@ -775,6 +775,7 @@ hooks {
       // Live host staleness (plugins, marketplaces, skills). Warn-only and cached 6h: never blocks a commit.
       ["freshness-host"] {
         check = "python3 -I -B tasks/py/doctor_checks.py freshness --scope host --warn-only"
+        output_summary = "combined"
       }
     }
   }
@@ -799,6 +800,7 @@ hooks {
       }
       ["freshness-host"] {
         check = "python3 -I -B tasks/py/doctor_checks.py freshness --scope host --warn-only"
+        output_summary = "combined"
       }
     }
   }

@@ -6254,14 +6254,26 @@ def check_freshness(
             env={**os.environ, "MISE_AUTO_INSTALL": "0"},
         )
         data = json.loads(proc.stdout.strip().splitlines()[-1])
+        if proc.returncode not in (0, 1):
+            raise ValueError(
+                f"audit exited {proc.returncode}: {proc.stderr.strip()[:200]}"
+            )
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
-        return [f"freshness ({scope}): audit did not run: {exc}"], ""
+        msg = f"freshness ({scope}): audit did not run: {exc}"
+        return ([], f"WARN {msg}") if warn_only else ([msg], "")
     items = [i for i in data.get("items") or [] if isinstance(i, dict)]
-    fails = [_freshness_line(i) for i in items if i.get("severity") == "fail"]
+    # An item with status "error" and no severity is a probe that raised: never green.
+    fails = [
+        _freshness_line(i)
+        for i in items
+        if i.get("severity") == "fail"
+        or (i.get("status") == "error" and not i.get("severity"))
+    ]
     warns = [
         _freshness_line(i)
         for i in items
-        if i.get("severity") == "warn" or (i.get("severity") == "fail" and warn_only)
+        if i.get("severity") == "warn"
+        or (warn_only and (i.get("severity") == "fail" or i.get("status") == "error"))
     ]
     if warn_only:
         fails = []

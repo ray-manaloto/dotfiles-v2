@@ -126,6 +126,58 @@ class LookupCache:
             pass
 
 
+class SeenStore:
+    """First time each (item, newer version) pair was observed: a conservative age lower bound.
+
+    Used when upstream gives no reliable date for a version (curated catalogs, skills) or
+    when the newest touching commit may be a non-version edit.
+    """
+
+    def __init__(self, path: Path | None, now: datetime) -> None:
+        self.path = path
+        self._now = now
+        self._data: dict[str, str] = {}
+        self._dirty = False
+        if path is not None:
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._data = {str(k): str(v) for k, v in raw.items()}
+            except OSError, ValueError:
+                self._data = {}
+
+    def first_seen(self, key: str, version: str) -> datetime:
+        slot = f"{key}|{version}"
+        found = parse_ts(self._data.get(slot, ""))
+        if found is not None:
+            return found
+        self._data[slot] = self._now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._dirty = True
+        return self._now
+
+    def forget_missing(self, key_prefix: str, live: set[str]) -> None:
+        """Drop observations under *key_prefix* whose item is no longer behind."""
+        stale = [
+            k
+            for k in self._data
+            if k.startswith(f"{key_prefix}:") and k.split("|", 1)[0] not in live
+        ]
+        for k in stale:
+            del self._data[k]
+            self._dirty = True
+
+    def flush(self) -> None:
+        if self.path is None or not self._dirty:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._data), encoding="utf-8")
+            tmp.replace(self.path)
+        except OSError:
+            pass
+
+
 class Ctx:
     """Everything a probe needs; tests inject fakes for `gh_json`, `fetch_json` and `run`."""
 
@@ -139,7 +191,11 @@ class Ctx:
         gh_json: Callable[[str], Any] | None = None,
         fetch_json: Callable[[str], Any] | None = None,
         run: Runner = run_cmd,
+        seen: SeenStore | None = None,
+        pinned_marketplaces: frozenset[str] = frozenset(),
     ) -> None:
+        self.pinned_marketplaces = pinned_marketplaces
+        self.seen = seen
         self.policy = policy
         self.allow = allow
         self.now = now
@@ -211,6 +267,13 @@ def allowlist_problems(cfg: FreshnessConfig, today: date) -> list[tuple[str, str
         elif (entry.expires - entry.added).days > cap:
             problems.append(
                 (entry.id, f"expiry is more than {cap} days after it was added")
+            )
+        if entry.added > today:
+            problems.append(
+                (
+                    entry.id,
+                    f"allowlist entry starts in the future ({entry.added.isoformat()})",
+                )
             )
         if entry.expires < today:
             problems.append(
@@ -303,13 +366,25 @@ def judge_behind(
     installed: str,
     latest: str,
     newer_since: datetime | None,
+    token: str | None = None,
 ) -> Verdict:
     """Grade an item known to be behind: thresholds, major cap, then the allowlist."""
-    days = whole_days(newer_since, ctx.now)
+    observed = (
+        ctx.seen.first_seen(key, token or latest) if ctx.seen is not None else None
+    )
+    anchor = newer_since
+    if observed is not None and (anchor is None or observed < anchor):
+        anchor = observed
+    days = whole_days(anchor, ctx.now)
     sev = grade_age(days, ctx.policy.warn_days, ctx.policy.fail_days)
     major = is_major_bump(installed, latest)
     notes: list[str] = []
-    if days is None:
+    if newer_since is None and observed is not None:
+        # No upstream date: the first observation is only a lower bound, so never go green.
+        if sev is FreshnessSeverity.OK:
+            sev = FreshnessSeverity.WARN
+        notes.append(f"upstream date unknown; first seen {days}d ago")
+    elif days is None:
         notes.append("age of the newer release unknown")
     else:
         notes.append(f"newer release is {days}d old")
@@ -439,6 +514,16 @@ def make_fetch_json(cache: LookupCache | None) -> Callable[[str], Any]:
     return fetch_json
 
 
+def pinned_codex_marketplaces(repo_root: Path) -> frozenset[str]:
+    """Hook-bearing Codex marketplaces pinned by policy (assets/codex/marketplaces.json)."""
+    path = repo_root / "unix/home/.config/mise/assets/codex/marketplaces.json"
+    try:
+        names = json.loads(path.read_text(encoding="utf-8"))["pinned"]["names"]
+    except OSError, ValueError, KeyError, TypeError:
+        return frozenset()
+    return frozenset(str(n) for n in names) if isinstance(names, list) else frozenset()
+
+
 def build_ctx(
     repo_root: Path,
     *,
@@ -458,6 +543,7 @@ def build_ctx(
         time.time,
     )
     ctx = Ctx(
+        pinned_marketplaces=pinned_codex_marketplaces(repo_root),
         policy=cfg.policy,
         allow=active_allowlist(cfg, stamp.date()),
         now=stamp,
@@ -466,6 +552,12 @@ def build_ctx(
         gh_json=make_gh_json(run, cache),
         fetch_json=make_fetch_json(cache),
         run=run,
+        seen=SeenStore(
+            Path.home() / ".local" / "state" / "dotfiles-v2" / "freshness-seen.json"
+            if cache_dir is None
+            else cache_dir / "freshness-seen.json",
+            stamp,
+        ),
     )
     return ctx, cache
 

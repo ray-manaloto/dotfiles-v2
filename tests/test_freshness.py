@@ -747,3 +747,187 @@ def test_run_cmd_drops_repo_selecting_git_env(
     monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "idx"))
     proc = freshness.run_cmd(["env"])
     assert "GIT_DIR=" not in proc.stdout and "GIT_INDEX_FILE=" not in proc.stdout
+
+
+def test_allowlist_entry_starting_in_the_future_is_invalid() -> None:
+    future = allow_entry("f", added=date(2026, 12, 20), expires=date(2027, 1, 10))
+    problems = freshness.allowlist_problems(_config([future]), date(2026, 12, 2))
+    assert any("starts in the future" in msg for _, msg in problems)
+    assert freshness.active_allowlist(_config([future]), date(2026, 12, 2)) == {}
+
+
+def test_first_seen_store_ages_items_without_an_upstream_date(tmp_path: Path) -> None:
+    path = tmp_path / "seen.json"
+    first = freshness.SeenStore(path, NOW - timedelta(days=20))
+    ctx = make_ctx(tmp_path)
+    ctx.now = NOW - timedelta(days=20)
+    ctx.seen = first
+    young = freshness.judge_behind(
+        ctx, "agy-plugin:x", installed="1.0.0", latest="1.1.0", newer_since=None
+    )
+    assert young.severity is SEV.WARN  # unknown upstream date never goes green
+    first.flush()
+    later = make_ctx(tmp_path)
+    later.seen = freshness.SeenStore(path, NOW)
+    aged = freshness.judge_behind(
+        later, "agy-plugin:x", installed="1.0.0", latest="1.1.0", newer_since=None
+    )
+    assert aged.severity is SEV.FAIL and aged.behind_days == 20
+    # A newer version restarts the clock.
+    fresh = freshness.judge_behind(
+        later, "agy-plugin:x", installed="1.0.0", latest="1.2.0", newer_since=None
+    )
+    assert fresh.behind_days == 0
+
+
+def test_first_seen_never_makes_a_dated_release_look_younger(tmp_path: Path) -> None:
+    ctx = make_ctx(tmp_path)
+    ctx.seen = freshness.SeenStore(None, NOW)
+    v = freshness.judge_behind(
+        ctx,
+        "k",
+        installed="1.0.0",
+        latest="1.1.0",
+        newer_since=NOW - timedelta(days=30),
+    )
+    assert v.severity is SEV.FAIL and v.behind_days == 30
+
+
+def test_forget_missing_prunes_resolved_items() -> None:
+    store = freshness.SeenStore(None, NOW)
+    store.first_seen("skill-lock:a", "0")
+    store.first_seen("skill-lock:b", "0")
+    store.forget_missing("skill-lock", {"skill-lock:a"})
+    assert list(store._data) == ["skill-lock:a|0"]
+
+
+def test_pinned_codex_marketplace_caps_at_warn_and_points_at_the_pin(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "clone"
+    root.mkdir()
+    listing = {
+        "marketplaces": [
+            {
+                "name": "repowise",
+                "root": str(root),
+                "marketplaceSource": {
+                    "sourceType": "git",
+                    "source": "https://github.com/o/repowise.git",
+                },
+            }
+        ]
+    }
+
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["codex", "plugin", "marketplace"]:
+            return _cp(json.dumps(listing))
+        if "rev-parse" in argv:
+            return _cp("a" * 40)
+        return _cp("b" * 40 + "\tHEAD\n")
+
+    def gh(path: str) -> Any:
+        return {
+            "ahead_by": 9,
+            "commits": [{"commit": {"committer": {"date": iso(60)}}}],
+        }
+
+    ctx = make_ctx(tmp_path, gh, run=run)
+    ctx.pinned_marketplaces = frozenset({"repowise"})
+    (item,) = fs.audit_codex_marketplaces(ctx)
+    assert item.severity is SEV.WARN
+    assert "reviewer-plugins.json" in (item.fix_command or "")
+
+
+def test_codex_marketplace_compare_failure_names_the_github_route(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "clone"
+    root.mkdir()
+    listing = {
+        "marketplaces": [
+            {
+                "name": "m",
+                "root": str(root),
+                "marketplaceSource": {
+                    "sourceType": "git",
+                    "source": "https://github.com/o/m.git",
+                },
+            }
+        ]
+    }
+
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["codex", "plugin", "marketplace"]:
+            return _cp(json.dumps(listing))
+        if "rev-parse" in argv:
+            return _cp("a" * 40)
+        return _cp("b" * 40 + "\tHEAD\n")
+
+    gh = FakeGithub()
+    gh.failing.add("o/m")
+    (item,) = fs.audit_codex_marketplaces(make_ctx(tmp_path, gh, run=run))
+    assert item.severity is SEV.WARN
+    assert item.route == "gh:repos/o/m"
+
+
+def test_skill_lock_per_source_failure_is_reported_even_with_exit_zero(
+    tmp_path: Path,
+) -> None:
+    out = (
+        "Checking skills from source: a/b\nFailed to check skills from a/b: HTTP 403\n"
+    )
+
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        return _cp("[]") if argv[:2] == ["mise", "skills"] else _cp(out)
+
+    (item,) = fs.audit_skill_lock(make_ctx(tmp_path, run=run))
+    assert item.severity is SEV.WARN and item.route == "cmd:skills"
+
+
+def test_project_scope_fix_quotes_paths_with_spaces(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    write_claude_state(
+        home,
+        {
+            "p@mk": [
+                {"scope": "project", "version": "1", "projectPath": "/work/my proj"}
+            ]
+        },
+        {"mk": gh_source("o/mk")},
+    )
+    (item,) = fs.audit_claude_project_scope(make_ctx(home))
+    assert item.fix_command == (
+        "cd '/work/my proj' && claude plugin uninstall p@mk --scope project --keep-data"
+    )
+
+
+def test_catalog_only_version_prefers_the_upstream_catalog(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    write_claude_state(
+        home,
+        {"cat@mk": [{"scope": "user", "version": "1.0.0", "lastUpdated": iso(1)}]},
+        {"mk": gh_source("o/mk")},
+        {"mk": [{"name": "cat", "source": "./plugins/cat", "version": "1.0.0"}]},
+    )
+    gh = FakeGithub()
+    gh.manifests["o/mk:.claude-plugin/marketplace.json"] = json.dumps(
+        {"plugins": [{"name": "cat", "version": "1.4.0"}]}
+    )
+    # FakeGithub encodes {"name","version"} bodies; supply a raw catalog instead.
+    body = json.dumps({"plugins": [{"name": "cat", "version": "1.4.0"}]}).encode()
+    real = gh.__call__
+
+    def wrapped(path: str) -> Any:
+        if path.startswith("repos/o/mk/contents/.claude-plugin/marketplace.json"):
+            return {"encoding": "base64", "content": base64.b64encode(body).decode()}
+        return real(path)
+
+    gh.commits["o/mk:plugins/cat/.claude-plugin/plugin.json"] = ("c" * 40, 30)
+    gh.commits["o/mk:plugins/cat"] = ("c" * 40, 30)
+    (item,) = fs.audit_claude_plugins(make_ctx(home, wrapped))
+    assert item.latest_version == "1.4.0" and item.severity is SEV.FAIL
+
+
+def test_cli_repo_scope_fails_when_the_config_asset_is_missing(tmp_path: Path) -> None:
+    assert cli.main(["--repo", str(tmp_path), "--freshness-scope", "repo"]) == 1

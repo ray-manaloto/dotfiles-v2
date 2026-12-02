@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -98,6 +99,21 @@ class Upstream:
         self.since = since
 
 
+def _upstream_catalog_version(ctx: Ctx, repo: str, name: str) -> str | None:
+    """Version of *name* in the upstream marketplace catalog (None when unreadable or >1 MiB)."""
+    text = ctx.read_file(repo, ".claude-plugin/marketplace.json")
+    if not text:
+        return None
+    try:
+        rows = json.loads(text).get("plugins") or []
+    except ValueError, AttributeError:
+        return None
+    for row in rows:
+        if isinstance(row, dict) and row.get("name") == name and row.get("version"):
+            return str(row["version"])
+    return None
+
+
 def resolve_upstream(
     ctx: Ctx,
     repo: str,
@@ -106,13 +122,19 @@ def resolve_upstream(
     *,
     ref: str | None = None,
     catalog_version: str | None = None,
+    catalog_repo: str | None = None,
+    plugin_name: str | None = None,
 ) -> Upstream:
     """Upstream manifest version plus when it last changed, for one plugin directory."""
     base = directory.strip("./").strip("/")
     manifest = (
         f"{base}/{manifest_dir}/plugin.json" if base else f"{manifest_dir}/plugin.json"
     )
-    version = _manifest_version(ctx.read_file(repo, manifest, ref)) or catalog_version
+    version = _manifest_version(ctx.read_file(repo, manifest, ref))
+    if version is None and catalog_repo and plugin_name:
+        # Catalog-only version: the local clone may be the stale side, so ask upstream first.
+        version = _upstream_catalog_version(ctx, catalog_repo, plugin_name)
+    version = version or catalog_version
     touched = ctx.last_commit(repo, manifest if version else base, ref)
     if touched is None:
         return Upstream(repo, base, ref, version, None, None)
@@ -338,7 +360,13 @@ def _claude_upstream(ctx: Ctx, repo: str, entry: dict[str, Any]) -> Upstream:
     catalog_version = str(entry["version"]) if entry.get("version") else None
     if isinstance(source, str):
         return resolve_upstream(
-            ctx, repo, source, ".claude-plugin", catalog_version=catalog_version
+            ctx,
+            repo,
+            source,
+            ".claude-plugin",
+            catalog_version=catalog_version,
+            catalog_repo=repo,
+            plugin_name=str(entry.get("name") or ""),
         )
     if isinstance(source, dict):
         other = github_repo(source)
@@ -368,14 +396,11 @@ def audit_claude_project_scope(ctx: Ctx) -> list[AuditItem]:
             if scope not in {"project", "local"}:
                 continue
             where = str(e.get("projectPath") or "")
-            uninstall = f"claude plugin uninstall {pid} --scope {scope} --keep-data"
-            if where:
-                prefix = f"cd {where} && "
-                if not Path(where).is_dir():
-                    prefix = f"mkdir -p {where} && cd {where} && "
-                fix = prefix + uninstall
-            else:
-                fix = uninstall
+            uninstall = (
+                f"claude plugin uninstall {shlex.quote(pid)} "
+                f"--scope {scope} --keep-data"
+            )
+            fix = f"cd {shlex.quote(where)} && {uninstall}" if where else uninstall
             items.append(
                 make_item(
                     K.CLAUDE_PLUGIN_PROJECT,
@@ -506,6 +531,7 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
                     route=route,
                 )
             since = None
+            cmp_route = None
             note = "clone trails the remote default branch"
             if repo:
                 try:
@@ -516,7 +542,10 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
                     if commits:
                         since = parse_ts(commits[0]["commit"]["committer"]["date"])
                     note = f"{cmp_.get('ahead_by', '?')} commit(s) behind"
-                except RouteFailure, KeyError, TypeError, AttributeError:
+                except RouteFailure as exc:
+                    cmp_route = exc.route
+                    note += f"; compare lookup failed via {exc.route}"
+                except KeyError, TypeError, AttributeError:
                     pass
             verdict = judge_behind(
                 ctx,
@@ -524,19 +553,31 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
                 installed="0",
                 latest="0",
                 newer_since=since,
+                token=remote_sha,
             )
+            sev = verdict.severity
+            if name in ctx.pinned_marketplaces:
+                # Hook-bearing marketplace pinned on purpose: bump the pin, never unpin.
+                if sev is SEV.FAIL:
+                    sev = SEV.WARN
+                fix = (
+                    "bump the pinned commit for this marketplace in "
+                    "unix/home/.config/mise/assets/reviewer-plugins.json (Renovate), "
+                    "then re-sync"
+                )
+                note += "; pinned marketplace (hook approvals)"
             return make_item(
                 K.CODEX_MARKETPLACE,
                 name,
                 fp,
                 status=S.OUTDATED,
-                severity=verdict.severity,
+                severity=sev,
                 current=local_sha[:12],
                 latest=remote_sha[:12],
                 note=f"{note}; {verdict.note}",
                 fix=fix,
                 behind_days=verdict.behind_days,
-                route=route,
+                route=cmp_route or route,
                 release_url=f"https://github.com/{repo}" if repo else None,
             )
         except RouteFailure as exc:
@@ -780,10 +821,37 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
             raise RouteFailure("cmd:skills", (proc.stderr or text).strip()[:200])
     except RouteFailure as exc:
         return [*items, failure_item(K.SKILL_LOCK, "skills check -g", fp, exc)]
+    failed = [
+        ln.strip()
+        for ln in text.splitlines() + (proc.stderr or "").splitlines()
+        if re.search(r"failed to check", ln, re.IGNORECASE)
+    ]
+    for ln in failed:
+        items.append(
+            failure_item(
+                K.SKILL_LOCK,
+                "skills check -g",
+                fp,
+                RouteFailure("cmd:skills", ln[:200]),
+            )
+        )
+    if proc.returncode != 0 and not failed and "has an update" not in text:
+        items.append(
+            failure_item(
+                K.SKILL_LOCK,
+                "skills check -g",
+                fp,
+                RouteFailure(
+                    "cmd:skills", f"exit {proc.returncode} after partial output"
+                ),
+            )
+        )
+    live: set[str] = set()
     for line in text.splitlines():
         m = re.match(r"\s*↑\s+(\S+)\s+has an update", line)
         if not m:
             continue
+        live.add(f"{K.SKILL_LOCK.value}:{m.group(1)}")
         verdict = judge_behind(
             ctx,
             f"{K.SKILL_LOCK.value}:{m.group(1)}",
@@ -803,6 +871,8 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
                 route="cmd:skills",
             )
         )
+    if ctx.seen is not None and not failed:
+        ctx.seen.forget_missing(K.SKILL_LOCK.value, live)
     return items
 
 

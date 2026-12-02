@@ -603,7 +603,7 @@ description = "Plugins, marketplaces and skills are not stale (offline repo scop
 timeout = "200s"
 depends = "py-deps-fresh"
 run = "python3 -I -B tasks/py/doctor_checks.py freshness"
-hint = "Each finding prints its fix command. Thresholds and the allowlist live in unix/home/.config/mise/assets/freshness.json (schemas/freshness_config.schema.json). Run `mise run deps:audit --source claude-plugin` (or another freshness kind) for one class. Docs: docs/plugin-updates.md."
+hint = "mise doctor hides check output. Run `mise run deps:audit --freshness-scope host` (or `--freshness-scope repo`) to list every stale item with its exact fix command. Thresholds and the allowlist live in unix/home/.config/mise/assets/freshness.json (schemas/freshness_config.schema.json). Docs: docs/plugin-updates.md."
 
 [doctor.checks.foreign-agent-hooks]
 description = "No foreign agent hooks (Orca markers) in Claude, Codex, agy, or opencode configs"
