@@ -212,3 +212,29 @@ file it should reject. To compare policy before and after a change, run the look
 with `RENOVATE_LOG_FILE` set and feed the `Resolved shallow` config and the
 `packageFiles with updates` updates through Renovate's own `applyPackageRules`, as the
 preset's `test/assert-lookup.mjs` does.
+
+## Relock workflow for Renovate branches
+
+Mend-hosted Renovate cannot run `postUpgradeTasks`, and its `mise lock` runs without
+`uv`, so a bumped mise `pypi:` tool lands without its uv dependency graph
+(renovatebot/renovate#47884). `.github/workflows/renovate-relock.yml` closes that gap
+until the upstream fix ships:
+
+- It runs on a `push` to `renovate/**` only when the sender is `renovate[bot]` (id
+  `29139614`), and skips a head commit already authored by `github-actions[bot]`, so its
+  own push cannot re-enter it.
+- Job `relock` has no secrets: it installs the pinned `uv`, runs the isolated
+  `mise lock --global` that the `mise-lock-fresh` doctor check also runs, requires
+  `mise lock --check --global` to pass, and uploads a patch of `mise.lock` and `locks/`.
+- Job `publish` (environment `renovate-relock`) accepts the patch only when every path is
+  `mise.lock` or a `locks/<tool>/<version>/<file>` sidecar and the branch tip is still the
+  relocked commit. It commits as `github-actions[bot]` and pushes. `gitIgnoredAuthors` in
+  `renovate.json5` lists that author so Renovate keeps updating the branch.
+- Push token: set the environment variable `RENOVATE_RELOCK_APP_CLIENT_ID` and the
+  environment secret `RENOVATE_RELOCK_APP_PRIVATE_KEY` (a GitHub App with only
+  `contents: write` on this repository) in the `renovate-relock` environment, with
+  deployment branches limited to `renovate/**`. The push then starts the `pull_request`
+  checks. Without them the job pushes with `GITHUB_TOKEN`, which starts no workflow, and
+  dispatches `ci.yml` for the new commit instead.
+- Remove the workflow, the environment and the `gitIgnoredAuthors` entry once
+  renovatebot/renovate#47884 ships.

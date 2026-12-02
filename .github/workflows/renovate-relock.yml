@@ -1,0 +1,251 @@
+# Relock Renovate branches that bump mise tools (stopgap until renovatebot/renovate#47884 ships).
+#
+# Renovate's hosted `mise lock` runs without uv, so a bumped `pypi:` tool lands without its uv dependency graph and
+# every check fails with `pypi:<tool> has no uv dependency graph; run mise lock` (renovatebot/renovate#47884). The
+# Mend-hosted app cannot run postUpgradeTasks, so the relock has to run here. This follows the pattern of
+# jdx/renovate-config's reusable mise-lock.yml (push to renovate/** gated on the renovate[bot] sender id), which is not
+# called directly because it assumes a root mise.toml, `.mise/locks` sidecars and no uv, while this repo keeps the
+# global config in unix/home/.config/mise (`mise lock --global`, `locks/` sidecars) and needs uv on PATH.
+#
+# Two jobs, so branch code never runs next to a credential:
+#   relock   (contents: read, no secrets) installs uv, runs the isolated `mise lock --global` that the doctor check
+#            mise-lock-fresh also runs, and uploads a patch of the lock files only.
+#   publish  (environment renovate-relock) re-checks that the branch tip is still the commit that was relocked, accepts
+#            the patch only if it touches mise.lock and the locks/ sidecars, commits it as github-actions[bot] (an author
+#            listed in gitIgnoredAuthors in renovate.json5, so Renovate keeps managing the branch) and pushes it. It runs
+#            no code from the branch.
+#
+# Push token: the GitHub App in the renovate-relock environment (variable RENOVATE_RELOCK_APP_CLIENT_ID and secret
+# RENOVATE_RELOCK_APP_PRIVATE_KEY, contents: write only) so the push starts the pull_request checks. Without the App the
+# job falls back to GITHUB_TOKEN, which starts no workflow, and dispatches ci.yml on the branch for the new commit, the
+# same fallback openai-pr-autofix.yml uses.
+#
+# Loop safety: the job runs only for pushes whose sender is renovate[bot] (immutable id), never for our own push, and it
+# also skips a head commit already authored by the relock identity.
+#
+# Remove this workflow, the renovate-relock environment and the gitIgnoredAuthors entry when renovatebot/renovate#47884
+# ships.
+name: renovate-relock
+
+on:
+  push:
+    branches:
+      - renovate/**
+
+permissions: {}
+
+concurrency:
+  group: renovate-relock-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  relock:
+    name: Relock mise.lock and sidecars
+    # 29139614 is the id of renovate[bot]; the id cannot be spoofed the way a login can.
+    if: ${{ github.event.sender.id == 29139614 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.relock.outputs.changed }}
+    steps:
+      - name: Checkout the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Skip a commit authored by the relock identity
+        id: guard
+        run: |
+          # metadata-gate: ok loop-safety only; the authenticated gate is the renovate[bot] sender id on the job
+          author="$(git log -1 --format=%ae)"
+          if [[ "${author}" == '41898282+github-actions[bot]@users.noreply.github.com' ]]; then
+            echo 'The head commit is already a relock commit; nothing to do.'
+            echo 'skip=true' >> "${GITHUB_OUTPUT}"
+          else
+            echo 'skip=false' >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Read the uv pin
+        id: uv
+        if: ${{ steps.guard.outputs.skip == 'false' }}
+        run: |
+          version="$(sed -n 's/^uv = "\([0-9][0-9.]*\)".*/\1/p' unix/home/.config/mise/config.toml | head -n 1)"
+          if [[ -z "${version}" ]]; then
+            echo '::error::no uv pin found in unix/home/.config/mise/config.toml'
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      # mise lock records a pypi tool's uv dependency graph only when uv (>= 0.12.10) is on PATH; without it the
+      # graph is skipped with a warning and exit 0. `mise install --locked` cannot provide uv here, because the
+      # branch's lock is the stale one.
+      - name: Install uv
+        if: ${{ steps.guard.outputs.skip == 'false' }}
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+        with:
+          version: ${{ steps.uv.outputs.version }}
+          enable-cache: false
+
+      - name: Set up mise
+        if: ${{ steps.guard.outputs.skip == 'false' }}
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78  # v5.3.0
+        with:
+          version: 2026.12.0
+          cache: false
+          install: false
+
+      - name: Run the isolated relock
+        id: relock
+        if: ${{ steps.guard.outputs.skip == 'false' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cfg="${GITHUB_WORKSPACE}/unix/home/.config/mise"
+          scratch="$(mktemp -d)"
+          mkdir -p "${scratch}"/{home,data,cache,state}
+          uv --version
+          # Same environment the mise-lock-fresh doctor check uses: empty HOME and data dirs, nothing installed.
+          env \
+            HOME="${scratch}/home" \
+            XDG_CONFIG_HOME="${scratch}/home/.config" \
+            XDG_DATA_HOME="${scratch}/home/.local/share" \
+            XDG_CACHE_HOME="${scratch}/home/.cache" \
+            XDG_STATE_HOME="${scratch}/home/.local/state" \
+            MISE_DATA_DIR="${scratch}/data" \
+            MISE_CACHE_DIR="${scratch}/cache" \
+            MISE_STATE_DIR="${scratch}/state" \
+            MISE_CONFIG_DIR="${cfg}" \
+            MISE_GLOBAL_CONFIG_FILE="${cfg}/config.toml" \
+            MISE_TRUSTED_CONFIG_PATHS="${cfg}" \
+            MISE_YES=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 \
+            mise -C "${cfg}" lock --global
+          # The relocked tree must pass the same offline check CI runs, or nothing is pushed.
+          env MISE_CONFIG_DIR="${cfg}" MISE_TRUSTED_CONFIG_PATHS="${cfg}" MISE_OFFLINE=1 \
+            mise -C "${cfg}" lock --check --global
+          git add -A -- unix/home/.config/mise/mise.lock unix/home/.config/mise/locks
+          if git diff --cached --quiet; then
+            echo 'The lock files are already consistent.'
+            echo 'changed=false' >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          git diff --cached --stat
+          git diff --cached --binary --no-renames > "${RUNNER_TEMP}/relock.patch"
+          echo 'changed=true' >> "${GITHUB_OUTPUT}"
+
+      - name: Upload the patch
+        if: ${{ steps.relock.outputs.changed == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: relock-patch
+          path: ${{ runner.temp }}/relock.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Commit and push the relocked files
+    needs: [relock]
+    if: ${{ needs.relock.outputs.changed == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: renovate-relock
+    permissions:
+      contents: write  # fallback push with GITHUB_TOKEN when the App is not configured
+      actions: write  # dispatch ci.yml for a fallback GITHUB_TOKEN push
+    env:
+      BRANCH: ${{ github.ref_name }}
+      HEAD_SHA: ${{ github.sha }}
+    steps:
+      - name: Download the patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: relock-patch
+          path: ${{ runner.temp }}/patch
+
+      - name: Check out the relocked commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Accept only lock files
+        env:
+          PATCH: ${{ runner.temp }}/patch/relock.patch
+        run: |
+          set -euo pipefail
+          if [[ "$(wc -c < "${PATCH}")" -gt 5000000 ]]; then
+            echo '::error::the relock patch is larger than 5 MB'
+            exit 1
+          fi
+          if grep -Eq '^(old mode|new mode|rename |copy |(new|deleted) file mode (120000|100755))' "${PATCH}"; then
+            echo '::error::the relock patch changes a mode, a symlink or a path name'
+            exit 1
+          fi
+          git apply --check "${PATCH}"
+          git apply --numstat "${PATCH}" | awk '{ print $3 }' > "${RUNNER_TEMP}/paths.txt"
+          test -s "${RUNNER_TEMP}/paths.txt"
+          if grep -Evq '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+)$' "${RUNNER_TEMP}/paths.txt"; then
+            echo '::error::the relock patch touches a path outside mise.lock and locks/:'
+            grep -Ev '^unix/home/\.config/mise/(mise\.lock|locks/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+/[A-Za-z0-9._~@+-]+)$' "${RUNNER_TEMP}/paths.txt"
+            exit 1
+          fi
+          cat "${RUNNER_TEMP}/paths.txt"
+
+      - name: Check App configuration
+        id: app-config
+        env:
+          APP_CLIENT_ID: ${{ vars.RENOVATE_RELOCK_APP_CLIENT_ID }}
+          APP_KEY: ${{ secrets.RENOVATE_RELOCK_APP_PRIVATE_KEY }}
+        run: |
+          if [[ -n "${APP_CLIENT_ID}" && -n "${APP_KEY}" ]]; then
+            echo 'present=yes' >> "${GITHUB_OUTPUT}"
+          elif [[ -n "${APP_CLIENT_ID}" || -n "${APP_KEY}" ]]; then
+            echo '::error::Configure both RENOVATE_RELOCK_APP_CLIENT_ID and RENOVATE_RELOCK_APP_PRIVATE_KEY.'
+            exit 1
+          else
+            echo '::notice::No relock App configured; pushing with GITHUB_TOKEN and dispatching CI.'
+          fi
+
+      - name: Mint a repository-scoped push token
+        id: app-token
+        if: ${{ steps.app-config.outputs.present == 'yes' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.RENOVATE_RELOCK_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_RELOCK_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Commit and push if the branch has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          PATCH: ${{ runner.temp }}/patch/relock.patch
+        run: |
+          set -euo pipefail
+          tip="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" --jq .object.sha)"
+          if [[ "${tip}" != "${HEAD_SHA}" ]]; then
+            echo "::notice::${BRANCH} moved to ${tip}; the run for that push relocks it, so this one stops."
+            exit 0
+          fi
+          git -c core.hooksPath=/dev/null apply --index "${PATCH}"
+          git -c core.hooksPath=/dev/null \
+            -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m 'chore(deps): relock mise.lock and sidecars' -m "Relock-Of: ${HEAD_SHA}"
+          sha="$(git rev-parse HEAD)"
+          url="https://github.com/${GITHUB_REPOSITORY}.git"
+          GH_TOKEN="${APP_TOKEN:-${GH_TOKEN}}" git -c core.hooksPath=/dev/null -c credential.helper= \
+            -c 'credential.helper=!gh auth git-credential' \
+            push --force-with-lease="refs/heads/${BRANCH}:${HEAD_SHA}" "${url}" "HEAD:refs/heads/${BRANCH}"
+          echo "Pushed ${sha} to ${BRANCH}."
+          if [[ -z "${APP_TOKEN}" ]]; then
+            # A GITHUB_TOKEN push starts no workflow; run CI for the new commit explicitly.
+            gh workflow run ci.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}" -f "expected_sha=${sha}"
+          fi
