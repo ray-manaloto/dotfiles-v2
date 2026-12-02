@@ -3,10 +3,11 @@
 # `check` runs `mise run deps:apt-pin --check` and fails when a pinned version is no longer installable from the
 # index or snapshot that serves it, or when APT::Snapshot is older than APT_SNAPSHOT_MAX_AGE_DAYS (default 14): a
 # snapshot pin freezes Ubuntu security fixes until the date moves, so a stale snapshot must never pass silently.
-# `bump` runs `mise run deps:apt-pin --group <group>` once per group (llvm: the apt.llvm.org pins; ubuntu: the
-# Ubuntu archive pins and the APT::Snapshot date in assets/container/apt-snapshot.conf, which move together), so a
-# red Ubuntu bump never holds an LLVM bump back. A group with changes gets one pull request from its own branch,
-# apt-bump/<group>, opened as a GitHub App: a GITHUB_TOKEN pull request would start no required checks.
+# `bump` runs `mise run deps:apt-pin --group <group>` once per group (ubuntu: the Ubuntu archive pins and the
+# APT::Snapshot date in assets/container/apt-snapshot.conf, which move together). LLVM 23 is no longer an apt group:
+# it is the checksum-pinned release tarball in the Dockerfile `llvm-tarball` stage, which never expires. A group with
+# changes gets one pull request from its own branch, apt-bump/<group>, opened as a GitHub App: a GITHUB_TOKEN pull
+# request would start no required checks.
 # Nothing here merges the pull request; it ships through the normal review path.
 #
 # The App credential lives only in the `apt-bump` environment, whose deployment branches are `main` alone, so no
@@ -90,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [llvm, ubuntu]
+        group: [ubuntu]
     env:
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}

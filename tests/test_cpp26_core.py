@@ -69,15 +69,63 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "unix/home/.config/mise/config.container-cpp.toml",
-            '"apt:clang-23" = "',
-            '"apt:clang-23" = "latest" # was "',
-            "'apt:clang-23' must use plain exact string version pin",
+            '"apt:make" = "',
+            '"apt:clang-23" = "1:23.1.7-1"\n"apt:make" = "',
+            "must not install apt LLVM package 'apt:clang-23'",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            '"apt:make" = "',
+            '"apt:make:amd64" = { os = "linux/x64" }\n"apt:make" = "',
+            "'apt:make:amd64' must use plain exact string version pin (got None)",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            '"apt:make" = "',
+            '"apt:libc++-dev" = "1:23.1.7-1"\n"apt:make" = "',
+            "must not install apt LLVM package 'apt:libc++-dev'",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            '"apt:make" = "',
+            '"apt:python3-lldb" = "1:23.1.7-1"\n"apt:make" = "',
+            "must not install apt LLVM package 'apt:python3-lldb'",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            "[bootstrap.packages]\n",
+            '[bootstrap.apt.sources.llvm]\nuris = "https://apt.llvm.org/resolute/"\n\n[bootstrap.packages]\n',
+            "must not add an apt.llvm.org source",
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "sed -i 's|http://HTTPS///|https://|g' /etc/apt/sources.list.d/mise-llvm.sources",
+            "AS llvm-tarball",
+            "AS llvm-other",
+            "Dockerfile missing 'AS llvm-tarball'",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            "RUN ldconfig",
+            "RUN true",
+            "Dockerfile missing 'RUN ldconfig'",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            "unresolved shared libraries in the LLVM tarball:",
+            "resolved-ok",
+            "Dockerfile missing 'unresolved shared libraries in the LLVM tarball:'",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            "sha256sum -c -",
             "true",
-            "Dockerfile missing",
+            "Dockerfile missing 'sha256sum -c -'",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            "ARG LLVM_SHA256_ARM64=c857d14fc85529a275f37299592886b6e15054200c33694527a07f34fc216260",
+            "ARG LLVM_SHA256_ARM64=deadbeef",
+            "LLVM_SHA256_ARM64 must be a 64-hex sha256",
         ),
         (
             "docker/ubuntu/Dockerfile",
@@ -132,6 +180,29 @@ def test_check_cpp26_core_fails_closed_on_regressions(
     target.write_text(txt.replace(old, new), encoding="utf-8")
     errs = doc.check_cpp26_core(root)
     assert any(expected_fragment in err for err in errs), errs
+
+
+def test_check_cpp26_core_accepts_arch_table_pin_and_rejects_bad_table(
+    tmp_path: Path,
+) -> None:
+    doc = _load_doctor_checks()
+    root = _seed_cpp26_tree(tmp_path)
+    target = root / "unix/home/.config/mise/config.container-cpp.toml"
+    txt = target.read_text(encoding="utf-8")
+    good = '"apt:make" = "4.4.1-3"\n"apt:make:amd64" = { version = "4.4.1-3", os = "linux/x64" }'
+    assert '"apt:make" = "4.4.1-3"' in txt
+    target.write_text(txt.replace('"apt:make" = "4.4.1-3"', good), encoding="utf-8")
+    assert not [e for e in doc.check_cpp26_core(root) if "apt:make" in e]
+    for bad in ('{ version = "1.0-", os = "linux/x64" }', "{}"):
+        target.write_text(
+            txt.replace(
+                '"apt:make" = "4.4.1-3"',
+                '"apt:make" = "4.4.1-3"\n"apt:make:amd64" = ' + bad,
+            ),
+            encoding="utf-8",
+        )
+        errs = doc.check_cpp26_core(root)
+        assert any("'apt:make:amd64' must use plain exact" in e for e in errs), errs
 
 
 def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) -> None:
@@ -529,25 +600,16 @@ def test_cpp_cert_cleans_up_container_and_volume_on_set_e_failure(
     ), lines
 
 
-def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
+def test_renovate_deb_manager_covers_all_container_cpp_pins() -> None:
     renovate_txt = (REPO_ROOT / ".github" / "renovate.json5").read_text(
         encoding="utf-8"
     )
     cpp_toml = (
         REPO_ROOT / "unix" / "home" / ".config" / "mise" / "config.container-cpp.toml"
     ).read_text(encoding="utf-8")
-    assert (
-        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=amd64"
-        in renovate_txt
-    )
-    assert (
-        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=arm64"
-        in renovate_txt
-    )
-    assert 'groupName: "llvm-23"' in renovate_txt
-    assert 'matchRegistryUrls: ["https://apt.llvm.org/**"]' in renovate_txt
-    assert "groupSingleUpdates: true" in renovate_txt
-    assert "separateMajorMinor: false" in renovate_txt
+    # LLVM 23 now comes from the checksum-pinned release tarball: no apt.llvm.org manager remains.
+    assert "apt.llvm.org" not in renovate_txt
+    assert "llvm-23" not in renovate_txt
 
     assert r'(?:^|\\n)[ \\t]*"apt:(?<depName>[^"]+)"' in renovate_txt
     assert (
@@ -575,37 +637,7 @@ def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
     assert extracted == expected
     assert all(ver != "latest" for ver in extracted.values()), extracted
 
-    llvm_pkg_re = re.compile(
-        r"^(clang|clangd|clang-format|clang-tidy|libclang|libc\+\+|libc\+\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)"
-    )
-    assert (
-        renovate_txt.count(
-            r"/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)/"
-        )
-        >= 2
-    )
-    assert "llvm-toolchain-resolute-23" in renovate_txt
-
-    llvm_pins = [
-        k.removeprefix("apt:").split(":", 1)[0]
-        for k in extracted
-        if "-23" in k
-        or k.removeprefix("apt:").startswith(
-            (
-                "clang",
-                "llvm",
-                "lld",
-                "lldb",
-                "bolt",
-                "libc++",
-                "libfuzzer",
-                "libomp",
-                "python3-lldb",
-            )
-        )
-    ]
-    assert llvm_pins
-    assert all(llvm_pkg_re.match(name) for name in llvm_pins), llvm_pins
+    assert not [k for k in extracted if "-23" in k], extracted
 
 
 @pytest.mark.parametrize(
@@ -614,11 +646,7 @@ def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
         ('bootstrap = "invalid"\n', "missing or invalid [bootstrap] table"),
         (
             "[bootstrap]\napt = []\npackages = []\n",
-            "missing [bootstrap.apt.sources.llvm]",
-        ),
-        (
-            '[bootstrap.apt.sources]\nllvm = "bad"\n[bootstrap.packages]\nclang-23 = "1:23.1.7~1"\n',
-            "missing [bootstrap.apt.sources.llvm]",
+            "missing [bootstrap.packages]",
         ),
     ],
 )
@@ -644,7 +672,7 @@ def test_check_cpp26_core_handles_malformed_bootstrap_shape(
         "1:23.1.7-",
     ],
 )
-def test_check_cpp26_core_rejects_non_exact_llvm_pin(
+def test_check_cpp26_core_rejects_non_exact_pin(
     tmp_path: Path,
     bad_pin: str,
 ) -> None:
@@ -652,17 +680,15 @@ def test_check_cpp26_core_rejects_non_exact_llvm_pin(
     root = _seed_cpp26_tree(tmp_path)
     cpp_toml = root / "unix" / "home" / ".config" / "mise" / "config.container-cpp.toml"
     txt = cpp_toml.read_text(encoding="utf-8")
-    m = re.search(r'"apt:clang-23"\s*=\s*"([^"]+)"', txt)
+    m = re.search(r'"apt:make"\s*=\s*"([^"]+)"', txt)
     assert m is not None
     cpp_toml.write_text(
-        txt.replace(
-            f'"apt:clang-23" = "{m.group(1)}"', f'"apt:clang-23" = "{bad_pin}"'
-        ),
+        txt.replace(f'"apt:make" = "{m.group(1)}"', f'"apt:make" = "{bad_pin}"'),
         encoding="utf-8",
     )
     errs = doc.check_cpp26_core(root)
     assert any(
-        "'apt:clang-23' must use plain exact string version pin" in err for err in errs
+        "'apt:make' must use plain exact string version pin" in err for err in errs
     ), errs
 
 
@@ -681,7 +707,7 @@ def test_ubuntu_probes_missing_flag_value_fails_fast(flag: str) -> None:
     assert "requires a value" in proc.stderr
 
 
-def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
+def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_provenance(
     tmp_path: Path,
 ) -> None:
     probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
@@ -701,30 +727,15 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
         p = fake_bin / name
         p.write_text(body, encoding="utf-8")
         p.chmod(0o755)
-    bad_llvm_src = tmp_path / "mise-llvm-bad.sources"
+    sha = "a" * 64
+    bad_llvm_src = tmp_path / "llvm-bad.provenance"
     bad_llvm_src.write_text(
-        "\n".join(
-            [
-                "URIs: https://apt.llvm.org/resolute/",
-                "Suites: llvm-toolchain-stonking-23",
-                "Components: main",
-                "Signed-By: invalid",
-                "",
-            ]
-        ),
+        f"version=23.1.7\nasset=LLVM-23.1.7-Linux-ARM64.tar.zst\nsha256={sha}\n",
         encoding="utf-8",
-    )
-    good_llvm_src = tmp_path / "mise-llvm-good.sources"
+    )  # ARM64 asset on an x86_64 container
+    good_llvm_src = tmp_path / "llvm-good.provenance"
     good_llvm_src.write_text(
-        "\n".join(
-            [
-                "URIs: https://apt.llvm.org/resolute/",
-                "Suites: llvm-toolchain-resolute-23",
-                "Components: main",
-                "Signed-By: invalid",
-                "",
-            ]
-        ),
+        f"version=23.1.7\nasset=LLVM-23.1.7-Linux-X64.tar.zst\nsha256={sha}\n",
         encoding="utf-8",
     )
     base_env = {
@@ -746,7 +757,7 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
         env={
             **base_env,
             "HOST_ARCH": "aarch64",
-            "LLVM_SOURCES_FILE": str(bad_llvm_src),
+            "LLVM_PROVENANCE_FILE": str(bad_llvm_src),
         },
         capture_output=True,
         text=True,
@@ -756,7 +767,7 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
     assert proc_bad.returncode == 1
     assert proc_bad.stderr == "", proc_bad.stderr
     assert "A3    FAIL" in proc_bad.stdout, proc_bad.stdout
-    assert "A7    FAIL mise-llvm.sources (no)" in proc_bad.stdout, proc_bad.stdout
+    assert "A7    FAIL llvm tarball provenance" in proc_bad.stdout, proc_bad.stdout
 
     proc_good = subprocess.run(
         [
@@ -771,7 +782,7 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
         env={
             **base_env,
             "HOST_ARCH": "x86_64",
-            "LLVM_SOURCES_FILE": str(good_llvm_src),
+            "LLVM_PROVENANCE_FILE": str(good_llvm_src),
         },
         capture_output=True,
         text=True,
@@ -784,7 +795,10 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
         in proc_good.stdout
     ), proc_good.stdout
     assert "(non-privileged)" not in probes_sh.read_text(encoding="utf-8")
-    assert "A7    FAIL mise-llvm.sources (yes)" in proc_good.stdout, proc_good.stdout
+    assert (
+        f"A7    PASS LLVM 23.1.7 release tarball LLVM-23.1.7-Linux-X64.tar.zst sha256 {sha}"
+        in proc_good.stdout
+    ), proc_good.stdout
 
 
 def _write_cert_docker_stub(
@@ -1562,87 +1576,15 @@ def test_dap_probe_reports_launch_rejection_immediately(tmp_path: Path) -> None:
     assert "FAIL: RuntimeError: launch: launch denied" in proc.stdout
 
 
-def test_ubuntu_probes_a7_rejects_extra_pgp_primary_key_and_json_lf_only(
+def test_ubuntu_probes_json_out_is_lf_only(
     tmp_path: Path,
 ) -> None:
-    import base64
-    import hashlib
-
     probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
     probes_txt = probes_sh.read_text(encoding="utf-8")
     assert 'json.dumps([{"directory": sys.argv[1]' in probes_txt
     assert 'newline="\\n"' in probes_txt
     assert ".splitlines()" not in probes_txt
-
-    # Extract the inline OpenPGP fingerprint parser from A7 so both positive and
-    # multi-key negative cases exercise the exact production logic.
-    match = re.search(
-        r'python3 -I -B - "\$\{f\}" <<\'PY\' 2>/dev/null\n(.*?)\nPY\n',
-        probes_txt,
-        flags=re.DOTALL,
-    )
-    assert match is not None
-    parser_py = match.group(1)
-
-    def _pkt(ptag: int, body: bytes) -> bytes:
-        hdr = bytes([0xC0 | ptag, len(body)])
-        return hdr + body
-
-    k1_body = b"\x04\x00\x00\x00\x01\x01" + b"\xaa" * 16
-    k2_body = b"\x04\x00\x00\x00\x02\x01" + b"\xbb" * 16
-    subkey_body = b"\x04\x00\x00\x00\x03\x01" + b"\xcc" * 16
-    expected_fingerprint = (
-        hashlib.sha1(b"\x99" + len(k1_body).to_bytes(2, "big") + k1_body)
-        .hexdigest()
-        .upper()
-    )
-
-    def _write_sources(path: Path, armors: list[bytes]) -> None:
-        blocks: list[str] = []
-        for raw in armors:
-            b64 = base64.b64encode(raw).decode("ascii")
-            blocks.append("-----BEGIN PGP PUBLIC KEY BLOCK-----")
-            blocks.append(".")
-            blocks.append(b64)
-            blocks.append("-----END PGP PUBLIC KEY BLOCK-----")
-        indented = "\n ".join(blocks)
-        path.write_text(
-            f"Types: deb\nURIs: https://apt.llvm.org/resolute/\nSuites: llvm-toolchain-resolute-23\nComponents: main\nSigned-By: {indented}\n",
-            encoding="utf-8",
-        )
-
-    src_one = tmp_path / "one.sources"
-    _write_sources(src_one, [_pkt(6, k1_body) + _pkt(14, subkey_body)])
-    res_one = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", parser_py, str(src_one)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res_one.returncode == 0, res_one.stderr
-    assert res_one.stdout.strip() == expected_fingerprint
-
-    src_two_pkts = tmp_path / "two-pkts.sources"
-    _write_sources(src_two_pkts, [_pkt(6, k1_body) + _pkt(6, k2_body)])
-    res_two_pkts = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", parser_py, str(src_two_pkts)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res_two_pkts.returncode != 0
-    assert res_two_pkts.stdout.strip() == ""
-
-    src_two_blocks = tmp_path / "two-blocks.sources"
-    _write_sources(src_two_blocks, [_pkt(6, k1_body), _pkt(6, k2_body)])
-    res_two_blocks = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", parser_py, str(src_two_blocks)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res_two_blocks.returncode != 0
-    assert res_two_blocks.stdout.strip() == ""
+    assert "apt.llvm.org" not in probes_txt
 
     # U+2028 inside check evidence must not be split into a partial record by --json-out.
     probes_dir = tmp_path / "probes"
@@ -2516,6 +2458,78 @@ def test_apt_snapshot_age_warns_only_past_seven_days(tmp_path: Path) -> None:
     )
     path.write_text('APT::Snapshot "20261125T000000Z";\n', encoding="utf-8")
     assert "in the future" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]
+
+
+def _llvm_ldd_guard_script(root: Path) -> str:
+    """Return the Dockerfile's LLVM ldd guard RUN body, retargeted at a scratch root."""
+    text = (REPO_ROOT / "docker" / "ubuntu" / "Dockerfile").read_text(encoding="utf-8")
+    marker = "# Verify every dynamic ELF binary and shared library"
+    start = text.index(marker)
+    run = text.index("RUN ", start)
+    end = text.index("\n\n", run)
+    body = text[run + len("RUN ") : end].replace("\\\n", " ")
+    # Retarget /tmp/ first: the scratch root itself may live under /tmp/.
+    return body.replace("/tmp/", f"{root}/").replace("/usr/lib/llvm-23", f"{root}/llvm")
+
+
+def _run_llvm_ldd_guard(
+    tmp_path: Path, *, elfs: dict[str, bytes], ldd_out: str
+) -> subprocess.CompletedProcess[str]:
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    for name, script in {
+        "ldconfig": "exit 0",
+        "readelf": "echo '  DYNAMIC        0x0000'",
+        "ldd": f"printf '%s\\n' {json.dumps(ldd_out)}",
+    }.items():
+        stub = stubs / name
+        stub.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    for rel, data in elfs.items():
+        path = tmp_path / "llvm" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (tmp_path / "llvm" / "bin").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "llvm" / "lib").mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"}
+    return subprocess.run(
+        ["bash", "-o", "pipefail", "-c", _llvm_ldd_guard_script(tmp_path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+_ELF = b"\x7fELF" + b"\0" * 16
+
+
+def test_llvm_ldd_guard_passes_when_all_libraries_resolve(tmp_path: Path) -> None:
+    proc = _run_llvm_ldd_guard(
+        tmp_path,
+        elfs={"bin/clang": _ELF, "lib/libLLVM.so.23": _ELF},
+        ldd_out="\tlibc.so.6 => /lib/libc.so.6",
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_llvm_ldd_guard_fails_on_unresolved_library(tmp_path: Path) -> None:
+    proc = _run_llvm_ldd_guard(
+        tmp_path, elfs={"bin/lldb": _ELF}, ldd_out="\tlibncurses.so.6 => not found"
+    )
+    assert proc.returncode != 0
+    assert "unresolved shared libraries in the LLVM tarball" in proc.stderr
+    assert "libncurses.so.6" in proc.stderr
+
+
+def test_llvm_ldd_guard_fails_when_no_dynamic_elf_found(tmp_path: Path) -> None:
+    proc = _run_llvm_ldd_guard(
+        tmp_path,
+        elfs={"bin/notes.txt": b"text"},
+        ldd_out="\tlibc.so.6 => /lib/libc.so.6",
+    )
+    assert proc.returncode != 0
+    assert "no dynamic ELF files found" in proc.stderr
 
 
 def test_cpp_cert_refuses_an_unpinned_debugger_profile(tmp_path: Path) -> None:

@@ -481,27 +481,27 @@ url_api = "https://api.github.com/repos/cli/cli/releases/assets/793444946"
 provenance = "github-attestations"
 
 [[tools."github:0xMassi/webclaw"]]
-version = "0.7.5"
+version = "0.7.6"
 backend = "github:0xMassi/webclaw"
-specifiers = ["0.7.5"]
+specifiers = ["0.7.6"]
 
 [tools."github:0xMassi/webclaw"."platforms.linux-arm64"]
-checksum = "sha256:891f13bdfd6af9ce729d5e1b22eed468dfc8bc8857e663a7403ba70acfb02972"
+checksum = "sha256:8ddfdf33846fa8cdc01e49dfd393cd8a86cea61ffb17c771c17347816ea5098a"
 checksum_source = "mise-versions"
-url = "https://github.com/0xMassi/webclaw/releases/download/v0.7.5/webclaw-v0.7.5-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/0xMassi/webclaw/releases/assets/783434823"
+url = "https://github.com/0xMassi/webclaw/releases/download/v0.7.6/webclaw-v0.7.6-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/0xMassi/webclaw/releases/assets/821789614"
 
 [tools."github:0xMassi/webclaw"."platforms.linux-x64"]
-checksum = "sha256:085461c1bb4033ddb4e9be49f1852585fbec2a1e02b7b700e8a0a49618ff8369"
+checksum = "sha256:2089bffd94374d5ca092f08119af3211f67473016cdc1136b245469cae45fe11"
 checksum_source = "mise-versions"
-url = "https://github.com/0xMassi/webclaw/releases/download/v0.7.5/webclaw-v0.7.5-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/0xMassi/webclaw/releases/assets/783434815"
+url = "https://github.com/0xMassi/webclaw/releases/download/v0.7.6/webclaw-v0.7.6-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/0xMassi/webclaw/releases/assets/821789615"
 
 [tools."github:0xMassi/webclaw"."platforms.macos-arm64"]
-checksum = "sha256:391946f10896f07e8b1051aa70c659d480b9095a05e3eed26aac5afe97bd3d3f"
+checksum = "sha256:113c0b55efbe3e267125ff01389374fe30b17d3a4c45dfc61fb4b22827bd907c"
 checksum_source = "mise-versions"
-url = "https://github.com/0xMassi/webclaw/releases/download/v0.7.5/webclaw-v0.7.5-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/0xMassi/webclaw/releases/assets/783434826"
+url = "https://github.com/0xMassi/webclaw/releases/download/v0.7.6/webclaw-v0.7.6-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/0xMassi/webclaw/releases/assets/821789597"
 
 [[tools."github:DeusData/codebase-memory-mcp"]]
 version = "0.12.1"
@@ -1123,19 +1123,19 @@ allow_builds = '["better-sqlite3"]'
 repository = "github.com/langchain-ai/openwiki"
 
 [[tools."npm:renovate"]]
-version = "45.11.2"
-aube = { path = "locks/npm-renovate/45.11.2~aa673d8d", digest = "sha256:27d4702f4ee68626bff62926cb3da10625f6ca84d614c1ed90ee9d15848de0c3" }
+version = "45.12.0"
+aube = { path = "locks/npm-renovate/45.12.0~aa673d8d", digest = "sha256:bbb6fbc383dde4329ceeff8bc727553a09f37faf08f8081d8b4d27690916f896" }
 backend = "npm:renovate"
-specifiers = ["45.11.2"]
+specifiers = ["45.12.0"]
 
 [tools."npm:renovate".options]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
 
 [[tools."npm:skills"]]
-version = "1.9.1"
-aube = { path = "locks/npm-skills/1.9.1", digest = "sha256:7de71b07dedee84e13e20e5814af84ebff9ecd17812dc2ff2c8a554d88b7db48" }
+version = "1.10.0"
+aube = { path = "locks/npm-skills/1.10.0", digest = "sha256:e016e2b95e97cfa50cc4acb418faca71ccf8764fce60d6295541132208c73549" }
 backend = "npm:skills"
-specifiers = ["1.9.1"]
+specifiers = ["1.10.0"]
 
 [[tools."npm:zcode-app-cli"]]
 version = "4.0.0-50"
@@ -1380,6 +1380,29 @@ provenance = "github-attestations"
 checksum = "sha256:296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967"
 url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.13.18+20261124-aarch64-apple-darwin-install_only_stripped.tar.gz"
 provenance = "github-attestations"
+
+[[tools.rclone]]
+version = "1.76.0"
+backend = "aqua:rclone/rclone"
+specifiers = ["1.76.0"]
+
+[tools.rclone."platforms.linux-arm64"]
+checksum = "sha256:ee169016675e23a69d77240565133ff7dbc9b33d16fa8f7053d4af39f1eaeb78"
+checksum_source = "mise-versions"
+url = "https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-linux-arm64.zip"
+url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/717754279"
+
+[tools.rclone."platforms.linux-x64"]
+checksum = "sha256:b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7"
+checksum_source = "mise-versions"
+url = "https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-linux-amd64.zip"
+url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/717751926"
+
+[tools.rclone."platforms.macos-arm64"]
+checksum = "sha256:e72dc90b70f4947a7b72b61bde4a4fbba5777b2874fb448951ffdde67ebd0ab7"
+checksum_source = "mise-versions"
+url = "https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-osx-arm64.zip"
+url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/717771561"
 
 [[tools.ripgrep]]
 version = "16.0.0"

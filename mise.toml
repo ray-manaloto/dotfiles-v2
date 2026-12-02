@@ -180,6 +180,12 @@ run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check dri
 timeout = "300s"
 hint = "Declare the workload in unix/home/.config/mise/assets/fleet-registry.json or remove it (docs/fleet-registry.md). Details: `mise run doctor:explain fleet-drift`."
 
+[doctor.checks.drive-quota]
+description = "Warn-only, always passes: Google One pooled quota via offload:quota --check (skipped when unprovisioned, offline, or in repo scope)"
+run = "sh tasks/py/host_check.sh mise run offload:quota --check"
+timeout = "150s"
+hint = "Provision RCLONE_GDRIVE_* secrets per docs/offload.md or inspect `mise run offload:quota --refresh`. Details: `mise run doctor:explain drive-quota`."
+
 [doctor.checks.uv-env-integrity]
 description = "uv lockfile, environment packages, and locked dry-run sync pass offline checks"
 depends = "py-deps-fresh"
@@ -711,7 +717,7 @@ timeout = "60s"
 hint = "Set SSL_CERT_FILE=/etc/ssl/cert.pem or run the Python framework's 'Install Certificates.command'. Details: `mise run doctor:explain python-ca-bundle`."
 
 [doctor.checks.cpp26-core]
-description = "Container C++26 core packages, clangd-extract Dockerfile layers, cache config, and container:up flags satisfy parity"
+description = "Container C++26 core packages, llvm-tarball Dockerfile stage, cache config, and container:up flags satisfy parity"
 run = "python3 -I -B tasks/py/doctor_checks.py cpp26-core"
 timeout = "60s"
 hint = "Fix unix/home/.config/mise/config.container-cpp.toml, config.ubuntu-cache.toml, docker/ubuntu/Dockerfile, or tasks/container/up. Details: `mise run doctor:explain cpp26-core`."
