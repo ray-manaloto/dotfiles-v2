@@ -24,12 +24,12 @@ FULL_RUN_TRIGGERS = (".github/workflows/ci.yml", "tasks/py/ci_changes.py")
 
 # Added Markdown link/URL patterns on root *.md files that require CI link checks (lychee).
 LINK_RE = re.compile(
-    r"\]\(|https?://|http|://|mailto:|^\s*\[[^\]]+\]:|(?:href|src)\s*=",
+    r"\]\(|https?://|http|://|mailto:|\]:|(?:href|src)\s*=",
     re.IGNORECASE,
 )
 # A line that opens a link destination continued on the next line: `[text](` or `[ref]:`.
 # An added line right after one is a destination even though it matches nothing above.
-OPEN_DEST_RE = re.compile(r"\]\(\s*$|^\s*\[[^\]]+\]:\s*$")
+OPEN_DEST_RE = re.compile(r"\]\(\s*$|\]:\s*$")
 DIFF_PATH_CHUNK_SIZE = 200
 
 # Paths the Docker build context and the compose validation consume: the Dockerfile and its
@@ -94,7 +94,10 @@ def diff_adds_links(base: str, paths: list[str]) -> bool:
         ).stdout
         in_hunk = False
         prev_new: str | None = None  # previous line of the new file inside this hunk
-        for line in raw.decode("utf-8", errors="replace").splitlines():
+        # Split on "\n" only: str.splitlines() also breaks on \x0c, U+2028 and friends, which
+        # would hide the rest of an added line from the link check.
+        for line in raw.decode("utf-8", errors="replace").split("\n"):
+            line = line.removesuffix("\r")
             if line.startswith("diff --git "):
                 in_hunk = False
                 prev_new = None

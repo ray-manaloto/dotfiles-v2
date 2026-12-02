@@ -474,6 +474,11 @@ def test_root_markdown_diff_markers_in_prose_stay_docs_only(tmp_path, monkeypatc
         "- http://example.com/broken\n",
         "[ref]: docs/broken.md\n",
         "[ref]:docs/broken.md\n",
+        "- [ref]: docs/broken.md\n",
+        "> [ref]:docs/broken.md\n",
+        "- [r]:\n  docs/broken.md\n",
+        "note\u2028[a](docs/x.md)\n",
+        "note\x0c[a](docs/x.md)\n",
         "[ref]:<./broken.md>\n",
         "[ref]:\n  docs/broken.md\n",
         "- <file:///tmp/broken>\n",
@@ -590,3 +595,27 @@ def test_changes_step_runs_everything_for_stacked_pr_base(tmp_path):
     )
     assert out["docs_only"] == "false"
     assert out["image"] == "true"
+
+
+def test_changes_step_maps_base_ref_from_the_pull_request():
+    step = WORKFLOW.split("- name: Classify changed paths", 1)[1].split("run: |", 1)[0]
+    assert "BASE_REF: ${{ github.event.pull_request.base.ref }}" in step
+
+
+def test_root_markdown_reference_destination_only_edit_runs_lint(tmp_path, monkeypatch):
+    git, _env = _init_repo(tmp_path)
+    (tmp_path / "ROADMAP.md").write_text(
+        "# Roadmap\n[r]:\n  docs/existing.md\n- [ ] item\n", encoding="utf-8"
+    )
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "ROADMAP.md").write_text(
+        "# Roadmap\n[r]:\n  docs/broken.md\n- [ ] item\n", encoding="utf-8"
+    )
+    git("commit", "-qam", "change destination only")
+
+    monkeypatch.chdir(tmp_path)
+    out_file = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
+    assert "docs_only=false" in out_file.read_text(encoding="utf-8")
