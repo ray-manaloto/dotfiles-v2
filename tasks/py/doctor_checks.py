@@ -5798,7 +5798,7 @@ def _plugin_findings(
             return (
                 set(),
                 [],
-                f"unrecognised {harness} plugin listing entry: {item!r:.80}",
+                f"unrecognised {harness} plugin listing entry: ({type(item).__name__}, payload not echoed)",
             )
         name = raw_id
         installed.add(name)
@@ -5823,7 +5823,7 @@ def _plugin_findings(
                         "plugin": name,
                         "type": "unknown",
                         "component": "-",
-                        "text": f"{key}: unrecognised shape {json.dumps(details)[:150]}",
+                        "text": f"{key}: unrecognised shape ({type(details).__name__}, payload not echoed)",
                     }
                 )
             for detail in typed:
