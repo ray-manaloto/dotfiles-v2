@@ -1301,11 +1301,6 @@ uv = { path = "locks/pypi-gcovr/8.9~04848359", digest = "sha256:1c810ed3ca10401e
 [tools."pypi:gcovr".options]
 python = "3.14"
 
-[[tools."pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"]]
-version = "6eec09e90f98d53190662fef4519432c840fde71"
-backend = "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"
-specifiers = ["6eec09e90f98d53190662fef4519432c840fde71"]
-
 [[tools."pypi:repowise"]]
 version = "0.62.0"
 backend = "pypi:repowise"

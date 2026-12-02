@@ -95,13 +95,7 @@ usage = '''
 flag "--outgoing" help="Scan every commit not yet on a remote, branches and tags (pre-push)"
 arg "[file]" var=#true help="Files to scan; default every tracked file"
 '''
-run = '''
-if ! command -v repotools >/dev/null 2>&1; then
-  printf '%s\n' 'privacy:scan requires repotools. Install the managed global tools from dotfiles-v2 with mise install --locked.' >&2
-  exit 1
-fi
-exec repotools privacy-scan --patterns="$PRIVATE_PATTERNS" --files="${usage_file:-}" ${usage_outgoing:+--outgoing}
-'''
+run = "python3 -I -B tasks/py/privacy_scan.py"
 
 [tasks."dcg:repro"]
 description = "Replay the #116 dcg repro fixtures through the installed dcg; exit 1 while any still reproduces"
