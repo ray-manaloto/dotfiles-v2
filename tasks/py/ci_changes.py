@@ -92,7 +92,7 @@ def main(argv: list | None = None) -> int:
     if args.event in ("pull_request", "push") and args.base.strip("0"):
         try:
             result = classify(changed_paths(args.base))
-        except (subprocess.CalledProcessError, OSError) as exc:
+        except (subprocess.CalledProcessError, OSError, ValueError) as exc:
             result["reason"] = (
                 f"git diff failed ({type(exc).__name__}): running everything"
             )

@@ -162,3 +162,13 @@ def test_gate_accepts_skips_only_when_changes_authorised_them():
     gate = WORKFLOW.split("image-build-gate:")[1]
     assert "needs.changes.outputs.image" in gate
     assert "needs.changes.result" in gate
+
+
+def test_non_utf8_path_fails_open(monkeypatch, capsys):
+    def boom(*_a, **_k):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr(ci.subprocess, "run", boom)
+    assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
+    out = capsys.readouterr().out
+    assert "docs_only=false" in out and "image=true" in out
