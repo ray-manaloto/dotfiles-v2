@@ -305,6 +305,37 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
 
+      - name: Bound exported BuildKit cache mounts
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          context="${RUNNER_TEMP}/cache-mount-budget-context"
+          mkdir -p "${context}"
+          cp .github/scripts/buildkit-cache-mount-budget.sh "${context}/"
+          cat > "${RUNNER_TEMP}/cache-mount-budget.Dockerfile" <<'EOF'
+          FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd
+          ARG TARGETARCH
+          ARG CACHE_BUDGET_NONCE
+          COPY buildkit-cache-mount-budget.sh /usr/local/bin/cache-mount-budget
+          RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-main / 67108864
+          RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-llvm / 67108864
+          RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,uid=1000,gid=1000 \
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget mise / 268435456
+          RUN --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget uv / 134217728
+          EOF
+          docker buildx build \
+            --builder "${BUILDER}" \
+            --platform "${PLATFORM}" \
+            --file "${RUNNER_TEMP}/cache-mount-budget.Dockerfile" \
+            --build-arg "CACHE_BUDGET_NONCE=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --progress plain \
+            "${context}"
+
   compose-config:
     name: Compose Config
     needs: [changes]
