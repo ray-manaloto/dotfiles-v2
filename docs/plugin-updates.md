@@ -76,7 +76,7 @@ harness cannot be reused for the other. `--approve` requires `--plugin` and is r
 On the Mac host, the pitchfork daemon `plugins-update` runs
 `mise run plugins:update --apply --scheduled` once a day and logs to
 `~/.local/state/plugins-update/plugins-update.log.jsonl`. On exit 3 or exit 1 it
-raises a macOS notification (exit 3 then returns 0). The warn-only doctor check
+raises a macOS notification (exit 3 then returns 0).
 The doctor check `freshness` supersedes the old `plugin-drift` check. Its `--scope repo`
 (offline: config schema and allowlist expiry, used by CI and pre-push) may FAIL; its
 `--scope host` (networked, lookups cached 6 hours) FAILs at 14 days or more behind a newer

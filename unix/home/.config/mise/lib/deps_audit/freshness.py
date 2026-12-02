@@ -64,7 +64,7 @@ _GIT_REPO_ENV = frozenset(
 )
 
 
-def run_cmd(argv: Sequence[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
+def run_cmd(argv: Sequence[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
     """Run *argv* without a shell and without stdin; a missing binary raises RouteFailure.
 
     Repository-selecting git variables are dropped: inside an hk hook GIT_DIR points at the

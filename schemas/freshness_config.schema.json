@@ -60,7 +60,7 @@
         },
         "upstream_url": {
           "type": "string",
-          "pattern": "^https://",
+          "pattern": "^https://[^/\\s]+/\\S+",
           "description": "Upstream issue or release that justifies holding back."
         },
         "added": {

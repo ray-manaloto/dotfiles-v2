@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import subprocess
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -931,3 +932,29 @@ def test_catalog_only_version_prefers_the_upstream_catalog(tmp_path: Path) -> No
 
 def test_cli_repo_scope_fails_when_the_config_asset_is_missing(tmp_path: Path) -> None:
     assert cli.main(["--repo", str(tmp_path), "--freshness-scope", "repo"]) == 1
+
+
+def test_skills_listing_failure_warns_and_names_the_route(tmp_path: Path) -> None:
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["mise", "skills"]:
+            return subprocess.CompletedProcess(list(argv), 2, "", "boom")
+        return _cp("")
+
+    items = fs.audit_skill_lock(make_ctx(tmp_path, run=run))
+    assert any(i.severity is SEV.WARN and i.route == "cmd:mise" for i in items)
+
+
+def test_allowlist_upstream_url_must_have_a_host_and_path() -> None:
+    schema = json.loads(
+        (REPO_ROOT / "schemas" / "freshness_config.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    pattern = re.compile(
+        json.dumps(schema)
+        .split('"pattern": "', 1)[1]
+        .split('"', 1)[0]
+        .replace("\\\\", "\\")
+    )
+    assert not pattern.match("https://")
+    assert pattern.match("https://example.com/issue/1")

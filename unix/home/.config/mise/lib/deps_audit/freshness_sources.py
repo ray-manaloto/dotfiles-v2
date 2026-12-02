@@ -309,7 +309,19 @@ def audit_claude_plugins(ctx: Ctx) -> list[AuditItem]:
         if user is None:
             continue
         if mp not in known:
-            continue  # Claude-managed catalog (for example anthropic-plugin-directory)
+            if mp != "anthropic-plugin-directory":  # Claude-managed catalog
+                items.append(
+                    failure_item(
+                        K.CLAUDE_PLUGIN,
+                        pid,
+                        fp,
+                        RouteFailure(
+                            f"marketplace:{mp}",
+                            "marketplace is not registered; upstream not checkable",
+                        ),
+                    )
+                )
+            continue
         src = known[mp].get("source")
         if isinstance(src, dict) and src.get("source") in {"directory", "file"}:
             continue
@@ -611,8 +623,8 @@ def audit_codex_plugins(ctx: Ctx) -> list[AuditItem]:
                     severity=SEV.FAIL,
                     current=str(row.get("version") or ""),
                     note="project-scope plugin copy is forbidden",
-                    fix=(f"cd {where} && " if where else "")
-                    + f"codex plugin remove {pid}",
+                    fix=(f"cd {shlex.quote(where)} && " if where else "")
+                    + f"codex plugin remove {shlex.quote(pid)}",
                 )
             )
             continue
@@ -696,9 +708,14 @@ def audit_agy_plugins(ctx: Ctx) -> list[AuditItem]:
                 latest = cat.get(name)
                 route = f"http:www.gstatic.com ({mp})"
                 if latest is None or not version:
-                    return None
+                    raise RouteFailure(route, "plugin or installed version not found")
                 fix = f"agy plugin install {name}@{mp}"
-                if (compare_versions(version, latest) or 0) >= 0:
+                cmp = compare_versions(version, latest)
+                if cmp is None:
+                    raise RouteFailure(
+                        route, f"incomparable versions {version} vs {latest}"
+                    )
+                if cmp >= 0:
                     return make_item(
                         K.AGY_PLUGIN,
                         name,
@@ -765,7 +782,10 @@ def _agy_root(ctx: Ctx, repo: str) -> Upstream:
 
 
 def _agy_repo(ctx: Ctx, row: dict[str, Any]) -> str | None:
-    path = Path(str(row.get("path") or ""))
+    raw = str(row.get("path") or "")
+    if not raw or not Path(raw).is_absolute():
+        return None
+    path = Path(raw)
     if (path / ".git").exists():
         proc = ctx.run(["git", "-C", str(path), "config", "--get", "remote.origin.url"])
         if proc.returncode == 0 and (repo := github_repo(proc.stdout.strip())):
@@ -786,8 +806,18 @@ def audit_skill_lock(ctx: Ctx) -> list[AuditItem]:
     fp = str(ctx.home / ".agents" / ".skill-lock.json")
     try:
         proc = ctx.run(["mise", "skills", "ls", "-J"])
-        rows = json.loads(proc.stdout) if proc.returncode == 0 else []
-    except RouteFailure, ValueError:
+        if proc.returncode != 0:
+            raise RouteFailure("cmd:mise", f"mise skills ls exited {proc.returncode}")
+        rows = json.loads(proc.stdout)
+    except RouteFailure as exc:
+        items.append(failure_item(K.SKILL_LOCK, "mise skills ls", fp, exc))
+        rows = []
+    except ValueError as exc:
+        items.append(
+            failure_item(
+                K.SKILL_LOCK, "mise skills ls", fp, RouteFailure("cmd:mise", str(exc))
+            )
+        )
         rows = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
