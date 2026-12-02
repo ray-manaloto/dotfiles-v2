@@ -95,7 +95,10 @@ function mockRuntime(args, mode) {
     const value = opts.schema ? fill(opts.schema) : "study";
     if (label.startsWith("route:")) {
       const key = label.slice(6);
-      trace.rules &&= prompt.includes("Read-only: never edit repo files");
+      trace.rules &&=
+        prompt.includes("Read-only: never edit repo files") &&
+        prompt.includes("Every zero or empty answer needs a CONTROL ARM") &&
+        prompt.includes("Never print secrets");
       trace.routePrompts[key] = prompt;
       if (mode === "missing-route" && key === "qmd") return null;
       return {
@@ -131,11 +134,25 @@ function mockRuntime(args, mode) {
         ? { results: [] }
         : mode === "coverage" && label === "search:middle"
           ? null
-          : {
-              results: [
-                { url: "https://example.com/" + label.slice(7), title: label, relevance: "high" },
-              ],
-            };
+          : mode === "url-dedup" && label === "search:first"
+            ? {
+                results: [
+                  { url: "https://example.com/SDK", title: "upper", relevance: "high" },
+                  { url: "https://example.com/sdk", title: "lower", relevance: "high" },
+                  { url: "http://example.com:443/x", title: "http443", relevance: "high" },
+                  { url: "https://example.com/x", title: "https", relevance: "high" },
+                  {
+                    url: "https://Example.COM:443/x/?utm_source=test",
+                    title: "dup",
+                    relevance: "high",
+                  },
+                ],
+              }
+            : {
+                results: [
+                  { url: "https://example.com/" + label.slice(7), title: label, relevance: "high" },
+                ],
+              };
     if (label.startsWith("fetch:"))
       return mode === "coverage" && label.endsWith("/last") ? null : { ...value, fetched: true };
     if (/^v[0-9]+:/.test(label)) {
@@ -287,7 +304,7 @@ const modes = {
     "synth-throw",
   ],
   "prior-art-harvest": ["missing-verdict", "synth-throw"],
-  "deep-research-plus": ["coverage", "undecided", "empty-angle", "synth-throw"],
+  "deep-research-plus": ["coverage", "undecided", "empty-angle", "url-dedup", "synth-throw"],
 };
 const isolation = await run({
   source: "return [typeof process,typeof require,typeof fetch,typeof Bun]",
@@ -463,6 +480,15 @@ for (const name of RESEARCH_WORKFLOWS) {
         );
       if (mode === "undecided")
         assert.ok(!out.stats.confirmed && out.stats.unverified > 0 && !trace.synth);
+      if (mode === "url-dedup")
+        assert.ok(
+          out.stats.urlDupes === 1 &&
+            out.sources.some((s) => s.url === "https://example.com/SDK") &&
+            out.sources.some((s) => s.url === "https://example.com/sdk") &&
+            out.sources.some((s) => s.url === "http://example.com:443/x") &&
+            out.sources.some((s) => s.url === "https://example.com/x"),
+          tag + " normURL keeps case-sensitive paths and scheme/default-port distinct",
+        );
       if (mode === "all-ok") {
         assert.ok(
           trace.verifier.includes(JSON.stringify('An option is "false".')) &&
@@ -513,6 +539,24 @@ for (const name of RESEARCH_WORKFLOWS) {
     (e) => String(e && e.message),
   );
   assert.match(rejected, /keys must be unique/, "duplicate source keys are rejected");
+  cases++;
+}
+
+// Excess vote counts are rejected before starting any agents (OpenAI advisory F5).
+{
+  const src = readFileSync(join(dir, "deep-research-plus.js"), "utf8").replace(
+    /^export const meta\b/m,
+    "const meta",
+  );
+  const badVotes = { ...ARGS["deep-research-plus"], votes: 100 };
+  const rejected = await run({
+    source: `const fill=${fill.toString()}; const {hooks}=(${mockRuntime.toString()})(${JSON.stringify(badVotes)},"all-ok"); const {args, agent, parallel, pipeline, phase, log, budget, workflow}=hooks; return await(async()=>{${src}\n})();`,
+    limits: { timeoutMs: 10000, memoryLimitBytes: 64 * 1024 * 1024 },
+  }).then(
+    () => "",
+    (e) => String(e && e.message),
+  );
+  assert.match(rejected, /1 <= refutes <= votes <= 9/, "excess votes are rejected");
   cases++;
 }
 

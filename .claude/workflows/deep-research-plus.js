@@ -28,8 +28,8 @@ export const meta = {
 
 // Tuned fork of the built-in deep-research (2026-11-30: a global top-N starved later sub-questions, so
 // fetch and verify quotas are per angle). Adds the canonical research routes and a critic.
-// args: object {question (required), votes=3, refutes=2, fetchPerAngle=4, verifyPerAngle=5, maxAngles=10,
-//   routeClaimCap=30, models: {scope,search,fetch,verify,synth,critic}} or a plain string (the question).
+// args: object {question (required), votes=3 (1..9), refutes=2, fetchPerAngle=4 (1..20), verifyPerAngle=5 (1..20), maxAngles=10 (3..12),
+//   routeClaimCap=30 (0..200), models: {scope,search,fetch,verify,synth,critic}} or a plain string (the question).
 // BEGIN ROUTES (byte-identical in every research workflow; `node tasks/doctor/validate-workflows.mjs` enforces it, `--sync` rewrites it)
 const ROUTE_RULES = [
   "Read-only: never edit repo files, commit, push or mutate a service. Scratch goes under ~/dev/tmp/research/.",
@@ -374,17 +374,23 @@ ${body}`;
 const ARGS = args && typeof args === "object" ? args : { question: args };
 const QUESTION = (typeof ARGS.question === "string" && ARGS.question.trim()) || "";
 if (!QUESTION) throw new Error('args.question is required (pass {question: "..."} or a string)');
+const MAX_VOTES = 9;
 const VOTES = Number.isInteger(ARGS.votes) ? ARGS.votes : 3;
 const REFUTES = Number.isInteger(ARGS.refutes) ? ARGS.refutes : 2;
-if (VOTES < 1 || REFUTES < 1 || REFUTES > VOTES) throw new Error("need 1 <= refutes <= votes");
+if (VOTES < 1 || VOTES > MAX_VOTES || REFUTES < 1 || REFUTES > VOTES)
+  throw new Error(`need 1 <= refutes <= votes <= ${MAX_VOTES}`);
 const FETCH_PER_ANGLE = Number.isInteger(ARGS.fetchPerAngle) ? ARGS.fetchPerAngle : 4;
+if (FETCH_PER_ANGLE < 1 || FETCH_PER_ANGLE > 20) throw new Error("need 1 <= fetchPerAngle <= 20");
 const VERIFY_PER_ANGLE = Number.isInteger(ARGS.verifyPerAngle) ? ARGS.verifyPerAngle : 5;
+if (VERIFY_PER_ANGLE < 1 || VERIFY_PER_ANGLE > 20)
+  throw new Error("need 1 <= verifyPerAngle <= 20");
 // The scope schema requires 3..12 angles, so clamp the cap into that range and enforce it before fan-out.
 const MAX_ANGLES = Math.min(
   12,
   Math.max(3, Number.isInteger(ARGS.maxAngles) ? ARGS.maxAngles : 10),
 );
 const ROUTE_CLAIM_CAP = Number.isInteger(ARGS.routeClaimCap) ? ARGS.routeClaimCap : 30;
+if (ROUTE_CLAIM_CAP < 0 || ROUTE_CLAIM_CAP > 200) throw new Error("need 0 <= routeClaimCap <= 200");
 const M = {
   scope: "sonnet",
   search: "sonnet",
@@ -541,7 +547,7 @@ const scope = await agent(
     " distinct search queries. If the question has numbered or listed sub-questions, give EVERY sub-question at least one angle. Also include: one GitHub angle (site:github.com issues, pull requests, discussions), one code-examples angle (site:github.com plus concrete file names or config keys), and one recent-practitioner angle (posts from the last 30 days at search time). Make queries specific; avoid redundancy.\n\nStructured output only.",
   { label: "scope", phase: "Scope", schema: SCOPE_SCHEMA, model: M.scope },
 );
-if (!scope) {
+if (!scope || !Array.isArray(scope.angles) || !scope.angles.length) {
   const ledger = routeLedger(await routesP);
   const footer = researchChecked(ledger);
   return {

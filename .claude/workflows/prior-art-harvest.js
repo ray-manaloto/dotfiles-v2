@@ -369,8 +369,14 @@ if (typeof A.target !== "string" || !A.target.startsWith("/") || A.target.split(
 if (!Array.isArray(A.sources) || !A.sources.length)
   throw new Error("args.sources must be a non-empty array of {key, paths, note}");
 A.sources.forEach((s) => {
-  if (!s || typeof s.key !== "string" || !Array.isArray(s.paths))
-    throw new Error("each source needs key and paths[]");
+  if (
+    !s ||
+    typeof s.key !== "string" ||
+    !s.key.trim() ||
+    !Array.isArray(s.paths) ||
+    s.paths.some((p) => typeof p !== "string")
+  )
+    throw new Error("each source needs a non-empty key and string paths[]");
 });
 if (new Set(A.sources.map((s) => s.key)).size !== A.sources.length)
   throw new Error("args.sources keys must be unique");
@@ -382,6 +388,7 @@ const FOCUS =
     ? A.focus.trim()
     : "everything the owner keeps re-requesting";
 const MAX_FEATURES = Number.isInteger(A.maxFeatures) ? A.maxFeatures : 40;
+if (MAX_FEATURES < 1 || MAX_FEATURES > 200) throw new Error("need 1 <= maxFeatures <= 200");
 const M = {
   mine: "sonnet",
   verify: "sonnet",

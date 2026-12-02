@@ -384,11 +384,15 @@ const LINKS = Array.isArray(A.links)
   ? [...new Set(A.links.filter((u) => typeof u === "string" && u.trim()))]
   : [];
 const READ_MAX = Number.isInteger(A.readMax) ? A.readMax : 6;
+if (READ_MAX < 0 || READ_MAX > 50) throw new Error("need 0 <= readMax <= 50");
 const READ_BATCH = 3;
 const VERIFY_MAX = Number.isInteger(A.verifyMax) ? A.verifyMax : 5;
+if (VERIFY_MAX < 0 || VERIFY_MAX > 20) throw new Error("need 0 <= verifyMax <= 20");
 if (
   A.reportPath !== undefined &&
-  (typeof A.reportPath !== "string" || !A.reportPath.startsWith("/"))
+  (typeof A.reportPath !== "string" ||
+    !A.reportPath.startsWith("/") ||
+    A.reportPath.split("/").includes(".."))
 )
   throw new Error(
     "args.reportPath must be an absolute destination for the caller's report publisher",
@@ -646,7 +650,7 @@ let reconcileApplied = false;
 let finalReport = synth.report;
 if (flagged.length && adjudication) {
   reconciled = await guarded(
-    `Return the full corrected report in report. Apply the adjudicated decisions, remove or correct confirmed flags, and include a Verification section. Do not write files.\n\nReport:\n${synth.report}\n\nAdjudication:\n${adjudication}`,
+    `Return the full corrected report in report. Apply the adjudicated decisions, remove or correct confirmed flags, and include a Verification section. Keep the LAST line unchanged as:\n${CHECKED}\nDo not write files.\n\nReport:\n${synth.report}\n\nAdjudication:\n${adjudication}`,
     {
       schema: {
         type: "object",

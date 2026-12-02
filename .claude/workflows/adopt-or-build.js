@@ -400,6 +400,7 @@ if (
 )
   throw new Error("candidate group keys must be unique; sweep-discovered is reserved");
 const SHORTLIST = Number.isInteger(A.shortlist) ? A.shortlist : 3;
+if (SHORTLIST < 1 || SHORTLIST > 20) throw new Error("need 1 <= shortlist <= 20");
 const LIVE_RUN = A.liveRun === true;
 const RUN_DIR_GIVEN =
   typeof A.runDir === "string" && A.runDir.startsWith("/") && !A.runDir.split("/").includes("..");
