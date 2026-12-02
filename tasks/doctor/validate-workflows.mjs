@@ -2,7 +2,9 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse } from "acorn";
+const { parse } = await import(
+  new URL("./.deps/node_modules/acorn/dist/acorn.mjs", import.meta.url).href
+);
 import { RESEARCH_WORKFLOWS } from "./workflow-names.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));

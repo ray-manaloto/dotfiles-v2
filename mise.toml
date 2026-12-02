@@ -29,7 +29,7 @@ run = "uv sync --locked"
 
 [deps.bun]
 auto = false
-dir = "tasks/doctor"
+dir = "tasks/doctor/.deps"
 run = "bun install --frozen-lockfile --ignore-scripts"
 
 [task_config]

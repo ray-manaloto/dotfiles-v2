@@ -1,6 +1,9 @@
 // Exercise the published workflows with deterministic agent replies inside isolated QuickJS guests.
 import assert from "node:assert/strict";
-import { run } from "run";
+import { pathToFileURL } from "node:url";
+const { run } = await import(
+  pathToFileURL(new URL("./.deps/node_modules/run/dist/index.js", import.meta.url).pathname).href
+);
 import { RESEARCH_WORKFLOWS } from "./workflow-names.mjs";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -24,6 +27,7 @@ const ARGS = {
     question: "does tool X already do Y?",
     repo: "owner/repo",
     links: ["https://example.com/a#first", "https://example.com/a#second"],
+    longUrl: "https://example.com/doc?" + "a=1&".repeat(100) + "id=distinguishing-tail",
   },
   "adopt-or-build": {
     question: "is there a tool for Y?",
@@ -35,7 +39,7 @@ const ARGS = {
   },
   "prior-art-harvest": {
     target: "/tmp/target",
-    sources: [{ key: "s", paths: ["/tmp/s"], note: "n" }],
+    sources: [{ key: "srcgrp", paths: ["/tmp/s"], note: "n" }],
     docScopes: [{ key: "d", prompt: "audit docs" }],
   },
   "deep-research-plus": { question: "what is Y?", maxAngles: 3 },
@@ -73,7 +77,16 @@ const fill = (schema) => {
 
 // These hooks are compiled inside QuickJS. No host functions or module loader cross the boundary.
 function mockRuntime(args, mode) {
-  const trace = { calls: 0, rules: true, critic: "", verifier: "", synth: "", reader: "" };
+  const trace = {
+    calls: 0,
+    rules: true,
+    critic: "",
+    verifier: "",
+    synth: "",
+    reader: "",
+    refute: "",
+    routePrompts: {},
+  };
   const checked = "Research checked: ";
   async function agent(prompt, opts = {}) {
     trace.calls++;
@@ -82,6 +95,7 @@ function mockRuntime(args, mode) {
     if (label.startsWith("route:")) {
       const key = label.slice(6);
       trace.rules &&= prompt.includes("Read-only: never edit repo files");
+      trace.routePrompts[key] = prompt;
       if (mode === "missing-route" && key === "qmd") return null;
       return {
         ...value,
@@ -91,12 +105,16 @@ function mockRuntime(args, mode) {
           mode === "unarmed"
             ? [{ url: " ", title: "x", quote: "x" }]
             : Array.from({ length: 8 }, (_, i) => ({
-                url: `https://example.org/${key}/${i}`,
+                url:
+                  mode === "long-address" && key === "local" && i === 0
+                    ? args.longUrl
+                    : `https://example.org/${key}/${i}`,
                 title: key + i,
                 claim: key + i,
                 quote: 'An option is "false".',
               })),
         controlIndex: 0,
+        queryOperation: 0,
         queryWordIndices: [0],
         controlHit: false,
       };
@@ -108,13 +126,15 @@ function mockRuntime(args, mode) {
     if (label === "scope")
       return { angles: ["first", "middle", "last"].map((label) => ({ label, query: label })) };
     if (label.startsWith("search:"))
-      return mode === "coverage" && label === "search:middle"
-        ? null
-        : {
-            results: [
-              { url: "https://example.com/" + label.slice(7), title: label, relevance: "high" },
-            ],
-          };
+      return mode === "empty-angle" && label === "search:middle"
+        ? { results: [] }
+        : mode === "coverage" && label === "search:middle"
+          ? null
+          : {
+              results: [
+                { url: "https://example.com/" + label.slice(7), title: label, relevance: "high" },
+              ],
+            };
     if (label.startsWith("fetch:"))
       return mode === "coverage" && label.endsWith("/last") ? null : { ...value, fetched: true };
     if (/^v[0-9]+:/.test(label)) {
@@ -130,12 +150,14 @@ function mockRuntime(args, mode) {
       trace.reader = prompt;
       return mode === "coverage" ? null : { claims: [], readUrls: args.links };
     }
-    if (label.startsWith("refute:"))
+    if (label.startsWith("refute:")) {
+      trace.refute = prompt;
       return {
         ...value,
         refuted: mode === "corrected" || mode === "unreconciled",
         misleading: false,
       };
+    }
     if (label === "reconcile")
       return mode === "unreconciled"
         ? null
@@ -147,7 +169,7 @@ function mockRuntime(args, mode) {
             candidates: [
               {
                 ...value.candidates[0],
-                id: "tool-x",
+                id: mode.startsWith("trial-") ? "owner-tool-x" : "tool-x",
                 listedName: "tool-x",
                 repo: "owner/tool-x",
                 commit: "fixed-revision",
@@ -157,18 +179,28 @@ function mockRuntime(args, mode) {
           }
         : { candidates: [], notFound: [] };
     }
-    if (label === "verify:tool-x") return { ...value, id: "tool-x", reuse: "adopt" };
+    if (label === "verify:owner/tool-x@fixed-revision")
+      return { ...value, id: label.slice(7), reuse: "adopt" };
     if (label.startsWith("harvest:"))
       return { ...value, features: [{ ...value.features[0], target_status: "missing" }] };
-    if (label === "verify:s")
+    if (label === "verify:srcgrp")
       return {
         items: mode === "missing-verdict" ? [] : [{ ...value.items[0], id: "gap-1", name: "x" }],
       };
     if (label === "synthesize") {
       trace.synth = prompt;
+      if (mode === "synth-throw") throw new Error("token budget exhausted");
       const footer = prompt.split("\n").find((line) => line.startsWith(checked));
       if (typeof value !== "object") return "draft\n" + footer + "\nnotes\n" + footer;
-      if ("report" in value) return { ...value, report: "draft\n" + footer + "\nnotes" };
+      if ("report" in value)
+        return {
+          ...value,
+          report: "draft\n" + footer + "\nnotes",
+          ...(mode === "empty-claims" ? { loadBearing: [] } : {}),
+          ...(mode === "long-address"
+            ? { loadBearing: [{ claim: "c", source: args.longUrl }] }
+            : {}),
+        };
     }
     return value;
   }
@@ -206,16 +238,17 @@ function mockRuntime(args, mode) {
   };
 }
 const modes = {
-  "research-sweep": ["coverage", "corrected", "unreconciled"],
+  "research-sweep": ["coverage", "corrected", "unreconciled", "long-address", "empty-claims"],
   "adopt-or-build": [
     "evaluation",
     "trial-missing",
     "trial-failed",
     "trial-contradiction",
     "trial-passed",
+    "publish",
   ],
   "prior-art-harvest": ["missing-verdict"],
-  "deep-research-plus": ["coverage", "undecided"],
+  "deep-research-plus": ["coverage", "undecided", "empty-angle", "synth-throw"],
 };
 const isolation = await run({
   source: "return [typeof process,typeof require,typeof fetch,typeof Bun]",
@@ -235,7 +268,7 @@ for (const name of RESEARCH_WORKFLOWS) {
         args.trialReceipts = [
           {
             format: "research-trial-v1",
-            id: "tool-x",
+            id: "owner/tool-x@fixed-revision",
             repo: "owner/tool-x",
             commit: "fixed-revision",
             image: "sha256:" + "a".repeat(64),
@@ -247,6 +280,7 @@ for (const name of RESEARCH_WORKFLOWS) {
         ];
     }
     if (mode === "corrected") args.reportPath = "/example/report.md";
+    if (mode === "publish") args.runDir = "/example/run";
     const result = await run({
       source: `const fill=${fill.toString()}; const {hooks,trace}=(${mockRuntime.toString()})(${JSON.stringify(args)},${JSON.stringify(mode)}); const {args, agent, parallel, pipeline, phase, log, budget, workflow}=hooks; const out=await(async()=>{${src}\n})(); return {out,trace};`,
       limits: { timeoutMs: 10000, memoryLimitBytes: 64 * 1024 * 1024 },
@@ -260,7 +294,7 @@ for (const name of RESEARCH_WORKFLOWS) {
         checked.includes(
           key +
             " " +
-            (mode === "unarmed" || (mode === "missing-route" && key === "qmd") ? "FAILED" : "OK"),
+            (mode === "unarmed" || (mode === "missing-route" && key === "qmd") ? "failed" : "used"),
         ),
         tag + " " + key,
       );
@@ -292,6 +326,26 @@ for (const name of RESEARCH_WORKFLOWS) {
         assert.ok(!out.reconciled && out.statuses.includes("unreconciled"));
     }
     if (mode === "evaluation") assert.deepEqual(out.missingGroups, ["g"]);
+    if (name === "research-sweep" && mode === "long-address") {
+      assert.ok(trace.synth.includes(args.longUrl), tag + " synthesis keeps the exact address");
+      assert.ok(trace.refute.includes(args.longUrl), tag + " verifier reopens the exact address");
+    }
+    if (name === "research-sweep" && mode === "empty-claims")
+      assert.ok(out.statuses.includes("no-load-bearing-claims"), tag + " claimless is unverified");
+    if (name === "prior-art-harvest")
+      for (const [key, p] of Object.entries(trace.routePrompts)) {
+        const external = ["github", "ctx7", "exa", "firecrawl", "last30days"].includes(key);
+        assert.equal(
+          p.includes("/tmp/target") || p.includes("srcgrp"),
+          !external,
+          tag + " scope " + key,
+        );
+      }
+    if (name === "adopt-or-build") {
+      assert.equal(out.publication, mode === "publish" ? "pending-caller" : "not-requested", tag);
+      if (mode === "publish") assert.equal(out.reportPath, "/example/run/report.md", tag);
+      else assert.equal(out.reportPath, null, tag);
+    }
     if (mode === "missing-verdict")
       assert.ok(out.status === "degraded-sources" && out.unverified[0]?.id === "gap-1");
     if (mode.startsWith("trial-"))
@@ -309,6 +363,20 @@ for (const name of RESEARCH_WORKFLOWS) {
         assert.deepEqual(
           out.searchGaps.map((g) => g.stage),
           ["search", "fetch"],
+        );
+      if (mode === "empty-angle")
+        assert.ok(
+          out.searchGaps.some((g) => g.stage === "search-empty" && g.angle === "middle") &&
+            trace.synth.includes("search-empty"),
+          tag + " empty angle is a gap passed to synthesis",
+        );
+      if (mode === "synth-throw")
+        assert.ok(
+          out.status === "synth-null" &&
+            out.synthFailure.includes("budget") &&
+            out.confirmed.length > 0 &&
+            out.ledger.length === KEYS.length,
+          tag + " synthesis throw keeps verified claims",
         );
       if (mode === "undecided")
         assert.ok(!out.stats.confirmed && out.stats.unverified > 0 && !trace.synth);
@@ -329,10 +397,106 @@ for (const name of RESEARCH_WORKFLOWS) {
         "trial-missing",
         "trial-failed",
         "undecided",
+        "empty-angle",
+        "synth-throw",
+        "empty-claims",
       ].includes(mode)
     )
       assert.notEqual(out.status, "complete", tag);
     cases++;
   }
+}
+
+// Duplicate source keys would hide a failed miner behind a successful one: reject them up front.
+{
+  const src = readFileSync(join(dir, "prior-art-harvest.js"), "utf8").replace(
+    /^export const meta\b/m,
+    "const meta",
+  );
+  const dup = {
+    ...ARGS["prior-art-harvest"],
+    sources: [0, 1].map(() => ARGS["prior-art-harvest"].sources[0]),
+  };
+  const rejected = await run({
+    source: `const fill=${fill.toString()}; const {hooks}=(${mockRuntime.toString()})(${JSON.stringify(dup)},"all-ok"); const {args, agent, parallel, pipeline, phase, log, budget, workflow}=hooks; return await(async()=>{${src}\n})();`,
+    limits: { timeoutMs: 10000, memoryLimitBytes: 64 * 1024 * 1024 },
+  }).then(
+    () => "",
+    (e) => String(e && e.message),
+  );
+  assert.match(rejected, /keys must be unique/, "duplicate source keys are rejected");
+  cases++;
+}
+
+// Direct cases for the shared route ledger (the ROUTES block, run in a plain function scope).
+{
+  const block = readFileSync(join(root, "tasks/doctor/research-routes.block.js"), "utf8");
+  const load = new Function(
+    "agent",
+    "parallel",
+    `${block}\nreturn { ROUTES, routeLedger, runRoutes, researchChecked, ledgerProof };`,
+  );
+  const lib = load(
+    async () => null,
+    (thunks) => Promise.all(thunks.map((f) => f())),
+  );
+  await lib.runRoutes("alpha beta gamma", "", "Test");
+  const hit = { url: "https://example.org/x", title: "t", quote: "q" };
+  const base = (key, over = {}) => ({
+    route: key,
+    status: "OK",
+    summary: "s",
+    hits: [hit],
+    controlIndex: -1,
+    controlHit: false,
+    queryWordIndices: [0, 2],
+    queryOperation: 0,
+    remediation: "",
+    ...over,
+  });
+  const ledgerFor = (overrides) =>
+    lib.routeLedger(lib.ROUTES.map((r) => overrides[r.key] || base(r.key)));
+  const row = (ledger, key) => ledger.find((l) => l.key === key);
+
+  // b: used, no-hit and failed stay distinct in the receipt, with hit count and safe query terms.
+  const mixed = ledgerFor({
+    local: base("local", { hits: [], controlIndex: 0, controlHit: true }),
+    qmd: base("qmd", { status: "FAILED", hits: [], remediation: "fix it" }),
+  });
+  assert.deepEqual(
+    ["local", "qmd", "openwiki"].map((k) => row(mixed, k).outcome),
+    ["no-hit", "failed", "used"],
+  );
+  const proof = lib.ledgerProof(row(mixed, "openwiki"));
+  assert.equal(proof.hitCount, 1);
+  assert.deepEqual(proof.queryTerms, ["alpha", "gamma"]);
+  const footer = lib.researchChecked(mixed);
+  assert.ok(
+    footer.includes("local no-hit; qmd failed (") && footer.includes("openwiki used;"),
+    "footer keeps used/no-hit/failed apart",
+  );
+  cases++;
+
+  // c: a zero needs a control bound to the same operation.
+  const zero = (key, over) => base(key, { hits: [], controlHit: true, ...over });
+  const bound = ledgerFor({
+    local: zero("local", { queryOperation: 0, controlIndex: 1 }),
+    firecrawl: zero("firecrawl", { queryOperation: 0, controlIndex: 1 }),
+    github: zero("github", { queryOperation: 1, controlIndex: 0 }),
+    exa: zero("exa", { queryOperation: 0, controlIndex: 0 }),
+  });
+  for (const key of ["local", "firecrawl", "github"])
+    assert.equal(row(bound, key).outcome, "failed", key + " control is a different operation");
+  assert.match(row(bound, "local").detail, /same operation/);
+  assert.equal(row(bound, "exa").outcome, "no-hit", "same-operation control accepted");
+  assert.equal(row(bound, "exa").controlBound, true);
+  cases++;
+
+  // d: a reply for another route is never credited.
+  const wrong = ledgerFor({ history: base("github") });
+  assert.equal(row(wrong, "history").outcome, "failed");
+  assert.equal(row(wrong, "history").hitCount, 0);
+  assert.match(row(wrong, "history").detail, /identity mismatch/);
+  cases++;
 }
 console.log(`ok: ${cases} isolated cases across ${RESEARCH_WORKFLOWS.length} research workflows`);

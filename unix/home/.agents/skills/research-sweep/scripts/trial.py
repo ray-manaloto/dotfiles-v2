@@ -46,6 +46,7 @@ def trial(args):
         "--name",
         name,
         "--pull=never",
+        "--no-healthcheck",
         "--network=none",
         "--read-only",
         "--cap-drop=ALL",
@@ -71,10 +72,12 @@ def trial(args):
         *args.argv[1:],
     ]
     # No bind mounts, sockets, inherited credentials, network, or agent-selected shell commands.
-    container_id = subprocess.check_output(base, timeout=15, text=True).strip()
-    if not re.fullmatch(r"[0-9a-f]{64}", container_id):
-        raise ValueError("engine did not return a container ID")
+    container_id = name
     try:
+        created = subprocess.check_output(base, timeout=15, text=True).strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", created):
+            raise ValueError("engine did not return a container ID")
+        container_id = created
         deadline = time.monotonic() + args.seconds
         subprocess.run(
             [docker, "start", container_id],
@@ -96,12 +99,24 @@ def trial(args):
     finally:
         # rm --force stops every process in this unique container. Never return a success receipt
         # if the engine cannot confirm disposal, including on a timeout or a failed start.
-        subprocess.run(
+        # container_id is the generated name until create returns, so a timed-out create is reconciled.
+        removed = subprocess.run(
             [docker, "rm", "--force", "--volumes", container_id],
-            check=True,
             stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=20,
         )
+        if (
+            removed.returncode
+            and subprocess.run(
+                [docker, "container", "inspect", container_id],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            ).returncode
+            == 0
+        ):
+            raise OSError("engine could not dispose of the trial container")
     return {
         "format": "research-trial-v1",
         "id": args.id,

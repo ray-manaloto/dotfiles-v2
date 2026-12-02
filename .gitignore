@@ -10,4 +10,4 @@ __pycache__/
 # deps:release-delta --mark-reviewed lock
 unix/home/.config/mise/assets/*.json.lock
 
-/tasks/doctor/node_modules/
+/tasks/doctor/.deps/node_modules/

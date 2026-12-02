@@ -108,8 +108,12 @@ const CONTROL_PROBES = {
     "AgentsView search for mise in the configured hub",
     "AgentsView search for dotfiles in the configured hub",
   ],
-  github: ["GitHub code search for repo:cli/cli filename:README.md"],
-  ctx7: ["Context7 library lookup for react"],
+  github: [
+    "GitHub code search for repo:cli/cli filename:README.md",
+    "GitHub issue search for repo:cli/cli",
+    "GitHub discussions search for repo:cli/cli",
+  ],
+  ctx7: ["Context7 library lookup for react", "Context7 docs query for react hooks"],
   exa: ["Exa search for the GitHub CLI repository"],
   firecrawl: [
     "Firecrawl search for the GitHub CLI manual",
@@ -117,6 +121,32 @@ const CONTROL_PROBES = {
   ],
   last30days: ["last30days search for recent GitHub discussion followed by its health check"],
 };
+// A zero is evidence of absence only when its control exercised the SAME operation as the primary query.
+const ROUTE_OPERATIONS = {
+  local: ["git grep", "git log search"],
+  qmd: ["qmd search"],
+  openwiki: ["OpenWiki search"],
+  history: ["AgentsView search"],
+  github: ["GitHub code search", "GitHub issue or PR search", "GitHub discussions search"],
+  ctx7: ["Context7 library lookup", "Context7 docs query"],
+  exa: ["Exa search"],
+  firecrawl: ["Firecrawl search", "webclaw fetch"],
+  last30days: ["last30days search"],
+};
+// For each CONTROL_PROBES entry, the ROUTE_OPERATIONS index it verifies.
+const CONTROL_OPERATION = {
+  local: [0, 1],
+  qmd: [0, 0],
+  openwiki: [0],
+  history: [0, 0],
+  github: [0, 1, 2],
+  ctx7: [0, 1],
+  exa: [0],
+  firecrawl: [0, 1],
+  last30days: [0],
+};
+// Routes that send the question to an external service. Their prompt never carries private scope.
+const EXTERNAL_ROUTES = ["github", "ctx7", "exa", "firecrawl", "last30days"];
 let routeQuestionWords = [];
 const ROUTE_SCHEMA = {
   type: "object",
@@ -128,6 +158,7 @@ const ROUTE_SCHEMA = {
     "controlIndex",
     "controlHit",
     "queryWordIndices",
+    "queryOperation",
     "remediation",
   ],
   properties: {
@@ -151,6 +182,7 @@ const ROUTE_SCHEMA = {
     controlIndex: { type: "integer", minimum: -1 },
     controlHit: { type: "boolean" },
     queryWordIndices: { type: "array", items: { type: "integer", minimum: 0 }, maxItems: 32 },
+    queryOperation: { type: "integer", minimum: -1 },
     remediation: { type: "string" },
   },
 };
@@ -164,14 +196,17 @@ ${r.brief}
 Rules:
 - ${ROUTE_RULES}
 
-Return route="${r.key}", status, a short summary, up to 12 hits ranked by relevance (url or file:line or session id, title, a verbatim quote), the zero-based positions of the actual primary query terms in this caller-provided word list (queryWordIndices): ${JSON.stringify(routeQuestionWords)}. For the positive control, run the same-route probe from this ordered list: ${JSON.stringify(CONTROL_PROBES[r.key])}. Return its zero-based controlIndex (-1 if none), controlHit (true only for a real control hit), and remediation ("" when OK).`;
+Return route="${r.key}", status, a short summary, up to 12 hits ranked by relevance (url or file:line or session id, title, a verbatim quote), the zero-based positions of the actual primary query terms in this caller-provided word list (queryWordIndices): ${JSON.stringify(routeQuestionWords)}. The primary query operation must be one of this ordered list: ${JSON.stringify(ROUTE_OPERATIONS[r.key])}; return its zero-based queryOperation (-1 if none). When a zero answer came from more than one operation, return FAILED unless every one of them has a control. For the positive control, run the probe that exercises that SAME operation from this ordered list: ${JSON.stringify(CONTROL_PROBES[r.key])}. Return its zero-based controlIndex (-1 if none), controlHit (true only for a real control hit), and remediation ("" when OK).`;
+// extra is a string for every route, or {routeKey: string} to scope a route (external routes get none by default).
+const extraFor = (extra, key) =>
+  extra && typeof extra === "object" ? String(extra[key] || "") : String(extra || "");
 // One agent per route, all concurrent. A null agent result is FAILED, never a skip.
 const runRoutes = (question, extra, phaseName, opts) => {
   routeQuestionWords = String(question).trim().split(/\s+/).slice(0, 256);
   return parallel(
     ROUTES.map(
       (r) => () =>
-        agent(routePrompt(r, question, extra), {
+        agent(routePrompt(r, question, extraFor(extra, r.key)), {
           label: `route:${r.key}`,
           phase: phaseName,
           schema: ROUTE_SCHEMA,
@@ -180,29 +215,48 @@ const runRoutes = (question, extra, phaseName, opts) => {
     ),
   );
 };
-// An OK route with no hits and no successful control is an unarmed zero: it is downgraded to FAILED.
+// An OK route with no hits and no same-operation control hit is an unarmed zero: it is downgraded to FAILED.
+// Outcomes follow the Stage 1 research values: used (hits), no-hit (control-verified zero), failed.
 const routeLedger = (results) =>
   ROUTES.map((r, i) => {
     const x = results[i];
-    if (!x)
-      return {
-        key: r.key,
-        title: r.title,
-        status: "FAILED",
-        detail: "route agent returned null (died or was skipped)",
-        queryWordIndices: [],
-        control: null,
-        controlHit: false,
-        hits: [],
-      };
+    const failedRow = (detail, extra) => ({
+      key: r.key,
+      title: r.title,
+      status: "FAILED",
+      outcome: "failed",
+      detail,
+      queryWordIndices: [],
+      queryTerms: [],
+      queryOperation: null,
+      control: null,
+      controlHit: false,
+      controlBound: false,
+      hitCount: 0,
+      hits: [],
+      ...extra,
+    });
+    if (!x) return failedRow("route agent returned null (died or was skipped)");
+    // A schema-valid reply for another route must never be credited to this one.
+    if (x.route !== r.key)
+      return failedRow(`route identity mismatch: expected ${r.key}, got ${oneLine(x.route)}`);
     const queryWordIndices = (Array.isArray(x.queryWordIndices) ? x.queryWordIndices : [])
       .filter((i) => Number.isInteger(i) && i >= 0 && i < routeQuestionWords.length)
       .slice(0, 32);
     const control = Number.isInteger(x.controlIndex) ? CONTROL_PROBES[r.key][x.controlIndex] : null;
+    const operation = Number.isInteger(x.queryOperation)
+      ? ROUTE_OPERATIONS[r.key][x.queryOperation]
+      : undefined;
+    const controlOperation = Number.isInteger(x.controlIndex)
+      ? ROUTE_OPERATIONS[r.key][CONTROL_OPERATION[r.key][x.controlIndex]]
+      : undefined;
     const proof = {
       queryWordIndices,
+      queryTerms: queryWordIndices.map((i) => routeQuestionWords[i]),
+      queryOperation: operation || null,
       control: control || null,
       controlHit: !!control && x.controlHit === true,
+      controlBound: !!control && !!operation && operation === controlOperation,
     };
     const hits = Array.isArray(x.hits)
       ? x.hits.filter(
@@ -211,37 +265,54 @@ const routeLedger = (results) =>
             [h.url, h.title, h.quote].every((value) => typeof value === "string" && value.trim()),
         )
       : [];
-    if (x.status === "OK" && hits.length === 0 && (!proof.controlHit || !queryWordIndices.length)) {
-      return {
-        key: r.key,
-        title: r.title,
-        status: "FAILED",
-        detail:
-          "unarmed zero: no hits and no control arm that returned a hit (controlHit must be true)",
-        ...proof,
-        hits,
-      };
+    if (
+      x.status === "OK" &&
+      hits.length === 0 &&
+      (!proof.controlHit || !proof.controlBound || !queryWordIndices.length)
+    ) {
+      return failedRow(
+        "unarmed zero: no hits and no control hit on the same operation as the primary query (controlHit must be true and its probe must verify the queryOperation)",
+        { ...proof, hits },
+      );
     }
-    const detail =
-      x.status === "OK"
-        ? String(x.summary || "")
-        : `${x.summary || ""} | remediation: ${x.remediation || "none given"}`;
+    const ok = x.status === "OK";
     return {
       key: r.key,
       title: r.title,
-      status: x.status === "OK" ? "OK" : "FAILED",
-      detail,
+      status: ok ? "OK" : "FAILED",
+      outcome: !ok ? "failed" : hits.length ? "used" : "no-hit",
+      detail: ok
+        ? String(x.summary || "")
+        : `${x.summary || ""} | remediation: ${x.remediation || "none given"}`,
       ...proof,
+      hitCount: hits.length,
       hits,
     };
   });
-const ledgerProof = ({ key, status, detail, queryWordIndices, control, controlHit }) => ({
+const ledgerProof = ({
   key,
   status,
+  outcome,
   detail,
   queryWordIndices,
+  queryTerms,
+  queryOperation,
   control,
   controlHit,
+  controlBound,
+  hitCount,
+}) => ({
+  key,
+  status,
+  outcome,
+  detail,
+  hitCount,
+  queryWordIndices,
+  queryTerms,
+  queryOperation,
+  control,
+  controlHit,
+  controlBound,
 });
 // The route agent orders its evidence by relevance. Take one rank from every route before the next.
 const routeHitsByRank = (ledger, limit) => {
@@ -267,7 +338,7 @@ const oneLine = (s) => String(s).replace(/\s+/g, " ").trim().slice(0, 140);
 const researchChecked = (ledger) =>
   "Research checked: " +
   ledger
-    .map((l) => `${l.key} ${l.status}${l.status === "FAILED" ? ` (${oneLine(l.detail)})` : ""}`)
+    .map((l) => `${l.key} ${l.outcome}${l.outcome === "failed" ? ` (${oneLine(l.detail)})` : ""}`)
     .join("; ");
 const CRITIC_SCHEMA = {
   type: "object",
@@ -519,6 +590,8 @@ const webP = parallel(
     );
     const sr = { angle: angle.label, results: search?.results || [] };
     if (!search) return { failed: true, sources: [] };
+    // A schema-valid empty result set is a coverage gap, not a quiet success.
+    if (!sr.results.length) return { failed: false, empty: true, sources: [] };
     let left = FETCH_PER_ANGLE;
     const novel = [...sr.results]
       .sort((a, b) => relRank[a.relevance] - relRank[b.relevance])
@@ -601,6 +674,8 @@ scope.angles.forEach((angle, i) => {
   const outcome = webResults[i];
   if (!outcome || outcome.failed)
     searchGaps.push({ angle: angle.label, query: angle.query, stage: "search" });
+  else if (outcome.empty)
+    searchGaps.push({ angle: angle.label, query: angle.query, stage: "search-empty" });
   else
     for (const source of outcome.sources) {
       if (source.failed) searchGaps.push({ angle: angle.label, url: source.url, stage: "fetch" });
@@ -795,54 +870,66 @@ const block = confirmed
     });
   })
   .join("\n");
-const report = await agent(
-  "## Synthesis: research report\n\n**Question:** " +
-    QUESTION +
-    "\n\n" +
-    confirmed.length +
-    " claims survived " +
-    VOTES +
-    "-vote adversarial verification. Merge semantic duplicates and synthesize.\n\n## Confirmed claims\n" +
-    WEB_NOTE +
-    block +
-    (killed.length
-      ? "\n## Refuted (for transparency)\n" +
-        killed.map((c) => '- "' + webText(c.claim) + '" (' + webText(c.sourceUrl) + ")").join("\n")
-      : "") +
-    (unverified.length
-      ? "\n## Unverified (verifier agents failed)\n" +
-        unverified
-          .map((c) => '- "' + webText(c.claim) + '" (' + webText(c.sourceUrl) + ")")
-          .join("\n") +
-        "\n\nMention in caveats that these could not be verified."
-      : "") +
-    "\n\n## Search and fetch failures (list each in caveats)\n" +
-    JSON.stringify(searchGaps) +
-    "\n\n## Route ledger\n" +
-    JSON.stringify(
-      ledger.map((l) => ({
-        key: l.key,
-        status: l.status,
-        detail: oneLine(l.detail),
-        hits: l.hits.length,
-      })),
-    ) +
-    "\n\n## Instructions\n1. Merge claims that say the same thing and combine sources.\n2. Group into findings that address the question; confidence high (multiple primary sources, unanimous), medium (secondary or split), low (single or blog-quality).\n3. 3-5 sentence executive summary.\n4. Caveats: uncertain, weak sources, time sensitivity, and EVERY FAILED route (a failed route is a gap, not a negative).\n5. 2-4 open questions.\n6. End `caveats` with exactly this line, unchanged:\n" +
-    CHECKED +
-    "\n\nStructured output only.",
-  {
-    label: "synthesize",
-    phase: "Synthesize",
-    schema: REPORT_SCHEMA,
-    model: M.synth,
-    effort: "high",
-  },
-);
+// agent() throws when the token budget is exhausted: keep the verified claims and say why.
+let synthFailure = "";
+const report = await Promise.resolve()
+  .then(() =>
+    agent(
+      "## Synthesis: research report\n\n**Question:** " +
+        QUESTION +
+        "\n\n" +
+        confirmed.length +
+        " claims survived " +
+        VOTES +
+        "-vote adversarial verification. Merge semantic duplicates and synthesize.\n\n## Confirmed claims\n" +
+        WEB_NOTE +
+        block +
+        (killed.length
+          ? "\n## Refuted (for transparency)\n" +
+            killed
+              .map((c) => '- "' + webText(c.claim) + '" (' + webText(c.sourceUrl) + ")")
+              .join("\n")
+          : "") +
+        (unverified.length
+          ? "\n## Unverified (verifier agents failed)\n" +
+            unverified
+              .map((c) => '- "' + webText(c.claim) + '" (' + webText(c.sourceUrl) + ")")
+              .join("\n") +
+            "\n\nMention in caveats that these could not be verified."
+          : "") +
+        "\n\n## Search and fetch failures (list each in caveats)\n" +
+        JSON.stringify(searchGaps) +
+        "\n\n## Route ledger\n" +
+        JSON.stringify(
+          ledger.map((l) => ({
+            key: l.key,
+            status: l.status,
+            detail: oneLine(l.detail),
+            hits: l.hits.length,
+          })),
+        ) +
+        "\n\n## Instructions\n1. Merge claims that say the same thing and combine sources.\n2. Group into findings that address the question; confidence high (multiple primary sources, unanimous), medium (secondary or split), low (single or blog-quality).\n3. 3-5 sentence executive summary.\n4. Caveats: uncertain, weak sources, time sensitivity, and EVERY FAILED route (a failed route is a gap, not a negative).\n5. 2-4 open questions.\n6. End `caveats` with exactly this line, unchanged:\n" +
+        CHECKED +
+        "\n\nStructured output only.",
+      {
+        label: "synthesize",
+        phase: "Synthesize",
+        schema: REPORT_SCHEMA,
+        model: M.synth,
+        effort: "high",
+      },
+    ),
+  )
+  .catch((e) => {
+    synthFailure = oneLine(e && e.message ? e.message : e);
+    return null;
+  });
 if (!report)
   return {
     ...base,
     status: "synth-null",
-    summary: `Synthesis failed; returning ${confirmed.length} verified claims unmerged. ${CHECKED}`,
+    synthFailure: synthFailure || "synthesis agent returned null",
+    summary: `Synthesis failed (${synthFailure || "agent returned null"}); returning ${confirmed.length} verified claims unmerged. ${CHECKED}`,
     findings: [],
     confirmed: confirmed.map((c) => ({
       claim: webText(c.claim),
