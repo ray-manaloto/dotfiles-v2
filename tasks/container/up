@@ -314,13 +314,25 @@ sync_project_workspace() {
 				dirty="$(g -C /workspace status --porcelain --untracked-files=all)"
 				local_mise="$(g -C /workspace ls-files --others --ignored --exclude-standard -- "*mise.local.toml" "*mise.*.local.toml" "*.mise.local.toml")"
 				if [ -n "${dirty}${local_mise}" ]; then
-					echo "container:up: the guest /workspace has local changes; commit or discard them inside the guest, or pass --allow-drift:" >&2
+					echo "container:up: the guest /workspace has local changes; push or discard them inside the guest, or pass --allow-drift (which discards them):" >&2
 					printf "%s\n" "${dirty}" "${local_mise}" | sed "/^$/d" >&2
 					exit 1
 				fi
 			fi
 			g -C /workspace fetch -q origin "$2"
-			g -C /workspace checkout -q -B "$2" FETCH_HEAD
+			target="${3:-$(g -C /workspace rev-parse FETCH_HEAD)}"
+			# checkout -B would move the branch: refuse when HEAD or the branch holds commits the target
+			# lacks (they would survive only in the reflog).
+			if [ "$4" != true ]; then
+				for r in HEAD "refs/heads/$2"; do
+					g -C /workspace rev-parse -q --verify "$r^{commit}" >/dev/null || continue
+					if [ -n "$(g -C /workspace rev-list -n 1 "$target..$r")" ]; then
+						echo "container:up: the guest /workspace $r has commits that $target lacks; push them or save them on another branch inside the guest, or pass --allow-drift to reset it" >&2
+						exit 1
+					fi
+				done
+			fi
+			g -C /workspace checkout -q -B "$2" "$target"
 		elif [ -n "$(ls -A /workspace)" ]; then
 			echo "container:up: /workspace volume is not empty and not a checkout" >&2
 			exit 1
@@ -600,10 +612,12 @@ up_pc() {
 	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		remove_container_for_recreate "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		if [[ -n ${project_repo} ]]; then
+			# Only now, with the old guest removed, does its workspace move to the new commit; a failure
+			# here leaves no guest running against a mismatched image and checkout.
 			sync_project_workspace "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		fi
-		remove_container_for_recreate "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		DOCKER_HOST="ssh://${host}" docker run -d \
 			--init \
 			--ipc private \

@@ -81,10 +81,12 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
    `mise run container:shell --project ray-manaloto/<repo> 'hk check --all && mise doctor project'`.
 
 4. **An agent builds and tests it.** A headless Claude on subscription auth (never `--bare`) in a git
-   throwaway git worktree of `/project` (a fresh path each attempt, removed afterwards):
+   throwaway git worktree of `/project` (a fresh path each attempt, removed afterwards). The step passes
+   only when ctest's JUnit report exists with at least one test and no failures or errors, whatever the
+   agent says:
 
    ```sh
-   mise run container:shell --project ray-manaloto/<repo> 'wt="$(mktemp -u /build/wt-ready.XXXXXX)" && git worktree add -q "$wt" HEAD && rc=0 && (cd "$wt" && claude -p --model haiku --effort low --no-session-persistence --output-format text "Configure, build and run ctest for this C++26 project with its CMake presets; report PASS or FAIL with the failing step" </dev/null) || rc=$?; git worktree remove --force "$wt"; exit "$rc"'
+   mise run container:shell --project ray-manaloto/<repo> 'wt="$(mktemp -u /build/wt-ready.XXXXXX)" && git worktree add -q "$wt" HEAD && rc=0 && (cd "$wt" && claude -p --model haiku --effort low --no-session-persistence --output-format text "Configure and build this C++26 project with its CMake presets, then run its tests with: ctest --output-junit $wt/readiness-ctest.xml (plus the preset or --test-dir you used). Report PASS or FAIL with the failing step." </dev/null && grep -Eq "tests=\"[1-9][0-9]*\"" "$wt/readiness-ctest.xml" && ! grep -Eq "(failures|errors)=\"[1-9]" "$wt/readiness-ctest.xml") || rc=$?; git worktree remove --force "$wt"; exit "$rc"'
    ```
 
 A guest that fails any step is not ready for agents; fix the project or the environment in dotfiles-v2.

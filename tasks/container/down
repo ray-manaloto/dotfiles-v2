@@ -68,7 +68,9 @@ fi
 
 # The guest's token folder (host-written copies only; register mints new ones next time), only when it is
 # registered for this repository. Its `repo` file holds the slug, not a secret.
-if ! reg="$(ssh -o BatchMode=yes "${host}" "f=\"\${HOME}/.local/state/agent-secrets/${name}/repo\"; if [ -e \"\$f\" ]; then cat \"\$f\"; else echo '<absent>'; fi" </dev/null)"; then
+# Absent only when the state folder is searchable and holds no folder for this guest; anything unreadable
+# is an error.
+if ! reg="$(ssh -o BatchMode=yes "${host}" "d=\"\${HOME}/.local/state/agent-secrets\"; if [ ! -e \"\$d\" ] || { [ -x \"\$d\" ] && [ ! -e \"\$d/${name}\" ]; }; then echo '<absent>'; elif [ -r \"\$d/${name}/repo\" ]; then cat \"\$d/${name}/repo\"; else exit 3; fi" </dev/null)"; then
 	echo "container:down: could not read the agent-secrets registration of ${name} on ${host}; it is left in place" >&2
 	exit 1
 fi
