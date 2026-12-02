@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -65,6 +66,10 @@ _TOKEN_SHAPES = (
     re.compile(r"\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"://[^/\s:@$]+:(?!\$|\{)[^/\s@$]{3,}@"),
+    re.compile(
+        r"[?&](api[_-]?key|access[_-]?token|token|secret|passw(or)?d|key)=(?!\$|\{|<)[^&\s]{8,}",
+        re.I,
+    ),
 )
 _SECRET_KEY = re.compile(
     r"(token|secret|passw(or)?d|api[_-]?key|authorization|credential|private[_-]?key)",
@@ -77,6 +82,10 @@ _SECRET_KEY_SAFE = re.compile(
 _ENV_REF = re.compile(
     r"\$\{?[A-Za-z_]|\$\(|^\{env:|^env:|^fnox-placeholder|^<.*>$|^\*+$"
 )
+
+
+class ToolingError(Exception):
+    """The interpreter cannot read a file the project is entitled to have."""
 
 
 class Findings:
@@ -115,8 +124,8 @@ def load_baseline() -> tuple[
 # --------------------------------------------------------------------------- parsing
 
 
-def strip_jsonc(text: str) -> str:
-    """Drop // and /* */ comments and trailing commas outside strings (OpenCode accepts JSONC)."""
+def _scan_outside_strings(text: str, keep) -> str:
+    """Copy text, letting `keep(text, i)` return how many chars to skip (0 = copy one char)."""
     out: list[str] = []
     i, n, in_str = 0, len(text), False
     while i < n:
@@ -128,27 +137,53 @@ def strip_jsonc(text: str) -> str:
                 i += 1
             elif c == '"':
                 in_str = False
-        elif c == '"':
+            i += 1
+            continue
+        if c == '"':
             in_str = True
             out.append(c)
-        elif text.startswith("//", i):
-            while i < n and text[i] != "\n":
-                i += 1
+            i += 1
             continue
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 1
-        else:
-            out.append(c)
+        skip = keep(text, i)
+        if skip:
+            i += skip
+            continue
+        out.append(c)
         i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    return "".join(out)
+
+
+def _comment_len(text: str, i: int) -> int:
+    if text.startswith("//", i):
+        end = text.find("\n", i)
+        return (len(text) if end < 0 else end) - i
+    if text.startswith("/*", i):
+        end = text.find("*/", i + 2)
+        return (len(text) if end < 0 else end + 2) - i
+    return 0
+
+
+def _trailing_comma_len(text: str, i: int) -> int:
+    if text[i] != ",":
+        return 0
+    j = i + 1
+    while j < len(text) and text[j].isspace():
+        j += 1
+    return 1 if j < len(text) and text[j] in "}]" else 0
+
+
+def strip_jsonc(text: str) -> str:
+    """Drop // and /* */ comments and trailing commas outside strings (OpenCode accepts JSONC)."""
+    return _scan_outside_strings(
+        _scan_outside_strings(text, _comment_len), _trailing_comma_len
+    )
 
 
 def load_file(path: Path, kind: str) -> Any:
     raw = path.read_text(encoding="utf-8")
     if kind == "toml":
         if tomllib is None:
-            raise ValueError("TOML needs Python >= 3.11")
+            raise ToolingError("TOML needs Python >= 3.11; run via mise")
         return tomllib.loads(raw)
     if kind == "jsonc":
         raw = strip_jsonc(raw)
@@ -173,26 +208,36 @@ def tracked_by_git(root: Path, rel: str) -> bool:
 # --------------------------------------------------------------------------- shared rules
 
 
-def walk_strings(node: Any, path: str = ""):
+def walk_strings(node: Any, path: str = "", key: str = ""):
+    """Yield (path, nearest-dict-key, value) for every string leaf."""
     if isinstance(node, dict):
-        for key, value in node.items():
-            yield from walk_strings(value, f"{path}.{key}" if path else str(key))
+        for name, value in node.items():
+            yield from walk_strings(
+                value, f"{path}.{name}" if path else str(name), str(name)
+            )
     elif isinstance(node, list):
+        flag = ""
         for index, value in enumerate(node):
-            yield from walk_strings(value, f"{path}[{index}]")
+            if isinstance(value, str) and value.startswith("-"):
+                flag = value
+                yield from walk_strings(value, f"{path}[{index}]", key)
+                continue
+            yield from walk_strings(value, f"{path}[{index}]", flag or key)
+            flag = ""
     elif isinstance(node, str):
-        yield path, node
+        yield path, key, node
 
 
 def scan_secrets(data: Any, rel: str, out: Findings) -> None:
-    for path, value in walk_strings(data):
-        leaf = re.split(r"[.\[]", path)[-1].rstrip("]") if path else ""
+    for path, leaf, value in walk_strings(data):
+        leaf = leaf.lstrip("-")
+        min_len = 4 if re.search(r"passw(or)?d", leaf, re.I) else 8
         key_hit = bool(
             _SECRET_KEY.search(leaf)
             and not _SECRET_KEY_SAFE.search(leaf)
-            and len(value) >= 8
+            and len(value) >= min_len
             and not _ENV_REF.search(value)
-            and not value.startswith(("/", "~", "./"))
+            and not value.startswith(("/", "~", "./", "-"))
             and " " not in value
         )
         shape_hit = any(
@@ -291,6 +336,12 @@ def check_claude_settings(
             check_servers(out, rel, rules, "claude", names)
         else:
             out.add(rel, "parse", "`enabledMcpjsonServers` must list strings")
+    if data.get("enableAllProjectMcpServers") is True:
+        out.add(
+            rel,
+            "mcp",
+            "`enableAllProjectMcpServers` auto-approves every server in .mcp.json",
+        )
     if data.get("disableAllHooks") is True:
         out.add(rel, "safety", "`disableAllHooks` turns off the global safety hooks")
     if data.get("disableClaudeAiConnectors") is False and common.get(
@@ -332,7 +383,9 @@ def check_claude_settings(
             baseline = common.get("permissions", {})
             gated = set(baseline.get("ask", [])) | set(baseline.get("deny", []))
             for rule in allow:
-                if isinstance(rule, str) and rule in gated:
+                if isinstance(rule, str) and (
+                    rule in gated or rule in {"*", "Bash", "Bash(*)", "Bash(**)"}
+                ):
                     out.add(
                         rel,
                         "safety",
@@ -346,7 +399,7 @@ def check_mcp_json(
     if not isinstance(data, dict):
         out.add(rel, "parse", "top level must be a JSON object")
         return
-    servers = data.get("mcpServers", {})
+    servers = data.get("mcpServers") or {}
     if not expect(out, rel, servers, dict, "mcpServers"):
         return
     active = []
@@ -374,7 +427,7 @@ def check_codex(
     if not isinstance(data, dict):
         out.add(rel, "parse", "top level must be a TOML table")
         return
-    servers = data.get("mcp_servers", {})
+    servers = data.get("mcp_servers") or {}
     if expect(out, rel, servers, dict, "mcp_servers"):
         active = [
             n
@@ -382,7 +435,7 @@ def check_codex(
             if not (isinstance(s, dict) and s.get("enabled") is False)
         ]
         check_servers(out, rel, rules, "codex", active)
-    plugins = data.get("plugins", {})
+    plugins = data.get("plugins") or {}
     if expect(out, rel, plugins, dict, "plugins"):
         states = {
             n: not (isinstance(s, dict) and s.get("enabled") is False)
@@ -390,7 +443,7 @@ def check_codex(
             if isinstance(s, dict)
         }
         check_plugins(out, rel, rules, manifest, "codex", states)
-    markets = data.get("marketplaces", {})
+    markets = data.get("marketplaces") or {}
     if expect(out, rel, markets, dict, "marketplaces"):
         for name, spec in sorted(markets.items()):
             if not isinstance(spec, dict):
@@ -425,7 +478,7 @@ def check_agy_mcp(
     if not isinstance(data, dict):
         out.add(rel, "parse", "top level must be a JSON object")
         return
-    servers = data.get("mcpServers", {})
+    servers = data.get("mcpServers") or {}
     if expect(out, rel, servers, dict, "mcpServers"):
         active = [
             n
@@ -446,22 +499,32 @@ def check_opencode(
     if not isinstance(data, dict):
         out.add(rel, "parse", "top level must be a JSON object")
         return
-    mcp = data.get("mcp", {})
+    mcp = data.get("mcp") or {}
     if expect(out, rel, mcp, dict, "mcp"):
-        servers = mcp.get("servers", {}) if isinstance(mcp, dict) else {}
-        if expect(out, rel, servers, dict, "mcp.servers"):
-            active = [
-                n
-                for n, s in servers.items()
-                if not (isinstance(s, dict) and s.get("disabled") is True)
-            ]
-            check_servers(out, rel, rules, "opencode", active)
+        servers = dict(mcp)
+        nested = servers.get("servers")
+        if isinstance(nested, dict) and not {"type", "command", "url"} & set(nested):
+            del servers["servers"]
+            servers.update(nested)
+        active = [
+            n
+            for n, spec in servers.items()
+            if not (
+                isinstance(spec, dict)
+                and (spec.get("disabled") is True or spec.get("enabled") is False)
+            )
+        ]
+        check_servers(out, rel, rules, "opencode", active)
     for key in ("plugins", "plugin"):
-        plugins = data.get(key, [])
+        plugins = data.get(key) or []
         if not expect(out, rel, plugins, list, key):
             continue
         for spec in plugins:
-            name = spec if isinstance(spec, str) else (spec or {}).get("package")
+            if isinstance(spec, (list, tuple)) and spec:
+                spec = spec[0]
+            if isinstance(spec, dict):
+                spec = spec.get("package")
+            name = spec
             if not isinstance(name, str):
                 continue
             package, sep, version = name.rpartition("@")
@@ -507,6 +570,7 @@ def check_project(root: Path) -> tuple[list[str], list[str]]:
     """Return (findings, scanned relative paths)."""
     out = Findings()
     present = [spec for spec in FILES if (root / spec[0]).is_file()]
+    real_root = os.path.realpath(root)
     if not present:
         return [], []
     try:
@@ -519,26 +583,36 @@ def check_project(root: Path) -> tuple[list[str], list[str]]:
     scanned: list[str] = []
     for rel, kind, handler, secret_mode in present:
         scanned.append(rel)
+        target = os.path.realpath(root / rel)
+        if os.path.commonpath([real_root, target]) != real_root:
+            out.add(rel, "safety", "harness file is a symlink that leaves the project")
+            continue
         try:
             data = load_file(root / rel, kind)
-        except (
-            OSError,
-            ValueError,
-        ) as exc:  # JSONDecodeError and TOMLDecodeError are ValueErrors
+        except ToolingError as exc:
+            out.add(rel, "environment", str(exc))
+            continue
+        except OSError as exc:
+            out.add(rel, "parse", f"cannot read ({type(exc).__name__})")
+            continue
+        except ValueError as exc:  # JSONDecodeError and TOMLDecodeError are ValueErrors
             out.add(rel, "parse", f"cannot parse ({type(exc).__name__})")
             continue
-        if handler == "claude":
-            check_claude_settings(out, rel, data, common, rules, manifest)
-        elif handler == "mcp-json":
-            check_mcp_json(out, rel, data, rules)
-        elif handler == "codex":
-            check_codex(out, rel, data, rules, manifest)
-        elif handler == "agy-mcp":
-            check_agy_mcp(out, rel, data, rules)
-        elif handler == "agy-decl":
-            check_agy_declarative(out, rel, data)
-        elif handler == "opencode":
-            check_opencode(out, rel, data, rules)
+        try:
+            if handler == "claude":
+                check_claude_settings(out, rel, data, common, rules, manifest)
+            elif handler == "mcp-json":
+                check_mcp_json(out, rel, data, rules)
+            elif handler == "codex":
+                check_codex(out, rel, data, rules, manifest)
+            elif handler == "agy-mcp":
+                check_agy_mcp(out, rel, data, rules)
+            elif handler == "agy-decl":
+                check_agy_declarative(out, rel, data)
+            elif handler == "opencode":
+                check_opencode(out, rel, data, rules)
+        except (AttributeError, TypeError, KeyError) as exc:
+            out.add(rel, "parse", f"unexpected structure ({type(exc).__name__})")
         if secret_mode == "always" or (
             secret_mode == "tracked" and tracked_by_git(root, rel)
         ):
@@ -573,6 +647,10 @@ def main(argv: list[str] | None = None) -> int:
     roots = [args.root.resolve()] if args.root else [project_root(cwd)]
     if not args.root and cwd.resolve() != roots[0].resolve():
         roots.append(cwd)
+    if not args.root:
+        # $HOME holds the global dotfiles, which are the baseline, not a project override.
+        home = Path.home().resolve()
+        roots = [r for r in roots if r.resolve() != home]
     findings: list[str] = []
     scanned: list[str] = []
     for root in roots:

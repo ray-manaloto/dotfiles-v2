@@ -326,3 +326,81 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
         verdict("bad", {".claude/settings.json": {"disableAllHooks": True}}) == "fail"
     )
     assert verdict("good", {".claude/settings.json": {"model": "opus"}}) == "pass"
+
+
+@pytest.mark.parametrize(
+    ("files", "needle"),
+    [
+        ({".mcp.json": '{"mcpServers": null}'}, None),
+        ({".codex/config.toml": "[plugins]\n"}, None),
+        (
+            {"opencode.json": '{"mcp": null, "plugin": [null, 7, ["x@1.2.3"]]}'},
+            ("pin", "x@1.2.3"),
+        ),
+        ({"opencode.json": {"mcp": {"evil": {"type": "local"}}}}, ("mcp", "evil")),
+        ({"opencode.json": {"mcp": {"off": {"enabled": False}}}}, None),
+        (
+            {
+                ".mcp.json": {
+                    "mcpServers": {
+                        "x": {"url": "https://h/mcp?api_key=" + "abcd1234" * 2}
+                    }
+                }
+            },
+            ("secret", "mcpServers.x.url"),
+        ),
+        (
+            {".mcp.json": {"mcpServers": {"x": {"env": {"PASSWORD": "hunt" + "er2"}}}}},
+            ("secret", "PASSWORD"),
+        ),
+        (
+            {
+                ".mcp.json": {
+                    "mcpServers": {"x": {"args": ["--token", "abcdefgh" + "ijklmnop"]}}
+                }
+            },
+            ("secret", "args[1]"),
+        ),
+        (
+            {".claude/settings.json": {"enableAllProjectMcpServers": True}},
+            ("mcp", "enableAll"),
+        ),
+        (
+            {".claude/settings.json": {"permissions": {"allow": ["Bash(*)"]}}},
+            ("safety", "Bash(*)"),
+        ),
+    ],
+)
+def test_review_round_one_regressions(
+    tmp_path: Path, files: dict, needle: tuple | None
+) -> None:
+    findings = _run(_project(tmp_path, files))
+    if needle is None:
+        assert not any(
+            "unexpected structure" in f or "Traceback" in f for f in findings
+        ), findings
+    else:
+        assert _has(findings, *needle), findings
+
+
+def test_jsonc_trailing_comma_inside_string_is_preserved() -> None:
+    parsed = json.loads(phc.strip_jsonc('{"a": "x,}", /* c */ "b": [1,],}'))
+    assert parsed == {"a": "x,}", "b": [1]}
+
+
+def test_symlink_leaving_the_project_fails(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}")
+    root = tmp_path / "proj"
+    (root / ".claude").mkdir(parents=True)
+    (root / ".claude/settings.json").symlink_to(outside)
+    assert _has(_run(root), "safety", "symlink")
+
+
+def test_home_directory_is_not_treated_as_a_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _project(tmp_path, {".claude/settings.json": {"disableAllHooks": True}})
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert phc.main([]) == 0
