@@ -274,7 +274,7 @@ fi
 av_ver="0.49.1"
 av_bin="${REMOTE_HOME}/.local/bin/agentsview"
 av_current_ver=""
-if [[ -e ${av_bin} || -L ${av_bin} ]]; then
+if [[ -e ${av_bin} ]]; then
 	if [[ ! -x ${av_bin} ]]; then
 		echo "hub:up: refusing to replace non-executable entry at ${av_bin}" >&2
 		exit 1

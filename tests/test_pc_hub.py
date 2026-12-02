@@ -655,7 +655,7 @@ def test_hub_up_script_invariants() -> None:
     # It identifies a stale AgentsView executable by its version, rejects an unrelated executable,
     # and verifies the service path resolves to the pinned mise install before service restart.
     assert 'av_ver="0.49.1"' in up_text
-    assert "if [[ -e ${av_bin} || -L ${av_bin} ]]; then" in up_text
+    assert "if [[ -e ${av_bin} ]]; then" in up_text
     assert "refusing to replace non-executable entry at ${av_bin}" in up_text
     assert '"${av_bin}" version </dev/null' in up_text
     assert "refusing to replace unrecognized executable at ${av_bin}" in up_text
