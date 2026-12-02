@@ -96,3 +96,9 @@ needs a new `hk-config` release and SHA pin first.
 1. `mise run codex:hook-trust --repair`
 2. `mise run codex:hook-trust --stale-sessions`, then restart the listed sessions.
 3. `mise doctor project` and confirm `codex-hook-trust` and `codex-hook-probe` pass.
+
+## Upgrade and probe notes
+
+- The restart cutoff moved to a per-home file, and the old global marker is not read. After upgrading, restart all Codex sessions that predate your last trust change.
+- The probe points `CLAUDE_PROJECT_DIR` at a scratch directory, so user hooks that call `$CLAUDE_PROJECT_DIR/...` scripts report a missing binary in the probe even when they pass inside a real Claude session.
+- `hook-trust` refuses to detect or prune orphans when `hooks/list` returns no scope entry or reports discovery errors.

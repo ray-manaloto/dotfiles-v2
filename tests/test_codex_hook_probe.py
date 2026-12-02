@@ -799,3 +799,58 @@ def test_doctor_fails_for_explicit_invalid_codex_home(
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     errs, _ = doctor.check_codex_hook_trust(REPO_ROOT)
     assert errs == []
+
+
+def test_trust_repair_never_prunes_on_incomplete_hooks_list(tmp_path: Path) -> None:
+    codex_home, _leg, client, key = _trust_fixture(tmp_path, with_content_hash=True)
+    for payload in (
+        {"data": []},
+        {"data": [{"hooks": [], "errors": [{"message": "scope failed"}]}]},
+    ):
+        client.hooks_list = lambda _cwd, _p=payload: _p  # type: ignore[method-assign]
+        resp = repair_hook_trust(cwd=tmp_path, codex_home=codex_home, client=client)
+        assert resp.rc == 1 and resp.applied is False
+        assert resp.errors[0].code is CodexTrustErrorCode.ERR_RPC_FAILED
+        assert key in (codex_home / "config.toml").read_text()
+
+
+def test_identical_reapply_requires_trust_state_to_already_match() -> None:
+    from codex_trust.trust import _upserts_match_config
+
+    cfg = {
+        "hooks": {"state": {"k": {"trusted_hash": "h", "trusted_content_hash": "c"}}}
+    }
+    assert _upserts_match_config(cfg, {"k": ("h", "c")})
+    assert not _upserts_match_config(cfg, {"k": ("h2", "c")})
+    assert not _upserts_match_config(cfg, {"k": ("h", "c2")})
+    assert not _upserts_match_config(cfg, {"new": ("h", None)})
+    assert not _upserts_match_config({}, {"k": ("h", None)})
+
+
+def test_probe_pool_never_exceeds_requested_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from codex_trust import probe as probe_mod
+
+    live = peak = 0
+    lock = threading.Lock()
+    real = probe_mod.run_one
+
+    def tracked(*a: Any, **k: Any) -> Any:
+        nonlocal live, peak
+        with lock:
+            live += 1
+            peak = max(peak, live)
+        try:
+            time.sleep(0.05)
+            return real(*a, **k)
+        finally:
+            with lock:
+                live -= 1
+
+    monkeypatch.setattr(probe_mod, "run_one", tracked)
+    hooks = {"Stop": [{"hooks": [{"type": "command", "command": "true"}] * 8}]}
+    resp = _probe_claude(tmp_path, hooks, workers=2)
+    assert resp.hooks_probed == 8 and peak <= 2

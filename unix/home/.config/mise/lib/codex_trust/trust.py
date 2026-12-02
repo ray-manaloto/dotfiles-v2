@@ -396,6 +396,33 @@ def _is_plugin_state_key(key: str) -> tuple[bool, str | None]:
     return False, None
 
 
+def _hooks_list_discovery_error(rpc_res: Any, cwd: Path) -> str | None:
+    """Return a message when `hooks/list` discovery was incomplete for *cwd*."""
+    data = rpc_res.get("data") if isinstance(rpc_res, dict) else None
+    if not isinstance(data, list) or not data:
+        return "hooks/list returned no scope entries"
+    for scope in data:
+        if isinstance(scope, dict) and scope.get("errors"):
+            return "hooks/list reported discovery errors for the scope"
+    return None
+
+
+def _upserts_match_config(
+    cfg: dict[str, Any], upserts: dict[str, tuple[str, str | None]]
+) -> bool:
+    """True when every upsert already equals the stored trust state."""
+    state = (cfg.get("hooks") or {}).get("state")
+    if not isinstance(state, dict):
+        return not upserts
+    for key, (t_hash, c_hash) in upserts.items():
+        entry = state.get(key)
+        if not isinstance(entry, dict) or entry.get("trusted_hash") != t_hash:
+            return False
+        if c_hash and entry.get("trusted_content_hash") != c_hash:
+            return False
+    return True
+
+
 def inspect_hook_trust(
     *,
     cwd: Path | None = None,
@@ -600,6 +627,26 @@ def _run_hook_trust(
                     code=CodexTrustReturnCode.RET_FAILED, message=str(exc)
                 )
             ],
+        )
+
+    discovery_error = _hooks_list_discovery_error(rpc_res, resolved_cwd)
+    if discovery_error:
+        return CodexTrustResponse(
+            command=CodexTrustCommand.HOOK_TRUST,
+            rc=1,
+            codex_version=getattr(rpc_client, "version", None),
+            codex_home=str(resolved_home),
+            cwd=str(resolved_cwd),
+            applied=False,
+            timestamp=ts,
+            timestamp_unix_ns=ns,
+            errors=[
+                CodexTrustErrorEntry(
+                    code=CodexTrustErrorCode.ERR_RPC_FAILED,
+                    message=f"{discovery_error}; orphan detection and repair skipped",
+                )
+            ],
+            returns=[CodexTrustReturnEntry(code=CodexTrustReturnCode.RET_FAILED)],
         )
 
     codex_ver = getattr(rpc_client, "version", None)
@@ -1675,6 +1722,7 @@ def update_plugin(
             live_dest.is_dir()
             and old_ref == new_sha
             and plugin_content_hash(live_dest) == bundle_hash
+            and _upserts_match_config(_read_codex_config(config_path)[0], upserts)
         )
         if live_dest.exists():
             # Replace only the target new_version dir if re-applying same version; never delete old_version
