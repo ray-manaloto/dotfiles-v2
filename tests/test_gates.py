@@ -1351,7 +1351,7 @@ def _load_doctor_checks():
 def test_codex_managed_config_not_verified_without_codex(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repo_root, doc_mod = _load_task_module("doctor_checks")
+    repo_root, doc_mod = _load_doctor_checks()
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     monkeypatch.setattr(doc_mod.shutil, "which", lambda _: None)
     assert doc_mod.check_codex_managed_config(repo_root) == (
@@ -1363,7 +1363,7 @@ def test_codex_managed_config_not_verified_without_codex(
 def test_codex_managed_config_repo_scope_skips_host_binary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repo_root, doc_mod = _load_task_module("doctor_checks")
+    repo_root, doc_mod = _load_doctor_checks()
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     monkeypatch.setattr(doc_mod.shutil, "which", lambda _: "/fake/bin/codex")
 
@@ -1379,7 +1379,7 @@ def test_codex_managed_config_repo_scope_skips_host_binary(
 def test_codex_managed_config_skips_older_host_binary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repo_root, doc_mod = _load_task_module("doctor_checks")
+    repo_root, doc_mod = _load_doctor_checks()
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
     monkeypatch.setattr(doc_mod.shutil, "which", lambda _: "/fake/bin/codex")
@@ -1398,7 +1398,7 @@ def test_codex_managed_config_skips_older_host_binary(
 
 
 def test_iter_managed_entries_skips_runtime_caches_and_bounds_codex() -> None:
-    _, doc_mod = _load_task_module("doctor_checks")
+    _, doc_mod = _load_doctor_checks()
 
     with tempfile.TemporaryDirectory() as tmp:
         codex = Path(tmp) / ".codex"
@@ -1428,7 +1428,7 @@ def test_host_hygiene_shim_classification_and_ignored_tracked_configs(
 ) -> None:
     import sys
 
-    repo_root, doc_mod = _load_task_module("doctor_checks")
+    repo_root, doc_mod = _load_doctor_checks()
 
     monkeypatch.delenv("CI", raising=False)
     with tempfile.TemporaryDirectory() as tmp:
@@ -1531,7 +1531,7 @@ def test_host_prune_uses_daemon_id_and_backend_mismatch_cleanup() -> None:
 
 
 def test_strip_git_core_from_path_preserves_real_ordering(monkeypatch) -> None:
-    _, doc_mod = _load_task_module("doctor_checks")
+    _, doc_mod = _load_doctor_checks()
     home = Path.home()
     shims = f"{home}/.local/share/mise/shims"
     raw = os.pathsep.join(
@@ -1568,7 +1568,7 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
 ) -> None:
     import tomllib
 
-    repo_root, doc_mod = _load_task_module("doctor_checks")
+    repo_root, doc_mod = _load_doctor_checks()
 
     dockerfile = (repo_root / "docker" / "ubuntu" / "Dockerfile").read_text(
         encoding="utf-8"
@@ -1659,7 +1659,7 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
 
 
 def test_normalize_path_for_mise_doctor_shim_and_activated_modes(monkeypatch) -> None:
-    _, doc_mod = _load_task_module("doctor_checks")
+    _, doc_mod = _load_doctor_checks()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         repo_root = root / "workspace"
@@ -1761,7 +1761,7 @@ def test_normalize_path_for_mise_doctor_shim_and_activated_modes(monkeypatch) ->
 
 def test_mise_doctor_clean_strips_mise_env_path_entries(monkeypatch) -> None:
     """mise's own `[env]._.path` dirs (apple-bin, llvm, lldb) never fail a non-activated shell."""
-    _, doc_mod = _load_task_module("doctor_checks")
+    _, doc_mod = _load_doctor_checks()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         repo_root = root / "workspace"
