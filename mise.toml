@@ -651,6 +651,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
 timeout = "30s"
 hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
 
+# Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
+[doctor.checks.port-ledger]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): docs/port-ledger.json validates, has no duplicates, and every ported/superseded location exists"
+run = "mise run -q ports:check --warn-only"
+timeout = "60s"
+hint = "Fix docs/port-ledger.json (ported entries must point at live paths; check the ledger before building). Details: `mise run doctor:explain port-ledger`."
+
 # Warn-only: a snapshot pin freezes Ubuntu security fixes until the date moves (the daily apt-bump
 # workflow fails its --check after 14 days; this warns after 7).
 [doctor.checks.apt-snapshot-age]
@@ -658,6 +665,7 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py apt-snapshot-age"
 timeout = "30s"
 hint = "Run `mise run deps:apt-pin` (the apt-bump workflow opens the PR) to move the snapshot with the Ubuntu pins. Details: `mise run doctor:explain apt-snapshot-age`."
+
 # Warn-only like main-checkout-plan-pin. Static: reads the declared configs, never runs mise or systemctl.
 [doctor.checks.native-status-coverage]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): every declared service kind outside `mise bootstrap plan` (launchd agents and daemons, systemd user units, pitchfork) has a native status probe in this repo and a row in docs/mise-services.md"
