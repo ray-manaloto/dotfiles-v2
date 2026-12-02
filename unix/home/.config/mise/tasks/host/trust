@@ -196,7 +196,12 @@ if ((${#missing_claude[@]} > 0)); then
 		target="${resolved}"
 	fi
 	mkdir -p "$(dirname "${target}")"
-	[[ -f ${target} ]] || (umask 077 && printf '{}\n' >"${target}")
+	# Exclusive create (noclobber): an existing or just-created state file is never truncated.
+	(
+		set -C
+		umask 077
+		printf '{}\n' >"${target}"
+	) 2>/dev/null || true
 	claude_done=false
 	if ! jq -e '(.projects // {}) | type == "object"' "${target}" >/dev/null 2>&1; then
 		# Never overwrite a state file we cannot parse, and never fail a guest bootstrap over it.

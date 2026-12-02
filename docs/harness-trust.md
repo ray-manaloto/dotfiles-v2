@@ -1,6 +1,6 @@
 # Folder trust for mise and AI harnesses
 
-The goal (decision D29) is to trust once per project, on the main checkout, and have every git
+The goal (decision D37) is to trust once per project, on the main checkout, and have every git
 worktree and every environment inherit it with no per-worktree prompt. mise's `trusted_config_paths`
 in `unix/home/.config/mise/config.toml` is the single list of trusted roots.
 

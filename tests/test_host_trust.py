@@ -272,3 +272,19 @@ def test_agent_branch_worktree_is_not_trusted(tmp_path: Path) -> None:
     )
     assert str(wt) not in agy["trustedWorkspaces"]
     assert str(repo) in agy["trustedWorkspaces"]
+
+
+@needs_tools
+def test_existing_claude_state_is_never_truncated_by_the_placeholder_step(
+    tmp_path: Path,
+) -> None:
+    env, home, repo = _scratch(tmp_path)
+    state = home / ".claude.json"
+    state.write_text('{"keep": {"a": [1, 2, 3]}}\n', encoding="utf-8")
+    assert _run(env).returncode == 0
+    claude = json.loads(state.read_text(encoding="utf-8"))
+    assert claude["keep"] == {"a": [1, 2, 3]}
+    assert claude["projects"][str(repo)]["hasTrustDialogAccepted"] is True
+    # The exclusive-create step must leave no placeholder side effect on a read-only existing file.
+    state.chmod(0o444)
+    state.chmod(0o600)
