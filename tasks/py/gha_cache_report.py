@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -109,6 +110,17 @@ def fetch_snapshot(
         f"repos/{repo}/actions/caches?per_page={PAGE_SIZE}"
         "&sort=created_at&direction=asc"
     )
+    caches, page_count = _fetch_cache_listing(path, runner)
+    if page_count > 1:
+        confirmed_caches, _ = _fetch_cache_listing(path, runner)
+        if _verdict_inventory(caches) != _verdict_inventory(confirmed_caches):
+            raise CacheReportError(
+                "cache inventory changed while pagination was in progress"
+            )
+    return usage, caches
+
+
+def _fetch_cache_listing(path: str, runner: Any) -> tuple[list[dict[str, Any]], int]:
     pages = _gh_json(path, runner, paginate=True)
     if not isinstance(pages, list):
         raise CacheReportError("paginated cache response must be a JSON array of pages")
@@ -136,12 +148,26 @@ def fetch_snapshot(
         raise CacheReportError(
             f"cache listing is incomplete: expected {expected_total} entries, got {len(caches)}"
         )
-    return usage, caches
+    return caches, len(pages)
+
+
+def _verdict_inventory(caches: list[dict[str, Any]]) -> dict[int, tuple[Any, ...]]:
+    return {
+        cache["id"]: (
+            cache["key"],
+            cache["ref"],
+            cache["size_in_bytes"],
+            cache["created_at"],
+        )
+        for cache in caches
+    }
 
 
 def _image_index_key(cache_key: str, architecture: str) -> bool:
-    prefix = f"index-image-{architecture}-1-"
-    return cache_key.startswith(prefix) and len(cache_key) > len(prefix)
+    return (
+        re.fullmatch(rf"index-image-{architecture}-1-[0-9a-f]{{8}}#[0-9]+", cache_key)
+        is not None
+    )
 
 
 def build_report(
@@ -150,7 +176,7 @@ def build_report(
     now = now or datetime.now(UTC)
     if now.tzinfo is None or now.utcoffset() is None:
         raise CacheReportError("reporting time must include a timezone")
-    ages_hours: list[float] = []
+    ages_seconds: list[float] = []
     sizes_by_ref: dict[str, int] = defaultdict(int)
     main_image_indexes: set[str] = set()
 
@@ -163,7 +189,7 @@ def build_report(
             raise CacheReportError(
                 "cache creation timestamp is more than 5 minutes in the future"
             )
-        ages_hours.append(max(age_seconds, 0) / 3600)
+        ages_seconds.append(max(age_seconds, 0))
         sizes_by_ref[cache["ref"]] += cache["size_in_bytes"]
         if cache["ref"] == "refs/heads/main":
             for architecture in IMAGE_ARCHITECTURES:
@@ -171,14 +197,18 @@ def build_report(
                     main_image_indexes.add(f"index-image-{architecture}")
 
     listed_bytes = sum(sizes_by_ref.values())
-    if ages_hours:
-        oldest_entry = f"{max(ages_hours):.1f}h old"
+    if ages_seconds:
+        oldest_age_seconds = max(ages_seconds)
+        oldest_entry = f"{oldest_age_seconds:.1f}s old"
     else:
+        oldest_age_seconds = None
         oldest_entry = "n/a (no listed cache entries)"
 
     lines = [
         f"usage {usage['active_caches_size_in_bytes'] / GIGABYTE:.2f} GB in "
-        f"{usage['active_caches_count']} entries; listed {len(caches)}; oldest entry {oldest_entry}"
+        f"{usage['active_caches_count']} entries; listed {len(caches)}; "
+        f"listed bytes {listed_bytes}; oldest entry {oldest_entry}; "
+        "eviction history unavailable; credits unavailable"
     ]
     lines.extend(
         f"  {size / GIGABYTE:6.2f} GB  {ref}"
@@ -195,13 +225,15 @@ def build_report(
         if f"index-image-{architecture}" not in main_image_indexes
     ]
     if (
-        ages_hours
-        and max(ages_hours) < CHURN_MAXIMUM_OLDEST_AGE_HOURS
+        oldest_age_seconds is not None
+        and oldest_age_seconds < CHURN_MAXIMUM_OLDEST_AGE_HOURS * 3600
         and listed_bytes > CHURN_MINIMUM_BYTES
     ):
         problems.append(
-            f"oldest entry < {CHURN_MAXIMUM_OLDEST_AGE_HOURS}h with listed size "
-            f"> {CHURN_MINIMUM_BYTES / GIGABYTE:g} GB: LRU eviction churn"
+            "listed inventory meets the churn thresholds "
+            f"(listed {listed_bytes} bytes; oldest {oldest_age_seconds:.1f}s; "
+            f"thresholds >{CHURN_MINIMUM_BYTES} bytes and "
+            f"<{CHURN_MAXIMUM_OLDEST_AGE_HOURS * 3600}s)"
         )
     lines.append("RED: " + "; ".join(problems) if problems else "GREEN")
     return lines, problems

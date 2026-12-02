@@ -32,8 +32,8 @@ def cache(
 
 def test_main_indexes_must_exist_on_main_for_both_architectures() -> None:
     entries = [
-        cache("index-image-amd64-1-abc#1", ref="refs/pull/12/merge"),
-        cache("index-image-arm64-1-def#1"),
+        cache("index-image-amd64-1-d9561723#1", ref="refs/pull/12/merge"),
+        cache("index-image-arm64-1-d9561723#1"),
     ]
     lines, problems = report.build_report(
         {"active_caches_count": 2, "active_caches_size_in_bytes": 200},
@@ -56,15 +56,40 @@ def test_churn_thresholds_are_strict(
     listed_bytes: int, oldest_age: float, has_churn: bool
 ) -> None:
     entries = [
-        cache("index-image-amd64-1-abc#1", size=listed_bytes, age_hours=oldest_age),
-        cache("index-image-arm64-1-def#1", size=0, age_hours=oldest_age),
+        cache(
+            "index-image-amd64-1-d9561723#1", size=listed_bytes, age_hours=oldest_age
+        ),
+        cache("index-image-arm64-1-d9561723#1", size=0, age_hours=oldest_age),
     ]
     _, problems = report.build_report(
         {"active_caches_count": 2, "active_caches_size_in_bytes": listed_bytes},
         entries,
         NOW,
     )
-    assert any("LRU eviction churn" in problem for problem in problems) is has_churn
+    assert (
+        any(
+            "listed inventory meets the churn thresholds" in problem
+            for problem in problems
+        )
+        is has_churn
+    )
+
+
+def test_report_displays_exact_churn_measurements() -> None:
+    entries = [
+        cache("blob", size=8_000_000_001, age_hours=2.99),
+        cache("other", size=0, age_hours=2.99),
+    ]
+    lines, problems = report.build_report(
+        {"active_caches_count": 2, "active_caches_size_in_bytes": 8_000_000_001},
+        entries,
+        NOW,
+    )
+    assert "listed bytes 8000000001; oldest entry 10764.0s old" in lines[0]
+    assert (
+        "listed inventory meets the churn thresholds (listed 8000000001 bytes; "
+        "oldest 10764.0s; thresholds >8000000000 bytes and <10800s)" in problems
+    )
 
 
 def test_empty_cache_list_skips_age_check_but_reports_missing_indexes() -> None:
@@ -72,19 +97,26 @@ def test_empty_cache_list_skips_age_check_but_reports_missing_indexes() -> None:
         {"active_caches_count": 0, "active_caches_size_in_bytes": 0}, [], NOW
     )
     assert "oldest entry n/a (no listed cache entries)" in lines[0]
+    assert "eviction history unavailable; credits unavailable" in lines[0]
     assert problems == [
         "main has no amd64 image index in the listed inventory",
         "main has no arm64 image index in the listed inventory",
     ]
 
 
-def test_empty_index_suffix_does_not_count_as_an_index() -> None:
+def test_buildkit_index_key_requires_observed_hash_and_generation_shape() -> None:
     _, problems = report.build_report(
-        {"active_caches_count": 1, "active_caches_size_in_bytes": 1},
-        [cache("index-image-amd64-1-")],
+        {"active_caches_count": 2, "active_caches_size_in_bytes": 2},
+        [
+            cache("index-image-amd64-1-garbage"),
+            cache("index-image-arm64-1-d9561723#x"),
+        ],
         NOW,
     )
-    assert "main has no amd64 image index in the listed inventory" in problems
+    assert problems == [
+        "main has no amd64 image index in the listed inventory",
+        "main has no arm64 image index in the listed inventory",
+    ]
 
 
 def test_future_cache_timestamp_fails_closed() -> None:
@@ -133,7 +165,60 @@ def test_fetch_snapshot_paginates_until_a_short_page() -> None:
     assert calls == [
         "repos/o/r/actions/cache/usage",
         "repos/o/r/actions/caches?per_page=100&sort=created_at&direction=asc",
+        "repos/o/r/actions/caches?per_page=100&sort=created_at&direction=asc",
     ]
+
+
+def test_multi_page_listing_rejects_same_count_and_bytes_mutation() -> None:
+    old_large = cache(
+        "old-large", ref="refs/pull/12/merge", size=9_000_000_000, age_hours=4
+    )
+    old_large["id"] = 1
+    replacement = cache(
+        "new-large", ref="refs/pull/12/merge", size=9_000_000_000, age_hours=1
+    )
+    replacement["id"] = 102
+    middle = [cache(f"blob-{index}", size=0, age_hours=1) for index in range(2, 101)]
+    for cache_id, entry in enumerate(middle, start=2):
+        entry["id"] = cache_id
+    tail = cache("tail", size=0, age_hours=1)
+    tail["id"] = 101
+    first_pages = [
+        {"total_count": 101, "actions_caches": [old_large, *middle]},
+        {"total_count": 101, "actions_caches": [tail]},
+    ]
+    current_pages = [
+        {"total_count": 101, "actions_caches": [replacement, *middle]},
+        {"total_count": 101, "actions_caches": [tail]},
+    ]
+    first_inventory = [old_large, *middle, tail]
+    current_inventory = [replacement, *middle, tail]
+    assert len(first_inventory) == len(current_inventory) == 101
+    assert sum(entry["size_in_bytes"] for entry in first_inventory) == sum(
+        entry["size_in_bytes"] for entry in current_inventory
+    )
+    usage = {"active_caches_count": 101, "active_caches_size_in_bytes": 9_000_000_000}
+    _, old_problems = report.build_report(usage, first_inventory, NOW)
+    _, current_problems = report.build_report(usage, current_inventory, NOW)
+    assert not any("churn thresholds" in item for item in old_problems)
+    assert any("churn thresholds" in item for item in current_problems)
+
+    list_calls = 0
+
+    def runner(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal list_calls
+        if command[-1].endswith("/usage"):
+            payload: Any = usage
+        else:
+            list_calls += 1
+            payload = first_pages if list_calls == 1 else current_pages
+        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+
+    with pytest.raises(
+        report.CacheReportError, match="changed while pagination was in progress"
+    ):
+        report.fetch_snapshot("o/r", runner)
+    assert list_calls == 2
 
 
 def test_api_failure_is_fail_closed() -> None:
