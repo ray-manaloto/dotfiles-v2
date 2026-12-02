@@ -73,6 +73,7 @@ def test_report_includes_resource_samples_and_build_metadata(
         resource_trace=trace,
         metadata_output=metadata_path,
         image_digest="sha256:" + "a" * 64,
+        build_ref="builder0/node0/abcdefgh1234",
         summary=summary_path,
         summary_output=summary_copy,
     )
@@ -85,7 +86,9 @@ def test_report_includes_resource_samples_and_build_metadata(
     assert summary_copy.read_text(encoding="utf-8") == summary
     assert "Platform: `linux/amd64`" in summary
     assert "Peak sampled memory used: 4.00 GiB" in summary
-    assert "BuildKit history is collected separately" in summary
+    assert "BuildKit history: unavailable (`history-not-collected`)" in summary
+    assert "Raw resource trace artifact: included" in summary
+    assert result["resource_trace_artifact"] == {"included": True}
     assert result["buildkit"] == {
         "available": False,
         "reason": "history-not-collected",
@@ -113,6 +116,12 @@ def test_missing_build_metadata_is_recorded_as_unavailable(
     assert result["resource_samples"] == []
     assert result["build_metadata"] == {}
     assert result["outcome"] == "failure"
+    assert result["buildkit"]["reason"] == "build-ref-unavailable"
+    assert (
+        "BuildKit history: unavailable (`build-ref-unavailable`)"
+        in args.summary.read_text(encoding="utf-8")
+    )
+    assert result["resource_trace_artifact"] == {"included": False}
 
 
 def test_history_report_keeps_attempt_and_configuration_evidence(
@@ -155,6 +164,50 @@ def test_history_report_keeps_attempt_and_configuration_evidence(
     markdown = args.summary_output.read_text(encoding="utf-8")
     assert markdown == args.summary.read_text(encoding="utf-8")
     assert "history-logs-empty" in markdown
+    assert "BuildKit history: unavailable (`history-logs-empty`)" in markdown
+
+
+def test_history_summary_reports_exporter_state_and_duration(
+    tmp_path: Path, monkeypatch
+) -> None:
+    args = argparse.Namespace(
+        build_ref="builder0/node0/abcdefgh1234",
+        history_timeout_seconds=35,
+        history_output=tmp_path / "history.json",
+        summary=tmp_path / "summary.md",
+        summary_output=tmp_path / "history-summary.md",
+        run_id="123",
+        run_attempt="1",
+        platform="linux/amd64",
+        runner="ubuntu-24.04",
+        image_export_configured="false",
+        cache_export_configured="true",
+        cache_import_configured="true",
+    )
+    args.summary.touch()
+    monkeypatch.setattr(
+        telemetry,
+        "_buildkit_history",
+        lambda *_args, **_kwargs: {
+            "available": True,
+            "vertex_count": 3,
+            "completed_vertex_count": 3,
+            "cached_vertex_count": 2,
+            "cache_eligible_vertex_count": 2,
+            "cache_export": {
+                "state": "completed",
+                "duration_sum_ns": 1_500_000_000,
+            },
+            "cache_import": {"state": "not-observed", "duration_sum_ns": None},
+        },
+    )
+
+    telemetry.history_report(args)
+
+    markdown = args.summary_output.read_text(encoding="utf-8")
+    assert "BuildKit history: available" in markdown
+    assert "GHA cache export: completed (1.50s)" in markdown
+    assert "GHA cache import: not-observed (unavailable)" in markdown
 
 
 def test_parse_buildkit_solve_status_wire_format_sanitizes_vertex_data() -> None:
@@ -369,6 +422,9 @@ def test_image_telemetry_steps_do_not_change_image_build_result() -> None:
     assert "continue-on-error" not in by_name["Build docker/ubuntu/Dockerfile"]
     assert by_name["Start runner resource sampling"]["background"] is True
     assert by_name["Upload pre-build checkpoint"]["background"] is True
+    assert by_name["Upload pre-build checkpoint"]["if"] == (
+        "${{ steps.checkpoint-report.outputs.valid == 'true' }}"
+    )
     assert by_name["Stop sampling"]["cancel"] == "sampler"
     assert by_name["Wait for checkpoint artifact upload"]["wait"] == "checkpoint-upload"
     assert "DOCKER_BUILD_RECORD_UPLOAD: 'false'" in workflow_path.read_text(
@@ -386,6 +442,46 @@ def test_image_telemetry_steps_do_not_change_image_build_result() -> None:
         "telemetry-summary.md"
         in by_name["Upload fallback image telemetry artifact"]["with"]["path"]
     )
+    assert workflow["jobs"]["image-build"]["timeout-minutes"] == 60
+    assert "timeout-minutes" not in by_name["Build docker/ubuntu/Dockerfile"]
+    assert by_name["Assemble fallback image telemetry"]["timeout-minutes"] == 1
+    assert by_name["Upload fallback image telemetry artifact"]["timeout-minutes"] == 1
+    assert by_name["Collect optional bounded BuildKit history"]["timeout-minutes"] == 1
+    assert by_name["Upload optional BuildKit history artifact"]["timeout-minutes"] == 1
+    assert (
+        "steps.telemetry-budget.outputs.fallback == 'true'"
+        in by_name["Assemble fallback image telemetry"]["if"]
+    )
+    assert (
+        "steps.fallback-report.outputs.valid == 'true'"
+        in by_name["Upload fallback image telemetry artifact"]["if"]
+    )
+    assert (
+        "steps.telemetry-budget.outputs.history == 'true'"
+        in by_name["Collect optional bounded BuildKit history"]["if"]
+    )
+    assert (
+        "steps.history-report.outputs.valid == 'true'"
+        in by_name["Upload optional BuildKit history artifact"]["if"]
+    )
+    assert "pre-build.json" in by_name["Record pre-build resource checkpoint"]["run"]
+    assert (
+        "checkpoint-summary.md"
+        in by_name["Record pre-build resource checkpoint"]["run"]
+    )
+    assert "build-metadata.json" in by_name["Assemble fallback image telemetry"]["run"]
+    assert "telemetry-summary.md" in by_name["Assemble fallback image telemetry"]["run"]
+    assert (
+        "buildkit-history.json"
+        in by_name["Collect optional bounded BuildKit history"]["run"]
+    )
+    assert (
+        "buildkit-history-summary.md"
+        in by_name["Collect optional bounded BuildKit history"]["run"]
+    )
+    assert "remaining >= 130" in by_name["Check post-build telemetry budget"]["run"]
+    assert "remaining >= 250" in by_name["Check post-build telemetry budget"]["run"]
+    assert "Buildx runs" in by_name["Record pre-build resource checkpoint"]["run"]
     assert "DOCKER_BUILD_RECORD_RETENTION_DAYS" not in workflow_path.read_text(
         encoding="utf-8"
     )

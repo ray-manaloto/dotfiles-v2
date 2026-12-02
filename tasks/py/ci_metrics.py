@@ -132,23 +132,45 @@ def recent_runs(repo: str, limit: int) -> list[dict[str, Any]]:
     return runs
 
 
+def _validated_attempt(value: Any, endpoint: str) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise RuntimeError(f"{endpoint} response contains an invalid run_attempt")
+    return value
+
+
+def _validate_job(job: dict[str, Any], endpoint: str) -> int | None:
+    name = job.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise RuntimeError(f"{endpoint} response contains an invalid job name")
+    attempt = _validated_attempt(job.get("run_attempt"), endpoint)
+    steps = job.get("steps", [])
+    if steps is None:
+        steps = []
+    if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
+        raise RuntimeError(f"{endpoint} response contains invalid steps")
+    job["steps"] = steps
+    for field in ("status", "conclusion"):
+        value = job.get(field)
+        if value is not None and not isinstance(value, str):
+            raise RuntimeError(f"{endpoint} response contains an invalid job {field}")
+    return attempt
+
+
 def run_jobs(repo: str, run: dict[str, Any]) -> dict[str, Any]:
     run_id = run.get("id")
     if not isinstance(run_id, int) or isinstance(run_id, bool):
         raise RuntimeError("workflow run is missing an integer id")
-    sampled_attempt = run.get("run_attempt")
-    if (
-        isinstance(sampled_attempt, int)
-        and not isinstance(sampled_attempt, bool)
-        and sampled_attempt > 0
-    ):
+    sampled_attempt = _validated_attempt(run.get("run_attempt"), "workflow run")
+    if sampled_attempt is not None:
         jobs: list[dict[str, Any]] = []
         seen_job_ids: set[int] = set()
         for attempt in range(1, sampled_attempt + 1):
             endpoint = f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs"
             attempt_jobs = paged_items(endpoint, "jobs", filter="all")
             for job in attempt_jobs:
-                job_attempt = job.get("run_attempt")
+                job_attempt = _validate_job(job, endpoint)
                 if job_attempt is not None and job_attempt != attempt:
                     continue
                 job_id = job["id"]
@@ -160,25 +182,7 @@ def run_jobs(repo: str, run: dict[str, Any]) -> dict[str, Any]:
         endpoint = f"repos/{repo}/actions/runs/{run_id}/jobs"
         jobs = paged_items(endpoint, "jobs", filter="all")
     for job in jobs:
-        attempt = job.get("run_attempt")
-        if attempt is not None and (
-            not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1
-        ):
-            raise RuntimeError(f"{endpoint} response contains an invalid run_attempt")
-        steps = job.get("steps", [])
-        if steps is None:
-            steps = []
-        if not isinstance(steps, list) or any(
-            not isinstance(step, dict) for step in steps
-        ):
-            raise RuntimeError(f"{endpoint} response contains invalid steps")
-        job["steps"] = steps
-        for field in ("name", "status", "conclusion"):
-            value = job.get(field)
-            if value is not None and not isinstance(value, str):
-                raise RuntimeError(
-                    f"{endpoint} response contains an invalid job {field}"
-                )
+        _validate_job(job, endpoint)
     return {"run": run, "jobs": jobs}
 
 
@@ -274,10 +278,26 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
     steps: list[dict[str, Any]] = []
     for item in history:
         run = item["run"]
-        attempt = run.get(
-            "run_attempt",
-            max((job.get("run_attempt", 1) for job in item["jobs"]), default=1),
-        )
+        item_jobs = item["jobs"]
+        run_attempt = _validated_attempt(run.get("run_attempt"), "workflow run")
+        job_attempts = [
+            _validated_attempt(job.get("run_attempt"), "workflow job")
+            for job in item_jobs
+        ]
+        observed_attempts = {attempt for attempt in job_attempts if attempt is not None}
+        if run_attempt is not None:
+            if any(
+                attempt is not None and attempt > run_attempt
+                for attempt in job_attempts
+            ):
+                raise RuntimeError(
+                    "workflow run and job attempts have conflicting identities"
+                )
+            attempt = run_attempt
+        elif len(observed_attempts) > 1:
+            raise RuntimeError("workflow jobs contain conflicting run_attempt values")
+        else:
+            attempt = next(iter(observed_attempts), None)
         run_status = {
             "id": run.get("id"),
             "created_at": run.get("created_at"),
@@ -293,8 +313,10 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
             ),
         }
         runs.append(run_status)
-        for job in item["jobs"]:
-            name = job.get("name", "unknown")
+        for job, job_attempt in zip(item_jobs, job_attempts, strict=True):
+            name = job.get("name")
+            if not isinstance(name, str) or not name.strip():
+                raise RuntimeError("workflow job has an invalid name")
             status = job.get("status")
             conclusion = job.get("conclusion")
             terminal_elapsed = (
@@ -306,7 +328,7 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
                 "name": name,
                 "platform": platform(name),
                 "run_id": run.get("id"),
-                "attempt": job.get("run_attempt", run.get("run_attempt")),
+                "attempt": job_attempt if job_attempt is not None else attempt,
                 "run_number": run.get("run_number"),
                 "api_head_sha": run.get("head_sha"),
                 "checkout_sha": None,
@@ -389,6 +411,8 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
         "completed_run_count": len(completed),
         "cancelled_runs": sum(run["conclusion"] == "cancelled" for run in completed),
         "timed_out_runs": sum(run["conclusion"] == "timed_out" for run in completed),
+        "raw_job_record_count": len(jobs),
+        "excluded_placeholder_count": len(jobs) - len(metric_jobs),
         "job_attempt_count": len(metric_jobs),
         "completed_jobs": sum(
             job["status"] == "completed" and job["conclusion"] != "skipped"
@@ -467,7 +491,9 @@ def markdown(report: dict[str, Any]) -> str:
         f"Workflow runs with a completed latest attempt: {report['completed_run_count']}",
         f"Workflow runs with a cancelled latest attempt: {report['cancelled_runs']} / {report['completed_run_count']}",
         f"Workflow runs with a timed-out latest attempt: {report['timed_out_runs']} / {report['completed_run_count']}",
-        f"Job attempts sampled: {report['job_attempt_count']} ({report['completed_jobs']} completed, {report['incomplete_jobs']} incomplete, {report['skipped_jobs']} skipped)",
+        f"Raw job records returned: {report['raw_job_record_count']}",
+        f"Excluded unresolved image matrix placeholders: {report['excluded_placeholder_count']}",
+        f"Job attempts in metrics denominator: {report['job_attempt_count']} ({report['completed_jobs']} completed, {report['incomplete_jobs']} incomplete, {report['skipped_jobs']} skipped)",
         f"Cancelled job attempts: {report['cancelled_jobs']} / {report['job_attempt_count']}",
         f"Timed out job attempts: {report['timed_out_jobs']} / {report['job_attempt_count']}",
         f"Workflow creation-to-start latency, median / p90: {_format(latency['median'])} / {_format(latency['p90'])} seconds (n={latency['sample_count']})",
@@ -566,7 +592,7 @@ def markdown(report: dict[str, Any]) -> str:
         api_head_sha = job["api_head_sha"] or "unavailable"
         elapsed_seconds = job["terminal_elapsed_seconds"]
         lines.append(
-            f"| {job['run_number']} attempt {job['attempt']} | {execution_date} | {job['conclusion'] or job['status']} | {_format(elapsed_seconds)} | `{api_head_sha}` | {checkout_sha} | {prs} |"
+            f"| {job['run_number']} attempt {_format_attempt(job['attempt'])} | {execution_date} | {job['conclusion'] or job['status']} | {_format(elapsed_seconds)} | `{api_head_sha}` | {checkout_sha} | {prs} |"
         )
     threshold_count = report["image_threshold_exceeded_count"]
     threshold_runs = ", ".join(report["image_threshold_exceeded_runs"]) or "none"
@@ -586,6 +612,10 @@ def markdown(report: dict[str, Any]) -> str:
 
 def _format(value: float | None) -> str:
     return "unavailable" if value is None else str(value)
+
+
+def _format_attempt(value: int | None) -> str:
+    return "unknown" if value is None else str(value)
 
 
 def main(argv: list[str] | None = None) -> int:

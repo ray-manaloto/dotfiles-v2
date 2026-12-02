@@ -237,6 +237,12 @@ jobs:
       IMAGE_PLATFORM: ${{ matrix.platform }}
       IMAGE_RUNNER: ${{ matrix.runner }}
     steps:
+      - name: Record image job start time
+        id: job-clock
+        continue-on-error: true
+        timeout-minutes: 1
+        run: echo "started_at=$(date +%s)" >> "${GITHUB_OUTPUT}"
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -246,11 +252,15 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Record pre-build resource checkpoint
+        id: checkpoint-report
         continue-on-error: true
+        timeout-minutes: 1
         run: |
+          set -uo pipefail
           telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
           mkdir -p "${telemetry_dir}"
-          python3 -I -B tasks/py/ci_image_resource_trace.py \
+          valid=false
+          if python3 -I -B tasks/py/ci_image_resource_trace.py \
             --checkpoint \
             --output "${telemetry_dir}/pre-build.json" \
             --platform "${IMAGE_PLATFORM}" \
@@ -258,12 +268,23 @@ jobs:
             --run-id "${GITHUB_RUN_ID}" \
             --run-attempt "${GITHUB_RUN_ATTEMPT}" \
             --summary "${GITHUB_STEP_SUMMARY}" \
-            --summary-output "${telemetry_dir}/checkpoint-summary.md"
+            --summary-output "${telemetry_dir}/checkpoint-summary.md"; then
+            hard_timeout_note='- Hard timeout evidence: only a completed pre-build checkpoint upload is a durable artifact while Buildx runs. Flushed numeric frames and live BuildKit progress remain in the job log. The runner-local raw trace and final metadata/summary require post-build finalization and may be absent if the hard timeout terminates the job.'
+            printf '\n%s\n' "${hard_timeout_note}" >> "${telemetry_dir}/checkpoint-summary.md"
+            printf '\n%s\n' "${hard_timeout_note}" >> "${GITHUB_STEP_SUMMARY}"
+            if [[ -s "${telemetry_dir}/pre-build.json" && -s "${telemetry_dir}/checkpoint-summary.md" ]]; then valid=true; fi
+          fi
+          echo "valid=${valid}" >> "${GITHUB_OUTPUT}"
+          if [[ "${valid}" != true ]]; then
+            echo "Pre-build checkpoint artifact skipped: required JSON and summary pair is incomplete."
+          fi
 
       - name: Upload pre-build checkpoint
         id: checkpoint-upload
+        if: ${{ steps.checkpoint-report.outputs.valid == 'true' }}
         background: true
         continue-on-error: true
+        timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: image-build-checkpoint-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
@@ -309,18 +330,50 @@ jobs:
       - name: Wait for checkpoint artifact upload
         wait: checkpoint-upload
 
-      - name: Assemble fallback image telemetry
+      - name: Check post-build telemetry budget
+        id: telemetry-budget
         if: ${{ always() }}
         continue-on-error: true
+        timeout-minutes: 1
+        env:
+          JOB_STARTED_AT: ${{ steps.job-clock.outputs.started_at }}
+        run: |
+          set -euo pipefail
+          now="$(date +%s)"
+          if [[ "${JOB_STARTED_AT}" =~ ^[0-9]+$ ]]; then
+            remaining=$((3600 - (now - JOB_STARTED_AT)))
+          else
+            remaining=0
+          fi
+          fallback=false
+          history=false
+          if (( remaining >= 130 )); then fallback=true; fi
+          if (( remaining >= 250 )); then history=true; fi
+          echo "fallback=${fallback}" >> "${GITHUB_OUTPUT}"
+          echo "history=${history}" >> "${GITHUB_OUTPUT}"
+          if [[ "${fallback}" != true ]]; then
+            echo "Fallback telemetry skipped: less than 130 seconds remain before the job deadline."
+          fi
+          if [[ "${history}" != true ]]; then
+            echo "Optional BuildKit history skipped: less than 250 seconds remain before the job deadline."
+          fi
+
+      - name: Assemble fallback image telemetry
+        id: fallback-report
+        if: ${{ always() && steps.telemetry-budget.outputs.fallback == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
         env:
           BUILD_OUTCOME: ${{ steps.image.outcome }}
           BUILD_REF: ${{ fromJSON(steps.image.outputs.metadata || '{}')['buildx.build.ref'] }}
           IMAGE_DIGEST: ${{ fromJSON(steps.image.outputs.metadata || '{}')['containerimage.digest'] }}
           IMAGE_CONFIG_DIGEST: ${{ fromJSON(steps.image.outputs.metadata || '{}')['containerimage.config.digest'] }}
+          HISTORY_STATUS: ${{ steps.telemetry-budget.outputs.history == 'true' && 'history-not-collected' || 'history-skipped-deadline' }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
           checkout_sha="$(git rev-parse HEAD)"
+          valid=false
           python3 -I -B tasks/py/ci_image_resource_trace.py \
             --report \
             --resource-trace "${telemetry_dir}/runner-resource.jsonl" \
@@ -334,13 +387,20 @@ jobs:
             --summary "${GITHUB_STEP_SUMMARY}" \
             --summary-output "${telemetry_dir}/telemetry-summary.md" \
             --checkout-sha "${checkout_sha}" \
+            --history-status "${HISTORY_STATUS}" \
             --build-ref "${BUILD_REF}" \
             --image-digest "${IMAGE_DIGEST}" \
-            --image-config-digest "${IMAGE_CONFIG_DIGEST}"
+            --image-config-digest "${IMAGE_CONFIG_DIGEST}" && \
+            [[ -s "${telemetry_dir}/build-metadata.json" && -s "${telemetry_dir}/telemetry-summary.md" ]] && valid=true
+          echo "valid=${valid}" >> "${GITHUB_OUTPUT}"
+          if [[ "${valid}" != true ]]; then
+            echo "Fallback telemetry artifact skipped: required JSON and summary pair is incomplete."
+          fi
 
       - name: Upload fallback image telemetry artifact
-        if: ${{ always() }}
+        if: ${{ always() && steps.fallback-report.outputs.valid == 'true' }}
         continue-on-error: true
+        timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: image-build-telemetry-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
@@ -352,7 +412,8 @@ jobs:
           retention-days: 14
 
       - name: Collect optional bounded BuildKit history
-        if: ${{ always() && steps.image.outputs.metadata != '' }}
+        id: history-report
+        if: ${{ always() && steps.telemetry-budget.outputs.history == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -374,9 +435,17 @@ jobs:
             --cache-export-configured true \
             --cache-import-configured true
 
+          valid=false
+          if [[ -s "${telemetry_dir}/buildkit-history.json" && -s "${telemetry_dir}/buildkit-history-summary.md" ]]; then valid=true; fi
+          echo "valid=${valid}" >> "${GITHUB_OUTPUT}"
+          if [[ "${valid}" != true ]]; then
+            echo "Optional history artifact skipped: required JSON and summary pair is incomplete."
+          fi
+
       - name: Upload optional BuildKit history artifact
-        if: ${{ always() }}
+        if: ${{ always() && steps.history-report.outputs.valid == 'true' }}
         continue-on-error: true
+        timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: image-build-history-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}

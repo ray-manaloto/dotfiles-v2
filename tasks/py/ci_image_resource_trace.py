@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import math
 import os
 import re
 import signal
@@ -64,7 +63,7 @@ def _memory(path: Path = Path("/proc/meminfo")) -> tuple[int, int] | None:
                 ):
                     return None
                 values[key] = int(fields[0]) * 1024
-    except OSError, UnicodeError, ValueError:
+    except (OSError, ValueError):
         return None
     if required - values.keys():
         return None
@@ -88,6 +87,8 @@ def _disk_counters(
         stats = sorted(root.glob("*/stat"))
         devices: dict[str, tuple[int, int]] = {}
         for stat_path in stats:
+            if re.fullmatch(r"(?:loop|ram|zram)\d+", stat_path.parent.name):
+                continue
             slaves = stat_path.parent / "slaves"
             if slaves.is_dir() and any(slaves.iterdir()):
                 continue
@@ -97,7 +98,7 @@ def _disk_counters(
             if len(counters) < 7 or any(value < 0 for value in counters):
                 return None
             devices[stat_path.parent.name] = (counters[2] * 512, counters[6] * 512)
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
     return devices or None
 
@@ -284,8 +285,11 @@ def collect(
                     console_frames += 1
                     next_console_frame = now + console_interval
                 deadline = now + interval
-                while not stopping and time.monotonic() < deadline:
-                    time.sleep(min(0.25, deadline - time.monotonic()))
+                while not stopping:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.25, remaining))
     except Exception:
         if status_output is not None:
             with contextlib.suppress(OSError):
@@ -313,7 +317,7 @@ def _read_sampler_status(path: Path | None) -> dict[str, Any]:
     try:
         with path.open(encoding="utf-8") as stream:
             status = json.load(stream)
-    except OSError, json.JSONDecodeError:
+    except (OSError, json.JSONDecodeError):
         return {"state": "unconfirmed", "reason": "sampler-status-invalid"}
     if not isinstance(status, dict):
         return {"state": "unconfirmed", "reason": "sampler-status-invalid"}
@@ -343,6 +347,7 @@ def _read_trace(
         integrity["reasons"].append("resource-trace-missing")
     else:
         seen_sequences: set[int] = set()
+        require_sequence = sampler_status_path is not None
         try:
             with path.open(encoding="utf-8") as stream:
                 for line in stream:
@@ -375,6 +380,8 @@ def _read_trace(
                         or sequence <= 0
                     ):
                         integrity["missing_sequence_count"] += 1
+                        if require_sequence:
+                            continue
                     elif sequence in seen_sequences:
                         integrity["duplicate_sequence_count"] += 1
                         continue
@@ -394,7 +401,11 @@ def _read_trace(
 
     records.sort(key=sequence_for_sort)
     sequences = [
-        row["sequence"] for row in records if isinstance(row.get("sequence"), int)
+        row["sequence"]
+        for row in records
+        if isinstance(row.get("sequence"), int)
+        and not isinstance(row.get("sequence"), bool)
+        and row["sequence"] > 0
     ]
     if sequences:
         integrity["sequence_gap_count"] = sum(
@@ -405,50 +416,85 @@ def _read_trace(
 
     status = _read_sampler_status(sampler_status_path)
     integrity["sampler_state"] = status.get("state", "unconfirmed")
-    expected = status.get("sample_count")
+    reported_sample_count = status.get("sample_count")
     start_ns = status.get("started_monotonic_ns")
     stop_ns = status.get("stopped_monotonic_ns")
     interval_ns = status.get("interval_ns")
-    if isinstance(interval_ns, int) and interval_ns > 0:
+    if (
+        isinstance(interval_ns, int)
+        and not isinstance(interval_ns, bool)
+        and interval_ns > 0
+    ):
         integrity["interval_ns"] = interval_ns
-    if isinstance(expected, int) and not isinstance(expected, bool) and expected >= 0:
-        integrity["expected_sample_count"] = expected
-        if expected:
-            integrity["coverage_pct"] = round(100 * len(records) / expected, 2)
-    elif (
+    expected: int | None = None
+    valid_status_count = (
+        isinstance(reported_sample_count, int)
+        and not isinstance(reported_sample_count, bool)
+        and reported_sample_count >= 0
+    )
+    if valid_status_count and len(records) != reported_sample_count:
+        integrity["reasons"].append("sample-count-mismatch")
+    if (
         isinstance(start_ns, int)
+        and not isinstance(start_ns, bool)
         and isinstance(stop_ns, int)
+        and not isinstance(stop_ns, bool)
         and isinstance(interval_ns, int)
+        and not isinstance(interval_ns, bool)
         and interval_ns > 0
         and stop_ns >= start_ns
     ):
-        expected = math.floor((stop_ns - start_ns) / interval_ns) + 1
+        elapsed_ns = stop_ns - start_ns
+        # Each endpoint may fall within one interval of the sampling window.
+        # The floor is therefore the minimum expected sample count for the
+        # elapsed window, with one sample retained for short runs.
+        expected = max(1, elapsed_ns // interval_ns)
         integrity["expected_sample_count"] = expected
-        if expected:
-            integrity["coverage_pct"] = round(100 * len(records) / expected, 2)
+        integrity["coverage_pct"] = round(min(100.0, 100 * len(records) / expected), 2)
+        if len(records) < expected:
+            integrity["reasons"].append("time-window-undercoverage")
     monotonic_values = [row.get("sampled_monotonic_ns") for row in records]
     if any(value is not None for value in monotonic_values) or (
-        records and isinstance(interval_ns, int) and interval_ns > 0
+        records and sampler_status_path is not None
     ):
         integrity["missing_monotonic_timestamp_count"] = sum(
             isinstance(value, bool) or not isinstance(value, int)
             for value in monotonic_values
         )
-        if isinstance(interval_ns, int) and interval_ns > 0:
+        if (
+            isinstance(interval_ns, int)
+            and not isinstance(interval_ns, bool)
+            and interval_ns > 0
+        ):
             valid = [
                 value
                 for value in monotonic_values
-                if isinstance(value, int) and not isinstance(value, bool)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0
             ]
             integrity["cadence_violation_count"] = sum(
                 current - previous < interval_ns * 0.9
-                or current - previous > interval_ns * 2
+                or current - previous >= interval_ns * 2
                 for previous, current in pairwise(valid)
             )
+            if (
+                valid
+                and isinstance(start_ns, int)
+                and not isinstance(start_ns, bool)
+                and isinstance(stop_ns, int)
+                and not isinstance(stop_ns, bool)
+            ) and (
+                valid[0] < start_ns
+                or valid[0] - start_ns > interval_ns
+                or valid[-1] > stop_ns
+                or stop_ns - valid[-1] > interval_ns
+            ):
+                integrity["cadence_violation_count"] += 1
     if status.get("state") != "stopped":
         integrity["reasons"].append(
             status.get("reason", "sampler-shutdown-unconfirmed")
         )
+    elif sampler_status_path is not None and expected is None:
+        integrity["reasons"].append("sampling-window-unavailable")
     for key, reason in (
         ("malformed_line_count", "malformed-trace-lines"),
         ("invalid_row_count", "invalid-trace-rows"),
@@ -460,8 +506,6 @@ def _read_trace(
     ):
         if integrity[key]:
             integrity["reasons"].append(reason)
-    if expected is not None and len(records) != expected:
-        integrity["reasons"].append("sample-count-mismatch")
     integrity["state"] = "complete" if not integrity["reasons"] else "partial"
     if not records:
         integrity["state"] = "unavailable"
@@ -988,10 +1032,15 @@ def report(args: argparse.Namespace) -> dict[str, Any]:
         r"[0-9a-f]{40,64}", checkout_sha
     ):
         checkout_sha = None
+    build_ref = getattr(args, "build_ref", "")
+    history_status = getattr(args, "history_status", "history-not-collected")
     buildkit: dict[str, Any] = {
         "available": False,
-        "reason": "history-not-collected",
+        "reason": history_status
+        if _valid_build_ref(build_ref)
+        else "build-ref-unavailable",
     }
+    raw_trace_included = args.resource_trace.is_file()
     result = {
         "schema_version": 1,
         "run_id": args.run_id,
@@ -1002,6 +1051,7 @@ def report(args: argparse.Namespace) -> dict[str, Any]:
         "checkout_sha": checkout_sha,
         "resource_samples": trace,
         "resource_trace": trace_integrity,
+        "resource_trace_artifact": {"included": raw_trace_included},
         "build_metadata": build_metadata,
         "buildkit": buildkit,
     }
@@ -1031,6 +1081,7 @@ def report(args: argparse.Namespace) -> dict[str, Any]:
             else " (target interval unavailable)"
         ),
         f"- Resource trace integrity: {trace_integrity['state']}",
+        f"- Raw resource trace artifact: {'included' if raw_trace_included else 'not included'}",
     ]
     if trace_integrity["reasons"]:
         lines.append(
@@ -1070,13 +1121,9 @@ def report(args: argparse.Namespace) -> dict[str, Any]:
             lines.append(
                 f"- BuildKit {label}: {operation.get('state', 'unavailable')} ({duration})"
             )
-    elif buildkit.get("reason") == "history-not-collected":
-        lines.append(
-            "- BuildKit history is collected separately after this fallback report is uploaded."
-        )
     else:
         lines.append(
-            f"- BuildKit vertex detail: unavailable (`{buildkit.get('reason', 'unknown')}`)"
+            f"- BuildKit history: unavailable (`{buildkit.get('reason', 'unknown')}`)"
         )
     lines.extend(
         [
@@ -1095,13 +1142,17 @@ def history_report(args: argparse.Namespace) -> dict[str, Any]:
         "false": False,
         "unknown": None,
     }
-    buildkit = _buildkit_history(
-        getattr(args, "build_ref", ""),
-        args.history_timeout_seconds,
-        image_export_configured=configured[args.image_export_configured],
-        cache_export_configured=configured[args.cache_export_configured],
-        cache_import_configured=configured[args.cache_import_configured],
-    )
+    build_ref = getattr(args, "build_ref", "")
+    if not _valid_build_ref(build_ref):
+        buildkit = {"available": False, "reason": "build-ref-unavailable"}
+    else:
+        buildkit = _buildkit_history(
+            build_ref,
+            args.history_timeout_seconds,
+            image_export_configured=configured[args.image_export_configured],
+            cache_export_configured=configured[args.cache_export_configured],
+            cache_import_configured=configured[args.cache_import_configured],
+        )
     result = {
         "schema_version": 1,
         "run_id": args.run_id,
@@ -1117,6 +1168,7 @@ def history_report(args: argparse.Namespace) -> dict[str, Any]:
     if buildkit.get("available"):
         markdown = (
             "\n## BuildKit history details\n\n"
+            "- BuildKit history: available\n"
             f"- Vertices: {buildkit.get('completed_vertex_count', 0)}/"
             f"{buildkit.get('vertex_count', 0)} completed\n"
             f"- Cache hits: {buildkit.get('cached_vertex_count', 0)}/"
@@ -1125,8 +1177,25 @@ def history_report(args: argparse.Namespace) -> dict[str, Any]:
     else:
         markdown = (
             "\n## BuildKit history details\n\n"
-            f"- Detail unavailable (`{buildkit.get('reason', 'history-unavailable')}`).\n"
+            f"- BuildKit history: unavailable (`{buildkit.get('reason', 'history-unavailable')}`).\n"
         )
+    for key, label in (
+        ("image_export", "Image export"),
+        ("cache_export", "GHA cache export"),
+        ("cache_import", "GHA cache import"),
+    ):
+        operation = buildkit.get(key)
+        if isinstance(operation, dict):
+            duration_ns = operation.get("duration_sum_ns")
+            duration = (
+                f"{duration_ns / 1_000_000_000:.2f}s"
+                if isinstance(duration_ns, (int, float))
+                and not isinstance(duration_ns, bool)
+                else "unavailable"
+            )
+            markdown += (
+                f"- {label}: {operation.get('state', 'unavailable')} ({duration})\n"
+            )
     _append_summary(args.summary, markdown, args.summary_output)
     return result
 
@@ -1153,6 +1222,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--metadata-output", type=Path)
     parser.add_argument("--metadata", default="")
     parser.add_argument("--build-ref", default=os.environ.get("BUILD_REF", ""))
+    parser.add_argument(
+        "--history-status",
+        choices=("history-not-collected", "history-skipped-deadline"),
+        default="history-not-collected",
+    )
     parser.add_argument("--image-digest", default=os.environ.get("IMAGE_DIGEST", ""))
     parser.add_argument(
         "--image-config-digest", default=os.environ.get("IMAGE_CONFIG_DIGEST", "")

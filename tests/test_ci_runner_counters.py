@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import ast
+import json
+import signal
 from pathlib import Path
 
 from tasks_py_loader import load_module
 
 telemetry = load_module("ci_image_resource_trace")
+
+
+def test_collector_parses_on_the_hosted_ubuntu_python() -> None:
+    assert telemetry.__file__ is not None
+    path = Path(telemetry.__file__)
+    ast.parse(path.read_text(encoding="utf-8"), str(path), feature_version=(3, 12))
 
 
 def test_cpu_counters_exclude_guest_ticks_and_include_iowait(tmp_path: Path) -> None:
@@ -70,6 +79,11 @@ def test_disk_counters_count_only_leaf_devices_and_512_byte_sectors(
     partition = physical / "nvme0n1p1"
     partition.mkdir()
     (partition / "stat").write_text("1 0 100 5 2 0 40 3\n", encoding="ascii")
+
+    for name in ("loop0", "ram0", "zram0"):
+        device = root / name
+        device.mkdir()
+        (device / "stat").write_text("1 0 20 5 2 0 8 3\n", encoding="ascii")
 
     mapper = root / "dm-0"
     (mapper / "slaves").mkdir(parents=True)
@@ -139,3 +153,155 @@ def test_disk_status_distinguishes_device_changes_and_unavailable_readings() -> 
         telemetry._disk_status({"sda": (1, 2)}, {"sdb": (1, 2)}) == "device_set_changed"
     )
     assert telemetry._disk_status({"sda": (1, 2)}, {"sda": (2, 3)}) == "available"
+
+
+def test_trace_marks_one_row_over_a_four_second_window_as_undercovered(
+    tmp_path: Path,
+) -> None:
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text(
+        json.dumps(
+            {
+                "sequence": 1,
+                "sampled_at": "2026-12-02T12:00:01Z",
+                "sampled_monotonic_ns": 1_000_000_000,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    status = tmp_path / "status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "state": "stopped",
+                "sample_count": 1,
+                "started_monotonic_ns": 0,
+                "stopped_monotonic_ns": 4_000_000_000,
+                "interval_ns": 1_000_000_000,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    records, integrity = telemetry._read_trace(trace, status)
+
+    assert len(records) == 1
+    assert integrity["expected_sample_count"] == 4
+    assert integrity["coverage_pct"] == 25.0
+    assert "time-window-undercoverage" in integrity["reasons"]
+    assert integrity["state"] == "partial"
+
+
+def test_trace_accepts_four_rows_over_a_four_second_window(tmp_path: Path) -> None:
+    trace = tmp_path / "trace.jsonl"
+    rows = [
+        {
+            "sequence": sequence,
+            "sampled_at": f"2026-12-02T12:00:0{sequence}Z",
+            "sampled_monotonic_ns": sequence * 1_000_000_000,
+        }
+        for sequence in range(1, 5)
+    ]
+    trace.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    status = tmp_path / "status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "state": "stopped",
+                "sample_count": 4,
+                "started_monotonic_ns": 0,
+                "stopped_monotonic_ns": 4_000_000_000,
+                "interval_ns": 1_000_000_000,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    records, integrity = telemetry._read_trace(trace, status)
+
+    assert len(records) == 4
+    assert integrity["expected_sample_count"] == 4
+    assert integrity["coverage_pct"] == 100.0
+    assert integrity["state"] == "complete"
+
+
+def test_status_trace_drops_rows_with_boolean_sequences(tmp_path: Path) -> None:
+    trace = tmp_path / "trace.jsonl"
+    rows = [
+        {
+            "sequence": True,
+            "sampled_at": "2026-12-02T12:00:00Z",
+            "sampled_monotonic_ns": 0,
+        },
+        {
+            "sequence": 1,
+            "sampled_at": "2026-12-02T12:00:01Z",
+            "sampled_monotonic_ns": 1_000_000_000,
+        },
+    ]
+    trace.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    status = tmp_path / "status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "state": "stopped",
+                "sample_count": 2,
+                "started_monotonic_ns": 0,
+                "stopped_monotonic_ns": 1_000_000_000,
+                "interval_ns": 1_000_000_000,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    records, integrity = telemetry._read_trace(trace, status)
+
+    assert [record["sequence"] for record in records] == [1]
+    assert integrity["missing_sequence_count"] == 1
+    assert "missing-sample-sequences" in integrity["reasons"]
+    assert integrity["state"] == "partial"
+
+
+def test_collector_does_not_sleep_with_negative_delay_at_deadline_race(
+    tmp_path: Path, monkeypatch
+) -> None:
+    output = tmp_path / "trace.jsonl"
+    status = tmp_path / "status.json"
+    handlers = {}
+    sleep_delays = []
+    monotonic_values = iter((10.0, 10.9, 11.1))
+
+    def register_handler(signum, handler):
+        handlers[signum] = handler
+
+    def fake_sample(_previous):
+        return (
+            {
+                "sampled_at": "2026-12-02T12:00:00Z",
+                "cpu_busy_pct": 50.0,
+                "memory_total_bytes": 100,
+                "memory_used_bytes": 50,
+                "disk_read_bytes": 10,
+                "disk_written_bytes": 20,
+                "load_1m": 0.5,
+            },
+            None,
+        )
+
+    def interrupting_sleep(delay):
+        assert delay > 0
+        sleep_delays.append(delay)
+        handlers[signal.SIGTERM](None, None)
+
+    monkeypatch.setattr(telemetry.signal, "signal", register_handler)
+    monkeypatch.setattr(telemetry, "sample", fake_sample)
+    monkeypatch.setattr(telemetry.time, "monotonic", lambda: next(monotonic_values))
+    monkeypatch.setattr(telemetry.time, "monotonic_ns", lambda: 1_000_000_000)
+    monkeypatch.setattr(telemetry.time, "sleep", interrupting_sleep)
+
+    telemetry.collect(output, 1, status_output=status, max_console_frames=0)
+
+    assert len(sleep_delays) == 1
+    assert 0.09 < sleep_delays[0] < 0.11
+    assert json.loads(status.read_text(encoding="utf-8"))["state"] == "stopped"

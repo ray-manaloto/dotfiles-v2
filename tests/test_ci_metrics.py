@@ -134,7 +134,14 @@ def test_unresolved_image_matrix_placeholder_is_excluded_from_platform_metrics()
     ]
 
     report = ci_metrics.summarize(history, 3600)
+    output = ci_metrics.markdown(report)
 
+    assert report["raw_job_record_count"] == 2
+    assert report["excluded_placeholder_count"] == 1
+    assert report["job_attempt_count"] == 1
+    assert "Raw job records returned: 2" in output
+    assert "Excluded unresolved image matrix placeholders: 1" in output
+    assert "Job attempts in metrics denominator: 1" in output
     assert report["platform_durations"] == [
         {
             "name": "linux/amd64",
@@ -228,6 +235,8 @@ def test_outcomes_include_skipped_and_incomplete_jobs_but_only_terminal_jobs_hav
     }
 
     assert report["job_attempt_count"] == 3
+    assert report["raw_job_record_count"] == 4
+    assert report["excluded_placeholder_count"] == 1
     assert report["completed_jobs"] == 1
     assert report["incomplete_jobs"] == 1
     assert report["skipped_jobs"] == 1
@@ -238,6 +247,61 @@ def test_outcomes_include_skipped_and_incomplete_jobs_but_only_terminal_jobs_hav
     assert report["interrupted_job_elapsed"][0]["name"] == "Image Build (linux/amd64)"
     assert report["interrupted_job_elapsed"][0]["max_seconds"] == 240.0
     assert report["step_durations"] == []
+
+
+def test_missing_run_and_job_attempts_remain_unknown() -> None:
+    report = ci_metrics.summarize(
+        [{"run": {"id": 17}, "jobs": []}],
+        3600,
+    )
+
+    assert report["runs"][0]["attempt"] is None
+    assert report["raw_job_record_count"] == 0
+    assert report["excluded_placeholder_count"] == 0
+    assert report["job_attempt_count"] == 0
+
+
+def test_a_single_validated_job_attempt_can_fill_missing_identity() -> None:
+    report = ci_metrics.summarize(
+        [
+            {
+                "run": {"id": 20},
+                "jobs": [
+                    {"name": "identified", "run_attempt": 2},
+                    {"name": "also attempt two"},
+                ],
+            }
+        ],
+        3600,
+    )
+
+    assert report["runs"][0]["attempt"] == 2
+    assert [job["attempt"] for job in report["jobs"]] == [2, 2]
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        [
+            {
+                "run": {"id": 18},
+                "jobs": [
+                    {"name": "first", "run_attempt": 1},
+                    {"name": "second", "run_attempt": 2},
+                ],
+            }
+        ],
+        [
+            {
+                "run": {"id": 19, "run_attempt": 1},
+                "jobs": [{"name": "newer than run", "run_attempt": 2}],
+            }
+        ],
+    ],
+)
+def test_conflicting_attempt_identity_is_reported_as_sanitized_error(history) -> None:
+    with pytest.raises(RuntimeError, match="conflicting"):
+        ci_metrics.summarize(history, 3600)
 
 
 def test_daily_platform_dates_and_amd64_order_use_utc_execution_time() -> None:

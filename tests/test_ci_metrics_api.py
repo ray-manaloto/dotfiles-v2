@@ -103,6 +103,68 @@ def test_run_jobs_queries_only_sampled_attempts_and_preserves_unknown(
 
 
 @pytest.mark.parametrize(
+    "job",
+    [
+        {"id": 21, "name": None, "run_attempt": 2},
+        {"id": 21, "name": "latest", "run_attempt": True},
+        {"id": 21, "name": "latest", "run_attempt": "invalid"},
+    ],
+)
+def test_run_jobs_validates_typed_fields_before_attempt_filtering(
+    monkeypatch, job
+) -> None:
+    monkeypatch.setattr(ci_metrics, "api", lambda *args, **kwargs: {"jobs": [job]})
+
+    with pytest.raises(RuntimeError, match=r"invalid job name|invalid run_attempt"):
+        ci_metrics.run_jobs("example/repository", {"id": 4, "run_attempt": 1})
+
+
+@pytest.mark.parametrize(
+    ("job", "message"),
+    [
+        ({"id": 21, "name": None}, "invalid job name"),
+        ({"id": 21, "name": "latest", "run_attempt": True}, "invalid run_attempt"),
+    ],
+)
+def test_main_reports_invalid_job_fields_without_traceback(
+    monkeypatch, tmp_path, capsys, job, message
+) -> None:
+    def fake_run(command, **kwargs):
+        if command[0] == "git":
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="https://github.com/example/repository.git\n",
+                stderr="",
+            )
+        endpoint = command[4]
+        if "workflows/ci.yml/runs" in endpoint:
+            response = {
+                "workflow_runs": [
+                    {
+                        "id": 4,
+                        "run_attempt": 1,
+                        "created_at": "2026-12-01T00:00:00Z",
+                    }
+                ]
+            }
+        else:
+            response = {"jobs": [job]}
+        return subprocess.CompletedProcess(
+            command, 0, stdout=json.dumps(response), stderr=""
+        )
+
+    monkeypatch.setattr(ci_metrics.subprocess, "run", fake_run)
+
+    result = ci_metrics.main(["--output", str(tmp_path / "report.md")])
+    captured = capsys.readouterr()
+
+    assert result == 1
+    assert message in captured.err
+    assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize(
     ("response", "message"),
     [
         ("[]", "non-object JSON response"),
