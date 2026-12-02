@@ -822,7 +822,8 @@ def _process_candidate_apply(
                 return fail_action(
                     OffloadErrorCode.ERR_INVALID_INPUT,
                     "remote path already holds a different verified archive; "
-                    "rename the local archive or remove the stale remote object",
+                    "rename the local archive (a transient verify failure must never "
+                    "permit overwriting the earlier copy)",
                     sha256=plaintext_sha,
                     remote=cand.remote_full,
                     source=str(cand.source_path),

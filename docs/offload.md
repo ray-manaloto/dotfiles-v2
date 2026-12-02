@@ -56,10 +56,12 @@ overlapping runs.
 - The age private key is backed up in Doppler and the macOS Keychain only. There is no offline-backup
   gate, so losing both makes every `.age` archive unrecoverable.
 - `restic` snapshots and `rclone-crypt` are deferred follow-ups; this tier is `rclone` copy plus verify.
-- A remote name that already holds a different verified archive is never overwritten: the run fails
-  that file (`ERR_INVALID_INPUT`) and keeps the local copy. Plain (`encryption: none`) uploads also use
-  `rclone copyto --immutable`. Rename the local archive or remove the stale remote object to proceed.
-  Copy-mode archives are therefore expected to have unique names.
+- A remote path recorded in `uploads.jsonl` as holding a different verified archive is never
+  overwritten: the run fails that file (`ERR_INVALID_INPUT`) and keeps the local copy. Rename the
+  local archive to proceed; the check is deliberately permanent because a transient verify failure
+  must not permit overwriting the earlier copy. The check applies to all uploads and depends on the
+  receipt log. Plain uploads additionally pass `rclone copyto --immutable`; age uploads cannot,
+  because ciphertext differs every run. Copy-mode archives are expected to have unique names.
 - A scheduled run where `fnox` itself fails (rather than being absent or unconfigured) exits non-zero
   instead of reporting a skip.
 
