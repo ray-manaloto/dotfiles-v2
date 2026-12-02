@@ -2287,7 +2287,8 @@ def test_mcp_policy_rejects_mixed_wildcard_permission_rule(
     permissions = tmp_path / assets / "claude/settings-common.json"
     data = json.loads(permissions.read_text(encoding="utf-8"))
     deny = data["permissions"]["deny"]
-    assert "Bash(* push *)" in deny
+    assert {"Bash(* push *)", "Bash(* push)"} <= set(deny)
+    assert not [r for r in data["permissions"]["allow"] if " push" in r]
 
     def rule_errors() -> list[str]:
         return [e for e in doc_mod.check_mcp_policy(tmp_path)[0] if "permissions." in e]
@@ -2303,6 +2304,14 @@ def test_mcp_policy_rejects_mixed_wildcard_permission_rule(
         deny[-1] = ok
         permissions.write_text(json.dumps(data), encoding="utf-8")
         assert rule_errors() == []
+    deny.pop()
+    deny.remove("Bash(* push)")
+    data["permissions"]["allow"].append("Bash(git push -u origin *)")
+    permissions.write_text(json.dumps(data), encoding="utf-8")
+    errors = rule_errors()
+    assert len(errors) == 2
+    assert "missing 'Bash(* push)'" in errors[0]
+    assert "allows a direct push" in errors[1]
 
 
 @pytest.mark.parametrize(

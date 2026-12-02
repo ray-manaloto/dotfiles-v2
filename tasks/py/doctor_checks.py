@@ -5351,6 +5351,32 @@ def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
     return errors
 
 
+_CLAUDE_PUSH_DENIES = ("Bash(* push *)", "Bash(* push)")
+
+
+def _claude_push_policy_errors(label: str, data: dict) -> list[str]:
+    """Direct pushes are denied (with and without arguments) and never allowed; pushes go through pr:ship."""
+    permissions = data.get("permissions")
+    permissions = permissions if isinstance(permissions, dict) else {}
+    deny = permissions.get("deny")
+    allow = permissions.get("allow")
+    deny = deny if isinstance(deny, list) else []
+    allow = allow if isinstance(allow, list) else []
+    fix = f"fix with `${{EDITOR:-vi}} {label}`"
+    errors = [
+        f"mcp-policy: {label}: permissions.deny is missing {rule!r}; {fix}"
+        for rule in _CLAUDE_PUSH_DENIES
+        if rule not in deny
+    ]
+    errors += [
+        f"mcp-policy: {label}: permissions.allow entry {rule[:60]!r} allows a direct push; "
+        f"pushes go only through pr:ship; {fix}"
+        for rule in allow
+        if isinstance(rule, str) and re.search(r"\bpush\b", rule)
+    ]
+    return errors
+
+
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     """Compare enabled MCP and plugin names against the repository policy."""
     try:
@@ -5424,6 +5450,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"fix with `${{EDITOR:-vi}} {label}`"
             )
         if path == permissions:
+            errors.extend(_claude_push_policy_errors(label, data))
             deny_entries = data.get("deniedMcpServers", [])
             denied = (
                 {
