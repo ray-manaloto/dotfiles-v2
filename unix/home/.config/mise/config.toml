@@ -107,7 +107,7 @@ tart = { version = "2.42.0", os = ["macos"] }
 tombi = "1.11.3"
 ty = "0.0.115"
 typos = "1.52.2"
-usage = { version = "7.4.1", workflow = "publish-cli.yml", minimum_release_age = "0s" }
+usage = { version = "7.5.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
 uv = "0.13.10"
 yt-dlp = "2026.11.23"
 zizmor = "1.33.1"
