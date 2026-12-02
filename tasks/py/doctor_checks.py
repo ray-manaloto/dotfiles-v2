@@ -6214,7 +6214,10 @@ def _freshness_line(item: dict[str, Any]) -> str:
 
 
 def check_freshness(
-    repo_root: Path, scope: str | None = None, warn_only: bool = False
+    repo_root: Path,
+    scope: str | None = None,
+    warn_only: bool = False,
+    only_source: str | None = None,
 ) -> tuple[list[str], str]:
     """Flag stale plugins, marketplaces and skills (`deps:audit` freshness source kinds).
 
@@ -6242,8 +6245,11 @@ def check_freshness(
                 str(lib_dir),
                 "--repo",
                 str(repo_root),
-                "--freshness-scope",
-                scope,
+                *(
+                    ["--source", only_source]
+                    if only_source
+                    else ["--freshness-scope", scope]
+                ),
                 "--json",
             ],
             capture_output=True,
@@ -6261,11 +6267,20 @@ def check_freshness(
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
         msg = f"freshness ({scope}): audit did not run via route cmd:deps-audit: {exc}"
         # A slow or failed network lookup WARNs (D43); only the offline repo scope may FAIL.
-        if scope == "repo":
+        if scope == "repo" and not only_source:
             return ([] if warn_only else [msg]), (f"WARN {msg}" if warn_only else "")
-        # Keep the definite offline policy failures (allowlist hygiene) when host probes die.
+        if only_source:
+            return [], f"WARN {msg}"
+        # Keep the definite local policy failures (allowlist hygiene, project-scope
+        # plugin copies: both offline file reads) when network host probes die.
         repo_fails, repo_note = check_freshness(repo_root, "repo", warn_only)
-        return repo_fails, "\n".join(x for x in (f"WARN {msg}", repo_note) if x)
+        proj_fails, proj_note = check_freshness(
+            repo_root, scope, warn_only, only_source="claude-plugin-project"
+        )
+        return (
+            [*repo_fails, *proj_fails],
+            "\n".join(x for x in (f"WARN {msg}", repo_note, proj_note) if x),
+        )
     items = [i for i in data.get("items") or [] if isinstance(i, dict)]
     # An item with status "error" and no severity is a probe that raised: never green.
     fails = [

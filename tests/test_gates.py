@@ -5187,7 +5187,8 @@ def test_check_freshness_host_timeout_warns_but_keeps_repo_scope_failures(
     calls: list[str] = []
 
     def fake_run(argv, **_kw):
-        scope = argv[argv.index("--freshness-scope") + 1]
+        flag = "--source" if "--source" in argv else "--freshness-scope"
+        scope = argv[argv.index(flag) + 1]
         calls.append(scope)
         if scope == "host":
             raise sp.TimeoutExpired(argv, 170)
@@ -5196,6 +5197,6 @@ def test_check_freshness_host_timeout_warns_but_keeps_repo_scope_failures(
 
     monkeypatch.setattr(doc_mod.subprocess, "run", fake_run)
     errors, note = doc_mod.check_freshness(tmp_path, "host")
-    assert calls == ["host", "repo"]
+    assert calls == ["host", "repo", "claude-plugin-project"]
     assert errors, "repo-scope FAIL must survive a host-probe timeout"
     assert "WARN freshness (host)" in note and "cmd:deps-audit" in note

@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dotfiles-v2.local/schemas/freshness_config.schema.json",
   "title": "FreshnessConfigModels",
+  "$ref": "#/$defs/FreshnessConfig",
   "description": "Schema-first policy thresholds and allowlist for the freshness gate (`mise run doctor` check `freshness`, `deps:audit` plugin kinds).",
   "$defs": {
     "FreshnessPolicy": {
