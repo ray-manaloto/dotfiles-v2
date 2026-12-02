@@ -1,0 +1,141 @@
+"""Linux runner counter parsing and aggregation fixtures."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from tasks_py_loader import load_module
+
+telemetry = load_module("ci_image_resource_trace")
+
+
+def test_cpu_counters_exclude_guest_ticks_and_include_iowait(tmp_path: Path) -> None:
+    proc_stat = tmp_path / "stat"
+    proc_stat.write_text("cpu 100 10 20 50 5 2 3 7 11 13\n", encoding="ascii")
+
+    assert telemetry._cpu_counters(proc_stat) == (197, 55)
+
+    proc_stat.write_text("cpu 100 10 invalid 50 5\n", encoding="ascii")
+    assert telemetry._cpu_counters(proc_stat) is None
+
+
+def test_memory_counters_fail_closed_for_unreadable_or_invalid_meminfo(
+    tmp_path: Path,
+) -> None:
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(
+        "MemTotal: 100 kB\nMemAvailable: 25 kB\n",
+        encoding="ascii",
+    )
+    assert telemetry._memory(meminfo) == (102_400, 25_600)
+
+    meminfo.write_text("MemTotal: 100 kB\n", encoding="ascii")
+    assert telemetry._memory(meminfo) is None
+
+    meminfo.write_text(
+        "MemTotal: invalid kB\nMemAvailable: 25 kB\n",
+        encoding="ascii",
+    )
+    assert telemetry._memory(meminfo) is None
+    assert telemetry._memory(tmp_path / "missing") is None
+
+
+def test_sample_marks_unavailable_memory_without_dropping_other_counters(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(telemetry, "_cpu_counters", lambda: (100, 50))
+    monkeypatch.setattr(telemetry, "_memory", lambda: None)
+    monkeypatch.setattr(telemetry, "_disk_counters", lambda: {"sda": (512, 1024)})
+    monkeypatch.setattr(telemetry.time, "monotonic_ns", lambda: 1_000_000_000)
+    monkeypatch.setattr(telemetry.os, "getloadavg", lambda: (0.5, 0.4, 0.3))
+
+    row, _state = telemetry.sample(None)
+
+    assert row["memory_counter_status"] == "unavailable"
+    assert row["memory_total_bytes"] is None
+    assert row["memory_used_bytes"] is None
+    assert row["cpu_counter_status"] == "baseline"
+    assert row["disk_counter_status"] == "baseline"
+    assert row["disk_read_bytes"] == 512
+
+
+def test_disk_counters_count_only_leaf_devices_and_512_byte_sectors(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "block"
+    physical = root / "nvme0n1"
+    physical.mkdir(parents=True)
+    (physical / "stat").write_text("1 0 10 5 2 0 4 3\n", encoding="ascii")
+    # A partition is nested below the whole disk and is not selected by */stat.
+    partition = physical / "nvme0n1p1"
+    partition.mkdir()
+    (partition / "stat").write_text("1 0 100 5 2 0 40 3\n", encoding="ascii")
+
+    mapper = root / "dm-0"
+    (mapper / "slaves").mkdir(parents=True)
+    (mapper / "slaves" / "nvme0n1").touch()
+    (mapper / "stat").write_text("1 0 110 5 2 0 44 3\n", encoding="ascii")
+
+    assert telemetry._disk_counters(root) == {"nvme0n1": (5120, 2048)}
+    assert telemetry._disk_counters(tmp_path / "missing") is None
+
+
+def test_cpu_sample_rejects_inconsistent_idle_delta_and_marks_disk_reset(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(telemetry, "_cpu_counters", lambda: (100, 80))
+    monkeypatch.setattr(telemetry, "_memory", lambda: (4096, 2048))
+    monkeypatch.setattr(telemetry, "_disk_counters", lambda: {"sda": (1000, 2000)})
+    monkeypatch.setattr(telemetry.time, "monotonic_ns", lambda: 1_000_000_000)
+    monkeypatch.setattr(telemetry.os, "getloadavg", lambda: (0.5, 0.4, 0.3))
+    _first, previous = telemetry.sample(None)
+
+    monkeypatch.setattr(telemetry, "_cpu_counters", lambda: (200, 70))
+    monkeypatch.setattr(telemetry, "_disk_counters", lambda: {"sda": (10, 20)})
+    monkeypatch.setattr(telemetry.time, "monotonic_ns", lambda: 2_000_000_000)
+    row, current = telemetry.sample(previous)
+
+    assert row["cpu_busy_pct"] is None
+    assert row["cpu_interval_ns"] is None
+    assert row["cpu_counter_status"] == "counter_reset_or_inconsistent"
+    assert row["disk_counter_status"] == "counter_reset"
+    assert row["disk_read_bytes"] == 10
+    assert current[0] == (200, 70)
+
+
+def test_cpu_busy_summary_weights_samples_by_measured_interval() -> None:
+    rows = [
+        {"cpu_busy_pct": 90.0, "cpu_interval_ns": 1_000_000_000},
+        {"cpu_busy_pct": 10.0, "cpu_interval_ns": 9_000_000_000},
+        {"cpu_busy_pct": 99.0, "cpu_interval_ns": None},
+        {"cpu_busy_pct": 101.0, "cpu_interval_ns": 1_000_000_000},
+    ]
+
+    assert telemetry._weighted_cpu_busy(rows) == 18.0
+    assert telemetry._weighted_cpu_busy([{"cpu_busy_pct": 50.0}]) is None
+
+
+def test_sample_frame_uses_numeric_sentinel_for_unavailable_memory(capsys) -> None:
+    telemetry._write_sample_frame(
+        1,
+        {
+            "cpu_busy_pct": None,
+            "memory_used_bytes": None,
+            "disk_read_bytes": None,
+            "disk_written_bytes": None,
+            "load_1m": 0.0,
+        },
+    )
+
+    frame = capsys.readouterr().out.strip()
+    assert "memory_used_bytes=-1" in frame
+    assert "memory_used_bytes=None" not in frame
+
+
+def test_disk_status_distinguishes_device_changes_and_unavailable_readings() -> None:
+    assert telemetry._disk_status(None, None) == "unavailable"
+    assert telemetry._disk_status(None, {"sda": (1, 2)}) == "baseline"
+    assert (
+        telemetry._disk_status({"sda": (1, 2)}, {"sdb": (1, 2)}) == "device_set_changed"
+    )
+    assert telemetry._disk_status({"sda": (1, 2)}, {"sda": (2, 3)}) == "available"

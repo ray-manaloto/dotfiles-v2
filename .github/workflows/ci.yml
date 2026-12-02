@@ -232,11 +232,10 @@ jobs:
             runner: ubuntu-24.04-arm
             scope: image-arm64
     env:
-      DOCKER_BUILD_SUMMARY: 'true'
-      DOCKER_BUILD_RECORD_UPLOAD: 'true'
+      DOCKER_BUILD_SUMMARY: 'false'
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
       IMAGE_PLATFORM: ${{ matrix.platform }}
       IMAGE_RUNNER: ${{ matrix.runner }}
-      DOCKER_BUILD_RECORD_RETENTION_DAYS: '14'
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -247,6 +246,7 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Record pre-build resource checkpoint
+        continue-on-error: true
         run: |
           telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
           mkdir -p "${telemetry_dir}"
@@ -257,24 +257,36 @@ jobs:
             --runner "${IMAGE_RUNNER}" \
             --run-id "${GITHUB_RUN_ID}" \
             --run-attempt "${GITHUB_RUN_ATTEMPT}" \
-            --summary "${GITHUB_STEP_SUMMARY}"
+            --summary "${GITHUB_STEP_SUMMARY}" \
+            --summary-output "${telemetry_dir}/checkpoint-summary.md"
 
       - name: Upload pre-build checkpoint
+        id: checkpoint-upload
+        background: true
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: image-build-checkpoint-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-image-telemetry/pre-build.json
-          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/ci-image-telemetry/pre-build.json
+            ${{ runner.temp }}/ci-image-telemetry/checkpoint-summary.md
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Start runner resource sampling
+        id: sampler
+        background: true
+        continue-on-error: true
         run: |
-          mkdir -p "${RUNNER_TEMP}/ci-image-telemetry"
+          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
+          mkdir -p "${telemetry_dir}"
           python3 -I -B tasks/py/ci_image_resource_trace.py \
-            --output "${RUNNER_TEMP}/ci-image-telemetry/runner-resource.jsonl" \
+            --output "${telemetry_dir}/runner-resource.jsonl" \
+            --sampler-status "${telemetry_dir}/sampler-status.json" \
             --interval 10 \
-            </dev/null >/dev/null 2>&1 &
-          printf '%s\n' "$!" > "${RUNNER_TEMP}/ci-image-telemetry/sampler.pid"
+            --console-interval 60 \
+            --max-console-frames 62 \
+            </dev/null 2>/dev/null
 
       # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
       - name: Build docker/ubuntu/Dockerfile
@@ -291,42 +303,87 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
 
-      - name: Stop sampling and assemble image telemetry
+      - name: Stop sampling
+        cancel: sampler
+
+      - name: Wait for checkpoint artifact upload
+        wait: checkpoint-upload
+
+      - name: Assemble fallback image telemetry
         if: ${{ always() }}
+        continue-on-error: true
         env:
-          BUILD_METADATA: ${{ steps.image.outputs.metadata }}
           BUILD_OUTCOME: ${{ steps.image.outcome }}
+          BUILD_REF: ${{ fromJSON(steps.image.outputs.metadata || '{}')['buildx.build.ref'] }}
+          IMAGE_DIGEST: ${{ fromJSON(steps.image.outputs.metadata || '{}')['containerimage.digest'] }}
+          IMAGE_CONFIG_DIGEST: ${{ fromJSON(steps.image.outputs.metadata || '{}')['containerimage.config.digest'] }}
         run: |
           set -euo pipefail
           telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
-          if [[ -s "${telemetry_dir}/sampler.pid" ]]; then
-            sampler_pid="$(<"${telemetry_dir}/sampler.pid")"
-            kill -TERM "${sampler_pid}" 2>/dev/null || true
-            for _ in {1..20}; do
-              kill -0 "${sampler_pid}" 2>/dev/null || break
-              sleep 0.25
-            done
-          fi
+          checkout_sha="$(git rev-parse HEAD)"
           python3 -I -B tasks/py/ci_image_resource_trace.py \
             --report \
             --resource-trace "${telemetry_dir}/runner-resource.jsonl" \
+            --sampler-status "${telemetry_dir}/sampler-status.json" \
             --metadata-output "${telemetry_dir}/build-metadata.json" \
             --outcome "${BUILD_OUTCOME}" \
             --platform "${IMAGE_PLATFORM}" \
             --runner "${IMAGE_RUNNER}" \
             --run-id "${GITHUB_RUN_ID}" \
             --run-attempt "${GITHUB_RUN_ATTEMPT}" \
-            --summary "${GITHUB_STEP_SUMMARY}"
+            --summary "${GITHUB_STEP_SUMMARY}" \
+            --summary-output "${telemetry_dir}/telemetry-summary.md" \
+            --checkout-sha "${checkout_sha}" \
+            --build-ref "${BUILD_REF}" \
+            --image-digest "${IMAGE_DIGEST}" \
+            --image-config-digest "${IMAGE_CONFIG_DIGEST}"
 
-      - name: Upload image telemetry JSON
+      - name: Upload fallback image telemetry artifact
         if: ${{ always() }}
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: image-build-telemetry-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/ci-image-telemetry/build-metadata.json
             ${{ runner.temp }}/ci-image-telemetry/runner-resource.jsonl
-          if-no-files-found: error
+            ${{ runner.temp }}/ci-image-telemetry/telemetry-summary.md
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Collect optional bounded BuildKit history
+        if: ${{ always() && steps.image.outputs.metadata != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          BUILD_REF: ${{ fromJSON(steps.image.outputs.metadata || '{}')['buildx.build.ref'] }}
+        run: |
+          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
+          python3 -I -B tasks/py/ci_image_resource_trace.py \
+            --history-report \
+            --history-output "${telemetry_dir}/buildkit-history.json" \
+            --history-timeout-seconds 35 \
+            --summary "${GITHUB_STEP_SUMMARY}" \
+            --summary-output "${telemetry_dir}/buildkit-history-summary.md" \
+            --build-ref "${BUILD_REF}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --platform "${IMAGE_PLATFORM}" \
+            --runner "${IMAGE_RUNNER}" \
+            --image-export-configured false \
+            --cache-export-configured true \
+            --cache-import-configured true
+
+      - name: Upload optional BuildKit history artifact
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: image-build-history-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci-image-telemetry/buildkit-history.json
+            ${{ runner.temp }}/ci-image-telemetry/buildkit-history-summary.md
+          if-no-files-found: warn
           retention-days: 14
 
   compose-config:

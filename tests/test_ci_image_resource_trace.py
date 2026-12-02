@@ -3,17 +3,39 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import os
+import signal
 from pathlib import Path
 
-import pytest
+import yaml
 from tasks_py_loader import load_module
 
 telemetry = load_module("ci_image_resource_trace")
 
 
+def test_trace_retains_valid_row_after_invalid_time_or_memory(tmp_path: Path) -> None:
+    path = tmp_path / "samples.jsonl"
+    row = {"sampled_at": "2026-12-02T12:00:00Z", "sequence": 1, "memory_used_bytes": 3}
+    path.write_text(
+        "\n".join(
+            json.dumps(value)
+            for value in (
+                row | {"sampled_at": "invalid"},
+                row | {"memory_used_bytes": "invalid"},
+                row,
+            )
+        )
+    )
+    rows, integrity = telemetry._read_trace(path)
+    assert rows == [row]
+    assert integrity["invalid_row_count"] == 2
+    assert integrity["duplicate_sequence_count"] == 0
+
+
 def test_report_includes_resource_samples_and_build_metadata(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path,
 ) -> None:
     trace = tmp_path / "runner-resource.jsonl"
     trace.write_text(
@@ -30,7 +52,18 @@ def test_report_includes_resource_samples_and_build_metadata(
     )
     metadata_path = tmp_path / "build-metadata.json"
     summary_path = tmp_path / "summary.md"
+    summary_copy = tmp_path / "telemetry-summary.md"
     summary_path.touch()
+    raw_metadata = (
+        '{"containerimage.digest":"sha256:'
+        + "a" * 64
+        + '","buildx.build.ref":"builder0/node0/abcdefgh1234",'
+        + '"buildx.build.provenance":{"private":"omit"}}'
+    )
+    safe_metadata = telemetry._parse_metadata(raw_metadata)
+    assert safe_metadata["containerimage.digest"] == "sha256:" + "a" * 64
+    assert safe_metadata["buildx.build.ref"] == "builder0/node0/abcdefgh1234"
+    assert "buildx.build.provenance" not in safe_metadata
     args = argparse.Namespace(
         run_id="123",
         run_attempt="1",
@@ -39,46 +72,29 @@ def test_report_includes_resource_samples_and_build_metadata(
         outcome="success",
         resource_trace=trace,
         metadata_output=metadata_path,
-        metadata=(
-            '{"containerimage.digest":"sha256:'
-            + "a" * 64
-            + '","buildx.build.ref":"builder0/node0/abcdefgh1234",'
-            + '"buildx.build.provenance":{"private":"omit"}}'
-        ),
+        image_digest="sha256:" + "a" * 64,
         summary=summary_path,
+        summary_output=summary_copy,
     )
-    monkeypatch.setattr(
-        telemetry,
-        "_buildkit_history",
-        lambda _build_ref: {
-            "available": True,
-            "vertex_count": 2,
-            "completed_vertex_count": 2,
-            "cache_eligible_vertex_count": 2,
-            "cached_vertex_count": 1,
-            "cache_hit_pct": 50.0,
-            "stages": {},
-            "vertices": [],
-            "export_duration_ns": 10,
-            "cache_export_duration_ns": 20,
-        },
-    )
-
     result = telemetry.report(args)
 
     assert result["resource_samples"][0]["cpu_busy_pct"] == 45.0
     assert result["build_metadata"]["containerimage.digest"] == "sha256:" + "a" * 64
     assert json.loads(metadata_path.read_text(encoding="utf-8")) == result
     summary = summary_path.read_text(encoding="utf-8")
+    assert summary_copy.read_text(encoding="utf-8") == summary
     assert "Platform: `linux/amd64`" in summary
     assert "Peak sampled memory used: 4.00 GiB" in summary
-    assert "BuildKit plain progress" in summary
-    assert "Cached RUN/COPY/ADD vertices: 1/2 (50.0%)" in summary
+    assert "BuildKit history is collected separately" in summary
+    assert result["buildkit"] == {
+        "available": False,
+        "reason": "history-not-collected",
+    }
     assert "buildx.build.provenance" not in json.dumps(result)
 
 
 def test_missing_build_metadata_is_recorded_as_unavailable(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path,
 ) -> None:
     args = argparse.Namespace(
         run_id="123",
@@ -92,17 +108,53 @@ def test_missing_build_metadata_is_recorded_as_unavailable(
         summary=tmp_path / "summary.md",
     )
     args.summary.touch()
-    monkeypatch.setattr(
-        telemetry,
-        "_buildkit_history",
-        lambda _build_ref: {"available": False, "reason": "build-ref-unavailable"},
-    )
-
     result = telemetry.report(args)
 
     assert result["resource_samples"] == []
     assert result["build_metadata"] == {}
     assert result["outcome"] == "failure"
+
+
+def test_history_report_keeps_attempt_and_configuration_evidence(
+    tmp_path: Path, monkeypatch
+) -> None:
+    args = argparse.Namespace(
+        build_ref="builder0/node0/abcdefgh1234",
+        history_timeout_seconds=35,
+        history_output=tmp_path / "history.json",
+        summary=tmp_path / "summary.md",
+        summary_output=tmp_path / "history-summary.md",
+        run_id="123",
+        run_attempt="2",
+        platform="linux/arm64",
+        runner="ubuntu-24.04-arm",
+        image_export_configured="false",
+        cache_export_configured="true",
+        cache_import_configured="true",
+    )
+    args.summary.touch()
+    observed: dict[str, object] = {}
+
+    def fake_history(build_ref: str, timeout: float, **configuration: bool | None):
+        observed.update(build_ref=build_ref, timeout=timeout, **configuration)
+        return {"available": False, "reason": "history-logs-empty"}
+
+    monkeypatch.setattr(telemetry, "_buildkit_history", fake_history)
+
+    result = telemetry.history_report(args)
+
+    assert observed == {
+        "build_ref": "builder0/node0/abcdefgh1234",
+        "timeout": 35,
+        "image_export_configured": False,
+        "cache_export_configured": True,
+        "cache_import_configured": True,
+    }
+    assert result["run_attempt"] == "2"
+    assert result["platform"] == "linux/arm64"
+    markdown = args.summary_output.read_text(encoding="utf-8")
+    assert markdown == args.summary.read_text(encoding="utf-8")
+    assert "history-logs-empty" in markdown
 
 
 def test_parse_buildkit_solve_status_wire_format_sanitizes_vertex_data() -> None:
@@ -113,7 +165,7 @@ def test_parse_buildkit_solve_status_wire_format_sanitizes_vertex_data() -> None
     lines = [
         json.dumps(
             {
-                "vertices": [
+                "vertexes": [
                     {
                         "digest": stage_digest,
                         "name": "[mise 1/4] RUN echo secret-looking-command",
@@ -171,7 +223,7 @@ def test_parse_buildkit_progress_ignores_malformed_and_untrusted_vertices() -> N
         "not json",
         json.dumps(
             {
-                "vertices": [
+                "vertexes": [
                     {
                         "digest": "untrusted-id",
                         "name": "[evil 1/1] RUN secret",
@@ -200,6 +252,27 @@ def test_history_command_selects_exact_builder_and_record_from_action_ref() -> N
         "rawjson",
     ]
     assert telemetry._history_logs_command("unsafe value") is None
+
+
+def test_history_success_with_no_vertices_has_explicit_empty_reason(
+    monkeypatch,
+) -> None:
+    class Process:
+        stderr = io.StringIO('{"vertexes":[]}\n')
+        returncode = 0
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(
+        telemetry.subprocess, "Popen", lambda *_args, **_kwargs: Process()
+    )
+
+    result = telemetry._buildkit_history("builder/node/abcdefgh1234")
+
+    assert result["available"] is False
+    assert result["reason"] == "history-logs-empty"
+    assert result["vertex_count"] == 0
 
 
 def test_checkpoint_cli_writes_sample_and_job_summary(
@@ -253,7 +326,9 @@ def test_checkpoint_cli_writes_sample_and_job_summary(
     )
 
 
-def test_success_report_requires_a_resource_trace(tmp_path: Path) -> None:
+def test_success_report_records_missing_resource_trace_without_failing(
+    tmp_path: Path,
+) -> None:
     args = argparse.Namespace(
         run_id="123",
         run_attempt="1",
@@ -266,5 +341,158 @@ def test_success_report_requires_a_resource_trace(tmp_path: Path) -> None:
         summary=tmp_path / "summary.md",
     )
 
-    with pytest.raises(RuntimeError, match="no runner resource samples"):
-        telemetry.report(args)
+    result = telemetry.report(args)
+
+    assert result["outcome"] == "success"
+    assert result["resource_samples"] == []
+    assert result["resource_trace"]["state"] == "unavailable"
+    assert "resource-trace-missing" in result["resource_trace"]["reasons"]
+
+
+def test_image_telemetry_steps_do_not_change_image_build_result() -> None:
+    workflow_path = Path(__file__).parents[1] / ".github/workflows/ci.yml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["image-build"]["steps"]
+    by_name = {step["name"]: step for step in steps if "name" in step}
+
+    for name in (
+        "Record pre-build resource checkpoint",
+        "Upload pre-build checkpoint",
+        "Start runner resource sampling",
+        "Assemble fallback image telemetry",
+        "Upload fallback image telemetry artifact",
+        "Collect optional bounded BuildKit history",
+        "Upload optional BuildKit history artifact",
+    ):
+        assert by_name[name]["continue-on-error"] is True
+
+    assert "continue-on-error" not in by_name["Build docker/ubuntu/Dockerfile"]
+    assert by_name["Start runner resource sampling"]["background"] is True
+    assert by_name["Upload pre-build checkpoint"]["background"] is True
+    assert by_name["Stop sampling"]["cancel"] == "sampler"
+    assert by_name["Wait for checkpoint artifact upload"]["wait"] == "checkpoint-upload"
+    assert "DOCKER_BUILD_RECORD_UPLOAD: 'false'" in workflow_path.read_text(
+        encoding="utf-8"
+    )
+    assert "DOCKER_BUILD_SUMMARY: 'false'" in workflow_path.read_text(encoding="utf-8")
+    assert "sampler.stderr.log" not in workflow_path.read_text(encoding="utf-8")
+    assert "BUILD_METADATA:" not in workflow_path.read_text(encoding="utf-8")
+    fallback_upload_index = steps.index(
+        by_name["Upload fallback image telemetry artifact"]
+    )
+    history_index = steps.index(by_name["Collect optional bounded BuildKit history"])
+    assert fallback_upload_index < history_index
+    assert (
+        "telemetry-summary.md"
+        in by_name["Upload fallback image telemetry artifact"]["with"]["path"]
+    )
+    assert "DOCKER_BUILD_RECORD_RETENTION_DAYS" not in workflow_path.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_sampler_emits_bounded_numeric_frames_and_final_status(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    output = tmp_path / "trace.jsonl"
+    status = tmp_path / "status.json"
+    count = 0
+
+    def fake_sample(_previous):
+        nonlocal count
+        count += 1
+        return (
+            {
+                "sampled_at": f"2026-12-02T12:00:0{count}+00:00",
+                "cpu_busy_pct": 50.0,
+                "cpu_interval_ns": 1_000_000_000,
+                "memory_total_bytes": 100,
+                "memory_used_bytes": 50,
+                "disk_read_bytes": 10,
+                "disk_written_bytes": 20,
+                "load_1m": 0.5,
+            },
+            None,
+        )
+
+    original_writer = telemetry._write_sample_frame
+
+    def stop_after_frame(sequence, record):
+        original_writer(sequence, record)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(telemetry, "sample", fake_sample)
+    monkeypatch.setattr(telemetry, "_write_sample_frame", stop_after_frame)
+
+    telemetry.collect(
+        output,
+        10,
+        status_output=status,
+        console_interval=60,
+        max_console_frames=1,
+    )
+
+    console = capsys.readouterr().out
+    assert "RESOURCE_SAMPLE sequence=1" in console
+    assert "cpu_busy_bp=5000" in console
+    assert "memory_used_bytes=50" in console
+    assert json.loads(status.read_text(encoding="utf-8"))["state"] == "stopped"
+
+
+def test_trace_uses_sampler_count_instead_of_wall_clock_estimate(
+    tmp_path: Path,
+) -> None:
+    trace = tmp_path / "trace.jsonl"
+    rows = [
+        {
+            "sequence": index,
+            "sampled_at": f"2026-12-02T12:00:0{index}+00:00",
+            "sampled_monotonic_ns": 1_000_000_000 * index,
+        }
+        for index in range(1, 5)
+    ]
+    trace.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    status = tmp_path / "status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "state": "stopped",
+                "sample_count": 4,
+                "started_monotonic_ns": 0,
+                "stopped_monotonic_ns": 4_250_000_000,
+                "interval_ns": 1_000_000_000,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    records, integrity = telemetry._read_trace(trace, status)
+
+    assert len(records) == 4
+    assert integrity["expected_sample_count"] == 4
+    assert integrity["coverage_pct"] == 100.0
+    assert integrity["state"] == "complete"
+
+
+def test_status_bearing_trace_requires_monotonic_sample_times(tmp_path: Path) -> None:
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text(
+        json.dumps({"sequence": 1, "sampled_at": "2026-12-02T12:00:00Z"}) + "\n",
+        encoding="utf-8",
+    )
+    status = tmp_path / "status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "state": "stopped",
+                "sample_count": 1,
+                "interval_ns": 1_000_000_000,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _records, integrity = telemetry._read_trace(trace, status)
+
+    assert integrity["missing_monotonic_timestamp_count"] == 1
+    assert integrity["state"] == "partial"

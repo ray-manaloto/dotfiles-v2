@@ -10,6 +10,7 @@ def test_summarize_tracks_amd64_build_duration_by_day_and_commit() -> None:
             "run": {
                 "id": 12,
                 "run_number": 12,
+                "run_attempt": 2,
                 "created_at": "2026-12-02T12:00:00Z",
                 "run_started_at": "2026-12-02T12:02:00Z",
                 "head_sha": "abc123",
@@ -39,7 +40,14 @@ def test_summarize_tracks_amd64_build_duration_by_day_and_commit() -> None:
     ]
 
     report = ci_metrics.summarize(history, 3600)
+    output = ci_metrics.markdown(report)
 
+    assert report["run_count"] == 1
+    assert report["completed_run_count"] == 1
+    assert "Workflow runs sampled: 1" in output
+    assert "Workflow runs with a completed latest attempt: 1" in output
+    assert "Workflow runs with a cancelled latest attempt: 0 / 1" in output
+    assert "Workflow runs with a timed-out latest attempt: 0 / 1" in output
     assert report["workflow_start_latency_seconds"] == {
         "sample_count": 1,
         "median": 120.0,
@@ -306,7 +314,7 @@ def test_recent_runs_paginates_101_items_with_a_fixed_page_size(monkeypatch) -> 
         end = start + int(params["per_page"])
         return {
             "workflow_runs": [
-                {"id": index, "created_at": "2026-12-02T12:00:00Z"}
+                {"id": index, "created_at": "2020-01-01T00:00:00Z"}
                 for index in range(start, end)
             ]
         }
