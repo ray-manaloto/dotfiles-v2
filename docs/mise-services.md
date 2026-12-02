@@ -54,7 +54,7 @@ as empty.
 
 ## pitchfork at login
 
-The pitchfork supervisor runs the daily `plugins-update`, `host-reclaim`, and `drive-offload` crons
+The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), and the daily `plugins-update`, `host-reclaim`, and `drive-offload` crons
 (`pc` runs `host-reclaim` and `drive-offload` from systemd user timers in `config.pc.toml` instead;
 see `docs/fleet-registry.md` and `docs/offload.md`). (Boards are hosted only on pc, as
 the `dev.mise.vercel-board` unit `hub:up` installs; no board runs on the Mac host or the VM.) Before 2026-11-28 nothing started the supervisor after a reboot, so the

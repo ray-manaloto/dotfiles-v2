@@ -1172,6 +1172,17 @@ aube = { path = "locks/oxfmt/0.80.0", digest = "sha256:fa6a6ae0fbf529982a681ada2
 backend = "npm:oxfmt"
 specifiers = ["0.80.0"]
 
+[[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"]]
+version = "21.20261103.0"
+backend = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
+specifiers = ["21.20261103.0"]
+
+[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"."platforms.macos-arm64"]
+checksum = "sha256:55d2edfb62b7e41ac5afed477a84139f4ba77c8ceac2c9f6ef69eda92e70a9b1"
+url = "https://github.com/ray-manaloto/toolchains/releases/download/clang-p2996-v21.20261103.0/clang-p2996-562409c7-darwin-arm64.tar.zst"
+signer = "sigstore-oidc:https://github.com/ray-manaloto/toolchains/.github/workflows/publish.yml"
+repository_ids = { repository = "1479802645" }
+
 [[tools."packslip:grafana/flint"]]
 version = "0.22.15"
 backend = "packslip:grafana/flint"
