@@ -187,6 +187,9 @@ run_phase2_bootstrap() {
 			--only dotfiles,tools,task \
 			--force-dotfiles --yes
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
+		# Trust /workspace and the managed config dir once, for agy, Codex and Claude Code, so a fresh
+		# container never prompts (container:sync does the same).
+		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		MISE_YES=1 mise -C /workspace deps uv
 	' bash "${repo_url}"
 }
