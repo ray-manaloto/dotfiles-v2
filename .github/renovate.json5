@@ -4,7 +4,8 @@
   // so a morning run costs one CI run (two image builds) instead of one per update, and the batch is tested
   // together before automerge. It comes first so the shared preset's hk, hk-config, mise and usage groups win.
   // Not grouped: majors, digest/pin-only updates, lockFileMaintenance, the packageRules groups below (llvm-23,
-  // codex marketplaces), and held deps ("Keep held deps out" rule), which would otherwise gate the whole group.
+  // codex marketplaces), held deps ("Keep held deps out" rule), agentsview, ollama and mise `pypi:` tools (own PRs,
+  // see the rules below), which would otherwise gate the whole group.
   extends: ["group:allNonMajor", "github>ray-manaloto/renovate-config#v1.2.1"],
   // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
