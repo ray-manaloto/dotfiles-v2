@@ -250,10 +250,15 @@ jobs:
     steps:
       - name: Require every image build and compose check to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          CHANGES: ${{ needs.changes.result }}
+          IMAGE: ${{ needs.changes.outputs.image }}
+          BUILD: ${{ needs.image-build.result }}
+          COMPOSE: ${{ needs.compose-config.result }}
         run: |
-          echo "results: ${RESULTS}"
-          # A job skipped by the path gate is a pass; failure, cancelled or a failed gate is not.
-          for r in ${RESULTS}; do
-            [[ "${r}" == "success" || "${r}" == "skipped" ]] || exit 1
+          echo "changes=${CHANGES} image=${IMAGE} build=${BUILD} compose=${COMPOSE}"
+          [[ "${CHANGES}" == "success" ]] || exit 1
+          for r in "${BUILD}" "${COMPOSE}"; do
+            # A skip passes only when the classifier explicitly said image=false.
+            if [[ "${r}" == "skipped" && "${IMAGE}" == "false" ]]; then continue; fi
+            [[ "${r}" == "success" ]] || exit 1
           done

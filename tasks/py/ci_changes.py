@@ -36,25 +36,14 @@ def is_docs(path: str) -> bool:
     return path.startswith("docs/") or path.endswith(".md")
 
 
-# Docs that checks and tests still read (decisions log, shipping protocol): CI keeps gating them.
-CHECKED_DOCS = (
-    "docs/decisions/",
-    "docs/pr-shipping-protocol.md",
-    "docs/mise-services.md",
-)
-
-
 def is_light_docs(path: str) -> bool:
-    """Docs no hk/doctor/pytest check or tool reads: safe to skip the heavy jobs for.
+    """A root-level *.md (ROADMAP.md): no hk/doctor/pytest check or tool reads it.
 
-    Narrower than is_docs: only a root-level *.md (ROADMAP.md) or docs/**/*.md. Markdown elsewhere
-    (.github/, unix/home/**, tasks/**) is consumed by prompts, dotfiles and doctor checks.
+    Narrower than is_docs on purpose: docs/** is scanned by hk steps (isolated-import-lint,
+    decisions-log) and doctor checks, and markdown under .github/, unix/home/** and tasks/**
+    feeds prompts, dotfiles and tests. AGENTS.md, SKILL.md and CLAUDE.md are never docs.
     """
-    if not is_docs(path) or path.startswith(CHECKED_DOCS):
-        return False
-    return ("/" not in path and path.endswith(".md")) or (
-        path.startswith("docs/") and path.endswith(".md")
-    )
+    return is_docs(path) and "/" not in path and path.endswith(".md")
 
 
 def is_image_trigger(path: str) -> bool:

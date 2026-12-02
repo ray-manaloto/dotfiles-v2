@@ -14,7 +14,7 @@ WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 
 def test_docs_only_skips_everything_heavy():
-    r = ci.classify(["ROADMAP.md", "docs/x.md", "docs/guide/a.md"])
+    r = ci.classify(["ROADMAP.md", "README.md"])
     assert r["docs_only"] is True and r["image"] is False
 
 
@@ -152,6 +152,13 @@ def test_markdown_outside_docs_is_not_light():
         "unix/home/.gemini/config/rules/a.md",
         "docs/mise-services.md",
         "docs/diagram.png",
+        "docs/guide/x.md",
     ):
         assert ci.classify([p])["docs_only"] is False, p
-    assert ci.classify(["ROADMAP.md", "docs/guide/x.md"])["docs_only"] is True
+    assert ci.classify(["ROADMAP.md", "README.md"])["docs_only"] is True
+
+
+def test_gate_accepts_skips_only_when_changes_authorised_them():
+    gate = WORKFLOW.split("image-build-gate:")[1]
+    assert "needs.changes.outputs.image" in gate
+    assert "needs.changes.result" in gate
