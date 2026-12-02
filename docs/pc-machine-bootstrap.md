@@ -16,19 +16,20 @@ apt-cache exception is a UFW forward rule under `ufw-user-forward`.
 The pinned mise firewall backend supports host input and output rules.
 Keep the existing forward exception in UFW and use the doctor to verify it.
 
-Before changing the runner firewall, drain and stop the five runner slots,
-apply the reviewed file changes, and recheck the fence before starting the
-slots. The declarations leave service restarts explicit. NVIDIA supplies
+Before changing the runner firewall or launcher, let the guarded `pc:apply-system` task
+check that jobs are idle, stop the active runner slots, apply the reviewed
+file changes, and restore the slots it stopped. Leave services running for
+the task to inventory unless you intend to retire them. Recheck the fence after applying.
+The declarations leave service restarts explicit. NVIDIA supplies
 its refresh units with the toolkit package. Its settled CDI specification
 lives under `/run/cdi`.
-
-Drain the slots before changing `gha-slot`, as Bash reads it incrementally.
 
 ## Heavy CI on pc
 
 Lint, Gates, and Tests and Bootstrap Convergence use GitHub-hosted runners by
-default. The repository variable `PC_GATE_RUNNER=enabled` opts eligible jobs
-into the `dotfiles-v2-gates-v1` label. The owner (`sortakool`, including
+default. The repository variable `PC_GATE_RUNNER=<qualified-full-workflow-sha>`
+opts eligible jobs into the `dotfiles-v2-gates-v1` label only when the
+hosted policy check observes the same GitHub `job.workflow_sha`. The owner (`sortakool`, including
 subscription agents using that account) and Renovate may trigger jobs. Both
 the original actor and the actor requesting a rerun must be allowed. A pull
 request also needs an allowed author and a head in this repository. Pushes
@@ -38,9 +39,11 @@ and contributors use hosted CI.
 The JIT runner image must provide `bash` and `jq` on `PATH`: the runner invokes
 the job-start admission hook with Bash, and the hook validates the event JSON
 with `jq`. Include both in the disposable runner image and verify they are
-available before registering a runner.
+available before registering a runner. At idle expiry, the launcher and
+job-start hook claim the same directory in the fresh runner home. An admitted
+job gets its 25-minute workflow allowance plus one minute to report its result.
 
-Before enabling the variable:
+Before enabling routing for a newly qualified workflow SHA:
 
 1. Audit the organization runner groups, their selected repositories, workflow
    restrictions, public access and runner membership. Keep this repository
@@ -68,8 +71,16 @@ Before enabling the variable:
    `gha-slot dry-run dotfiles-v2` shows the ID, label, slice and hook.
    Each new registration reads both group endpoints and sends the verified ID
    directly to the JIT endpoint. Each container accepts one job.
-4. Run `sudo gha-slot once dotfiles-v2` in a separate terminal. Verify the
-   named runner appears online and idle in the dedicated group's runner list.
+4. Run `mise run pc:qualify-once dotfiles-v2`. This unprivileged task uses
+   the remote user's current `XDG_STATE_HOME` to acquire the same shared lock
+   that `pc:sync` and `pc:apply-system` take exclusively, then passes the exact
+   absolute path through `sudo`. The launcher independently takes a shared
+   lock for the full registration and queue wait. Qualification and
+   maintenance therefore cannot overlap. Direct `gha-slot once` for this
+   repository is refused unless it receives the matching path from the task.
+   The persistent `run` command for this repository is accepted only inside
+   its matching systemd service. Verify the named runner appears online and
+   idle in the dedicated group's runner list.
    On an owner-authored same-repository PR, apply the `pc-runner-deny` label.
    The qualification workflow requests the group
    directly. Check the job's scheduling message and runner assignment. Apply
@@ -79,21 +90,28 @@ Before enabling the variable:
    test job before enabling production routing. Check the job-start hook log
    and verify the container's cgroup parent and kernel limits. The hook checks
    event and actor identity before checkout.
-5. After qualification, enable the slot with
-   `sudo systemctl enable --now gha-slot@dotfiles-v2.service`. Check that a
-   fresh runner is online in the group before setting `PC_GATE_RUNNER=enabled`.
+5. The managed declaration for `gha-slot@dotfiles-v2` starts stopped and
+   disabled. After both canaries pass, change that declaration to
+   `state = "running"` and `enabled = true` in a reviewed change, merge it,
+   sync the main checkout, then run guarded `pc:apply-system --apply
+   --allow-runner-change`. The doctor inventories the service and future
+   applies enforce its declared state. Verify a fresh
+   runner is online in the dedicated group before setting
+   `PC_GATE_RUNNER=<qualified-full-workflow-sha>`.
 
-Before rotating the workflow pin, clear `PC_GATE_RUNNER` so new jobs route to
-hosted CI. Cancel queued pc runs and start fresh hosted runs. Then commit the reviewed workflow and
-update both callers and the launcher to that commit in the same PR to protected
-main. CI verifies their pins and compares the workflow blob at the pin to the
-proposed file. Once merged, drain the slots and use the guarded
-`pc:apply-system` procedure below to install the reviewed launcher on pc.
+Before rotating the workflow pin, clear `PC_GATE_RUNNER` and keep it unset
+through qualification so all revisions use hosted CI. Cancel queued pc runs
+and start fresh hosted runs. Commit the reviewed workflow and update both callers and the launcher to
+that commit in the same PR to protected main. CI verifies their pins and
+compares the workflow blob at the pin to the proposed file. Once merged, let
+jobs finish and use the guarded `pc:apply-system` procedure below to install
+the reviewed launcher on pc. Let the task capture and restore the active slots.
 Verify its `DOTFILES_WORKFLOW` matches the caller, then update the group
-policy to the new pin. With routing still disabled, run the deny and allow
-canaries against a runner newly registered by that launcher, verify
-both outcomes and the hook log, and record their run IDs. Enable `PC_GATE_RUNNER`
-only after that qualification passes. During a mismatch the launcher refuses
+policy to the new pin. With `PC_GATE_RUNNER` still unset, run the deny and
+allow canaries against a runner newly registered by that launcher, verify
+both outcomes and the hook log, and record their run IDs. Set
+`PC_GATE_RUNNER=<new-qualified-full-workflow-sha>` only after that
+qualification passes. During a mismatch the launcher refuses
 new registrations.
 
 Routine mise and mise-action updates land in the checked-out composite action

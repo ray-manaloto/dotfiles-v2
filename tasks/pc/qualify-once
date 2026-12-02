@@ -1,0 +1,39 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Run one guarded JIT runner qualification round on pc"
+#USAGE arg "<slot>" help="Configured runner slot; dotfiles-v2 requires its dedicated group"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
+set -euo pipefail
+
+host=${usage_host:-pc}
+slot=${usage_slot:?}
+[[ $slot =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || {
+	echo "pc:qualify-once: invalid slot name" >&2
+	exit 64
+}
+ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$host" /bin/bash -euo pipefail -s -- "$slot" <<'REMOTE'
+slot=${1:?}
+state_dir=${XDG_STATE_HOME:-$HOME/.local/state}
+[[ $state_dir == /* ]] || {
+	echo "pc:qualify-once: XDG_STATE_HOME must be absolute" >&2
+	exit 64
+}
+lock_dir="$state_dir/dotfiles-v2"
+lock="$lock_dir/pc-sync.lock"
+[[ -f $lock && ! -L $lock ]] || {
+	echo "pc:qualify-once: missing regular lock $lock; run pc:sync first" >&2
+	exit 75
+}
+owner=$(stat -c '%u' "$lock")
+[[ $owner == "$(id -u)" ]] || {
+	echo "pc:qualify-once: maintenance lock is not owned by the SSH user" >&2
+	exit 75
+}
+exec 9<"$lock"
+if ! flock --shared --nonblock 9; then
+	echo "pc:qualify-once: pc:sync or pc:apply-system is active" >&2
+	exit 75
+fi
+sudo -n env "XDG_STATE_HOME=$state_dir" "PC_SYNC_LOCK=$lock" \
+	/usr/local/sbin/gha-slot once "$slot"
+REMOTE

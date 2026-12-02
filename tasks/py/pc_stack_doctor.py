@@ -72,6 +72,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:gha-slot@dotfiles",
     "service:gha-slot@hft-challenges-prototype",
     "service:gha-slot@knowledge-base-v2",
+    "service:gha-slot@dotfiles-v2",
     "service:acu-trial.service",
     "service:h1-pump-full.service",
     "service:h1-radfan-curve.service",

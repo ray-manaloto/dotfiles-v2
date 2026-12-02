@@ -53,7 +53,8 @@ load_slot() {
   local has_group
   SLOT="${1:?slot name}"
   [ -r "$CONF" ] || die "cannot read $CONF"
-  jq -e . "$CONF" >/dev/null 2>&1 || die "$CONF does not parse; fix it or restore a runner.json.bak-* first"
+  jq -se 'length == 1 and (.[0] | type == "object")' "$CONF" >/dev/null 2>&1 ||
+    die "$CONF must contain one configuration object; fix it or restore a runner.json.bak-* first"
   jq -e --arg s "$SLOT" '.slots[$s]' "$CONF" >/dev/null || die "no slot '$SLOT' in $CONF"
   OWNER=$(cfg .github.owner)
   REPO=$(jq -er --arg s "$SLOT" '.slots[$s].repo' "$CONF")
@@ -291,8 +292,28 @@ wait_for_runner() {
   esac
 }
 
+qualification_lock() {
+  local caller=${SUDO_USER:-} home lock state_dir
+  [[ $EUID == 0 && -n $caller && $caller != root ]] || die "run the one-shot as the pc operator through pc:qualify-once"
+  home=$(getent passwd "$caller" | cut -d: -f6) || die "cannot resolve the pc operator's home"
+  state_dir=${XDG_STATE_HOME:-$home/.local/state}
+  [[ $home == /* && $state_dir == /* ]] || die "invalid pc operator state directory"
+  lock="$state_dir/dotfiles-v2/pc-sync.lock"
+  [[ ${PC_SYNC_LOCK:-} == "$lock" && -f $lock && ! -L $lock ]] || die "run pc:qualify-once with the existing pc maintenance lock"
+  [[ $(stat -c %u "$lock") == "$(id -u "$caller")" ]] || die "pc maintenance lock owner differs from the pc operator"
+  exec 8<"$lock" || die "cannot open the pc maintenance lock"
+  flock --shared --nonblock 8 || die "pc maintenance is in progress"
+}
+
 once() {
   load_slot "$1"
+  if [[ "$REPO" == dotfiles-v2 ]]; then
+    if [[ "$2" == service ]]; then
+      [[ $(</proc/self/cgroup) == */"gha-slot@$SLOT.service" ]] || die "start the managed gha-slot@$SLOT.service unit"
+    else
+      qualification_lock
+    fi
+  fi
   check_service_fence
   maybe_wipe
   ensure_volumes
@@ -550,8 +571,8 @@ case "${1:-}" in
     shift
     compiler_once "$@"
     ;;
-  once) once "${2:-}" ;;
+  once) once "${2:-}" manual ;;
   run)
-    while true; do once "${2:-}" || { echo "gha-slot ${2:-}: round failed, retry in 30 s" >&2; sleep 30; }; done ;;
+    while true; do once "${2:-}" service || { echo "gha-slot ${2:-}: round failed, retry in 30 s" >&2; sleep 30; }; done ;;
   *) sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d'; exit 2 ;;
 esac

@@ -126,6 +126,12 @@ enabled = true
 state = "running"
 enabled = true
 
+# Kept stopped until the dedicated-group canary passes. After qualification,
+# change this declaration to running/enabled and apply it through pc:apply-system.
+[bootstrap.services."gha-slot@dotfiles-v2"]
+state = "stopped"
+enabled = false
+
 [bootstrap.services."acu-trial.service"]
 state = "running"
 enabled = true
