@@ -96,11 +96,34 @@ mint_tailscale_authkey() {
 	printf '%s' "${key}"
 }
 
+# The container runtime can hand PID 1 supplementary groups that /etc/group does not give `dev`
+# (`--gpus` adds the host `video` gid via CDI `additionalGids`). Non-root `tailscaled` cannot setgroups(2); its
+# SSH session child tolerates that only when the wanted groups (from /etc/group) equal the current ones, otherwise
+# every Tailscale SSH command fails with "operation not permitted". Mirror each such gid into /etc/group (as root,
+# default caps only) so the two sets match. Idempotent; a no-op when the runtime adds no extra groups.
+ensure_runtime_supplementary_groups() {
+	local -a dcmd=("$@")
+	"${dcmd[@]}" exec -i -u 0 "${name}" /bin/bash -euo pipefail -s <<'EOF'
+want="$(id -G dev | tr ' ' '\n' | sort -u)"
+for gid in $(awk '/^Groups:/ { for (i = 2; i <= NF; i++) print $i }' /proc/1/status | sort -u); do
+	grep -qx "${gid}" <<<"${want}" && continue
+	grp="$(getent group "${gid}" | cut -d: -f1 || true)"
+	if [[ -z ${grp} ]]; then
+		grp="runtime-gid-${gid}"
+		groupadd -g "${gid}" "${grp}"
+	fi
+	usermod -aG "${grp}" dev
+done
+EOF
+}
+
 ensure_tailscale_container() {
 	local ts_hostname="$1"
 	shift
 	local -a dcmd=("$@")
 	local status_json state cur_hostname run_ssh key ready=0
+
+	ensure_runtime_supplementary_groups "${dcmd[@]}"
 
 	for _ in $(seq 1 20); do
 		status_json="$("${dcmd[@]}" exec "${name}" tailscale status --json 2>/dev/null || true)"
