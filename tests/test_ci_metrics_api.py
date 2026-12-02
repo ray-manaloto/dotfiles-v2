@@ -1,0 +1,146 @@
+import json
+import subprocess
+
+import pytest
+from tasks_py_loader import load_module
+
+ci_metrics = load_module("ci_metrics")
+
+
+def test_run_bounds_subprocess_and_sanitizes_error_output(monkeypatch) -> None:
+    def stalled(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(ci_metrics.subprocess, "run", stalled)
+
+    with pytest.raises(RuntimeError, match="timed out after 2 seconds") as error:
+        ci_metrics._run(["gh", "api", "repos/private/repo"], timeout=2)
+    assert "private" not in str(error.value)
+
+
+def test_run_does_not_copy_subprocess_stderr(monkeypatch) -> None:
+    def failed(*args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, args[0], stderr="credential=private-token"
+        )
+
+    monkeypatch.setattr(ci_metrics.subprocess, "run", failed)
+
+    with pytest.raises(RuntimeError, match=r"failed \(exit 1\)") as error:
+        ci_metrics._run(["gh", "api", "repos/example/repo"])
+    assert "private-token" not in str(error.value)
+
+
+def test_recent_runs_uses_fixed_cutoff_deduplicates_and_fills_limit(
+    monkeypatch,
+) -> None:
+    calls = []
+    batches = {
+        1: [
+            {"id": 1, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 2, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 3, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 4, "created_at": "2026-12-03T00:00:00Z"},
+        ],
+        2: [
+            {"id": 3, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 5, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 6, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 7, "created_at": "2026-12-01T00:00:00Z"},
+        ],
+    }
+
+    def fake_api(endpoint, **params):
+        calls.append(params.copy())
+        return {"workflow_runs": batches.get(int(params["page"]), [])}
+
+    monkeypatch.setattr(ci_metrics, "api", fake_api)
+    monkeypatch.setattr(
+        ci_metrics.dt,
+        "datetime",
+        type(
+            "FixedDateTime",
+            (ci_metrics.dt.datetime,),
+            {"now": classmethod(lambda cls, tz=None: cls(2026, 12, 2, tzinfo=tz))},
+        ),
+    )
+
+    runs = ci_metrics.recent_runs("example/repository", 4)
+
+    assert [run["id"] for run in runs] == [1, 2, 3, 5]
+    assert [call["page"] for call in calls] == ["1", "2"]
+    assert all(call["per_page"] == "4" for call in calls)
+    assert all(call["created"] == "<=2026-12-02T00:00:00Z" for call in calls)
+
+
+def test_paged_items_rejects_malformed_nested_entries(monkeypatch) -> None:
+    monkeypatch.setattr(ci_metrics, "api", lambda *args, **kwargs: {"jobs": [[]]})
+
+    with pytest.raises(RuntimeError, match="non-object jobs entry"):
+        ci_metrics.paged_items("repos/example/repo/jobs", "jobs")
+
+
+def test_run_jobs_queries_only_sampled_attempts_and_preserves_unknown(
+    monkeypatch,
+) -> None:
+    requests = []
+
+    def fake_api(endpoint, **params):
+        requests.append(endpoint)
+        if "/attempts/1/" in endpoint:
+            return {"jobs": [{"id": 11, "name": "first", "run_attempt": 1}]}
+        return {"jobs": [{"id": 21, "name": "latest"}]}
+
+    monkeypatch.setattr(ci_metrics, "api", fake_api)
+
+    result = ci_metrics.run_jobs("example/repository", {"id": 4, "run_attempt": 2})
+
+    assert requests == [
+        "repos/example/repository/actions/runs/4/attempts/1/jobs",
+        "repos/example/repository/actions/runs/4/attempts/2/jobs",
+    ]
+    assert [job["run_attempt"] for job in result["jobs"]] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        ("[]", "non-object JSON response"),
+        (json.dumps({"workflow_runs": [[]]}), "non-object workflow_runs entry"),
+        (
+            json.dumps(
+                {
+                    "workflow_runs": [
+                        {
+                            "id": 1,
+                            "created_at": "2026-12-01T00:00:00Z",
+                            "pull_requests": [None],
+                        }
+                    ]
+                }
+            ),
+            "invalid pull_requests",
+        ),
+    ],
+)
+def test_main_reports_invalid_api_shapes_without_traceback(
+    monkeypatch, tmp_path, capsys, response, message
+) -> None:
+    def fake_run(command, **kwargs):
+        if command[0] == "git":
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="https://github.com/example/repository.git\n",
+                stderr="",
+            )
+        return subprocess.CompletedProcess(command, 0, stdout=response, stderr="")
+
+    monkeypatch.setattr(ci_metrics.subprocess, "run", fake_run)
+
+    result = ci_metrics.main(["--output", str(tmp_path / "report.md")])
+    captured = capsys.readouterr()
+
+    assert result == 1
+    assert message in captured.err
+    assert "Traceback" not in captured.err

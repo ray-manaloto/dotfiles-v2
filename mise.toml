@@ -47,8 +47,13 @@ description = "Pull recent GitHub Actions CI run and job history into a Markdown
 usage = '''
 flag "--limit <count>" default="200" help="Number of recent CI workflow runs to inspect"
 flag "--output <path>" default=".planning/ci-metrics.md" help="Write the baseline report here"
+flag "--json" help="Write JSON instead of Markdown"
 '''
-run = 'python3 -I -B tasks/py/ci_metrics.py --limit "${usage_limit}" --output "${usage_output}"'
+run = '''
+set -- --limit "${usage_limit}" --output "${usage_output}"
+if [ "${usage_json:-false}" = "true" ]; then set -- "$@" --json; fi
+exec python3 -I -B tasks/py/ci_metrics.py "$@"
+'''
 
 [tasks."worktree:audit"]
 description = "Classify every worktree and local branch: merged, squash-merged, upstream-gone, local-only, behind (deletes nothing unless --prune-merged)"

@@ -18,16 +18,25 @@ from typing import Any
 DEFAULT_LIMIT = 200
 WORKFLOW = ".github/workflows/ci.yml"
 DEFAULT_REPORT = ".planning/ci-metrics.md"
+SUBPROCESS_TIMEOUT_SECONDS = 30
+IMAGE_BUILD_PLATFORMS = {
+    "Image Build (linux/amd64)": "linux/amd64",
+    "Image Build (linux/arm64)": "linux/arm64",
+}
 
 
-def _run(command: list[str]) -> str:
+def _run(command: list[str], *, timeout: int = SUBPROCESS_TIMEOUT_SECONDS) -> str:
+    operation = " ".join(command[:2]) if command[0] == "gh" else " ".join(command[:3])
     try:
-        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            command, check=True, capture_output=True, text=True, timeout=timeout
+        )
     except FileNotFoundError as exc:
         raise RuntimeError(f"required command is unavailable: {command[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{operation} timed out after {timeout} seconds") from exc
     except subprocess.CalledProcessError as exc:
-        detail = exc.stderr.strip() or exc.stdout.strip() or str(exc)
-        raise RuntimeError(detail) from exc
+        raise RuntimeError(f"{operation} failed (exit {exc.returncode})") from exc
     return result.stdout
 
 
@@ -44,9 +53,12 @@ def api(endpoint: str, **params: str) -> dict[str, Any]:
     for name, value in params.items():
         command.extend(["-f", f"{name}={value}"])
     try:
-        return json.loads(_run(command))
+        payload = json.loads(_run(command))
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"gh api returned invalid JSON for {endpoint}") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"gh api returned a non-object JSON response for {endpoint}")
+    return payload
 
 
 def paged_items(
@@ -54,9 +66,11 @@ def paged_items(
     key: str,
     *,
     limit: int | None = None,
+    created_before: dt.datetime | None = None,
     **params: str,
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
     page = 1
     while True:
         page_size = min(100, limit) if limit is not None else 100
@@ -66,42 +80,156 @@ def paged_items(
         batch = payload.get(key)
         if not isinstance(batch, list):
             raise RuntimeError(f"{endpoint} response has no {key} array")
-        remaining = len(batch) if limit is None else limit - len(items)
-        items.extend(batch[:remaining])
-        if len(batch) < page_size or (limit is not None and len(items) >= limit):
+        for item in batch:
+            if not isinstance(item, dict):
+                raise RuntimeError(
+                    f"{endpoint} response contains a non-object {key} entry"
+                )
+            item_id = item.get("id")
+            if not isinstance(item_id, int) or isinstance(item_id, bool):
+                raise RuntimeError(
+                    f"{endpoint} response contains an entry without an integer id"
+                )
+            if item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+            if created_before is not None and not _run_created_at_or_before(
+                item, created_before
+            ):
+                continue
+            items.append(item)
+            if limit is not None and len(items) >= limit:
+                return items
+        if len(batch) < page_size:
             return items
         page += 1
 
 
 def recent_runs(repo: str, limit: int) -> list[dict[str, Any]]:
     endpoint = f"repos/{repo}/actions/workflows/ci.yml/runs"
-    return paged_items(endpoint, "workflow_runs", limit=limit)
+    # Capture a local cutoff before the first page. A run created during collection
+    # is excluded even if the moving page boundary returns it more than once.
+    cutoff = dt.datetime.now(dt.UTC)
+    runs = paged_items(
+        endpoint,
+        "workflow_runs",
+        limit=limit,
+        created_before=cutoff,
+        created=cutoff.strftime("<=%Y-%m-%dT%H:%M:%SZ"),
+    )
+    for run in runs:
+        attempt = run.get("run_attempt")
+        if attempt is not None and (
+            not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1
+        ):
+            raise RuntimeError(f"{endpoint} response contains an invalid run_attempt")
+        pull_requests = run.get("pull_requests", [])
+        if not isinstance(pull_requests, list) or any(
+            not isinstance(pr, dict) for pr in pull_requests
+        ):
+            raise RuntimeError(f"{endpoint} response contains invalid pull_requests")
+        run["pull_requests"] = pull_requests
+    return runs
 
 
 def run_jobs(repo: str, run: dict[str, Any]) -> dict[str, Any]:
-    endpoint = f"repos/{repo}/actions/runs/{run['id']}/jobs"
-    jobs = paged_items(endpoint, "jobs", filter="all")
+    run_id = run.get("id")
+    if not isinstance(run_id, int) or isinstance(run_id, bool):
+        raise RuntimeError("workflow run is missing an integer id")
+    sampled_attempt = run.get("run_attempt")
+    if (
+        isinstance(sampled_attempt, int)
+        and not isinstance(sampled_attempt, bool)
+        and sampled_attempt > 0
+    ):
+        jobs: list[dict[str, Any]] = []
+        seen_job_ids: set[int] = set()
+        for attempt in range(1, sampled_attempt + 1):
+            endpoint = f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs"
+            attempt_jobs = paged_items(endpoint, "jobs", filter="all")
+            for job in attempt_jobs:
+                job_attempt = job.get("run_attempt")
+                if job_attempt is not None and job_attempt != attempt:
+                    continue
+                job_id = job["id"]
+                if job_id in seen_job_ids:
+                    continue
+                seen_job_ids.add(job_id)
+                jobs.append(dict(job, run_attempt=attempt))
+    else:
+        endpoint = f"repos/{repo}/actions/runs/{run_id}/jobs"
+        jobs = paged_items(endpoint, "jobs", filter="all")
+    for job in jobs:
+        attempt = job.get("run_attempt")
+        if attempt is not None and (
+            not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1
+        ):
+            raise RuntimeError(f"{endpoint} response contains an invalid run_attempt")
+        steps = job.get("steps", [])
+        if steps is None:
+            steps = []
+        if not isinstance(steps, list) or any(
+            not isinstance(step, dict) for step in steps
+        ):
+            raise RuntimeError(f"{endpoint} response contains invalid steps")
+        job["steps"] = steps
+        for field in ("name", "status", "conclusion"):
+            value = job.get(field)
+            if value is not None and not isinstance(value, str):
+                raise RuntimeError(
+                    f"{endpoint} response contains an invalid job {field}"
+                )
     return {"run": run, "jobs": jobs}
 
 
-def seconds(start: str | None, end: str | None) -> float | None:
-    if not isinstance(start, str) or not isinstance(end, str):
+def _run_created_at_or_before(run: dict[str, Any], cutoff: dt.datetime) -> bool:
+    created_at = run.get("created_at")
+    if not isinstance(created_at, str):
+        raise RuntimeError("workflow run is missing a valid created_at timestamp")
+    try:
+        created = dt.datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise RuntimeError("workflow run has an invalid created_at timestamp") from exc
+    if created.utcoffset() is None:
+        raise RuntimeError("workflow run has an invalid created_at timestamp")
+    return created <= cutoff
+
+
+def parse_timestamp(value: str | None) -> dt.datetime | None:
+    if not isinstance(value, str):
         return None
     try:
-        first = dt.datetime.fromisoformat(start.replace("Z", "+00:00"))
-        last = dt.datetime.fromisoformat(end.replace("Z", "+00:00"))
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if first.utcoffset() is None or last.utcoffset() is None or last < first:
+    if parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(dt.UTC)
+
+
+def seconds(start: str | None, end: str | None) -> float | None:
+    first = parse_timestamp(start)
+    last = parse_timestamp(end)
+    if first is None or last is None or last < first:
         return None
     return (last - first).total_seconds()
 
 
+def utc_day(value: str | None) -> str | None:
+    parsed = parse_timestamp(value)
+    return parsed.date().isoformat() if parsed else None
+
+
 def platform(job_name: str) -> str:
-    if not job_name.startswith("Image Build ("):
-        return "workflow"
-    match = re.search(r"\(([^)]+)\)", job_name)
-    return match.group(1) if match else "all"
+    return IMAGE_BUILD_PLATFORMS.get(job_name, "workflow")
+
+
+def is_platform_image_job(job_name: str) -> bool:
+    return job_name in IMAGE_BUILD_PLATFORMS
+
+
+def is_unresolved_image_placeholder(job_name: str) -> bool:
+    return job_name.startswith("Image Build (") and not is_platform_image_job(job_name)
 
 
 def image_build_timeout_seconds() -> int:
@@ -153,108 +281,146 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
         run_status = {
             "id": run.get("id"),
             "created_at": run.get("created_at"),
-            "head_sha": run.get("head_sha"),
+            "api_head_sha": run.get("head_sha"),
+            "checkout_sha": None,
             "run_number": run.get("run_number"),
             "status": run.get("status"),
             "conclusion": run.get("conclusion"),
             "attempt": attempt,
             "pull_requests": [pr.get("number") for pr in run.get("pull_requests", [])],
-            "queue_seconds": (
-                seconds(run.get("created_at"), run.get("run_started_at"))
-                if attempt == 1
-                else None
+            "workflow_start_latency_seconds": seconds(
+                run.get("created_at"), run.get("run_started_at")
             ),
         }
         runs.append(run_status)
         for job in item["jobs"]:
-            if job.get("status") == "skipped" or job.get("conclusion") == "skipped":
-                continue
             name = job.get("name", "unknown")
+            status = job.get("status")
+            conclusion = job.get("conclusion")
+            terminal_elapsed = (
+                seconds(job.get("started_at"), job.get("completed_at"))
+                if status == "completed" and conclusion != "skipped"
+                else None
+            )
             job_record = {
                 "name": name,
                 "platform": platform(name),
                 "run_id": run.get("id"),
                 "attempt": job.get("run_attempt", run.get("run_attempt")),
                 "run_number": run.get("run_number"),
-                "head_sha": run.get("head_sha"),
+                "api_head_sha": run.get("head_sha"),
+                "checkout_sha": None,
                 "created_at": run.get("created_at"),
                 "started_at": job.get("started_at"),
+                "completed_at": job.get("completed_at"),
                 "pull_requests": run_status["pull_requests"],
-                "status": job.get("status"),
-                "conclusion": job.get("conclusion"),
-                "duration_seconds": seconds(
-                    job.get("started_at"), job.get("completed_at")
+                "status": status,
+                "conclusion": conclusion,
+                "duration_seconds": terminal_elapsed
+                if conclusion == "success"
+                else None,
+                "terminal_elapsed_seconds": terminal_elapsed,
+                "interrupted_elapsed_seconds": (
+                    terminal_elapsed
+                    if terminal_elapsed is not None and conclusion != "success"
+                    else None
                 ),
             }
             jobs.append(job_record)
+            if is_unresolved_image_placeholder(name):
+                continue
             for step in job.get("steps", []):
-                if (
-                    step.get("status") == "skipped"
-                    or step.get("conclusion") == "skipped"
-                ):
-                    continue
                 steps.append(
                     {
                         "name": f"{name} / {step.get('name', 'unknown')}",
-                        "duration_seconds": seconds(
-                            step.get("started_at"), step.get("completed_at")
+                        "duration_seconds": (
+                            seconds(step.get("started_at"), step.get("completed_at"))
+                            if conclusion == "success"
+                            and status == "completed"
+                            and step.get("status") == "completed"
+                            and step.get("conclusion") != "skipped"
+                            else None
                         ),
                     }
                 )
     completed = [run for run in runs if run["conclusion"]]
-    queue = [run["queue_seconds"] for run in runs if run["queue_seconds"] is not None]
-    image_amd64 = [
-        job
-        for job in jobs
-        if job["name"].startswith("Image Build (") and job["platform"] == "linux/amd64"
+    workflow_start_latency = [
+        run["workflow_start_latency_seconds"]
+        for run in runs
+        if run["workflow_start_latency_seconds"] is not None
     ]
-    image_amd64.sort(key=lambda job: job["created_at"] or "")
+    metric_jobs = [
+        job for job in jobs if not is_unresolved_image_placeholder(job["name"])
+    ]
+    image_amd64 = [
+        job for job in metric_jobs if job["name"] == "Image Build (linux/amd64)"
+    ]
+    image_amd64.sort(
+        key=lambda job: (
+            parse_timestamp(job["started_at"]) or dt.datetime.min.replace(tzinfo=dt.UTC)
+        )
+    )
     threshold_runs = [
         job
-        for job in jobs
-        if job["name"].startswith("Image Build (")
-        if job["duration_seconds"] is not None
-        and job["duration_seconds"] >= timeout_seconds * 0.8
+        for job in metric_jobs
+        if is_platform_image_job(job["name"])
+        if job["terminal_elapsed_seconds"] is not None
+        and job["terminal_elapsed_seconds"] >= timeout_seconds * 0.8
     ]
     daily_platform: dict[tuple[str, str], list[float]] = {}
-    for job in jobs:
+    for job in metric_jobs:
         duration = job["duration_seconds"]
         started_at = job["started_at"]
-        if (
-            duration is not None
-            and started_at
-            and job["name"].startswith("Image Build (")
-        ):
-            daily_platform.setdefault((started_at[:10], job["platform"]), []).append(
-                duration
-            )
-    outcome_counts: dict[tuple[str, str], dict[str, int]] = {}
-    for job in jobs:
-        counts = outcome_counts.setdefault((job["name"], job["platform"]), {})
-        conclusion = job["conclusion"] or job["status"] or "unknown"
-        counts[conclusion] = counts.get(conclusion, 0) + 1
-    queue_ordered = sorted(queue)
+        day = utc_day(started_at)
+        if duration is not None and day and is_platform_image_job(job["name"]):
+            daily_platform.setdefault((day, job["platform"]), []).append(duration)
+    outcome_counts: dict[tuple[str, str, str], int] = {}
+    for job in metric_jobs:
+        outcome = job["conclusion"] or job["status"] or "unknown"
+        key = (job["name"], job["platform"], outcome)
+        outcome_counts[key] = outcome_counts.get(key, 0) + 1
+    workflow_latency_ordered = sorted(workflow_start_latency)
+    interrupted_jobs = [
+        job for job in metric_jobs if job["interrupted_elapsed_seconds"] is not None
+    ]
     return {
         "workflow": WORKFLOW,
         "run_count": len(runs),
         "completed_run_count": len(completed),
         "cancelled_runs": sum(run["conclusion"] == "cancelled" for run in completed),
         "timed_out_runs": sum(run["conclusion"] == "timed_out" for run in completed),
-        "completed_jobs": sum(job["status"] == "completed" for job in jobs),
-        "cancelled_jobs": sum(job["conclusion"] == "cancelled" for job in jobs),
-        "timed_out_jobs": sum(job["conclusion"] == "timed_out" for job in jobs),
-        "queue_seconds": {
-            "median": round(statistics.median(queue), 1) if queue else None,
-            "p90": round(queue_ordered[math.ceil(0.9 * len(queue_ordered)) - 1], 1)
-            if queue
+        "job_attempt_count": len(metric_jobs),
+        "completed_jobs": sum(
+            job["status"] == "completed" and job["conclusion"] != "skipped"
+            for job in metric_jobs
+        ),
+        "cancelled_jobs": sum(job["conclusion"] == "cancelled" for job in metric_jobs),
+        "timed_out_jobs": sum(job["conclusion"] == "timed_out" for job in metric_jobs),
+        "skipped_jobs": sum(job["conclusion"] == "skipped" for job in metric_jobs),
+        "incomplete_jobs": sum(job["status"] != "completed" for job in metric_jobs),
+        "workflow_start_latency_seconds": {
+            "sample_count": len(workflow_start_latency),
+            "median": round(statistics.median(workflow_start_latency), 1)
+            if workflow_start_latency
+            else None,
+            "p90": round(
+                workflow_latency_ordered[
+                    math.ceil(0.9 * len(workflow_latency_ordered)) - 1
+                ],
+                1,
+            )
+            if workflow_start_latency
             else None,
         },
-        "job_durations": duration_table(jobs, "duration_seconds"),
+        "job_durations": duration_table(metric_jobs, "duration_seconds"),
+        "interrupted_job_elapsed": duration_table(
+            interrupted_jobs, "interrupted_elapsed_seconds"
+        ),
         "platform_durations": duration_table(
             [
                 dict(job, name=job["platform"])
-                for job in jobs
-                if job["name"].startswith("Image Build (")
+                for job in metric_jobs
+                if is_platform_image_job(job["name"])
             ],
             "duration_seconds",
         ),
@@ -277,8 +443,13 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
             for job in threshold_runs
         ],
         "job_outcomes": [
-            {"job": name, "platform": platform_name, **counts}
-            for (name, platform_name), counts in sorted(outcome_counts.items())
+            {
+                "job": name,
+                "platform": platform_name,
+                "outcome": outcome,
+                "attempts": count,
+            }
+            for (name, platform_name, outcome), count in sorted(outcome_counts.items())
         ],
         "step_durations": duration_table(steps, "duration_seconds"),
         "runs": runs,
@@ -287,20 +458,24 @@ def summarize(history: list[dict[str, Any]], timeout_seconds: int) -> dict[str, 
 
 
 def markdown(report: dict[str, Any]) -> str:
+    latency = report["workflow_start_latency_seconds"]
     lines = [
         "# GitHub Actions CI history baseline",
         "",
         f"Workflow: `{report['workflow']}`",
-        f"Runs sampled: {report['run_count']} ({report['completed_run_count']} completed)",
-        f"Cancelled runs: {report['cancelled_runs']} / {report['completed_run_count']}",
-        f"Timed out runs: {report['timed_out_runs']} / {report['completed_run_count']}",
-        f"Cancelled jobs: {report['cancelled_jobs']} / {report['completed_jobs']} completed jobs",
-        f"Timed out jobs: {report['timed_out_jobs']} / {report['completed_jobs']} completed jobs",
-        f"Queue time, median / p90: {_format(report['queue_seconds']['median'])} / {_format(report['queue_seconds']['p90'])} seconds",
+        f"Workflow run attempts sampled: {report['run_count']} ({report['completed_run_count']} completed)",
+        f"Cancelled workflow run attempts: {report['cancelled_runs']} / {report['completed_run_count']}",
+        f"Timed out workflow run attempts: {report['timed_out_runs']} / {report['completed_run_count']}",
+        f"Job attempts sampled: {report['job_attempt_count']} ({report['completed_jobs']} completed, {report['incomplete_jobs']} incomplete, {report['skipped_jobs']} skipped)",
+        f"Cancelled job attempts: {report['cancelled_jobs']} / {report['job_attempt_count']}",
+        f"Timed out job attempts: {report['timed_out_jobs']} / {report['job_attempt_count']}",
+        f"Workflow creation-to-start latency, median / p90: {_format(latency['median'])} / {_format(latency['p90'])} seconds (n={latency['sample_count']})",
         "",
-        "## Job duration",
+        "## Terminal job attempt duration",
         "",
-        "| Job | Runs | Median seconds | P90 seconds | Max seconds |",
+        "Duration quantiles include successful completed attempts only; interrupted attempts are listed separately below.",
+        "",
+        "| Job | Attempts | Median seconds | P90 seconds | Max seconds |",
         "| --- | ---: | ---: | ---: | ---: |",
     ]
     for row in report["job_durations"]:
@@ -312,7 +487,7 @@ def markdown(report: dict[str, Any]) -> str:
             "",
             "## Platform duration",
             "",
-            "| Platform | Runs | Median seconds | P90 seconds | Max seconds |",
+            "| Platform | Attempts | Median seconds | P90 seconds | Max seconds |",
             "| --- | ---: | ---: | ---: | ---: |",
         ]
     )
@@ -323,22 +498,22 @@ def markdown(report: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## Job conclusions",
+            "## Job outcomes",
             "",
-            "| Job | Platform | Success | Failure | Cancelled | Timed out |",
-            "| --- | --- | ---: | ---: | ---: | ---: |",
+            "| Job | Platform | Outcome | Attempts |",
+            "| --- | --- | --- | ---: |",
         ]
     )
     for row in report["job_outcomes"]:
         lines.append(
-            f"| {row['job']} | {row['platform']} | {row.get('success', 0)} | {row.get('failure', 0)} | {row.get('cancelled', 0)} | {row.get('timed_out', 0)} |"
+            f"| {row['job']} | {row['platform']} | {row['outcome']} | {row['attempts']} |"
         )
     lines.extend(
         [
             "",
             "## Step duration",
             "",
-            "| Job / step | Runs | Median seconds | P90 seconds | Max seconds |",
+            "| Job / step | Attempts | Median seconds | P90 seconds | Max seconds |",
             "| --- | ---: | ---: | ---: | ---: |",
         ]
     )
@@ -349,9 +524,24 @@ def markdown(report: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
+            "## Interrupted job elapsed time",
+            "",
+            "Elapsed time for completed failed, cancelled, or other non-success attempts is listed separately from successful-build duration quantiles.",
+            "",
+            "| Job | Attempts | Median seconds | P90 seconds | Max seconds |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for row in report["interrupted_job_elapsed"]:
+        lines.append(
+            f"| {row['name']} | {row['count']} | {row['median_seconds']} | {row['p90_seconds']} | {row['max_seconds']} |"
+        )
+    lines.extend(
+        [
+            "",
             "## Trend",
             "",
-            "Daily Image Build duration by platform shows execution-time trend. The amd64 run rows identify the commit and linked pull request for change-point investigation.",
+            "Daily Image Build duration by platform uses UTC execution dates. The amd64 rows identify the API head SHA; the Actions runs/jobs API does not establish the checked-out SHA for historical attempts.",
             "",
             "| Date | Platform | Samples | Median seconds | Max seconds |",
             "| --- | --- | ---: | ---: | ---: |",
@@ -364,14 +554,18 @@ def markdown(report: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "| Run | Date | Conclusion | Duration seconds | Commit | PRs |",
-            "| ---: | --- | --- | ---: | --- | --- |",
+            "| Run / attempt | Execution date (UTC) | Conclusion | Elapsed seconds | API head SHA | Checkout SHA | PRs |",
+            "| ---: | --- | --- | ---: | --- | --- | --- |",
         ]
     )
     for job in report["amd64_runs"]:
         prs = ", ".join(str(number) for number in job["pull_requests"]) or "—"
+        execution_date = utc_day(job["started_at"]) or "unavailable"
+        checkout_sha = job["checkout_sha"] or "unavailable"
+        api_head_sha = job["api_head_sha"] or "unavailable"
+        elapsed_seconds = job["terminal_elapsed_seconds"]
         lines.append(
-            f"| {job['run_number']} attempt {job['attempt']} | {job['created_at']} | {job['conclusion']} | {_format(job['duration_seconds'])} | `{job['head_sha']}` | {prs} |"
+            f"| {job['run_number']} attempt {job['attempt']} | {execution_date} | {job['conclusion'] or job['status']} | {_format(elapsed_seconds)} | `{api_head_sha}` | {checkout_sha} | {prs} |"
         )
     threshold_count = report["image_threshold_exceeded_count"]
     threshold_runs = ", ".join(report["image_threshold_exceeded_runs"]) or "none"
@@ -380,7 +574,7 @@ def markdown(report: dict[str, Any]) -> str:
             "",
             "## Regression checks",
             "",
-            f"Image builds on either platform at or above 80% of the configured job timeout ({report['image_regression_threshold_seconds']} seconds): {threshold_count}. Attempts: {threshold_runs}.",
+            f"Completed image job attempts on either platform at or above 80% of the configured job timeout ({report['image_regression_threshold_seconds']} seconds): {threshold_count}. Attempts: {threshold_runs}.",
             "",
             "Historical cache hit rates and runner resource traces are not available from the Actions runs/jobs endpoints. New telemetry artifacts will establish those measurements going forward.",
             "",
