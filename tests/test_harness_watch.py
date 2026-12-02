@@ -285,3 +285,39 @@ def test_upgrade_that_leaves_old_version_is_a_failure(
 def test_prerelease_numeric_order() -> None:
     assert hv.is_newer("1.0.0-beta.10", "1.0.0-beta.9")
     assert not hv.is_newer("1.0.0-beta.9", "1.0.0-beta.10")
+
+
+def test_upgrade_that_leaves_no_runnable_binary_is_a_failure(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(hw, "run_upgrade", lambda t: calls.append(t) or 0)
+    _msgs, failed = hw.check_tool(
+        "claude",
+        {"claude": "2.1.334"},
+        emit=False,
+        upgrade=True,
+        dry_run=False,
+        get=fake_get,
+        installed=lambda _t: None if calls else "2.1.331",
+        event_source=None,
+    )
+    assert failed
+
+
+def test_dry_run_leaves_corrupt_state_in_place(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    p.write_text("not json")
+    assert hw.load_state(p, quarantine=False) == {}
+    assert p.exists() and not p.with_suffix(".corrupt").exists()
+
+
+def test_agy_platform_is_none_on_unsupported_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hv.platform, "system", lambda: "FreeBSD")
+    assert hv.agy_platform() is None
+    assert hv.fetch_latest("agy", fake_get) is None
+    monkeypatch.setattr(hv.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(hv.platform, "machine", lambda: "arm64")
+    assert hv.agy_platform() == "darwin_arm64"

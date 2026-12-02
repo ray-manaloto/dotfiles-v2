@@ -75,10 +75,18 @@ def is_newer(latest: str | None, installed: str | None) -> bool:
     return version_key(latest) > version_key(installed)
 
 
-def agy_platform() -> str:
-    machine = platform.machine().lower()
-    arch = "arm64" if machine in {"arm64", "aarch64"} else "amd64"
-    return f"darwin_{arch}" if platform.system() == "Darwin" else f"linux_{arch}"
+_AGY_PLATFORMS = {
+    ("Darwin", "arm64"): "darwin_arm64",
+    ("Linux", "x86_64"): "linux_amd64",
+    ("Linux", "amd64"): "linux_amd64",
+    ("Linux", "aarch64"): "linux_arm64",
+    ("Linux", "arm64"): "linux_arm64",
+}
+
+
+def agy_platform() -> str | None:
+    """The updater-manifest platform, or None on an OS and architecture the CLI does not ship for."""
+    return _AGY_PLATFORMS.get((platform.system(), platform.machine().lower()))
 
 
 def _json_field(body: str | None, key: str) -> str | None:
@@ -124,7 +132,10 @@ def fetch_latest(tool: str, get: HttpGet = http_get) -> Latest | None:
         )
         return (ver, "https://opencode.ai/changelog") if ver else None
     if tool == "agy":
-        url = _AGY_MANIFEST.format(platform=agy_platform())
+        plat = agy_platform()
+        if plat is None:
+            return None
+        url = _AGY_MANIFEST.format(platform=plat)
         ver = _json_field(get(url), "version")
         return (ver, url) if ver else None
     return None

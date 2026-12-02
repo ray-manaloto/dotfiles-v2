@@ -51,7 +51,7 @@ def state_path() -> Path:
     return Path(base) / "dotfiles-v2" / "harness-watch" / "state.json"
 
 
-def load_state(path: Path) -> dict[str, str]:
+def load_state(path: Path, *, quarantine: bool = True) -> dict[str, str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -60,8 +60,9 @@ def load_state(path: Path) -> dict[str, str]:
         sys.stderr.write(
             f"harness-watch: unreadable state {path}; kept as .corrupt, re-baselining\n"
         )
-        with contextlib.suppress(OSError):
-            os.replace(path, path.with_suffix(".corrupt"))
+        if quarantine:
+            with contextlib.suppress(OSError):
+                os.replace(path, path.with_suffix(".corrupt"))
         return {}
     if not isinstance(data, dict):
         return {}
@@ -158,7 +159,7 @@ def check_tool(
         if not dry_run:
             upgrade_failed = run_upgrade(tool) != 0
             after = installed(tool)
-            if upgrade_failed or hv.is_newer(latest[0], after):
+            if upgrade_failed or after is None or hv.is_newer(latest[0], after):
                 msgs.append(f"{tool}: upgrade failed (still {after})")
                 failed = True
     elif current is None:
@@ -191,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
     path = state_path()
-    state = load_state(path)
+    state = load_state(path, quarantine=not args.dry_run)
     es = load_event_source() if args.emit else None
     failed_any = False
     for tool in args.tool or hv.HARNESSES:
