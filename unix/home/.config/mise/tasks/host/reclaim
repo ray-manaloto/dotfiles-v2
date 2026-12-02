@@ -22,10 +22,27 @@ if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
 	fi
 fi
 if [[ ! -x ${venv_py} ]]; then
-	if [[ ${usage_scheduled:-false} == "true" ]] && [[ -e /.dockerenv || -e /run/.containerenv ]]; then
-		# Dev containers carry the global task but no checkout venv: not a fleet host, nothing to do.
-		echo "SKIP: host:reclaim --scheduled (dev container without ${repo_root}/.venv)"
-		exit 0
+	if [[ ${usage_scheduled:-false} == "true" ]]; then
+		# Same identity rule as fleet.core.detect_local_host: only a provable fleet host must have
+		# the venv; anywhere else (a dev container, cs-guest, an unmanaged box) the schedule skips.
+		fleet_host=false
+		case "$(uname -s)" in
+		Darwin)
+			vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)"
+			if [[ ${vmm} == "0" ]] || [[ ${vmm} == "1" && -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+				fleet_host=true
+			fi
+			;;
+		Linux)
+			if [[ ! -e /.dockerenv && ! -e /run/.containerenv && -f "${HOME}/.config/dotfiles-v2/pc-env.sh" ]]; then
+				fleet_host=true
+			fi
+			;;
+		esac
+		if [[ ${fleet_host} != "true" ]]; then
+			echo "SKIP: host:reclaim --scheduled (not a fleet host and no ${repo_root}/.venv)"
+			exit 0
+		fi
 	fi
 	echo "host:reclaim: missing ${repo_root}/.venv/bin/python; run 'mise deps uv' in the dotfiles-v2 checkout" >&2
 	exit 1

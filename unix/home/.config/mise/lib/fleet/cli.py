@@ -165,6 +165,18 @@ def collect_status(
                         target=host.value,
                     )
                 )
+            if (
+                host is FleetHost.MAC
+                and target.local
+                and core.shutil.which("tart") is None
+            ):
+                errors.append(
+                    _err(
+                        FleetErrorCode.ERR_COMMAND_FAILED,
+                        "tart is not on PATH on mac; Tart VM drift was not checked",
+                        target=host.value,
+                    )
+                )
             observations = core.observe(
                 registry, target, runner, with_docker=with_docker
             )
@@ -281,6 +293,8 @@ def render_status(
                 lines.append(
                     f"OK    {t}: {ok} declared workload(s) in their expected state"
                 )
+                if report.reclaimable:
+                    lines.append(f"INFO  {t}: {_reclaim_hint(report)}")
     if check is None:
         for e in resp.errors:
             if e.code is not FleetErrorCode.ERR_DISK_PRESSURE:
@@ -395,7 +409,9 @@ def run_local_leaf(
 def run_remote_leaf(
     target: core.Target, runner: core.Runner, *, apply: bool, include_volumes: bool
 ) -> tuple[list[HostReclaimTargetReport], list[FleetErrorEntry]]:
-    cmd = [REMOTE_MISE, "run", "host:reclaim", "--target", "host", "--json"]
+    # The remote leaf is told which machine it must be; one reached under the wrong alias finds
+    # that it is not that host and refuses before planning or applying anything.
+    cmd = [REMOTE_MISE, "run", "host:reclaim", "--target", target.host.value, "--json"]
     if apply:
         cmd.append("--apply")
     if include_volumes:
@@ -416,14 +432,16 @@ def run_remote_leaf(
                 target=target.host.value,
             )
         ]
-    # A valid document is not success: the leaf must exit 0 and report exactly this target and mode.
+    # A valid document is not success: the leaf must report exactly this target and mode, and a
+    # non-zero exit stays a failure even then. A matching report is kept, so the operator still
+    # sees which actions ran before the failure.
     reports = list(resp.reports)
-    if (
-        rc != 0
-        or len(reports) != 1
-        or reports[0].target is not target.host
-        or reports[0].apply is not apply
-    ):
+    matches = (
+        len(reports) == 1
+        and reports[0].target is target.host
+        and reports[0].apply is apply
+    )
+    if not matches:
         seen = [(r.target.value, r.apply) for r in reports]
         return [], [
             _err(
@@ -434,7 +452,17 @@ def run_remote_leaf(
             ),
             *resp.errors,
         ]
-    return reports, list(resp.errors)
+    errors = list(resp.errors)
+    if rc != 0:
+        errors.insert(
+            0,
+            _err(
+                FleetErrorCode.ERR_COMMAND_FAILED,
+                f"host:reclaim on {target.host.value} exited {rc}; its report is kept",
+                target=target.host.value,
+            ),
+        )
+    return reports, errors
 
 
 def collect_reclaim(

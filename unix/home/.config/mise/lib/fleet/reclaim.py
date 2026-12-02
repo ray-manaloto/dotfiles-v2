@@ -20,6 +20,7 @@ Policy (from the registry `retention` block):
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -36,15 +37,16 @@ from dotfiles_py.generated.host_reclaim_schema import (
     ReclaimStatus,
 )
 from fleet.core import (
-    RUNNING_STATES,
     Runner,
     Target,
+    batches,
     container_names,
     declared,
     docker_available,
     docker_json,
     expects_docker,
     image_ref,
+    inspect_lines,
     older_than,
     parse_rfc3339,
     shields,
@@ -56,6 +58,11 @@ UV_LOCK_TIMEOUT_S = "60"
 APPLY_TIMEOUT_S = 1800.0
 SCHEDULED_NOTE = (
     "report only on scheduled runs; remove with an interactive `host:reclaim --apply`"
+)
+# Only these finished states are removal candidates; anything unknown is left alone.
+REMOVABLE_STATES = frozenset({"exited", "dead", "created"})
+UV_BUSY = re.compile(
+    r"(timed? ?out|timeout).*lock|lock.*(timed? ?out|timeout)", re.IGNORECASE
 )
 
 
@@ -71,26 +78,14 @@ def _exited_before(
     """
     if not ids:
         return {}
-    rc, out, err = runner(
-        target.argv(
-            [
-                *target.docker(),
-                "inspect",
-                "--type",
-                "container",
-                "--format",
-                "{{.Id}} {{.State.FinishedAt}}",
-                *ids,
-            ]
-        ),
-        60.0,
+    lines = inspect_lines(
+        target,
+        runner,
+        ids,
+        ["--type", "container", "--format", "{{.Id}} {{.State.FinishedAt}}"],
     )
-    if rc != 0 and not out.strip() and "No such" not in err:
-        raise RuntimeError(
-            f"docker inspect on {target.host.value} failed (rc={rc}): {err.strip()[:200]}"
-        )
     old: dict[str, str] = {}
-    for line in out.splitlines():
+    for line in lines:
         parts = line.split()
         if len(parts) != 2:
             continue
@@ -101,6 +96,26 @@ def _exited_before(
                 if full.startswith(short) or short.startswith(full):
                     old[short] = full
     return old
+
+
+def _removals(
+    source: ReclaimSource,
+    prefix: Sequence[str],
+    ids: Sequence[str],
+    items: Sequence[str],
+    *,
+    note: str | None,
+    skip: bool,
+) -> list[ReclaimAction]:
+    """One action per bounded batch of IDs, so a large host never overflows one argv."""
+    id_batches = batches(ids)
+    item_batches = (
+        batches(items) if len(items) == len(ids) else [list(items)] * len(id_batches)
+    )
+    return [
+        _action(source, [*prefix, *chunk], shown, note=note, skip=skip)
+        for chunk, shown in zip(id_batches, item_batches, strict=True)
+    ]
 
 
 def _action(
@@ -140,8 +155,9 @@ def _docker_actions(
     candidates = {
         str(c.get("ID", "")): container_names(c)[0]
         for c in containers
-        if str(c.get("State", "")) not in RUNNING_STATES
+        if str(c.get("State", "")) in REMOVABLE_STATES
         and c.get("ID")
+        and container_names(c) != ["?"]
         and not any(
             shields(declared(registry, host, FleetKind.CONTAINER, n))
             for n in container_names(c)
@@ -155,17 +171,26 @@ def _docker_actions(
         now - timedelta(days=r.container_exited_days),
     )
     stale = sorted(exited, key=lambda short: candidates[short])
-    actions.append(
-        _action(
-            ReclaimSource.DOCKER_CONTAINERS,
-            [*docker, "rm", *(exited[s] for s in stale)] if stale else [],
-            [candidates[s] for s in stale],
-            note=(SCHEDULED_NOTE if scheduled else None)
-            if stale
-            else "no undeclared stopped container exited long enough ago",
-            skip=not stale or scheduled,
+    if stale:
+        actions.extend(
+            _removals(
+                ReclaimSource.DOCKER_CONTAINERS,
+                [*docker, "rm"],
+                [exited[s] for s in stale],
+                [candidates[s] for s in stale],
+                note=SCHEDULED_NOTE if scheduled else None,
+                skip=scheduled,
+            )
         )
-    )
+    else:
+        actions.append(
+            _action(
+                ReclaimSource.DOCKER_CONTAINERS,
+                [],
+                note="no undeclared stopped container exited long enough ago",
+                skip=True,
+            )
+        )
 
     images = docker_json(target, runner, ["image", "ls", "--no-trunc"])
     dangling = sorted(
@@ -175,42 +200,106 @@ def _docker_actions(
         and str(i.get("ID", "")) not in used_images
         and older_than(str(i.get("CreatedAt", "")), 1, now)
     )
-    actions.append(
-        _action(
-            ReclaimSource.DOCKER_IMAGES_DANGLING,
-            [*docker, "rmi", *dangling] if dangling else [],
-            dangling,
-            note=(SCHEDULED_NOTE if scheduled else None)
-            if dangling
-            else "no unused dangling image older than 24h",
-            skip=not dangling or scheduled,
+    if dangling:
+        actions.extend(
+            _removals(
+                ReclaimSource.DOCKER_IMAGES_DANGLING,
+                [*docker, "rmi"],
+                dangling,
+                dangling,
+                note=SCHEDULED_NOTE if scheduled else None,
+                skip=scheduled,
+            )
         )
-    )
+    else:
+        actions.append(
+            _action(
+                ReclaimSource.DOCKER_IMAGES_DANGLING,
+                [],
+                note="no unused dangling image older than 24h",
+                skip=True,
+            )
+        )
 
-    unused = []
+    # Decide per full image ID across all of its references, and remove by that ID: a tag that
+    # moves to a fresh build between planning and apply then never takes the new image with it.
+    by_id: dict[str, list[dict]] = {}
     for image in images:
-        ref = image_ref(image)
-        if ref is None or str(image.get("ID", "")) in used_images:
+        if image_ref(image) is not None:
+            by_id.setdefault(str(image.get("ID", "")), []).append(image)
+    unused_ids: list[str] = []
+    unused_refs: list[str] = []
+    for image_id, rows in sorted(by_id.items()):
+        if not image_id or image_id in used_images:
             continue
-        if shields(declared(registry, host, FleetKind.IMAGE, ref)):
+        refs = [ref for ref in (image_ref(row) for row in rows) if ref is not None]
+        if any(shields(declared(registry, host, FleetKind.IMAGE, ref)) for ref in refs):
             continue
-        if older_than(str(image.get("CreatedAt", "")), r.image_unused_days, now):
-            # A digest-only pull (tag <none>) is removable only by ID: `rmi repo` means repo:latest.
-            untagged = str(image.get("Tag", "")) in ("", "<none>")
-            unused.append(str(image.get("ID", "")) if untagged else ref)
-    unused.sort()
-    actions.append(
-        _action(
-            ReclaimSource.DOCKER_IMAGES_UNUSED,
-            [*docker, "rmi", *unused] if unused else [],
-            unused,
-            note=(SCHEDULED_NOTE if scheduled else None)
-            if unused
-            else "no undeclared unused image is old enough",
-            skip=not unused or scheduled,
+        if all(
+            older_than(str(row.get("CreatedAt", "")), r.image_unused_days, now)
+            for row in rows
+        ):
+            unused_ids.append(image_id)
+            unused_refs.append(" ".join(sorted(refs)))
+    if unused_ids:
+        actions.extend(
+            _removals(
+                ReclaimSource.DOCKER_IMAGES_UNUSED,
+                # Without -f, Docker refuses an ID still referenced by more than one repository.
+                [*docker, "rmi"],
+                unused_ids,
+                unused_refs,
+                note=SCHEDULED_NOTE if scheduled else None,
+                skip=scheduled,
+            )
         )
-    )
+    else:
+        actions.append(
+            _action(
+                ReclaimSource.DOCKER_IMAGES_UNUSED,
+                [],
+                note="no undeclared unused image is old enough",
+                skip=True,
+            )
+        )
 
+    volumes = docker_json(target, runner, ["volume", "ls", "--filter", "dangling=true"])
+    orphan = sorted(
+        str(v.get("Name", ""))
+        for v in volumes
+        if declared(registry, host, FleetKind.VOLUME, str(v.get("Name", ""))) is None
+    )
+    if not orphan:
+        actions.append(
+            _action(
+                ReclaimSource.DOCKER_VOLUMES,
+                [],
+                note="no unused undeclared volume",
+                skip=True,
+            )
+        )
+    else:
+        actions.extend(
+            _removals(
+                ReclaimSource.DOCKER_VOLUMES,
+                [*docker, "volume", "rm"],
+                orphan,
+                orphan,
+                note=None
+                if include_volumes
+                else "report only; pass --include-volumes to remove",
+                skip=not include_volumes,
+            )
+        )
+    return actions
+
+
+def _build_cache_actions(
+    registry: FleetRegistry, target: Target, *, scheduled: bool
+) -> list[ReclaimAction]:
+    r = registry.retention
+    docker = target.docker()
+    actions: list[ReclaimAction] = []
     actions.append(
         _action(
             ReclaimSource.DOCKER_BUILD_CACHE,
@@ -253,34 +342,6 @@ def _docker_actions(
             skip=scheduled,
         )
     )
-
-    volumes = docker_json(target, runner, ["volume", "ls", "--filter", "dangling=true"])
-    orphan = sorted(
-        str(v.get("Name", ""))
-        for v in volumes
-        if declared(registry, host, FleetKind.VOLUME, str(v.get("Name", ""))) is None
-    )
-    if not orphan:
-        actions.append(
-            _action(
-                ReclaimSource.DOCKER_VOLUMES,
-                [],
-                note="no unused undeclared volume",
-                skip=True,
-            )
-        )
-    else:
-        actions.append(
-            _action(
-                ReclaimSource.DOCKER_VOLUMES,
-                [*docker, "volume", "rm", *orphan],
-                orphan,
-                note=None
-                if include_volumes
-                else "report only; pass --include-volumes to remove",
-                skip=not include_volumes,
-            )
-        )
     return actions
 
 
@@ -345,16 +406,31 @@ def plan(
         )
     actions: list[ReclaimAction] = []
     if docker_available(target, runner):
-        actions.extend(
-            _docker_actions(
-                registry,
-                target,
-                runner,
-                now,
-                include_volumes=include_volumes,
-                scheduled=scheduled,
+        try:
+            actions.extend(
+                _docker_actions(
+                    registry,
+                    target,
+                    runner,
+                    now,
+                    include_volumes=include_volumes,
+                    scheduled=scheduled,
+                )
             )
-        )
+        except RuntimeError as exc:
+            # Interactive removal needs a complete inventory; a scheduled run only reports those
+            # rules, so it records the gap and still runs its cache prunes.
+            if not scheduled:
+                raise
+            actions.append(
+                _action(
+                    ReclaimSource.DOCKER_CONTAINERS,
+                    [],
+                    note=f"inventory incomplete, removal report skipped: {exc}"[:300],
+                    skip=True,
+                )
+            )
+        actions.extend(_build_cache_actions(registry, target, scheduled=scheduled))
     elif expects_docker(registry, target.host):
         raise RuntimeError(
             f"docker is not reachable on {target.host.value}, which the registry declares Docker workloads for"
@@ -388,7 +464,7 @@ def apply_actions(
             )
             continue
         text = (err or out).strip()
-        if action.source is ReclaimSource.UV_CACHE and "lock" in text.lower():
+        if action.source is ReclaimSource.UV_CACHE and UV_BUSY.search(text):
             done.append(
                 action.model_copy(
                     update={

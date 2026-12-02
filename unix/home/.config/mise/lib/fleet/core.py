@@ -42,6 +42,21 @@ MAC_DOCKER_CONTEXT = "desktop-linux"
 # pc runs the engine on its own `default` context and builder; pinning both keeps a stray
 # DOCKER_HOST/DOCKER_CONTEXT or `docker buildx use` from steering inventory or prunes elsewhere.
 PC_DOCKER_CONTEXT = "default"
+# `--context` alone does not pin the engine: DOCKER_HOST (and the TLS variables) override the
+# default context's endpoint, so every docker call runs with them cleared.
+DOCKER_ENV_CLEAR = (
+    "env",
+    "-u",
+    "DOCKER_HOST",
+    "-u",
+    "DOCKER_CONTEXT",
+    "-u",
+    "DOCKER_TLS_VERIFY",
+    "-u",
+    "DOCKER_CERT_PATH",
+)
+# Batch size for ID lists passed on one docker command line (stays far below ARG_MAX).
+ID_BATCH = 100
 # Provisioned by the VM and pc bootstraps; a guest or Linux box without one is not a fleet host.
 VM_MARKER = Path(".config/dotfiles-v2/vm-env.sh")
 PC_MARKER = Path(".config/dotfiles-v2/pc-env.sh")
@@ -105,7 +120,7 @@ class Target:
         return [*self.prefix, shlex.join(cmd)]
 
     def docker(self) -> list[str]:
-        return ["docker", "--context", self.builder()]
+        return [*DOCKER_ENV_CLEAR, "docker", "--context", self.builder()]
 
     def builder(self) -> str:
         """Docker context and BuildKit builder of this target (they share a name)."""
@@ -116,7 +131,10 @@ class Target:
 
 
 def detect_local_host(
-    runner: Runner, platform: str | None = None, home: Path | None = None
+    runner: Runner,
+    platform: str | None = None,
+    home: Path | None = None,
+    root: Path | None = None,
 ) -> FleetHost | None:
     """Return the fleet host this machine provably is, else None (never guess).
 
@@ -129,11 +147,15 @@ def detect_local_host(
         rc, out, _ = runner(["sysctl", "-n", "kern.hv_vmm_present"], 10.0)
         if rc != 0:
             return None
-        if out.strip() != "1":
+        value = out.strip()
+        if value == "0":
             return FleetHost.MAC
-        return FleetHost.VM if (base / VM_MARKER).is_file() else None
+        if value == "1":
+            return FleetHost.VM if (base / VM_MARKER).is_file() else None
+        return None  # an unexpected probe value proves nothing
     if plat.startswith("linux"):
-        if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        fs = root if root is not None else Path("/")
+        if (fs / ".dockerenv").exists() or (fs / "run/.containerenv").exists():
             return None
         return FleetHost.PC if (base / PC_MARKER).is_file() else None
     return None
@@ -164,16 +186,13 @@ def json_lines(text: str) -> list[dict[str, Any]]:
     if not stripped:
         return []
     if stripped.startswith("["):
-        value = orjson.loads(stripped)
-        return [v for v in value if isinstance(v, dict)]
-    rows = []
-    for line in stripped.splitlines():
-        line = line.strip()
-        if line:
-            value = orjson.loads(line)
-            if isinstance(value, dict):
-                rows.append(value)
-    return rows
+        values = orjson.loads(stripped)
+    else:
+        values = [orjson.loads(line) for line in stripped.splitlines() if line.strip()]
+    if not isinstance(values, list) or not all(isinstance(v, dict) for v in values):
+        # A wrong shape must not read as an empty inventory (drift would call workloads missing).
+        raise ValueError("expected JSON objects, one per row")
+    return values
 
 
 def parse_docker_time(value: str) -> datetime | None:
@@ -343,7 +362,7 @@ def docker_json(
         )
     try:
         return json_lines(out)
-    except orjson.JSONDecodeError as exc:
+    except ValueError as exc:
         raise RuntimeError(
             f"docker {' '.join(args)} on {target.host.value}: bad JSON"
         ) from exc
@@ -370,22 +389,43 @@ def used_image_ids(target: Target, runner: Runner) -> set[str]:
     ids = out.split()
     if not ids:
         return set()
-    rc, out, err = runner(
-        target.argv([*target.docker(), "inspect", "--format", "{{.Image}}", *ids]), 60.0
+    lines = inspect_lines(
+        target, runner, ids, ["--type", "container", "--format", "{{.Image}}"]
     )
-    if rc != 0:
-        raise RuntimeError(
-            f"docker inspect on {target.host.value} failed (rc={rc}): {err.strip()[:200]}"
+    return {line.strip() for line in lines if line.strip()}
+
+
+def batches(items: Sequence[str], size: int = ID_BATCH) -> list[list[str]]:
+    return [list(items[i : i + size]) for i in range(0, len(items), size)]
+
+
+def inspect_lines(
+    target: Target, runner: Runner, ids: Sequence[str], args: Sequence[str]
+) -> list[str]:
+    """`docker inspect` in bounded batches. Objects that vanished since listing (every error
+    line says `No such ...`) are dropped; any other failure raises, so a daemon lost mid-run never
+    passes for a complete answer."""
+    lines: list[str] = []
+    for chunk in batches(ids):
+        rc, out, err = runner(
+            target.argv([*target.docker(), "inspect", *args, *chunk]), 60.0
         )
-    return {line.strip() for line in out.splitlines() if line.strip()}
+        if rc != 0:
+            problems = [ln for ln in err.splitlines() if ln.strip()]
+            if not problems or not all("No such" in ln for ln in problems):
+                raise RuntimeError(
+                    f"docker inspect on {target.host.value} failed (rc={rc}): {err.strip()[:200]}"
+                )
+        lines.extend(out.splitlines())
+    return lines
 
 
-def tart_vms(target: Target, runner: Runner) -> list[dict[str, Any]]:
-    """Local Tart VMs on the Mac host; [] elsewhere or without tart."""
+def tart_vms(target: Target, runner: Runner) -> list[dict[str, Any]] | None:
+    """Local Tart VMs on the Mac host; [] elsewhere; None when tart is not on PATH (unknown)."""
     if target.host is not FleetHost.MAC or not target.local:
         return []
     if shutil.which("tart") is None:
-        return []
+        return None
     rc, out, err = runner(
         ["tart", "list", "--source", "local", "--format", "json"], 30.0
     )
@@ -393,7 +433,7 @@ def tart_vms(target: Target, runner: Runner) -> list[dict[str, Any]]:
         raise RuntimeError(f"tart list failed (rc={rc}): {err.strip()[:200]}")
     try:
         return json_lines(out)
-    except orjson.JSONDecodeError as exc:
+    except ValueError as exc:
         raise RuntimeError("tart list: bad JSON") from exc
 
 
@@ -477,7 +517,8 @@ def observe(
                         registry, host, FleetKind.IMAGE, ref, "present", running=True
                     )
                 )
-    for vm in tart_vms(target, runner):
+    vms = tart_vms(target, runner)
+    for vm in vms or []:
         rows.append(
             _observe(
                 registry,
@@ -490,12 +531,13 @@ def observe(
         )
     seen = {(r.kind, r.name) for r in rows}
     checked = {FleetKind.TART_VM} if not with_docker else set(FleetKind)
-    if not (host is FleetHost.MAC and target.local):
+    if not (host is FleetHost.MAC and target.local) or vms is None:
+        # Without a Tart listing, VM presence is unknown, not absent.
         checked.discard(FleetKind.TART_VM)
     for workload in registry.workloads:
         if workload.host is not host or workload.kind not in checked:
             continue
-        if workload.lifecycle is FleetLifecycle.EPHEMERAL:
+        if workload.lifecycle is FleetLifecycle.EPHEMERAL or workload.optional:
             continue
         if not any(
             kind is workload.kind and matches(workload, name) for kind, name in seen

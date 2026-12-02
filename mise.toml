@@ -176,7 +176,8 @@ hint = "Preview what can go with `mise run host:reclaim`, then add --apply (docs
 [doctor.checks.fleet-drift]
 description = "Warn-only, always passes: workloads on this host that the fleet registry does not declare, or declared ones that are missing"
 run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check drift"
-timeout = "180s"
+# Docker version (30s) + three listings (60s each) + tart list (30s) = 240s worst case.
+timeout = "300s"
 hint = "Declare the workload in unix/home/.config/mise/assets/fleet-registry.json or remove it (docs/fleet-registry.md). Details: `mise run doctor:explain fleet-drift`."
 
 [doctor.checks.uv-env-integrity]

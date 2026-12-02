@@ -21,8 +21,10 @@ declarations always shield, whatever their order in the file: when several decla
 name, the shielding one wins. A declared container counts as present for drift whether it is
 running or stopped.
 
-Fixed members of a stack are declared by exact name (each pc-hub container and volume), so a
-missing one shows as drift. Globs are for families whose membership varies (`pc-x86-*`, `gha-*`).
+Fixed members of a stack are declared by exact name (each pc-hub container and volume, and the
+seven `dotfiles-v2-*` data volumes per host), so a missing one shows as drift. A declaration with
+`"optional": true` (the pc hub's telemetry-profile containers and images) is never reported
+missing, because the hub's default mode runs without it, but it still shields from reclaim. Globs are for families whose membership varies (`pc-x86-*`, `gha-*`).
 
 The registry covers Docker objects and Tart VMs. Native services, such as `tailscaled` in the VM,
 are covered by their own doctor checks (`docs/mise-services.md`), not by this registry.
@@ -42,7 +44,7 @@ skips.
 |---|---|
 | `mise run fleet:status --target all` | Probes the Mac, pc and the VM concurrently through mise's own parallel runner (`mise run -j 3 ... :::` with `--report-file`; output is grouped per target and each target's exit code is exact). Reports disk use, Docker's own reclaimable sizes and drift. Exits 1 if a target is unreachable or a disk is at or above the fail threshold. Run it from the Mac. |
 | `mise run host:reclaim` | Dry run on this host. Lists every prune command, and the objects it would remove where the tool can preview them. |
-| `mise run host:reclaim --target all --apply` | Fans out the same way: the Mac leaf runs locally, the pc leaf runs `host:reclaim` over ssh, and the VM leaf runs it through `tart exec`. Leaves resolve `host:reclaim` from the same mise config dir as the invoking task. A remote leaf counts as successful only when it exits 0 and returns exactly one report for its own target and mode. `--registry` is refused here and for any remote target, because each remote leaf applies its own installed registry. |
+| `mise run host:reclaim --target all --apply` | Fans out the same way: the Mac leaf runs locally, the pc leaf runs `host:reclaim` over ssh, and the VM leaf runs it through `tart exec`. Leaves resolve `host:reclaim` from the same mise config dir as the invoking task. Each remote leaf is told which host it must be (`--target pc` or `--target vm`) and refuses before planning if it is not that machine. A remote leaf counts as successful only when it exits 0 and returns exactly one report for its own target and mode; a matching report from a failed leaf is still shown, so you can see which actions ran. `--registry` is refused here and for any remote target, because each remote leaf applies its own installed registry. |
 | `mise run host:reclaim --include-volumes --apply` | Also removes unused volumes the registry does not declare. Volumes hold state, so this flag is never scheduled. |
 
 ## Retention policy (`retention` in the registry)
@@ -50,12 +52,17 @@ skips.
 `host:reclaim` calls only built-in tools:
 
 Every Docker and BuildKit command is pinned to the target's own context and builder
-(`desktop-linux` on the Mac, `default` on pc), so an ambient `DOCKER_HOST`, `DOCKER_CONTEXT` or
-`docker buildx use` cannot redirect inventory or prunes.
+(`desktop-linux` on the Mac, `default` on pc) and runs with `DOCKER_HOST`, `DOCKER_CONTEXT`,
+`DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` cleared, because `DOCKER_HOST` overrides even an explicit
+`--context default`. An ambient endpoint or `docker buildx use` cannot redirect inventory or
+prunes. ID lists go to Docker in batches of 100. A `docker inspect` failure is tolerated only when
+every error says the object no longer exists; anything else stops the plan. On a scheduled run an
+incomplete inventory only skips the report-only rules, and the cache prunes still run. Containers
+are candidates only in the `exited`, `dead` or `created` state with a real name and ID.
 
 - **Containers:** `docker rm <full ID>` removes stopped containers not declared persistent or protected, once they exited (`State.FinishedAt`) more than `container_exited_days` ago. Removal by ID means a same-named replacement is never the one removed. A container that never started has no exit time, so it is never selected; remove it by hand. A container removed while the plan is being built is simply dropped from it.
 - **Dangling images:** `docker rmi <ID>...` removes untagged images older than 24h that no container uses. There is no daemon-wide `docker image prune`. Docker refuses to remove a dangling image that is still the parent of a tagged one; that action then shows as failed, and the rest of the run continues.
-- **Unused images:** `docker rmi` removes images not declared persistent or protected that no container uses (by full image ID from `docker inspect`), once they are older than `image_unused_days`. An image pulled by digest only (tag `<none>`) is removed by ID.
+- **Unused images:** `docker rmi <full image ID>` removes an image only when no container uses it, none of its references is declared persistent or protected, and every reference is older than `image_unused_days`. Removal goes by ID, never by `repo:tag`, so a tag that moves to a fresh build between planning and apply never takes the new image with it. Without `-f`, Docker refuses an ID still referenced by more than one repository.
 - **BuildKit cache:** `docker buildx prune` runs twice with `--filter type!=exec.cachemount`, so the apt and downloads-cas cache mounts always survive. The first run applies `--filter until=<build_cache_keep_hours>h`. The second applies the size cap `--max-used-space <build_cache_max_used_gb>gb`. The cap is a hard bound: when the cache is still over it, BuildKit removes the least recently used records, which can include records younger than the age window.
 - **Volumes:** removed only with `--include-volumes`, and only when unused and undeclared. There is no age test, which is why this needs the explicit flag.
 - **Tart:** `tart prune --entries caches --older-than <tart_cache_older_than_days>`. Local VMs (`--entries vms`) are never pruned.

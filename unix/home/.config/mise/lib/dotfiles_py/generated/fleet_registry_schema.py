@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 
 class FleetHost(StrEnum):
@@ -61,6 +61,10 @@ class FleetWorkload(BaseModel):
     source: Annotated[StrictStr | None, Field(min_length=1)] = None
     """
     Repo path or task that creates it (compose file, mise task).
+    """
+    optional: StrictBool = False
+    """
+    Present only in some valid configurations (e.g. the pc hub's telemetry profile). Never reported missing; still shields from reclaim when persistent or protected.
     """
 
 

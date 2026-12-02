@@ -68,6 +68,11 @@
           "minLength": 1,
           "default": null,
           "description": "Repo path or task that creates it (compose file, mise task)."
+        },
+        "optional": {
+          "type": "boolean",
+          "default": false,
+          "description": "Present only in some valid configurations (e.g. the pc hub's telemetry profile). Never reported missing; still shields from reclaim when persistent or protected."
         }
       }
     },

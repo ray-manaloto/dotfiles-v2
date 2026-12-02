@@ -36,10 +36,66 @@
     {
       "host": "mac",
       "kind": "volume",
-      "name": "dotfiles-v2-*",
+      "name": "dotfiles-v2-board",
       "lifecycle": "persistent",
-      "purpose": "State volumes of the mac dev container (agent homes, build, tailscale, board).",
+      "purpose": "dotfiles-v2 container data volume (board).",
       "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-build",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (build).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-claude",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (claude).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-codex",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (codex).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-opencode",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (opencode).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-tailscale",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (tailscale).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-zcode",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (zcode).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-cpp-cert-build-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Per-run build volume of a cpp:cert certification run.",
+      "source": "tasks/cpp/cert"
     },
     {
       "host": "mac",
@@ -100,10 +156,66 @@
     {
       "host": "pc",
       "kind": "volume",
-      "name": "dotfiles-v2-*",
+      "name": "dotfiles-v2-board",
       "lifecycle": "persistent",
-      "purpose": "State volumes of the pc dev container and the C++ cert build.",
+      "purpose": "dotfiles-v2 container data volume (board).",
       "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-build",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (build).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-claude",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (claude).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-codex",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (codex).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-opencode",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (opencode).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-tailscale",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (tailscale).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-zcode",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (zcode).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-cpp-cert-build-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Per-run build volume of a cpp:cert certification run.",
+      "source": "tasks/cpp/cert"
     },
     {
       "host": "pc",
@@ -190,7 +302,8 @@
       "name": "pc-hub-telemetry-guard",
       "lifecycle": "persistent",
       "purpose": "Telemetry profile: egress guard.",
-      "source": "docker/pc-hub/compose.yaml"
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
     },
     {
       "host": "pc",
@@ -198,7 +311,8 @@
       "name": "pc-hub-otelcol",
       "lifecycle": "persistent",
       "purpose": "Telemetry profile: OpenTelemetry collector.",
-      "source": "docker/pc-hub/compose.yaml"
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
     },
     {
       "host": "pc",
@@ -206,7 +320,8 @@
       "name": "pc-hub-lgtm",
       "lifecycle": "persistent",
       "purpose": "Telemetry profile: Grafana LGTM stack.",
-      "source": "docker/pc-hub/compose.yaml"
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
     },
     {
       "host": "pc",
@@ -214,7 +329,8 @@
       "name": "pc-hub-telemetry-gate",
       "lifecycle": "persistent",
       "purpose": "Telemetry profile: allowlist gate.",
-      "source": "docker/pc-hub/compose.yaml"
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
     },
     {
       "host": "pc",
@@ -294,7 +410,8 @@
       "name": "otel/opentelemetry-collector-contrib",
       "lifecycle": "persistent",
       "purpose": "pc hub telemetry collector.",
-      "source": "docker/pc-hub/compose.yaml"
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
     },
     {
       "host": "pc",
@@ -302,7 +419,8 @@
       "name": "grafana/otel-lgtm",
       "lifecycle": "persistent",
       "purpose": "pc hub telemetry backend.",
-      "source": "docker/pc-hub/compose.yaml"
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
     },
     {
       "host": "pc",
@@ -383,6 +501,22 @@
       "lifecycle": "ephemeral",
       "purpose": "Base image of the dev image build.",
       "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "mac",
+      "kind": "container",
+      "name": "dotfiles-v2-cpp-cert-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Per-run cpp:cert certification container.",
+      "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "dotfiles-v2-cpp-cert",
+      "lifecycle": "ephemeral",
+      "purpose": "Throwaway cpp:cert image built from the checkout.",
+      "source": "tasks/cpp/cert"
     }
   ]
 }
