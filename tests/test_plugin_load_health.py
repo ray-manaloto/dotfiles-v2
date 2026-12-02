@@ -401,3 +401,35 @@ def test_string_notes_next_to_typed_details_fail(
         _doctor(), _repo(tmp_path, [_entry()]), {"claude": [item]}, monkeypatch
     )
     assert any("unrelated problem" in e for e in errors)
+
+
+def test_untyped_note_before_typed_text_still_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    item = {
+        **NOTE,
+        "notes": ["another problem", "Default agents/ folder is ignored"],
+    }
+    errors, warnings, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [item]}, monkeypatch
+    )
+    assert len(warnings) == 1 and any("another problem" in e for e in errors)
+
+
+def test_listing_level_errors_fail(tmp_path: Path, monkeypatch: Any) -> None:
+    payload = {"installed": [CLEAN], "errors": ["marketplace load failed"]}
+    errors, _, _ = _run(
+        _doctor(), _repo(tmp_path, []), {"claude": payload}, monkeypatch
+    )
+    assert any("marketplace load failed" in e for e in errors)
+
+
+def test_query_string_credentials_redacted_in_diagnostics(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    item = {
+        "id": "o@m",
+        "errors": ["fetch https://h.example/x?token=" + "abc" + "def failed"],
+    }
+    errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": [item]}, monkeypatch)
+    assert errors and all("abcdef" not in e for e in errors)

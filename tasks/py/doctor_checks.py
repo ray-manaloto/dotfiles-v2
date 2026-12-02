@@ -5729,7 +5729,9 @@ def check_plugin_load_allowlist(
 
 
 def _redact_url_credentials(text: str) -> str:
-    return re.sub(r"(://)[^/\s@]+@", r"\1***@", text)
+    """Mask URL userinfo and query strings (both can carry credentials)."""
+    text = re.sub(r"(://)[^/\s@]+@", r"\1***@", text)
+    return re.sub(r"\?[^\s\"'\]]*", "?***", text)
 
 
 def _plugin_json(
@@ -5766,12 +5768,26 @@ def _plugin_findings(
     without a usable id, is a shape failure, never an empty inventory: a clean verdict must
     come from a recognised payload.
     """
+    findings: list[dict[str, str]] = []
     if isinstance(data, dict):
+        # Listing-level diagnostics have no plugin row to attribute to; never drop them.
+        for key in _PLUGIN_PROBLEM_KEYS:
+            if data.get(key):
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": "(listing)",
+                        "type": "unknown",
+                        "component": "-",
+                        "text": _redact_url_credentials(
+                            f"{key}: {json.dumps(data[key])}"
+                        )[:200],
+                    }
+                )
         data = data.get("installed")
     if not isinstance(data, list):
         return set(), [], f"unrecognised {harness} plugin listing shape"
     installed: set[str] = set()
-    findings: list[dict[str, str]] = []
     for item in data:
         raw_id = (
             item.get("id") or item.get("pluginId") or item.get("name")
@@ -5787,6 +5803,7 @@ def _plugin_findings(
         name = raw_id
         installed.add(name)
         typed_count = {"noteDetails": 0, "errorDetails": 0}
+        typed_by_key: dict[str, list[dict[str, Any]]] = {}
         for key in ("noteDetails", *_PLUGIN_TYPED_KEYS):
             details = item.get(key)
             typed = (
@@ -5795,6 +5812,7 @@ def _plugin_findings(
                 else []
             )
             typed_count[key] = len(typed)
+            typed_by_key[key] = typed
             malformed = bool(details) and (
                 not isinstance(details, list) or len(typed) != len(details)
             )
@@ -5828,10 +5846,27 @@ def _plugin_findings(
                 "error": "errorDetails",
                 "notes": "noteDetails",
             }.get(key)
-            covered = typed_count.get(typed_for or "", 0)
-            # A typed entry accounts for exactly one text entry; surplus text is a finding.
+            # A typed entry accounts for the first text entry that names its component or
+            # type; every other text entry is a finding (order never hides one).
             if isinstance(value, list):
-                value = value[covered:]
+                value = list(value)
+                for detail in typed_by_key.get(typed_for or "", []):
+                    needles = [
+                        str(detail.get(k)).lower()
+                        for k in ("component", "type")
+                        if detail.get(k)
+                    ]
+                    hit = next(
+                        (
+                            i
+                            for i, text in enumerate(value)
+                            if isinstance(text, str)
+                            and any(n in text.lower() for n in needles)
+                        ),
+                        None,
+                    )
+                    if hit is not None:
+                        del value[hit]
             if value:
                 findings.append(
                     {
@@ -5839,7 +5874,9 @@ def _plugin_findings(
                         "plugin": name,
                         "type": "unknown",
                         "component": "-",
-                        "text": f"{key}: {json.dumps(value)[:200]}",
+                        "text": _redact_url_credentials(f"{key}: {json.dumps(value)}")[
+                            :200
+                        ],
                     }
                 )
     return installed, findings, None
