@@ -382,3 +382,22 @@ def test_credentials_redacted_before_truncation(
     leak = SimpleNamespace(returncode=1, stdout="", stderr=secret_url)
     errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": leak}, monkeypatch)
     assert errors and all("sss" not in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "details", ["oops", {"agents": "x"}, ["str"], [{"type": "t"}, 3]]
+)
+def test_malformed_details_fail(tmp_path: Path, monkeypatch: Any, details: Any) -> None:
+    item = {"id": "egm@egm", "noteDetails": details}
+    errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": [item]}, monkeypatch)
+    assert errors
+
+
+def test_string_notes_next_to_typed_details_fail(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    item = {**NOTE, "notes": "unrelated problem"}
+    errors, _, _ = _run(
+        _doctor(), _repo(tmp_path, [_entry()]), {"claude": [item]}, monkeypatch
+    )
+    assert any("unrelated problem" in e for e in errors)

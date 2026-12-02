@@ -5795,6 +5795,19 @@ def _plugin_findings(
                 else []
             )
             typed_count[key] = len(typed)
+            malformed = bool(details) and (
+                not isinstance(details, list) or len(typed) != len(details)
+            )
+            if malformed:
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": name,
+                        "type": "unknown",
+                        "component": "-",
+                        "text": f"{key}: unrecognised shape {json.dumps(details)[:150]}",
+                    }
+                )
             for detail in typed:
                 kind = str(detail.get("type") or "unknown")
                 component = str(detail.get("component") or "(none)")
@@ -5819,8 +5832,6 @@ def _plugin_findings(
             # A typed entry accounts for exactly one text entry; surplus text is a finding.
             if isinstance(value, list):
                 value = value[covered:]
-            elif covered:
-                value = None
             if value:
                 findings.append(
                     {
