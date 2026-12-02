@@ -321,3 +321,97 @@ def test_agy_platform_is_none_on_unsupported_pair(
     monkeypatch.setattr(hv.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(hv.platform, "machine", lambda: "arm64")
     assert hv.agy_platform() == "darwin_arm64"
+
+
+def test_http_get_turns_http_protocol_errors_into_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import http.client
+
+    def boom(*_a, **_k):
+        raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(hv.urllib.request, "urlopen", boom)
+    assert hv.http_get("https://example.invalid/x") is None
+
+
+def test_hyphenated_prerelease_is_parsed_and_ordered() -> None:
+    assert hv.parse_version("v1.2.3-beta-hotfix") == "1.2.3-beta-hotfix"
+    assert hv.is_newer("1.2.3", "1.2.3-beta-hotfix")
+
+
+def test_state_write_failure_does_not_stop_the_loop(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    def fake_check(tool, state, **_k):
+        seen.append(tool)
+        return [f"{tool}: ok"], False
+
+    def bad_save(_p, _s):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(hw, "check_tool", fake_check)
+    monkeypatch.setattr(hw, "save_state", bad_save)
+    monkeypatch.setattr(hw, "load_event_source", lambda: None)
+    assert hw.main(["--emit"]) == 1
+    assert seen == list(hv.HARNESSES)
+
+
+def _fake_run(responses):
+    calls: list[list[str]] = []
+
+    def run_(argv, **_k):
+        calls.append(list(argv))
+        out, rc = responses(argv)
+
+        class R:
+            returncode = rc
+            stdout = out
+
+        return R()
+
+    return run_, calls
+
+
+def test_container_upgrade_execs_in_place_as_dev(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_, calls = _fake_run(lambda a: ("true\n" if "inspect" in a else "", 0))
+    monkeypatch.setattr(hw.subprocess, "run", run_)
+    msg, failed = hw.upgrade_container(
+        "ctr-mac", ["docker", "--context", "desktop-linux"]
+    )
+    assert not failed and "in place" in msg
+    ex = calls[1]
+    assert ex[:4] == ["docker", "--context", "desktop-linux", "exec"]
+    assert "container=docker" in ex and "-u" in ex and "dev" in ex
+    flat = " ".join(c for call in calls for c in call)
+    assert "--privileged" not in flat
+    assert not {"rm", "run", "create", "restart"} & {c for call in calls for c in call}
+    assert "--emit" not in flat and "--scheduled" not in flat
+
+
+def test_stopped_or_missing_container_is_skipped_not_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_, calls = _fake_run(lambda a: ("false\n", 0))
+    monkeypatch.setattr(hw.subprocess, "run", run_)
+    msg, failed = hw.upgrade_container("ctr-pc", ["docker"])
+    assert not failed and "skipped" in msg and len(calls) == 1
+
+
+def test_one_container_failure_does_not_block_the_other(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    def fake(label, _docker):
+        seen.append(label)
+        return (f"{label}: x", label == "ctr-mac")
+
+    monkeypatch.setattr(hw, "upgrade_container", fake)
+    monkeypatch.setattr(hw, "check_tool", lambda t, s, **_k: ([f"{t}: ok"], False))
+    assert hw.main(["--containers", "all"]) == 1
+    assert seen == ["ctr-mac", "ctr-pc"]

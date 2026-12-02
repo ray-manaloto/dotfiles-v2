@@ -14,6 +14,14 @@ args=()
 if [[ ${usage_scheduled:-false} == "true" && "$(uname -s)" == "Darwin" && "$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)" != "1" ]]; then
 	args+=(--emit)
 fi
+# Scheduled runs also upgrade the running containers in place: the Mac host reaches ctr-mac and ctr-pc, pc reaches its own.
+if [[ ${usage_scheduled:-false} == "true" ]]; then
+	if [[ " ${args[*]-} " == *" --emit "* ]]; then
+		args+=(--containers all)
+	elif [[ "$(uname -s)" == "Linux" ]] && command -v docker >/dev/null 2>&1; then
+		args+=(--containers local)
+	fi
+fi
 [[ ${usage_no_upgrade:-false} == "true" ]] && args+=(--no-upgrade)
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
 [[ -n ${usage_tool:-} ]] && args+=(--tool "${usage_tool}")

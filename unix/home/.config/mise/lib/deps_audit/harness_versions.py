@@ -13,6 +13,7 @@ zcode has no native installer (mise manages it and Renovate covers it), so it is
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import platform
@@ -26,7 +27,7 @@ from pathlib import Path
 
 HARNESSES = ("claude", "codex", "opencode", "agy")
 HTTP_TIMEOUT_S = 10
-_VERSION_RE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)")
+_VERSION_RE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)")
 _AGY_MANIFEST = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json"
 
 HttpGet = Callable[[str], str | None]
@@ -47,7 +48,7 @@ def http_get(url: str) -> str | None:
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
             return resp.read().decode("utf-8", "replace")
-    except OSError, ValueError, urllib.error.URLError:
+    except OSError, ValueError, urllib.error.URLError, http.client.HTTPException:
         return None
 
 

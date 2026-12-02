@@ -111,6 +111,68 @@ def run_upgrade(tool: str) -> int:
         return 1
 
 
+CONTAINER = "dotfiles-v2"
+CONTAINER_TIMEOUT_S = 3600
+# (label, docker argv prefix). `mac` and `pc` are reached from the Mac host, `local` is the docker on this machine.
+CONTAINER_TARGETS = {
+    "local": ("local", ["docker"]),
+    "mac": ("ctr-mac", ["docker", "--context", "desktop-linux"]),
+    "pc": ("ctr-pc", ["env", "DOCKER_HOST=ssh://pc", "docker"]),
+}
+
+
+def upgrade_container(label: str, docker: list[str]) -> tuple[str, bool]:
+    """Run `bootstrap:upgrade` in place inside one running container; never recreates it. Returns (message, failed)."""
+    try:
+        probe = subprocess.run(
+            [
+                *docker,
+                "container",
+                "inspect",
+                "--format",
+                "{{.State.Running}}",
+                CONTAINER,
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return f"{label}: docker unavailable, skipped", False
+    if probe.returncode != 0 or probe.stdout.strip() != "true":
+        return f"{label}: container not running, skipped", False
+    try:
+        rc = subprocess.run(
+            [
+                *docker,
+                "exec",
+                "-i",
+                "-e",
+                "container=docker",
+                "-u",
+                "dev",
+                "-w",
+                "/workspace",
+                CONTAINER,
+                "bash",
+                "-lc",
+                "MISE_YES=1 mise run bootstrap:upgrade",
+            ],
+            stdin=subprocess.DEVNULL,
+            timeout=CONTAINER_TIMEOUT_S,
+            check=False,
+        ).returncode
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"{label}: upgrade failed ({exc})", True
+    return (
+        (f"{label}: upgraded in place", False)
+        if rc == 0
+        else (f"{label}: upgrade failed (rc {rc})", True)
+    )
+
+
 def check_tool(
     tool,
     state,
@@ -190,6 +252,11 @@ def main(argv: list[str] | None = None) -> int:
         choices=hv.HARNESSES,
         help="limit to a tool (repeatable)",
     )
+    ap.add_argument(
+        "--containers",
+        choices=["local", "mac", "pc", "all"],
+        help="also upgrade in place inside running dotfiles-v2 container(s); never emits or recreates",
+    )
     args = ap.parse_args(argv)
     path = state_path()
     state = load_state(path, quarantine=not args.dry_run)
@@ -207,8 +274,23 @@ def main(argv: list[str] | None = None) -> int:
         for m in msgs:
             sys.stdout.write(m + "\n")
         failed_any = failed_any or failed
-        if not args.dry_run:
-            save_state(path, state)
+        if args.emit and not args.dry_run:
+            try:
+                save_state(path, state)
+            except OSError as exc:
+                sys.stderr.write(f"harness-watch: cannot write state {path}: {exc}\n")
+                failed_any = True
+    if args.containers and not args.no_upgrade:
+        names = ["mac", "pc"] if args.containers == "all" else [args.containers]
+        for name in names:
+            if args.dry_run:
+                sys.stdout.write(
+                    f"{CONTAINER_TARGETS[name][0]}: would upgrade in place\n"
+                )
+                continue
+            msg, failed = upgrade_container(*CONTAINER_TARGETS[name])
+            sys.stdout.write(msg + "\n")
+            failed_any = failed_any or failed
     return 1 if failed_any else 0
 
 

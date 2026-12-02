@@ -9,7 +9,7 @@ Renovate sees new releases. `mise run bootstrap:upgrade` closes that gap on ever
 |---|---|---|
 | Mac host and Tart VM | pitchfork daemon `harness-upgrade`, daily 03:47 | `unix/home/.config/pitchfork/config.toml` |
 | pc | systemd user timer `harness-upgrade-timer`, daily | `unix/home/.config/mise/config.pc.toml` |
-| Containers | no scheduler of their own; they pick up new harness versions when `container:up` rebuilds the image (see "Container image refresh") | n/a |
+| Containers (`ctr-mac`, `ctr-pc`) | the same daily run upgrades them in place: the Mac host reaches both (`desktop-linux` context and `ssh://pc`), the pc timer reaches its own | n/a |
 
 `mise run bootstrap:upgrade [--scheduled] [--no-upgrade] [--dry-run] [--tool <name>]` does two independent things per tool:
 
@@ -44,6 +44,14 @@ four and the only source of the release event.
 
 The native-harness rows now report the real upstream `latest_version` and `release_url`, and `outdated` when behind. `--offline`
 skips the lookup.
+
+## Containers
+
+After the host pass, a `--scheduled` run execs `MISE_YES=1 mise run bootstrap:upgrade` inside each running `dotfiles-v2` container
+(`docker exec -i -e container=docker -u dev -w /workspace`, no `--privileged`). It never recreates a container, skips one that is
+not running or whose docker is unreachable, and a failure in one container never blocks the other or the host (the task exits 1
+at the end). In-container runs are not `--scheduled`, so they never emit release events; only the Mac host does.
+`mise run bootstrap:upgrade --containers <local|mac|pc|all>` runs just that step by hand.
 
 ## Container image refresh
 
