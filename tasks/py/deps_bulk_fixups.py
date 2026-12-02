@@ -15,9 +15,17 @@ from typing import Any
 REGISTRY_PATH = Path("unix/home/.config/mise/assets/deps-bulk-fixups.json")
 REGISTRY_SCHEMA_REFERENCE = "../../../../../schemas/deps_bulk_fixups.schema.json"
 _TAILSCALE_FLOOR = (1, 104, 4)
+_FIXUPS_REQUIRING_FILES = frozenset({"version_sync", "lockstep_note"})
 _MISE_FLOOR_TARGETS = (
     Path("mise.toml"),
     Path("unix/home/.config/mise/config.toml"),
+)
+_IMPLEMENTATION_ROOT = Path(__file__).resolve().parents[2]
+_GENERATED_LIB = _IMPLEMENTATION_ROOT / "unix/home/.config/mise/lib"
+if str(_GENERATED_LIB) not in sys.path:
+    sys.path.insert(0, str(_GENERATED_LIB))
+from dotfiles_py.generated.deps_bulk_fixups_schema import (  # noqa: E402
+    DepsBulkFixupRegistry,
 )
 
 
@@ -39,22 +47,24 @@ def load_registry(repo_root: Path) -> dict[str, Any]:
         )
     if not schema_path.is_file():
         raise RuntimeError(f"Dependency fixup schema is missing: {schema_path}")
+    fixups = registry.get("fixups")
+    if not isinstance(fixups, dict):
+        raise RuntimeError("Dependency fixup registry has no fixups object")
+    for name, fixup in fixups.items():
+        if (
+            isinstance(fixup, dict)
+            and fixup.get("kind") in _FIXUPS_REQUIRING_FILES
+            and not fixup.get("files")
+        ):
+            raise RuntimeError(
+                f"{fixup['kind']} fixup {name!r} requires at least one configured file"
+            )
     try:
-        generated_lib = (repo_root / "unix/home/.config/mise/lib").resolve()
-        if str(generated_lib) not in sys.path:
-            sys.path.insert(0, str(generated_lib))
-        from dotfiles_py.generated.deps_bulk_fixups_schema import (
-            DepsBulkFixupRegistry,
-        )
-
         DepsBulkFixupRegistry.model_validate(
             {key: value for key, value in registry.items() if key != "$schema"}
         )
     except Exception as exc:
         raise RuntimeError(f"Invalid dependency fixup registry: {path}") from exc
-    fixups = registry.get("fixups")
-    if not isinstance(fixups, dict):
-        raise RuntimeError("Dependency fixup registry has no fixups object")
     return fixups
 
 
@@ -160,11 +170,12 @@ def _version_tuple(version: str) -> tuple[int, ...]:
 def _apply_version_sync(
     repo_root: Path, row: dict[str, Any], fixup: dict[str, Any]
 ) -> list[str]:
+    files = _required_files(fixup, "version_sync")
     old = str(row.get("old") or "")
     new = str(row.get("new") or "")
     if not old or not new:
         raise RuntimeError("Version sync requires old and new versions")
-    for target in fixup.get("files", []):
+    for target in files:
         path = _repo_file(repo_root, str(target["path"]))
         pattern = re.compile(str(target["pattern"]))
         content = path.read_text(encoding="utf-8")
@@ -251,11 +262,12 @@ def _sha256_url(url: str) -> str:
 def _apply_lockstep_note(
     repo_root: Path, row: dict[str, Any], fixup: dict[str, Any]
 ) -> list[str]:
+    files = _required_files(fixup, "lockstep_note")
     old = str(row.get("old") or "")
     new = str(row.get("new") or "")
     if not old or not new:
         raise RuntimeError("hk lockstep fixup requires old and new versions")
-    for target in fixup.get("files", []):
+    for target in files:
         relative_path = str(target["path"])
         path = _repo_file(repo_root, relative_path)
         pattern = re.compile(str(target["pattern"]))
@@ -279,6 +291,13 @@ def _apply_lockstep_note(
     return [
         f"Updated the Builtins import and coordinate hk {new} with knowledge-base-v2 hk-pin-match and its baseline."
     ]
+
+
+def _required_files(fixup: dict[str, Any], kind: str) -> list[dict[str, Any]]:
+    files = fixup.get("files")
+    if not isinstance(files, list) or not files:
+        raise RuntimeError(f"{kind} fixup requires at least one configured file")
+    return files
 
 
 def _apply_tailscale_asset_check(

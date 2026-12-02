@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
-import shutil
 from pathlib import Path
 from urllib.request import Request
 
@@ -30,15 +29,6 @@ def _registry(root: Path) -> None:
     schema_target.write_text(
         schema_source.read_text(encoding="utf-8"), encoding="utf-8"
     )
-    generated_source = (
-        Path(__file__).parents[1] / "unix/home/.config/mise/lib/dotfiles_py/generated"
-    )
-    generated_target = root / "unix/home/.config/mise/lib/dotfiles_py/generated"
-    shutil.copytree(generated_source, generated_target)
-    init_source = generated_source.parent / "__init__.py"
-    (generated_target.parent / "__init__.py").write_text(
-        init_source.read_text(encoding="utf-8"), encoding="utf-8"
-    )
 
 
 def test_registry_declares_all_required_special_cases() -> None:
@@ -62,6 +52,36 @@ def test_registry_accepts_a_new_dependency_entry_without_schema_changes(
     }
     path.write_text(json.dumps(registry), encoding="utf-8")
     assert "example-tool" in deps_bulk_fixups.load_registry(tmp_path)
+
+
+@pytest.mark.parametrize(("name", "version"), [("ollama", "0.40.19"), ("hk", "2.15.0")])
+def test_mutating_fixups_reject_missing_file_entries(
+    tmp_path: Path, name: str, version: str
+) -> None:
+    _registry(tmp_path)
+    path = tmp_path / REGISTRY_PATH
+    registry = json.loads(path.read_text(encoding="utf-8"))
+    del registry["fixups"][name]["files"]
+    path.write_text(json.dumps(registry), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match=r"requires at least one configured file"):
+        deps_bulk_fixups.apply(tmp_path, {"name": name, "old": version, "new": version})
+
+
+def test_fixup_schema_requires_files_for_mutating_handlers() -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = json.loads(
+        (REPO / "schemas/deps_bulk_fixups.schema.json").read_text(encoding="utf-8")
+    )
+    jsonschema.Draft202012Validator.check_schema(schema)
+    validator = jsonschema.Draft202012Validator(schema)
+    registry = json.loads((REPO / REGISTRY_PATH).read_text(encoding="utf-8"))
+    assert validator.is_valid(registry)
+
+    for name in ("ollama", "hk"):
+        invalid = json.loads(json.dumps(registry))
+        del invalid["fixups"][name]["files"]
+        assert not validator.is_valid(invalid)
 
 
 def test_ollama_fixup_updates_all_three_pins_idempotently(tmp_path: Path) -> None:

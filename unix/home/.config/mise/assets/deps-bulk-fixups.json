@@ -26,7 +26,7 @@
     },
     "mise": {
       "kind": "host_mise_floor_preflight",
-      "description": "Check the running host mise against config.toml min_version before creating a worktree."
+      "description": "Check the running host mise against both current min_version floors and the maximum selected mise pin before creating a worktree."
     },
     "llvm": {
       "kind": "llvm_release_hashes",

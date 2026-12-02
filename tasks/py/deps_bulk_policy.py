@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-_VERSION_MAJOR = re.compile(r"^v?(\d+)(?:\.|$)", re.IGNORECASE)
+_APT_ARCH_VERSION = re.compile(r"(?:^|[,;]\s*)(amd64|arm64)=([^,;\s]+)", re.IGNORECASE)
 _NODE_JSON5 = """
 const { createRequire } = require('node:module');
 const fs = require('node:fs');
@@ -85,35 +85,100 @@ def _hold_patterns(config: dict[str, Any]) -> list[str]:
     return patterns
 
 
+def _row_names(row: dict[str, Any], *, include_members: bool = True) -> set[str]:
+    """Return dependency names and common source aliases for policy matching."""
+    names: set[str] = set()
+    for key in (
+        "name",
+        "package",
+        "package_name",
+        "packageName",
+        "dep_name",
+        "depName",
+    ):
+        value = row.get(key)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        name = value.strip().casefold()
+        names.add(name)
+        # Discovery adapters commonly prefix names with a manager or datasource
+        # (``apt:ubuntu``), or suffix a package with its pinned version
+        # (``ubuntu:26.10``). Expose the package side of either form.
+        if ":" in name:
+            prefix, suffix = name.split(":", 1)
+            names.add(prefix if re.match(r"\d", suffix) else suffix)
+    if include_members:
+        members = row.get("members")
+        if isinstance(members, list):
+            for member in members:
+                if isinstance(member, dict):
+                    names.update(_row_names(member))
+    return names
+
+
+def _pattern_matches(name: str, pattern: str) -> bool:
+    """Match Renovate exact, glob, and slash-delimited regex pattern forms."""
+    if pattern.startswith("/") and pattern.endswith("/") and len(pattern) > 2:
+        try:
+            return re.search(pattern[1:-1], name, re.IGNORECASE) is not None
+        except re.error:
+            return False
+    return fnmatch.fnmatchcase(name.casefold(), pattern.casefold())
+
+
 def _matches_hold(row: dict[str, Any], patterns: list[str]) -> str | None:
-    names = [row.get("name"), row.get("package_name"), row.get("packageName")]
-    names = [name.strip() for name in names if isinstance(name, str) and name.strip()]
+    names = _row_names(row)
     for pattern in patterns:
         for name in names:
-            if fnmatch.fnmatchcase(name.casefold(), pattern.casefold()):
-                return pattern
-            if name.casefold().startswith(pattern.casefold() + ":"):
+            if _pattern_matches(name, pattern):
                 return pattern
     return None
 
 
+def _apt_arch_versions(value: Any) -> dict[str, str]:
+    return {
+        architecture.casefold(): version
+        for architecture, version in _APT_ARCH_VERSION.findall(str(value))
+    }
+
+
+def _version_major(value: str, *, apt_version: bool = False) -> tuple[int, int] | None:
+    """Extract Debian epoch and upstream major while rejecting opaque refs."""
+    text = value.strip()
+    epoch = 0
+    epoch_match = re.match(r"^(\d+):(.*)$", text)
+    if epoch_match:
+        epoch = int(epoch_match.group(1))
+        text = epoch_match.group(2)
+    match = re.match(r"^v?(\d+)(?:\.(\d+))?", text, re.IGNORECASE)
+    if not match:
+        return None
+    # A lone leading integer is a valid APT version, but otherwise could be a
+    # numeric Git reference. Generic versions need a dotted form for confidence.
+    if not apt_version and not match.group(2):
+        return None
+    return epoch, int(match.group(1))
+
+
 def _is_major_version(old: Any, new: Any) -> bool:
-    old_match = _VERSION_MAJOR.match(str(old))
-    new_match = _VERSION_MAJOR.match(str(new))
-    if not (old_match and new_match):
-        return False
-    # Git revisions and numeric hashes are opaque references, even if a SHA
-    # happens to begin with digits. Version updates need dotted version syntax.
-    if not re.match(r"^v?\d+\.\d+", str(old), re.IGNORECASE):
-        return False
-    if not re.match(r"^v?\d+\.\d+", str(new), re.IGNORECASE):
-        return False
-    return old_match.group(1) != new_match.group(1)
+    old_text, new_text = str(old), str(new)
+    old_arches, new_arches = _apt_arch_versions(old_text), _apt_arch_versions(new_text)
+    if old_arches or new_arches:
+        return any(
+            _version_major(old_arches[architecture], apt_version=True)
+            != _version_major(new_arches[architecture], apt_version=True)
+            for architecture in old_arches.keys() & new_arches.keys()
+        )
+    old_major = _version_major(old_text)
+    new_major = _version_major(new_text)
+    return old_major is not None and new_major is not None and old_major != new_major
 
 
 def _is_major(row: dict[str, Any]) -> bool:
     if isinstance(row.get("major"), bool):
-        return row["major"]
+        # A false adapter flag must not override a clearly major version pair.
+        # Keep opaque refs safe: _is_major_version requires dotted versions.
+        return row["major"] or _is_major_version(row.get("old"), row.get("new"))
     if row.get("aggregate") and isinstance(row.get("members"), list):
         return any(
             member.get("source_status") in {"drifted", "skewed"}
@@ -128,11 +193,11 @@ def _member_names(row: dict[str, Any]) -> set[str]:
     members = row.get("members")
     if not isinstance(members, list):
         return set()
-    return {
-        member["name"].casefold()
-        for member in members
-        if isinstance(member, dict) and isinstance(member.get("name"), str)
-    }
+    names: set[str] = set()
+    for member in members:
+        if isinstance(member, dict):
+            names.update(_row_names(member))
+    return names
 
 
 def _candidate_group(row: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -194,7 +259,8 @@ def plan(
         row = dict(original)
         name = str(row.get("name", ""))
         normalized = name.casefold()
-        explicit = normalized in only_names
+        aliases = _row_names(row, include_members=False)
+        explicit = normalized in only_names or bool(aliases.intersection(only_names))
         members = _member_names(row)
         matched_exclusions = members.intersection(exclude_names)
         matched_only_members = members.intersection(only_names)
@@ -218,7 +284,7 @@ def plan(
         elif source_status in {"observed", "approved", "held"}:
             row["status"] = source_status
             row.setdefault("reason", "read-only Renovate dashboard observation")
-        elif normalized in exclude_names:
+        elif normalized in exclude_names or aliases.intersection(exclude_names):
             row.update(status="skipped", reason="excluded by --exclude")
         elif matched_exclusions:
             names = ", ".join(sorted(matched_exclusions))
@@ -264,11 +330,15 @@ def print_plan(rows: list[dict[str, Any]]) -> None:
         "status": 14,
         "location": 42,
     }
+
+    def clipped(value: Any, width: int) -> str:
+        text = str(value).replace("\n", " ")
+        if len(text) <= width:
+            return text
+        return text[: max(0, width - 1)] + "…"
+
     values = [
-        [
-            str(row.get(column, "")).replace("\n", " ")[: max_widths[column]]
-            for column in columns
-        ]
+        [clipped(row.get(column, ""), max_widths[column]) for column in columns]
         for row in rows
     ]
     widths = (
@@ -291,13 +361,25 @@ def print_plan(rows: list[dict[str, Any]]) -> None:
         )
         reason = row.get("reason")
         if reason and row.get("status") != "selected":
-            print(f"  reason: {str(reason).replace(chr(10), ' ')[:160]}")
+            print(f"  reason: {clipped(reason, 160)}")
     if not rows:
         print("No dependency updates discovered.")
 
 
 def _public_row(row: dict[str, Any]) -> dict[str, Any]:
-    keys = ("name", "source", "old", "new", "location", "url", "status", "reason")
+    keys = (
+        "name",
+        "source",
+        "old",
+        "new",
+        "location",
+        "url",
+        "status",
+        "reason",
+        "source_status",
+        "major",
+        "candidate_kind",
+    )
     return {key: row.get(key) for key in keys if key in row}
 
 

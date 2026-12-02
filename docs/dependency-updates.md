@@ -50,6 +50,29 @@ re-add a rule the preset covers; change the preset instead.
 | `mise` version pins (`MISE_VER`, `mise-action`, `env:doctor`, `AGENTS.md`, skill prose) | regex managers here; they use the `jdx/mise` and `ghcr.io/jdx/mise` packages, so the preset's one `mise` group covers them |
 | apt pins `"apt:<pkg>" = "<version>"` in `config.container*.toml` | regex manager with the `deb` datasource |
 
+## Coordinated bulk updates
+
+Use Renovate for routine updates that fit its existing groups and checks. Use
+`mise run deps:bulk` when you want to discover and review a broad set of updates
+in one batch, especially when a dependency needs repository-specific fixups or
+lock regeneration. It prints a plan first and defaults to a dry run. Pass
+`--apply` to create one update worktree. `--ship` asks the task to invoke
+`pr:ship` after its local verification gates pass; the task cannot create the
+independent Stage 1 review or Stage 2 verification receipts that `pr:ship`
+requires for that exact commit. If the receipt gate stops the first
+`--apply --ship` run, keep the printed worktree and PR body, complete the
+receipt steps in the [shipping protocol](pr-shipping-protocol.md#steps), then
+resume from that same worktree with `MISE_YES=1 mise run gate:slot -- mise run pr:ship --title "chore(deps): update selected dependencies" --body-file <printed-pr-body-path> </dev/null`.
+Do not repeat `--apply` to resume: its date-based branch may already exist, and
+rerunning does not resume the committed run. Majors require
+`--include-majors`. Select a held dependency with `--only <name>`, or include
+all held dependencies with `--include-held`. When selecting a new mise version,
+first run `mise self-update <version>` if the host binary is older.
+
+Never approve all items on the Dependency Dashboard. Use `deps:bulk` to make a
+single reviewed batch, and keep dashboard approval for the specific held items
+that require owner review.
+
 ## Known behaviours
 
 - There is no schedule window and no `timezone`; `minimumReleaseAge` is the settling guard. Merging is not time-limited

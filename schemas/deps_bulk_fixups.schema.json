@@ -43,6 +43,20 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["kind", "description"],
+      "allOf": [
+        {
+          "if": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": { "enum": ["version_sync", "lockstep_note"] },
+              "description": {},
+              "aliases": {},
+              "files": {}
+            }
+          },
+          "then": { "required": ["files"] }
+        }
+      ],
       "properties": {
         "kind": { "$ref": "#/$defs/DepsBulkFixupKind" },
         "description": { "type": "string", "minLength": 1 },

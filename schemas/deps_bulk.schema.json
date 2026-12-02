@@ -68,7 +68,10 @@
             "dropped"
           ]
         },
-        "reason": { "type": ["string", "null"] }
+        "reason": { "type": ["string", "null"] },
+        "source_status": { "type": "string" },
+        "major": { "type": "boolean" },
+        "candidate_kind": { "type": "string", "enum": ["in-range", "bump"] }
       }
     }
   }

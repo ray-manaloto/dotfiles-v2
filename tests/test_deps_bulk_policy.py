@@ -79,6 +79,59 @@ def test_policy_skips_major_and_held_items_but_explicit_only_can_select_hold(
     assert explicitly_selected[1]["status"] == "skipped"
 
 
+def test_hold_policy_matches_renovate_regexes_and_source_aliases(
+    tmp_path: Path,
+) -> None:
+    root = _project(
+        tmp_path,
+        """{
+          packageRules: [
+            { description: 'HOLD GitHub tools', matchDepNames: ['/^github:/'], dependencyDashboardApproval: true },
+          ],
+        }""",
+    )
+    row = {
+        "name": "github:kenn-io/agentsview",
+        "package_name": "kenn-io/agentsview",
+        "source": "mise",
+        "old": "1.0.0",
+        "new": "1.1.0",
+    }
+
+    held = deps_bulk_policy.plan(root, [row], [], [], True, False)
+    explicitly_selected = deps_bulk_policy.plan(
+        root, [row], ["kenn-io/agentsview"], [], True, False
+    )
+
+    assert held[0]["status"] == "skipped"
+    assert "held by Renovate policy" in held[0]["reason"]
+    assert explicitly_selected[0]["status"] == "selected"
+
+
+def test_only_and_exclude_accept_unprefixed_adapter_aliases(tmp_path: Path) -> None:
+    root = _project(
+        tmp_path,
+        """{
+          packageRules: [
+            { description: 'Keep held deps out of the all-non-major group', matchPackageNames: ['ubuntu'] },
+          ],
+        }""",
+    )
+    row = {
+        "name": "apt:ubuntu",
+        "source": "apt-pin",
+        "old": "amd64=1.0.0",
+        "new": "amd64=1.1.0",
+    }
+
+    selected = deps_bulk_policy.plan(root, [row], ["ubuntu"], [], True, False)
+    excluded = deps_bulk_policy.plan(root, [row], [], ["ubuntu"], True, True)
+
+    assert selected[0]["status"] == "selected"
+    assert excluded[0]["status"] == "skipped"
+    assert excluded[0]["reason"] == "excluded by --exclude"
+
+
 def test_policy_exclusions_take_precedence_and_preserve_adapter_metadata(
     tmp_path: Path,
 ) -> None:
@@ -174,6 +227,62 @@ def test_mise_candidate_selection_chooses_latest_non_major_once(tmp_path: Path) 
     assert "major updates" in planned[1]["reason"]
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("amd64=1.2.3, arm64=1.2.3", "amd64=2.0.0, arm64=2.0.0"),
+        (
+            "amd64=1:1.2.3-0ubuntu1, arm64=1:1.2.3-0ubuntu1",
+            "amd64=1:2.0.0-0ubuntu1, arm64=1:2.0.0-0ubuntu1",
+        ),
+    ],
+)
+def test_apt_architecture_and_epoch_versions_require_major_opt_in(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    row = {
+        "name": "apt:curl",
+        "source": "apt-pin",
+        "old": old,
+        "new": new,
+        "status": "outdated",
+    }
+
+    skipped = deps_bulk_policy.plan(root, [row], [], [], False, False)
+    selected = deps_bulk_policy.plan(root, [row], [], [], True, False)
+
+    assert skipped[0]["status"] == "skipped"
+    assert "major updates" in skipped[0]["reason"]
+    assert selected[0]["status"] == "selected"
+
+
+def test_apt_aggregate_checks_same_architecture_member_versions(tmp_path: Path) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    aggregate = {
+        "name": "apt:ubuntu",
+        "source": "apt-pin",
+        "old": "apt:curl: amd64=1.2.3, arm64=1.2.3",
+        "new": "apt:curl: amd64=2.0.0, arm64=2.0.0",
+        "status": "outdated",
+        "source_status": "drifted",
+        "aggregate": True,
+        "members": [
+            {
+                "name": "apt:curl",
+                "source_status": "drifted",
+                "old": "amd64=1.2.3, arm64=1.2.3",
+                "new": "amd64=2.0.0, arm64=2.0.0",
+            }
+        ],
+    }
+
+    planned = deps_bulk_policy.plan(root, [aggregate], [], [], False, False)
+
+    assert planned[0]["status"] == "skipped"
+    assert "major updates" in planned[0]["reason"]
+
+
 def test_source_failures_remain_visible_and_make_summary_incomplete(
     tmp_path: Path,
 ) -> None:
@@ -242,6 +351,24 @@ def test_source_status_failures_survive_policy_filters_and_enter_errors(
     ]
 
 
+def test_false_major_flag_cannot_hide_dotted_major_version_change(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    row = {
+        "name": "tool",
+        "source": "mise",
+        "old": "1.4.0",
+        "new": "2.0.0",
+        "major": False,
+    }
+
+    planned = deps_bulk_policy.plan(root, [row], [], [], False, False)
+
+    assert planned[0]["status"] == "skipped"
+    assert "major updates" in planned[0]["reason"]
+
+
 def test_coordinator_error_makes_summary_incomplete(tmp_path: Path) -> None:
     summary = deps_bulk_policy.write_summary(
         tmp_path / "summary.json",
@@ -307,6 +434,8 @@ def test_plan_table_caps_long_dashboard_markup(
     assert len(output[2]) <= 36 + 2 + 28 + 2 + 28 + 2 + 16 + 2 + 14 + 2 + 42
     assert len(output[3]) <= len("  reason: ") + 160
     assert "[dependency dashboard]" in output[2]
+    assert output[2].endswith("…")
+    assert output[3].endswith("…")
 
 
 def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
@@ -328,6 +457,9 @@ def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
                 "old": "1.0.0",
                 "new": "1.1.0",
                 "status": "selected",
+                "source_status": "outdated",
+                "major": False,
+                "candidate_kind": "in-range",
             }
         ],
         "20261202T120000.000000001-0600",
@@ -337,3 +469,6 @@ def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
         common["$id"], referencing.Resource.from_contents(common)
     )
     jsonschema.Draft202012Validator(schema, registry=registry).validate(summary)
+    assert summary["items"][0]["major"] is False
+    assert summary["items"][0]["source_status"] == "outdated"
+    assert summary["items"][0]["candidate_kind"] == "in-range"

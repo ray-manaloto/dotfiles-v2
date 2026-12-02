@@ -107,7 +107,7 @@ from .deps_bulk_fixups_schema import (
     DepsBulkFixupKind,
     DepsBulkFixupRegistry,
 )
-from .deps_bulk_schema import DependencyItem, DepsBulkSummary, Status
+from .deps_bulk_schema import CandidateKind, DependencyItem, DepsBulkSummary, Status
 from .deps_release_delta_schema import (
     DepsReleaseDeltaModels,
     HitSource,
@@ -390,6 +390,7 @@ __all__ = [
     "AuditCategoryStats",
     "AuditItem",
     "BlockingSeverity",
+    "CandidateKind",
     "CodexHookFinding",
     "CodexHookStatus",
     "CodexHookSurfaceFile",

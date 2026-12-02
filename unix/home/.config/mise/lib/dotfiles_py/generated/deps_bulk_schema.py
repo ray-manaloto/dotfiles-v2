@@ -23,6 +23,11 @@ class Status(StrEnum):
     DROPPED = "dropped"
 
 
+class CandidateKind(StrEnum):
+    IN_RANGE = "in-range"
+    BUMP = "bump"
+
+
 class DependencyItem(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -37,6 +42,9 @@ class DependencyItem(BaseModel):
     url: StrictStr | None = None
     status: Status
     reason: StrictStr | None = None
+    source_status: StrictStr | None = None
+    major: StrictBool | None = None
+    candidate_kind: CandidateKind | None = None
 
 
 class DepsBulkSummary(BaseModel):
