@@ -6497,7 +6497,17 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                 errors.append(
                     f"cpp26-core: Dockerfile {arch_var} must be a 64-hex sha256"
                 )
+        if not re.search(r"^ARG LLVM_SRC_SHA256=[a-f0-9]{64}$", df_txt, re.MULTILINE):
+            errors.append(
+                "cpp26-core: Dockerfile LLVM_SRC_SHA256 must be a 64-hex sha256"
+            )
         for needle in (
+            "AS offload-runtimes",
+            "FROM llvm-tarball AS offload-runtimes",
+            "COPY --from=offload-runtimes --chown=0:0 /offload-out/ /",
+            '-DLIBOMPTARGET_PLUGINS_TO_BUILD="host;cuda"',
+            "-DLLVM_DEFAULT_TARGET_TRIPLE=nvptx64-nvidia-cuda",
+            "unresolved shared libraries in the offload runtimes:",
             "AS llvm-tarball",
             "LLVM_SHA256_AMD64=",
             "LLVM_SHA256_ARM64=",

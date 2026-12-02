@@ -271,6 +271,29 @@ if want A7; then
 	fi
 fi
 
+if want A8; then
+	# OpenMP GPU offload (pc-cuda image only): compile for the visible GPU's arch and require the kernel to run on the
+	# device (OMP_TARGET_OFFLOAD=MANDATORY fails instead of silently falling back to the host).
+	cuda_path="${CUDA_PATH:-/opt/cuda-12.9}"
+	omp_clang="${OMP_CLANG:-/usr/lib/llvm-23/bin/clang}"
+	omp_arch=""
+	if [[ ! -d ${cuda_path} ]]; then
+		res A8 N/A "no ${cuda_path} (standard image: OpenMP GPU offload ships in the pc-cuda target only)"
+	elif ! omp_arch="$(PATH="$(dirname "${omp_clang}"):${PATH}" nvptx-arch 2>/dev/null | head -n 1)" || [[ -z ${omp_arch} ]]; then
+		res A8 N/A "no NVIDIA GPU visible to nvptx-arch (start the container with --gpus)"
+	elif ! timeout 300 env -u LD_LIBRARY_PATH "${omp_clang}" -fopenmp "--offload-arch=${omp_arch}" "--cuda-path=${cuda_path}" -frtlib-add-rpath \
+		"${PROBE}/omp_offload.c" -o "${PROBE}/omp_offload" >"${PROBE}/omp_offload.log" 2>&1; then
+		res A8 FAIL "clang -fopenmp --offload-arch=${omp_arch} failed: $(tail -n 3 "${PROBE}/omp_offload.log")"
+	else
+		omp_out="$(OMP_TARGET_OFFLOAD=MANDATORY timeout 120 "${PROBE}/omp_offload" 2>&1)" && omp_rc=0 || omp_rc=$?
+		if [[ ${omp_rc} -eq 0 && ${omp_out} == *"ran_on_host=0"* ]]; then
+			res A8 PASS "OpenMP target region ran on the GPU (${omp_arch}, no LD_LIBRARY_PATH): ${omp_out}"
+		else
+			res A8 FAIL "offload run rc=${omp_rc}: ${omp_out}"
+		fi
+	fi
+fi
+
 # --- B. Build tools -----------------------------------------------------------
 if want B1; then
 	miss=""
