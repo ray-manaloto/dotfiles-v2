@@ -2427,7 +2427,8 @@ def _llvm_ldd_guard_script(root: Path) -> str:
     run = text.index("RUN ", start)
     end = text.index("\n\n", run)
     body = text[run + len("RUN ") : end].replace("\\\n", " ")
-    return body.replace("/usr/lib/llvm-23", f"{root}/llvm").replace("/tmp/", f"{root}/")
+    # Retarget /tmp/ first: the scratch root itself may live under /tmp/.
+    return body.replace("/tmp/", f"{root}/").replace("/usr/lib/llvm-23", f"{root}/llvm")
 
 
 def _run_llvm_ldd_guard(

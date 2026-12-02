@@ -378,7 +378,8 @@ else
 		v="$("${L}" --version | head -1)"
 		o="$(sed -n 's/^version=//p' "${LLVM_PROVENANCE_FILE:-/usr/lib/llvm-23/.dotfiles-llvm-tarball}" 2>/dev/null | head -n 1)"
 		cp_alias="$(readlink -f "$(command -v clang++ || true)")"
-		[[ -n ${o} && ${v} == *"clang version ${o}"* && ${cp_alias} == /usr/lib/llvm-23/* ]] &&
+		vt="$(printf '%s\n' "${v}" | sed -n 's/.*clang version \([^ ]*\).*/\1/p')"
+		[[ -n ${o} && ${vt} == "${o}" && ${cp_alias} == /usr/lib/llvm-23/* ]] &&
 			res C1 PASS "${v}; tarball ${o}; clang++->${cp_alias}" ||
 			res C1 FAIL "${v}; tarball '${o}'; clang++->'${cp_alias}'"
 	fi
