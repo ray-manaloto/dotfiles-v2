@@ -445,7 +445,7 @@ else
 		# the real LLVM bin dir of ${L}; a /usr/local/bin/clang++-23 symlink makes it look in /usr/local/include/c++/v1.
 		lc="${L}"
 		lr="$(readlink -f "$(command -v "${L}")" 2>/dev/null || true)"
-		[[ ${lr} == /usr/lib/llvm-*/bin/* ]] && lc="${lr%/*}/clang++" # only the LLVM alias symlink is rewritten; a wrapper or other override stays as given
+		[[ ${L} == clang++-23 && ${lr} == /usr/lib/llvm-*/bin/* ]] && lc="${lr%/*}/clang++" # only the LLVM alias symlink is rewritten; a wrapper or other override stays as given
 		a="$(cmake_probe "${lc}" c4 -stdlib=libc++ || true)"
 		b="$(cmake_probe "${L}" c4b || true)"
 		u="$(cmake_probe clang++ c4u -stdlib=libc++ || true)"
