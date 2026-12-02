@@ -22,7 +22,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
 from pathlib import Path
@@ -6622,80 +6622,108 @@ def check_python_ca_bundle() -> tuple[list[str], str]:
     return [], f"{len(exes)} distinct python3 interpreter(s) on PATH have a CA bundle"
 
 
-def check_plugin_drift(repo_root: Path) -> tuple[list[str], str]:
-    """Warn-only: report tracked plugins whose installed version trails the latest release.
+def _freshness_line(item: dict[str, Any]) -> str:
+    sev = str(item.get("severity") or "").upper()
+    cur = item.get("current_version") or "?"
+    lat = item.get("latest_version") or "?"
+    note = f" ({item['note']})" if item.get("note") else ""
+    fix = f" | fix: {item['fix_command']}" if item.get("fix_command") else ""
+    return (
+        f"{sev} {item.get('source_kind')} {item.get('name')}: {cur} -> {lat}{note}{fix}"
+    )
 
-    Never returns errors. GitHub lookups are cached for ~6h; offline or missing tools skip.
+
+def check_freshness(
+    repo_root: Path,
+    scope: str | None = None,
+    warn_only: bool = False,
+    only_source: str | None = None,
+) -> tuple[list[str], str]:
+    """Flag stale plugins, marketplaces and skills (`deps:audit` freshness source kinds).
+
+    `repo` scope is offline (config schema and allowlist hygiene) and may FAIL; it is the
+    scope CI and pre-push use. `host` scope reads the live harness state and the network
+    (lookups cached 6h by default), FAILs on policy breaches and WARNs on route failures.
+    `warn_only` downgrades every FAIL to a printed WARN (post-commit/post-merge hooks).
     """
-    if _live_host_skipped():
-        return [], _skip_reason("live plugin drift not checked")
+    scope = scope or ("repo" if _live_host_skipped() else "host")
+    venv_py = repo_root / ".venv" / "bin" / "python"
+    if not venv_py.is_file():
+        venv_py = _main_checkout_root(repo_root) / ".venv" / "bin" / "python"
+    if not venv_py.is_file():
+        msg = "freshness: missing .venv/bin/python (run `mise deps uv`)"
+        return ([msg], "") if scope == "repo" and not warn_only else ([], f"WARN {msg}")
     lib_dir = repo_root / "unix" / "home" / ".config" / "mise" / "lib"
-    tracked_file = (
-        repo_root
-        / "unix"
-        / "home"
-        / ".config"
-        / "mise"
-        / "assets"
-        / "plugins-tracked.json"
-    )
     try:
-        sys.path.insert(0, str(lib_dir))
-        try:
-            from plugins_update import drift
-        finally:
-            sys.path.remove(str(lib_dir))
-        entries = json.loads(tracked_file.read_text(encoding="utf-8"))["plugins"]
-    except (ImportError, OSError, ValueError, KeyError, TypeError) as exc:
-        return [], f"WARN plugin-drift skipped: cannot load tracked list ({exc})"
-    cache_file = drift.drift_cache_path(
-        Path(os.environ["XDG_CACHE_HOME"]) if os.environ.get("XDG_CACHE_HOME") else None
-    )
-    stale: list[str] = []
-    skipped: list[str] = []
-    checked = 0
-
-    def short_runner(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
-        return drift.run_cmd(argv, timeout=15)
-
-    for ent in entries:
-        try:
-            plugin, mkt, repo = ent["plugin"], ent["marketplace"], ent["repo"]
-            latest = drift.cached_latest(
-                repo,
-                ent.get("tag_prefix", "v"),
-                cache_file=cache_file,
-                runner=short_runner,
-            )
-            installed: list[tuple[str, str]] = []
-            if shutil.which("codex"):
-                ver = drift.codex_installed_version(plugin, mkt, short_runner)
-                if ver:
-                    installed.append(("codex", ver))
-            if shutil.which("claude"):
-                inst = drift.claude_user_install(plugin, mkt, short_runner)
-                if inst:
-                    installed.append(("claude", inst[0]))
-            checked += 1
-            for harness, ver in installed:
-                if drift.version_lt(ver, latest):
-                    stale.append(f"{plugin}@{mkt} {harness} {ver} < {latest}")
-        except (drift.LookupFailure, KeyError, TypeError) as exc:
-            skipped.append(
-                f"{ent.get('plugin', '?') if isinstance(ent, dict) else '?'}: {exc}"
-            )
-    parts: list[str] = []
-    if stale:
-        parts.append(
-            "WARN plugin-drift: "
-            + "; ".join(stale)
-            + " (run `mise run plugins:update --apply`)"
+        proc = subprocess.run(
+            [
+                str(venv_py),
+                "-I",
+                "-B",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); from deps_audit.cli import main; raise SystemExit(main(sys.argv[2:]))",
+                str(lib_dir),
+                "--repo",
+                str(repo_root),
+                *(
+                    ["--source", only_source]
+                    if only_source
+                    else ["--freshness-scope", scope]
+                ),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=170,
+            check=False,
+            env={**os.environ, "MISE_AUTO_INSTALL": "0"},
         )
-    if skipped:
-        parts.append("plugin-drift skipped: " + "; ".join(skipped))
-    if not parts:
-        parts.append(f"{checked} tracked plugin(s) current")
-    return [], " | ".join(parts)
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            raise ValueError("audit output has no `items` array")
+        if proc.returncode not in (0, 1):
+            raise ValueError(
+                f"audit exited {proc.returncode}: {proc.stderr.strip()[:200]}"
+            )
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+        msg = f"freshness ({scope}): audit did not run via route cmd:deps-audit: {exc}"
+        # A slow or failed network lookup WARNs (D43); only the offline repo scope may FAIL.
+        if scope == "repo" and not only_source:
+            return ([] if warn_only else [msg]), (f"WARN {msg}" if warn_only else "")
+        if only_source:
+            return [], f"WARN {msg}"
+        # Keep the definite local policy failures (allowlist hygiene, project-scope
+        # plugin copies: both offline file reads) when network host probes die.
+        repo_fails, repo_note = check_freshness(repo_root, "repo", warn_only)
+        proj_fails, proj_note = check_freshness(
+            repo_root, scope, warn_only, only_source="claude-plugin-project"
+        )
+        return (
+            [*repo_fails, *proj_fails],
+            "\n".join(x for x in (f"WARN {msg}", repo_note, proj_note) if x),
+        )
+    items = [i for i in data.get("items") or [] if isinstance(i, dict)]
+    # An item with status "error" and no severity is a probe that raised: never green.
+    fails = [
+        _freshness_line(i)
+        for i in items
+        if i.get("severity") == "fail"
+        or (i.get("status") == "error" and not i.get("severity"))
+    ]
+    warns = [
+        _freshness_line(i)
+        for i in items
+        if i.get("severity") == "warn"
+        or (warn_only and (i.get("severity") == "fail" or i.get("status") == "error"))
+    ]
+    if warn_only:
+        fails = []
+    total = len(items)
+    summary = f"{scope} scope: {total} item(s), {len(fails)} FAIL, {len(warns)} WARN"
+    if fails:
+        return fails + warns + [f"freshness {summary}"], ""
+    return [], "\n  ".join([summary, *warns]) if warns else summary
 
 
 def check_foreign_agent_hooks(repo_root: Path) -> tuple[list[str], str]:
@@ -7130,7 +7158,9 @@ def main(argv: list[str] | None = None) -> int:
     p_trust = sub.add_parser("codex-hook-trust")
     p_trust.add_argument("--strict-host", action="store_true")
     sub.add_parser("mise-binary-integrity")
-    sub.add_parser("plugin-drift")
+    p_fresh = sub.add_parser("freshness")
+    p_fresh.add_argument("--scope", choices=("repo", "host"), default=None)
+    p_fresh.add_argument("--warn-only", action="store_true")
     sub.add_parser("foreign-agent-hooks")
     p_rc = sub.add_parser("agy-rc-health")
     p_rc.add_argument("--strict-host", action="store_true")
@@ -7296,9 +7326,9 @@ def main(argv: list[str] | None = None) -> int:
         if errs and msg:
             sys.stderr.write(msg + "\n")
         return _report("codex-hook-trust", errs, msg)
-    if args.cmd == "plugin-drift":
-        _errs, msg = check_plugin_drift(repo_root)
-        return _report("plugin-drift", [], msg)
+    if args.cmd == "freshness":
+        errs, msg = check_freshness(repo_root, args.scope, args.warn_only)
+        return _report("freshness", errs, msg)
     if args.cmd == "foreign-agent-hooks":
         errs, msg = check_foreign_agent_hooks(repo_root)
         return _report("foreign-agent-hooks", errs, msg)

@@ -598,11 +598,12 @@ depends = "py-deps-fresh"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-hook-trust"
 hint = "Inspect trust drift with `mise run codex:hook-trust --check --json`. Review changed user hooks before approving them in Codex /hooks. The `--repair` mode is for plugins."
 
-[doctor.checks.plugin-drift]
-description = "Warn-only: tracked plugins (planning-with-files) trail their latest upstream release"
-timeout = "60s"
-run = "python3 -I -B tasks/py/doctor_checks.py plugin-drift"
-hint = "Run `mise run plugins:update` (dry-run) then `--apply`; hook-code changes always need owner review (exit 3). Docs: docs/codex-hook-trust.md or the plugins:update section."
+[doctor.checks.freshness]
+description = "Plugins, marketplaces and skills are not stale (offline repo scope may FAIL; host scope is networked)"
+timeout = "200s"
+depends = "py-deps-fresh"
+run = "python3 -I -B tasks/py/doctor_checks.py freshness"
+hint = "mise doctor hides check output (WARNs: `mise run doctor:explain freshness`). Run `mise run deps:audit --freshness-scope host` (or `--freshness-scope repo`) to list every stale item with its exact fix command. Thresholds and the allowlist live in unix/home/.config/mise/assets/freshness.json (schemas/freshness_config.schema.json). Docs: docs/plugin-updates.md."
 
 [doctor.checks.foreign-agent-hooks]
 description = "No foreign agent hooks (Orca markers) in Claude, Codex, agy, or opencode configs"

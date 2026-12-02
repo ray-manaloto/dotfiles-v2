@@ -23,6 +23,14 @@ class DepsAuditSourceKind(StrEnum):
     HK_PRESET = "hk-preset"
     NATIVE_HARNESS = "native-harness"
     KB_WORKSPACE = "kb-workspace"
+    CLAUDE_PLUGIN = "claude-plugin"
+    CLAUDE_PLUGIN_PROJECT = "claude-plugin-project"
+    MARKETPLACE_AGE = "marketplace-age"
+    CODEX_PLUGIN = "codex-plugin"
+    CODEX_MARKETPLACE = "codex-marketplace"
+    AGY_PLUGIN = "agy-plugin"
+    SKILL_LOCK = "skill-lock"
+    FRESHNESS_ALLOWLIST = "freshness-allowlist"
 
 
 class DepsAuditStatus(StrEnum):
@@ -35,6 +43,16 @@ class DepsAuditStatus(StrEnum):
     PINNED_HELD = "pinned-held"
     UNKNOWN = "unknown"
     ERROR = "error"
+
+
+class FreshnessSeverity(StrEnum):
+    """
+    Gate verdict for one audited item under the freshness policy (ok passes, warn is advisory, fail blocks).
+    """
+
+    OK = "ok"
+    WARN = "warn"
+    FAIL = "fail"
 
 
 class DepsAuditErrorCode(StrEnum):
@@ -111,6 +129,26 @@ class AuditItem(BaseModel):
     release_url: StrictStr | None = None
     compare_url: StrictStr | None = None
     note: StrictStr | None = None
+    severity: FreshnessSeverity | None = None
+    """
+    Freshness verdict; null for kinds the freshness policy does not grade.
+    """
+    fix_command: StrictStr | None = None
+    """
+    Exact command that clears the finding. The gate prints it and never runs it.
+    """
+    behind_days: Annotated[StrictInt | None, Field(ge=0)] = None
+    """
+    Whole days since the newer upstream version appeared (not since install).
+    """
+    major_bump: StrictBool = False
+    """
+    True when the newer version is a new major; it only warns and needs owner approval.
+    """
+    route: StrictStr | None = None
+    """
+    Network route consulted (for example gh:owner/repo, gstatic:official); names the failed route on a lookup failure.
+    """
 
 
 class AuditCategoryStats(BaseModel):

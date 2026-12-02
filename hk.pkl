@@ -495,6 +495,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py mcp-policy"
   }
+  // Offline and fast: validates the freshness config and allowlist (an expired entry FAILs). No glob on
+  // purpose: expiry is date-driven, so it must be evaluated on every commit and push, not only when the
+  // asset changes. The networked host scope runs warn-only in post-commit/post-merge below.
+  ["freshness-repo"] = new Step {
+    check =
+      "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py freshness --scope repo"
+  }
   ["private-paths"] = new Step {
     check = "mise run privacy:scan -- {{ files }}"
   }
@@ -672,6 +679,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
+  ["freshness-repo"] = fastSteps["freshness-repo"]
   ["codegen-check"] = fastSteps["codegen-check"]
   ["schema-first-ast"] = fastSteps["schema-first-ast"]
   ["schema-contract-check"] = fastSteps["schema-contract-check"]
@@ -798,6 +806,11 @@ hooks {
       ["host-sync-advisory"] {
         check = "python3 -I -B tasks/py/doctor_checks.py post-commit-advisory"
       }
+      // Live host staleness (plugins, marketplaces, skills). Warn-only; HTTP lookups are cached 6h, but git/CLI probes re-run, so it can take up to the audit timeout on a bad network.
+      ["freshness-host"] {
+        check = "python3 -I -B tasks/py/doctor_checks.py freshness --scope host --warn-only"
+        output_summary = "combined"
+      }
       // Git ignores post-commit exit status: this step surfaces load notes right after every
       // commit (visible, never blocking). `mise doctor project` is the blocking enforcer.
       ["plugin-load-health"] = pluginLoadHealth
@@ -821,6 +834,10 @@ hooks {
       }
       ["codex-hook-trust"] {
         check = "python3 -I -B tasks/py/doctor_checks.py codex-hook-trust"
+      }
+      ["freshness-host"] {
+        check = "python3 -I -B tasks/py/doctor_checks.py freshness --scope host --warn-only"
+        output_summary = "combined"
       }
     }
   }
