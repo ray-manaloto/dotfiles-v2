@@ -5704,7 +5704,7 @@ def check_plugin_load_allowlist(
             pattern = rule.get("pattern")
             if pattern and not re.search(pattern, value):
                 errors.append(
-                    f"{where} ({entry['plugin']}) {name} must match {pattern}, got {value!r}"
+                    f"{where} ({entry['plugin']}) {name} must match {pattern} (value not echoed)"
                 )
         if entry["type"] == "unknown" or entry["component"] in {"-", "?"}:
             errors.append(
@@ -5740,6 +5740,8 @@ def _plugin_json(
     """Run one harness listing; returns (parsed JSON, None) or (None, failure text)."""
     try:
         proc = runner(argv, capture_output=True, text=True, timeout=30, check=False)
+    except subprocess.TimeoutExpired:
+        return None, f"`{' '.join(argv)}` timed out (unverified)", None
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return None, f"`{' '.join(argv)}` could not run: {exc}", None
     if proc.returncode != 0:
@@ -5978,7 +5980,12 @@ def check_plugin_load_health(
         if caveat:
             warnings.append(f"plugin-load-health: WARN {harness}: {caveat}")
         if failure:
-            errors.append(f"plugin-load-health: {harness}: {failure}")
+            # Only Claude exposes load notes; a slow codex/agy catalog refresh must not
+            # block commits, so its timeout is a visible WARN rather than a failure.
+            if harness != "claude" and failure.endswith("timed out (unverified)"):
+                warnings.append(f"plugin-load-health: WARN {harness}: {failure}")
+            else:
+                errors.append(f"plugin-load-health: {harness}: {failure}")
             continue
         installed, findings, shape = _plugin_findings(harness, data)
         if shape:

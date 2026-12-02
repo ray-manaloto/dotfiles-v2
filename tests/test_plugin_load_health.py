@@ -487,3 +487,37 @@ def test_harness_fields_are_redacted_in_output(
     }
     errors, _, _ = _run(_doctor(), _repo(tmp_path, []), {"claude": [item]}, monkeypatch)
     assert errors and all("pw@" not in e and "token" not in e for e in errors)
+
+
+def test_rejected_upstream_value_is_not_echoed(tmp_path: Path) -> None:
+    bad = "https://u:" + "pw" + "@h.example/x?k=" + "tok" + "en"
+    errors, _ = _doctor().check_plugin_load_allowlist(
+        _repo(tmp_path, [_entry(upstream=bad)])
+    )
+    assert errors and all("pw@" not in e and "token" not in e for e in errors)
+
+
+def test_non_claude_timeout_warns_but_claude_timeout_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import subprocess
+
+    def run(argv: list[str], **_: Any) -> Any:
+        if Path(argv[0]).name == "claude":
+            return SimpleNamespace(returncode=0, stdout=json.dumps([CLEAN]), stderr="")
+        raise subprocess.TimeoutExpired(argv, 30)
+
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    errors, warnings, _ = _doctor().check_plugin_load_health(
+        _repo(tmp_path, []), which=lambda n: f"/bin/{n}", runner=run
+    )
+    assert errors == [] and any("codex" in w and "timed out" in w for w in warnings)
+
+    def run_claude(argv: list[str], **_: Any) -> Any:
+        raise subprocess.TimeoutExpired(argv, 30)
+
+    errors, _, _ = _doctor().check_plugin_load_health(
+        _repo(tmp_path, []), which=lambda n: f"/bin/{n}", runner=run_claude
+    )
+    assert any("claude" in e and "timed out" in e for e in errors)
