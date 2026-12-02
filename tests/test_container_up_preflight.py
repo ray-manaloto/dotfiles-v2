@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -231,6 +232,8 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     mac_preflight = next(args for args in mac if "run --rm" in args)
     pc_launch = next(args for args in pc if "run -d" in args)
     mac_launch = next(args for args in mac if "run -d" in args)
+    assert "-v dotfiles-v2-build:/build" in pc_launch
+    assert "-v dotfiles-v2-build:/build" in mac_launch
     # One private validated copy, never the editable working-tree file.
     profiles = {
         command.split("--security-opt seccomp=", 1)[1].split()[0]
@@ -259,6 +262,27 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
     assert "ssh://pc\tunset" in builder_records
     assert "desktop\tcaller-selected" in builder_records
+
+
+def test_mise_routes_cmake_compilation_through_persistent_sccache() -> None:
+    mise_config = tomllib.loads(
+        (REPO_ROOT / "unix/home/.config/mise/config.toml").read_text(encoding="utf-8")
+    )
+    container_config = tomllib.loads(
+        (REPO_ROOT / "unix/home/.config/mise/config.container.toml").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert "SCCACHE_DIR" not in mise_config["env"]
+    assert mise_config["env"]["CMAKE_C_COMPILER_LAUNCHER"] == {"default": "sccache"}
+    assert mise_config["env"]["CMAKE_CXX_COMPILER_LAUNCHER"] == {"default": "sccache"}
+    assert container_config["env"]["SCCACHE_DIR"] == {"default": "/build/sccache"}
+    assert container_config["bootstrap"]["directories"]["/build/sccache"] == {
+        "owner": "dev",
+        "group": "dev",
+        "mode": "0755",
+    }
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])

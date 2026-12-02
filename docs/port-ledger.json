@@ -981,6 +981,20 @@
       "slug": "build-cache-parity",
       "notes": "Image Build restores architecture-specific apt, mise and uv mounts alongside its existing BuildKit layer cache.",
       "verified": "2026-12-02"
+    },
+    {
+      "id": "dev-cmake-sccache",
+      "feature": "Persistent sccache for developer CMake builds",
+      "source": {
+        "repo": "cpp-standard",
+        "path": ".devcontainer/compose.yaml",
+        "sha": "33486e6"
+      },
+      "status": "ported",
+      "location": "unix/home/.config/mise/config.container.toml",
+      "slug": "build-cache-parity",
+      "notes": "The global mise configuration selects sccache for C and C++. Managed containers keep their compiler cache in the existing per-container build volume; the Mac host and Tart guest use persistent user storage.",
+      "verified": "2026-12-02"
     }
   ]
 }

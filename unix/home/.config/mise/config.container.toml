@@ -9,6 +9,9 @@ tailscale = { version = "1.104.7", os = ["linux"] }
   "linux/arm64",
 ] }
 
+[env]
+SCCACHE_DIR = { default = "/build/sccache" }
+
 [bootstrap.packages]
 "apt:ca-certificates" = "20261130ubuntu0.26.10.1"
 "apt:curl" = "8.20.0-2ubuntu11.1"
@@ -42,6 +45,11 @@ group = "dev"
 mode = "0755"
 
 [bootstrap.directories."/build"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
+[bootstrap.directories."/build/sccache"]
 owner = "dev"
 group = "dev"
 mode = "0755"
