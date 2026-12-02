@@ -684,11 +684,11 @@ def _make_response(
     )
 
 
-def _upload_flags(policy: OffloadPolicy) -> list[str]:
+def _upload_flags(policy: OffloadPolicy, *, immutable: bool) -> list[str]:
     limits = policy.limits
     return [
         "--checksum",
-        "--immutable",
+        *(["--immutable"] if immutable else []),
         "--drive-stop-on-upload-limit",
         "--max-transfer",
         limits.max_transfer,
@@ -813,6 +813,20 @@ def _process_candidate_apply(
                     already_verified = True
 
         if not already_verified:
+            # Never overwrite the (possibly only) remote copy of a different, previously
+            # verified archive that used the same remote name.
+            if any(
+                remote == cand.remote_full and sha != plaintext_sha
+                for remote, sha in upload_receipts
+            ):
+                return fail_action(
+                    OffloadErrorCode.ERR_INVALID_INPUT,
+                    "remote path already holds a different verified archive; "
+                    "rename the local archive or remove the stale remote object",
+                    sha256=plaintext_sha,
+                    remote=cand.remote_full,
+                    source=str(cand.source_path),
+                )
             if remaining_budget is not None and remaining_budget <= 0:
                 return (
                     OffloadFileAction(
@@ -914,7 +928,7 @@ def _process_candidate_apply(
                     "copyto",
                     "--config",
                     str(conf_path),
-                    *_upload_flags(policy),
+                    *_upload_flags(policy, immutable=not cand.encrypt_with_age),
                     str(upload_source),
                     cand.remote_full,
                 ],

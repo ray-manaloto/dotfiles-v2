@@ -405,6 +405,47 @@ def test_missing_credentials_skip_scheduled_and_fail_interactive(
     assert "docs/offload.md" in capsys.readouterr().err
 
 
+def test_same_remote_name_with_different_content_never_overwrites(
+    tmp_path: Path,
+) -> None:
+    policy_path = _make_policy_file(
+        tmp_path, mode="offload", encryption="age", min_age_days=1
+    )
+    policy = core.load_policy(policy_path)
+    state_root = tmp_path / "state"
+    f = _write_archive(tmp_path / "backups/b.tar.zst", b"first", age_days=5)
+    runner = FakeRunner()
+    first = core.run_offload(
+        policy,
+        OffloadHost.MAC,
+        runner,
+        NOW,
+        apply=True,
+        home=tmp_path,
+        state_root=state_root,
+        env=_fake_env(),
+    )
+    assert first.actions[0].status is OffloadActionStatus.DELETED
+    assert not f.exists()
+
+    _write_archive(tmp_path / "backups/b.tar.zst", b"second", age_days=5)
+    runner2 = FakeRunner()
+    second = core.run_offload(
+        policy,
+        OffloadHost.MAC,
+        runner2,
+        NOW,
+        apply=True,
+        home=tmp_path,
+        state_root=state_root,
+        env=_fake_env(),
+    )
+    assert second.actions[0].status is OffloadActionStatus.FAILED
+    assert any(e.code is OffloadErrorCode.ERR_INVALID_INPUT for e in second.errors)
+    assert not any(c[:2] == ["rclone", "copyto"] for c in runner2.calls)
+    assert (tmp_path / "backups/b.tar.zst").exists()
+
+
 def test_scheduled_fnox_failure_is_not_a_green_skip(tmp_path: Path) -> None:
     policy_path = _make_policy_file(tmp_path)
     common: dict[str, Any] = {
@@ -1437,6 +1478,9 @@ def test_per_run_max_transfer_budget_and_limit_abort(tmp_path: Path) -> None:
         state_root=tmp_path / "state2",
         env=_fake_env(),
     )
+    assert any(
+        c[:2] == ["rclone", "copyto"] and "--immutable" in c for c in runner.calls
+    )
     assert [a.status for a in resp2.actions] == [
         OffloadActionStatus.FAILED,
         OffloadActionStatus.SKIPPED,
@@ -1619,7 +1663,6 @@ def test_age_failure_cleans_up_temp_and_manifest_hashes_differ(
     for flag in (
         "--drive-scope",
         "drive.file",
-        "--immutable",
         "--max-transfer",
         "--tpslimit",
     ):
