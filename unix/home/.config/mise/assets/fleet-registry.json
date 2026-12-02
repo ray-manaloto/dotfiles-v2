@@ -517,6 +517,78 @@
       "lifecycle": "ephemeral",
       "purpose": "Throwaway cpp:cert image built from the checkout.",
       "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "p2996-deps-probe",
+      "lifecycle": "persistent",
+      "purpose": "Locally built P2996 dependency probe image; not pullable.",
+      "source": "owner decision 2026-12-01"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "zcode-glm",
+      "lifecycle": "persistent",
+      "purpose": "Locally built zcode GLM harness images (all tags); not pullable.",
+      "source": "owner decision 2026-12-01"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "ghcr.io/ray-manaloto/hft-toolchain",
+      "lifecycle": "persistent",
+      "purpose": "The owner's HFT toolchain image.",
+      "source": "owner decision 2026-12-01"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "zcode-home",
+      "lifecycle": "persistent",
+      "purpose": "zcode harness home directory volume.",
+      "source": "owner decision 2026-12-01"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "shipkit",
+      "lifecycle": "persistent",
+      "purpose": "Running service of unverified ownership (image fcf0df95, created 2026-11-28); kept until its owner is known.",
+      "source": "lead decision 2026-12-01 (owner unverified)"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "openshell-cpp-pc-gateway-1",
+      "lifecycle": "persistent",
+      "purpose": "OpenShell gateway from the compose project in ~/.local/share/openshell-cpp-pc; owner unverified, kept.",
+      "source": "lead decision 2026-12-01 (owner unverified)"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ghcr.io/nvidia/openshell/*",
+      "lifecycle": "persistent",
+      "purpose": "Images of the OpenShell gateway stack (supervisor, gateway, sandbox); owner unverified, kept.",
+      "source": "lead decision 2026-12-01 (owner unverified)"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "0a2685f9e1bba489f6422f2194a4065a7eeae5faf7a0dfbae8be4f6460dc6eb3",
+      "lifecycle": "persistent",
+      "purpose": "Anonymous P2996/IWYU toolchain build tree; kept until the toolchain archives are published.",
+      "source": "lead decision 2026-12-01"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "804424774c5ca30db2bf7f659727d7ed1ea700177f58e73d7f6b9e69eafc0cfe",
+      "lifecycle": "persistent",
+      "purpose": "Anonymous P2996/IWYU toolchain install prefix; kept until the toolchain archives are published.",
+      "source": "lead decision 2026-12-01"
     }
   ]
 }

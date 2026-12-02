@@ -102,12 +102,12 @@ def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str,
         ),
         "volume ls --filter dangling=true --format json": (
             0,
-            jl({"Name": "zcode-home"}, {"Name": "dotfiles-v2-build"}),
+            jl({"Name": "stray-vol"}, {"Name": "dotfiles-v2-build"}),
             "",
         ),
         "volume ls --format json": (
             0,
-            jl({"Name": "dotfiles-v2-claude"}, {"Name": "zcode-home"}),
+            jl({"Name": "dotfiles-v2-claude"}, {"Name": "stray-vol"}),
             "",
         ),
         "image ls --format json": (
@@ -204,7 +204,7 @@ def test_registry_rejects_unknown_field(tmp_path: Path) -> None:
     ("host", "kind", "name", "hit"),
     [
         (FleetHost.PC, FleetKind.CONTAINER, "pc-x86-glaze-20261201150104", True),
-        (FleetHost.PC, FleetKind.CONTAINER, "shipkit", False),
+        (FleetHost.PC, FleetKind.CONTAINER, "shipkit", True),
         (FleetHost.MAC, FleetKind.IMAGE, "dotfiles-v2:dev", True),
         (FleetHost.MAC, FleetKind.IMAGE, "dotfiles-v2-other:dev", False),
         (FleetHost.MAC, FleetKind.CONTAINER, "pc-hub-caddy", False),
@@ -384,12 +384,12 @@ def test_build_cache_keeps_cache_mounts_and_is_bounded(registry, monkeypatch) ->
 
 def test_volumes_report_only_unless_included(registry, monkeypatch) -> None:
     (vol,) = by_source(plan_for(registry, monkeypatch), ReclaimSource.DOCKER_VOLUMES)
-    assert vol.status is ReclaimStatus.SKIPPED and vol.items == ["zcode-home"]
+    assert vol.status is ReclaimStatus.SKIPPED and vol.items == ["stray-vol"]
     (vol,) = by_source(
         plan_for(registry, monkeypatch, include_volumes=True),
         ReclaimSource.DOCKER_VOLUMES,
     )
-    assert vol.status is ReclaimStatus.PLANNED and vol.argv[-1] == "zcode-home"
+    assert vol.status is ReclaimStatus.PLANNED and vol.argv[-1] == "stray-vol"
 
 
 def test_plan_never_prunes_vms_mise_installs_or_forces_uv(
@@ -1200,3 +1200,26 @@ def test_digest_only_image_counts_as_unchanged() -> None:
     assert not reclaim._same_refs({"searxng/searxng:keep"}, {"searxng/searxng"})
     assert not reclaim._same_refs({"alpine:3.20", "alpine:keep"}, {"alpine:3.20"})
     assert reclaim._same_refs({"alpine:3.20"}, {"alpine:3.20"})
+
+
+def test_owner_kept_mac_builds_are_shielded(registry) -> None:
+    for kind, name in (
+        (FleetKind.IMAGE, "p2996-deps-probe:latest"),
+        (FleetKind.IMAGE, "zcode-glm:3.18.2-47-ow"),
+        (FleetKind.IMAGE, "ghcr.io/ray-manaloto/hft-toolchain:latest"),
+        (FleetKind.VOLUME, "zcode-home"),
+    ):
+        assert core.shields(core.declared(registry, FleetHost.MAC, kind, name)), name
+
+
+def test_lead_confirmed_pc_workloads_are_shielded(registry) -> None:
+    for kind, name in (
+        (FleetKind.CONTAINER, "shipkit"),
+        (FleetKind.CONTAINER, "openshell-cpp-pc-gateway-1"),
+        (FleetKind.IMAGE, "ghcr.io/nvidia/openshell/gateway:0.1.9"),
+        (
+            FleetKind.VOLUME,
+            "0a2685f9e1bba489f6422f2194a4065a7eeae5faf7a0dfbae8be4f6460dc6eb3",
+        ),
+    ):
+        assert core.shields(core.declared(registry, FleetHost.PC, kind, name)), name
