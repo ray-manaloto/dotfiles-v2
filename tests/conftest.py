@@ -63,7 +63,7 @@ def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit",)) -> list[str]:
     return dirs
 
 
-_REAL_TOOL_DIRS = _real_tool_dirs()
+_REAL_TOOL_DIRS = _real_tool_dirs(("shipkit", "jq"))
 # tasks/pr/* resolve shipkit via `mise which`, which cannot work from the throwaway HOME or beside a fake `mise`;
 # DOTFILES_SHIPKIT_BIN is their explicit override.
 _REAL_SHIPKIT = next(

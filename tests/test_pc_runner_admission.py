@@ -17,9 +17,9 @@ RENOVATE = {"login": "renovate[bot]", "id": 29139614}
 OUTSIDER = {"login": "external", "id": 999}
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture
 def hook_environment() -> dict[str, str]:
-    # A mise shim needs HOME and USER to resolve the pinned jq.
+    # conftest resolves pinned tools before isolating each test's HOME.
     env = {
         key: os.environ[key] for key in ("PATH", "HOME", "USER") if key in os.environ
     }

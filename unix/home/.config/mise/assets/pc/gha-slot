@@ -39,7 +39,7 @@ SELF="$(realpath "$0")" # for the fresh-process dry-run of a candidate config
 DIR="$(dirname "$CONF")"
 STATE=/var/lib/gha-runner
 NET=gha-jobs NET_SUBNET=172.30.0.0/24
-DOTFILES_WORKFLOW='ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@d2eeea92f5ae048e2d60158d0e4a378c592d1b67'
+DOTFILES_WORKFLOW='ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@670b326d9a893db2f13b0fe3523d7820b3351315'
 DOTFILES_HOOK=/etc/gha-runner/dotfiles-v2-admit.sh
 # The host resolves through the router and Tailscale (both blocked for jobs), so jobs use public resolvers.
 DNS_ARGS="--dns 1.1.1.1 --dns 9.9.9.9"
@@ -50,12 +50,14 @@ cfg() { jq -er "$1" "$CONF"; }
 slotval() { jq -r --arg s "$SLOT" --arg k "$1" '(.slots[$s][$k] // .defaults[$k]) // empty' "$CONF"; }
 
 load_slot() {
+  local has_group
   SLOT="${1:?slot name}"
   [ -r "$CONF" ] || die "cannot read $CONF"
   jq -e . "$CONF" >/dev/null 2>&1 || die "$CONF does not parse; fix it or restore a runner.json.bak-* first"
   jq -e --arg s "$SLOT" '.slots[$s]' "$CONF" >/dev/null || die "no slot '$SLOT' in $CONF"
   OWNER=$(cfg .github.owner)
   REPO=$(jq -er --arg s "$SLOT" '.slots[$s].repo' "$CONF")
+  has_group=$(jq -r --arg s "$SLOT" '.slots[$s] | has("group_id")' "$CONF") || die "cannot inspect slot group policy"
   IMAGE=$(cfg .image)
   CPUS=$(slotval cpus); MEM=$(slotval memory); PIDS=$(slotval pids_limit); SHM=$(slotval shm_size)
   MAXMIN=$(slotval max_job_minutes); SCSIZE=$(slotval sccache_size); SCSIZE=${SCSIZE:-20G}
@@ -71,8 +73,10 @@ load_slot() {
     | join(",")
   ' "$CONF") || die "cannot compute runner labels"
   GROUP_ID=1
-  # Read the dedicated group only from this slot. Never inherit a shared group.
-  if [[ "${REPO,,}" == dotfiles-v2 ]]; then
+  # A dedicated-group marker is valid only with the matching repository and scope.
+  # Include the canonical slot name so a corrupted repo/group field cannot fall back
+  # to the shared default group. Never inherit a shared group for marked slots.
+  if [[ "${SLOT,,}" == dotfiles-v2 || "${REPO,,}" == dotfiles-v2 || "$has_group" == true ]]; then
     [[ "$OWNER/$REPO" == ray-manaloto/dotfiles-v2 && "$SCOPE" == org ]] || die "dotfiles-v2 requires its dedicated organization group"
     GROUP_ID=$(jq -er --arg s "$SLOT" '.slots[$s].group_id | numbers | select(. == floor and . > 1)' "$CONF") || die "dotfiles-v2 requires --group-id for its dedicated group"
   elif [[ ",${LABELS,,}," == *,dotfiles-v2-gates-v1,* ]]; then
@@ -210,14 +214,16 @@ api() { # method path [json]
 check_dotfiles_group() {
   local path="/orgs/$OWNER/actions/runner-groups/$GROUP_ID" group repos
   group=$(api GET "$path") || die "cannot read the dedicated runner group"
-  jq -e --argjson id "$GROUP_ID" --arg workflow "$DOTFILES_WORKFLOW" '
-    .id == $id and .name == "dotfiles-v2-ci" and .default == false and
+  jq -s -e --argjson id "$GROUP_ID" --arg workflow "$DOTFILES_WORKFLOW" '
+    length == 1 and (.[0] | type == "object") and
+    (.[0] | .id == $id and .name == "dotfiles-v2-ci" and .default == false and
     .visibility == "selected" and .allows_public_repositories == true and
-    .restricted_to_workflows == true and .selected_workflows == [$workflow]
+    .restricted_to_workflows == true and .selected_workflows == [$workflow])
   ' <<<"$group" >/dev/null || die "dotfiles-v2 runner group or pinned workflow policy differs"
   repos=$(api GET "$path/repositories") || die "cannot read selected repositories"
-  jq -e '
-    .total_count == 1 and [.repositories[].id] == [1467938345]
+  jq -s -e '
+    length == 1 and (.[0] | type == "object") and
+    (.[0] | .total_count == 1 and (.repositories | type == "array") and [.repositories[].id] == [1467938345])
   ' <<<"$repos" >/dev/null || die "dotfiles-v2 must be the only selected repository"
 }
 
