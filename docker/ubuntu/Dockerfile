@@ -86,7 +86,9 @@ COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 COPY --from=mise /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=llvm-tarball /out/ /
 # The tarball keeps libc++/libc++abi/libunwind/libomp under lib/<triple>; register them like the apt packages did.
-RUN ldconfig
+RUN ldconfig \
+    && missing="$(for f in /usr/lib/llvm-23/bin/*; do [ -f "$f" ] && ldd "$f" 2>/dev/null | grep 'not found' | sed "s|^|$f: |"; done || true)" \
+    && if [ -n "$missing" ]; then echo "unresolved shared libraries in the LLVM tarball:" >&2; echo "$missing" >&2; exit 1; fi
 
 # Phase 1a-cpp (root): heavy C++26 apt toolchain layer, isolated from container dotfile/dir edits.
 COPY unix/home/.config/mise/config.container-cpp.toml \

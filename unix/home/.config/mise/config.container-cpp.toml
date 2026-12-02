@@ -38,7 +38,6 @@ mode = "0644"
 owner = "root"
 phase = "pre-packages"
 
-
 [bootstrap.packages]
 # Ubuntu 26.10 archive (`stonking`): keep explicit gcc-16/g++-16 and never install apt:gcc/apt:g++ (which pull GCC 15).
 "apt:binutils" = "2.47-6ubuntu1"

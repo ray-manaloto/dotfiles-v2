@@ -111,7 +111,9 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `LLVM_SHA256_ARM64` in
   [`docker/ubuntu/Dockerfile`](../docker/ubuntu/Dockerfile); the sha256 is the
   GitHub release asset digest). A release never disappears, so these pins do not
-  expire. To move to a new LLVM release, change the three `ARG`s together.
+  expire. Renovate opens a non-automerged PR when a new `23.x` release appears;
+  to land it, change the three `ARG`s together (the digests are on the release
+  asset page). A mismatched digest fails the image build.
 - Ubuntu archive pins are skipped (`enabled: false` for the `deb` datasource) because
   the Ubuntu 26.10 archive `InRelease` is SHA512-only and the `deb` datasource
   cannot validate it yet

@@ -30,7 +30,6 @@ mode = "0644"
 owner = "root"
 phase = "pre-packages"
 
-
 [bootstrap.hooks.pre-packages]
 run = """
 p="$(apt-config dump Acquire::http::Proxy | sed -n 's/^Acquire::http::Proxy "\\(.*\\)";$/\\1/p')"
