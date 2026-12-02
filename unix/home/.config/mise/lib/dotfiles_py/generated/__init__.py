@@ -233,6 +233,25 @@ from .lockstep_receipt_schema import (
     Targets,
 )
 from .mcp_policy_schema import Decision, Harness, Kind, McpPolicy, McpPolicyEntry
+from .offload_policy_schema import (
+    OffloadEncryption,
+    OffloadHost,
+    OffloadLimits,
+    OffloadMode,
+    OffloadPolicy,
+    OffloadRule,
+)
+from .offload_report_schema import (
+    OffloadActionStatus,
+    OffloadCommand,
+    OffloadErrorCode,
+    OffloadErrorEntry,
+    OffloadFileAction,
+    OffloadManifestRecord,
+    OffloadQuota,
+    OffloadQuotaLevel,
+    OffloadReportResponse,
+)
 from .openai_replay_schema import ReplaySpend
 from .pc_hub_schema import (
     AgentsViewOffloadOutcome,
@@ -504,6 +523,21 @@ __all__ = [
     "MiseSkillEntry",
     "MiseToolEntry",
     "Model",
+    "OffloadActionStatus",
+    "OffloadCommand",
+    "OffloadEncryption",
+    "OffloadErrorCode",
+    "OffloadErrorEntry",
+    "OffloadFileAction",
+    "OffloadHost",
+    "OffloadLimits",
+    "OffloadManifestRecord",
+    "OffloadMode",
+    "OffloadPolicy",
+    "OffloadQuota",
+    "OffloadQuotaLevel",
+    "OffloadReportResponse",
+    "OffloadRule",
     "OpenFinding",
     "PcHubCheckState",
     "PcHubErrorCode",

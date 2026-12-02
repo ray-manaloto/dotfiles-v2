@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+#MISE description="Plan or apply verified 3-stage cold-archive offload to Google Drive via rclone and age (dry-run by default)"
+#USAGE flag "--rule <id>" help="Filter to a single rule id from offload-policy.json"
+#USAGE flag "--apply" help="Encrypt (when age enabled), upload, verify checksums, and delete aged offload-rule files"
+#USAGE flag "--scheduled" help="Scheduled run: apply on Mac/pc fleet hosts only; skips non-fleet hosts, unprovisioned creds, or busy locks with exit 0"
+#USAGE flag "--json" help="Emit schema-validated OffloadReportResponse JSON"
+#USAGE flag "--policy <path>" help="Policy file (default: ~/.config/mise/assets/offload-policy.json)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+lib_dir="$(cd "${script_dir}/../../lib" && pwd -P)"
+repo_root="$(cd "${script_dir}/../../../../../.." && pwd -P)"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} && -x "${common_dir}/../.venv/bin/python" ]]; then
+		venv_py="$(cd "${common_dir}/.." && pwd -P)/.venv/bin/python"
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	if [[ ${usage_scheduled:-false} == "true" ]]; then
+		fleet_host=false
+		case "$(uname -s)" in
+		Darwin)
+			vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)"
+			if [[ ${vmm} == "0" ]]; then
+				fleet_host=true
+			fi
+			;;
+		Linux)
+			if [[ ! -e /.dockerenv && ! -e /run/.containerenv && -f "${HOME}/.config/dotfiles-v2/pc-env.sh" ]]; then
+				fleet_host=true
+			fi
+			;;
+		esac
+		if [[ ${fleet_host} != "true" ]]; then
+			echo "SKIP: offload:run --scheduled (not a Mac/pc offload host and no ${repo_root}/.venv)"
+			exit 0
+		fi
+	fi
+	echo "offload:run: missing ${repo_root}/.venv/bin/python; run 'mise deps uv' in the dotfiles-v2 checkout" >&2
+	exit 1
+fi
+
+args=(run)
+[[ -n ${usage_rule:-} ]] && args+=(--rule "${usage_rule}")
+[[ ${usage_apply:-false} == "true" ]] && args+=(--apply)
+[[ ${usage_scheduled:-false} == "true" ]] && args+=(--scheduled)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ -n ${usage_policy:-} ]] && args+=(--policy "${usage_policy}")
+
+fnox_cfg="${HOME}/.config/fnox/config.toml"
+if [[ -f "${HOME}/.config/dotfiles-v2/pc-env.sh" && -f "${HOME}/.config/fnox/config.pc.toml" ]]; then
+	fnox_cfg="${HOME}/.config/fnox/config.pc.toml"
+fi
+
+run_direct() {
+	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from offload.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
+}
+
+# Dry-run planning touches neither rclone nor Doppler secrets.
+if [[ ${usage_apply:-false} != "true" && ${usage_scheduled:-false} != "true" ]]; then
+	run_direct
+fi
+if [[ -n ${RCLONE_GDRIVE_CLIENT_ID:-} && -n ${RCLONE_GDRIVE_CLIENT_SECRET:-} && -n ${RCLONE_GDRIVE_TOKEN:-} ]]; then
+	run_direct
+fi
+if ! command -v fnox >/dev/null 2>&1; then
+	export DOTFILES_OFFLOAD_FNOX_ERROR="fnox unavailable on PATH"
+	run_direct
+fi
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "${tmp_dir:-}"' EXIT
+ran_marker="${tmp_dir}/ran"
+
+rc=0
+# shellcheck disable=SC2016 # positional args expand inside inner bash -c
+fnox --non-interactive -c "${fnox_cfg}" -P gdrive --no-defaults exec -- \
+	bash -c 'touch "$1" && shift && exec "$@"' _ "${ran_marker}" \
+	"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from offload.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}" || rc=$?
+if [[ -e ${ran_marker} ]]; then
+	exit "${rc}"
+fi
+export DOTFILES_OFFLOAD_FNOX_ERROR="fnox exited ${rc}"
+run_direct

@@ -55,3 +55,13 @@ inherits = ["doppler-auth"]
 PC_HUB_OTEL_INGEST_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_OTEL_INGEST_TOKEN", env = "exec" }
 PC_HUB_GRAFANA_ADMIN_PASSWORD = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_GRAFANA_ADMIN_PASSWORD", env = "exec" }
 PC_HUB_GRAFANA_VIEWER_PASSWORD = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_GRAFANA_VIEWER_PASSWORD", env = "exec" }
+
+# Strict Google Drive cold-offload profile (use with `-c ~/.config/fnox/config.pc.toml -P gdrive --no-defaults exec`).
+# Mirrors [profiles.hub-telemetry] so Doppler config `pc` batch resolution stays isolated (workaround for jdx/fnox#1277).
+[profiles.gdrive]
+inherits = ["doppler-auth"]
+
+[profiles.gdrive.secrets]
+RCLONE_GDRIVE_CLIENT_ID = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_ID", env = "exec", if_missing = "ignore" }
+RCLONE_GDRIVE_CLIENT_SECRET = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_CLIENT_SECRET", env = "exec", if_missing = "ignore" }
+RCLONE_GDRIVE_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "RCLONE_GDRIVE_TOKEN", env = "exec", if_missing = "ignore" }
