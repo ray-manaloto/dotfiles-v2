@@ -288,6 +288,23 @@ on_boot_sec = "30s"
 on_unit_active_sec = "10min"
 unit = "agents-secrets"
 
+# Daily disk reclaim with built-in prune tools, per the fleet registry (docs/fleet-registry.md). pc has
+# no pitchfork supervisor, so a systemd user timer runs it; `--scheduled` never removes volumes.
+[bootstrap.linux.systemd.units.host-reclaim]
+description = "Reclaim disk with built-in prune tools (host:reclaim --scheduled)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run host:reclaim --scheduled"
+working_directory = "~"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.host-reclaim-timer]
+description = "Run host:reclaim once a day"
+on_boot_sec = "30min"
+on_unit_active_sec = "1d"
+unit = "host-reclaim"
+
 [dotfiles]
 "~/.bashrc/dotfiles-v2" = { line = '[ -r "${HOME}/.config/dotfiles-v2/pc-env.sh" ] && . "${HOME}/.config/dotfiles-v2/pc-env.sh"', position = "prepend" }
 "~/.config/dotfiles-v2/pc-env.sh/mise-env" = { line = "export MISE_ENV=linux,pc" }

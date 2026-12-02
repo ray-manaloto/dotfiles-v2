@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/fleet_status.schema.json",
+  "title": "FleetStatusResponse",
+  "$ref": "#/$defs/FleetStatusResponse",
+  "$defs": {
+    "FleetErrorCode": {
+      "type": "string",
+      "description": "Closed domain error codes for fleet:status and host:reclaim.",
+      "enum": [
+        "ERR_UNKNOWN",
+        "ERR_INVALID_INPUT",
+        "ERR_REGISTRY_INVALID",
+        "ERR_COMMAND_FAILED",
+        "ERR_TIMEOUT",
+        "ERR_UNREACHABLE",
+        "ERR_DISK_PRESSURE"
+      ]
+    },
+    "FleetErrorEntry": {
+      "type": "object",
+      "description": "Typed fleet domain error entry.",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/FleetErrorCode"
+        },
+        "message": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "detail": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "default": null
+        }
+      }
+    },
+    "FleetDrift": {
+      "type": "string",
+      "description": "ok: declared and in the expected state. undeclared: present but not in the registry. stopped_undeclared: a stopped container nobody declared. missing: a persistent or protected workload that is absent.",
+      "enum": ["ok", "undeclared", "stopped_undeclared", "missing"]
+    },
+    "FleetDiskLevel": {
+      "type": "string",
+      "description": "Disk-pressure level against the registry thresholds.",
+      "enum": ["ok", "warn", "fail"]
+    },
+    "FleetDiskReading": {
+      "type": "object",
+      "description": "Usage of the data volume of one target.",
+      "additionalProperties": false,
+      "required": ["path", "total_bytes", "free_bytes", "used_percent", "level"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "free_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "used_percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "level": {
+          "$ref": "#/$defs/FleetDiskLevel"
+        }
+      }
+    },
+    "FleetReclaimable": {
+      "type": "object",
+      "description": "One `docker system df` row: what Docker itself reports as reclaimable.",
+      "additionalProperties": false,
+      "required": ["source", "size", "reclaimable"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reclaimable": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "FleetObservation": {
+      "type": "object",
+      "description": "One observed or declared workload and its drift verdict.",
+      "additionalProperties": false,
+      "required": ["kind", "name", "state", "drift"],
+      "properties": {
+        "kind": {
+          "$ref": "fleet_registry.schema.json#/$defs/FleetKind"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "description": "running, exited, stopped, present or absent."
+        },
+        "drift": {
+          "$ref": "#/$defs/FleetDrift"
+        },
+        "lifecycle": {
+          "anyOf": [
+            {
+              "$ref": "fleet_registry.schema.json#/$defs/FleetLifecycle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "FleetTargetReport": {
+      "type": "object",
+      "description": "Drift and disk state of one target.",
+      "additionalProperties": false,
+      "required": ["target", "reachable", "observations", "reclaimable"],
+      "properties": {
+        "target": {
+          "$ref": "fleet_registry.schema.json#/$defs/FleetHost"
+        },
+        "reachable": {
+          "type": "boolean"
+        },
+        "disk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FleetDiskReading"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FleetObservation"
+          }
+        },
+        "reclaimable": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FleetReclaimable"
+          }
+        }
+      }
+    },
+    "FleetStatusResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targets", "timestamp", "timestamp_unix_ns", "errors", "returns"],
+      "properties": {
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FleetTargetReport"
+          }
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FleetErrorEntry"
+          }
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "common/envelope.schema.json#/$defs/ReturnEntry"
+          }
+        }
+      }
+    }
+  }
+}

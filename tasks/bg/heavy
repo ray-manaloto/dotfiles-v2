@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+#MISE description="Run a long, heavy background job (compiler build) deprioritised so gates are not starved behind it"
+#USAGE arg "[cmd]..." var=#true double_dash="required" help="Command to run at background priority; put it after --"
+#
+# macOS: strict background QoS and nice 19 by default. Utility QoS is available during sustained foreground work.
+# Linux: scope with minimal CPU/IO weight and a 25% soft memory limit, else `ionice -c3` + nice 19.
+# `gate:slot` admits on pressure signals, not load average; load average counts this job's threads whatever its priority, so
+# deprioritising it is what keeps the host responsive for gates (docs/pr-shipping-protocol.md, "Shared gate slots").
+set -euo pipefail
+
+if [[ -z ${usage_cmd:-} ]]; then
+	echo "bg:heavy: no command given; use: mise run bg:heavy -- <cmd> [args...]" >&2
+	exit 64
+fi
+parsed=$(mktemp)
+trap 'rm -f "$parsed"' EXIT
+if ! python3 -I -B -c 'import os, shlex, sys; sys.stdout.write("\0".join(shlex.split(os.environ["usage_cmd"])) + "\0")' >"$parsed"; then
+	echo "bg:heavy: cannot parse the command: ${usage_cmd}" >&2
+	exit 64
+fi
+cmd=()
+while IFS= read -r -d "" word; do cmd+=("$word"); done <"$parsed"
+rm -f "$parsed"
+trap - EXIT
+if ((${#cmd[@]} == 0)); then
+	echo "bg:heavy: no command given after parsing" >&2
+	exit 64
+fi
+command -v "${cmd[0]}" >/dev/null || {
+	echo "bg:heavy: command not found: ${cmd[0]}" >&2
+	exit 127
+}
+
+case "$(uname -s)" in
+Darwin)
+	if [[ ${DOTFILES_BG_QOS:-background} == background ]]; then
+		exec taskpolicy -b nice -n 19 "${cmd[@]}"
+	fi
+	exec taskpolicy -c "${DOTFILES_BG_QOS}" nice -n 19 "${cmd[@]}"
+	;;
+*)
+	if command -v systemd-run >/dev/null && systemd-run --user --scope --quiet -p CPUWeight=1 -p IOWeight=1 -p MemoryHigh=25% true 2>/dev/null; then
+		exec systemd-run --user --scope --quiet -p CPUWeight=1 -p IOWeight=1 -p MemoryHigh=25% nice -n 19 "${cmd[@]}"
+	fi
+	if command -v ionice >/dev/null; then
+		exec ionice -c3 nice -n 19 "${cmd[@]}"
+	fi
+	exec nice -n 19 "${cmd[@]}"
+	;;
+esac
