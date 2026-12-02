@@ -73,16 +73,17 @@ _TOKEN_SHAPES = (
     ),
 )
 _SECRET_KEY = re.compile(
-    r"(token|secret([_-]?(access[_-]?)?key)?|pass(w(or)?d)?|(api|access)[_-]?key"
+    r"(token|secret([_-]?(access[_-]?)?key)?|passw(or)?d|(^|[_-])pass|(api|access)[_-]?key"
     r"|authorization|credentials?|private[_-]?key)s?([_-]?(value|\d+))?$",
     re.I,
 )
 # Keys that name an env var or a helper command rather than hold the credential.
 _SECRET_KEY_SAFE = re.compile(
-    r"(env|env_var|var|helper|file|path|budget|url|cmd|command)s?$", re.I
+    r"(env|env_var|var|helper|file|path|budget|url|cmd|command|(max|num)_?tokens)s?$",
+    re.I,
 )
 _ENV_REF = re.compile(
-    r"\$\{?[A-Za-z_]|\$\(|^\{env:|^env:|^fnox-placeholder|^<.*>$|^\*+$"
+    r"\$\{?[A-Za-z_]|\$\(|\{(env|file):|^env:|^fnox-placeholder|^<.*>$|^\*+$"
 )
 
 
@@ -394,14 +395,14 @@ def check_claude_settings(
         if expect(out, rel, allow, list, "permissions.allow") and allow:
             baseline = common.get("permissions", {})
             gated = set(baseline.get("ask", [])) | set(baseline.get("deny", []))
-            gated_norm = {_norm_rule(g) for g in gated if isinstance(g, str)}
+            gated_raw = {g for g in gated if isinstance(g, str)}
             for rule in allow:
                 if isinstance(rule, str) and (
                     rule in {"*", "Bash", "Bash(*)", "Bash(**)"}
                     or any(
                         fnmatch.fnmatchcase(g, _norm_rule(rule))
                         or fnmatch.fnmatchcase(_norm_rule(rule), g)
-                        for g in gated_norm
+                        for g in gated_raw
                     )
                 ):
                     out.add(

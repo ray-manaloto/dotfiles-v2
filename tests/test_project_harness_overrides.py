@@ -489,3 +489,35 @@ def test_narrow_allow_under_a_gated_glob_fails(tmp_path: Path) -> None:
         tmp_path, {".claude/settings.json": {"permissions": {"allow": [rule]}}}
     )
     assert _has(_run(root), "safety", "loosens")
+
+
+def test_ordinary_push_allow_and_env_substitution_are_not_findings(
+    tmp_path: Path,
+) -> None:
+    root = _project(
+        tmp_path,
+        {
+            ".claude/settings.json": {
+                "permissions": {
+                    "allow": ["Bash(git push -u origin HEAD)", "Bash(ls *)"]
+                }
+            },
+            "opencode.json": {
+                "provider": {
+                    "x": {
+                        "options": {
+                            "headers": {"Authorization": "Bearer {env:MY_TOKEN}"}
+                        }
+                    }
+                }
+            },
+            ".mcp.json": {
+                "mcpServers": {
+                    "openwiki": {
+                        "env": {"BYPASS": "some-host.local", "MAX_TOKENS": "123456789"}
+                    }
+                }
+            },
+        },
+    )
+    assert _run(root) == []
