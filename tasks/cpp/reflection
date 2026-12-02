@@ -51,7 +51,10 @@ int main() {
   std::cout << [: reflected :] << '\n';
 }
 CPP
-actual="$("${dir}/reflection")"
+if ! actual="$("${dir}/reflection")"; then
+	echo "clang-p2996@${version}: the compiled reflection program failed" >&2
+	exit 1
+fi
 if [[ ${actual} != 42 ]]; then
 	echo "clang-p2996@${version}: reflection returned '${actual}', expected 42" >&2
 	exit 1

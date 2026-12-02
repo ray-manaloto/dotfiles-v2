@@ -15,7 +15,7 @@ TOOL = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
 PIN = "21.20261103.0"
 
 
-def _write_compiler(prefix: Path, result: int) -> None:
+def _write_compiler(prefix: Path, result: int, exit_status: int = 0) -> None:
     compiler = prefix / ".mise-bins" / "clang++"
     compiler.parent.mkdir(parents=True)
     compiler.write_text(
@@ -32,7 +32,9 @@ def _write_compiler(prefix: Path, result: int) -> None:
     )
     compiler.chmod(0o755)
     binary = compiler.parent / "reflection-binary"
-    binary.write_text(f"#!/bin/sh\necho {result}\n", encoding="utf-8")
+    binary.write_text(
+        f"#!/bin/sh\necho {result}\nexit {exit_status}\n", encoding="utf-8"
+    )
     binary.chmod(0o755)
 
 
@@ -171,3 +173,17 @@ def test_reflection_supports_xdg_config_home_profile(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == f"clang-p2996@{PIN}: reflection returned 42\n"
+
+
+def test_reflection_reports_a_failing_program(tmp_path: Path) -> None:
+    env, _ = _mise_fixture(tmp_path)
+    home = Path(env["HOME"])
+    exact = tmp_path / "native-exact"
+    _write_compiler(exact, 42, exit_status=3)
+    _link(env, home, exact, PIN)
+
+    result = _run_probe(env, home)
+
+    assert result.returncode == 1
+    assert f"clang-p2996@{PIN}: the compiled reflection program failed" in result.stderr
+    assert "reflection returned" not in result.stdout
