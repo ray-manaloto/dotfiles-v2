@@ -114,3 +114,74 @@ def test_cli_exit_code_follows_drift(tmp_path: Path) -> None:
         check=False,
     )
     assert bad.returncode == 1 and "cannot read inputs" in bad.stdout
+
+
+def test_unversioned_host_does_not_match_a_versioned_target() -> None:
+    """An unversioned host only matches an unversioned target."""
+    host: list[tuple[str, str | None]] = [("egm", None), ("macos-only", "1")]
+    assert _drift(_fleet(host=host)) == [
+        "agy plugin egm on vm: 0.2.0 != host unversioned",
+        "agy plugin egm on ctr-mac: 0.2.0 != host unversioned",
+        "agy plugin egm on ctr-pc: 0.2.0 != host unversioned",
+        "agy plugin egm on pc-host: 0.2.0 != host unversioned",
+    ]
+    same = [("egm", None)]
+    assert (
+        _drift(
+            _fleet(
+                host=host,
+                vm=[("egm", None), ("macos-only", "1")],
+                mac=same,
+                pc=same,
+                **{"pc-host": same},
+            )
+        )
+        == []
+    )
+
+
+def test_manifest_and_library_load_from_the_selected_root(tmp_path: Path) -> None:
+    inv = tmp_path / "inv.json"
+    inv.write_text(json.dumps({"inventories": [_inv("host", [])]}), encoding="utf-8")
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(SCRIPT),
+            "--root",
+            str(tmp_path),
+            "--inventory-file",
+            str(inv),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 1 and "cannot read inputs" in done.stdout
+
+
+def test_malformed_inventory_entries_are_input_errors(tmp_path: Path) -> None:
+    inv = tmp_path / "inv.json"
+    inv.write_text(
+        json.dumps(
+            {"inventories": [{"target": "host", "reachable": True, "harnesses": []}]}
+        ),
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(SCRIPT),
+            "--root",
+            str(ROOT),
+            "--inventory-file",
+            str(inv),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 1 and "cannot read inputs" in done.stdout

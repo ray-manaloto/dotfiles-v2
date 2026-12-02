@@ -20,6 +20,8 @@ from dotfiles_py.generated import LockstepReceipt
 
 REPO = Path(__file__).resolve().parents[1]
 LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
+REAL_LIB = REPO / "unix/home/.config/mise/lib/reviewer_plugins.py"
+REAL_MANIFEST = REPO / "unix/home/.config/mise/assets/reviewer-plugins.json"
 
 # Prints an in-parity env:inventory: every manifest-declared plugin on all four targets.
 PARITY_OK = """
@@ -131,9 +133,14 @@ class Env:
         plugins = self.root / "unix/home/.config/mise/lib/reviewer_plugins.py"
         plugins.parent.mkdir(parents=True)
         plugins.write_text(
-            "import os, pathlib\npathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n",
+            "import os, pathlib\npathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n"
+            "if __name__ != '__main__':  # plugin parity loads the real helpers from --root\n"
+            f"    exec(compile(open({str(REAL_LIB)!r}).read(), {str(REAL_LIB)!r}, 'exec'))\n",
             encoding="utf-8",
         )
+        manifest = self.root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(REAL_MANIFEST.read_text(encoding="utf-8"), encoding="utf-8")
         (self.root / "docker/ubuntu").mkdir(parents=True)
         self.set_pin("2026.12.0")
         self.env = {

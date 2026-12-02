@@ -35,9 +35,6 @@ LABELS = {
 }
 
 
-REPO = Path(__file__).resolve().parents[2]  # the checkout this script runs from
-
-
 def load_lib(root: Path):
     path = root / "unix/home/.config/mise/lib/reviewer_plugins.py"
     spec = importlib.util.spec_from_file_location("reviewer_plugins_parity", path)
@@ -95,8 +92,10 @@ def drift(manifest: dict, lib, inventories: list[dict]) -> list[str]:
                     lines.append(f"{label}: missing or disabled")
                 elif target != "host" and pid in host_have:
                     want, got = host_have[pid], have[pid]
-                    if want is not None and got != want:
-                        lines.append(f"{label}: {got or 'unversioned'} != host {want}")
+                    if got != want:  # None only matches None
+                        lines.append(
+                            f"{label}: {got or 'unversioned'} != host {want or 'unversioned'}"
+                        )
     return lines
 
 
@@ -129,15 +128,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
     try:
-        lib = load_lib(REPO)
+        lib = load_lib(args.root)
         manifest = lib.load_manifest(
-            REPO / "unix/home/.config/mise/assets/reviewer-plugins.json"
+            args.root / "unix/home/.config/mise/assets/reviewer-plugins.json"
         )
         inventories = (
             json.loads(args.inventory_file.read_text(encoding="utf-8"))["inventories"]
             if args.inventory_file
             else collect(args.root)
         )
+        lines = drift(manifest, lib, inventories)
     except (
         OSError,
         ValueError,
@@ -149,7 +149,6 @@ def main(argv: list[str] | None = None) -> int:
     ) as exc:
         sys.stdout.write(f"plugin parity: cannot read inputs: {exc}\n")
         return 1
-    lines = drift(manifest, lib, inventories)
     sys.stdout.write("\n".join(lines) + "\n" if lines else "plugin parity: ok\n")
     return 1 if lines else 0
 

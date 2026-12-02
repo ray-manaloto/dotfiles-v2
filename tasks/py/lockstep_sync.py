@@ -620,7 +620,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                 timeout=PARITY_TIMEOUT_S,
                 check=False,
             )
-            parity_out, parity_rc = parity.stdout, parity.returncode
+            parity_out = parity.stdout + (
+                f"\n--- stderr ---\n{parity.stderr}" if parity.stderr.strip() else ""
+            )
+            parity_rc = parity.returncode
         except subprocess.TimeoutExpired:
             parity_out, parity_rc = (
                 f"plugin parity timed out after {PARITY_TIMEOUT_S}s\n",
@@ -628,9 +631,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             )
         (run_dir / "plugin-parity.log").write_text(parity_out, encoding="utf-8")
         if parity_rc != 0:
-            parity_error = "plugin parity drift: " + "; ".join(
-                parity_out.strip().splitlines()[:8]
-            )
+            detail = parity_out.strip().splitlines()[:8] or [f"parity rc={parity_rc}"]
+            parity_error = "plugin parity drift: " + "; ".join(detail)
     receipt = make_receipt(
         run_id,
         sha,
