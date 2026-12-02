@@ -1,0 +1,99 @@
+"""The env doctor keeps reflection failures advisory and actionable."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+DOCTOR = REPO / "tasks" / "env" / "doctor"
+
+
+def _doctor_function(tmp_path: Path, *, helper: str | None = None) -> Path:
+    source = DOCTOR.read_text(encoding="utf-8")
+    start = source.index("reflection_row() {")
+    end = source.index("\n}\n", start) + 3
+    function = source[start:end]
+    env_dir = tmp_path / "tasks" / "env"
+    cpp_dir = tmp_path / "tasks" / "cpp"
+    env_dir.mkdir(parents=True)
+    cpp_dir.mkdir(parents=True)
+    script = env_dir / "doctor"
+    script.write_text(
+        "#!/bin/bash\nset -euo pipefail\n"
+        'pass_row() { printf \'PASS  %s  %s\\n\' "$1" "$2"; }\n'
+        + function
+        + "\nreflection_row mac-host bash -c\nprintf 'FOLLOWUP-CHECK-RAN\\n'\n",
+        encoding="utf-8",
+    )
+    if helper is not None:
+        (cpp_dir / "reflection").write_text(helper, encoding="utf-8")
+    return script
+
+
+def _run(script: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(script)], capture_output=True, text=True, check=True, timeout=15
+    )
+
+
+def test_unreadable_reflection_helper_warns_and_continues(tmp_path: Path) -> None:
+    script = _doctor_function(tmp_path)
+
+    result = _run(script)
+
+    assert result.returncode == 0
+    assert "WARN  mac-host" in result.stdout
+    assert "cannot read" in result.stdout
+    assert "tasks/env/../cpp/reflection" in result.stdout
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("helper", "expected"),
+    [
+        ("exit 124", "timed out (exit status 124): no diagnostic"),
+        (
+            "exit 137",
+            "exited with status 137 (possible SIGKILL): no diagnostic",
+        ),
+        ("printf 'compiler error'; exit 7", "exited with status 7: compiler error"),
+        ("exit 0", "returned an unexpected result (exit status 0): no diagnostic"),
+    ],
+)
+def test_probe_failure_keeps_status_and_output(
+    tmp_path: Path, helper: str, expected: str
+) -> None:
+    script = _doctor_function(tmp_path, helper=helper)
+
+    result = _run(script)
+
+    assert result.returncode == 0
+    assert expected in result.stdout
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+def test_target_hard_stops_precede_the_client_deadline() -> None:
+    source = DOCTOR.read_text(encoding="utf-8")
+    assert 'timeout -k 5 65 "$@"' in source
+    calls = [
+        line
+        for line in source.splitlines()
+        if line.lstrip().startswith("reflection_row ")
+    ]
+    assert len(calls) == 3  # Shared container path, VM, and Mac host.
+    assert all("timeout -k 5 55 " in line for line in calls)
+
+
+def test_reflection_success_remains_a_pass_row(tmp_path: Path) -> None:
+    script = _doctor_function(
+        tmp_path, helper="printf 'clang-p2996@21: reflection returned 42\\n'\n"
+    )
+
+    result = _run(script)
+
+    assert result.returncode == 0
+    assert "PASS  mac-host  clang-p2996@21: reflection returned 42" in result.stdout
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout

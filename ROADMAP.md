@@ -262,3 +262,43 @@
   - [ ] Serial merge lane: `#304`, `#305`, `#314`, `gh-watch-run`,
     `pin-parity`, `mise-lock-drift`, `apt-snapshot` (needs the owner's
     `apt-bump` environment setup), `#318`, `#315`, `agentsview-0491`.
+- [ ] **Backlog (2026-12-01 lead tracker: Codex takeover ship queue):** Codex
+  ran out of weekly quota (resets Fri 2026-12-04 11:07 CST), and Claude agents
+  took over its branches. Ship in dependency order; each step frees the next.
+  - [ ] `herdr-check-load-flake` (PR `#399`): `gh-scopes` accepts `admin:org`,
+    and the herdr checker timeout under load becomes inconclusive. It unblocks
+    every push.
+  - [ ] `gate-slot-tuning`: release the gate lane before the CI wait (a
+    `#318` ship held a lane for 75 minutes).
+  - [ ] C++ path, 3 lanes in parallel: `p2996-build-deps`,
+    `toolchains-mise-pin`, `docker-perms-cuda`, `hk-215-bump`.
+  - [ ] `review-router`: quota-routed review (`review:auto`: Codex, then agy,
+    then Claude `/code-review:code-review`) and a review-quota mod.
+  - [ ] `pr-workflow-endstate` (D32 Codex receipt, D34 merge queue): land
+    only after its guard accepts `review-router` receipts, or every PR blocks
+    until the Codex reset.
+  - [ ] `simplify-checks` (3 stacked layers), `push-delete-guard`,
+    `fleet-registry` and the herdr disk tab.
+  - [ ] Orphans: `pr-premerge-main-guard`, `mise-lock-plan-doctor`,
+    `pin-parity` (run `mise deps uv` after land), `pitchfork-status-probe`,
+    `env-doctor-leaves`, `pc-fnox-default-profile`, `agentsview-0491`
+    (land needs the owner after the pc embedding run), `#305`, `#315`.
+  - [ ] Open review findings: `#318` (9 medium), `#398` (7 high).
+  - [ ] `sec-runner`: self-hosted runner isolation; live rollout needs owner
+    steps (runner group, slot resize, canary).
+  - [ ] Pre-push doctor deadlock: the global pre-push hook runs main's doctor
+    checks, so a broken check on main blocks the PR that fixes it (`#399`).
+    Run the branch's own version of a check the branch changes (owner
+    decision first).
+  - [ ] `pr:ship` shows only the first line of a failed push; name the failing
+    hk step.
+  - [ ] Codex re-review backfill after the reset for PRs merged on Stage 1
+    review only.
+  - [ ] Lift the lockstep sync hold after the wave (pc stays held while the
+    AgentsView embedding runs).
+  - [ ] Resume the paused Mac compiler build; clean up leaked Mac helper
+    processes (fleet session).
+  - [ ] Delete the toolchain build volumes on pc after the toolchain archives
+    publish (fleet registry now marks them persistent).
+  - [ ] `vm-disk`: the `dotfiles-v2-macos` Tart VM disk is 82% full.
+  - [ ] Owner decision: delete the superseded `review-pipeline-drift` branch.
