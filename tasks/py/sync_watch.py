@@ -108,7 +108,10 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.stdout.write("sync:watch: another check is running; nothing to do\n")
-        return 0
+        return (
+            1 if mode == "force" else 0
+        )  # an on-demand request must not report success unserved
+    event = None
     try:
         sha = remote_sha(root, ref)
         state_path = edir / "sync-watch.json"
@@ -123,7 +126,6 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
         )
         if dry_run:
             return 0
-        event = None
         if (
             emit_event
         ):  # the event is a side channel: a log failure must never stop the sync
@@ -162,13 +164,15 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
             if rc == 0:
                 state["triggered_sha"] = sha
                 write_state(state_path, state)
-        if (
-            event is not None
-        ):  # subscribers run after the sync is started, bounded and detached from our pipes
-            event_source.run_hooks(event)
-        return rc
     finally:
-        os.close(lock)
+        os.close(
+            lock
+        )  # release before hooks so slow subscribers never block the next check
+    if (
+        event is not None
+    ):  # subscribers run after the sync is started, bounded and detached from our pipes
+        event_source.run_hooks(event)
+    return rc
 
 
 def main(argv: list[str] | None = None) -> int:
