@@ -23,6 +23,8 @@ fail_row() {
 
 # Advisory until the signed clang-p2996 release is available on all three platforms.
 # Pass this checkout's strict probe to the target shell as a single argument.
+# Target timeout is 55s plus 5s to SIGKILL. Keep transport at 65s plus 5s so the
+# target deadline expires first and an unresponsive local client is also bounded.
 reflection_row() {
 	local label="$1" probe_path probe out result probe_status reason
 	shift
@@ -31,7 +33,7 @@ reflection_row() {
 		printf 'WARN  %-6s  clang-p2996 reflection probe unavailable: cannot read %s\n' "${label}" "${probe_path}"
 		return 0
 	fi
-	if out="$(timeout 65 "$@" "${probe}" </dev/null 2>&1)"; then
+	if out="$(timeout -k 5 65 "$@" "${probe}" </dev/null 2>&1)"; then
 		result="${out##*$'\n'}"
 		if [[ ${result} == clang-p2996@*': reflection returned 42' ]]; then
 			pass_row "${label}" "${result}"
@@ -44,6 +46,7 @@ reflection_row() {
 	out="${out//$'\n'/; }"
 	case "${probe_status}" in
 	124) reason="timed out (exit status 124)" ;;
+	137) reason="exited with status 137 (possible SIGKILL)" ;;
 	0) reason="returned an unexpected result (exit status 0)" ;;
 	*) reason="exited with status ${probe_status}" ;;
 	esac
@@ -255,7 +258,7 @@ check_container() {
 		fail_row "${label}" "arch=${arch} (expected ${want_arch})"
 		return
 	fi
-	reflection_row "${label}" "${dcmd[@]}" exec -e container=docker "${name}" timeout 55 bash -c
+	reflection_row "${label}" "${dcmd[@]}" exec -e container=docker "${name}" timeout -k 5 55 bash -c
 
 	ts_bin="$("${dcmd[@]}" exec "${name}" which tailscale 2>/dev/null || true)"
 	tsd_bin="$("${dcmd[@]}" exec "${name}" which tailscaled 2>/dev/null || true)"
@@ -488,7 +491,7 @@ check_vm() {
 	path_rows "vm" "$(tart exec "${vm_name}" /bin/bash -lc "${path_probe}" 2>/dev/null </dev/null || true)"
 	# The login shell supplies the guest PATH for timeout and mise.
 	# shellcheck disable=SC2016 # $1 is the probe argument in the guest shell.
-	reflection_row vm tart exec "${vm_name}" /bin/bash -lc 'exec timeout 55 /bin/bash -c "$1"' bash
+	reflection_row vm tart exec "${vm_name}" /bin/bash -lc 'exec timeout -k 5 55 /bin/bash -c "$1"' bash
 
 	if ! out="$(
 		tart exec -i "${vm_name}" env SMOKE="${smoke}" SKIP_CLAUDE="${skip_claude}" SKIP_OPENCODE="${skip_opencode}" SKIP_ZCODE="${skip_zcode}" ZCODE_SMOKE_MODEL="${ZCODE_SMOKE_MODEL:-}" /bin/bash -euo pipefail <<'GUEST'
@@ -663,7 +666,7 @@ check_mac_host() {
 		return
 	fi
 	local co have
-	reflection_row mac-host timeout 55 bash -c
+	reflection_row mac-host timeout -k 5 55 bash -c
 	co="$(main_checkout)"
 	# Each git call is checked: a failed `git status` must not read as "0 changes".
 	have="$(b="$(git -C "${co}" rev-parse --abbrev-ref HEAD 2>/dev/null)" &&

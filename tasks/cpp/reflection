@@ -5,14 +5,31 @@ set -euo pipefail
 tool="packslip:github.com/ray-manaloto/toolchains/clang-p2996"
 # Resolve the opt-in pin offline. A different clang++ on PATH cannot satisfy this check.
 export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_OFFLINE=1
+mise_config_dir="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/mise}"
+managed_config="${mise_config_dir}/config.clang-p2996.toml"
 config=(mise -C "${HOME}" -E clang-p2996)
-version="$("${config[@]}" tool --requested "${tool}")"
-if [[ -z ${version} || ${version} == '[none]' ]]; then
-	echo "clang-p2996: the opt-in environment has no configured pin on this platform" >&2
+if ! version="$("${config[@]}" config get --file "${managed_config}" 'tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996".version')"; then
+	echo "clang-p2996: cannot read the managed pin from ${managed_config}" >&2
 	exit 1
 fi
-if ! prefix="$("${config[@]}" where "${tool}@${version}")"; then
-	echo "clang-p2996@${version}: pinned toolchain unavailable" >&2
+if [[ -z ${version} || ${version} == '[none]' ]]; then
+	echo "clang-p2996: the managed opt-in environment has no configured pin on this platform" >&2
+	exit 1
+fi
+
+# `mise where tool@version` accepts prefixes. Select the exact installed row
+# instead; its install_path also supports draft artifacts registered by `mise link`.
+if ! installed="$("${config[@]}" ls --installed --json "${tool}")"; then
+	echo "clang-p2996@${version}: cannot read installed-version metadata" >&2
+	exit 1
+fi
+prefix="$(jq -r --arg pin "${version}" '
+  [.[] | select(.version == $pin and .installed == true) | .install_path]
+  | if length == 1 then .[0] else empty end
+' <<<"${installed}")"
+if [[ -z ${prefix} ]]; then
+	versions="$(jq -r '[.[] | .version + (if .installed then "" else " (missing)" end)] | join(" ")' <<<"${installed}")"
+	echo "clang-p2996@${version}: exact pinned installation unavailable (installed: ${versions:-none})" >&2
 	exit 1
 fi
 cxx="${prefix}/.mise-bins/clang++"

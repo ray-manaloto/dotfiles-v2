@@ -55,6 +55,10 @@ def test_unreadable_reflection_helper_warns_and_continues(tmp_path: Path) -> Non
     ("helper", "expected"),
     [
         ("exit 124", "timed out (exit status 124): no diagnostic"),
+        (
+            "exit 137",
+            "exited with status 137 (possible SIGKILL): no diagnostic",
+        ),
         ("printf 'compiler error'; exit 7", "exited with status 7: compiler error"),
         ("exit 0", "returned an unexpected result (exit status 0): no diagnostic"),
     ],
@@ -69,6 +73,18 @@ def test_probe_failure_keeps_status_and_output(
     assert result.returncode == 0
     assert expected in result.stdout
     assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+def test_target_hard_stops_precede_the_client_deadline() -> None:
+    source = DOCTOR.read_text(encoding="utf-8")
+    assert 'timeout -k 5 65 "$@"' in source
+    calls = [
+        line
+        for line in source.splitlines()
+        if line.lstrip().startswith("reflection_row ")
+    ]
+    assert len(calls) == 3  # Shared container path, VM, and Mac host.
+    assert all("timeout -k 5 55 " in line for line in calls)
 
 
 def test_reflection_success_remains_a_pass_row(tmp_path: Path) -> None:
