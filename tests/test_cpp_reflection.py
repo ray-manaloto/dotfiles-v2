@@ -57,7 +57,7 @@ def _mise_fixture(
         f'[tools."{TOOL}"]\nversion = "{PIN}"\n', encoding="utf-8"
     )
     # This project config outranks the global config. The probe must still
-    # read the managed profile's literal pin and use its exact installed row.
+    # read the global config's literal pin and use its exact installed row.
     (home / "mise.toml").write_text(
         f'[tools."{TOOL}"]\nversion = "{PIN}.1"\n', encoding="utf-8"
     )
