@@ -979,7 +979,7 @@
       "status": "ported",
       "location": ".github/workflows/ci.yml",
       "slug": "build-cache-parity",
-      "notes": "Image Build caches architecture-specific apt archives, finished mise CAS blobs with their indexes, and uv archive-v0 payloads alongside its existing BuildKit layer cache. Empty mise/uv payloads are excluded from the cache path; mise indexes are removed when no finished blob remains.",
+      "notes": "Image Build caches architecture-specific apt archives, finished mise CAS blobs with their indexes, and uv archive-v0 payloads with .http/.rev wheel records alongside its existing BuildKit layer cache. Empty or incomplete mise/uv payloads are excluded from cache archives; key v4 invalidates prior payload and budget policy revisions.",
       "verified": "2026-12-02"
     }
   ]

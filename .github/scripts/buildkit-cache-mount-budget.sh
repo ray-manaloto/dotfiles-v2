@@ -19,7 +19,8 @@ mise)
 	;;
 uv)
 	directory="$root/home/dev/.cache/uv"
-	find_args=(-type f -path "$directory/archive-v0/*")
+	find_args=(-type f \( -path "$directory/archive-v0/*"
+		-or \( -path "$directory/wheels-v*/*" \( -name '*.http' -o -name '*.rev' \) \) \))
 	;;
 *)
 	printf 'unknown cache store: %s\n' "$store" >&2
@@ -64,10 +65,20 @@ fi
 
 if [[ $store == mise ]]; then
 	# Indexes do not identify reusable downloads without their content blobs.
-	# Remove stale indexes so an empty CAS cannot become a permanent cache hit.
+	# Discard unfinished staging files: only 64-character BLAKE3 names are blobs.
+	find "$directory/blobs" -maxdepth 1 -regextype posix-extended -type f ! -regex '.*/[0-9a-f]{64}' -delete
 	mkdir -p "$directory/blobs" "$directory/pins" "$directory/urls"
-	if ! find "$directory/blobs" -type f -print -quit | grep -q .; then
+	if ! find "$directory/blobs" -maxdepth 1 -regextype posix-extended -type f -regex '.*/[0-9a-f]{64}' -print -quit | grep -q .; then
 		find "$directory/pins" "$directory/urls" -mindepth 1 -type f -delete
+	fi
+elif [[ $store == uv ]]; then
+	mkdir -p "$directory/archive-v0"
+	# uv needs both an archive payload and a .http/.rev wheel record to reuse a download.
+	# Remove both sides when either is absent so an incomplete exact hit cannot persist.
+	if ! find "$directory/archive-v0" -type f -print -quit | grep -q . ||
+		! find "$directory" -type f -path "$directory/wheels-v*/*" \( -name '*.http' -o -name '*.rev' \) -print -quit | grep -q .; then
+		find "$directory/archive-v0" -mindepth 1 -delete
+		find "$directory" -mindepth 1 -maxdepth 1 -type d -name 'wheels-v*' -exec find {} -mindepth 1 -delete \;
 	fi
 fi
 

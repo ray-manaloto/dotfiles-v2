@@ -39,19 +39,23 @@ def test_buildkit_cache_budget_script_edit_builds_image():
 
 
 def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits():
-    assert "buildkit-cache-mount/mise-downloads/downloads-cas/blobs/**/*" in WORKFLOW
-    assert (
-        "buildkit-cache-mount/mise-downloads/downloads-cas/pins/**/*.json" in WORKFLOW
-    )
+    assert "buildkit-cache-mount/mise-downloads/downloads-cas/blobs/*" in WORKFLOW
+    assert "buildkit-cache-mount/mise-downloads/downloads-cas/pins/*/*.json" in WORKFLOW
     assert "buildkit-cache-mount/mise-downloads/downloads-cas/urls/*.json" in WORKFLOW
     assert "buildkit-cache-mount/uv-cache/archive-v0/**/*" in WORKFLOW
+    assert "buildkit-cache-mount/uv-cache/wheels-v*/**/*.http" in WORKFLOW
+    assert "buildkit-cache-mount/uv-cache/wheels-v*/**/*.rev" in WORKFLOW
 
     skip_line = next(
         line.strip() for line in WORKFLOW.splitlines() if "skip-extraction:" in line
     )
-    assert "github.event_name != 'push' || github.ref != 'refs/heads/main'" in skip_line
-    for cache_id in ("cache-apt", "cache-apt-llvm", "cache-mise", "cache-uv"):
-        assert f"steps.{cache_id}-readonly.outputs.cache-hit == 'true'" in skip_line
+    assert skip_line == (
+        "skip-extraction: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || "
+        "((steps.cache-apt.outputs.cache-hit == 'true' || steps.cache-apt-readonly.outputs.cache-hit == 'true') && "
+        "(steps.cache-apt-llvm.outputs.cache-hit == 'true' || steps.cache-apt-llvm-readonly.outputs.cache-hit == 'true') && "
+        "(steps.cache-mise.outputs.cache-hit == 'true' || steps.cache-mise-readonly.outputs.cache-hit == 'true') && "
+        "(steps.cache-uv.outputs.cache-hit == 'true' || steps.cache-uv-readonly.outputs.cache-hit == 'true')) }}"
+    )
 
     lines = WORKFLOW.splitlines()
     budget_index = next(
@@ -68,6 +72,8 @@ def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits()
 
 def test_cache_writes_are_limited_to_main_pushes():
     cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+    assert WORKFLOW.count("key: buildkit-cache-v4-") == 8
+    assert "buildkit-cache-v3-" not in WORKFLOW
     assert WORKFLOW.count(f"uses: actions/cache@{cache_sha}") == 4
     assert WORKFLOW.count(f"uses: actions/cache/restore@{cache_sha}") == 4
     assert (
@@ -77,7 +83,13 @@ def test_cache_writes_are_limited_to_main_pushes():
         == 4
     )
     assert "cache-from: type=gha,scope=${{ matrix.scope }}" in WORKFLOW
-    assert "format('type=gha,mode=max,scope={0}', matrix.scope)" in WORKFLOW
+    cache_to = next(
+        line.strip() for line in WORKFLOW.splitlines() if "cache-to:" in line
+    )
+    assert cache_to == (
+        "cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+        "format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"
+    )
     assert "merge_group:\n    types:\n      - checks_requested" in WORKFLOW
 
 
