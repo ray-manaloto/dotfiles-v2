@@ -44,6 +44,7 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
         "unix/home/.config/mise/config.container.toml",
         "unix/home/.config/mise/config.ubuntu-cache.toml",
         "docker/ubuntu/Dockerfile",
+        "docker/ubuntu/seccomp.json",
         "tasks/container/up",
     ):
         dst = tmp_path / rel
@@ -89,6 +90,12 @@ def test_check_cpp26_core_passes_on_repo() -> None:
             "--cap-add PERFMON",
             "--privileged",
             "must never use --privileged",
+        ),
+        (
+            "docker/ubuntu/seccomp.json",
+            '"value": 262144',
+            '"value": 262145',
+            "review changes to the pinned debugger seccomp profile",
         ),
         (
             "unix/home/.config/mise/config.container.toml",
@@ -164,16 +171,226 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
 def test_container_up_flags_and_recreate_without_privileged() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
     assert "--privileged" not in up_txt
+    assert up_txt.count("--ipc private") == 3
+    assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 3
     for needle in (
-        "--security-opt seccomp=unconfined",
         "--cap-add SYS_PTRACE",
         "--cap-add PERFMON",
         '-v "${name}-build:/build"',
         "have_build_volume",
-        "have_sec_opts",
-        "have_caps",
+        "runtime_matches",
     ):
         assert needle in up_txt, f"missing {needle!r} in tasks/container/up"
+
+
+@pytest.mark.parametrize(
+    ("existing", "flags", "cuda"),
+    [
+        ("", {}, False),
+        ("true", {}, True),
+        ("false", {}, False),
+        ("empty", {}, False),
+        ("", {"usage_cuda": "true"}, True),
+        ("true", {"usage_no_cuda": "true"}, False),
+    ],
+)
+def test_pc_build_preserves_cuda_selection(
+    tmp_path: Path, existing: str, flags: dict[str, str], cuda: bool
+) -> None:
+    # Stop at the build boundary, before any container or image is changed.
+    docker = tmp_path / "docker"
+    docker.write_text(
+        """#!/bin/sh
+printf '%s\\n' "$*" >>"$DOCKER_LOG"
+case "$1 $2" in
+  'container ls') if [ -n "$SELECTED_CONTAINER" ]; then printf 'abc123\\n'; fi ;;
+  'container inspect')
+    case "$*" in
+      *'{{.Id}}'*) printf 'abc123\\n' ;;
+      *io.dotfiles-v2.cuda*) [ "$SELECTED_CONTAINER" = empty ] || printf '%s\\n' "$SELECTED_CONTAINER" ;;
+      *State.Running*) printf 'true\\n' ;;
+    esac ;;
+  'buildx build') exit 1 ;;
+  *) exit 2 ;;
+esac
+"""
+    )
+    ssh = tmp_path / "ssh"
+    ssh.write_text('#!/bin/sh\nprintf "/tmp/dev\\n"\n')
+    docker.chmod(0o755)
+    ssh.chmod(0o755)
+    log = tmp_path / "docker.log"
+    result = subprocess.run(
+        ["/bin/bash", str(CONTAINER_UP)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path),
+            "DOCKER_LOG": str(log),
+            "SELECTED_CONTAINER": existing,
+            "usage_allow_drift": "true",
+            **flags,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stderr
+    commands = log.read_text().splitlines()
+    assert commands[-1].startswith("buildx build ")
+    assert ("--target pc-cuda" in commands[-1]) is cuda
+    assert "--filter name=^/dotfiles-v2$" in commands[0]
+    assert not any(c.startswith(("rm ", "container rm", "run ")) for c in commands)
+
+
+def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
+    profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
+    gpu = {
+        "Driver": "",
+        "Count": 0,
+        "DeviceIDs": ["0"],
+        "Capabilities": [["compute", "utility", "gpu"]],
+        "Options": {},
+    }
+    expected = {
+        "Privileged": False,
+        "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
+        "SecurityOpt": ["seccomp=" + profile.read_text(encoding="utf-8")],
+        "DeviceRequests": [gpu],
+    }
+    for cuda, override, matches in (
+        (True, {}, True),
+        (False, {}, False),
+        (False, {"DeviceRequests": None}, True),
+        (True, {"DeviceRequests": None}, False),
+        (True, {"DeviceRequests": [gpu | {"DeviceIDs": ["1"]}]}, False),
+        (True, {"SecurityOpt": ["seccomp=unconfined"]}, False),
+        (
+            True,
+            {"SecurityOpt": [*expected["SecurityOpt"], "apparmor=unconfined"]},
+            False,
+        ),
+        (True, {"SecurityOpt": ['seccomp={"defaultAction":"SCMP_ACT_ALLOW"}']}, False),
+        (True, {"CapAdd": ["SYS_ADMIN", "SYS_PTRACE", "PERFMON"]}, False),
+        (True, {"CapDrop": ["MKNOD"]}, False),
+        (True, {"Privileged": True}, False),
+        (True, {"PidMode": "host"}, False),
+        (True, {"IpcMode": "host"}, False),
+        (True, {"UsernsMode": "host"}, False),
+    ):
+        proc = subprocess.run(
+            [
+                "jq",
+                "-L",
+                str(profile.parent),
+                "-e",
+                "--argjson",
+                "cuda",
+                json.dumps(cuda),
+                "--slurpfile",
+                "profile",
+                str(profile),
+                "-f",
+                str(profile.with_name("matches-runtime.jq")),
+            ],
+            input=json.dumps(expected | override),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == (0 if matches else 1), (cuda, override, proc.stderr)
+
+
+def test_debugger_runtime_predicate_rejects_absent_or_invalid_profile_reference(
+    tmp_path: Path,
+) -> None:
+    profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
+    host_config = {
+        "Privileged": False,
+        "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
+        "CapDrop": [],
+        "SecurityOpt": ["seccomp=" + profile.read_text(encoding="utf-8")],
+    }
+
+    def run_predicate(reference_path: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "jq",
+                "-L",
+                str(profile.parent),
+                "-e",
+                "--slurpfile",
+                "profile",
+                str(reference_path),
+                'include "debugger-profile"; matches_debugger_runtime($profile)',
+            ],
+            input=json.dumps(host_config),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    # Control: the pinned profile as the reference passes, so each rejection
+    # below is caused by the reference alone.
+    control = run_predicate(profile)
+    assert control.returncode == 0, (control.stdout, control.stderr)
+    for reference in (
+        b"",
+        b"null\n",
+        b"[]\n",
+        b"false\n",
+        b"{}\n",
+        b'{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}\n',
+        b"{invalid\n",
+    ):
+        reference_path = tmp_path / "reference.json"
+        reference_path.write_bytes(reference)
+        proc = run_predicate(reference_path)
+        assert proc.returncode != 0, (reference, proc.stdout, proc.stderr)
+
+
+def test_debugger_runtime_predicate_requires_exact_hostconfig_policy() -> None:
+    profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
+    profile_json = profile.read_text(encoding="utf-8")
+    expected = {
+        "Privileged": False,
+        "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
+        "CapDrop": [],
+        "SecurityOpt": ["seccomp=" + profile_json],
+    }
+    cases = (
+        ({}, True),
+        ({"CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON", "CAP_SYS_ADMIN"]}, False),
+        ({"CapAdd": ["CAP_SYS_PTRACE"]}, False),
+        ({"CapDrop": ["MKNOD"]}, False),
+        ({"Privileged": True}, False),
+        ({"SecurityOpt": ["apparmor=unconfined"]}, False),
+        ({"SecurityOpt": ["seccomp=" + profile_json, "apparmor=unconfined"]}, False),
+        ({"SecurityOpt": ["seccomp={invalid"]}, False),
+    )
+    for override, matches in cases:
+        proc = subprocess.run(
+            [
+                "jq",
+                "-L",
+                str(profile.parent),
+                "-e",
+                "--slurpfile",
+                "profile",
+                str(profile),
+                'include "debugger-profile"; matches_debugger_runtime($profile)',
+            ],
+            input=json.dumps(expected | override),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == (0 if matches else 1), (
+            override,
+            proc.stdout,
+            proc.stderr,
+        )
 
 
 @pytest.mark.parametrize(
@@ -580,6 +797,7 @@ def _write_cert_docker_stub(
     capture_shipkit_tar: Path | None = None,
     context_name: str = "default",
     context_endpoint: str = "unix:///var/run/docker.sock",
+    container_id: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     argv_jsonl: Path | None = None,
     log_buildx_builder: bool = False,
 ) -> tuple[Path, Path]:
@@ -615,7 +833,15 @@ def _write_cert_docker_stub(
                 f'    elif [ "$2" = "inspect" ]; then echo "{context_endpoint}"; fi',
                 "    exit 0",
                 "    ;;",
-                "  buildx|image|container|volume|inspect|run) exit 0 ;;",
+                "  buildx|image|volume|inspect|run) exit 0 ;;",
+                "  container)",
+                '    if [ "$2" = "inspect" ]; then',
+                '      case "$*" in',
+                f'        *"{{{{.Id}}}}"*) echo "{container_id}" ;;',
+                '        *"{{{{json .HostConfig}}}}"*) echo "{}" ;;',
+                "      esac",
+                "    fi",
+                "    exit 0 ;;",
                 "  exec)",
                 '    for arg in "$@"; do :; done',
                 '    case "$*" in',
@@ -640,6 +866,40 @@ def _write_cert_docker_stub(
     )
     docker_stub.chmod(0o755)
     return fake_bin, log
+
+
+def test_cpp_cert_pins_named_container_to_immutable_id(tmp_path: Path) -> None:
+    container_id = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    fake_bin, log = _write_cert_docker_stub(tmp_path, container_id=container_id)
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(tmp_path),
+            "usage_target": "local",
+            "usage_container": "mutable-name",
+            "usage_only": "V2",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    commands = log.read_text(encoding="utf-8").splitlines()
+    resolve = "container inspect --format {{.Id}} mutable-name"
+    assert resolve in commands
+    assert sum("mutable-name" in command for command in commands) == 1, commands
+    assert any(
+        command == f"container inspect --format {{{{json .HostConfig}}}} {container_id}"
+        for command in commands
+    ), commands
+    assert any(
+        command.startswith(f"exec -i {container_id} mktemp -d /tmp/cpp-cert.")
+        for command in commands
+    ), commands
+    assert f"exec {container_id} rm -rf /tmp/cpp-cert.stub12" in commands, commands
+    assert not any(command.startswith("rm -f mutable-name") for command in commands)
 
 
 def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> None:
@@ -2256,3 +2516,44 @@ def test_apt_snapshot_age_warns_only_past_seven_days(tmp_path: Path) -> None:
     )
     path.write_text('APT::Snapshot "20261125T000000Z";\n', encoding="utf-8")
     assert "in the future" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]
+
+
+def test_cpp_cert_refuses_an_unpinned_debugger_profile(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "tasks/cpp").mkdir(parents=True)
+    (repo / "tasks/py").mkdir(parents=True)
+    (repo / "docker/ubuntu").mkdir(parents=True)
+    shutil.copy(CPP_CERT, repo / "tasks/cpp/cert")
+    shutil.copy(
+        REPO_ROOT / "tasks/py/debugger_profile.py",
+        repo / "tasks/py/debugger_profile.py",
+    )
+    profile = json.loads((REPO_ROOT / "docker/ubuntu/seccomp.json").read_text())
+    profile["syscalls"].append(
+        {"names": ["reboot"], "action": "SCMP_ACT_ALLOW", "args": []}
+    )
+    (repo / "docker/ubuntu/seccomp.json").write_text(json.dumps(profile))
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    proc = subprocess.run(
+        ["/bin/bash", str(repo / "tasks/cpp/cert")],
+        cwd=repo,
+        env={**os.environ, "usage_target": "local"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "refusing to build or launch" in proc.stderr
+
+
+def test_cpp_cert_bad_target_exits_2_before_profile_validation() -> None:
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={**os.environ, "usage_target": "bogus"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "invalid --target" in proc.stderr

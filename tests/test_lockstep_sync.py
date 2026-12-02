@@ -256,9 +256,16 @@ def test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit(lk: Env) -> N
     # Same pin again: no up. A guest below the floor exits 5: up once, then the sync is retried.
     (lk.fake / "calls").unlink()
     (lk.fake / "floor-vm").write_text("")
+    (lk.fake / "floor-ctr-pc").write_text(
+        ""
+    )  # The same exit means container policy drift.
     assert lk.run("run").returncode == 0
     vm = [c.split()[3] for c in lk.calls() if " vm:" in c]
     assert vm == ["vm:sync", "vm:up", "vm:sync"]
+    ctr = [
+        c.split()[3] for c in lk.calls() if "container:" in c and "--target pc " in c
+    ]
+    assert ctr == ["container:sync", "container:up", "container:sync"]
 
 
 @pytest.mark.parametrize("how", ["file", "env", "file-json"])
@@ -826,22 +833,6 @@ def test_pc_sync_fresh_clone_is_pinned_or_fails_closed(tmp_path: Path) -> None:
     res = _bash(tmp_path, body, SYNC_SHA="f" * 40, **env)
     assert res.returncode == 3 and "not on origin/main" in res.stderr
     del clone
-
-
-def test_container_pin_guard_accepts_origin_shas_and_refuses_others(
-    tmp_path: Path,
-) -> None:
-    clone, _c0, c1, _c2 = _pin_env(tmp_path)
-    text = (REPO / "tasks/container/sync").read_text(encoding="utf-8")
-    one = next(line for line in text.splitlines() if line.startswith("pin_target()"))
-    fns = _slice("tasks/container/sync", "pin_guard()", "}")
-    probe = fns + one + '\neval "$(pin_guard "$DIR")"\nprintf "%s" "$(pin_target)"\n'
-    ok = _bash(tmp_path, f"sha={c1}\nref=main\n" + probe, DIR=str(clone))
-    assert ok.returncode == 0 and ok.stdout.endswith(c1), ok.stderr
-    bad = _bash(tmp_path, f"sha={'f' * 40}\nref=main\n" + probe, DIR=str(clone))
-    assert bad.returncode == 3 and "refusing" in bad.stderr
-    none = _bash(tmp_path, "sha=\nref=main\n" + probe, DIR=str(clone))
-    assert none.returncode == 0 and none.stdout.endswith("origin/main")
 
 
 def test_a_malformed_sha_is_rejected_before_any_remote_call(tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -540,6 +541,35 @@ def latest_proposals_map(
     return latest
 
 
+def derive_plan_identity(plan_key: str) -> tuple[str | None, str | None]:
+    """(plan_id, worktree_slug) derived from `<root>/.planning/<PLAN_ID>/task_plan.md`.
+
+    plan_id is the plan directory name; the slug is the `wt/<slug>` branch checked out at <root>.
+    Either is None when the path or branch does not have that shape.
+    """
+    plan = Path(plan_key)
+    if plan.name != "task_plan.md" or plan.parent.parent.name != ".planning":
+        return None, None
+    plan_id = plan.parent.name or None
+    root = plan.parent.parent.parent
+    slug: str | None = None
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        branch = out.stdout.strip() if out.returncode == 0 else ""
+        if branch.startswith("wt/") and len(branch) > 3:
+            slug = branch[3:]
+    except OSError, subprocess.SubprocessError:
+        pass
+    return plan_id, slug
+
+
 def record_review(
     *,
     plan_key: str,
@@ -591,6 +621,31 @@ def record_review(
                 LearnErrorEntry(
                     code=LearnErrorCode.ERR_INVALID_INPUT,
                     message=key_err or "Invalid plan_key.",
+                )
+            ],
+            returns=[],
+        )
+
+    # pr:land (shipkit) matches a review on plan_id (or worktree_slug) only, never on plan_key. A
+    # finished review without them cannot satisfy it and silently shadows later recordings (#405).
+    derived_id, derived_slug = derive_plan_identity(canonical_key)
+    plan_id = (plan_id or "").strip() or derived_id
+    worktree_slug = (worktree_slug or "").strip() or derived_slug
+    if outcome is not ReviewVerdict.OWING_LEARN and not plan_id:
+        ts, ns = now_ns_pair()
+        return LearnResponse(
+            command="record-review",
+            rc=1,
+            timestamp=ts,
+            timestamp_unix_ns=ns,
+            errors=[
+                LearnErrorEntry(
+                    code=LearnErrorCode.ERR_INVALID_INPUT,
+                    message=(
+                        f"cannot derive plan_id: {canonical_key!r} is not shaped "
+                        ".planning/<PLAN_ID>/task_plan.md. Pass --plan-id (and --worktree-slug) "
+                        "so pr:land can match this review."
+                    ),
                 )
             ],
             returns=[],
