@@ -958,3 +958,50 @@ def test_allowlist_upstream_url_must_have_a_host_and_path() -> None:
     )
     assert not pattern.match("https://")
     assert pattern.match("https://example.com/issue/1")
+
+
+def test_major_bump_warns_even_when_the_release_is_brand_new(tmp_path: Path) -> None:
+    v = freshness.judge_behind(
+        make_ctx(tmp_path),
+        "k",
+        installed="1.9.0",
+        latest="2.0.0",
+        newer_since=NOW - timedelta(days=1),
+    )
+    assert v.severity is SEV.WARN and v.major
+
+
+def test_allowlist_max_days_cannot_exceed_90_in_the_schema() -> None:
+    schema = json.loads(
+        (REPO_ROOT / "schemas" / "freshness_config.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert '"maximum": 90' in json.dumps(schema, indent=1).replace(
+        ": 90", ": 90"
+    ).replace('"maximum":90', '"maximum": 90')
+
+
+def test_gated_claude_marketplace_points_at_the_review_gate(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    write_claude_state(
+        home,
+        {"p@mk": [{"scope": "user", "version": "1.0.0", "lastUpdated": iso(40)}]},
+        {"mk": gh_source("o/mk")},
+        {"mk": [{"name": "p", "source": "./p", "version": "1.0.0"}]},
+    )
+    gh = FakeGithub()
+    gh.manifests["o/mk:p/.claude-plugin/plugin.json"] = "1.2.0"
+    gh.commits["o/mk:p/.claude-plugin/plugin.json"] = ("c" * 40, 30)
+    gh.commits["o/mk:p"] = ("c" * 40, 30)
+    ctx = make_ctx(home, gh)
+    ctx.gated_claude = frozenset({"mk"})
+    (item,) = fs.audit_claude_plugins(ctx)
+    assert item.fix_command == "mise run plugins:update --apply"
+
+
+def test_missing_config_fails_host_scope_too(tmp_path: Path) -> None:
+    assert (
+        cli.main(["--repo", str(tmp_path), "--freshness-scope", "host", "--offline"])
+        == 1
+    )

@@ -1142,7 +1142,8 @@ def _freshness_probes(
         # A deleted or unreadable config must FAIL here, never vanish from the gate.
         return [(K.FRESHNESS_ALLOWLIST, lambda: freshness.repo_scope_items(repo_root))]
     if not (repo_root / freshness.CONFIG_RELPATH).is_file():
-        return []
+        # Host scope must not go green without its policy file.
+        return [(K.FRESHNESS_ALLOWLIST, lambda: freshness.repo_scope_items(repo_root))]
     state: dict[str, Any] = {}
 
     def ctx() -> Any:

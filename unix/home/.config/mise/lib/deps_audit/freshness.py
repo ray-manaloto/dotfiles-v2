@@ -193,8 +193,10 @@ class Ctx:
         run: Runner = run_cmd,
         seen: SeenStore | None = None,
         pinned_marketplaces: frozenset[str] = frozenset(),
+        gated_claude: frozenset[str] = frozenset(),
     ) -> None:
         self.pinned_marketplaces = pinned_marketplaces
+        self.gated_claude = gated_claude
         self.seen = seen
         self.policy = policy
         self.allow = allow
@@ -388,9 +390,8 @@ def judge_behind(
         notes.append("age of the newer release unknown")
     else:
         notes.append(f"newer release is {days}d old")
-    if major and sev is FreshnessSeverity.FAIL:
-        sev = FreshnessSeverity.WARN
     if major:
+        sev = FreshnessSeverity.WARN  # visible at any age, never FAIL
         notes.append("major bump: owner approval required")
     entry = ctx.allow.get(key)
     if entry is not None and sev is not FreshnessSeverity.OK:
@@ -524,6 +525,16 @@ def pinned_codex_marketplaces(repo_root: Path) -> frozenset[str]:
     return frozenset(str(n) for n in names) if isinstance(names, list) else frozenset()
 
 
+def gated_claude_marketplaces(repo_root: Path) -> frozenset[str]:
+    """Claude marketplaces whose updates go through the tree-review gate (plugins:update)."""
+    path = repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+    try:
+        names = json.loads(path.read_text(encoding="utf-8"))["claude"]["marketplaces"]
+    except OSError, ValueError, KeyError, TypeError:
+        return frozenset()
+    return frozenset(str(n) for n in names) if isinstance(names, dict) else frozenset()
+
+
 def build_ctx(
     repo_root: Path,
     *,
@@ -544,6 +555,7 @@ def build_ctx(
     )
     ctx = Ctx(
         pinned_marketplaces=pinned_codex_marketplaces(repo_root),
+        gated_claude=gated_claude_marketplaces(repo_root),
         policy=cfg.policy,
         allow=active_allowlist(cfg, stamp.date()),
         now=stamp,

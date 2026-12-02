@@ -108,6 +108,12 @@ def _build_app() -> cyclopts.App:
             fail_on_outdated=fail_on_outdated,
             freshness_scope=freshness_scope or "host",
         )
+        rc = resp.rc
+        if freshness_scope is not None and any(
+            i.severity is FreshnessSeverity.FAIL for i in resp.items
+        ):
+            rc = 1
+            resp = resp.model_copy(update={"rc": 1})  # JSON rc matches the exit code
         if json_out:
             _emit_json(resp)
         else:
@@ -139,11 +145,7 @@ def _build_app() -> cyclopts.App:
                     )
                     if item.fix_command:
                         sys.stdout.write(f"      fix: {item.fix_command}\n")
-        if freshness_scope is not None and any(
-            i.severity is FreshnessSeverity.FAIL for i in resp.items
-        ):
-            return 1
-        return resp.rc
+        return rc
 
     return app
 

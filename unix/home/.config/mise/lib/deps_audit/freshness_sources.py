@@ -330,6 +330,9 @@ def audit_claude_plugins(ctx: Ctx) -> list[AuditItem]:
             f"claude plugin marketplace update {mp} && "
             f"claude plugin update {pid} --scope user"
         )
+        if mp in ctx.gated_claude:
+            # Tree-reviewed marketplaces must go through the diff gate (docs/plugin-updates.md).
+            fix = "mise run plugins:update --apply"
 
         def job(pid=pid, name=name, mp=mp, repo=repo, user=user, fix=fix) -> AuditItem:
             try:
@@ -551,6 +554,18 @@ def audit_codex_marketplaces(ctx: Ctx) -> list[AuditItem]:
                         f"repos/{repo}/compare/{local_sha}...{remote_sha}"
                     )
                     commits = cmp_.get("commits") or []
+                    if cmp_.get("ahead_by") == 0 and not commits:
+                        return make_item(
+                            K.CODEX_MARKETPLACE,
+                            name,
+                            fp,
+                            status=S.CURRENT,
+                            severity=SEV.OK,
+                            current=local_sha[:12],
+                            latest=remote_sha[:12],
+                            note="clone is not behind the remote default branch",
+                            route=route,
+                        )
                     if commits:
                         since = parse_ts(commits[0]["commit"]["committer"]["date"])
                     note = f"{cmp_.get('ahead_by', '?')} commit(s) behind"
@@ -637,6 +652,12 @@ def audit_codex_plugins(ctx: Ctx) -> list[AuditItem]:
         name = str(row.get("name"))
         mp = str(row.get("marketplaceName"))
         fix = f"codex plugin marketplace upgrade {mp}"
+        if mp in ctx.pinned_marketplaces:
+            fix = (
+                "bump the pinned commit for this marketplace in "
+                "unix/home/.config/mise/assets/reviewer-plugins.json (Renovate), "
+                "then re-sync"
+            )
 
         def job(row=row, pid=pid, name=name, repo=repo, mp=mp, fix=fix) -> AuditItem:
             try:

@@ -34,7 +34,7 @@ class FreshnessPolicy(BaseModel):
     WARN when a Claude marketplace clone has not refreshed for this many days (claude plugin update compares against that stale clone).
     """
     marketplace_fail_days: Annotated[StrictInt, Field(ge=1)] = 14
-    allowlist_max_days: Annotated[StrictInt, Field(ge=1)] = 90
+    allowlist_max_days: Annotated[StrictInt, Field(ge=1, le=90)] = 90
     """
     Longest allowed span between an allowlist entry's added and expires dates.
     """
