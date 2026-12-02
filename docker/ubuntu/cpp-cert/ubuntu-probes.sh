@@ -443,7 +443,10 @@ else
 	if want C4; then
 		# clang-scan-deps locates libc++ relative to the compiler path it is given, so the libc++ lane uses
 		# the real LLVM bin dir of ${L}; a /usr/local/bin/clang++-23 symlink makes it look in /usr/local/include/c++/v1.
-		a="$(cmake_probe "$(dirname "$(readlink -f "$(command -v "${L}")")")/clang++" c4 -stdlib=libc++ || true)"
+		lc="${L}"
+		lr="$(readlink -f "$(command -v "${L}")" 2>/dev/null || true)"
+		[[ ${lr} == /usr/lib/llvm-*/bin/* ]] && lc="${lr%/*}/clang++" # only the LLVM alias symlink is rewritten; a wrapper or other override stays as given
+		a="$(cmake_probe "${lc}" c4 -stdlib=libc++ || true)"
 		b="$(cmake_probe "${L}" c4b || true)"
 		u="$(cmake_probe clang++ c4u -stdlib=libc++ || true)"
 		[[ ${a} == *"import std ok"* && ${b} == *"import std ok"* && ${u} == *"import std ok"* ]] &&
