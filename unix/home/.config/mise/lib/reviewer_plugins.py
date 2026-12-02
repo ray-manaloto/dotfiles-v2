@@ -699,8 +699,10 @@ def _sync_codex(
 def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
     log: list[str] = []
     for name, target in spec.get("plugins", {}).items():
-        if name in state or not _applies(spec, name, host):
+        if not _applies(spec, name, host):
             continue
+        # `agy plugin install` over an installed plugin reinstalls it at the source's latest, and
+        # agy has no update command: always reinstall so a rebuild converges on latest.
         # sync is reachable without doctor validation: a malformed target must FAIL with its
         # manifest error, never reach `agy plugin install <stringified dict>` (#271 F1).
         errs = agy_target_errors(name, target)

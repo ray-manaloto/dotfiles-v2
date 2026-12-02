@@ -461,3 +461,21 @@ def test_sync_codex_repoints_pinned_marketplace(
     assert calls == expect_calls
     fails = [line for line in log if line.startswith(lib.FAIL)]
     assert (not fails) if expect_fail is None else any(expect_fail in f for f in fails)
+
+
+def test_sync_reinstalls_an_installed_agy_plugin_to_stay_on_latest(
+    tmp_path, monkeypatch
+) -> None:
+    """Presence is not enough: egm sat at 0.1.1 on hosts because installed plugins were skipped."""
+    lib = _lib()
+    runs: list[list[str]] = []
+    _stub_agy_only(
+        lib,
+        monkeypatch,
+        runs,
+        lambda argv: [{"name": "egm", "version": "0.1.1", "enabled": True}],
+    )
+    target = "https://github.com/google/elephant-goldfish-model"
+    log = lib.sync({"agy": {"plugins": {"egm": target}}}, tmp_path)
+    assert not lib.sync_failed(log), log
+    assert ["agy", "plugin", "install", target] in runs, runs

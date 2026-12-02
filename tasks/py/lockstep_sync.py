@@ -80,6 +80,7 @@ PIN_SOURCES = (
     ("tasks/pc/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
 )
 HERE = Path(__file__).resolve()
+PARITY = HERE.parent / "plugin_parity.py"
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -600,6 +601,23 @@ def cmd_run(args: argparse.Namespace) -> int:
             tmp = state_dir() / f".dirty.{os.getpid()}"
             tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
             os.replace(tmp, dirty_path())
+    parity_error = ""
+    if set(wanted) == set(TARGETS) and all(
+        r["status"] == "ok" for r in ordered.values()
+    ):
+        # Every target synced to the latest plugins; they must now agree with the Mac host.
+        parity = subprocess.run(
+            [sys.executable, "-I", "-B", str(PARITY), "--root", str(root)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        (run_dir / "plugin-parity.log").write_text(parity.stdout, encoding="utf-8")
+        if parity.returncode != 0:
+            parity_error = "plugin parity drift: " + "; ".join(
+                parity.stdout.strip().splitlines()[:8]
+            )
     receipt = make_receipt(
         run_id,
         sha,
@@ -608,6 +626,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         started,
         ordered,
         args.gate,
+        error=parity_error,
         ci_gate=args.ci_gate,
         synced_sha=synced_sha,
     )

@@ -38,6 +38,13 @@ case "$task" in
   vm:sync|vm:up) key=vm ;;
   container:sync|container:up) [ "$1" = --target ] && key="ctr-$2" ;;
   env:doctor) exit 0 ;;
+  env:inventory)
+    if [ -e "$FAKE_DIR/parity-drift" ]; then
+      echo '{"inventories":[{"target":"host","reachable":true,"harnesses":{"agy":{"installed":true,"plugins":[]}}}]}'
+    else
+      echo '{"inventories":[{"target":"host","reachable":true,"harnesses":{}}]}'
+    fi
+    exit 0 ;;
   *) exit 0 ;;
 esac
 case "$task" in *:up) exit 0 ;; esac
@@ -852,3 +859,13 @@ def test_a_malformed_sha_is_rejected_before_any_remote_call(tmp_path: Path) -> N
             task,
             res.stderr,
         )
+
+
+def test_plugin_drift_after_a_clean_sync_fails_the_receipt(lk: Env) -> None:
+    (lk.fake / "parity-drift").write_text("")
+    proc = lk.run("run")
+    assert proc.returncode == 1, proc.stdout
+    receipt = lk.last()
+    assert receipt["status"] == "failed"
+    assert receipt["error"].startswith("plugin parity drift:")
+    assert {r["status"] for r in receipt["targets"].values()} == {"ok"}

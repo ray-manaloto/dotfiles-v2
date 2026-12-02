@@ -985,10 +985,41 @@ def _probe_harnesses(
                     errors, "skills probe", rc_sk, "expected JSON object"
                 )
 
+    agy_plugins: list[HarnessPluginEntry] = []
+    if agy_installed:
+        rc_ap, out_ap, err_ap = run_target(["agy", "plugin", "list", "--json"], 15.0)
+        if rc_ap != 0:
+            _record_probe_failure(
+                errors, "agy plugin list --json", rc_ap, err_ap or out_ap
+            )
+        else:
+            ap_parsed = _parse_json_output(out_ap)
+            if not isinstance(ap_parsed, list):
+                _record_probe_failure(
+                    errors, "agy plugin list --json", rc_ap, "expected JSON list"
+                )
+            else:
+                for p in ap_parsed:
+                    if not isinstance(p, dict) or not p.get("name"):
+                        continue
+                    agy_plugins.append(
+                        HarnessPluginEntry(
+                            id=str(p["name"]),
+                            name=str(p["name"]),
+                            version=(
+                                str(p["version"])
+                                if p.get("version") is not None
+                                else None
+                            ),
+                            enabled=p.get("enabled") is not False,
+                        )
+                    )
+                agy_plugins.sort(key=lambda e: e.id)
     agy_status = HarnessStatus(
         name="agy",
         installed=agy_installed,
         version=agy_ver,
+        plugins=agy_plugins,
         skills=skills_list,
         mise_skill_links=mise_skill_links,
     )

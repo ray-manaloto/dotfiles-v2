@@ -154,6 +154,19 @@ def _fake_runner_factory(
         if exe == "agy" and "--version" in tool_cmd:
             return 0, "1.5.16\n", ""
 
+        if exe == "agy" and tool_cmd[1:4] == ["plugin", "list", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {"name": "skills", "enabled": True},
+                        {"name": "egm", "version": "0.2.0", "enabled": True},
+                        {"name": "lab", "version": "0.3.0", "enabled": False},
+                    ]
+                ),
+                "",
+            )
+
         if exe == "python3" and "-c" in tool_cmd:
             return (
                 0,
@@ -516,6 +529,9 @@ def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
     assert by_target["host"].harnesses.claude.plugins[0].project_path == (
         "~/dev/github/example/dotfiles-v2"
     )
+    assert [
+        (p.id, p.version, p.enabled) for p in by_target["host"].harnesses.agy.plugins
+    ] == [("egm", "0.2.0", True), ("lab", "0.3.0", False), ("skills", None, True)]
     assert by_target["host"].harnesses.agy.skills == ["fnox", "mise-bootstrap-ops"]
     assert by_target["host"].harnesses.agy.mise_skill_links == ["fnox"]
 

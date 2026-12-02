@@ -211,6 +211,8 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   Container sync also checks the live debugger seccomp profile and capabilities. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
+- **Plugins stay on latest:** every sync reinstalls each declared agy plugin (nothing is pinned). After an all-target run with every target `ok`, `tasks/py/plugin_parity.py` compares the claude, codex and agy `env:inventory`
+  plugin sets: a declared plugin missing on a target, or at a version different from the Mac host's, fails the receipt.
   Exit is fail-closed: a target that left no result counts as failed.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two

@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Post-sync plugin parity: every target runs the plugins the Mac host runs, at the same version.
+
+Sync always installs the latest of every declared plugin (no pins), so after a lock-step run the
+host holds "latest" and every other reachable target must match it. This compares, per harness
+(claude, codex, agy), the plugins declared in assets/reviewer-plugins.json that apply to a target:
+missing or disabled there, or a version different from the host's, is drift. Plugins outside the
+manifest are not compared. Exit 0 = parity, 1 = drift or unreadable inventory (fail closed).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+HARNESSES = ("claude", "codex", "agy")
+# The platform each inventory target reports, in reviewer-plugins.json `platforms` terms.
+TARGET_HOSTS = {
+    "host": {"os": "macos", "arch": "arm64", "env": "host"},
+    "vm": {"os": "macos", "arch": "arm64", "env": "vm"},
+    "mac": {"os": "linux", "arch": "arm64", "env": "container"},
+    "pc": {"os": "linux", "arch": "amd64", "env": "container"},
+}
+LABELS = {"host": "mac", "vm": "vm", "mac": "ctr-mac", "pc": "ctr-pc"}
+
+
+REPO = Path(__file__).resolve().parents[2]  # the checkout this script runs from
+
+
+def load_lib(root: Path):
+    path = root / "unix/home/.config/mise/lib/reviewer_plugins.py"
+    spec = importlib.util.spec_from_file_location("reviewer_plugins_parity", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def plugin_versions(harness: dict) -> dict[str, str | None]:
+    """id -> version of the enabled plugins one harness reports (name only for agy)."""
+    out: dict[str, str | None] = {}
+    for p in harness.get("plugins") or []:
+        if p.get("enabled") is False:
+            continue
+        out.setdefault(str(p["id"]), p.get("version"))
+    return out
+
+
+def drift(manifest: dict, lib, inventories: list[dict]) -> list[str]:
+    """Drift lines; `inventories` are the env:inventory entries (only reachable ones are compared)."""
+    seen = {
+        i["target"]: i["harnesses"]
+        for i in inventories
+        if i.get("reachable") and i.get("target") in TARGET_HOSTS
+    }
+    if "host" not in seen:
+        return [
+            "plugin parity: the Mac host inventory is unavailable (reference missing)"
+        ]
+    lines: list[str] = []
+    for hname in HARNESSES:
+        spec = manifest.get(hname, {})
+        declared = list(spec.get("plugins", []))
+        for target, harnesses in seen.items():
+            have = plugin_versions(harnesses.get(hname, {}))
+            host_have = plugin_versions(seen["host"].get(hname, {}))
+            if not harnesses.get(hname, {}).get("installed"):
+                continue  # the harness itself is absent; CLI presence is its own check
+            for pid in declared:
+                if not lib._applies(spec, pid, TARGET_HOSTS[target]):
+                    continue
+                label = f"{hname} plugin {pid} on {LABELS[target]}"
+                if pid not in have:
+                    lines.append(f"{label}: missing or disabled")
+                elif target != "host" and pid in host_have:
+                    want, got = host_have[pid], have[pid]
+                    if want is not None and got != want:
+                        lines.append(f"{label}: {got or 'unversioned'} != mac {want}")
+    return lines
+
+
+def collect(root: Path) -> list[dict]:
+    proc = subprocess.run(
+        ["mise", "-C", str(root), "run", "env:inventory", "--target", "all", "--json"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    return json.loads(proc.stdout)["inventories"]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="plugin_parity")
+    ap.add_argument("--root", type=Path, required=True)
+    ap.add_argument(
+        "--inventory-file", type=Path, help="read an env:inventory JSON instead"
+    )
+    args = ap.parse_args(argv)
+    try:
+        lib = load_lib(REPO)
+        manifest = lib.load_manifest(
+            REPO / "unix/home/.config/mise/assets/reviewer-plugins.json"
+        )
+        inventories = (
+            json.loads(args.inventory_file.read_text(encoding="utf-8"))["inventories"]
+            if args.inventory_file
+            else collect(args.root)
+        )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        ImportError,
+        subprocess.SubprocessError,
+    ) as exc:
+        sys.stdout.write(f"plugin parity: cannot read inputs: {exc}\n")
+        return 1
+    lines = drift(manifest, lib, inventories)
+    sys.stdout.write("\n".join(lines) + "\n" if lines else "plugin parity: ok\n")
+    return 1 if lines else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
