@@ -5491,6 +5491,14 @@ def _native_manifest_parity_errors(manifest: dict, mise_dir: Path) -> list[str]:
         return [
             "reviewer-plugins: settings-common.json extraKnownMarketplaces must be an object"
         ]
+    for key in ("plugins", "marketplaces"):
+        tbl = codex.get(key) or {}
+        if not isinstance(tbl, dict) or not all(
+            isinstance(v, dict) for v in tbl.values()
+        ):
+            return [
+                f"reviewer-plugins: config-common.toml [{key}] must be a table of tables"
+            ]
     spec = manifest.get("claude", {})
     enabled = {k for k, v in (claude.get("enabledPlugins") or {}).items() if v is True}
     errors += [

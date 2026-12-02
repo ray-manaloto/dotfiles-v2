@@ -190,3 +190,8 @@ def test_parity_survives_wrong_shaped_native_settings(tmp_path) -> None:
         '{"enabledPlugins": ["x"]}'
     )
     assert doc._native_manifest_parity_errors({}, tmp_path)
+    (tmp_path / "assets/claude/settings-common.json").write_text("{}")
+    (tmp_path / "assets/codex/config-common.toml").write_text('plugins = ["a"]\n')
+    assert doc._native_manifest_parity_errors({}, tmp_path)
+    (tmp_path / "assets/codex/config-common.toml").write_text("[plugins]\nfoo = true\n")
+    assert doc._native_manifest_parity_errors({}, tmp_path)
