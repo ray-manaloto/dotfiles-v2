@@ -753,13 +753,15 @@ def find_procsub_program(command: str) -> bool:
 
 
 # A command word that is an expansion: `"$PY" -c ...`, `"$(mise which x)" ...`, `$(cmd) ...`.
+# Wrappers dcg looks through (env, sudo). Not if/!: dcg allows `if "$PY" -c ...`.
+_CMD_PREFIX = r"(?:(?:env|sudo)[ \t]+)*"
 DYNAMIC_LAUNCHER_RE = re.compile(
-    r"(?:^|[;&|(\n])[ \t]*(?:"
+    r"(?:^|[;&|(\n])[ \t]*" + _CMD_PREFIX + r"(?:"
     r"\$[^\s;&|()$]*[ \t]+-(?:c|e|E|p|pe|ne|-eval|-command)(?=\s)"  # dynamic exe + inline-code flag
     r")"
 )
 # `$(cmd) ...` or `"$(cmd)" ...` as the command word (raw text: `_unquoted` blanks quoted text).
-SUBST_LAUNCHER_RE = re.compile(r"(?:^|[;&|(\n])[ \t]*\"?\$\(")
+SUBST_LAUNCHER_RE = re.compile(r"(?:^|[;&|(\n])[ \t]*" + _CMD_PREFIX + r"\"?\$\(")
 
 
 def find_dynamic_launcher(command: str) -> bool:

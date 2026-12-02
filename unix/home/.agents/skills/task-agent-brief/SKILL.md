@@ -90,8 +90,9 @@ Done when both `--record` and `--verify` print `ok: true` with a `commit_sha` eq
 
 ## 6. dcg-safe habits
 
-Probe any long command first: `printf '%s' '<cmd>' | dcg test --stdin --explain` prints the rule ID
-and dcg's own "Safer alternatives" (the command goes in as data). Seven days of blocks, by rule:
+Probe a command first: write it to a file with the Write tool, then run
+`dcg test --stdin --explain < <abs file>` (the command stays data, no quote escaping). The output has the rule ID
+and dcg's own "Safer alternatives". Seven days of blocks, by rule:
 
 | Blocked shape | Rule | Safe form |
 |---|---|---|
