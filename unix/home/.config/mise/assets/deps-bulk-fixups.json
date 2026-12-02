@@ -1,0 +1,51 @@
+{
+  "$schema": "../../../../../schemas/deps_bulk_fixups.schema.json",
+  "$schema_version": 1,
+  "fixups": {
+    "ollama": {
+      "kind": "version_sync",
+      "description": "Keep the pc mise pin, hub installer pin, and pc Hub service constant aligned.",
+      "files": [
+        {
+          "path": "unix/home/.config/mise/config.pc.toml",
+          "pattern": "(?m)^(ollama\\s*=\\s*)\"[^\"]+\"$"
+        },
+        {
+          "path": "tasks/hub/up",
+          "pattern": "(?m)^(ollama_ver=)\"[^\"]+\"$"
+        },
+        {
+          "path": "unix/home/.config/mise/lib/pc_hub/config.py",
+          "pattern": "(?m)^(OLLAMA_VERSION = )\"[^\"]+\"$"
+        }
+      ]
+    },
+    "pypi:*": {
+      "kind": "mise_pypi_relock",
+      "description": "Relock the selected mise PyPI tool with uv available on PATH."
+    },
+    "mise": {
+      "kind": "host_mise_floor_preflight",
+      "description": "Check the running host mise against config.toml min_version before creating a worktree."
+    },
+    "llvm": {
+      "kind": "llvm_release_hashes",
+      "description": "Recompute official LLVM release tarball hashes for amd64, arm64, and source assets."
+    },
+    "hk": {
+      "kind": "lockstep_note",
+      "description": "Update the hk Builtins import and require the knowledge-base-v2 hk-pin-match and baseline to move in lockstep.",
+      "files": [
+        {
+          "path": "hk.pkl",
+          "pattern": "(?m)^(import \"package://github\\.com/jdx/hk/releases/download/v)([0-9]+\\.[0-9]+\\.[0-9]+)(/hk@)([0-9]+\\.[0-9]+\\.[0-9]+)(#/Builtins\\.pkl\")$"
+        }
+      ]
+    },
+    "tailscale": {
+      "kind": "tailscale_asset_check",
+      "description": "Require published amd64 and arm64 stable assets and preserve the >=1.104.4 floor.",
+      "aliases": ["brew:tailscale"]
+    }
+  }
+}

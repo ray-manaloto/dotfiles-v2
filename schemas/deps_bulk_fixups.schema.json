@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/deps_bulk_fixups.schema.json",
+  "title": "DepsBulkFixupRegistry",
+  "description": "Declarative handlers for dependency updates discovered by mise and Renovate source adapters.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema_version", "fixups"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "$schema_version": { "const": 1 },
+    "fixups": {
+      "type": "object",
+      "description": "Entries keyed by the source adapter's dependency name. The pypi:* entry matches mise PyPI tools; aliases cover alternate live tool keys such as brew:tailscale.",
+      "patternProperties": {
+        "^[^\\s]+$": { "$ref": "#/$defs/DepsBulkFixupEntry" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "DepsBulkFixupKind": {
+      "type": "string",
+      "enum": [
+        "version_sync",
+        "mise_pypi_relock",
+        "host_mise_floor_preflight",
+        "llvm_release_hashes",
+        "lockstep_note",
+        "tailscale_asset_check"
+      ]
+    },
+    "DepsBulkFixupFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "pattern"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "pattern": { "type": "string", "minLength": 1 }
+      }
+    },
+    "DepsBulkFixupEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "description"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/DepsBulkFixupKind" },
+        "description": { "type": "string", "minLength": 1 },
+        "aliases": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "files": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DepsBulkFixupFile" },
+          "minItems": 1
+        }
+      }
+    }
+  }
+}

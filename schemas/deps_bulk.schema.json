@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/deps_bulk.schema.json",
+  "title": "DepsBulkSummary",
+  "description": "Machine-readable discovery and outcome summary for one deps:bulk run.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "timestamp",
+    "timestamp_unix_ns",
+    "started_at",
+    "finished_at",
+    "complete",
+    "run_error",
+    "items",
+    "errors",
+    "returns"
+  ],
+  "properties": {
+    "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+    "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+    "started_at": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+    "finished_at": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+    "complete": {
+      "type": "boolean",
+      "description": "False when any source could not produce a complete inventory result."
+    },
+    "run_error": { "type": ["string", "null"] },
+    "items": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/DependencyItem" }
+    },
+    "errors": {
+      "type": "array",
+      "items": { "$ref": "common/envelope.schema.json#/$defs/ErrorEntry" }
+    },
+    "returns": {
+      "type": "array",
+      "items": { "$ref": "common/envelope.schema.json#/$defs/ReturnEntry" }
+    }
+  },
+  "$defs": {
+    "DependencyItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "source", "status"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "old": { "type": ["string", "null"] },
+        "new": { "type": ["string", "null"] },
+        "location": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "outdated",
+            "current",
+            "unknown",
+            "error",
+            "failed",
+            "observed",
+            "approved",
+            "held",
+            "selected",
+            "skipped",
+            "applied",
+            "dropped"
+          ]
+        },
+        "reason": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

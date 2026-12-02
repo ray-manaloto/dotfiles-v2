@@ -1,0 +1,339 @@
+"""Tests for deps:bulk selection policy and run summaries."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from tasks_py_loader import load_module
+
+deps_bulk_policy = load_module("deps_bulk_policy")
+
+
+def _project(tmp_path: Path, renovate: str) -> Path:
+    config = tmp_path / ".github" / "renovate.json5"
+    config.parent.mkdir(parents=True)
+    config.write_text(renovate, encoding="utf-8")
+    return tmp_path
+
+
+def test_read_config_parses_comments_unquoted_keys_and_trailing_commas(
+    tmp_path: Path,
+) -> None:
+    root = _project(
+        tmp_path,
+        """{
+          // the source uses JSON5
+          packageRules: [{
+            description: 'HOLD a tool',
+            matchDepNames: ['tool',],
+            dependencyDashboardApproval: true,
+          },],
+        }""",
+    )
+
+    config = deps_bulk_policy.read_config(root)
+
+    assert config["packageRules"][0]["matchDepNames"] == ["tool"]
+    assert config["packageRules"][0]["dependencyDashboardApproval"] is True
+
+
+def test_policy_skips_major_and_held_items_but_explicit_only_can_select_hold(
+    tmp_path: Path,
+) -> None:
+    root = _project(
+        tmp_path,
+        """{
+          packageRules: [
+            { description: 'HOLD a tool', matchDepNames: ['held-tool'], dependencyDashboardApproval: true },
+            { description: 'Keep held deps out of the all-non-major group', matchPackageNames: ['ubuntu'] },
+          ],
+        }""",
+    )
+    rows = [
+        {"name": "held-tool", "source": "mise", "old": "1.0.0", "new": "1.1.0"},
+        {"name": "ubuntu:26.10", "source": "docker", "old": "26.10", "new": "26.11"},
+        {"name": "regular", "source": "mise", "old": "2.0.0", "new": "3.0.0"},
+        {"name": "regular-minor", "source": "mise", "old": "2.0.0", "new": "2.1.0"},
+    ]
+
+    planned = deps_bulk_policy.plan(root, rows, [], [], False, False)
+
+    assert [row["status"] for row in planned] == [
+        "skipped",
+        "skipped",
+        "skipped",
+        "selected",
+    ]
+    assert "held by Renovate policy" in planned[0]["reason"]
+    assert "held by Renovate policy" in planned[1]["reason"]
+    assert "major updates" in planned[2]["reason"]
+
+    explicitly_selected = deps_bulk_policy.plan(
+        root, rows, ["held-tool"], [], True, False
+    )
+    assert explicitly_selected[0]["status"] == "selected"
+    assert explicitly_selected[0]["source"] == "mise"
+    assert explicitly_selected[1]["status"] == "skipped"
+
+
+def test_policy_exclusions_take_precedence_and_preserve_adapter_metadata(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    row = {
+        "name": "tool",
+        "source": "mise",
+        "old": "1.0.0",
+        "new": "2.0.0",
+        "location": "mise.toml",
+        "adapter_metadata": {"os": "linux"},
+    }
+
+    planned = deps_bulk_policy.plan(root, [row], ["tool"], ["tool"], True, True)
+
+    assert planned[0]["status"] == "skipped"
+    assert planned[0]["reason"] == "excluded by --exclude"
+    assert planned[0]["adapter_metadata"] == {"os": "linux"}
+
+
+def test_aggregate_member_filters_keep_indivisible_groups_safe(tmp_path: Path) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    aggregate = {
+        "name": "apt:ubuntu",
+        "source": "apt",
+        "old": "curl=1.0;git=2.0",
+        "new": "curl=1.1;git=2.1",
+        "status": "drifted",
+        "source_status": "drifted",
+        "aggregate": True,
+        "members": [
+            {
+                "name": "apt:curl",
+                "source_status": "drifted",
+                "old": "amd64=1.0",
+                "new": "amd64=1.1",
+            },
+            {
+                "name": "apt:git",
+                "source_status": "drifted",
+                "old": "amd64=2.0",
+                "new": "amd64=2.1",
+            },
+        ],
+    }
+
+    member_only = deps_bulk_policy.plan(root, [aggregate], ["apt:curl"], [], True, True)
+    excluded_member = deps_bulk_policy.plan(
+        root, [aggregate], [], ["apt:curl"], True, True
+    )
+    whole_group = deps_bulk_policy.plan(
+        root, [aggregate], ["apt:ubuntu"], [], True, True
+    )
+
+    assert member_only[0]["status"] == "skipped"
+    assert "indivisible aggregate" in member_only[0]["reason"]
+    assert excluded_member[0]["status"] == "skipped"
+    assert "apt:curl" in excluded_member[0]["reason"]
+    assert whole_group[0]["status"] == "selected"
+
+
+def test_mise_candidate_selection_chooses_latest_non_major_once(tmp_path: Path) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    rows = [
+        {
+            "name": "tool",
+            "source": "mise",
+            "old": "1.0.0",
+            "new": "1.4.0",
+            "environment": "pc",
+            "location": "config.toml",
+            "candidate_kind": "in-range",
+            "requires_bump": False,
+            "major": False,
+        },
+        {
+            "name": "tool",
+            "source": "mise",
+            "old": "1.0.0",
+            "new": "2.0.0",
+            "environment": "pc",
+            "location": "config.toml",
+            "candidate_kind": "bump",
+            "requires_bump": True,
+            "major": True,
+        },
+    ]
+
+    planned = deps_bulk_policy.plan(root, rows, [], [], False, False)
+
+    assert [row["status"] for row in planned] == ["selected", "skipped"]
+    assert planned[0]["candidate_kind"] == "in-range"
+    assert "major updates" in planned[1]["reason"]
+
+
+def test_source_failures_remain_visible_and_make_summary_incomplete(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    row = {
+        "name": "catalog",
+        "source": "actions",
+        "old": None,
+        "new": None,
+        "status": "failed",
+        "reason": "gh api exited 1",
+    }
+    planned = deps_bulk_policy.plan(root, [row], [], [], False, False)
+
+    assert planned[0]["status"] == "failed"
+    assert planned[0]["reason"] == "gh api exited 1"
+    output = tmp_path / "summary.json"
+    summary = deps_bulk_policy.write_summary(
+        output, planned, "20261202T120000.000000001-0600"
+    )
+
+    assert summary["complete"] is False
+    assert json.loads(output.read_text(encoding="utf-8")) == summary
+    assert re.fullmatch(
+        r"[0-9]{8}T[0-9]{6}\.[0-9]{9}[+-][0-9]{4}", summary["timestamp"]
+    )
+    assert isinstance(summary["timestamp_unix_ns"], int)
+
+
+def test_source_status_failures_survive_policy_filters_and_enter_errors(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    rows = [
+        {
+            "name": "tool",
+            "source": "mise",
+            "old": "1.0.0",
+            "new": "1.1.0",
+            "status": "outdated",
+            "source_status": "failed",
+            "reason": "mise outdated exited 1",
+        },
+        {
+            "name": "catalog",
+            "source": "actions",
+            "old": None,
+            "new": None,
+            "status": "outdated",
+            "source_status": "unknown",
+            "reason": "no supported inventory source",
+        },
+    ]
+
+    planned = deps_bulk_policy.plan(root, rows, [], ["tool", "catalog"], False, False)
+    output = tmp_path / "summary.json"
+    summary = deps_bulk_policy.write_summary(
+        output, planned, "20261202T120000.000000001-0600"
+    )
+
+    assert [row["status"] for row in planned] == ["failed", "unknown"]
+    assert summary["complete"] is False
+    assert [error["message"] for error in summary["errors"]] == [
+        "mise outdated exited 1",
+        "no supported inventory source",
+    ]
+
+
+def test_coordinator_error_makes_summary_incomplete(tmp_path: Path) -> None:
+    summary = deps_bulk_policy.write_summary(
+        tmp_path / "summary.json",
+        [],
+        "20261202T120000.000000001-0600",
+        run_error="worktree creation failed",
+    )
+
+    assert summary["complete"] is False
+    assert summary["run_error"] == "worktree creation failed"
+    assert summary["errors"] == [
+        {
+            "code": "ERR_INVALID_INPUT",
+            "message": "worktree creation failed",
+            "detail": {"name": "deps:bulk", "source": "coordinator"},
+        }
+    ]
+
+
+def test_read_only_dashboard_statuses_survive_filters(tmp_path: Path) -> None:
+    root = _project(tmp_path, "{ packageRules: [], }")
+    rows = [
+        {"name": "Renovate PR #12", "source": "renovate-pr", "status": "observed"},
+        {"name": "agent-skill", "source": "renovate-dashboard", "status": "approved"},
+        {"name": "agentsview", "source": "renovate-dashboard", "status": "held"},
+    ]
+
+    planned = deps_bulk_policy.plan(
+        root, rows, ["missing-name"], ["agentsview"], False, False
+    )
+
+    assert [row["status"] for row in planned] == ["observed", "approved", "held"]
+    summary = deps_bulk_policy.write_summary(
+        tmp_path / "summary.json", planned, "20261202T120000.000000001-0600"
+    )
+    assert summary["complete"] is True
+    assert [item["status"] for item in summary["items"]] == [
+        "observed",
+        "approved",
+        "held",
+    ]
+
+
+def test_plan_table_caps_long_dashboard_markup(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    deps_bulk_policy.print_plan(
+        [
+            {
+                "name": "[dependency dashboard](https://example.invalid/very/long/path) "
+                + "x" * 200,
+                "old": "unknown" * 20,
+                "new": "unknown" * 20,
+                "source": "renovate-dashboard",
+                "status": "held",
+                "location": "issue #1 " + "x" * 200,
+                "reason": "held " + "x" * 200,
+            }
+        ]
+    )
+
+    output = capsys.readouterr().out.splitlines()
+    assert len(output[2]) <= 36 + 2 + 28 + 2 + 28 + 2 + 16 + 2 + 14 + 2 + 42
+    assert len(output[3]) <= len("  reason: ") + 160
+    assert "[dependency dashboard]" in output[2]
+
+
+def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    referencing = pytest.importorskip("referencing")
+    schema_dir = Path(__file__).resolve().parents[1] / "schemas"
+    schema = json.loads(
+        (schema_dir / "deps_bulk.schema.json").read_text(encoding="utf-8")
+    )
+    common = json.loads(
+        (schema_dir / "common" / "envelope.schema.json").read_text(encoding="utf-8")
+    )
+    summary = deps_bulk_policy.write_summary(
+        tmp_path / "summary.json",
+        [
+            {
+                "name": "tool",
+                "source": "mise",
+                "old": "1.0.0",
+                "new": "1.1.0",
+                "status": "selected",
+            }
+        ],
+        "20261202T120000.000000001-0600",
+    )
+
+    registry = referencing.Registry().with_resource(
+        common["$id"], referencing.Resource.from_contents(common)
+    )
+    jsonschema.Draft202012Validator(schema, registry=registry).validate(summary)

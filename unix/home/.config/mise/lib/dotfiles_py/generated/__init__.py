@@ -101,6 +101,13 @@ from .deps_audit_schema import (
     DepsAuditStatus,
     DepsAuditSummary,
 )
+from .deps_bulk_fixups_schema import (
+    DepsBulkFixupEntry,
+    DepsBulkFixupFile,
+    DepsBulkFixupKind,
+    DepsBulkFixupRegistry,
+)
+from .deps_bulk_schema import DependencyItem, DepsBulkSummary, Status
 from .deps_release_delta_schema import (
     DepsReleaseDeltaModels,
     HitSource,
@@ -406,6 +413,7 @@ __all__ = [
     "CommonReturnCode",
     "ContainerOciMetadata",
     "Decision",
+    "DependencyItem",
     "DepsAptPinModels",
     "DepsAuditErrorCode",
     "DepsAuditErrorEntry",
@@ -416,6 +424,11 @@ __all__ = [
     "DepsAuditSourceKind",
     "DepsAuditStatus",
     "DepsAuditSummary",
+    "DepsBulkFixupEntry",
+    "DepsBulkFixupFile",
+    "DepsBulkFixupKind",
+    "DepsBulkFixupRegistry",
+    "DepsBulkSummary",
     "DepsReleaseDeltaModels",
     "Disposition",
     "EnforcementTier",
@@ -614,6 +627,7 @@ __all__ = [
     "SnapshotSummary",
     "SpaceSnapshot",
     "Stage1Findings",
+    "Status",
     "TabSnapshot",
     "TargetInventory",
     "Targets",
