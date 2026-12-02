@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -28,6 +29,11 @@ from dotfiles_py.generated import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _isolated_trust_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state-isolated"))
 
 
 @pytest.fixture(autouse=True)
@@ -500,7 +506,7 @@ def test_record_trust_change_never_moves_cutoff_backwards(
 
 def _capture_hook(tmp_path: Path, out_name: str = "stdin.json") -> tuple[str, Path]:
     out = tmp_path / out_name
-    return f"cat > {out}", out
+    return f"cat > {shlex.quote(str(out))}", out
 
 
 def test_probe_payload_uses_wire_event_name_and_required_fields(tmp_path: Path) -> None:
@@ -630,7 +636,7 @@ def test_probe_hooks_get_scratch_project_dir_and_resolved_homes(
 ) -> None:
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/definitely/the/live/project")
     out = tmp_path / "env.txt"
-    cmd = f'printf "%s\\n%s\\n%s\\n" "$CLAUDE_PROJECT_DIR" "$CLAUDE_CONFIG_DIR" "$PWD" > {out}'
+    cmd = f'printf "%s\\n%s\\n%s\\n" "$CLAUDE_PROJECT_DIR" "$CLAUDE_CONFIG_DIR" "$PWD" > {shlex.quote(str(out))}'
     home = _claude_home(tmp_path, _one_hook("Stop", cmd))
     resp = probe_hooks(
         harnesses=("claude",), codex_home=tmp_path / "x", claude_home=home
