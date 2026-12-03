@@ -102,9 +102,9 @@ Owner rollout sequence:
      -f visibility=selected \
      -F allows_public_repositories=true \
      -F restricted_to_workflows=true \
-     -f 'selected_workflows[]=ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main'
+     -f 'selected_workflows[]=ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main' || exit 1
    gh api --method PUT "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/repositories" \
-     -F 'selected_repository_ids[]=1479802645'
+     -F 'selected_repository_ids[]=1479802645' || exit 1
    gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID" --jq \
      '{id,name,default,visibility,allows_public_repositories,restricted_to_workflows,selected_workflows}'
    gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/repositories" --jq \

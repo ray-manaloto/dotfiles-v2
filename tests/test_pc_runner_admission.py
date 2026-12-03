@@ -13,6 +13,9 @@ HOOK = (
     / "unix/home/.config/mise/assets/pc/toolchains-admit.sh"
 )
 REPO = 1479802645
+REFUSAL = (
+    "Runner admission refused: repository, workflow, event or ref is not authorized."
+)
 
 
 @pytest.fixture
@@ -30,7 +33,7 @@ def hook_environment() -> dict[str, str]:
     return env
 
 
-def admitted(
+def run_hook(
     tmp_path: Path,
     hook_environment: dict[str, str],
     event: str = "workflow_dispatch",
@@ -42,14 +45,14 @@ def admitted(
     workflow_ref: str = "ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main",
     payload_ref: str = "main",
     raw: str | None = None,
-) -> bool:
+) -> subprocess.CompletedProcess[str]:
     path = tmp_path / "event.json"
     payload = {
         "repository": {"id": repo, "full_name": repo_name},
         "ref": payload_ref,
     }
     path.write_text(json.dumps(payload) if raw is None else raw)
-    result = subprocess.run(
+    return subprocess.run(
         ["bash", str(HOOK)],
         env={
             **hook_environment,
@@ -62,14 +65,16 @@ def admitted(
             "HOME": str(tmp_path),
         },
         check=False,
+        capture_output=True,
+        text=True,
     )
-    return result.returncode == 0
 
 
 def test_toolchains_main_workflow_dispatch_is_admitted(
     tmp_path: Path, hook_environment: dict[str, str]
 ) -> None:
-    assert admitted(tmp_path, hook_environment)
+    result = run_hook(tmp_path, hook_environment)
+    assert result.returncode == 0, result.stderr
     assert (tmp_path / ".toolchains-job-admitted").is_dir()
     # The host's idle-retirement claim uses the same atomic mkdir. Once the hook
     # wins, retirement must observe the marker and keep waiting for the job.
@@ -83,7 +88,9 @@ def test_idle_retirement_claim_prevents_a_late_job(
     tmp_path: Path, hook_environment: dict[str, str]
 ) -> None:
     (tmp_path / ".toolchains-job-admitted").mkdir()
-    assert not admitted(tmp_path, hook_environment)
+    result = run_hook(tmp_path, hook_environment)
+    assert result.returncode == 1
+    assert REFUSAL in result.stderr.splitlines()
 
 
 def _wait_for_runner_function() -> str:
@@ -201,4 +208,7 @@ wait_for_runner fixture
 def test_job_refused(
     tmp_path: Path, hook_environment: dict[str, str], overrides: dict
 ) -> None:
-    assert not admitted(tmp_path, hook_environment, **overrides)
+    result = run_hook(tmp_path, hook_environment, **overrides)
+    assert result.returncode == 1
+    assert REFUSAL in result.stderr.splitlines()
+    assert not (tmp_path / ".toolchains-job-admitted").exists()
