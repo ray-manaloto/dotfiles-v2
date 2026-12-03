@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 #MISE description="Run the arm64 CPU probe over tailnet SSH"
 set -euo pipefail
-exec ssh -o BatchMode=yes -o ConnectTimeout=15 dev@offload-a1 python3 - <"${MISE_PROJECT_ROOT:?}/tools/offload/probe.py"
+exec ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 dev@offload-a1 python3 - <"${MISE_PROJECT_ROOT:?}/tools/offload/probe.py"

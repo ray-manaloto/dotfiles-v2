@@ -4,6 +4,8 @@ Use a single Ampere A1 for small arm64 builds and low-concurrency Python jobs. C
 
 Select OFFLOAD_OCI_COMPARTMENT, OFFLOAD_OCI_AD, OFFLOAD_OCI_SUBNET and OFFLOAD_OCI_IMAGE. Use a dedicated quota-limited compartment, private subnet with outbound connectivity, and an Always Free eligible Ubuntu 24.04 arm64 image with Python, curl, apt and systemd. The bootstrap authenticates the Tailscale apt repository, enables tailscaled and creates the unprivileged dev account. Configure OCI_CLI_REGION, OCI_CLI_TENANCY, OCI_CLI_USER and OCI_CLI_FINGERPRINT for the matching least-privileged API signing key. Generate the API signing pair once with `mise run offload:oracle:keys`. The private PEM goes to OCI_CLI_KEY_CONTENT via secret:set. Register its public half in the dedicated user's OCI API keys. Set OFFLOAD_OCI_SSH_PUBLIC_KEY to the authorized SSH public key file and OFFLOAD_OCI_BASTION to the submitting host's configured SSH jump host. Verify SSH host keys through a trusted channel. The instance needs private connectivity from the bastion.
 
+Before running the smoke, obtain the Tailscale SSH host public key for the new node through an authenticated tailnet channel. Register the verified key in the submitting user's `~/.ssh/known_hosts` as `offload-a1 <key-type> <public-key>`. The smoke requires an exact host-key match. The bootstrap connection through the bastion uses the instance's ordinary SSH key under its private IP address.
+
 ```sh
 mise run offload:oracle:create
 mise run offload:oracle:smoke
