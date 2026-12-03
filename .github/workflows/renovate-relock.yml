@@ -44,7 +44,7 @@ jobs:
     name: Relock mise.lock, env locks and sidecars
     # 29139614 is the id of renovate[bot]. A branch can edit this check, so it only saves compute; publish re-checks it.
     if: ${{ github.event.sender.id == 29139614 && !github.event.deleted }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
