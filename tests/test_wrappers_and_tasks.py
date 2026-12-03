@@ -22,6 +22,45 @@ def _make_stub(directory: Path, name: str, script_body: str) -> Path:
     return path
 
 
+@pytest.mark.parametrize("profiles", ["default\nteam.ops", ""])
+def test_secret_doctor_checks_native_profile_names(
+    tmp_path: Path, profiles: str
+) -> None:
+    log = tmp_path / "profiles"
+    _make_stub(
+        tmp_path,
+        "fnox",
+        'case "$*" in\n'
+        '  *" profiles --complete") printf "%s\\n" "$PROFILE_NAMES" ;;\n'
+        '  *" check -P "*) printf "%s\\n" "$*" >> "$PROFILE_LOG" ;;\n'
+        '  *" doctor"|*" provider test --all") exit 0 ;;\n'
+        "  *) exit 9 ;;\n"
+        "esac",
+    )
+    _make_stub(tmp_path, "doppler", "exit 0")
+    result = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "secret" / "doctor")],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "PROFILE_NAMES": profiles,
+            "PROFILE_LOG": str(log),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if profiles:
+        assert result.returncode == 0, result.stderr
+        assert [line.split(" check ")[1] for line in log.read_text().splitlines()] == [
+            f"-P {name} --all --strict" for name in profiles.splitlines()
+        ]
+    else:
+        assert result.returncode != 0
+        assert "no profile names" in result.stderr
+        assert not log.exists()
+
+
 def test_secret_set_and_delete_clear_fnox_daemon_and_reject_existing(
     tmp_path: Path,
 ) -> None:
