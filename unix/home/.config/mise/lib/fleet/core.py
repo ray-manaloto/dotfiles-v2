@@ -331,6 +331,38 @@ def _reading(
     )
 
 
+def disk_full_refusal(
+    registry: FleetRegistry | None = None,
+    usage: Callable[[str], Any] = shutil.disk_usage,
+    platform: str | None = None,
+) -> str | None:
+    """A refusal message when this machine's data volume is at or above the fail threshold, else None.
+
+    Launchers that start agents (`roll:start --apply`) call this so a full disk refuses before anything
+    writes; `gate:slot` applies the same rule in stdlib-only code (tasks/py/gate_slot.py).
+    """
+    registry = registry or load_registry()
+    plat = platform or sys.platform
+    host = FleetHost.MAC if plat == "darwin" else FleetHost.PC
+    reading = read_disk(
+        Target(host, [], local=True), _no_runner, registry.retention, usage
+    )
+    if reading.level is not FleetDiskLevel.FAIL:
+        return None
+    return (
+        f"{reading.path} is {reading.used_percent}% used ({reading.free_bytes / 1024**3:.1f} GiB free), "
+        f"at or above the fleet fail threshold {registry.retention.disk_fail_percent}%. Nothing was started. "
+        "Remediation: preview `mise run host:reclaim`, then `mise run host:reclaim --apply`, then retry "
+        "(docs/fleet-registry.md)."
+    )
+
+
+def _no_runner(argv: Sequence[str], timeout: float) -> tuple[int, str, str]:
+    raise RuntimeError(
+        f"local disk read must not run commands: {list(argv)} ({timeout}s)"
+    )
+
+
 def read_disk(
     target: Target,
     runner: Runner,

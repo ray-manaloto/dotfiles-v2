@@ -114,6 +114,8 @@ pc, then check the next run's JSONL log.
 ## Doctor checks (live host only, skipped under `DOTFILES_DOCTOR_SCOPE=repo`)
 
 - **`disk-pressure`** warns at `disk_warn_percent` (85%) and fails at `disk_fail_percent` (95%). It checks the data volume: `/System/Volumes/Data` on macOS, `/` on pc. It reads only the disk (and `docker system df` when the level is not OK), never the full workload inventory, so a slow probe cannot push it past its doctor timeout. The message names the three largest Docker reclaimable categories, largest first, and the exact `host:reclaim` command. These are Docker's own engine totals, which can include bytes the registry shields; the per-object plan from `host:reclaim` is authoritative, and the Tart and tool caches publish no size estimate.
+- **Resume guard:** `gate:slot` (exit 73) and `roll:start --apply` refuse to start at or above `disk_fail_percent`, naming the
+  free GiB and the `host:reclaim` steps (`docs/pr-shipping-protocol.md`, Shared gate slots).
 - **`fleet-drift`** is warn-only and always passes. It lists undeclared workloads and declared ones that are missing.
 
 ## Docker Desktop: how freed space returns to the Mac

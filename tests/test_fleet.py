@@ -1352,3 +1352,27 @@ def test_unmeasurable_free_space_leaves_freed_bytes_null() -> None:
         free=broken,
     )
     assert done.status is ReclaimStatus.APPLIED and done.freed_bytes is None
+
+
+def test_disk_full_refusal_uses_the_registry_fail_threshold(registry) -> None:
+    gib = 1024**3
+    full = Usage(total=100 * gib, used=95 * gib, free=5 * gib)
+    msg = core.disk_full_refusal(registry, usage=lambda p: full, platform="darwin")
+    assert msg and "95% used" in msg and "5.0 GiB free" in msg and "host:reclaim" in msg
+    assert "/System/Volumes/Data" in msg
+    ok = Usage(total=100 * gib, used=94 * gib, free=6 * gib)
+    assert (
+        core.disk_full_refusal(registry, usage=lambda p: ok, platform="linux") is None
+    )
+
+
+def test_roll_start_apply_refuses_on_a_full_disk(monkeypatch, capsys) -> None:
+    from herdr_roll import cli as roll_cli
+
+    called: list[bool] = []
+    monkeypatch.setattr(roll_cli, "cmd_start", lambda **kw: called.append(True) or 0)
+    monkeypatch.setattr(core, "disk_full_refusal", lambda: "disk is 96% used")
+    assert roll_cli.main(["start", "--all", "--apply"]) == 73
+    assert not called and "96% used" in capsys.readouterr().err
+    # A dry run never checks the disk and still plans.
+    assert roll_cli.main(["start", "--all"]) == 0 and called

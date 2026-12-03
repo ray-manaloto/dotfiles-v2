@@ -43,6 +43,7 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         DOTFILES_GATE_MEMPRESSURE="1",
         DOTFILES_GATE_CPU_AVAILABLE="50",
         DOTFILES_GATE_NCPU="10",
+        DOTFILES_GATE_DISK_USED="10",
     )
     if str(load) == "45":  # historical: load 45 meant only s1 was eligible
         env["DOTFILES_GATE_LANE_COUNT"] = "1"
@@ -1335,3 +1336,68 @@ def test_heavy_reports_an_unparsable_command(tmp_path: Path) -> None:
     ran = heavy_run(tmp_path, "echo 'unterminated", None)
     assert ran.returncode != 0 and "unbound" not in ran.stderr
     assert "bg:heavy" in ran.stderr
+
+
+# ------------------------------------------------------------------ disk guard (2026-12-02 disk-full)
+
+
+def test_disk_at_fail_threshold_refuses_without_running(tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    res = gate(
+        tmp_path / "slots", 5, "--", "touch", str(marker), DOTFILES_GATE_DISK_USED="95"
+    )
+    assert res.returncode == 73, res.stderr
+    assert "95% used" in res.stderr and "fail threshold 95%" in res.stderr
+    assert "host:reclaim" in res.stderr
+    assert not marker.exists()
+
+
+def test_disk_below_fail_threshold_runs(tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    res = gate(
+        tmp_path / "slots", 5, "--", "touch", str(marker), DOTFILES_GATE_DISK_USED="94"
+    )
+    assert res.returncode == 0, res.stderr
+    assert marker.exists()
+
+
+def test_disk_threshold_comes_from_the_registry(tmp_path: Path) -> None:
+    reg = tmp_path / "reg.json"
+    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 50}}))
+    res = gate(
+        tmp_path / "slots",
+        5,
+        "--",
+        "true",
+        DOTFILES_GATE_DISK_USED="60",
+        DOTFILES_GATE_REGISTRY=str(reg),
+    )
+    assert res.returncode == 73 and "fail threshold 50%" in res.stderr
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}")
+    res = gate(tmp_path / "slots", 5, "--", "true", DOTFILES_GATE_REGISTRY=str(bad))
+    assert res.returncode == 70 and "disk_fail_percent" in res.stderr
+
+
+def test_shipped_registry_threshold_is_used_by_default(tmp_path: Path) -> None:
+    shipped = json.loads(
+        (ROOT / "unix/home/.config/mise/assets/fleet-registry.json").read_text()
+    )
+    limit = shipped["retention"]["disk_fail_percent"]
+    res = gate(tmp_path / "slots", 5, "--", "true", DOTFILES_GATE_DISK_USED=str(limit))
+    assert res.returncode == 73 and f"fail threshold {limit}%" in res.stderr
+
+
+def test_status_shows_disk(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    res = gate(tmp_path / "slots", 5, "--status", DOTFILES_GATE_DISK_USED="96")
+    assert res.returncode == 0, res.stderr
+    assert (
+        "96% used (fail at 95%)" in res.stdout and "admission: DISK FULL" in res.stdout
+    )
+
+
+def test_real_statvfs_reading_is_sane() -> None:
+    mod = load_module("gate_slot")
+    path, percent, free = mod.disk_reading()
+    assert path and 0 <= percent <= 100 and free is not None and free > 0
