@@ -36,7 +36,7 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": {
-            "enum": ["agy", "claude", "codex", "opencode", "zcode"]
+            "enum": ["agy", "claude", "codex", "hermes", "opencode", "zcode"]
           }
         },
         "decision": {

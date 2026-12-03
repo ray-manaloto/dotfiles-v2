@@ -753,7 +753,7 @@
         "sha": null
       },
       "status": "ported",
-      "location": "hk.pkl",
+      "location": "tasks/py/privacy_scan.py",
       "slug": null,
       "notes": "hk private-paths-outgoing and betterleaks-commits. PR title/body scan remains pending (ship-body-scan).",
       "verified": "2026-11-30"
@@ -967,6 +967,20 @@
       "slug": null,
       "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
       "verified": "2026-11-30"
+    },
+    {
+      "id": "disk-watch-monit",
+      "feature": "monit disk watch: low-disk alerts, per-minute top writers (disk:log), disk:snapshot",
+      "source": {
+        "repo": "dotfiles",
+        "path": "unix/home/.config/mise/config.toml:798-900; unix/home/.config/mise/tasks/monit/alert, unix/home/.config/mise/tasks/disk/log, unix/home/.config/mise/tasks/disk/snapshot; python/home/src/hometools/monit.py, python/home/src/hometools/disk.py; docs/research/disk-watch/monit.md",
+        "sha": "a0f6324bd4b9d496dd27f25393bd4e4a7ccea165"
+      },
+      "status": "ported",
+      "location": "unix/home/.config/mise/config.macos.toml",
+      "slug": "mac-disk-guard",
+      "notes": "Ported after the 2026-12-02 disk-full incident (the sunset monit was stopped on 2026-11-23 and never ported). Thresholds follow fleet-registry.json (85/95%) with the 150/100 GiB floors kept; code in unix/home/.config/mise/lib/disk_watch, docs/disk-watch.md. The sunset nightly-passed and spotlight-spike checks were not carried over (their tasks are not in dotfiles-v2). This row does not settle port-ledger-followups (retire groups 2, 7, 11).",
+      "verified": "2026-12-02"
     }
   ]
 }

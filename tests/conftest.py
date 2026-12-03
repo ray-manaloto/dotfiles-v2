@@ -28,7 +28,9 @@ _REAL_CACHE = os.environ.get("MISE_CACHE_DIR") or str(
 )
 
 
-def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit",)) -> list[str]:
+def _real_tool_dirs(
+    tools: tuple[str, ...] = ("shipkit", "node", "jq", "usage", "docker"),
+) -> list[str]:
     """Real install bin dirs for mise-managed tools the tests run by name.
 
     Under `mise run` these dirs come first on PATH; under plain hk they do not, and the mise shim
@@ -52,7 +54,9 @@ def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit",)) -> list[str]:
                 timeout=10,
                 check=True,
                 stdin=subprocess.DEVNULL,
-                cwd=REPO_ROOT,
+                cwd=REPO_ROOT / "unix/home/.config/mise"
+                if tool == "shipkit"
+                else REPO_ROOT,
             ).stdout.strip()
         except OSError, subprocess.SubprocessError:
             continue

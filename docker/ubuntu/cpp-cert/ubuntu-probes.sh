@@ -63,6 +63,10 @@ IMAGE_BASE="${IMAGE_BASE:-}"
 HOST_BINFMT_X86="${HOST_BINFMT_X86:-no}"
 HOST_ARCH="${HOST_ARCH:-unknown}"
 ARCH="$(uname -m)"
+probe_target="${CERT_TARGET:-local}"
+if [[ ${probe_target} == local && $(uname -r) == *linuxkit* ]]; then
+	probe_target=mac
+fi
 HOST_THREADS="${HOST_THREADS:-}"
 HK='[host kernel]'
 
@@ -77,7 +81,7 @@ trap cleanup EXIT
 if [[ -n ${json_out} && ${json_out} != /* ]]; then
 	json_out="${PWD}/${json_out}"
 fi
-cp -r "${probes}"/. "${PROBE}"/
+cp -R "${probes}"/. "${PROBE}"/
 cd "${PROBE}" || exit 2
 
 pass_cnt=0
@@ -249,96 +253,57 @@ elif want A6; then
 fi
 
 if want A7; then
-	want_fingerprint="6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
-	f="${LLVM_SOURCES_FILE:-/etc/apt/sources.list.d/mise-llvm.sources}"
+	# LLVM 23 is the checksum-pinned release tarball (Dockerfile stage llvm-tarball); the provenance marker records
+	# which asset was installed.
+	f="${LLVM_PROVENANCE_FILE:-/usr/lib/llvm-23/.dotfiles-llvm-tarball}"
 	if [[ -f ${f} ]]; then
-		ok_src=no
-		llvm_codename="$(sed -nE 's#^URIs: https://apt\.llvm\.org/(resolute|stonking)/$#\1#p' "${f}" | head -n 1)"
-		if [[ -n ${llvm_codename} ]] &&
-			[[ $(grep -c '^URIs:' "${f}") -eq 1 ]] &&
-			[[ $(grep -c '^Suites:' "${f}") -eq 1 ]] &&
-			[[ $(grep -c '^Signed-By:' "${f}") -eq 1 ]] &&
-			grep -qx "Suites: llvm-toolchain-${llvm_codename}-23" "${f}" &&
-			grep -qx 'Components: main' "${f}"; then
-			ok_src=yes
+		prov_ver="$(sed -n 's/^version=//p' "${f}" | head -n 1)"
+		prov_asset="$(sed -n 's/^asset=//p' "${f}" | head -n 1)"
+		prov_sha="$(sed -n 's/^sha256=//p' "${f}" | head -n 1)"
+		case "${ARCH}" in
+		x86_64) want_asset="LLVM-${prov_ver}-Linux-X64.tar.zst" ;;
+		aarch64) want_asset="LLVM-${prov_ver}-Linux-ARM64.tar.zst" ;;
+		*) want_asset="" ;;
+		esac
+		if [[ ${prov_ver} =~ ^23\.[0-9]+\.[0-9]+$ && -n ${want_asset} && ${prov_asset} == "${want_asset}" && ${prov_sha} =~ ^[0-9a-f]{64}$ && $(grep -c '^' "${f}") -eq 3 ]]; then
+			res A7 PASS "LLVM ${prov_ver} release tarball ${prov_asset} sha256 ${prov_sha}"
+		else
+			res A7 FAIL "llvm tarball provenance (${f}) version '${prov_ver}' asset '${prov_asset}' (want '${want_asset:-none}') sha256 '${prov_sha}'"
 		fi
-		src="$(grep -E '^(URIs|Suites|Components):' "${f}" | tr '\n' ' ')"
-		fingerprint="$(
-			python3 -I -B - "${f}" <<'PY' 2>/dev/null
-import base64, hashlib, sys
-lines, inkey = [], False
-with open(sys.argv[1], encoding="utf-8") as fh:
-	for raw in fh:
-		if raw.startswith("Signed-By:"):
-			inkey = True
-			raw = " " + raw[len("Signed-By:"):]
-		elif inkey and not raw.startswith((" ", "\t")):
-			break
-		if inkey:
-			s = raw.strip()
-			lines.append("" if s == "." else s)
-blocks, body, seen_blank, in_block = [], [], False, False
-for s in lines:
-	if s.startswith("-----BEGIN PGP PUBLIC KEY BLOCK"):
-		assert not in_block
-		in_block, seen_blank, body = True, False, []
-		continue
-	if not in_block:
-		continue
-	if s.startswith("-----END PGP PUBLIC KEY BLOCK"):
-		assert body
-		blocks.append(base64.b64decode("".join(body)))
-		in_block = False
-		continue
-	if not seen_blank:
-		seen_blank = (s == "")
-		continue
-	if s.startswith("="):
-		continue
-	body.append(s)
-assert not in_block and blocks
-fingerprints = []
-for data in blocks:
-	pos, end = 0, len(data)
-	assert end > 0
-	while pos < end:
-		tag = data[pos]
-		assert tag & 0x80
-		if tag & 0x40:
-			ptag = tag & 0x3F
-			assert pos + 2 <= end
-			l0 = data[pos + 1]
-			if l0 < 192:
-				hlen, plen = 2, l0
-			elif l0 < 224:
-				assert pos + 3 <= end
-				hlen, plen = 3, ((l0 - 192) << 8) + data[pos + 2] + 192
-			elif l0 == 255:
-				assert pos + 6 <= end
-				hlen, plen = 6, int.from_bytes(data[pos + 2:pos + 6], "big")
-			else:
-				raise ValueError("partial length")
-		else:
-			ptag, lt = (tag >> 2) & 0x0F, tag & 3
-			assert lt in (0, 1, 2)
-			n = {0: 1, 1: 2, 2: 4}[lt]
-			assert pos + 1 + n <= end
-			hlen, plen = 1 + n, int.from_bytes(data[pos + 1:pos + 1 + n], "big")
-		assert pos + hlen + plen <= end
-		pkt = data[pos + hlen:pos + hlen + plen]
-		pos += hlen + plen
-		if ptag == 6:
-			assert len(pkt) >= 1 and pkt[0] == 4
-			fingerprints.append(hashlib.sha1(b"\x99" + len(pkt).to_bytes(2, "big") + pkt).hexdigest().upper())
-assert len(fingerprints) == 1
-print(fingerprints[0])
-PY
-		)"
-		[[ ${ok_src} == "yes" && ${fingerprint} == "${want_fingerprint}" ]] &&
-			res A7 PASS "${src}; key ${fingerprint}" ||
-			res A7 FAIL "mise-llvm.sources (${ok_src}) '${src:-none}'; key ${fingerprint:-none}"
 	else
-		res A7 FAIL "missing /etc/apt/sources.list.d/mise-llvm.sources"
+		res A7 FAIL "missing ${f} (LLVM tarball provenance marker)"
+	fi
+fi
+
+if want A8; then
+	# OpenMP GPU offload (pc-cuda image only): compile for the visible GPU's arch and require the kernel to run on the
+	# device (OMP_TARGET_OFFLOAD=MANDATORY fails instead of silently falling back to the host).
+	cuda_path="${CUDA_PATH:-/opt/cuda-12.9}"
+	omp_clang="${OMP_CLANG:-/usr/lib/llvm-23/bin/clang}"
+	omp_arch=""
+	if [[ ! -d ${cuda_path} ]]; then
+		res A8 N/A "no ${cuda_path} (standard image: OpenMP GPU offload ships in the pc-cuda target only)"
+	elif [[ ! -x "$(dirname "${omp_clang}")/nvptx-arch" ]]; then
+		res A8 FAIL "$(dirname "${omp_clang}")/nvptx-arch missing: the offload toolchain is broken (the CUDA toolkit is present)"
+	elif ! omp_arch="$(PATH="$(dirname "${omp_clang}"):${PATH}" nvptx-arch 2>"${PROBE}/nvptx-arch.err" | head -n 1)" || [[ -z ${omp_arch} ]]; then
+		# N/A only when no NVIDIA device is exposed; with a device node or a working nvidia-smi, an nvptx-arch failure
+		# means broken GPU passthrough or driver and must not pass as N/A.
+		nv_dev="${NVIDIA_DEV_DIR:-/dev}"
+		if [[ -e ${nv_dev}/nvidiactl || -e ${nv_dev}/nvidia0 ]] || nvidia-smi -L >/dev/null 2>&1; then
+			res A8 FAIL "NVIDIA device present but nvptx-arch found no usable GPU: $(tr '\n' ' ' <"${PROBE}/nvptx-arch.err" | cut -c1-300)"
+		else
+			res A8 N/A "no NVIDIA GPU visible to nvptx-arch (start the container with --gpus)"
+		fi
+	elif ! timeout 300 env -u LD_LIBRARY_PATH "${omp_clang}" -fopenmp "--offload-arch=${omp_arch}" "--cuda-path=${cuda_path}" -frtlib-add-rpath \
+		"${PROBE}/omp_offload.c" -o "${PROBE}/omp_offload" >"${PROBE}/omp_offload.log" 2>&1; then
+		res A8 FAIL "clang -fopenmp --offload-arch=${omp_arch} failed: $(tail -n 3 "${PROBE}/omp_offload.log")"
+	else
+		omp_out="$(env -u LD_LIBRARY_PATH OMP_TARGET_OFFLOAD=MANDATORY timeout 120 "${PROBE}/omp_offload" 2>&1)" && omp_rc=0 || omp_rc=$?
+		if [[ ${omp_rc} -eq 0 && ${omp_out} == *"ran_on_host=0"* ]]; then
+			res A8 PASS "OpenMP target region ran on the GPU (${omp_arch}, no LD_LIBRARY_PATH): ${omp_out}"
+		else
+			res A8 FAIL "offload run rc=${omp_rc}: ${omp_out}"
+		fi
 	fi
 fi
 
@@ -358,12 +323,20 @@ fi
 
 if want B2; then
 	bad=""
-	for t in gcc-16 g++-16 clang clang++ lldb clangd; do
+	for t in gcc-16 g++-16 clang clang++ lldb clangd clang-format clang-tidy lldb-dap llvm-bolt opt; do
 		c="$(command -v "${t}" || true)"
 		p=""
 		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
-		[[ -n ${p} && (${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/* || (${t} == "clangd" && ${p} == /opt/llvm-23.*/bin/clangd)) ]] ||
+		[[ -n ${p} && (${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/*) ]] ||
 			bad="${bad} ${t}->${p:-missing}"
+	done
+	# `mise x`, `mise run` and `mise activate` prepend tool bin dirs (clang-p2996 lists unversioned names);
+	# LLVM 23 must still own them there (config.container.toml env._.path).
+	for t in clang clang++ clang-format clang-tidy clangd lldb lldb-dap llvm-bolt opt; do
+		c="$(MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 mise x -- sh -c "command -v ${t}" 2>/dev/null || true)"
+		p=""
+		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
+		[[ ${p} == /usr/lib/llvm-23/* ]] || bad="${bad} mise-x:${t}->${p:-missing}"
 	done
 	for t in cc c++ gcc g++; do
 		c="$(command -v "${t}" || true)"
@@ -372,7 +345,7 @@ if want B2; then
 		[[ ${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/* ]] ||
 			bad="${bad} ${t}->${p:-unresolved}"
 	done
-	others="$(dpkg-query -W -f '${Package}\n' 'llvm-[0-9]*' 'clang-[0-9]*' 'gcc-15*' 'g++-15*' 2>/dev/null | grep -vE -- '^gcc-15-base$|-23(-|$)' | tr '\n' ' ')"
+	others="$(dpkg-query -W -f '${Package}\n' 'llvm-[0-9]*' 'clang-[0-9]*' 'gcc-15*' 'g++-15*' 2>/dev/null | grep -vE -- '^gcc-15-base$' | tr '\n' ' ')"
 	stray=""
 	nshim=0
 	IFS=: read -r -a pdirs <<<"${PATH}"
@@ -447,11 +420,12 @@ if ! command -v "${L}" >/dev/null 2>&1; then
 else
 	if want C1; then
 		v="$("${L}" --version | head -1)"
-		o="$(dpkg-query -W -f '${Version}' clang-23 2>/dev/null || true)"
+		o="$(sed -n 's/^version=//p' "${LLVM_PROVENANCE_FILE:-/usr/lib/llvm-23/.dotfiles-llvm-tarball}" 2>/dev/null | head -n 1)"
 		cp_alias="$(readlink -f "$(command -v clang++ || true)")"
-		[[ ${v} == *"clang version 23."* && ${o} == 1:23.* && ${cp_alias} == /usr/lib/llvm-23/* ]] &&
-			res C1 PASS "${v}; deb ${o}; clang++->${cp_alias}" ||
-			res C1 FAIL "${v}; deb '${o}'; clang++->'${cp_alias}'"
+		vt="$(printf '%s\n' "${v}" | sed -n 's/.*clang version \([^ ]*\).*/\1/p')"
+		[[ -n ${o} && ${vt} == "${o}" && ${cp_alias} == /usr/lib/llvm-23/* ]] &&
+			res C1 PASS "${v}; tarball ${o}; clang++->${cp_alias}" ||
+			res C1 FAIL "${v}; tarball '${o}'; clang++->'${cp_alias}'"
 	fi
 
 	if want C2; then
@@ -465,15 +439,18 @@ else
 	if want C3; then
 		o="$("${L}" -std=c++26 -stdlib=libc++ "${PROBE}/p.cpp" -o "${PROBE}/c3" 2>&1 && "${PROBE}/c3")"
 		lib="$(readlink -f "$(ldd "${PROBE}/c3" 2>/dev/null | awk '/libc\+\+\.so/ {print $3; exit}')")"
-		pk="$(dpkg -S "${lib}" 2>/dev/null | cut -d: -f1 || true)"
-		pv="$([[ -n ${pk} ]] && dpkg-query -W -f '${Version}' "${pk}" || true)"
-		[[ ${o} == "ok" && -n ${pv} && ${pv} == "$(dpkg-query -W -f '${Version}' clang-23)" ]] &&
-			res C3 PASS "ok; ${lib} from ${pk} ${pv}" ||
-			res C3 FAIL "out '${o}'; libc++ '${lib:-none}' from ${pk:-?} ${pv:-?}"
+		[[ ${o} == "ok" && ${lib} == /usr/lib/llvm-23/* ]] &&
+			res C3 PASS "ok; ${lib} from the LLVM tarball" ||
+			res C3 FAIL "out '${o}'; libc++ '${lib:-none}' (want /usr/lib/llvm-23/*)"
 	fi
 
 	if want C4; then
-		a="$(cmake_probe "${L}" c4 -stdlib=libc++ || true)"
+		# clang-scan-deps locates libc++ relative to the compiler path it is given, so the libc++ lane uses
+		# the real LLVM bin dir of ${L}; a /usr/local/bin/clang++-23 symlink makes it look in /usr/local/include/c++/v1.
+		lc="${L}"
+		lr="$(readlink -f "$(command -v "${L}")" 2>/dev/null || true)"
+		[[ ${L} == clang++-23 && ${lr} == /usr/lib/llvm-*/bin/* ]] && lc="${lr%/*}/clang++" # only the LLVM alias symlink is rewritten; a wrapper or other override stays as given
+		a="$(cmake_probe "${lc}" c4 -stdlib=libc++ || true)"
 		b="$(cmake_probe "${L}" c4b || true)"
 		u="$(cmake_probe clang++ c4u -stdlib=libc++ || true)"
 		[[ ${a} == *"import std ok"* && ${b} == *"import std ok"* && ${u} == *"import std ok"* ]] &&
@@ -607,6 +584,34 @@ if want DB3; then
 		res DB3 FAIL "${s} ${HK}"
 fi
 
+attach_probe() (
+	local debugger="$1" child
+	sleep 45 &
+	child=$!
+	trap 'kill "${child}" 2>/dev/null || true; wait "${child}" 2>/dev/null || true' EXIT
+	if [[ ${debugger} == gdb ]]; then
+		timeout 20 gdb -nx -batch -p "${child}" -ex 'info threads' -ex detach
+	else
+		timeout 20 lldb-23 --no-lldbinit --batch -p "${child}" -o 'thread list' -o 'process detach'
+	fi
+)
+
+if want DB4; then
+	if o="$(attach_probe gdb 2>&1)" && grep -Fq 'detached' <<<"${o}"; then
+		res DB4 PASS "gdb attached to and detached from the probe child"
+	else
+		res DB4 FAIL "gdb attach: ${o}"
+	fi
+fi
+
+if want DB5; then
+	if o="$(attach_probe lldb 2>&1)" && grep -Fq 'detached' <<<"${o}"; then
+		res DB5 PASS "lldb attached to and detached from the probe child"
+	else
+		res DB5 FAIL "lldb attach: ${o}"
+	fi
+fi
+
 # --- L / H / K. Library, Hardening & vcpkg -----------------------------------
 cxx_of() {
 	case "$1" in
@@ -672,7 +677,7 @@ if want H2; then
 		"$1" >/dev/null 2>&1
 		echo $?
 	}
-	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/c++/v1/__config_site 2>/dev/null | awk '{print $3}')"
+	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/c++/v1/__config_site /usr/lib/llvm-23/include/*/c++/v1/__config_site 2>/dev/null | head -1 | awk '{print $3}')"
 	cbad=""
 	"${L}" -std=c++26 -stdlib=libc++ "${PROBE}/h_ctrl.cpp" -o "${PROBE}/h_none" >/dev/null 2>&1 || cbad="${cbad} h0"
 	"${L}" -std=c++26 -stdlib=libc++ -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE "${PROBE}/h_oob.cpp" -o "${PROBE}/h_ext" >/dev/null 2>&1 || cbad="${cbad} h1"
@@ -816,14 +821,15 @@ if want R1; then
 		res R1 FAIL "${v:-perf not found} ${HK}"
 fi
 
-if want R2 && [[ -z ${PMU// /} && ${ARCH} == "aarch64" ]]; then
-	res R2 N/A "no hardware PMU on Docker Desktop VM (${PMU_ALL% }) ${HK}"
+if want R2 && [[ ${probe_target} == mac ]]; then
+	res R2 N/A "unsupported-on-target: hardware perf on Docker Desktop ${HK}"
 elif want R2 && [[ -z ${PMU// /} ]]; then
 	res R2 FAIL "no hardware PMU cpu-cycles event (${PMU_ALL% }) ${HK}"
 elif want R2; then
-	o="$(perf stat -x, -e cycles,instructions,cache-misses,branch-misses -- "${PROBE}/rp" 2>&1 >/dev/null || true)"
+	perf_rc=0
+	o="$(perf stat -x, -e cycles,instructions,cache-misses,branch-misses -- "${PROBE}/rp" 2>&1 >/dev/null)" || perf_rc=$?
 	n="$(grep -cE '^[0-9]+,' <<<"${o}" || true)"
-	[[ ${n} == "4" ]] &&
+	[[ ${perf_rc} == 0 && ${n} == "4" ]] &&
 		res R2 PASS "4 PMU counters counted (CAP_PERFMON) ${HK}" ||
 		res R2 FAIL "${n} of 4 counters: $(head -1 <<<"${o}") ${HK}"
 fi
@@ -848,7 +854,7 @@ if want R4; then
 	printf 'int dot(const int*a,const int*b,int n){int s=0;for(int i=0;i<n;++i)s+=a[i]*b[i];return s;}\n' >"${PROBE}/k.cpp"
 	[[ ${ARCH} == "aarch64" ]] && cpu=apple-m2 cf=-mcpu=apple-m2 || cpu=znver3 cf=-march=znver3
 	o="$("${L}" -O2 "${cf}" -S "${PROBE}/k.cpp" -o "${PROBE}/k.s" 2>&1 &&
-		llvm-mca-23 -mcpu="${cpu}" "${PROBE}/k.s" 2>/dev/null | grep -m1 Iterations || true)"
+		llvm-mca-23 -mcpu="${cpu}" "${PROBE}/k.s" 2>/dev/null | awk '/Iterations/ && !seen { print; seen = 1 }' || true)"
 	[[ ${o} == *100* ]] &&
 		res R4 PASS "llvm-mca-23 -mcpu=${cpu}: Iterations 100" ||
 		res R4 FAIL "llvm-mca-23 failed: ${o:-empty}"
@@ -873,10 +879,91 @@ if want R7; then
 		res R7 FAIL "callgrind runs: '${a}' '${b}'"
 fi
 
+if want R8; then
+	if [[ ${probe_target} == mac || ${ARCH} != x86_64 ]]; then
+		res R8 N/A "unsupported-on-target: rr certification runs on pc"
+	elif o="$(timeout 30 rr record -o "${PROBE}/rr-trace" /bin/true 2>&1)" && [[ -d ${PROBE}/rr-trace ]]; then
+		res R8 PASS "rr recorded /bin/true"
+	else
+		# rr's syscall buffer installs its own seccomp filter; a runtime filter breaks it.
+		sc="$(awk '/^Seccomp:/ {print $2}' /proc/self/status)"
+		if timeout 30 rr record -n -o "${PROBE}/rr-trace-unbuffered" /bin/true >/dev/null 2>&1; then
+			res R8 FAIL "rr record -n succeeded, default recording failed (Seccomp: ${sc:-unknown}): ${o}"
+		else
+			res R8 FAIL "rr record (Seccomp: ${sc:-unknown}): ${o}"
+		fi
+	fi
+fi
+
+# kfs_mounted TYPE PATH: is a TYPE filesystem mounted at PATH? Sets kfs_rc (findmnt's
+# status: 1 = not mounted) and kfs_why; a missing or failing findmnt is never "absent".
+kfs_mounted() {
+	if ! command -v findmnt >/dev/null; then
+		kfs_rc=127 kfs_why="findmnt is not installed"
+		return 1
+	fi
+	kfs_rc=0
+	kfs_why="$(findmnt -n -t "$1" -M "$2" 2>&1 >/dev/null)" || kfs_rc=$?
+	[[ ${kfs_rc} -eq 0 ]] && return 0
+	[[ ${kfs_rc} -eq 1 ]] && kfs_why="$1 is not mounted" || kfs_why="findmnt exited ${kfs_rc}: ${kfs_why}"
+	return 1
+}
+
+# R9/R10: tracefs and bpffs are root-only on the host (mode 0700), so as on a
+# workstation the developer reaches them through passwordless sudo (D46).
+if want R9; then
+	if [[ ${probe_target} == mac ]]; then
+		res R9 N/A "unsupported-on-target: eBPF on Docker Desktop"
+	elif ! sudo -n true 2>/dev/null; then
+		res R9 FAIL "passwordless sudo unavailable for $(id -un)"
+	elif ! kfs_mounted tracefs /sys/kernel/tracing; then
+		# Only pc guests bind the host tracefs (tasks/lib/guest-run-flags.sh).
+		[[ ${probe_target} == local && -n ${CERT_TARGET:-} && ${kfs_rc} -eq 1 ]] &&
+			res R9 N/A "unsupported-on-target: eBPF needs the pc tracefs bind" ||
+			res R9 FAIL "tracefs at /sys/kernel/tracing: ${kfs_why}"
+	elif ! kfs_mounted debugfs /sys/kernel/debug || [[ -z "$(sudo -n ls -A /sys/kernel/debug 2>/dev/null)" ]]; then
+		res R9 FAIL "debugfs at /sys/kernel/debug: ${kfs_why:-not listable through sudo}"
+	elif ! kfs_mounted bpf /sys/fs/bpf || ! sudo -n test -w /sys/fs/bpf; then
+		res R9 FAIL "bpffs at /sys/fs/bpf: ${kfs_why:-not writable through sudo}"
+	elif [[ ! -r ${CERT_BTF_VMLINUX:-/sys/kernel/btf/vmlinux} ]]; then
+		res R9 FAIL "kernel BTF unavailable at ${CERT_BTF_VMLINUX:-/sys/kernel/btf/vmlinux}"
+	elif o="$(sudo -n timeout -k 5 30 bpftrace -q -e 'tracepoint:sched:sched_process_exec /pid == cpid/ { printf("cert-bpf-ok\n"); exit(); }' -c /usr/bin/true 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
+		res R9 PASS "debugfs and bpffs usable; sudo bpftrace attached a tracepoint program"
+	else
+		res R9 FAIL "bpftrace: ${o}"
+	fi
+fi
+
+if want R10; then
+	if [[ ${probe_target} == mac ]]; then
+		res R10 N/A "unsupported-on-target: system-wide perf on Docker Desktop"
+	elif ! sudo -n true 2>/dev/null; then
+		res R10 FAIL "passwordless sudo unavailable for $(id -un)"
+	elif ! kfs_mounted tracefs /sys/kernel/tracing; then
+		# Only pc guests bind the host tracefs (tasks/lib/guest-run-flags.sh).
+		[[ ${probe_target} == local && -n ${CERT_TARGET:-} && ${kfs_rc} -eq 1 ]] &&
+			res R10 N/A "unsupported-on-target: system-wide perf needs the pc tracefs bind" ||
+			res R10 FAIL "tracefs at /sys/kernel/tracing: ${kfs_why}"
+	else
+		# Exercise all CPUs with an event filter specific to this run's executable.
+		# A script, not a /bin/true link: Ubuntu's uutils multicall binary rejects a
+		# foreign argv[0].
+		if printf '#!/bin/sh\nexit 0\n' >"${PROBE}/perf-child" && chmod 0755 "${PROBE}/perf-child" &&
+			o="$(sudo -n timeout -k 5 20 perf record -a -o "${PROBE}/all.data" -e sched:sched_process_exec \
+				--filter "filename == \"${PROBE}/perf-child\"" -- "${PROBE}/perf-child" 2>&1)" &&
+			o="$(sudo -n timeout -k 5 15 perf script -i "${PROBE}/all.data" -F event,trace 2>&1)" &&
+			grep -Fq "filename=${PROBE}/perf-child" <<<"${o}"; then
+			res R10 PASS "sudo perf record -a captured the probe exec tracepoint"
+		else
+			res R10 FAIL "system-wide perf exec probe: ${o:-no sample}"
+		fi
+	fi
+fi
+
 # --- U. CPU target & PGO/LTO --------------------------------------------------
 if [[ ${ARCH} == "aarch64" ]]; then
 	targets="armv8-a armv8.2-a armv8.6-a apple-m2"
-	tflags() { case "$1" in apple-m2) echo "-mcpu=apple-m2" ;; *) echo "-march=$1" ;; esac }
+	tflags() { case "$1" in apple-m2) echo "-mcpu=apple-m2" ;; *) echo "-march=$1" ;; esac; }
 else
 	targets="x86-64 x86-64-v3 x86-64-v3+tune znver3"
 	tflags() {
@@ -929,28 +1016,21 @@ fi
 
 # --- V. Container runtime -----------------------------------------------------
 if want V1; then
-	cm="$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || true)"
-	mm="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || true)"
+	# Read this guest's own cgroup: under --cgroupns host the root has no limit files.
+	v1cg="$(awk -F: '$1 == 0 {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)"
+	cm="$(cat "/sys/fs/cgroup${v1cg%/}/cpu.max" 2>/dev/null || true)"
+	mm="$(cat "/sys/fs/cgroup${v1cg%/}/memory.max" 2>/dev/null || true)"
 	n="$(nproc)"
 	[[ ${cm} == "max "* && ${mm} == "max" && -n ${HOST_THREADS} && ${n} == "${HOST_THREADS}" ]] &&
 		res V1 PASS "cpu.max '${cm}', memory.max ${mm}, nproc ${n} = host ${HOST_THREADS} ${HK}" ||
-		res V1 FAIL "cpu.max '${cm}', memory.max '${mm}', nproc ${n}, host ${HOST_THREADS:-unknown} ${HK}"
+		res V1 FAIL "cgroup /sys/fs/cgroup${v1cg%/}: cpu.max '${cm}', memory.max '${mm}', nproc ${n}, host ${HOST_THREADS:-unknown} ${HK}"
 fi
 
 if want V2; then
-	cb="$(awk '/^CapBnd/ {print $2}' /proc/self/status)"
-	sc="$(awk '/^Seccomp:/ {print $2}' /proc/self/status)"
-	env_c="$(printenv container 2>/dev/null || true)"
-	perf_caps="$(getcap /usr/bin/perf 2>/dev/null || true)"
-	perfmon=$(((16#${cb} >> 38) & 1))
-	ptrace=$(((16#${cb} >> 19) & 1))
-	sysadmin=$(((16#${cb} >> 21) & 1))
-	aslr=no
-	[[ "$(setarch "${ARCH}" -R cat /proc/self/personality 2>/dev/null || true)" == "00040000" ]] && aslr=yes
-	if [[ ${perfmon} == "1" && ${ptrace} == "1" && ${sysadmin} == "0" && ${sc} == "0" && ${aslr} == "yes" && ${env_c} == "docker" && ${perf_caps} == *cap_perfmon* && ${perf_caps} == *cap_sys_ptrace* && ${perf_caps} == *=ep* ]]; then
-		res V2 PASS "CapBnd=${cb} (PERFMON+SYS_PTRACE, SYS_ADMIN=0); ${perf_caps}; seccomp=0 (unconfined); ASLR-off=yes; container=docker ${HK}"
+	if uid="$(timeout 10 unshare -Ur id -u 2>&1)" && [[ ${uid} == 0 ]]; then
+		res V2 PASS "unshare -Ur mapped the caller to uid 0 inside a new user namespace ${HK}"
 	else
-		res V2 FAIL "CapBnd=${cb} (perfmon=${perfmon}, ptrace=${ptrace}, sys_admin=${sysadmin}); perf_caps=${perf_caps:-none}; seccomp=${sc}; aslr=${aslr}; container=${env_c} ${HK}"
+		res V2 FAIL "unshare -Ur id -u: ${uid:-no uid returned} ${HK}"
 	fi
 fi
 
@@ -998,6 +1078,32 @@ if want V4; then
 			res V4 FAIL "BUILD_DIR ${BUILD_DIR} (${fs}) CMake probe failed (rc=${m_rc})"
 	else
 		res V4 FAIL "BUILD_DIR '${BUILD_DIR}' fs='${fs:-missing}' writable=$([[ -w ${BUILD_DIR} ]] && echo yes || echo no)"
+	fi
+fi
+
+if want V5; then
+	if [[ $(ulimit -l) != unlimited ]]; then
+		res V5 FAIL "expected unlimited locked memory, got $(ulimit -l) KiB"
+	elif o="$("${G}" "${PROBE}/mlock.cpp" -o "${PROBE}/mlock" 2>&1 && "${PROBE}/mlock" 2>&1)"; then
+		res V5 PASS "mlock and munlock succeeded on a 4 KiB buffer"
+	else
+		res V5 FAIL "memory lock probe: ${o}"
+	fi
+fi
+
+if want V6; then
+	if o="$(chrt --fifo 1 /bin/true 2>&1)"; then
+		res V6 PASS "child ran under SCHED_FIFO at priority 1"
+	else
+		res V6 FAIL "SCHED_FIFO probe: ${o}"
+	fi
+fi
+
+if want V7; then
+	if o="$("${G}" "${PROBE}/uring.cpp" -luring -o "${PROBE}/uring" 2>&1 && timeout 10 "${PROBE}/uring" 2>&1)"; then
+		res V7 PASS "io_uring completed one NOP"
+	else
+		res V7 FAIL "io_uring: ${o}"
 	fi
 fi
 

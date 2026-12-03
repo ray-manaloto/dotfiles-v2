@@ -1,0 +1,605 @@
+{
+  "$schema": "../../../../../schemas/fleet_registry.schema.json",
+  "retention": {
+    "image_unused_days": 14,
+    "container_exited_days": 7,
+    "build_cache_keep_hours": 168,
+    "build_cache_max_used_gb": 80,
+    "tart_cache_older_than_days": 14,
+    "disk_warn_percent": 85,
+    "disk_fail_percent": 95
+  },
+  "workloads": [
+    {
+      "host": "mac",
+      "kind": "tart_vm",
+      "name": "dotfiles-v2-macos",
+      "lifecycle": "persistent",
+      "purpose": "Environment vm: the macOS guest that vm:up and vm:sync manage.",
+      "source": "tasks/vm/up"
+    },
+    {
+      "host": "mac",
+      "kind": "container",
+      "name": "dotfiles-v2",
+      "lifecycle": "persistent",
+      "purpose": "Environment mac: the Ubuntu dev container.",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-board",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (board).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-build",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (build).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-claude",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (claude).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-codex",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (codex).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-opencode",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (opencode).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-tailscale",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (tailscale).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-zcode",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (zcode).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "dotfiles-v2-cpp-cert-build-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Per-run build volume of a cpp:cert certification run.",
+      "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "dotfiles-v2",
+      "lifecycle": "persistent",
+      "purpose": "Image of the mac dev container.",
+      "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "mac",
+      "kind": "container",
+      "name": "mac-hub-docker-socket-proxy",
+      "lifecycle": "persistent",
+      "purpose": "Read-only Docker socket proxy for the Beszel agent.",
+      "source": "docker/mac-agent/compose.yaml"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "tecnativa/docker-socket-proxy",
+      "lifecycle": "persistent",
+      "purpose": "Image of mac-hub-docker-socket-proxy.",
+      "source": "docker/mac-agent/compose.yaml"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "ghcr.io/jdx/mise",
+      "lifecycle": "ephemeral",
+      "purpose": "Digest-pinned first stage of the dev image build.",
+      "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "ubuntu",
+      "lifecycle": "ephemeral",
+      "purpose": "Base image of the dev image build.",
+      "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "moby/buildkit",
+      "lifecycle": "ephemeral",
+      "purpose": "Docker buildx builder.",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "dotfiles-v2",
+      "lifecycle": "persistent",
+      "purpose": "Environment pc: the Ubuntu dev container.",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-board",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (board).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-build",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (build).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-claude",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (claude).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-codex",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (codex).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-opencode",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (opencode).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-tailscale",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (tailscale).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-zcode",
+      "lifecycle": "persistent",
+      "purpose": "dotfiles-v2 container data volume (zcode).",
+      "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "dotfiles-v2-cpp-cert-build-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Per-run build volume of a cpp:cert certification run.",
+      "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "dotfiles-v2",
+      "lifecycle": "persistent",
+      "purpose": "Image of the pc dev container and of the throwaway build containers.",
+      "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "p2996-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Throwaway clang-p2996 compiler build containers, started by hand from dotfiles-v2:dev."
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "dotfiles-v2-cpp-cert-*",
+      "lifecycle": "ephemeral",
+      "purpose": "C++ toolchain certification run containers (one per run id).",
+      "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "proj-*",
+      "lifecycle": "persistent",
+      "purpose": "Project guests (D39): one dotfiles-v2 container per repository, made by container:up --project and removed only by container:down.",
+      "source": "tasks/container/up",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "proj-*",
+      "lifecycle": "persistent",
+      "purpose": "Project guest data volumes (project checkout, agent state, Tailscale identity), removed only by container:down --volumes.",
+      "source": "tasks/container/up",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "dotfiles-v2-cpp-cert",
+      "lifecycle": "ephemeral",
+      "purpose": "Throwaway C++ certification images; reclaimed once unused past retention.",
+      "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-caddy",
+      "lifecycle": "persistent",
+      "purpose": "TLS front door for the hub services.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-beszel",
+      "lifecycle": "persistent",
+      "purpose": "Beszel host monitoring hub.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-beszel-agent",
+      "lifecycle": "persistent",
+      "purpose": "Beszel agent reporting pc metrics to the hub.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-docker-socket-proxy",
+      "lifecycle": "persistent",
+      "purpose": "Read-only Docker API proxy for the hub.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-valkey",
+      "lifecycle": "persistent",
+      "purpose": "Valkey cache backing SearXNG.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-searxng",
+      "lifecycle": "persistent",
+      "purpose": "SearXNG metasearch for agents.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-telemetry-guard",
+      "lifecycle": "persistent",
+      "purpose": "Telemetry profile: egress guard.",
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-otelcol",
+      "lifecycle": "persistent",
+      "purpose": "Telemetry profile: OpenTelemetry collector.",
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-lgtm",
+      "lifecycle": "persistent",
+      "purpose": "Telemetry profile: Grafana LGTM stack.",
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-telemetry-gate",
+      "lifecycle": "persistent",
+      "purpose": "Telemetry profile: allowlist gate.",
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "pc-hub_caddy_config",
+      "lifecycle": "persistent",
+      "purpose": "Caddy config volume.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "pc-hub_caddy_data",
+      "lifecycle": "persistent",
+      "purpose": "Caddy certificates and state.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "pc-hub_searxng_cache",
+      "lifecycle": "persistent",
+      "purpose": "SearXNG cache volume.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "pc-hub_valkey_data",
+      "lifecycle": "persistent",
+      "purpose": "Valkey data volume.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "caddy",
+      "lifecycle": "persistent",
+      "purpose": "pc hub caddy, telemetry guard and gate.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "henrygd/beszel*",
+      "lifecycle": "persistent",
+      "purpose": "pc hub Beszel hub and agent.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "tecnativa/docker-socket-proxy",
+      "lifecycle": "persistent",
+      "purpose": "pc hub Docker socket proxy.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "valkey/valkey",
+      "lifecycle": "persistent",
+      "purpose": "pc hub valkey.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "searxng/searxng",
+      "lifecycle": "persistent",
+      "purpose": "pc hub searxng.",
+      "source": "docker/pc-hub/compose.yaml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "otel/opentelemetry-collector-contrib",
+      "lifecycle": "persistent",
+      "purpose": "pc hub telemetry collector.",
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "grafana/otel-lgtm",
+      "lifecycle": "persistent",
+      "purpose": "pc hub telemetry backend.",
+      "source": "docker/pc-hub/compose.yaml",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "pc-x86-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Just-in-time GitHub Actions runners (gha-slot@ units).",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "local/gha-runner",
+      "lifecycle": "persistent",
+      "purpose": "Image of the GitHub Actions runners.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ghcr.io/actions/actions-runner",
+      "lifecycle": "ephemeral",
+      "purpose": "Base image of local/gha-runner.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "gha-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Per-repository tool and sccache caches of the GitHub Actions runners.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "acu-trial",
+      "lifecycle": "persistent",
+      "purpose": "apt-cacher-ultra Ubuntu package cache for image builds.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "acu-trial-cache",
+      "lifecycle": "persistent",
+      "purpose": "apt-cacher-ultra cache volume.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ghcr.io/linsomniac/apt-cacher-ultra",
+      "lifecycle": "persistent",
+      "purpose": "Image of acu-trial.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "scrutiny",
+      "lifecycle": "persistent",
+      "purpose": "Disk SMART health dashboard (scrutiny.service).",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ghcr.io/analogj/scrutiny",
+      "lifecycle": "persistent",
+      "purpose": "Image of scrutiny.",
+      "source": "unix/home/.config/mise/config.pc.toml"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ubuntu",
+      "lifecycle": "ephemeral",
+      "purpose": "Base image of the dev image build.",
+      "source": "docker/ubuntu/Dockerfile"
+    },
+    {
+      "host": "mac",
+      "kind": "container",
+      "name": "dotfiles-v2-cpp-cert-*",
+      "lifecycle": "ephemeral",
+      "purpose": "Per-run cpp:cert certification container.",
+      "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "dotfiles-v2-cpp-cert",
+      "lifecycle": "ephemeral",
+      "purpose": "Throwaway cpp:cert image built from the checkout.",
+      "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "p2996-deps-probe",
+      "lifecycle": "persistent",
+      "purpose": "Locally built P2996 dependency probe image; not pullable.",
+      "source": "owner decision 2026-12-01"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "zcode-glm",
+      "lifecycle": "persistent",
+      "purpose": "Locally built zcode GLM harness images (all tags); not pullable.",
+      "source": "owner decision 2026-12-01"
+    },
+    {
+      "host": "mac",
+      "kind": "image",
+      "name": "ghcr.io/ray-manaloto/hft-toolchain",
+      "lifecycle": "persistent",
+      "purpose": "The owner's HFT toolchain image.",
+      "source": "owner decision 2026-12-01"
+    },
+    {
+      "host": "mac",
+      "kind": "volume",
+      "name": "zcode-home",
+      "lifecycle": "persistent",
+      "purpose": "zcode harness home directory volume.",
+      "source": "owner decision 2026-12-01"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "shipkit",
+      "lifecycle": "persistent",
+      "purpose": "Running service of unverified ownership (image fcf0df95, created 2026-11-28); kept until its owner is known.",
+      "source": "lead decision 2026-12-01 (owner unverified)"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "openshell-cpp-pc-gateway-1",
+      "lifecycle": "persistent",
+      "purpose": "OpenShell gateway from the compose project in ~/.local/share/openshell-cpp-pc; owner unverified, kept.",
+      "source": "lead decision 2026-12-01 (owner unverified)"
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "ghcr.io/nvidia/openshell/*",
+      "lifecycle": "persistent",
+      "purpose": "Images of the OpenShell gateway stack (supervisor, gateway, sandbox); owner unverified, kept.",
+      "source": "lead decision 2026-12-01 (owner unverified)"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "0a2685f9e1bba489f6422f2194a4065a7eeae5faf7a0dfbae8be4f6460dc6eb3",
+      "lifecycle": "persistent",
+      "purpose": "Anonymous P2996/IWYU toolchain build tree; kept until the toolchain archives are published.",
+      "source": "lead decision 2026-12-01"
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "804424774c5ca30db2bf7f659727d7ed1ea700177f58e73d7f6b9e69eafc0cfe",
+      "lifecycle": "persistent",
+      "purpose": "Anonymous P2996/IWYU toolchain install prefix; kept until the toolchain archives are published.",
+      "source": "lead decision 2026-12-01"
+    }
+  ]
+}

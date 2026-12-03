@@ -392,6 +392,45 @@ def test_missing_release_file_refuses_group(tmp_path: Path) -> None:
     assert resp.rc == 2 and read_cfg(repo, "config.container-cpp.toml") == CONFIG_CPP
 
 
+def test_signed_index_missing_package_on_one_arch_is_candidate_refusal(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path)
+    idx = tmp_path / "indexes"
+    write_source(
+        idx,
+        "ubuntu",
+        UBUNTU_SUITES,
+        arm64={
+            "stonking": {"ca-certificates": ["20250101"]},
+            "stonking-updates": {"ca-certificates": ["20261201ubuntu0.26.10.1"]},
+            "stonking-security": {"make": ["4.4.1-3"]},
+        },
+    )
+    write_source(
+        idx,
+        "llvm",
+        {LLVM_SUITE: {"clang-23": [LLVM_OLD, LLVM_NEW]}},
+        algo="SHA256",
+        date=datetime(2026, 12, 1, 0, 0, tzinfo=UTC),
+    )
+
+    response = run(repo, idx, "group=ubuntu")
+
+    assert response.rc == 2
+    assert any(
+        error.code == AptPinErrorCode.ERR_PACKAGE_UNAVAILABLE
+        and "zsh" in (error.message or "")
+        and "arm64" in (error.message or "")
+        for error in response.errors
+    )
+    assert all(
+        error.code != AptPinErrorCode.ERR_INDEX_FAILED for error in response.errors
+    )
+    assert snapshot_of(repo) == SNAP_OLD
+    assert read_cfg(repo, "config.container.toml") == CONFIG
+
+
 def test_pin_missing_from_every_index_blocks_and_fails(tmp_path: Path) -> None:
     repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
     cfg = repo / "unix/home/.config/mise/config.container.toml"
@@ -399,6 +438,8 @@ def test_pin_missing_from_every_index_blocks_and_fails(tmp_path: Path) -> None:
     resp = run(repo, idx)
     assert resp.rc == 2
     assert any("ghost: in no index" in (e.message or "") for e in resp.errors)
+    assert any(e.code == AptPinErrorCode.ERR_PACKAGE_UNAVAILABLE for e in resp.errors)
+    assert all(e.code != AptPinErrorCode.ERR_INDEX_FAILED for e in resp.errors)
     assert cfg.read_text() == CONFIG + '"apt:ghost" = "1.0-1"\n'
     assert snapshot_of(repo) == SNAP_OLD
 
@@ -415,6 +456,39 @@ def test_package_in_both_indexes_is_refused(tmp_path: Path) -> None:
         or "both llvm and ubuntu" in (e.message or "")
         for e in resp.errors
     )
+    assert any(e.code == AptPinErrorCode.ERR_PACKAGE_UNAVAILABLE for e in resp.errors)
+    assert all(e.code != AptPinErrorCode.ERR_INDEX_FAILED for e in resp.errors)
+    assert read_cfg(repo, "config.container.toml") == CONFIG
+
+
+def test_snapshot_index_missing_package_on_arch_fails_closed_with_availability_code(
+    tmp_path: Path,
+) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    write_source(
+        idx,
+        "ubuntu-snapshot",
+        UBUNTU_SUITES,
+        arm64={
+            "stonking": {"ca-certificates": ["20250101"]},
+            "stonking-updates": {"ca-certificates": ["20261130ubuntu0.26.10.1"]},
+            "stonking-security": {"make": ["4.4.1-3"]},
+        },
+    )
+
+    response = run(repo, idx, "check")
+
+    assert response.rc == 2
+    assert any(
+        error.code == AptPinErrorCode.ERR_PACKAGE_UNAVAILABLE
+        and "zsh" in (error.message or "")
+        and "arm64" in (error.message or "")
+        for error in response.errors
+    )
+    assert all(
+        error.code != AptPinErrorCode.ERR_INDEX_FAILED for error in response.errors
+    )
+    assert snapshot_of(repo) == SNAP_OLD
     assert read_cfg(repo, "config.container.toml") == CONFIG
 
 
@@ -433,6 +507,8 @@ def test_snapshot_not_newer_than_current_refuses_ubuntu_group(tmp_path: Path) ->
     repo, idx = make_repo(tmp_path, snapshot="20270101T000000Z"), make_indexes(tmp_path)
     resp = run(repo, idx, "group=ubuntu")
     assert resp.rc == 2
+    assert any(e.code == AptPinErrorCode.ERR_SNAPSHOT_STALE for e in resp.errors)
+    assert all(e.code != AptPinErrorCode.ERR_INDEX_FAILED for e in resp.errors)
     assert snapshot_of(repo) == "20270101T000000Z"
     assert read_cfg(repo, "config.container.toml") == CONFIG
 

@@ -15,6 +15,7 @@ class Harness(Enum):
     AGY = "agy"
     CLAUDE = "claude"
     CODEX = "codex"
+    HERMES = "hermes"
     OPENCODE = "opencode"
     ZCODE = "zcode"
 

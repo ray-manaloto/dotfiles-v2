@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from mise_config_files import global_config, merged_config, project_config_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TASKS_DIR = REPO_ROOT / "tasks"
@@ -20,6 +23,100 @@ def _make_stub(directory: Path, name: str, script_body: str) -> Path:
     path.write_text(f"#!/usr/bin/env bash\n{script_body}", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    ["conf.d/40-sync-gemini.toml", "conf.d/sync-gemini/mise.toml"],
+)
+def test_sync_gemini_reads_positive_global_conf_d_declarations(
+    tmp_path: Path, fragment: str
+) -> None:
+    repo = tmp_path / "repo"
+    mise_dir = repo / "unix/home/.config/mise"
+    mise_lib = mise_dir / "lib"
+    (mise_dir / "conf.d").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("# fragment declarations live separately\n")
+    fragment_path = mise_dir / fragment
+    fragment_path.parent.mkdir(parents=True, exist_ok=True)
+    fragment_path.write_text(
+        "[dotfiles]\n"
+        '"~/.gemini/config/hooks.json/dotfiles-v2" = { main_checkout = true }\n'
+        '"~/.gemini/antigravity-cli/settings.json/common" = { main_checkout = true }\n'
+        '"~/.local/bin/agy-statusline" = { main_checkout = true }\n'
+        '"~/.gemini/config/AGENTS.md" = { main_checkout = true }\n',
+        encoding="utf-8",
+    )
+    mise_lib.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        REPO_ROOT / "unix/home/.config/mise/lib/mise_config_files.py",
+        mise_lib / "mise_config_files.py",
+    )
+    gemini_config = repo / "unix/home/.gemini/config"
+    gemini_config.mkdir(parents=True)
+    (gemini_config / "hooks.json").write_text("{}\n", encoding="utf-8")
+    (repo / "unix/home/.agents/skills").mkdir(parents=True)
+    task = repo / "tasks/host/sync-gemini"
+    task.parent.mkdir(parents=True)
+    shutil.copy2(TASKS_DIR / "host/sync-gemini", task)
+    subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+
+    home = tmp_path / "home"
+    result = subprocess.run(
+        ["bash", str(task)],
+        cwd=repo,
+        env={
+            "HOME": str(home),
+            "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Synced 0 ~/.gemini/config file(s)" in result.stdout
+    assert (home / ".gemini/config/hooks.json").is_file()
+
+
+@pytest.mark.parametrize("profiles", ["default\nteam.ops", ""])
+def test_secret_doctor_checks_native_profile_names(
+    tmp_path: Path, profiles: str
+) -> None:
+    log = tmp_path / "profiles"
+    _make_stub(
+        tmp_path,
+        "fnox",
+        'case "$*" in\n'
+        '  *" profiles --complete") printf "%s\\n" "$PROFILE_NAMES" ;;\n'
+        '  *" check -P "*) printf "%s\\n" "$*" >> "$PROFILE_LOG" ;;\n'
+        '  *" doctor"|*" provider test --all") exit 0 ;;\n'
+        "  *) exit 9 ;;\n"
+        "esac",
+    )
+    _make_stub(tmp_path, "doppler", "exit 0")
+    result = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "secret" / "doctor")],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "PROFILE_NAMES": profiles,
+            "PROFILE_LOG": str(log),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if profiles:
+        assert result.returncode == 0, result.stderr
+        assert [line.split(" check ")[1] for line in log.read_text().splitlines()] == [
+            f"-P {name} --all --strict" for name in profiles.splitlines()
+        ]
+    else:
+        assert result.returncode != 0
+        assert "no profile names" in result.stderr
+        assert not log.exists()
 
 
 def test_secret_set_and_delete_clear_fnox_daemon_and_reject_existing(
@@ -946,14 +1043,8 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     root_zcode_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert any("stale ~/.zcode/skills root symlink" in e for e in root_zcode_errs)
 
-    # Git config [hook] blocks in unix/home/.config/mise/config.toml must parse cleanly without `;` comment truncation.
-    import tomllib
-
-    mise_cfg = tomllib.loads(
-        (REPO_ROOT / "unix" / "home" / ".config" / "mise" / "config.toml").read_text(
-            encoding="utf-8"
-        )
-    )
+    # Git config [hook] blocks must parse cleanly without `;` comment truncation.
+    mise_cfg = global_config(REPO_ROOT / "unix" / "home" / ".config" / "mise")
     gc = tmp_path / "gitconfig"
     gc.write_text(
         mise_cfg["dotfiles"]["~/.gitconfig/gh-doctor"]["block"]
@@ -981,7 +1072,13 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
 
 
 # Pure live-host checks implemented as mise tasks: wrapped by tasks/py/host_check.sh.
-WRAPPED_HOST_DOCTOR_CHECKS = ("host-gemini-sync", "agy-learn-heal")
+WRAPPED_HOST_DOCTOR_CHECKS = (
+    "host-gemini-sync",
+    "agy-learn-heal",
+    "disk-pressure",
+    "fleet-drift",
+    "drive-quota",
+)
 # Python checks that mix committed-file assertions with live-host probes: they skip
 # only the live-host part in repo scope (doctor_checks._live_host_skipped).
 SCOPE_AWARE_DOCTOR_CHECKS = (
@@ -999,12 +1096,8 @@ SCOPE_AWARE_DOCTOR_CHECKS = (
 
 def test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it() -> None:
     """Pushes must depend on the branch, not on live-host drift (owner decision 2026-11-25)."""
-    import tomllib
-
     repo = REPO_ROOT
-    checks = tomllib.loads((repo / "mise.toml").read_text(encoding="utf-8"))["doctor"][
-        "checks"
-    ]
+    checks = merged_config(project_config_paths(repo))["doctor"]["checks"]
     gate = "sh tasks/py/host_check.sh "
     for name in WRAPPED_HOST_DOCTOR_CHECKS:
         assert checks[name]["run"].startswith(gate), name
@@ -1015,7 +1108,7 @@ def test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it() -> None:
             "python3 -I -B tasks/py/doctor_checks.py "
         ), name
     gc = repo / "unix/home/.config/mise/config.toml"
-    cfg = tomllib.loads(gc.read_text(encoding="utf-8"))
+    cfg = global_config(gc.parent)
     block = cfg["dotfiles"]["~/.gitconfig/gh-doctor"]["block"]
     pre_push = subprocess.run(
         ["git", "config", "--file", "-", "--get", "hook.gh-doctor-pre-push.command"],

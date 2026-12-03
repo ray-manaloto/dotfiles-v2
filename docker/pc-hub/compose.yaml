@@ -85,7 +85,7 @@ services:
       - ${PC_HUB_STATE_DIR:-./state}/beszel_agent_data:/var/lib/beszel-agent
 
   valkey:
-    image: valkey/valkey:8.1.4-alpine@sha256:e706d1213aaba6896c162bb6a3a9e1894e1a435f28f8f856d14fab2e10aa098b
+    image: valkey/valkey:8.1.12-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
     container_name: pc-hub-valkey
     restart: unless-stopped
     networks:
@@ -145,12 +145,18 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     entrypoint: [/bin/sh, /usr/local/bin/guard.sh]
-    command: [/run/pc-hub-secrets/otel_ingest_token, /run/pc-hub-secrets/grafana_admin_password, /run/pc-hub-secrets/grafana_viewer_password]
+    command: [/run/pc-hub-secrets/otel_ingest_token, /run/pc-hub-secrets/otel_hop_token, /run/pc-hub-secrets/grafana_admin_password, /run/pc-hub-secrets/grafana_viewer_password]
     volumes:
       - ./lgtm/guard.sh:/usr/local/bin/guard.sh:ro
       - type: bind
         source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token
         target: /run/pc-hub-secrets/otel_ingest_token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_hop_token
+        target: /run/pc-hub-secrets/otel_hop_token
         read_only: true
         bind:
           create_host_path: false
@@ -200,6 +206,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_hop_token
+        target: /run/secrets/otel_hop_token
+        read_only: true
+        bind:
+          create_host_path: false
 
   lgtm:
     image: grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e
@@ -246,8 +258,8 @@ services:
       - ./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro
       - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro
       - type: bind
-        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token
-        target: /run/pc-hub-secrets/otel_ingest_token
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_hop_token
+        target: /run/pc-hub-secrets/otel_hop_token
         read_only: true
         bind:
           create_host_path: false

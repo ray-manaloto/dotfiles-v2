@@ -1,0 +1,633 @@
+"""Focused non-live proofs for container:up's image and recreation boundaries."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CONTAINER_UP = REPO_ROOT / "tasks/container/up"
+PC_IMAGE_ID = "sha256:" + "a" * 64
+MAC_IMAGE_ID = "sha256:" + "b" * 64
+OLD_IMAGE_ID = "sha256:" + "c" * 64
+PC_STANDARD_IMAGE_ID = "sha256:" + "d" * 64
+# D46 host-equivalent guest flags, in launch order (tasks/lib/guest-run-flags.sh).
+MAC_GUEST_FLAGS = (
+    "--init -e container=docker --privileged"
+    " --security-opt seccomp=unconfined --security-opt apparmor=unconfined"
+    " --pid host --ipc host --network host --cgroupns host"
+    " --ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99"
+)
+PC_GUEST_FLAGS = (
+    MAC_GUEST_FLAGS
+    + " --mount type=bind,src=/sys/kernel/tracing,dst=/sys/kernel/tracing"
+    " --mount type=bind,src=/sys/kernel/debug,dst=/sys/kernel/debug"
+    " --mount type=bind,src=/sys/fs/bpf,dst=/sys/fs/bpf"
+    " --mount type=bind,src=/sys/kernel/btf,dst=/sys/kernel/btf,readonly"
+)
+
+
+def _write_executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _harness(
+    tmp_path: Path, *, preflight_fails: bool = False
+) -> tuple[dict[str, str], Path]:
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "claude-oauth-token").write_text("fixture", encoding="utf-8")
+    log = tmp_path / "docker.log"
+    builder_log = tmp_path / "builder.log"
+    tag_state = tmp_path / "tag-state"
+    cuda_build_done = tmp_path / "cuda-build-done"
+    cuda_run_done = tmp_path / "cuda-run-done"
+    standard_snapshot_done = tmp_path / "standard-snapshot-done"
+    singleton_state = tmp_path / "singleton-state"
+
+    _write_executable(
+        tools / "docker",
+        """#!/bin/sh
+printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"
+if [ "${1:-}" = --context ] && [ "${2:-}" = desktop-linux ]; then shift 2; fi
+[ -z "${DOCKER_CONTEXT:-}" ] || exit 98
+if [ "${1:-}" = info ]; then echo fixture-daemon; exit 0; fi
+case " $* " in
+  *' buildx build '*)
+  metadata= iidfile= image_id=
+  [ -n "${DOCKER_HOST:-}" ] && image_id="$PC_STANDARD_IMAGE_ID" || image_id="$MAC_IMAGE_ID"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --metadata-file) shift; metadata="$1" ;;
+      --iidfile) shift; iidfile="$1" ;;
+      --target) shift; [ "$1" = pc-cuda ] && image_id="$PC_IMAGE_ID" ;;
+    esac
+    shift
+  done
+  printf '{}\\n' >"$metadata"
+  printf '%s\\n' "$image_id" >"$iidfile"
+  if [ "${BUILD_ORDER_MODE:-false}" = true ] && [ -n "${DOCKER_HOST:-}" ]; then
+    if [ "$image_id" = "$PC_STANDARD_IMAGE_ID" ]; then
+      marker="$CUDA_BUILD_DONE"
+      [ "${RACE_MODE:-false}" != true ] || marker="$CUDA_RUN_DONE"
+      i=0
+      while [ ! -e "$marker" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i + 1)); done
+      [ -e "$marker" ] || exit 91
+    fi
+  fi
+  printf '%s\\n' "$image_id" >"$TAG_STATE"
+  printf '%s\\tBUILD_DONE %s\\n' "${DOCKER_HOST:-desktop}" "$image_id" >>"$DOCKER_LOG"
+  printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "${BUILDX_BUILDER:-unset}" >>"$BUILDX_LOG"
+  [ "$image_id" != "$PC_IMAGE_ID" ] || : >"$CUDA_BUILD_DONE"
+  exit 0
+  ;;
+esac
+if [ "${SIMULATE_EXISTING:-false}" = true ] && [ ! -f "$SINGLETON_STATE" ]; then
+  printf '%s|false|true|%s\\n' "$OLD_CONTAINER_ID" "$OLD_IMAGE_ID" >"$SINGLETON_STATE"
+fi
+if [ "${1:-}" = container ] && [ "${2:-}" = ls ]; then
+  if [ "${SIMULATE_EXISTING:-false}" = true ] && [ -f "$SINGLETON_STATE" ]; then
+    IFS='|' read -r singleton_id singleton_cuda singleton_running singleton_image <"$SINGLETON_STATE"
+    [ "$singleton_id" = none ] || printf '%s\\n' "$singleton_id"
+  fi
+  exit 0
+fi
+if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
+  if [ "${SIMULATE_EXISTING:-false}" = true ] && [ -f "$SINGLETON_STATE" ]; then
+    IFS='|' read -r singleton_id singleton_cuda singleton_running singleton_image <"$SINGLETON_STATE"
+    if [ "$singleton_id" != none ]; then
+      case "${4:-}" in
+        '{{json .Mounts}}') printf '%s\\n' "$FIXTURE_MOUNTS"; exit 0 ;;
+        '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
+        '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
+        '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
+        '{{.State.Running}}')
+          printf '%s\\n' "$singleton_running"
+          # The snapshot is complete only after its last read.
+          if [ -n "${DOCKER_HOST:-}" ] && [ "${RACE_ROLE:-}" = standard ]; then : >"$STANDARD_SNAPSHOT_DONE"; fi
+          exit 0 ;;
+        '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}') printf 'dotfiles-v2-codex\\n'; exit 0 ;;
+        '{{json .HostConfig}}') printf '{}\\n'; exit 0 ;;
+      esac
+    fi
+  fi
+  exit 1
+fi
+if [ "${1:-}" = rm ]; then
+  # Like Docker, removing a container that is already gone fails. Exactly one
+  # caller can claim an ID because mkdir is atomic: no lock, sleep or retry.
+  [ -f "$SINGLETON_STATE" ] || exit 1
+  IFS='|' read -r rm_id _ <"$SINGLETON_STATE"
+  [ "$rm_id" = "${3:-}" ] || exit 1
+  mkdir "${SINGLETON_STATE}.claimed.${rm_id}" 2>/dev/null || exit 1
+  tmp_state="${SINGLETON_STATE}.tmp.$$"
+  printf 'none|false|false|\\n' >"$tmp_state"
+  mv -f "$tmp_state" "$SINGLETON_STATE"
+  printf '%s\\tREMOVED %s\\n' "${DOCKER_HOST:-desktop}" "${3:-}" >>"$DOCKER_LOG"
+  exit 0
+fi
+if [ "${1:-}" = run ] && [ "${2:-}" = --rm ]; then
+  [ "${PREFLIGHT_FAIL:-false}" = true ] && exit 42
+  exit 0
+fi
+if [ "${1:-}" = run ] && [ "${2:-}" = -d ]; then
+  if [ "${SIMULATE_EXISTING:-false}" = true ] && [ "${RACE_MODE:-false}" = true ]; then
+    for image_id; do :; done
+    cuda=false
+    case " $* " in *' --gpus '*) cuda=true ;; esac
+    tmp_state="${SINGLETON_STATE}.tmp.$$"
+    printf 'created-%s|%s|true|%s\\n' "$image_id" "$cuda" "$image_id" >"$tmp_state"
+    mv -f "$tmp_state" "$SINGLETON_STATE"
+    : >"$CUDA_RUN_DONE"
+  fi
+  exit 17
+fi
+exit 0
+""",
+    )
+    _write_executable(
+        tools / "ssh",
+        """#!/bin/sh
+case "$*" in
+  *agents:register*) printf '%s' "$KEYS" ;;
+  *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
+  *'test -s'*) exit 0 ;;
+esac
+exit 0
+""",
+    )
+    _write_executable(tools / "mise", '#!/bin/sh\nprintf %s "$KEYS"\n')
+    _write_executable(tools / "uname", '#!/bin/sh\nprintf "Darwin\\n"\n')
+
+    real_git = "/usr/bin/git"
+    _write_executable(
+        tools / "git",
+        f"""#!/bin/sh
+if [ "${{1:-}}" = -C ] && [ "${{2:-}}" = "$HOME/dev/containers/dotfiles-v2" ]; then exit 0; fi
+exec {real_git} "$@"
+""",
+    )
+    local_repo = tmp_path / "dev/containers/dotfiles-v2/.git"
+    local_repo.mkdir(parents=True)
+
+    env = {
+        **os.environ,
+        "PATH": f"{tools}:{os.defpath}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "DOCKER_LOG": str(log),
+        "BUILDX_LOG": str(builder_log),
+        "TAG_STATE": str(tag_state),
+        "CUDA_BUILD_DONE": str(cuda_build_done),
+        "CUDA_RUN_DONE": str(cuda_run_done),
+        "STANDARD_SNAPSHOT_DONE": str(standard_snapshot_done),
+        "SINGLETON_STATE": str(singleton_state),
+        "KEYS": str(keys),
+        "PC_IMAGE_ID": PC_IMAGE_ID,
+        "PC_STANDARD_IMAGE_ID": PC_STANDARD_IMAGE_ID,
+        "MAC_IMAGE_ID": MAC_IMAGE_ID,
+        "OLD_IMAGE_ID": OLD_IMAGE_ID,
+        "OLD_CONTAINER_ID": "existing-container-id",
+        "usage_allow_drift": "true",
+        "BUILDX_BUILDER": "caller-selected",
+        "FIXTURE_MOUNTS": json.dumps(
+            [
+                {
+                    "Type": "volume",
+                    "Name": f"dotfiles-v2-{suffix}",
+                    "RW": True,
+                    "Destination": dst,
+                }
+                for suffix, dst in (
+                    ("board", "/home/dev/.config/board"),
+                    ("build", "/build"),
+                    ("claude", "/home/dev/.claude"),
+                    ("codex", "/home/dev/.codex"),
+                    ("opencode", "/home/dev/.local/share/opencode"),
+                    ("zcode", "/home/dev/.zcode"),
+                    ("tailscale", "/home/dev/.local/state/tailscale"),
+                )
+            ]
+            + [
+                {
+                    "Type": "bind",
+                    "Source": str(keys),
+                    "Destination": "/run/agent-secrets",
+                    "RW": False,
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/tmp/pc-home/dev/containers/dotfiles-v2",
+                    "Destination": "/workspace",
+                    "RW": True,
+                },
+            ]
+        ),
+    }
+    env.pop("DOCKER_HOST", None)
+    env["DOCKER_CONTEXT"] = "caller-selected"
+    if preflight_fails:
+        env["PREFLIGHT_FAIL"] = "true"
+    return env, log
+
+
+def _run(
+    target: str, env: dict[str, str], cwd: Path = REPO_ROOT
+) -> subprocess.CompletedProcess[str]:
+    if target == "mac":
+        env = {
+            **env,
+            "FIXTURE_MOUNTS": env["FIXTURE_MOUNTS"].replace(
+                "/tmp/pc-home", env["HOME"]
+            ),
+        }
+    return subprocess.run(
+        ["/bin/bash", str(CONTAINER_UP)],
+        cwd=cwd,
+        env={**env, "usage_target": target},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def _records(log: Path) -> list[tuple[str, str]]:
+    records = []
+    for line in log.read_text(encoding="utf-8").splitlines():
+        daemon, command = line.split("\t", 1)
+        records.append((daemon, command))
+    return records
+
+
+@pytest.mark.parametrize(
+    ("target", "drift", "build"),
+    [
+        ("mac", "", True),
+        ("pc", "", False),
+        ("mac", "source", False),
+        ("mac", "mode", False),
+        ("mac", "volume", False),
+        ("mac", "extra", False),
+    ],
+)
+def test_desktop_inspect_mounts_before_build(tmp_path, target, drift, build):
+    env, log = _harness(tmp_path)
+    # Captured from desktop-linux inspect; only the private host home was replaced.
+    mounts = json.loads((REPO_ROOT / "tests/fixtures/desktop-mounts.json").read_text())
+    for mount in mounts:
+        if mount["Destination"] == "/workspace":
+            workspace = (
+                tmp_path / "dev/containers/dotfiles-v2"
+                if target == "mac"
+                else Path("/tmp/pc-home/dev/containers/dotfiles-v2")
+            )
+            mount["Source"] = "/host_mnt" + str(workspace)
+            if drift == "source":
+                mount["Source"] += "-other"
+        if mount["Destination"] == "/run/agent-secrets":
+            mount["Source"] = "/host_mnt" + env["KEYS"]
+            mount["RW"] = drift == "mode"
+        if drift == "volume" and mount["Type"] == "volume":
+            mount["Name"] += "-other"
+    if drift == "extra":
+        mounts.append(mounts[0])
+    env.update(SIMULATE_EXISTING="true", FIXTURE_MOUNTS=json.dumps(mounts))
+    proc = _run(target, env)
+    commands = [command for _, command in _records(log)]
+    assert any("buildx build" in c for c in commands) is build
+    if not build:
+        assert proc.returncode and "unexpected persistent mounts" in proc.stderr
+        assert not any("rm -f" in c for c in commands)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) -> None:
+    env, log = _harness(tmp_path)
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", *args], cwd=repo, env=env, text=True
+        ).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    for path in (
+        "docker/ubuntu/guest-ports.jq",
+        "docker/ubuntu/guest-ports.json",
+        "tasks/lib/guest-run-flags.sh",
+        "tasks/lib/pc-docker.sh",
+        "tasks/lib/project-lock.sh",
+    ):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_bytes((REPO_ROOT / path).read_bytes())
+        git("add", path)
+    git("commit", "-qm", "selected")
+    env["DOTFILES_LOCKSTEP_EXPECTED_SHA"] = git("rev-parse", "HEAD")
+    git("remote", "add", "origin", str(repo))
+    if moved:
+        git("commit", "-qm", "next", "--allow-empty")
+    env["usage_allow_drift"] = "false"
+    log.touch()
+    result = _run("mac", env, repo)
+    assert ("checkout moved after lockstep selected" in result.stderr) is moved
+    assert any("buildx build" in cmd for _, cmd in _records(log)) is not moved
+    if moved:
+        assert result.returncode != 0
+
+
+def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("all", {**env, "usage_cuda": "true"})
+
+    # The run stubs stop at container creation, before any host/container state changes.
+    assert result.returncode != 0
+    records = _records(log)
+    pc = [args for host, args in records if host == "ssh://pc"]
+    mac = [args for host, args in records if host == "desktop"]
+    pc_build = next(args for args in pc if "buildx build" in args)
+    mac_build = next(args for args in mac if "buildx build" in args)
+    assert "--builder default" in pc_build
+    assert "--platform linux/amd64" in pc_build
+    assert "--target pc-cuda" in pc_build
+    pc_iid = pc_build.split("--iidfile ", 1)[1].split()[0]
+    mac_iid = mac_build.split("--iidfile ", 1)[1].split()[0]
+    assert pc_iid != mac_iid
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert not list(state.glob(".buildx-*.metadata.*"))
+
+    pc_preflight = next(args for args in pc if "run --rm" in args)
+    mac_preflight = next(args for args in mac if "run --rm" in args)
+    pc_launch = next(args for args in pc if "run -d" in args)
+    mac_launch = next(args for args in mac if "run -d" in args)
+    # D46: the exact host-equivalent flag block, kernel-fs binds on pc only.
+    for command, image_id, flags in (
+        (pc_preflight, PC_IMAGE_ID, PC_GUEST_FLAGS),
+        (pc_launch, PC_IMAGE_ID, PC_GUEST_FLAGS),
+        (mac_preflight, MAC_IMAGE_ID, MAC_GUEST_FLAGS),
+        (mac_launch, MAC_IMAGE_ID, MAC_GUEST_FLAGS),
+    ):
+        assert image_id in command
+        assert f" {flags} " in command, command
+        assert command.count("--privileged") == 1
+        assert "--cap-add" not in command
+        assert "seccomp=/" not in command
+    assert "/sys/kernel" not in mac_preflight + mac_launch
+    # Launched guests resolve their own name; the preflight sets no hostname.
+    for command, host in (
+        (pc_launch, "dotfiles-v2-pc"),
+        (mac_launch, "dotfiles-v2-mac"),
+    ):
+        assert f" --hostname {host} --add-host {host}:127.0.1.1 " in command, command
+    for command in (pc_preflight, mac_preflight):
+        assert "--hostname" not in command and "--add-host" not in command
+    assert '--gpus device=0,"capabilities=compute,utility"' in pc_preflight
+    assert "nvidia-smi -L" in pc_preflight
+    assert "--gpus" not in mac_preflight
+    assert "/usr/bin/true" in mac_preflight
+    builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
+    assert "ssh://pc\tunset" in builder_records
+    assert "desktop\tunset" in builder_records
+    assert "--builder desktop-linux" in mac_build
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_failed_policy_preflight_keeps_existing_container(
+    tmp_path: Path, target: str
+) -> None:
+    env, log = _harness(tmp_path, preflight_fails=True)
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true"})
+
+    assert result.returncode != 0
+    commands = [args for _, args in _records(log)]
+    assert any("run --rm" in command for command in commands)
+    assert not any("rm -f" in command or "run -d" in command for command in commands)
+    assert sum("run --rm" in command for command in commands) == 1
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert not list(state.glob(f".buildx-{target}.metadata.*"))
+
+
+def test_successful_preflight_removes_the_simulated_existing_container(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true"})
+
+    assert (
+        result.returncode != 0
+    )  # launch stub stops before a live container is created.
+    records = _records(log)
+    commands = [args for _, args in records]
+    preflight_index = next(i for i, args in enumerate(commands) if "run --rm" in args)
+    removal_index = next(i for i, args in enumerate(commands) if "rm -f" in args)
+    assert preflight_index < removal_index
+    assert "existing-container-id" in commands[removal_index]
+
+
+def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    standard = subprocess.Popen(
+        ["/bin/bash", str(CONTAINER_UP)],
+        cwd=REPO_ROOT,
+        env={
+            **env,
+            "usage_target": "pc",
+            "SIMULATE_EXISTING": "true",
+            "BUILD_ORDER_MODE": "true",
+            "RACE_ROLE": "standard",
+        },
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    # Both invocations must snapshot the original container, so hold the CUDA run
+    # until the standard run has finished its snapshot.
+    deadline = time.monotonic() + 10
+    while (
+        not Path(env["STANDARD_SNAPSHOT_DONE"]).exists() and time.monotonic() < deadline
+    ):
+        time.sleep(0.01)
+    assert Path(env["STANDARD_SNAPSHOT_DONE"]).exists()
+    cuda = subprocess.Popen(
+        ["/bin/bash", str(CONTAINER_UP)],
+        cwd=REPO_ROOT,
+        env={
+            **env,
+            "usage_target": "pc",
+            "usage_cuda": "true",
+            "SIMULATE_EXISTING": "true",
+            "BUILD_ORDER_MODE": "true",
+        },
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    standard_out, standard_err = standard.communicate(timeout=30)
+    cuda_out, cuda_err = cuda.communicate(timeout=30)
+    assert standard.returncode != 0, (standard_out, standard_err)
+    assert cuda.returncode != 0, (cuda_out, cuda_err)
+
+    records = [args for host, args in _records(log) if host == "ssh://pc"]
+    builds = [args for args in records if "buildx build" in args]
+    assert len(builds) == 2
+    standard_build = next(args for args in builds if "--target pc-cuda" not in args)
+    cuda_build = next(args for args in builds if "--target pc-cuda" in args)
+    assert "-t dotfiles-v2:dev" in standard_build
+    assert "-t dotfiles-v2:dev" in cuda_build
+    standard_iid = standard_build.split("--iidfile ", 1)[1].split()[0]
+    cuda_iid = cuda_build.split("--iidfile ", 1)[1].split()[0]
+    assert standard_iid != cuda_iid
+    build_completions = [args for args in records if "BUILD_DONE" in args]
+    assert build_completions == [
+        f"BUILD_DONE {PC_IMAGE_ID}",
+        f"BUILD_DONE {PC_STANDARD_IMAGE_ID}",
+    ]
+    assert (
+        Path(env["TAG_STATE"]).read_text(encoding="utf-8").strip()
+        == PC_STANDARD_IMAGE_ID
+    )
+    builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
+    assert builder_records.count("ssh://pc\tunset") == 2
+
+    standard_runs = [args for args in records if "run --rm" in args or "run -d" in args]
+    # A stale caller can now fail at ID-bound inspection before preflight.
+    preflight_images = {
+        args.split()[-2]
+        for args in standard_runs
+        if "run --rm" in args and "--gpus" not in args
+    }
+    assert preflight_images <= {PC_STANDARD_IMAGE_ID}
+    assert any("run --rm" in args for args in standard_runs)
+    # The singleton snapshot lets exactly one overlapping invocation replace the
+    # container; the other refuses. The winner launches its own build's image.
+    launches = [args for args in standard_runs if "run -d" in args]
+    assert len(launches) == 1
+    assert PC_IMAGE_ID in launches[0] or PC_STANDARD_IMAGE_ID in launches[0]
+
+
+def test_overlapping_flagless_pc_up_aborts_when_cuda_replaces_its_snapshot(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    standard = subprocess.Popen(
+        ["/bin/bash", str(CONTAINER_UP)],
+        cwd=REPO_ROOT,
+        env={
+            **env,
+            "usage_target": "pc",
+            "SIMULATE_EXISTING": "true",
+            "BUILD_ORDER_MODE": "true",
+            "RACE_MODE": "true",
+            "RACE_ROLE": "standard",
+        },
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    deadline = time.monotonic() + 10
+    while (
+        not Path(env["STANDARD_SNAPSHOT_DONE"]).exists() and time.monotonic() < deadline
+    ):
+        time.sleep(0.01)
+    assert Path(env["STANDARD_SNAPSHOT_DONE"]).exists(), (
+        "flagless invocation did not snapshot the original singleton"
+    )
+
+    cuda = subprocess.Popen(
+        ["/bin/bash", str(CONTAINER_UP)],
+        cwd=REPO_ROOT,
+        env={
+            **env,
+            "usage_target": "pc",
+            "usage_cuda": "true",
+            "SIMULATE_EXISTING": "true",
+            "BUILD_ORDER_MODE": "true",
+            "RACE_MODE": "true",
+        },
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    standard_out, standard_err = standard.communicate(timeout=30)
+    cuda_out, cuda_err = cuda.communicate(timeout=30)
+    assert standard.returncode != 0, (standard_out, standard_err)
+    assert cuda.returncode != 0, (cuda_out, cuda_err)
+    assert "changed during this build" in standard_err
+
+    records = [args for host, args in _records(log) if host == "ssh://pc"]
+    assert sum("rm -f" in args for args in records) == 1
+    assert sum("run -d" in args for args in records) == 1
+    assert (
+        Path(env["SINGLETON_STATE"])
+        .read_text(encoding="utf-8")
+        .startswith(f"created-{PC_IMAGE_ID}|true|true|{PC_IMAGE_ID}")
+    )
+
+
+def _function_source(name: str) -> str:
+    lines = CONTAINER_UP.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"{name}() {{")
+    end = next(i for i in range(start, len(lines)) if lines[i] == "}")
+    return "\n".join(lines[start : end + 1])
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_reuse_starts_the_checked_container_id_or_refuses(
+    tmp_path: Path, replaced: bool
+) -> None:
+    docker = tmp_path / "docker"
+    _write_executable(
+        docker,
+        """#!/bin/sh
+printf '%s\\n' "$*" >>"$CALLS"
+case "$*" in
+  *'container ls'*) [ "$REPLACED" = 1 ] && printf 'replacement-id\\n' || printf 'checked-id\\n' ;;
+  *'{{.Id}}'*) [ "$REPLACED" = 1 ] && printf 'replacement-id\\n' || printf 'checked-id\\n' ;;
+  *'io.dotfiles-v2.cuda'*) printf 'false\\n' ;;
+  *'{{.State.Running}}'*) printf 'true\\n' ;;
+esac
+""",
+    )
+    calls = tmp_path / "calls"
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'name=dotfiles-v2; export PATH="$TOOLS:$PATH"',
+            _function_source("snapshot_container"),
+            _function_source("require_unchanged_container"),
+            _function_source("start_existing_container"),
+            'start_existing_container "checked-id|false|true" docker',
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={
+            **os.environ,
+            "TOOLS": str(tmp_path),
+            "CALLS": str(calls),
+            "REPLACED": "1" if replaced else "0",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    recorded = calls.read_text(encoding="utf-8")
+    if replaced:
+        assert proc.returncode != 0
+        assert "changed during this build" in proc.stderr
+        assert "start" not in recorded
+    else:
+        assert proc.returncode == 0, proc.stderr
+        assert "start checked-id" in recorded

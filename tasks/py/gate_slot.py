@@ -1,15 +1,30 @@
 """Run a heavy gate while holding one of three shared host slots (kernel flock, no daemon, no reaping).
 
-Lanes `s1`, `s2`, `s3` are three stable lock files `<dir>/s1.lock` .. `s3.lock`. A lane is admitted at a 1-minute load
-below 60, 30 and 20. The facade takes `flock(LOCK_EX | LOCK_NB)` on a lane file, makes that descriptor inheritable and then
-`exec`s the gate command. No wrapper stays alive: the gate process itself holds the open file description, every child that
-inherits it keeps the lane busy, and the kernel frees the lane when the last holder exits or dies (SIGKILL included).
+Lanes `s1`, `s2`, `s3` are three stable lock files `<dir>/s1.lock` .. `s3.lock`. Concurrency (the holder count, at most three) is
+the primary limit: any free lane admits a gate. The facade takes `flock(LOCK_EX | LOCK_NB)` on a lane file, makes that descriptor
+inheritable and then `exec`s the gate command. No wrapper stays alive: the gate process itself holds the open file description,
+every child that inherits it keeps the lane busy, and the kernel frees the lane when the last holder exits or dies (SIGKILL included).
 
-* Wait: rechecks the load after each acquire and gives the lane back when it is no longer eligible, so a waiter never sits
-  on an ineligible lane. A refused attempt closes the descriptor and retries after `DOTFILES_GATE_POLL` seconds (default
-  10) with 50% jitter, until `--timeout` (exit 75, the command never runs).
-* Fail closed (exit 70): unreadable load, a missing/inaccessible lock dir, or any open/flock error other than "busy".
-  The default dir `~/dev/tmp/gate-slots` is never created here (`DOTFILES_GATE_SLOTS_DIR` set explicitly is).
+Resource signals (a lane is admitted only while none is over its limit; the 1-minute load average is shown, never a gate, because
+it counts runnable threads regardless of nice or QoS and so cannot tell deprioritised background work from real contention):
+* Linux PSI `/proc/pressure/{cpu,memory}` `some avg10` (limits `DOTFILES_GATE_PSI_CPU_MAX` default 90, `DOTFILES_GATE_PSI_MEM_MAX` 25).
+* macOS `kern.memorystatus_vm_pressure_level` (blocks at `DOTFILES_GATE_MEMLEVEL_MAX`, default 4 = critical; warn is routine on a busy Mac).
+* macOS CPU availability (idle and nice CPU ticks, 8 percent minimum by default).
+Run long compiler builds through `mise run bg:heavy -- <cmd>` so they are deprioritised.
+
+* Wait: rechecks the signals after each acquire and gives the lane back when they trip, so a waiter never sits on a lane it
+  should not hold. A refused attempt retries after `DOTFILES_GATE_POLL` seconds (default 10, 50% jitter). Every
+  `DOTFILES_GATE_STATUS_EVERY` seconds (default 60) it says why it waits: signal values, each lane holder and its age.
+  The wait is bounded: `--timeout N`, else `DOTFILES_GATE_MAX_WAIT` (default 1800 s). Timeout exits 75 with remediation and never
+  runs the command.
+* Lead grant (`--grant REASON --label PLAN --max-uses 1 --ttl 900`, `--revoke`): a single use for the named plan within 15 minutes. While one is
+  unexpired it may waive CPU pressure only. A use holds a lane and is logged to `<dir>/bypass-grants.jsonl` and stderr.
+* Disk guard (exit 73): a gate never starts while the data volume (`/System/Volumes/Data` on macOS, `/` elsewhere) is
+  at or above the fleet registry's `disk_fail_percent` (95%; `unix/home/.config/mise/assets/fleet-registry.json`, the
+  same threshold `fleet:status`, the `disk-pressure` doctor check and monit use). Waiting does not free space, so it
+  refuses at once with the free GiB and the reclaim command; a lead grant does not waive it (2026-12-02 disk-full).
+* Fail closed (exit 70): unreadable pressure, a missing/inaccessible lock dir, or any open/flock error other than "busy".
+  Acquisition creates the host-local slot directory with mode 0700. Status is read-only.
 * Status (`--status`): read-only. Each lane is probed with a non-blocking shared flock, so busy/free comes from the kernel.
   The label stored in the lock file is advisory: an unlabelled busy lane prints "held, owner unknown" and a label on a free
   lane is ignored. Holder pids come from `lsof` when it is installed.
@@ -17,15 +32,21 @@ inherits it keeps the lane busy, and the kernel frees the lane when the last hol
   open on the lane's lock inode (device and inode match) and a non-blocking flock on it succeeds; an environment marker
   alone never admits anything. A stale marker is dropped and the lane is acquired normally.
 
-Test hooks: `DOTFILES_GATE_LOAD` (load stub, a float), `DOTFILES_GATE_POLL` (poll seconds).
+Test hooks: `DOTFILES_GATE_LANE_COUNT`, `DOTFILES_GATE_LOAD` (load stub), `DOTFILES_GATE_POLL`, `DOTFILES_GATE_NCPU`, `DOTFILES_GATE_PSI_CPU`,
+`DOTFILES_GATE_PSI_MEM`, `DOTFILES_GATE_MEMPRESSURE` (signal stubs), and, only with `DOTFILES_GATE_TEST_HOOKS=1` so a
+stale shell cannot disable the disk guard, `DOTFILES_GATE_DISK_USED` (disk use percent stub), `DOTFILES_GATE_DISK_PATH`,
+`DOTFILES_GATE_REGISTRY`; `DOTFILES_GATE_STATUS_EVERY`, `DOTFILES_GATE_MAX_WAIT`.
 Runs under the mise-managed python3 (`python3 -I -B`): stdlib only.
-Usage: gate_slot.py [--status] [--timeout N] [--label X] [--cmd-string "<shell-quoted cmd>"] [-- cmd args...]
+Usage: gate_slot.py [--status] [--grant REASON] [--revoke] [--timeout N] [--label X] [--cmd-string "<shell-quoted cmd>"] [-- cmd args...]
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import ctypes
 import fcntl
+import json
 import math
 import os
 import random
@@ -36,58 +57,476 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import NoReturn
 
-LANES = (("s1", 60.0), ("s2", 30.0), ("s3", 20.0))
+LANES = ("s1", "s2", "s3")
+GRANT_FILE = "bypass-grants.jsonl"
+GRANT_TTL = 900
+MIN_REASON = 20
+DEFAULT_MAX_WAIT = 1800.0
+PSI_CPU_MAX = 90.0
+PSI_MEM_MAX = 25.0
+MEM_LEVEL_MAX = 4.0
 HELD_ENV = "DOTFILES_GATE_HELD"
+SHIP_HELD_ENV = "DOTFILES_GATE_SHIP_HELD"
 DEFAULT_DIR = "~/dev/tmp/gate-slots"
 EX_USAGE = 64
 EX_FAIL_CLOSED = 70
 EX_TIMEOUT = 75
+EX_DISK_FULL = 73
+GIB = 1 << 30
+MAC_DATA = "/System/Volumes/Data"
+REGISTRY = (
+    Path(__file__).resolve().parents[2]
+    / "unix/home/.config/mise/assets/fleet-registry.json"
+)
+EX_GRANT = 65
 HIGH_FD = 100
-CONSUMED_ENV = ("usage_status", "usage_timeout", "usage_label", "usage_cmd")
+CONSUMED_ENV = (
+    "usage_status",
+    "usage_timeout",
+    "usage_label",
+    "usage_cmd",
+    "usage_grant",
+    "usage_max_uses",
+    "usage_ttl",
+    "usage_revoke",
+)
 
 
 def out(line: str) -> None:
     sys.stdout.write(line + "\n")
 
 
-def die(code: int, msg: str) -> None:
+def die(code: int, msg: str) -> NoReturn:
     sys.stderr.write(f"gate:slot: {msg}\n")
     sys.exit(code)
 
 
-def read_load() -> float:
+def read_load() -> float | None:
     stub = os.environ.get("DOTFILES_GATE_LOAD", "")
     try:
         load = float(stub) if stub else float(os.getloadavg()[0])
-    except (ValueError, OSError, AttributeError) as exc:
+    except (ValueError, OSError, AttributeError):
+        return None
+    return load if math.isfinite(load) and load >= 0 else None
+
+
+def env_float(name: str, default: float | None) -> float | None:
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        die(EX_USAGE, f"{name} must be a finite number >= 0")
+    if not math.isfinite(val) or val < 0:
+        die(EX_USAGE, f"{name} must be a finite number >= 0")
+    return val
+
+
+def ncpu() -> int:
+    stub = env_float("DOTFILES_GATE_NCPU", None)
+    return max(1, int(stub)) if stub else max(1, os.cpu_count() or 1)
+
+
+@cache
+def cpu_budget() -> int:
+    """CPUs available to all local gate workers. Reserve half the Linux allocation for other jobs."""
+    stub = env_float("DOTFILES_GATE_NCPU", None)
+    if stub:
+        return max(1, int(stub))
+    if sys.platform == "darwin":
+        for key in ("hw.perflevel0.physicalcpu", "hw.physicalcpu"):
+            value = subprocess.run(
+                ["/usr/sbin/sysctl", "-n", key],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if value.returncode == 0 and value.stdout.strip().isdigit():
+                return max(1, int(value.stdout))
+        die(EX_FAIL_CLOSED, "cannot measure physical CPU count with sysctl")
+    # GNU nproc accounts for affinity and cgroup v2 quotas on the supported Linux hosts.
+    # OpenMP variables narrow nproc per caller; the lane and worker budget must not depend on them.
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT")
+    }
+    return max(
+        1, int(subprocess.check_output(["nproc"], text=True, env=clean_env)) // 2
+    )
+
+
+@cache
+def mach_host():
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    return lib, lib.mach_host_self()
+
+
+def cpu_ticks() -> tuple[int, ...]:
+    lib, port = mach_host()
+    ticks = (ctypes.c_uint32 * 4)()
+    count = ctypes.c_uint32(len(ticks))
+    # mach/host_info.h: HOST_CPU_LOAD_INFO. mach/machine.h: user, system, idle, nice.
+    if lib.host_statistics(port, 3, ticks, ctypes.byref(count)) or count.value != len(
+        ticks
+    ):
+        die(EX_FAIL_CLOSED, "cannot read Mach host CPU ticks")
+    return tuple(ticks)
+
+
+def mac_cpu_available() -> float | None:
+    stub = env_float("DOTFILES_GATE_CPU_AVAILABLE", None)
+    if stub is not None or sys.platform != "darwin":
+        return stub
+    before = cpu_ticks()
+    for _ in range(10):
+        time.sleep(0.20)
+        delta = [(new - old) % 2**32 for new, old in zip(cpu_ticks(), before)]
+        if sum(delta):
+            return 100 * (delta[2] + delta[3]) / sum(delta)
+    die(EX_FAIL_CLOSED, "cannot measure macOS CPU activity across a two-second sample")
+
+
+def psi_some_avg10(kind: str, stub_env: str) -> float | None:
+    """Linux PSI `some avg10` percentage for cpu or memory; required on Linux, None on other platforms."""
+    stub = env_float(stub_env, None)
+    if stub is not None:
+        return stub
+    if sys.platform != "linux":
+        return None
+    root = os.environ.get("DOTFILES_GATE_PROC_PRESSURE", "/proc/pressure")
+    try:
+        text = (Path(root) / kind).read_text()
+    except OSError as exc:
+        die(EX_FAIL_CLOSED, f"cannot read Linux {kind} pressure: {exc}")
+    match = re.search(r"^some .*?avg10=(\d+(?:\.\d+)?)\s", text, re.M)
+    if not match or not 0 <= float(match.group(1)) <= 100:
+        die(EX_FAIL_CLOSED, f"cannot decode Linux {kind} pressure some avg10")
+    return float(match.group(1))
+
+
+def mem_pressure_level() -> int | None:
+    """macOS `kern.memorystatus_vm_pressure_level` (1 normal, 2 warn, 4 critical); None elsewhere."""
+    stub = env_float("DOTFILES_GATE_MEMPRESSURE", None)
+    if stub is not None:
+        return int(stub)
+    if sys.platform != "darwin":
+        return None
+    try:
+        res = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip() in {"1", "2", "4"}:
+            return int(res.stdout.strip())
+    except (OSError, subprocess.SubprocessError) as exc:
+        die(EX_FAIL_CLOSED, f"cannot read macOS memory pressure: {exc}")
+    die(EX_FAIL_CLOSED, "cannot decode macOS memory pressure")
+
+
+def signals() -> dict[str, float | None]:
+    return {
+        "load": read_load(),
+        "psi_cpu": psi_some_avg10("cpu", "DOTFILES_GATE_PSI_CPU"),
+        "psi_mem": psi_some_avg10("memory", "DOTFILES_GATE_PSI_MEM"),
+        "mem_level": mem_pressure_level(),
+        "cpu_available": mac_cpu_available(),
+    }
+
+
+def disk_hook(name: str) -> str | None:
+    """A disk test hook, honoured only under DOTFILES_GATE_TEST_HOOKS=1 so an inherited value cannot weaken the guard."""
+    if os.environ.get("DOTFILES_GATE_TEST_HOOKS") != "1":
+        return None
+    return os.environ.get(name) or None
+
+
+def disk_fail_percent() -> int:
+    """The fleet registry's fail threshold; fail closed when it cannot be read."""
+    path = Path(disk_hook("DOTFILES_GATE_REGISTRY") or REGISTRY)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))["retention"][
+            "disk_fail_percent"
+        ]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        die(EX_FAIL_CLOSED, f"cannot read disk_fail_percent from {path}: {exc}")
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 100:
         die(
             EX_FAIL_CLOSED,
-            f"cannot read the 1-minute load average ({stub or exc!r}); refusing to run ungated",
+            f"{path}: disk_fail_percent must be an integer from 1 to 100",
         )
-    if not math.isfinite(load) or load < 0:
+    return value
+
+
+def disk_reading() -> tuple[str, int, int | None]:
+    """(path, used percent as df reports it, free bytes or None when stubbed)."""
+    # macOS: always the data volume (never a fallback to the sealed system volume `/`); fail closed if unreadable.
+    path = disk_hook("DOTFILES_GATE_DISK_PATH") or (
+        MAC_DATA if sys.platform == "darwin" else "/"
+    )
+    stub = disk_hook("DOTFILES_GATE_DISK_USED")
+    if stub is not None:
+        try:
+            value = float(stub)
+        except ValueError:
+            value = -1.0
+        if not (math.isfinite(value) and 0 <= value <= 100):
+            die(EX_USAGE, "DOTFILES_GATE_DISK_USED must be a number from 0 to 100")
+        return path, math.ceil(value), None
+    try:
+        st = os.statvfs(path)
+    except OSError as exc:
+        die(EX_FAIL_CLOSED, f"cannot stat {path}: {exc}")
+    used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    free = st.f_bavail * st.f_frsize
+    if st.f_blocks <= 0 or used + free <= 0:
+        die(EX_FAIL_CLOSED, f"{path} reports no capacity; cannot judge free space")
+    percent = math.ceil(100 * used / (used + free))
+    return path, min(percent, 100), free
+
+
+def disk_full_reason(
+    reading: tuple[str, int, int | None] | None = None, limit: int | None = None
+) -> str | None:
+    """Why the disk is too full for a gate (same rule as fleet:status: used% >= fail%), or None."""
+    path, percent, free = reading or disk_reading()
+    limit = disk_fail_percent() if limit is None else limit
+    if percent < limit:
+        return None
+    left = "unknown" if free is None else f"{free / GIB:.1f} GiB"
+    return (
+        f"{path} is {percent}% used ({left} free), at or above the fleet fail threshold {limit}%. "
+        "The command was not run: a full disk fails every agent and gate (2026-12-02). Remediation: preview "
+        "`mise run host:reclaim`, then `mise run host:reclaim --apply`, then retry (docs/fleet-registry.md)."
+    )
+
+
+def describe(sig: dict[str, float | None]) -> str:
+    cores = ncpu()
+    load = sig["load"]
+    parts = [
+        "load unavailable (advisory)"
+        if load is None
+        else f"load {load:.1f} ({load / cores:.1f}/core, advisory)"
+    ]
+    if sig.get("cpu_available") is not None:
+        parts.append(f"cpu idle+nice {sig['cpu_available']:.1f}%")
+    if sig["psi_cpu"] is not None:
+        parts.append(f"cpu-psi {sig['psi_cpu']:.1f}%")
+    if sig["psi_mem"] is not None:
+        parts.append(f"mem-psi {sig['psi_mem']:.1f}%")
+    if sig["mem_level"] is not None:
+        parts.append(f"mem-pressure-level {int(sig['mem_level'])}")
+    return ", ".join(parts)
+
+
+def blocked_reason(
+    sig: dict[str, float | None], *, waive_cpu: bool = False
+) -> str | None:
+    """Why no lane may be admitted right now, or None."""
+    cpu_max = env_float("DOTFILES_GATE_PSI_CPU_MAX", PSI_CPU_MAX)
+    mem_max = env_float("DOTFILES_GATE_PSI_MEM_MAX", PSI_MEM_MAX)
+    if sig["psi_mem"] is not None and mem_max is not None and sig["psi_mem"] >= mem_max:
+        return f"memory pressure {sig['psi_mem']:.1f}% >= {mem_max:g}%"
+    level_max = env_float("DOTFILES_GATE_MEMLEVEL_MAX", MEM_LEVEL_MAX)
+    if (
+        sig["mem_level"] is not None
+        and level_max is not None
+        and sig["mem_level"] >= level_max
+    ):
+        return f"macOS memory pressure level {int(sig['mem_level'])} >= {level_max:g} (4 = critical)"
+    if waive_cpu:
+        return None
+    if sig["psi_cpu"] is not None and cpu_max is not None and sig["psi_cpu"] >= cpu_max:
+        return f"cpu pressure {sig['psi_cpu']:.1f}% >= {cpu_max:g}%"
+    minimum = env_float("DOTFILES_GATE_CPU_AVAILABLE_MIN", 8.0)
+    available = sig.get("cpu_available")
+    if available is not None and minimum is not None and available < minimum:
+        return f"macOS CPU idle+nice {available:.1f}% < {minimum:g}%"
+    return None
+
+
+def active_grant(base: Path) -> dict | None:
+    """Only a complete, valid final ledger entry may authorize CPU relief."""
+    try:
+        lines = (base / GRANT_FILE).read_bytes().splitlines(keepends=True)
+        if not lines or not lines[-1].endswith(b"\n"):
+            return None
+        rec = json.loads(lines[-1])
+        if not isinstance(rec, dict) or "revoked_at" in rec:
+            return None
+        exp = rec["expires_epoch"]
+        issued = datetime.strptime(rec["granted_at"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        expires = datetime.strptime(
+            rec["expires_at"], "%Y-%m-%dT%H:%M:%S%z"
+        ).timestamp()
+        if (
+            type(exp) in (int, float)
+            and math.isfinite(exp)
+            and issued <= time.time() < exp
+            and int(exp) - issued <= GRANT_TTL
+            and int(exp) == expires
+            and type(rec["max_uses"]) is int
+            and rec["max_uses"] == 1
+            and isinstance(rec["label"], str)
+            and rec["label"].strip()
+            and isinstance(rec["reason"], str)
+            and len(rec["reason"].strip()) >= MIN_REASON
+        ):
+            return rec
+    except (ValueError, KeyError, TypeError, OverflowError, OSError):
+        return None
+    return None
+
+
+def stamp(epoch: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(epoch))
+
+
+def append_line(
+    path: Path,
+    record: dict,
+    *,
+    deadline: float | None = None,
+    expected_grant: dict | None = None,
+    enforce_deadline: bool = True,
+) -> None:
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            if deadline is None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            die(
+                                EX_TIMEOUT,
+                                f"timed out waiting to append {path.name}; the command was not run. "
+                                "Remediation: retry with a longer `--timeout` or inspect the audit writer.",
+                            )
+                        time.sleep(min(0.05, remaining))
+            if expected_grant is not None:
+                # Recheck after taking the ledger lock: another writer may have
+                # held it while pressure rose or the grant expired.
+                full = disk_full_reason()
+                if full is not None:
+                    die(EX_DISK_FULL, full)
+                reason = blocked_reason(signals(), waive_cpu=True)
+                if reason is not None:
+                    die(EX_TIMEOUT, reason)
+                if active_grant(path.parent) != expected_grant:
+                    die(
+                        EX_TIMEOUT,
+                        "the lead CPU grant expired or changed; the command was not run",
+                    )
+                if (
+                    enforce_deadline
+                    and deadline is not None
+                    and time.monotonic() >= deadline
+                ):
+                    die(
+                        EX_TIMEOUT,
+                        "the admission timeout expired; the command was not run",
+                    )
+                record["consumed_at"] = stamp(time.time())
+            size = os.fstat(fd).st_size
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                # Keep an unterminated, otherwise-valid grant invalid even if this
+                # process stops after repairing its delimiter but before appending.
+                if os.write(fd, b"#") != 1:
+                    raise OSError(
+                        "short write while invalidating an unterminated audit record"
+                    )
+                if os.write(fd, b"\n") != 1:
+                    raise OSError(
+                        "short write while delimiting an unterminated audit record"
+                    )
+            payload = (json.dumps(record) + "\n").encode()
+            offset = os.fstat(fd).st_size
+            try:
+                if os.write(fd, payload) != len(payload):
+                    raise OSError("short write while appending audit record")
+            except OSError:
+                # Keep the previous complete record authoritative on a failed
+                # append. All ledger writers hold this lock through rollback.
+                os.ftruncate(fd, offset)
+                raise
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        die(EX_FAIL_CLOSED, f"cannot write {path}: {exc}")
+
+
+def grant(
+    base: Path, reason: str, label: str, max_uses: int | None, ttl: int | None
+) -> int:
+    reason = clean(reason, 300)
+    if len(reason.strip()) < MIN_REASON:
+        die(EX_GRANT, f"--grant needs a reason of at least {MIN_REASON} characters")
+    if (
+        not label.strip()
+        or label != clean(label, 80)
+        or max_uses != 1
+        or ttl != GRANT_TTL
+    ):
         die(
-            EX_FAIL_CLOSED,
-            f"load average {load!r} is not a finite non-negative number; refusing to run ungated",
+            EX_GRANT, "--grant requires an explicit --label, --max-uses 1 and --ttl 900"
         )
-    return load
+    now = time.time()
+    rec = {
+        "granted_at": stamp(now),
+        "expires_at": stamp(now + GRANT_TTL),
+        "expires_epoch": now + GRANT_TTL,
+        "granted_by": os.environ.get("USER", "unknown"),
+        "reason": reason,
+        "label": label,
+        "max_uses": max_uses,
+    }
+    append_line(base / GRANT_FILE, rec)
+    out(
+        f"gate:slot: bypass granted to {label} until {rec['expires_at']} (15m, one use, logged in {base / GRANT_FILE}); report it to the owner"
+    )
+    return 0
+
+
+def revoke(base: Path) -> int:
+    append_line(
+        base / GRANT_FILE,
+        {
+            "revoked_at": stamp(time.time()),
+            "revoked_by": os.environ.get("USER", "unknown"),
+        },
+    )
+    out("gate:slot: all bypass grants revoked")
+    return 0
 
 
 def lock_dir(create: bool = True) -> Path:
     explicit = os.environ.get("DOTFILES_GATE_SLOTS_DIR", "")
     path = Path(explicit or DEFAULT_DIR).expanduser()
-    if explicit and create:
+    if create:
         try:
-            path.mkdir(parents=True, exist_ok=True)
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError as exc:
             die(EX_FAIL_CLOSED, f"cannot create lock dir {path}: {exc}")
     if not path.is_dir() or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
         die(
             EX_FAIL_CLOSED,
-            f"lock dir {path} is missing or inaccessible (the default is only created by the cutover; "
-            "set DOTFILES_GATE_SLOTS_DIR to use another one)",
+            f"lock dir {path} is missing or inaccessible",
         )
     return path
 
@@ -127,36 +566,125 @@ def write_label(fd: int, label: str, cmd: list[str]) -> None:
         pass  # the label is advisory; the lock is the truth
 
 
-def acquire(base: Path, deadline: float | None, poll: float) -> tuple[str, int]:
+def lane_limit() -> int:
+    return max(1, min(len(LANES), cpu_budget() // 2))
+
+
+def lanes() -> tuple[str, ...]:
+    """Admission lanes; `DOTFILES_GATE_LANE_COUNT` (1-3) narrows them (test hook, and a way to run one gate at a time)."""
+    host_limit = lane_limit()
+    count = env_float("DOTFILES_GATE_LANE_COUNT", float(host_limit))
+    return LANES[: max(1, min(host_limit, int(count or 1)))]
+
+
+def holders_summary(base: Path) -> str:
+    """One line per lane: what holds it and for how long (the advisory label; the kernel decides busy)."""
+    parts = []
+    for lane in lanes():
+        busy, label = lane_state(lane_path(base, lane))
+        if not busy:
+            parts.append(f"{lane} free")
+            continue
+        age = ""
+        match = re.search(r"started=(\S+)", label)
+        if match:
+            try:
+                begun = datetime.strptime(
+                    match.group(1), "%Y-%m-%dT%H:%M:%S%z"
+                ).timestamp()
+            except (ValueError, OverflowError):
+                begun = 0.0
+            if begun and begun <= time.time() + 86400:
+                age = f" for {max(0, time.time() - begun) / 60:.0f}m"
+        who = re.search(r"who=(\S+)", label)
+        parts.append(f"{lane} held by {who.group(1) if who else 'unknown owner'}{age}")
+    return "; ".join(parts)
+
+
+def admission(
+    base: Path, sig: dict[str, float | None], label: str
+) -> tuple[str | None, dict | None]:
+    reason = blocked_reason(sig)
+    if reason:
+        grant = active_grant(base)
+        if (
+            grant
+            and grant["label"] == label
+            and blocked_reason(sig, waive_cpu=True) is None
+        ):
+            return None, grant
+    return reason, None
+
+
+def acquire(
+    base: Path,
+    deadline: float,
+    poll: float,
+    *,
+    label: str = "",
+    allow_zero_timeout_attempt: bool = False,
+) -> tuple[str, int, dict | None]:
     waited_at = time.monotonic()
-    announced = 0.0
+    announced: float | None = None
+    every = env_float("DOTFILES_GATE_STATUS_EVERY", 60.0) or 60.0
     while True:
-        load = read_load()
-        for lane, cap in LANES:
-            if load >= cap:
-                continue
-            fd = try_lock(lane_path(base, lane))
-            if fd is None:
-                continue
-            if read_load() < cap:
-                return lane, fd
-            os.close(
-                fd
-            )  # no longer eligible: never hold an ineligible lane while waiting
+        # A job running in another lane can fill the disk while this gate waits: refuse now (exit 73), not at timeout.
+        full = disk_full_reason()
+        if full is not None:
+            die(EX_DISK_FULL, full)
+        sig = signals()
+        reason, used_grant = admission(base, sig, label)
+        if reason is None:
+            for lane in lanes():
+                fd = try_lock(lane_path(base, lane))
+                if fd is None:
+                    continue
+                sig = signals()
+                reason, used_grant = admission(base, sig, label)
+                if reason is None:
+                    now = time.monotonic()
+                    if not allow_zero_timeout_attempt and now >= deadline:
+                        os.close(fd)
+                        full = disk_full_reason()
+                        if full is not None:
+                            die(EX_DISK_FULL, full)
+                        die(
+                            EX_TIMEOUT,
+                            f"no slot after {now - waited_at:.0f}s; the command was not run. "
+                            f"{describe(sig)}. Admission sampling exhausted the timeout. "
+                            f"{holders_summary(base)}. Remediation: increase `--timeout`, wait for a holder "
+                            "(`mise run gate:slot --status`), or ask the lead for a logged `--grant`.",
+                        )
+                    return lane, fd, used_grant
+                os.close(
+                    fd
+                )  # signals tripped meanwhile: never hold a lane while waiting
+                break
         now = time.monotonic()
-        if deadline is not None and now >= deadline:
+        waited = now - waited_at
+        if now >= deadline:
+            # A disk that filled during this last pass is the reason to report, not the timeout.
+            full = disk_full_reason()
+            if full is not None:
+                die(EX_DISK_FULL, full)
             die(
                 EX_TIMEOUT,
-                f"no slot within the timeout (load {load:.1f}); the command was not run",
+                f"no slot after {waited:.0f}s; the command was not run. {describe(sig)}. "
+                f"{reason or 'all lanes busy'}. {holders_summary(base)}. "
+                "Remediation: wait for a holder (`mise run gate:slot --status`), run heavy background "
+                "work through `mise run bg:heavy -- <cmd>`, or ask the lead for a logged `--grant`.",
             )
-        if now - announced >= 60.0:
+        if announced is None or now - announced >= every:
             sys.stderr.write(
-                f"gate:slot: waiting for a slot (load {load:.1f}, {now - waited_at:.0f}s so far)\n"
+                f"gate:slot: waiting {waited:.0f}s"
+                + f" of {waited + deadline - now:.0f}s max"
+                + f": {reason or 'all lanes busy'}; {describe(sig)}; {holders_summary(base)}\n"
             )
             announced = now
-        pause = poll * random.uniform(0.5, 1.5)
-        if deadline is not None:
-            pause = min(pause, max(0.0, deadline - now))
+        pause = min(
+            poll * random.uniform(0.5, 1.5), max(0.0, every - (now - announced))
+        )
+        pause = min(pause, max(0.0, deadline - now))
         time.sleep(pause)
 
 
@@ -166,7 +694,7 @@ def nested_fd(base: Path) -> tuple[str, int] | None:
     if not marker:
         return None
     lane, _, raw_fd = marker.partition(":")
-    names = [name for name, _cap in LANES]
+    names = list(LANES)
     if lane not in names or not raw_fd.isdigit():
         return None
     fd = int(raw_fd)
@@ -175,6 +703,19 @@ def nested_fd(base: Path) -> tuple[str, int] | None:
         expected = os.stat(lane_path(base, lane))
         if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino):
             return None
+        # A descriptor whose lock was released (for example after the shipping push) is still
+        # open and could silently re-take a free lane, skipping admission. A fresh open
+        # file description conflicts only while the inherited one really holds the lock.
+        probe = os.open(lane_path(base, lane), os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                return None
+        finally:
+            os.close(probe)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return None
@@ -221,17 +762,33 @@ def lane_state(path: Path) -> tuple[bool, str]:
 
 
 def status(base: Path) -> int:
-    out(f"slots dir: {base} (load {read_load():.2f})")
-    for lane, cap in LANES:
+    sig = signals()
+    gnt = active_grant(base)
+    reason = blocked_reason(sig)
+    reading, limit = disk_reading(), disk_fail_percent()
+    full = disk_full_reason(reading, limit)
+    path, percent, _ = reading
+    out(
+        f"slots dir: {base} ({describe(sig)}; disk {path} {percent}% used (fail at {limit}%)"
+        f"; admission: {('DISK FULL' if full else None) or reason or 'open'}"
+        f"; {len(lanes())} lanes"
+        + (
+            f"; BYPASS GRANT for {clean(gnt['label'], 80)} until {clean(gnt['expires_at'], 40)}: {clean(gnt['reason'], 120)}"
+            if gnt
+            else ""
+        )
+        + ")"
+    )
+    for lane in lanes():
         path = lane_path(base, lane)
         busy, label = lane_state(path)
         if not busy:
-            out(f"{lane} (load<{cap:g}): free")
+            out(f"{lane}: free")
             continue
         pids = holder_pids(path)
         who = clean(label, 300) if label else "held, owner unknown"
         out(
-            f"{lane} (load<{cap:g}): busy {who}"
+            f"{lane}: busy {who}"
             + (
                 " [holder pids unavailable: lsof missing or failed]"
                 if pids is None
@@ -251,11 +808,17 @@ class UsageParser(argparse.ArgumentParser):
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = UsageParser(prog="gate_slot.py", add_help=True)
     parser.add_argument("--status", action="store_true")
+    parser.add_argument("--grant", default=None, metavar="REASON")
+    parser.add_argument("--max-uses", type=int)
+    parser.add_argument("--ttl", type=int)
+    parser.add_argument("--revoke", action="store_true")
     parser.add_argument("--timeout", type=float, default=None)
     parser.add_argument("--label", default="")
     parser.add_argument("--cmd-string", default="")
     parser.add_argument("cmd", nargs="*")
     args = parser.parse_args(argv)
+    if args.grant is None and (args.max_uses is not None or args.ttl is not None):
+        parser.error("--max-uses and --ttl require --grant")
     if args.timeout is not None and not (
         math.isfinite(args.timeout) and args.timeout >= 0
     ):
@@ -268,9 +831,29 @@ def parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def exec_gate(cmd: list[str], lane: str, fd: int) -> None:
+def exec_gate(
+    cmd: list[str], lane: str, fd: int, *, base: Path, ship_held: bool = False
+) -> None:
     env = {k: v for k, v in os.environ.items() if k not in CONSUMED_ENV}
+    # This capability is minted only by a fresh acquisition for the direct ship task.
+    # Never trust an inherited value, including through a valid nested holder.
+    env.pop(SHIP_HELD_ENV, None)
+    budget = cpu_budget()
+    workers = budget // lane_limit()
+    if sys.platform == "darwin":
+        siblings = sum(
+            lane_state(lane_path(base, other))[0] for other in LANES if other != lane
+        )
+        workers = min(6 - 2 * siblings, max(1, budget // (siblings + 1)))
+    requested = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
+    if requested.isdecimal():
+        # An oversized digit string exceeds the interpreter's int limit and keeps the computed cap.
+        with contextlib.suppress(ValueError):
+            workers = min(workers, int(requested))
+    env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = str(workers)
     env[HELD_ENV] = f"{lane}:{fd}"
+    if ship_held:
+        env[SHIP_HELD_ENV] = "1"
     os.set_inheritable(fd, True)
     # Python ignores these at startup and an ignored signal survives exec; the gate must see the defaults.
     for name in ("SIGPIPE", "SIGXFSZ"):
@@ -285,41 +868,110 @@ def exec_gate(cmd: list[str], lane: str, fd: int) -> None:
         )
 
 
+def direct_ship_invocation(cmd: list[str]) -> bool:
+    """Only the isolated shipping task can receive the post-push release capability."""
+    if (
+        len(cmd) >= 3
+        and cmd[1] in ("-C", "--cd")
+        and cmd[2]
+        and not cmd[2].startswith("-")
+    ):
+        cmd = [cmd[0], *cmd[3:]]
+    return (
+        len(cmd) >= 3
+        and Path(cmd[0]).name == "mise"
+        and cmd[1:3] == ["run", "pr:ship"]
+        and ":::" not in cmd[3:]
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
+    if args.status and (args.grant is not None or args.revoke or args.cmd):
+        die(
+            EX_USAGE, "--status cannot be combined with --grant, --revoke, or a command"
+        )
+    if not args.status and args.grant is None and not args.revoke and args.cmd:
+        if shutil.which(args.cmd[0]) is None:
+            die(127, f"command not found: {args.cmd[0]}")
+        # The disk guard comes first: before the lock dir is created (that write fails on a full disk) and before
+        # nested admission (an outer job may be what filled the disk).
+        full = disk_full_reason()
+        if full is not None:
+            die(EX_DISK_FULL, full)
     base = lock_dir(create=not args.status)
     if args.status:
         return status(base)
+    if args.grant is not None or args.revoke:
+        if args.cmd or (args.grant is not None and args.revoke):
+            die(EX_USAGE, "--grant and --revoke take no command and exclude each other")
+        return (
+            grant(base, args.grant, args.label, args.max_uses, args.ttl)
+            if args.grant is not None
+            else revoke(base)
+        )
     if not args.cmd:
         die(
             EX_USAGE,
             "no command given; use: mise run gate:slot [--status] [--timeout N] [--label X] -- <cmd> [args...]",
         )
-    if shutil.which(args.cmd[0]) is None:
-        die(127, f"command not found: {args.cmd[0]}")
     held = nested_fd(base)
     if held is not None:
-        exec_gate(args.cmd, *held)
+        exec_gate(args.cmd, *held, base=base)
     if os.environ.get(HELD_ENV):
         sys.stderr.write(
             "gate:slot: ignoring a stale DOTFILES_GATE_HELD marker (no matching open lock); acquiring\n"
         )
-    deadline = None if args.timeout is None else time.monotonic() + args.timeout
+    max_wait = (
+        args.timeout
+        if args.timeout is not None
+        else (env_float("DOTFILES_GATE_MAX_WAIT", DEFAULT_MAX_WAIT) or 0.0)
+    )
+    deadline = time.monotonic() + max_wait
     try:
         poll = float(os.environ.get("DOTFILES_GATE_POLL", "10") or "10")
     except ValueError:
         poll = -1.0
     if not (math.isfinite(poll) and poll > 0):
         die(EX_USAGE, "DOTFILES_GATE_POLL must be a finite number > 0")
-    try:
-        lane, fd = acquire(base, deadline, poll)
-    except KeyboardInterrupt:
-        return 130
     label = (
         args.label
         or os.environ.get("PLAN_ID")
         or f"{os.environ.get('USER', 'agent')}@{Path.cwd().name}"
     )
+    try:
+        lane, fd, gnt = acquire(
+            base, deadline, poll, label=label, allow_zero_timeout_attempt=max_wait == 0
+        )
+    except KeyboardInterrupt:
+        return 130
+    if gnt is not None:
+        try:
+            append_line(
+                base / GRANT_FILE,
+                {
+                    "pid": os.getpid(),
+                    "lane": lane,
+                    "label": label,
+                    "cmd": clean(os.path.basename(args.cmd[0])),
+                    "grant_expires": gnt["expires_at"],
+                    "reason": gnt["reason"],
+                },
+                deadline=deadline,
+                expected_grant=gnt,
+                enforce_deadline=max_wait > 0,
+            )
+        except BaseException:
+            os.close(fd)
+            raise
+        sys.stderr.write(
+            f"gate:slot: holding {lane} under a lead CPU pressure grant until {clean(gnt['expires_at'], 40)} ({clean(gnt['reason'], 120)})\n"
+        )
+    else:
+        full = disk_full_reason()
+        if full is not None:
+            os.close(fd)
+            die(EX_DISK_FULL, full)
     write_label(fd, label, args.cmd)
     try:
         high = fcntl.fcntl(
@@ -329,7 +981,7 @@ def main(argv: list[str] | None = None) -> int:
         fd = high
     except OSError:
         pass
-    exec_gate(args.cmd, lane, fd)
+    exec_gate(args.cmd, lane, fd, base=base, ship_held=direct_ship_invocation(args.cmd))
     return 0  # unreachable: exec replaced the process
 
 

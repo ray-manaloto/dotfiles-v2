@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Request an Always Free A1, retrying only explicit capacity errors"
+#MISE secrets=["TAILSCALE_API_KEY"]
+set -euo pipefail
+exec fnox --non-interactive -c "$HOME/.config/fnox/config.toml" -P offload-oracle --no-defaults exec -- python3 "${MISE_PROJECT_ROOT:?}/tools/offload/oracle_vm.py"

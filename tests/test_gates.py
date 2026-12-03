@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -14,6 +15,8 @@ from pathlib import Path
 
 import pytest
 from tasks_py_loader import load_module
+
+from mise_config_files import merged_config, project_config_paths
 
 
 def _load_task_module(name: str):
@@ -179,6 +182,65 @@ def test_doctor_checks_no_project_tools_and_pre_cutover_gate(monkeypatch) -> Non
         strict_errs, _ = doc_mod.check_host_option_a(root, strict_host=True)
         assert any("host-mise-parity" in e for e in strict_errs)
         assert os.path.isdir(fake_home)
+
+
+@pytest.mark.parametrize(
+    ("fragment", "content", "expected"),
+    [
+        ("mise/conf.d/tools.toml", '[tools]\nruff = "0.17.6"\n', "[tools]"),
+        (
+            "mise/conf.d/aliases.toml",
+            '[tool_alias]\npython = "python@3.15"\n',
+            "[tool_alias]",
+        ),
+    ],
+)
+def test_no_project_tools_checks_mise_conf_d_fragments(
+    tmp_path: Path, fragment: str, content: str, expected: str
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    git_env = _clean_git_env()
+    subprocess.run(
+        ["git", "init", str(tmp_path)], env=git_env, check=True, capture_output=True
+    )
+    fragment_path = tmp_path / fragment
+    fragment_path.parent.mkdir(parents=True)
+    fragment_path.write_text(content, encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", fragment],
+        env=git_env,
+        check=True,
+        capture_output=True,
+    )
+
+    errors = doc_mod.check_no_project_tools(tmp_path)
+
+    assert any(fragment in error and expected in error for error in errors), errors
+
+
+@pytest.mark.parametrize(
+    ("content", "diagnostic"),
+    [
+        (b'[tools\nhk = "2.15.0"\n', "line"),
+        (b'[tools]\nhk = "2.15.0"\n\xff', "decode"),
+    ],
+)
+def test_mise_lock_integrity_reports_bad_global_fragment(
+    tmp_path: Path, content: bytes, diagnostic: str
+) -> None:
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    fragment = mise_dir / "conf.d/runtime/mise.toml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_bytes(content)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+
+    errors = _load_task_module("doctor_checks").check_mise_lock_integrity(tmp_path)
+
+    assert len(errors) == 1
+    assert "mise.lock cannot read global mise config" in errors[0]
+    assert str(fragment) in errors[0]
+    assert diagnostic.lower() in errors[0].lower()
 
 
 def test_schema_contract_check_nested_composites_and_doctor_multi_lock_entries(
@@ -635,6 +697,132 @@ def test_check_mise_lock_integrity_accepts_canonical_npm_registry_tool() -> None
         (lock_pkg_dir / "aube-lock.yaml").unlink()
         missing_errs = doc_mod.check_mise_lock_integrity(root)
         assert any("aube-lock.yaml" in e for e in missing_errs)
+
+
+def test_mise_lock_integrity_reads_flat_and_folder_global_fragments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    folder = mise_dir / "conf.d/runtime"
+    folder.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[settings]\nlockfile_platforms = ["macos-arm64"]\n', encoding="utf-8"
+    )
+    (mise_dir / "conf.d/tools.toml").write_text(
+        '[tools]\nripgrep = "14.1.0"\n', encoding="utf-8"
+    )
+    (folder / "mise.toml").write_text('[tools]\nuv = "0.9.22"\n', encoding="utf-8")
+    (mise_dir / "mise.lock").write_text(
+        '[[tools.ripgrep]]\nversion = "14.1.0"\n'
+        '[tools.ripgrep."platforms.macos-arm64"]\nurl = "https://example.invalid/ripgrep"\n'
+        '[[tools.uv]]\nversion = "0.9.22"\n'
+        '[tools.uv."platforms.macos-arm64"]\nurl = "https://example.invalid/uv"\n',
+        encoding="utf-8",
+    )
+
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+
+def test_mise_lock_integrity_reports_helper_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+
+    class BrokenReader:
+        @staticmethod
+        def global_config(_path: Path) -> dict[str, object]:
+            raise ValueError("invalid section type in conf.d/bad.toml")
+
+    monkeypatch.setattr(doc_mod, "_mise_config_files", lambda: BrokenReader)
+
+    errors = doc_mod.check_mise_lock_integrity(tmp_path)
+
+    assert len(errors) == 1
+    assert "cannot read global mise config" in errors[0]
+    assert "conf.d/bad.toml" in errors[0]
+
+
+def test_host_mise_parity_reports_shared_reader_value_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_live_host_skipped", lambda: False)
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    monkeypatch.setattr(
+        doc_mod,
+        "_is_dotfiles_v2_mise_cutover",
+        lambda _home, repo_root=None: (True, mise_dir),
+    )
+
+    class BrokenReader:
+        @staticmethod
+        def global_config(_path: Path) -> dict[str, object]:
+            raise ValueError("invalid section type in conf.d/bad.toml")
+
+    monkeypatch.setattr(doc_mod, "_mise_config_files", lambda: BrokenReader)
+
+    errors, message = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert "cannot read global mise config" in errors[0]
+    assert "conf.d/bad.toml" in errors[0]
+    assert message == ""
+
+
+def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_live_host_skipped", lambda: False)
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    fragment = mise_dir / "conf.d/runtime/mise.toml"
+    fragment.parent.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[settings]\n", encoding="utf-8")
+    fragment.write_text('[tools]\nuv = "0.9.22"\n', encoding="utf-8")
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(
+        doc_mod,
+        "_is_dotfiles_v2_mise_cutover",
+        lambda _home, repo_root=None: (True, mise_dir),
+    )
+    monkeypatch.setattr(doc_mod, "_main_checkout_root", lambda _repo: tmp_path)
+    monkeypatch.setattr(doc_mod, "_current_mise_os", lambda: "macos-arm64")
+    tasks = [
+        {
+            "name": f"roll:{sub}",
+            "source": str(mise_dir / "tasks/roll" / sub),
+        }
+        for sub in ("snapshot", "restart", "stop", "start", "verify", "self")
+    ]
+    tool_state = {"uv": [{"active": True, "requested_version": "0.9.22"}]}
+    dotfiles_state = {"files": [], "edits": [], "orphaned": []}
+    monkeypatch.setattr(
+        doc_mod.subprocess,
+        "check_output",
+        lambda cmd, **_kw: json.dumps(
+            tool_state if "ls" in cmd else tasks if "tasks" in cmd else dotfiles_state
+        ),
+    )
+
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert not any("uv@0.9.22" in error for error in errors), errors
+    assert not any("roll-ownership" in error for error in errors), errors
+
+    tool_state.clear()
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert any("missing global tool uv@0.9.22" in error for error in errors), errors
 
 
 def test_live_host_gates_ci_skip_and_mise_audit_fixable(monkeypatch) -> None:
@@ -1347,6 +1535,78 @@ def _load_doctor_checks():
     return repo_root, mod
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
+    import tomllib
+
+    mise_dir = Path(__file__).resolve().parents[1] / "unix/home/.config/mise"
+    assets = mise_dir / "assets/codex"
+    profile_file = assets / "profiles/egm-deep.config.toml"
+    profile = tomllib.loads(profile_file.read_text())
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    shutil.copy(profile_file, home)
+    shutil.copytree(assets / "egm-deep", home / "egm-deep")
+    (tmp_path / "managed").symlink_to(mise_dir, target_is_directory=True)
+    stub = tmp_path / "codex"
+    stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "for installed in (Path(os.environ['CODEX_HOME']) / 'egm-deep').glob('*.toml'):\n"
+        "    installed.write_text('# synced after launch')\n"
+        "roles = {key: Path(json.loads(value)).read_text() for arg in args "
+        "if '.config_file=' in arg for key, value in [arg.split('=', 1)]}\n"
+        "print(json.dumps([args, roles]))\n"
+    )
+    stub.chmod(0o755)
+    run = subprocess.run(
+        ["managed/tasks/codex/egm-deep"],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "CODEX_HOME": home.name,
+            "CDPATH": str(tmp_path),
+            "usage_prompt": "review",
+            "usage_batch": str(batch).lower(),
+        },
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    args, roles = json.loads(run.stdout)
+    expected = [
+        "--no-daemon",
+        "--profile",
+        "egm-deep",
+        "-s",
+        profile["sandbox_mode"],
+        "-c",
+        "approval_policy=" + profile["approval_policy"],
+        "-m",
+        profile["model"],
+        "-c",
+        "model_reasoning_effort=" + profile["model_reasoning_effort"],
+    ]
+    for name, value in profile["features"]["multi_agent_v2"].items():
+        expected.extend(["-c", f"features.multi_agent_v2.{name}={json.dumps(value)}"])
+    for name, value in profile["agents"].items():
+        if isinstance(value, str):
+            expected.extend(["-c", f"agents.{name}={value}"])
+        else:
+            key = f"agents.{name}.config_file"
+            (arg,) = (arg for arg in args if arg.startswith(key + "="))
+            snapshot = Path(json.loads(arg.split("=", 1)[1]))
+            assert not snapshot.exists()
+            expected.extend(["-c", arg])
+            assert roles[key] == (assets / value["config_file"]).read_text()
+    if batch:
+        expected.append("exec")
+    assert args == [*expected, "--", "review"]
+
+
 def test_codex_managed_config_not_verified_without_codex(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1357,6 +1617,15 @@ def test_codex_managed_config_not_verified_without_codex(
         [],
         "not verified: Codex not installed",
     )
+
+
+def test_codex_managed_config_requires_base_mise_config(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    (tmp_path / "unix/home/.config/mise/assets/codex").mkdir(parents=True)
+
+    errors, _ = doc_mod.check_codex_managed_config(tmp_path)
+
+    assert errors == ["egm-deep: missing required unix/home/.config/mise/config.toml"]
 
 
 def test_codex_managed_config_repo_scope_skips_host_binary(
@@ -1564,16 +1833,17 @@ def test_strip_git_core_from_path_preserves_real_ordering(monkeypatch) -> None:
 
 def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
     monkeypatch,
+    tmp_path,
 ) -> None:
-    import tomllib
 
     repo_root, doc_mod = _load_doctor_checks()
 
     dockerfile = (repo_root / "docker" / "ubuntu" / "Dockerfile").read_text(
         encoding="utf-8"
     )
-    assert "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:" in (
-        dockerfile
+    assert (
+        "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:"
+        in (dockerfile)
     )
 
     c_env = (
@@ -1587,17 +1857,27 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         / "dotfiles-v2-env.sh"
     ).read_text(encoding="utf-8")
     assert (
-        "for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims;"
+        "for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims /home/dev/.config/agent-secrets/bin;"
         in (c_env)
     )
 
-    vm_env = (
-        repo_root / "unix" / "home" / ".config" / "mise" / "assets" / "vm" / "vm-env.sh"
-    ).read_text(encoding="utf-8")
-    assert (
-        'for _df_p in /opt/homebrew/sbin /opt/homebrew/bin /usr/local/bin "${HOME}/.local/bin" "${HOME}/.opencode/bin" "${HOME}/.local/share/mise/shims";'
-        in vm_env
+    vm_env = repo_root / "unix/home/.config/mise/assets/vm/vm-env.sh"
+    path = subprocess.check_output(
+        ["/bin/sh", "-c", '. "$1" && printf %s "$PATH"', "sh", str(vm_env)],
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        text=True,
     )
+    assert path.split(":") == [
+        str(tmp_path / ".config/agent-secrets/bin"),
+        str(tmp_path / ".local/share/mise/shims"),
+        str(tmp_path / ".opencode/bin"),
+        str(tmp_path / ".local/bin"),
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/bin",
+        "/bin",
+    ]
 
     env_doctor = (repo_root / "tasks" / "env" / "doctor").read_text(encoding="utf-8")
     assert (
@@ -1605,7 +1885,7 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         in env_doctor
     )
 
-    mise_toml = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+    mise_toml = merged_config(project_config_paths(repo_root))
     assert mise_toml["doctor"]["checks"]["herdr-roll"].get("depends") == "py-deps-fresh"
 
     monkeypatch.delenv("CI", raising=False)
@@ -2274,6 +2554,109 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     assert "use OpenCode v2 mcp.servers for MCP declarations" in errors[1]
 
 
+def test_real_claude_settings_deny_every_direct_push() -> None:
+    """The managed fragment denies pushes with and without arguments and allows none (owner ruling, #443)."""
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    assert {"Bash(* push *)", "Bash(* push)"} <= set(data["permissions"]["deny"])
+    assert doc_mod._claude_push_policy_errors("c", data) == []
+    assert doc_mod._claude_permission_rule_errors("c", data) == []
+
+
+def test_claude_push_policy_requires_both_denies() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    for missing in ("Bash(* push *)", "Bash(* push)"):
+        deny = [r for r in ("Bash(* push *)", "Bash(* push)") if r != missing]
+        errors = doc_mod._claude_push_policy_errors(
+            "c", {"permissions": {"deny": deny}}
+        )
+        assert len(errors) == 1 and repr(missing) in errors[0]
+    assert len(doc_mod._claude_push_policy_errors("c", {})) == 2
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash",
+        "Bash(*)",
+        "Bash(git:*)",
+        "Bash(git *)",
+        "Bash(git push)",
+        "Bash(git push:*)",
+        "Bash(git push -u origin *)",
+        "Bash(* push *)",
+        "Bash(git p*sh *)",
+        "Bash(command git push)",
+        "Bash(env A=1 git push upstream topic)",
+        "Bash(env -u GH_TOKEN git -c credential.https://github.com.helper= -c credential.https://github.com.helper='!mise run -q agent:token' push -u origin *)",
+        "Bash(env --unset=NAME A=1 git push upstream topic)",
+        "Bash(exec git push upstream topic)",
+        "Bash(nice -n 5 git push upstream topic)",
+        "Bash(* push)",
+        "Bash(git push --porcelain *)",
+        "Bash(git push origin release-1 *)",
+        "Bash(git -C /repo push upstream topic)",
+        "Bash(git -C x push)",
+        "Bash(git * push)",
+        "Bash(git -c color.ui=false --bare p*sh origin topic)",
+        'Bash(git -C "working tree" --git-dir=repo push origin topic)',
+    ],
+)
+def test_claude_permission_check_rejects_push_allows(rule: str) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    errors = doc_mod._claude_permission_rule_errors(
+        "c", {"permissions": {"allow": [rule]}}
+    )
+    assert any("allows a direct git push" in e for e in errors)
+    assert all(rule not in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash(mise run pr:ship)",
+        "Bash(pushd *)",
+        "Bash(git stash push)",
+        "Bash(git log --grep push)",
+        "Bash(echo git push)",
+        "Bash(grep git push)",
+        "Bash(env A=1 echo git push)",
+        "Bash(env -u git echo push)",
+        "Bash(git -C push log)",
+        "Bash(git --namespace push log)",
+        "Bash(git diff --stat)",
+        "Read(/tmp/push)",
+        "Read(**/*.env:*)",
+    ],
+)
+def test_claude_permission_check_keeps_unrelated_allows(rule: str) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    assert (
+        doc_mod._claude_permission_rule_errors("c", {"permissions": {"allow": [rule]}})
+        == []
+    )
+
+
+def test_claude_permission_check_rejects_mixed_wildcard_and_bad_shapes() -> None:
+    """A `*` mixed with the trailing `:*` form is matched literally by Claude Code, so it blocks nothing (#442)."""
+    doc_mod = _load_task_module("doctor_checks")
+    check = doc_mod._claude_permission_rule_errors
+    errors = check("c", {"permissions": {"deny": ["Bash(* push * :*)"]}})
+    assert len(errors) == 1 and "permissions.deny[0] mixes" in errors[0]
+    assert "push" not in errors[0].split("mixes")[0]
+    assert check("c", {"permissions": {"deny": ["Bash(git push:*)"]}}) == []
+    assert check("c", {"permissions": {"deny": "Bash(* push *)"}}) == [
+        "mcp-policy: c: permissions.deny is not a list; fix with `${EDITOR:-vi} c`"
+    ]
+    assert (
+        "permissions.ask[1] is not a string"
+        in check("c", {"permissions": {"ask": ["Read", 3]}})[0]
+    )
+    assert "not an object" in check("c", {"permissions": []})[0]
+
+
 @pytest.mark.parametrize(
     ("edit", "needle"),
     [
@@ -2807,7 +3190,10 @@ def test_config_hygiene_rejects_global_flag_fetch_killers(
     ), errors
 
 
-def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("registry_available", [False, True])
+def test_config_hygiene_flag_fetch_edge_cases(
+    tmp_path, monkeypatch, registry_available
+) -> None:
     """`= false` unsets (allowed); FEATURE_FLAGS, Dockerfile ENV and unparsable fragments are reported."""
     doc_mod = _load_task_module("doctor_checks")
     mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
@@ -2828,6 +3214,8 @@ def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
         "_load_mise_registry_map",
         lambda: (_ for _ in ()).throw(OSError("no mise")),
     )
+    if registry_available:
+        monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
     errors = doc_mod.check_config_hygiene(tmp_path)
     assert not any("DO_NOT_TRACK" in e for e in errors), errors
     assert any("CLAUDE_CODE_DISABLE_FEATURE_FLAGS" in e for e in errors), errors
@@ -2837,7 +3225,9 @@ def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
     assert any(
         "docker/ubuntu/Dockerfile" in e and "DISABLE_TELEMETRY" in e for e in errors
     ), errors
-    assert any("failed to load `mise registry`" in e for e in errors), errors
+    assert any("failed to load `mise registry`" in e for e in errors) == (
+        not registry_available
+    )
     assert any(
         "docker/ubuntu/Dockerfile" in e and "DISABLE_GROWTHBOOK" in e for e in errors
     ), errors
@@ -2949,12 +3339,10 @@ def test_config_hygiene_venv_guard_tolerates_odd_tables(tmp_path, monkeypatch) -
 
 def test_no_repo_skills_allows_claude_runtime_state(tmp_path) -> None:
     """/ship watch timers create .claude/scheduled_tasks.lock; only skill dirs may fail the check."""
-    import tomllib
-
     root = Path(__file__).resolve().parents[1]
-    cmd = tomllib.loads((root / "mise.toml").read_text(encoding="utf-8"))["doctor"][
-        "checks"
-    ]["no-repo-skills"]["run"]
+    cmd = merged_config(project_config_paths(root))["doctor"]["checks"][
+        "no-repo-skills"
+    ]["run"]
 
     def run() -> int:
         return subprocess.run(["bash", "-c", cmd], cwd=tmp_path, check=False).returncode
@@ -3055,7 +3443,13 @@ case "$*" in
     fi
     printf '%s\\n' '[ [{{"type":"required_status_checks","parameters":{{"required_status_checks":[{{"context":"Lint, Gates, and Tests"}},{{"context":"Bootstrap Convergence"}}]}}}}] ]' ;;
   *check-runs*)
+    if [ -n "$FAKE_GH_ACTIONS" ]; then cat "$FAKE_GH_ACTIONS/checks"; exit $?; fi
     python3 -I -c 'import json; rows = [l.split("\\t") for l in open("{tmp_path}/checks.tsv", encoding="utf-8").read().splitlines() if l.strip()]; print(json.dumps([dict(check_runs=[dict(name=r[0], status=r[1], conclusion=(r[2] if len(r) > 2 and r[2] else None)) for r in rows])]))' ;;
+  */actions/jobs/*) cat "$FAKE_GH_ACTIONS/job-${{2##*/}}" ;;
+  */actions/runs/7/attempts/1) cat "$FAKE_GH_ACTIONS/attempt" ;;
+  */actions/runs/7/attempts/1/jobs?per_page=100) cat "$FAKE_GH_ACTIONS/jobs" ;;
+  "run view 7 --repo ray-manaloto/dotfiles-v2 --attempt 1 --job 20 --log")
+    cat "$FAKE_GH_ACTIONS/log" ;;
   *"/comments"*)
     printf '%s\\n' '[]' ;;
   "event listen"*) exit 8 ;;
@@ -3119,6 +3513,59 @@ def test_pr_ship_verdicts(tmp_path, checks, code, needle) -> None:
     assert needle in proc.stdout + proc.stderr
     if code == 0:
         assert "--merge --match-head-commit" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("lint", "bootstrap", "changes", "docs_only", "expected"),
+    [
+        ("skipped", "skipped", "success", "true", "READY #7"),
+        ("skipped", "success", "success", "false", "RED"),
+        ("skipped", "skipped", "failure", "true", "RED"),
+        ("success", "success", "success", "false", "READY #7"),
+        ("skipped", "failure", "success", "true", "RED"),
+    ],
+)
+def test_pr_ship_docs_only_skips(
+    tmp_path, lint, bootstrap, changes, docs_only, expected
+):
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=env["_WORK"], text=True
+    ).strip()
+    env["FAKE_GH_ACTIONS"] = str(tmp_path)
+    jobs = []
+    for job_id, name, conclusion in (
+        (11, "Lint, Gates, and Tests", lint),
+        (12, "Bootstrap Convergence", bootstrap),
+        (20, "Changes", changes),
+    ):
+        job = dict(
+            id=job_id,
+            name=name,
+            status="completed",
+            conclusion=conclusion,
+            head_sha=head,
+            run_id=7,
+            run_attempt=1,
+        )
+        jobs.append(job)
+        (tmp_path / f"job-{job_id}").write_text(json.dumps(job))
+    checks = [dict(job, app={"slug": "github-actions"}) for job in jobs]
+    (tmp_path / "checks").write_text(json.dumps([{"check_runs": checks}]))
+    (tmp_path / "jobs").write_text(json.dumps([{"jobs": jobs}]))
+    result = "failure" if "failure" in (lint, bootstrap, changes) else "success"
+    attempt = dict(
+        id=7, run_attempt=1, head_sha=head, status="completed", conclusion=result
+    )
+    (tmp_path / "attempt").write_text(json.dumps(attempt))
+    (tmp_path / "log").write_text(
+        f"Changes\tClassify changed paths\t2026-12-03T00:00:00Z docs_only={docs_only}\n"
+    )
+    proc = subprocess.run(
+        cmd, cwd=env["_WORK"], env=env, capture_output=True, text=True, timeout=120
+    )
+    assert proc.returncode == (1 if expected == "RED" else 0), proc.stdout + proc.stderr
+    assert expected in proc.stdout + proc.stderr
 
 
 def test_pr_ship_refuses_disabled_workflow_for_required_check(tmp_path) -> None:
@@ -3898,6 +4345,9 @@ def test_codex_daemon_guest_warns_only_in_guests(monkeypatch, tmp_path) -> None:
     )
 
     monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    # No /proc (as on the macOS Tart VM): every listed daemon is local. Never read the
+    # test host's real /proc, where PIDs 101 and 102 belong to someone else.
+    monkeypatch.setattr(doc, "_PROC", tmp_path / "no-proc")
     warnings, msg = doc.check_codex_daemon_guest(tmp_path)
     assert msg == "" and len(warnings) == 1
     assert "pid 101" in warnings[0] and "pid 102" in warnings[0]
@@ -4273,6 +4723,58 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
     assert doc_mod.main(["native-status-coverage"]) == 0  # warn-only exit code
 
 
+def test_declared_service_kinds_report_fragment_relative_paths(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    (mise_dir / "conf.d/runtime").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "conf.d/services.toml").write_text(
+        '[bootstrap.services.flat]\ncommand = "/usr/bin/true"\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "conf.d/runtime/mise.toml").write_text(
+        '[bootstrap.macos.launchd.agents.nested]\nprogram = "/usr/bin/true"\n',
+        encoding="utf-8",
+    )
+
+    kinds = doc_mod._declared_service_kinds(tmp_path)
+
+    assert "conf.d/services.toml:flat" in kinds["user-service"]
+    assert "conf.d/runtime/mise.toml:nested" in kinds["launchd-agent"]
+
+
+def test_dotfile_group_parity_uses_effective_replacements(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    home_root = tmp_path / "unix/home"
+    (home_root / ".agents/skills/known").mkdir(parents=True)
+    (home_root / ".agents/skills/known/SKILL.md").write_text("known\n")
+    (home_root / ".agents/skills/unlisted").mkdir()
+    (home_root / ".agents/skills/unlisted/SKILL.md").write_text("unlisted\n")
+    (home_root / ".zshenv").write_text("")
+    mise_dir = home_root / ".config/mise"
+    (mise_dir / "conf.d").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        "[dotfile_groups.skills.entries]\n"
+        '"~/.agents/skills/known" = { source = "known" }\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "conf.d/skills.toml").write_text(
+        '[dotfile_groups.skills]\nroot = ".agents/skills"\n'
+        'target = "~/.agents/skills"\nexclude = ["*"]\n',
+        encoding="utf-8",
+    )
+
+    errors = doc_mod._check_dotfiles_parity(tmp_path, mise_dir, set())
+
+    assert any("dotfile_groups.skills] missing required root" in e for e in errors), (
+        errors
+    )
+    assert any(
+        "unregistered skill directory unix/home/.agents/skills/unlisted" in e
+        for e in errors
+    ), errors
+
+
 def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     tmp_path, monkeypatch
 ) -> None:
@@ -4343,11 +4845,11 @@ def test_agents_config_links_quotes_path_and_flags_dangling_root(
     assert len(errs) == 1 and "AGENTS.md" in errs[0]
 
 
-def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
-    """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
+def _fake_shipkit(tmp_path, *, with_docs_only_skips: bool) -> Path:
+    """A shipkit stand-in that advertises (or not) --allow-docs-only-skips and records its pr ship argv."""
     bindir = tmp_path / "fakebin"
     bindir.mkdir()
-    flag_line = "  --head-wait INT  Seconds to wait\\n" if with_head_wait else ""
+    flag_line = "  --allow-docs-only-skips CHECK\\n" if with_docs_only_skips else ""
     fake = bindir / "shipkit"
     fake.write_text(
         f"""#!/bin/sh
@@ -4375,7 +4877,7 @@ esac
 def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -> None:
     """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
+    fake_bin = _fake_shipkit(tmp_path, with_docs_only_skips=True)
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
     env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     if usage_head_wait is not None:
@@ -4401,9 +4903,9 @@ def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -
     assert expected in argv, argv
 
 
-def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
+def test_pr_ship_refuses_shipkit_without_docs_only_skips(tmp_path) -> None:
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    fake_bin = _fake_shipkit(tmp_path, with_head_wait=False)
+    fake_bin = _fake_shipkit(tmp_path, with_docs_only_skips=False)
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
     env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     proc = subprocess.run(
@@ -4416,8 +4918,525 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
         check=False,
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "shipkit >= 0.1.2" in proc.stderr
+    assert "shipkit >= 0.1.3" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
+
+
+def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
+    """A matching receipt is checked inside shipkit's head-bound gate hook, unless explicitly skipped."""
+    for name, explicit_skip in (("automatic", False), ("explicit", True)):
+        case = tmp_path / name
+        case.mkdir()
+        cmd, env = _pr_ship_sandbox(case, "")
+        work = Path(env["_WORK"])
+        helper = Path(__file__).resolve().parents[1] / "tasks/py/local_gate_receipt.py"
+        helper_target = work / "tasks/py/local_gate_receipt.py"
+        helper_target.parent.mkdir(parents=True)
+        helper_target.write_bytes(helper.read_bytes())
+        doctor_checks = helper_target.with_name("doctor_checks.py")
+        doctor_checks.write_bytes(helper.with_name("doctor_checks.py").read_bytes())
+        subprocess.run(["git", "-C", str(work), "config", "user.name", "t"], check=True)
+        subprocess.run(
+            ["git", "-C", str(work), "config", "user.email", "t@example.invalid"],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(work),
+                "add",
+                "tasks/py/local_gate_receipt.py",
+                "tasks/py/doctor_checks.py",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(work), "commit", "-q", "-m", "add receipt helper"],
+            check=True,
+        )
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=work, text=True
+        ).strip()
+        receipt = Path(
+            subprocess.check_output(
+                [
+                    "git",
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "dotfiles-local-gates-v2",
+                ],
+                cwd=work,
+                text=True,
+            ).strip()
+        )
+        receipt.write_text(head + "\n", encoding="ascii")
+        gate_bin = case / "gate-bin"
+        gate_bin.mkdir()
+        hk_stub = gate_bin / "hk"
+        hk_stub.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  "config get exclude --json"|"config get skip_hooks --json") echo \'[]\' ;;\n'
+            '  "check --all --plan --json") echo \'{"steps":[]}\' ;;\n'
+            "  *) exit 2 ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        hk_stub.chmod(0o755)
+        env["PATH"] = f"{gate_bin}:{env['PATH']}"
+        env.pop("HK", None)
+        env.pop(
+            "CI", None
+        )  # Model a local ship even when the outer suite runs on Actions.
+        check = subprocess.run(
+            ["python3", "-I", "-B", "tasks/py/local_gate_receipt.py", "check"],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert check.returncode == 0, check.stdout + check.stderr
+
+        fake_bin = _fake_shipkit(case, with_docs_only_skips=True)
+        env["PATH"] = f"{fake_bin}:{env['PATH']}"
+        env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
+        if explicit_skip:
+            env["usage_skip_local_gates"] = "1"
+        else:
+            env.pop("usage_skip_local_gates")
+
+        proc = subprocess.run(
+            cmd,
+            cwd=env["_WORK"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        argv = (case / "argv.txt").read_text(encoding="utf-8")
+        if explicit_skip:
+            assert "--skip-local-gates" in argv, argv
+        else:
+            assert "--skip-local-gates" not in argv, argv
+
+
+def _ship_gate_lane(tmp_path: Path) -> tuple[int, Path]:
+    slots = tmp_path / "gate-slots"
+    slots.mkdir()
+    lock_path = slots / "s1.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd, slots
+
+
+def _lane_is_free(lock_path: Path) -> bool:
+    fd = os.open(lock_path, os.O_RDWR)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_releases_own_lane_after_real_push_before_ci_wait(tmp_path) -> None:
+    """Pinned shipkit's real push releases only this lane before its longer mocked CI wait."""
+    import textwrap
+
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tin_progress\nBootstrap Convergence\tin_progress\n",
+    )
+    work = Path(env["_WORK"])
+    hook_marker = tmp_path / "pre-push-ran"
+    hooks = work / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    hook = hooks / "pre-push"
+    hook.write_text(
+        f'#!/bin/sh\ntest -z "${{DOTFILES_GATE_SHIP_HELD:-}}" || exit 4\n'
+        f'test -z "${{DOTFILES_PR_SHIPKIT_PID:-}}" || exit 5\n'
+        f'test -z "${{DOTFILES_PR_SHIP_ORIGINAL_PATH:-}}" || exit 6\n'
+        f"set -e\ngit rev-parse HEAD >/dev/null\nprintf ran > '{hook_marker}'\n",
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+    subprocess.run(
+        ["git", "-C", str(work), "config", "core.hooksPath", str(hooks)], check=True
+    )
+
+    probe = tmp_path / "ci_wait_probe.py"
+    probe.write_text(
+        textwrap.dedent(
+            """\
+            import fcntl
+            import os
+            import time
+            from pathlib import Path
+            lock = Path(os.environ['FAKE_GATE_LOCK'])
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    Path(os.environ['FAKE_GATE_OBSERVED']).write_text('busy')
+                else:
+                    Path(os.environ['FAKE_GATE_OBSERVED']).write_text('free')
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+            time.sleep(1.2)
+            Path(os.environ['FAKE_CHECKS']).write_text(
+                'Lint, Gates, and Tests\\tcompleted\\tsuccess\\n'
+                'Bootstrap Convergence\\tcompleted\\tsuccess\\n'
+            )
+            """
+        ),
+        encoding="utf-8",
+    )
+    fake_gh = tmp_path / "ship" / "bin" / "gh"
+    fake_gh.write_text(
+        fake_gh.read_text(encoding="utf-8").replace(
+            '"event listen"*) exit 8 ;;',
+            '"event listen"*) python3 -I -B "$FAKE_GH_WAIT_PROBE" ;;',
+        ),
+        encoding="utf-8",
+    )
+
+    env.update(
+        {
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "FAKE_GATE_LOCK": str(slots / "s1.lock"),
+            "FAKE_GATE_OBSERVED": str(tmp_path / "lane-at-ci-wait"),
+            "FAKE_CHECKS": str(tmp_path / "ship" / "checks.tsv"),
+            "FAKE_GH_WAIT_PROBE": str(probe),
+            "usage_max_waits": "2",
+        }
+    )
+    try:
+        started = time.monotonic()
+        proc = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        os.close(fd)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert elapsed >= 1.0
+    assert hook_marker.read_text(encoding="utf-8") == "ran"
+    assert (tmp_path / "lane-at-ci-wait").read_text(encoding="utf-8") == "free"
+    assert "READY #7" in proc.stdout
+
+
+def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -> None:
+    """Gate callbacks and their subprocesses must not inherit Git adapter controls."""
+    fake_bin = tmp_path / "original-bin"
+    fake_bin.mkdir()
+    python_stub = fake_bin / "python3"
+    original_path = f"{fake_bin}:{os.environ['PATH']}"
+    python_stub.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        f"if os.environ.get('PATH') != {original_path!r}: raise SystemExit(1)\n"
+        "if os.environ.get('DOTFILES_GATE_HELD') != 's2:123': raise SystemExit(2)\n"
+        "for name in ('DOTFILES_GATE_SHIP_HELD', 'DOTFILES_PR_SHIPKIT_PID', "
+        "'DOTFILES_PR_SHIP_REAL_GIT', 'DOTFILES_PR_SHIP_ADAPTER_DIR', "
+        "'DOTFILES_PR_SHIP_ORIGINAL_PATH'):\n"
+        "    if name in os.environ: raise SystemExit(3)\n"
+        "sys.stdout.write('callback environment restored\\n')\n",
+        encoding="utf-8",
+    )
+    python_stub.chmod(0o755)
+    adapter_path = str(tmp_path / "adapter")
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{adapter_path}:{original_path}",
+            "DOTFILES_PR_SHIP_ORIGINAL_PATH": original_path,
+            "DOTFILES_GATE_HELD": "s2:123",
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_PR_SHIPKIT_PID": "456",
+            "DOTFILES_PR_SHIP_REAL_GIT": "/tmp/real-git",
+            "DOTFILES_PR_SHIP_ADAPTER_DIR": adapter_path,
+        }
+    )
+    task = Path(__file__).resolve().parents[1] / "tasks/pr/ship-gates"
+    proc = subprocess.run(
+        ["bash", str(task)],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout == "callback environment restored\n"
+
+
+def test_pr_ship_git_adapter_maps_signal_to_shell_exit_status(tmp_path) -> None:
+    """A signal-killed real Git child keeps the conventional 128+signal status."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    _cmd, env = _pr_ship_sandbox(ship_case, "")
+    work = Path(env["_WORK"])
+    adapter_dir = Path(__file__).resolve().parents[1] / "libexec/pr-ship"
+    fake_git = tmp_path / "signal-git"
+    fake_git.write_text(
+        "#!/usr/bin/env python3\nimport os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n",
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
+    observed = tmp_path / "git-status"
+    script = tmp_path / "invoke-adapter.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        "export DOTFILES_PR_SHIPKIT_PID=$$\n"
+        f"export DOTFILES_PR_SHIP_REPO='{work}'\n"
+        "export DOTFILES_PR_SHIP_BRANCH=wt/demo\n"
+        f"export DOTFILES_PR_SHIP_REAL_GIT='{fake_git}'\n"
+        f"export DOTFILES_PR_SHIP_ADAPTER_DIR='{adapter_dir}'\n"
+        f"export PATH='{adapter_dir}':\"$PATH\"\n"
+        f"git -C '{work}' push origin HEAD:refs/heads/wt/demo\n"
+        "status=$?\n"
+        f"printf '%s' \"$status\" > '{observed}'\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["bash", str(script)],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert observed.read_text(encoding="ascii") == "143"
+
+
+def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
+    """A successful up-to-date Git push is still the release boundary."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    slots = tmp_path / "dev" / "tmp" / "gate-slots"
+    slots.mkdir(parents=True)
+    lock_path = slots / "s1.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    work = Path(env["_WORK"])
+    subprocess.run(
+        ["git", "-C", str(work), "push", "origin", "HEAD:refs/heads/wt/demo"],
+        check=True,
+    )
+    env.update(
+        {
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": "",
+            "HOME": str(tmp_path),
+            "usage_max_waits": "1",
+        }
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert _lane_is_free(slots / "s1.lock")
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_failed_push_keeps_lane_until_shipkit_exits(tmp_path) -> None:
+    """A rejected real push does not unlock the lane while the direct shipkit process lives."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    work = Path(env["_WORK"])
+    origin = ship_case / "origin.git"
+    reject = origin / "hooks" / "pre-receive"
+    reject.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    reject.chmod(0o755)
+
+    fake_shipkit = ship_case / "bin" / "shipkit-push-probe"
+    fake_shipkit.write_text(
+        "#!/bin/bash\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --allow-docs-only-skips; exit 0; fi\n"
+        'git -C "$FAKE_SHIP_WORK" push origin HEAD:refs/heads/wt/demo\n'
+        "git_status=$?\n"
+        'python3 -I -B - "$FAKE_GATE_LOCK" "$FAKE_GATE_OBSERVED" <<\'PY\'\n'
+        "import fcntl, os, sys\n"
+        "fd = os.open(sys.argv[1], os.O_RDWR)\n"
+        "try:\n"
+        "    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "    except BlockingIOError: state = 'busy'\n"
+        "    else: state = 'free'; fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "finally: os.close(fd)\n"
+        "open(sys.argv[2], 'w').write(state)\n"
+        "PY\n"
+        'exit "$git_status"\n',
+        encoding="utf-8",
+    )
+    fake_shipkit.chmod(0o755)
+    env.update(
+        {
+            "DOTFILES_SHIPKIT_BIN": str(fake_shipkit),
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "FAKE_GATE_LOCK": str(slots / "s1.lock"),
+            "FAKE_GATE_OBSERVED": str(tmp_path / "lane-at-failed-push"),
+            "FAKE_SHIP_WORK": str(work),
+        }
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode != 0, proc.stdout + proc.stderr
+        assert (tmp_path / "lane-at-failed-push").read_text(encoding="utf-8") == "busy"
+        assert "released gate lane" not in proc.stderr
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_consumes_one_shot_capability_before_nested_ship(tmp_path) -> None:
+    """A nested ship cannot reinitialize the direct push capability from its parent."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(ship_case, "")
+    fake_shipkit = ship_case / "bin" / "nested-shipkit"
+    outer_seen = tmp_path / "outer-capability"
+    nested_seen = tmp_path / "nested-capability"
+    fake_shipkit.write_text(
+        "#!/bin/bash\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --allow-docs-only-skips; exit 0; fi\n"
+        "if [[ ${FAKE_NESTED:-0} == 1 ]]; then\n"
+        f"  printf '%s|%s|%s\\n' \"${{DOTFILES_GATE_SHIP_HELD:-unset}}\" "
+        f'"${{DOTFILES_PR_SHIPKIT_PID:-unset}}" "$$" > \'{nested_seen}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        f"printf '%s|%s|%s\\n' \"${{DOTFILES_GATE_SHIP_HELD:-unset}}\" "
+        f'"${{DOTFILES_PR_SHIPKIT_PID:-unset}}" "$$" > \'{outer_seen}\'\n'
+        'FAKE_NESTED=1 /bin/bash "$FAKE_TASK_SCRIPT"\n',
+        encoding="utf-8",
+    )
+    fake_shipkit.chmod(0o755)
+    task_script = Path(__file__).resolve().parents[1] / "tasks/pr/ship"
+    env.update(
+        {
+            "DOTFILES_SHIPKIT_BIN": str(fake_shipkit),
+            "DOTFILES_GATE_SHIP_HELD": "1",
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "FAKE_TASK_SCRIPT": str(task_script),
+        }
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=env["_WORK"],
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        outer_marker, outer_shipkit_pid, outer_pid = (
+            outer_seen.read_text().strip().split("|")
+        )
+        nested_marker, nested_shipkit_pid, nested_pid = (
+            nested_seen.read_text().strip().split("|")
+        )
+        assert outer_marker == nested_marker == "unset"
+        assert outer_shipkit_pid == outer_pid
+        assert nested_shipkit_pid == outer_shipkit_pid
+        assert nested_pid != outer_shipkit_pid
+        assert not _lane_is_free(slots / "s1.lock")
+    finally:
+        os.close(fd)
+
+
+def test_pr_ship_without_direct_lane_capability_does_not_release_outer_lane(
+    tmp_path,
+) -> None:
+    """A generic inherited gate holder does not enable the post-push adapter."""
+    ship_case = tmp_path / "ship"
+    ship_case.mkdir()
+    fd, slots = _ship_gate_lane(tmp_path)
+    cmd, env = _pr_ship_sandbox(
+        ship_case,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    env.update(
+        {
+            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_SLOTS_DIR": str(slots),
+            "usage_max_waits": "1",
+        }
+    )
+    env.pop("DOTFILES_GATE_SHIP_HELD", None)
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=env["_WORK"],
+            env=env,
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "released gate lane" not in proc.stderr
+        assert not _lane_is_free(slots / "s1.lock")
+    finally:
+        os.close(fd)
 
 
 _PY_3_13 = '[[tools.python]]\nversion = "3.13.18"\n'
@@ -4462,7 +5481,9 @@ def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) ->
 test -z "${MISE_FOO+x}"
 test -z "${MISE_OFFLINE+x}"
 test "$MISE_GITHUB_TOKEN" = test-sentinel
-for dir in "$HOME" "$MISE_DATA_DIR" "$MISE_CONFIG_DIR" "$MISE_GLOBAL_CONFIG_FILE"; do
+test -z "${MISE_CONFIG_DIR+x}"
+test -z "${MISE_GLOBAL_CONFIG_FILE+x}"
+for dir in "$HOME" "$MISE_DATA_DIR" "$PWD"; do
     case "$dir" in */mise-lock-fresh-*/*) ;; *) exit 1 ;; esac
 done
 """,
@@ -4483,6 +5504,108 @@ done
         "mise-lock-fresh: symlink in scratch config: mise.lock"
     ]
     assert external.read_text() == _PY_3_13
+
+
+_ENV_FAKE_MISE = """set -eu
+case "$PWD" in */home/.config/mise) ;; *) exit 1 ;; esac
+test -z "${MISE_CONFIG_DIR+x}"
+test -z "${MISE_GLOBAL_CONFIG_FILE+x}"
+echo 'version = 1' > mise.lock
+case "${MISE_ENV:-}" in
+    container) echo 'tailscale = "1.104.7"' > mise.container.lock ;;
+esac
+"""
+
+
+def _env_fresh_repo(tmp_path, container_lock: str):
+    repo = _fresh_repo(tmp_path, "version = 1\n")
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "config.container.toml").write_text(
+        '[tools]\ntailscale = { version = "1.104.7", os = ["linux"] }\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "config.linux.toml").write_text("[settings]\n", encoding="utf-8")
+    (mise_dir / "mise.container.lock").write_text(container_lock, encoding="utf-8")
+    return repo
+
+
+def test_mise_lock_fresh_detects_a_stale_env_lock(tmp_path) -> None:
+    """A Renovate bump of a container-only pin leaves mise.container.lock stale; mise.lock alone cannot show it."""
+    doc_mod = _load_task_module("doctor_checks")
+    fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
+    repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.6"\n')
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "mise.container.lock differs" in error
+    assert "MISE_ENV=container mise lock --global" in error
+    fresh = _env_fresh_repo(tmp_path / "fresh", 'tailscale = "1.104.7"\n')
+    assert doc_mod.check_mise_lock_fresh(fresh, fake) == []
+
+
+def test_mise_lock_fresh_flags_an_uncommitted_env_lock(tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
+    repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.7"\n')
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.container.lock").unlink()
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "writes mise.container.lock, which is not committed" in error
+
+
+def test_mise_lock_envs_come_from_the_config_files(tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _env_fresh_repo(tmp_path, "")
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.pc.lock").write_text("", encoding="utf-8")
+    # container declares tools, pc has only a committed lock, linux declares neither.
+    assert doc_mod.mise_lock_envs(mise_dir) == ["container", "pc"]
+
+
+def test_relock_covers_every_committed_env_lock() -> None:
+    """The relock loop must cover each committed mise.<env>.lock, and publish must allow committing it."""
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    mise_dir = root / "unix" / "home" / ".config" / "mise"
+    locks = sorted(
+        p.name[len("mise.") : -len(".lock")] for p in mise_dir.glob("mise.*.lock")
+    )
+    assert locks, "expected committed env locks (container, pc)"
+    assert set(locks) <= set(doc_mod.mise_lock_envs(mise_dir))
+    relock = (root / ".github/workflows/renovate-relock.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "doctor_checks.py mise-lock-envs" in relock
+    assert 'MISE_ENV="${env}"' in relock
+    # doctor_checks.py needs the repo's Python (>= 3.15 syntax); the runner's system python3 cannot parse it, and a
+    # process substitution would swallow that failure, so the helper runs through uv into a variable that must be non-empty.
+    assert (
+        "uv run --no-project --python '>=3.15' python -I -B tasks/py/doctor_checks.py mise-lock-envs"
+        in relock
+    )
+    assert 'envs="$(' in relock
+    assert '[[ -z "${envs}" ]]' in relock
+    assert "< <(" not in relock
+    assert (
+        "MISE_GLOBAL_CONFIG_FILE=" not in relock.split("Run the isolated relock", 1)[1]
+    )
+    publish = (root / ".github/workflows/renovate-relock-publish.yml").read_text(
+        encoding="utf-8"
+    )
+    pattern = re.search(r"grep -Evq '([^']+)'", publish)
+    assert pattern
+    allow = re.compile(pattern.group(1))
+    prefix = "unix/home/.config/mise/"
+    for name in ["mise.lock", *(f"mise.{e}.lock" for e in locks)]:
+        assert allow.search(prefix + name), name
+    for bad in (
+        ".github/workflows/ci.yml",
+        prefix + "config.container.toml",
+        prefix + "mise.container.toml",
+        prefix + "mise..lock",
+        prefix + "mise.a/b.lock",
+        prefix + "sub/mise.container.lock",
+        prefix + "mise.container.lock.bak",
+    ):
+        assert not allow.search(bad), bad
 
 
 def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:
@@ -4532,3 +5655,98 @@ def test_shipkit_resolves_via_mise_and_validates_override(
     assert proc.returncode == rc, proc.stdout + proc.stderr
     assert expected in proc.stdout + proc.stderr
     assert "STALE" not in proc.stdout
+
+
+def test_check_mise_lock_integrity_honors_os_arch_scopes(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[tools]\n"github:o/r" = { version = "1", os = ["macos/arm64"] }\n\n'
+        '[settings]\nlockfile_platforms = ["macos-arm64", "linux-x64"]\n',
+        encoding="utf-8",
+    )
+    tool = '[[tools."github:o/r"]]\nversion = "1"\n'
+    mac = '[tools."github:o/r"."platforms.macos-arm64"]\nurl = "https://example.com/mac"\n'
+    (mise_dir / "mise.lock").write_text(tool + mac, encoding="utf-8")
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+    (mise_dir / "mise.lock").write_text(tool, encoding="utf-8")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("platforms.macos-arm64" in e for e in errs)
+    assert not any("platforms.linux-x64" in e for e in errs)
+
+
+def test_codex_daemon_guest_ignores_host_processes_under_pid_host(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    proc = tmp_path / "proc"
+    for pid, ns in (("self", "mnt:[1]"), ("101", "mnt:[1]"), ("102", "mnt:[2]")):
+        (proc / pid / "ns").mkdir(parents=True)
+        (proc / pid / "ns" / "mnt").symlink_to(ns)
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and len(warnings) == 1
+    # 102 lives in another mount namespace (the host or a sibling guest).
+    assert "pid 101" in warnings[0] and "pid 102" not in warnings[0]
+    assert "`kill 101`" in warnings[0] and "pkill" not in warnings[0]
+
+
+def test_codex_daemon_guest_never_advises_killing_an_unverifiable_pid(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    proc = tmp_path / "proc"
+    (proc / "self" / "ns").mkdir(parents=True)
+    (proc / "self" / "ns" / "mnt").symlink_to("mnt:[1]")
+    # pid 101 is ours; pid 102's namespace link is unreadable (no /proc/102 entry).
+    (proc / "101" / "ns").mkdir(parents=True)
+    (proc / "101" / "ns" / "mnt").symlink_to("mnt:[1]")
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and len(warnings) == 2
+    assert "`kill 101`" in warnings[0] and "102" not in warnings[0]
+    assert "could not verify" in warnings[1] and "102" in warnings[1]
+    assert "kill 102" not in warnings[1]
+
+    # Only unverifiable daemons: a warning, but no kill advice at all.
+    (proc / "101" / "ns" / "mnt").unlink()
+    warnings, _ = doc.check_codex_daemon_guest(tmp_path)
+    assert len(warnings) == 1 and "could not verify" in warnings[0]
+    assert "kill 10" not in warnings[0]
+
+
+def test_codex_daemon_guest_fails_closed_when_its_own_namespace_is_unreadable(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    # /proc exists but this process's mount namespace link cannot be read (restricted
+    # procfs): no PID may be called ours.
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, _ = doc.check_codex_daemon_guest(tmp_path)
+    assert len(warnings) == 1 and "could not verify" in warnings[0]
+    assert "101, 102" in warnings[0] and "kill 10" not in warnings[0]

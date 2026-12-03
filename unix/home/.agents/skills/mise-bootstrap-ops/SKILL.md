@@ -54,7 +54,7 @@ description: >-
   official `agentsview-finding-history` installed by `bootstrap:skills` via
   `agentsview skills install --harness agents --force`),
   preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run` for Node 26 CLIs, and on
-  Env 2-4 guests use `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:1055 NODE_USE_ENV_PROXY=1`.
+  Env 2-4 guests use `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
 
 ## 4. Non-Root macOS LaunchAgents
 
@@ -96,7 +96,7 @@ description: >-
   `dotfiles.root`.
 - Anchor root ignores (`/.agents/`, `/.claude/`) in `.gitignore` so managed
   `.agents/` skill directories stay trackable.
-- When `tailscale ping` succeeds (`1ms`) while `curl --proxy http://127.0.0.1:1055`
+- When `tailscale ping` succeeds (`1ms`) while `curl --proxy http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055}`
   or `tailscale nc` times out, inspect `tailscale debug netmap | jq '.PacketFilter'`
   on both peers for `tag:dev-env` ACL rules.
 

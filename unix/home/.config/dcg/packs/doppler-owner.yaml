@@ -7,7 +7,8 @@ description: Keeps agents off the owner's personal Doppler login, which can writ
 # The owner login lives in its own Doppler scope (~/.local/state/doppler-owner) and is used only by
 # `mise run secret:set --owner` from the owner's own terminal. dcg screens the agent's own command line in
 # every harness (Claude, Codex, agy), so an agent cannot pass --owner or point doppler at that scope.
-# Machines and agents use read-only service tokens. See docs/secrets.md.
+# Keep this boundary when delegating the final write to Doppler's native upsert.
+# See docs/secrets.md and docs/secret-task-review.md.
 # This is defense in depth on the command line, not a sandbox: the login file is readable by the user.
 keywords:
   - doppler-owner
@@ -101,7 +102,9 @@ destructive_patterns:
     # A bare `./set` or `<shell> [flags] set` (bash, sh, zsh, dash, ksh, source, `.`), however the directory
     # was reached (cd -P, pushd, env -C, a variable); a globbed relative script (`bash s*`, `./s?t`) on a line that
     # mentions secret is blocked too.
-    pattern: (?:^|[;&|(\s'"`])(?:\./set|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?['"]?set['"]?)(?:\s|$)|secret[^\n]*(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:(?:s[^\s/]*)?[*?\[\\{]|s[^\s/]*['"$])|(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:(?:s[^\s/]*)?[*?\[\\{]|s[^\s/]*['"$])[^\n]*secret
+    # Only shells take -c. Exclude a bare set command after that flag, including short clusters.
+    # Before c, o/O can start an attached option name. Long options and ./set still take the deny path.
+    pattern: (?:^|[;&|(\s'"`])(?:\./set|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)(?!(?:\s+-\S+)*\s+-[a-np-zA-NP-Z]*c[A-Za-z]*(?:\s+-\S+)*\s+['"]?set(?:['"\s]|$))|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?['"]?set['"]?)(?:\s|$)|secret[^\n]*(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:(?:s[^\s/]*)?[*?\[\\{]|s[^\s/]*['"$])|(?:^|[;&|(\s'"`])(?:\./|(?:(?:\S*/)?(?:bash|zsh|dash|ksh|sh)|source|\.)(?:\s+-\S+)*\s+['"]?(?:\./)?)(?:(?:s[^\s/]*)?[*?\[\\{]|s[^\s/]*['"$])[^\n]*secret
     severity: high
     description: Blocking a bare ./set or `bash set`, which runs the secret:set script from the current directory.
     explanation: >-

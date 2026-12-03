@@ -11,6 +11,8 @@ set -euo pipefail
 
 # Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
 # DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+shipkit_config="${here}/../../unix/home/.config/mise"
 shipkit_bin="${DOTFILES_SHIPKIT_BIN:-}"
 if [[ -n ${shipkit_bin} ]]; then
 	[[ ${shipkit_bin} == /* && -f ${shipkit_bin} && -x ${shipkit_bin} ]] || {
@@ -18,20 +20,20 @@ if [[ -n ${shipkit_bin} ]]; then
 		exit 1
 	}
 else
-	shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
+	shipkit_bin="$(MISE_CONFIG_DIR="${shipkit_config}" mise which shipkit </dev/null 2>/dev/null || true)"
 fi
 [[ -x ${shipkit_bin} ]] || {
-	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
+	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C unix/home/.config/mise install --locked.' >&2
 	exit 1
 }
 
 ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
-[[ ${ship_help} == *--head-wait* ]] || {
-	printf '%s\n' 'pr:ship requires shipkit >= 0.1.2 (--head-wait). Run mise -C ~/.config/mise install --locked.' >&2
+[[ ${ship_help} == *--allow-docs-only-skips* ]] || {
+	printf '%s\n' 'pr:ship requires shipkit >= 0.1.3 (--allow-docs-only-skips). Run mise -C unix/home/.config/mise install --locked.' >&2
 	exit 1
 }
 
-args=()
+args=(--allow-docs-only-skips "Lint, Gates, and Tests" --allow-docs-only-skips "Bootstrap Convergence")
 base_args=()
 if [[ -n ${usage_base:-} ]]; then
 	base_args=(--base "${usage_base}")
@@ -42,6 +44,10 @@ export DOTFILES_PR_BASE="${usage_base:-main}"
 unset usage_base
 [[ -n ${usage_title:-} ]] && args+=(--title "${usage_title}")
 [[ -n ${usage_body_file:-} ]] && args+=(--body-file "${usage_body_file}")
+# Explicit skips are reserved for gates already completed on this head. Otherwise let shipkit
+# capture its initial head and invoke the configured ship-gates hook. That hook checks the
+# exact-head receipt itself, avoiding a race between an early receipt check and shipkit's
+# initial-head capture.
 if [[ ${usage_skip_local_gates:-false} == "true" || ${usage_skip_local_gates:-} == "1" ]]; then
 	args+=(--skip-local-gates)
 fi
@@ -54,9 +60,36 @@ args+=(--head-wait "${usage_head_wait:-300}")
 
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
 
-# The hk pre-push `review-receipts` step refuses a wt/* push that does not come from here
-# or lacks this head's review-report and Stage 2 receipts.
+# Shipkit has no post-push callback. On a direct gate:slot-owned ship invocation,
+# resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
+# execing real Git (so hooks and nested Git calls remain untouched) and releases this inherited
+# lane only after that exact push succeeds. Other ship invocations retain the ordinary PATH.
+if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^(s1|s2|s3):[0-9]+$ ]]; then
+	# Consume the one-shot gate-slot capability before invoking shipkit. Only the
+	# scoped PID and inherited lane FD identity remain for the direct push adapter.
+	unset DOTFILES_GATE_SHIP_HELD
+	repo_root="$(git rev-parse --show-toplevel)"
+	branch="$(git branch --show-current)"
+	real_git="$(command -v git)"
+	if [[ ${branch} == wt/* ]]; then
+		adapter_dir="$(cd "${here}/../.." && pwd)/libexec/pr-ship"
+		[[ -x ${adapter_dir}/git ]] || {
+			printf '%s\n' "pr:ship: required Git adapter missing: ${adapter_dir}/git" >&2
+			exit 1
+		}
+		DOTFILES_PR_SHIPKIT_PID=$$
+		DOTFILES_PR_SHIP_REPO=${repo_root}
+		DOTFILES_PR_SHIP_BRANCH=${branch}
+		DOTFILES_PR_SHIP_REAL_GIT=${real_git}
+		DOTFILES_PR_SHIP_ADAPTER_DIR=${adapter_dir}
+		DOTFILES_PR_SHIP_ORIGINAL_PATH=${PATH}
+		PATH="${adapter_dir}:${PATH}"
+		export DOTFILES_PR_SHIPKIT_PID DOTFILES_PR_SHIP_REPO DOTFILES_PR_SHIP_BRANCH
+		export DOTFILES_PR_SHIP_REAL_GIT DOTFILES_PR_SHIP_ADAPTER_DIR
+		export DOTFILES_PR_SHIP_ORIGINAL_PATH PATH
+	fi
+fi
+
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}

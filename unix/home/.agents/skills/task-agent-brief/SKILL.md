@@ -54,22 +54,24 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 
 ## 4. Gates and commits
 
-- Run each heavy gate (these three, and `pr:ship` / `pr:finish`) while holding a shared slot:
+- For changes touching Python or tasks, run `mise run gate:pc` on the committed HEAD before `pr:ship`.
+  It transfers a Git bundle to the Linux container on pc, runs pytest under its shared gate slot,
+  and prints the local JUnit path. Require exit zero on the SHA being shipped.
+- Run the local shipping gates, `pr:ship` and `pr:finish` while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
-  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view, and the Shared gate slots section of
-  `docs/pr-shipping-protocol.md` has the protocol. Before the lead announces the cutover, `gate:slot` exits 70 on the
-  default lock dir (it is created only at cutover): hold a slot in the lead's directory by hand as the spawn prompt
-  says, and never point `DOTFILES_GATE_SLOTS_DIR` at that mkdir directory.
-- `mise run gate:slot -- hk check --all`, then read its exit code.
-- `DOTFILES_DOCTOR_SCOPE=repo MISE_YES=1 mise run gate:slot -- mise doctor project </dev/null`. Set the scope on this
-  command line only. Never `export` it: an inherited `DOTFILES_DOCTOR_SCOPE=repo` makes `py:test` fail tests that
-  expect host scope (14 false failures in #332).
-- `MISE_YES=1 mise run gate:slot -- mise run py:test </dev/null`, in a shell without `DOTFILES_DOCTOR_SCOPE` set.
+  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure once for a matching label within 15 minutes, with the use logged and lane and memory limits enforced), and the Shared gate slots section of
+  `docs/pr-shipping-protocol.md` has the protocol. The first gate creates a private slot directory on each host or guest.
+- Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
+  `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
+  The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
+  can still run independently. CI runs its own checks.
+- Run shipping directly as `mise run gate:slot -- mise run pr:ship [flags]`. The lane covers local work and pre-push
+  hooks. A successful push frees it before the remote CI wait.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
   footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
 
-Done when all three gates exit 0 and the tree is clean. Run them before recording receipts:
+Done when local shipping gates exit 0 and the tree is clean. Run them before recording review receipts:
 any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
 
 ## 5. Record Stage 1 and Stage 2
@@ -80,6 +82,8 @@ any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
   section of `docs/pr-shipping-protocol.md` define every field; read those, not memory. The `research` array must list
   all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`.
 - `head` is the exact committed sha under review, so commit before each round.
+- For any degraded last30days source, run `last30days-browser-fallback`. Mark the source
+  error in the last30days note and add a `browser-<tool>` entry with visits and outcomes.
 - Record Stage 1: `... agy-code-review-guard.py --record --review-report <stage1.md> --summary "..."`.
 - Record Stage 2: `... --verify --run "<command that drives the changed behaviour, absolute paths>" --proof "<what you observed>"`.
   The guard executes `--run`. It must be able to fail (exit non-zero when a verdict
@@ -89,10 +93,22 @@ Done when both `--record` and `--verify` print `ok: true` with a `commit_sha` eq
 
 ## 6. dcg-safe habits
 
-- Put probe scripts in files written with the Write tool; run `bash <file>`.
-- Write redirect targets as literal absolute paths.
-- After a dcg block, switch to one of these forms or report the block to the lead; rewording the same
-  command to get past the block is off the table.
+Probe a command first: write it to a file with the Write tool, then run
+`dcg test --stdin --explain < <abs file>` (the command stays data, no quote escaping). The output has the rule ID
+and dcg's own "Safer alternatives". Seven days of blocks, by rule:
+
+| Blocked shape | Rule | Safe form |
+|---|---|---|
+| `PY=$(command -v python3); "$PY" -c ...`, `"$(mise which x)" ...`, `$(cmd) -c ...` | `heredoc.posix:inline-launcher-unverified`, `heredoc.shell:launcher-unverified` | Spell the executable literally (`python3 -c ...`, a `python3 -c` loop is fine) or paste a path resolved in an earlier call; else a Write-tool script, `bash <file>` |
+| `curl \| bash`, `bash <(curl ...)`, `cat <<EOF \| bash`, `xargs sh -c "$CMD"`, `sed -f /dev/stdin`, escaped-quote pipe into `python -c` | `heredoc.posix:pipeline-consumer`, `heredoc.posix:process-substitution`, `heredoc.posix:inline-launcher-unverified`, `core.filesystem:sed-exec-unverified` | Write the body to a file with the Write tool, run `bash <file>`; fetch to a file, then `sed -n 60,100p <file>` (plain `grep \| sed -n` is allowed) |
+| `> f` onto an existing file, a dynamic (`> $X/f`) or not-yet-created-directory path; `git show r:p > p` | `core.filesystem:redirect-truncate-root-home`, `core.filesystem:redirect-truncate-dynamic-path`, `core.git:show-redirect-overwrite-source` | A new literal absolute path with an existing parent (per-round names: `diff_r2.patch`), `>>`, `producer \| dcg create-new <abs path>`, or the Write tool; `mkdir` in an earlier call; `git show r:p > p.from-ref` |
+| `mv "$SRC" ...`, `mv` of a home source out to `/tmp` or elsewhere, `mv /etc/x` or `/opt/x` into the Trash | `core.filesystem:mv-dynamic-path`, `core.filesystem:mv-sensitive-source-root-home` | Literal paths; soft-delete with `mv <literal home path> ~/.Trash/<name>` or `mv f f.deleted-YYYYMMDD` (not for a file directly in `~`); on `pc` use `mise run pc:trash '<path>'` |
+| `rm -rf <path>` | `core.filesystem:rm-rf-general`, `core.filesystem:rm-rf-root-home` | The Trash move above; `rm -rf` is allowed only in a literal `/tmp/<subdir>`; otherwise ask the owner |
+| `eval "$X"`, `ssh pc eval "$X"`, `ssh pc "$CMD"` (a literal `ssh pc eval ls` passes) | `heredoc.posix:eval-dynamic`, `heredoc.posix:inline-launcher-unverified` | No `eval`: send a literal command (`ssh pc "uname -a"`) or `ssh pc bash -s < <abs script>` |
+| `pkill -f x`, `git branch -d/-D`, `git checkout -- .` | `custom.mise_protect:broad-process-kill`, `core.git:branch-*`, `core.git:checkout-discard` | `kill <pid>` found with `pgrep`; `git branch -vv` then owner approval; for `git checkout -- .` ask the owner (`git stash` can be blocked by hooks) |
+
+- After a block, use the safe form or report it to the lead; rewording the same command is off the table.
+- A heredoc-script-hint hook names the redirect, process-substitution and launcher shapes before dcg blocks them.
 - Push only through `pr:ship`.
 - In a throwaway clone, global `hook.*` gitconfig still runs hk; set `HK=0`, `HK_SKIP_STEPS` or `hook.<name>.enabled=false`.
 

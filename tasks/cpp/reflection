@@ -3,30 +3,51 @@
 set -euo pipefail
 
 tool="packslip:github.com/ray-manaloto/toolchains/clang-p2996"
-# Resolve the opt-in pin offline. A different clang++ on PATH cannot satisfy this check.
+# Resolve the pinned compiler offline from the global config. A different clang++ on PATH cannot satisfy this check.
 export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_OFFLINE=1
 mise_config_dir="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/mise}"
-managed_config="${mise_config_dir}/config.clang-p2996.toml"
-# Select only this global profile and evaluate it outside any home project.
-# This keeps local overrides from hiding even a correctly installed pin.
-if ! version="$(mise -C / config get --file "${managed_config}" 'tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996".version')"; then
-	echo "clang-p2996: cannot read the managed pin from ${managed_config}" >&2
+# Check shared declarations and the Ubuntu container pin. The container image
+# provides libxml2.so.16 for the Linux builds.
+# Read each file on its own and evaluate it outside any home project, so local
+# overrides cannot hide even a correctly installed pin.
+version="" prefix="" pin_source=""
+shopt -s nullglob
+config_files=("${mise_config_dir}/config.toml" "${mise_config_dir}/config.container.toml")
+config_files+=("${mise_config_dir}"/conf.d/*.toml)
+config_files+=("${mise_config_dir}"/conf.d/*/mise.toml)
+for candidate in "${config_files[@]}"; do
+	[[ -f ${candidate} ]] || continue
+	pin_key='tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996".version'
+	if ! found="$(mise -C / config get --file "${candidate}" "${pin_key}" 2>/dev/null)"; then
+		# A different declaration file may hold the pin.
+		diag="$(mise -C / config get --file "${candidate}" "${pin_key}" 2>&1 || true)"
+		[[ ${diag} == *'Key not found'* ]] && continue
+		echo "clang-p2996: cannot read the pin from ${candidate}: ${diag}" >&2
+		exit 1
+	fi
+	[[ -n ${found} && ${found} != '[none]' ]] || continue
+	if [[ -n ${version} && ${found} != "${version}" ]]; then
+		echo "clang-p2996: ${pin_source} pins ${version} but ${candidate#"${mise_config_dir}/"} pins ${found}" >&2
+		exit 1
+	fi
+	version="${found}"
+	pin_source="${candidate#"${mise_config_dir}/"}"
+	[[ -z ${prefix} ]] || continue
+	# Match the exact installed row because `mise where` also accepts prefixes. A pin whose
+	# os list excludes this host yields no row, so keep looking in the next file.
+	if ! installed="$(MISE_GLOBAL_CONFIG_FILE="${candidate}" mise -C / ls --installed --json "${tool}")"; then
+		echo "clang-p2996@${version}: cannot read installed-version metadata" >&2
+		exit 1
+	fi
+	prefix="$(jq -r --arg pin "${version}" '
+	  [.[] | select(.version == $pin and .installed == true) | .install_path]
+	  | if length == 1 then .[0] else empty end
+	' <<<"${installed}")"
+done
+if [[ -z ${version} ]]; then
+	echo "clang-p2996: no pin in ${mise_config_dir}/config.toml, config.container.toml, or conf.d fragments" >&2
 	exit 1
 fi
-if [[ -z ${version} || ${version} == '[none]' ]]; then
-	echo "clang-p2996: the managed opt-in environment has no configured pin on this platform" >&2
-	exit 1
-fi
-
-# Match the exact installed row because `mise where` also accepts prefixes.
-if ! installed="$(MISE_GLOBAL_CONFIG_FILE="${managed_config}" mise -C / ls --installed --json "${tool}")"; then
-	echo "clang-p2996@${version}: cannot read installed-version metadata" >&2
-	exit 1
-fi
-prefix="$(jq -r --arg pin "${version}" '
-  [.[] | select(.version == $pin and .installed == true) | .install_path]
-  | if length == 1 then .[0] else empty end
-' <<<"${installed}")"
 if [[ -z ${prefix} ]]; then
 	echo "clang-p2996@${version}: exact pinned installation unavailable or ambiguous" >&2
 	exit 1

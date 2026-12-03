@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Send a file reference to a local Herdr agent"
+#USAGE arg "<tab>" help="Local Herdr terminal ID"
+#USAGE flag "--file <path>" required=#true help="Existing message file"
+#USAGE flag "--interrupt" help="Interrupt the checked agent before delivery"
+#USAGE flag "--dry-run" help="Validate without interrupting or sending"
+set -euo pipefail
+exec "${HOME}/.local/bin/agent-send" "$@"

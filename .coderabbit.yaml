@@ -4,6 +4,10 @@
 # Reference: https://docs.coderabbit.ai/reference/configuration
 reviews:
   auto_review:
+    ignore_usernames:
+      - renovate[bot]
+      - dependabot[bot]
+      - github-actions[bot]
     # Incremental review is the default; keep it explicit so it stays on.
     auto_incremental_review: true
     # Pause automatic reviews after 2 reviewed commits (default 5, 0 disables

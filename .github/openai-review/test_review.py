@@ -1404,8 +1404,7 @@ class RunnerCompatibilityTests(unittest.TestCase):
         )
         self.assertNotRegex(verify[1], r"\$\{\{[^}]*\bsecrets\b")
 
-    def test_sources_parse_on_runner_python_312(self):
-        # ubuntu-24.04's stock python3 is 3.12; the repo toolchain is newer.
+    def test_sources_parse_at_python_312_syntax_floor(self):
         import ast
 
         for path in Path(__file__).parent.glob("*.py"):

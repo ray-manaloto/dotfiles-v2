@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/host_reclaim.schema.json",
+  "title": "HostReclaimResponse",
+  "$ref": "#/$defs/HostReclaimResponse",
+  "$defs": {
+    "ReclaimSource": {
+      "type": "string",
+      "description": "Built-in tool family a reclaim action calls.",
+      "enum": [
+        "docker_images_dangling",
+        "docker_images_unused",
+        "docker_containers",
+        "docker_build_cache",
+        "docker_volumes",
+        "tart_caches",
+        "mise_cache",
+        "uv_cache",
+        "npm_cache"
+      ]
+    },
+    "ReclaimStatus": {
+      "type": "string",
+      "description": "planned: dry run. applied: ran and exited 0. skipped: tool absent, nothing to do, or excluded from this mode. failed: ran and exited non-zero.",
+      "enum": ["planned", "applied", "skipped", "failed"]
+    },
+    "ReclaimAction": {
+      "type": "object",
+      "description": "One built-in prune command host:reclaim planned or ran.",
+      "additionalProperties": false,
+      "required": ["source", "argv", "items", "status"],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ReclaimSource"
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Exact command line (empty when skipped before a command was built)."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Named objects the command removes, when the tool lets us preview them."
+        },
+        "status": {
+          "$ref": "#/$defs/ReclaimStatus"
+        },
+        "rc": {
+          "type": ["integer", "null"],
+          "default": null
+        },
+        "note": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "output_tail": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "default": [],
+          "description": "Last lines of the command's stderr then stdout when it failed (each cut to 300 characters), so a failure keeps its real error and not only the tool's footer line."
+        },
+        "freed_bytes": {
+          "type": ["integer", "null"],
+          "default": null,
+          "description": "Change in the data volume's free space across this action, in bytes (negative when something else wrote meanwhile); null when not applied or not measurable."
+        }
+      }
+    },
+    "HostReclaimTargetReport": {
+      "type": "object",
+      "description": "Reclaim plan or result for one target.",
+      "additionalProperties": false,
+      "required": ["target", "apply", "actions"],
+      "properties": {
+        "target": {
+          "$ref": "fleet_registry.schema.json#/$defs/FleetHost"
+        },
+        "apply": {
+          "type": "boolean"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReclaimAction"
+          }
+        },
+        "disk_before": {
+          "anyOf": [
+            {
+              "$ref": "fleet_status.schema.json#/$defs/FleetDiskReading"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "disk_after": {
+          "anyOf": [
+            {
+              "$ref": "fleet_status.schema.json#/$defs/FleetDiskReading"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "freed_bytes": {
+          "type": ["integer", "null"],
+          "default": null,
+          "description": "disk_after.free_bytes minus disk_before.free_bytes on an applied run (negative when the volume filled meanwhile); null on a dry run or when either reading is missing."
+        }
+      }
+    },
+    "HostReclaimResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reports", "timestamp", "timestamp_unix_ns", "errors", "returns"],
+      "properties": {
+        "reports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HostReclaimTargetReport"
+          }
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "fleet_status.schema.json#/$defs/FleetErrorEntry"
+          }
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "common/envelope.schema.json#/$defs/ReturnEntry"
+          }
+        }
+      }
+    }
+  }
+}

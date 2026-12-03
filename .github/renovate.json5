@@ -1,10 +1,11 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  // group:allNonMajor bundles automergeable patch/minor updates into one daily PR ("all non-major dependencies"),
-  // so a morning run costs one CI run (two image builds) instead of one per update, and the batch is tested
+  // group:allNonMajor bundles automergeable patch/minor updates into one PR ("all non-major dependencies"),
+  // so a run costs one CI run (two image builds) instead of one per update, and the batch is tested
   // together before automerge. It comes first so the shared preset's hk, hk-config, mise and usage groups win.
-  // Not grouped: majors, digest/pin-only updates, lockFileMaintenance, the packageRules groups below (llvm-23,
-  // codex marketplaces), and held deps ("Keep held deps out" rule), which would otherwise gate the whole group.
+  // Not grouped: majors, digest/pin-only updates, lockFileMaintenance, the packageRules group below (codex
+  // marketplaces), held deps ("Keep held deps out" rule), agentsview, ollama and mise `pypi:` tools (own PRs,
+  // see the rules below), which would otherwise gate the whole group.
   extends: ["group:allNonMajor", "github>ray-manaloto/renovate-config#v1.2.1"],
   // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
@@ -12,13 +13,32 @@
   platformAutomerge: false,
   automerge: true,
   automergeType: "pr",
-  schedule: ["before 6am"],
+  timezone: "America/Chicago",
+  schedule: ["* 0-5 * * *"],
+  updateNotScheduled: false,
+  // Rebase a Renovate branch only when it conflicts. The default ("auto") force-pushes every time main moves (about
+  // 15 pushes per PR in 6h), and each push cancels the in-flight CI run (`cancel-in-progress` in ci.yml).
+  rebaseWhen: "conflicted",
   lockFileMaintenance: {
     enabled: true,
     automerge: true,
-    schedule: ["before 6am"],
+    // Weekly, not any time: a lock-file PR has no release-age guard, so any-time runs would re-push it all day and cancel CI.
+    schedule: ["before 6am on monday"],
   },
+  // Commits by this author do not count as manual edits: the renovate-relock-publish workflow commits the relocked mise.lock
+  // and sidecars to renovate/* branches as github-actions[bot], and Renovate must keep rebasing and updating them.
+  gitIgnoredAuthors: ["41898282+github-actions[bot]@users.noreply.github.com"],
   customManagers: [
+    {
+      customType: "regex",
+      description: "Tracks LLVM_VER in the Dockerfile llvm-tarball stage (23.x only); the PR is not automerged because the per-arch sha256 ARGs and LLVM_SRC_SHA256 must be updated by hand",
+      managerFilePatterns: ["/^docker\\/ubuntu\\/Dockerfile$/"],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "llvm",
+      packageNameTemplate: "llvm/llvm-project",
+      extractVersionTemplate: "^llvmorg-(?<version>23\\.\\d+\\.\\d+)$",
+      matchStrings: ["ARG LLVM_VER=(?<currentValue>23\\.[0-9]+\\.[0-9]+)"],
+    },
     {
       customType: "regex",
       description: "Updates MISE_VER in Tart VM and pc provisioning tasks",
@@ -153,7 +173,7 @@
       datasourceTemplate: "deb",
       versioningTemplate: "deb",
       depTypeTemplate: "apt-{{arch}}",
-      // Default registry is the Ubuntu archive (ports.ubuntu.com for arm64, archive.ubuntu.com for amd64); LLVM packages override it below.
+      // Default registry is the Ubuntu archive (ports.ubuntu.com for arm64, archive.ubuntu.com for amd64).
       registryUrlTemplate: '{{#if (equals arch "arm64")}}https://ports.ubuntu.com/ubuntu-ports?suite=stonking-updates&components=main,universe&binaryArch=arm64{{else}}https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64{{/if}}',
       matchStrings: [
         '(?:^|\\n)[ \\t]*"apt:(?<depName>[^":]+):(?<arch>amd64|arm64)"[ \\t]*=[ \\t]*\\{[^\\n}]*\\bversion[ \\t]*=[ \\t]*"(?<currentValue>[^"]+)"[^\\n}]*\\}',
@@ -165,7 +185,7 @@
       managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/config\\.container[^/]*\\.toml$/"],
       datasourceTemplate: "deb",
       versioningTemplate: "deb",
-      // Default registry is the Ubuntu archive (suite and arch are lookup context only); LLVM packages override it below.
+      // Default registry is the Ubuntu archive (suite and arch are lookup context only).
       registryUrlTemplate: "https://archive.ubuntu.com/ubuntu?suite=stonking-updates&components=main,universe&binaryArch=amd64",
       matchStrings: [
         '(?:^|\\n)[ \\t]*"apt:(?<depName>[^"]+)"[ \\t]*=[ \\t]*"(?<currentValue>[^"]+)"',
@@ -173,6 +193,12 @@
     },
   ],
   packageRules: [
+    {
+      description: "LLVM tarball bumps need the LLVM_SHA256_* and LLVM_SRC_SHA256 ARGs edited by hand: open the PR, never group or automerge it",
+      matchDepNames: ["llvm"],
+      groupName: null,
+      automerge: false,
+    },
     {
       description: "Keep held deps out of the all-non-major group: Renovate gates a group on dashboard approval if any member needs it and automerges only if every member may, so one held dep would block every daily update. tailscale and Ubuntu minors are held below; the policy repos are held by the shared preset (hk and hk-config keep the preset's own groups).",
       matchPackageNames: [
@@ -223,28 +249,42 @@
       automerge: false,
     },
     {
-      description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Remove this rule once #48216 ships in the Renovate release in use.",
-      matchDatasources: ["deb"],
+      description: "HOLD agentsview: the pc hub's AgentsView daemon runs the long embedding build (docs/agentsview-hub.md), and a new release lands on pc through the lock-step sync; approve on the dashboard only with the owner's go-ahead.",
+      matchDepNames: ["github:kenn-io/agentsview"],
+      groupName: null,
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
+    {
+      description: "ollama is pinned in three places (config.pc.toml, tasks/hub/up ollama_ver, lib/pc_hub/config.py OLLAMA_VERSION) and Renovate bumps only the first, so its PR fails the pin-parity test: keep it out of the all-non-major group and never automerge it; bump the other two sites by hand on its branch.",
+      matchDepNames: ["ollama"],
+      groupName: null,
+      automerge: false,
+    },
+    {
+      description: "All mise pypi: tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/dependency-updates.md). Remove once #47884 ships in Mend-hosted Renovate.",
+      matchManagers: ["mise"],
+      matchDepNames: ["/^pypi:/"],
+      groupName: null,
+      automerge: false,
+    },
+    {
+      description: "Write mise GitHub-release versions without the tag's `v` (#401 wrote aube v2.11.2, agnix v0.62.1, openai-cli v1.58.5): mise's github backend stores the bare version in mise.lock, so a `v` pin fails the mise-lock-integrity gate. `v?` keeps tags that have no `v`. Scoped to github: tools and aube so aqua pins that keep their `v` (rumdl) are untouched.",
+      matchManagers: ["mise"],
+      matchDatasources: ["github-releases"],
+      matchDepNames: ["/^github:/", "aube"],
+      extractVersion: "^v?(?<version>.+)$",
+    },
+    {
+      description: "No mise lockFileMaintenance: in #402 it changed the locks/ sidecars (npm aube-lock.yaml, pypi uv.lock) while leaving mise.lock, which records their digests, untouched, and `mise install --locked` failed with `digest mismatch`. pep621 (root uv.lock) maintenance stays on.",
+      matchManagers: ["mise"],
+      matchUpdateTypes: ["lockFileMaintenance"],
       enabled: false,
     },
     {
-      description: "apt.llvm.org InRelease is SHA256, so LLVM 23 apt pins resolve today. Switch the suite to stonking once apt.llvm.org publishes it.",
+      description: "Ubuntu 26.10 archive lookups fail (its InRelease is SHA512-only; renovatebot/renovate#48216 is open), so skip them instead of erroring daily. Remove this rule once #48216 ships in the Renovate release in use.",
       matchDatasources: ["deb"],
-      matchPackageNames: [
-        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)/",
-      ],
-      registryUrls: [
-        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=amd64",
-      ],
-      enabled: true,
-    },
-    {
-      description: "Group all apt.llvm.org deb pins (LLVM 23) into one Renovate PR so nightly builds open one PR a day, not 15.",
-      matchDatasources: ["deb"],
-      matchRegistryUrls: ["https://apt.llvm.org/**"],
-      groupName: "llvm-23",
-      groupSingleUpdates: true,
-      separateMajorMinor: false,
+      enabled: false,
     },
     {
       description: "Keep the NN.MM tag: Renovate otherwise swaps it for the same image's `stonking-<date>` tag (identical digest, pure churn).",
@@ -259,18 +299,6 @@
       matchPackageNames: ["ubuntu"],
       matchUpdateTypes: ["major", "minor"],
       automerge: false,
-    },
-    {
-      description: "Override binaryArch to arm64 for apt-arm64 LLVM pins so per-arch splits look up against the arm64 index (keep matchPackageNames and suite synced with the apt.llvm.org rule above).",
-      matchDatasources: ["deb"],
-      matchDepTypes: ["apt-arm64"],
-      matchPackageNames: [
-        "/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)/",
-      ],
-      registryUrls: [
-        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=arm64",
-      ],
-      enabled: true,
     },
   ],
 }

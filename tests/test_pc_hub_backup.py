@@ -457,6 +457,13 @@ def _load_boot_fixture():
     return module
 
 
+def test_boot_fixture_leaves_container_names_to_compose(tmp_path: Path) -> None:
+    boot = _load_boot_fixture()
+    stack = boot.prepare_stack(tmp_path)
+    assert "container_name:" in (boot.STACK / "compose.yaml").read_text()
+    assert "container_name:" not in (stack / "compose.yaml").read_text()
+
+
 def test_boot_fixture_teardown_removes_a_container_that_compose_down_missed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -488,7 +495,142 @@ def test_boot_fixture_teardown_removes_a_container_that_compose_down_missed(
     boot.teardown("pchubtest", Path("/nonexistent"), {})
 
     assert removed == ["abc123", "def456"]
-    assert downs and downs[0][0] == "down"
+    assert downs == [("down", "-v", "--remove-orphans")] * 2
+
+
+def test_boot_fixture_teardown_fails_closed_when_resource_listing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    boot = _load_boot_fixture()
+    monkeypatch.setattr(
+        boot,
+        "compose",
+        lambda *args: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+
+    def failed_listing(*args, check=True):
+        if args[:2] == ("ps", "-aq"):
+            return subprocess.CompletedProcess(args, 1, "", "daemon unavailable")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(boot.replay, "docker", failed_listing)
+    with pytest.raises(RuntimeError, match=r"containers listing.*daemon unavailable"):
+        boot.teardown("pchubtest", Path("/nonexistent"), {})
+
+
+def test_boot_fixture_teardown_fails_when_container_removal_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    boot = _load_boot_fixture()
+    monkeypatch.setattr(
+        boot,
+        "compose",
+        lambda *args: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+
+    def failed_removal(*args, check=True):
+        if args[:2] == ("ps", "-aq"):
+            return subprocess.CompletedProcess(args, 0, "cid", "")
+        if args[0] == "rm":
+            return subprocess.CompletedProcess(args, 1, "", "removal denied")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(boot.replay, "docker", failed_removal)
+    monkeypatch.setattr(boot.time, "sleep", lambda _s: None)
+    with pytest.raises(RuntimeError, match=r"containers removal.*removal denied"):
+        boot.teardown("pchubtest", Path("/nonexistent"), {})
+
+
+def test_boot_fixture_project_scope_cleans_after_case_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    boot = _load_boot_fixture()
+    downs: list[tuple[str, ...]] = []
+    projects_to_clean: list[str] = []
+
+    def fake_compose(project, stack, env, *args):
+        downs.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(boot, "compose", fake_compose)
+    monkeypatch.setattr(
+        boot.replay,
+        "docker",
+        lambda *args, check=True: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+
+    with (
+        pytest.raises(ValueError, match="case failed"),
+        boot.project_scope(
+            "pchubtest-case", Path("/nonexistent"), {}, projects_to_clean
+        ),
+    ):
+        raise ValueError("case failed")
+
+    assert projects_to_clean == []
+    assert downs == [("down", "-v", "--remove-orphans")] * 2
+
+
+def test_boot_fixture_teardown_removes_and_verifies_networks_and_volumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    boot = _load_boot_fixture()
+    resources = {"containers": ["cid"], "networks": ["net"], "volumes": ["vol"]}
+    removed: list[tuple[str, ...]] = []
+    downs: list[tuple[str, ...]] = []
+
+    def fake_compose(project, stack, env, *args):
+        downs.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def fake_docker(*args, check=True):
+        if args[:2] == ("ps", "-aq"):
+            kind = "containers"
+        elif args[:2] == ("network", "ls"):
+            kind = "networks"
+        elif args[:2] == ("volume", "ls"):
+            kind = "volumes"
+        elif args[0] in {"rm", "network", "volume"}:
+            removed.append(args)
+            kind = {"rm": "containers", "network": "networks", "volume": "volumes"}[
+                args[0]
+            ]
+            resources[kind].clear()
+            return subprocess.CompletedProcess(args, 0, "", "")
+        else:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return subprocess.CompletedProcess(args, 0, "\n".join(resources[kind]), "")
+
+    monkeypatch.setattr(boot, "compose", fake_compose)
+    monkeypatch.setattr(boot.replay, "docker", fake_docker)
+    monkeypatch.setattr(boot.time, "sleep", lambda _s: None)
+
+    boot.teardown("pchubtest", Path("/nonexistent"), {})
+
+    assert removed == [
+        ("rm", "-f", "cid"),
+        ("network", "rm", "net"),
+        ("volume", "rm", "-f", "vol"),
+    ]
+    assert downs == [("down", "-v", "--remove-orphans")] * 2
+    assert not any(resources.values())
+
+
+def test_negative_boot_case_requires_proven_refusal_and_successful_listing() -> None:
+    boot = _load_boot_fixture()
+    completed_listing = subprocess.CompletedProcess([], 0, "", "")
+    failed_listing = subprocess.CompletedProcess([], 1, "", "daemon unavailable")
+
+    assert boot.missing_bind_refusal(
+        "invalid mount config: bind source path does not exist: /tmp/secrets/otel_ingest_token"
+    )
+    assert not boot.missing_bind_refusal("unrelated network startup failure")
+    assert not boot.negative_case_passed(1, True, failed_listing)
+    assert not boot.negative_case_passed(1, False, completed_listing)
+    assert boot.negative_case_passed(1, True, completed_listing)
+    assert boot.EXPECTED_GUARD_REFUSALS["reused_secret_fails_closed"] == (
+        "grafana_viewer_password reuses another secret's value"
+    )
 
 
 def _grafana_api_functions(script: str) -> str:

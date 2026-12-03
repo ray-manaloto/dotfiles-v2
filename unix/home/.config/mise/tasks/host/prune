@@ -73,10 +73,6 @@ PY
 # 1. mise prune --configs, mise prune (enabled + disabled backends), cache prune, and mise reshim --force
 if [[ ${apply} == "true" ]]; then
 	mise -C "${home_dir}" prune --configs --yes
-	mise -C "${home_dir}" prune --yes
-	MISE_ENABLE_BACKENDS="" mise -C "${home_dir}" prune --yes
-	mise -C "${home_dir}" cache prune
-	mise -C "${home_dir}" reshim --force
 else
 	mise -C "${home_dir}" prune --configs --dry-run
 	mise -C "${home_dir}" prune --dry-run
@@ -120,12 +116,52 @@ from mise_staging_prune import (
     _collect_launchagent_refs,
     _collect_ps_cmdlines,
     find_orphaned_mise_staging_dirs,
+    install_reference_reasons,
 )
 
 mise_dir = home / ".config" / "mise"
 state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
 resolved_mise_dir = mise_dir.resolve(strict=False)
 ts_tag = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def touches_kept(rows):
+    candidates = []
+    for row in rows:
+        raw = row["install_path"]
+        if not isinstance(raw, str) or not os.path.isabs(raw):
+            raise ValueError("invalid mise install_path")
+        candidates.append(Path(raw))
+    if not candidates:
+        return False
+    kept = install_reference_reasons(installs_dir, home, candidates)
+    for install, reference in kept.items():
+        print(f"KEEP  installation: {install} (referenced by {reference})")
+    return bool(kept)
+
+
+if apply:
+    for env in (os.environ, {**os.environ, "MISE_ENABLE_BACKENDS": ""}):
+        mise = ["mise", "-C", str(home)]
+        try:
+            preview = subprocess.check_output(
+                [*mise, "ls", "--prunable", "--json"], env=env, timeout=120
+            )
+            tools = json.loads(preview)
+            if not isinstance(tools, dict) or not all(isinstance(rows, list) for rows in tools.values()):
+                raise ValueError("invalid mise ls --prunable response")
+            candidates = [row for rows in tools.values() for row in rows]
+            if not candidates:
+                continue
+            if touches_kept(candidates):
+                print("SKIP  native tool prune: prunable versions include a kept installation")
+                continue
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
+            print(f"SKIP  native tool prune: {exc}")
+            continue
+        subprocess.run([*mise, "prune", "--yes"], env=env, check=True)
+    subprocess.run(["mise", "-C", str(home), "cache", "prune"], check=True)
+    subprocess.run(["mise", "-C", str(home), "reshim", "--force"], check=True)
 
 
 def _load_ignored_prefixes() -> tuple[Path, ...]:
@@ -291,6 +327,13 @@ if isinstance(doc_warnings, list):
         if any(isinstance(r, dict) and r.get("active") is True for r in ls_rows):
             continue
         if apply:
+            try:
+                if touches_kept(ls_rows):
+                    print(f"SKIP  backend uninstall: reference check protected {tool_name}")
+                    continue
+            except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
+                print(f"SKIP  backend uninstall: {exc}")
+                continue
             res = subprocess.run(
                 ["mise", "-C", str(home), "uninstall", "--all", "--yes", tool_name],
                 check=False,
@@ -305,7 +348,11 @@ if apply and uninstalled_mismatch:
     subprocess.run(["mise", "-C", str(home), "reshim", "--force"], check=False)
 
 # 3c. Inactive orphaned <tool>-<8-char> mise staging/install dirs
-orphaned_staging_dirs, staging_errs = find_orphaned_mise_staging_dirs(installs_dir, home)
+print(f"Process cwd/executable scan covers UID {os.getuid()}. Other UIDs are out of scope.")
+kept_staging = {}
+orphaned_staging_dirs, staging_errs = find_orphaned_mise_staging_dirs(installs_dir, home, kept=kept_staging)
+for staging, reference in kept_staging.items():
+    print(f"KEEP  staging dir: {staging} (referenced by {reference})")
 if staging_errs:
     for staging_err in staging_errs:
         print(f"SKIP  staging-dir prune: {staging_err}")

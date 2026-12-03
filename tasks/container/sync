@@ -5,6 +5,7 @@
 #USAGE flag "--ref <ref>" help="Git branch or ref to sync (default: current branch)"
 #USAGE flag "--sha <sha>" help="Pin the checkout to this commit (40 hex, must be on origin/<ref>) instead of the branch tip"
 set -euo pipefail
+unset DOCKER_CONTEXT BUILDX_BUILDER
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
@@ -15,6 +16,7 @@ fi
 name="dotfiles-v2"
 repo_url="https://github.com/ray-manaloto/dotfiles-v2.git"
 root="$(git rev-parse --show-toplevel)"
+policy_dir="${root}/docker/ubuntu"
 
 resolve_ref() {
 	local r="${usage_ref:-}"
@@ -36,8 +38,27 @@ bootstrap_phase2() {
 	local expect_sha="$1"
 	shift
 	local -a dcmd=("$@")
+	local rollback
+	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
+	local runtime_match cid
+	# Resolve the container once so the runtime check and the exec hit the same one.
+	cid="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${name}")" || return 1
+	runtime_match="$("${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}},"Hostname":{{json .Config.Hostname}}}}' "${cid}" |
+		jq -L "${policy_copy_dir}" -r --arg target "${target}" 'include "host-equivalent"; matches_development_container($target == "pc")')" || return 1
+	case "${runtime_match}" in
+	false)
+		# Lockstep handles exit 5 with one guarded container:up and a sync retry.
+		echo "container:sync: live host-equivalent privilege, namespace, mount or device settings differ; run mise run container:up --target ${target}" >&2
+		return 5
+		;;
+	true) ;;
+	*)
+		echo "container:sync: could not inspect the live guest runtime settings" >&2
+		return 1
+		;;
+	esac
 	# shellcheck disable=SC2016
-	"${dcmd[@]}" exec -w /workspace "${name}" /bin/bash -euo pipefail -c '
+	"${dcmd[@]}" exec -w /workspace "${cid}" /bin/bash -euo pipefail -c '
 		# Docker Desktop bind mounts (virtiofs) keep the old dentry for a few seconds after the host
 		# rewrites a file by lock+rename (git checkout -B rewrites .git/config): ls lists it, cat says
 		# ENOENT and git says "not a git repository". mise bootstrap --from-dir then fails with a
@@ -70,11 +91,8 @@ bootstrap_phase2() {
 		}
 		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml container:up
 		# mise-floor-guard:end
-		if [ -e /home/dev/.config/mise ] && [ ! -L /home/dev/.config/mise ]; then
-			rm -rf /home/dev/.config/mise
-		fi
 		bootstrap_rc=0
-		MISE_LOCKED=1 mise -E container,linux bootstrap \
+		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \
@@ -89,7 +107,7 @@ bootstrap_phase2() {
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		MISE_YES=1 mise -C /workspace deps
-	' bash "${repo_url}" "${expect_sha}"
+	' bash "${repo_url}" "${expect_sha}" "${rollback}"
 }
 
 ref="$(resolve_ref)"
@@ -98,15 +116,24 @@ if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
 	echo "container:sync: invalid --sha '${sha}' (want 40 lowercase hex)" >&2
 	exit 64
 fi
-# With --sha the checkout lands on that exact commit, which must be contained in origin/<ref> (fail closed).
-pin_guard() { # prints the remote shell test for the checkout dir in $1
-	if [[ -n ${sha} ]]; then
-		printf "(git -C '%s' merge-base --is-ancestor '%s' 'origin/%s' || { echo 'container:sync: refusing, %s is not on origin/%s' >&2; exit 3; })" "$1" "${sha}" "${ref}" "${sha}" "${ref}"
-	else
-		printf 'true'
+# The same function runs on the Docker host for both targets. Resolve a moving
+# ref once, and compare its policy blob before changing the mounted checkout.
+checkout_workspace() {
+	local ref="$1" requested_sha="$2" policy_blob="$3"
+	local dir="${HOME}/dev/containers/dotfiles-v2" revision target_blob
+	git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}" || return 1
+	if [[ -n ${requested_sha} ]] && ! git -C "${dir}" merge-base --is-ancestor "${requested_sha}" "origin/${ref}"; then
+		echo "container:sync: refusing, ${requested_sha} is not on origin/${ref}" >&2
+		return 3
 	fi
+	revision="$(git -C "${dir}" rev-parse --verify "${requested_sha:-origin/${ref}}^{commit}")" || return 1
+	if ! target_blob="$(git -C "${dir}" rev-parse --verify "${revision}:docker/ubuntu/host-equivalent.jq")" || [[ ${target_blob} != "${policy_blob}" ]]; then
+		echo "container:sync: selected revision ${revision} has a different or missing guest runtime policy; run sync from that revision" >&2
+		return 1
+	fi
+	git -C "${dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "${revision}" || return 1
+	printf '%s\n' "${revision}"
 }
-pin_target() { printf '%s' "${sha:-origin/${ref}}"; }
 
 # Point the container's agentsview and board clients at the pc Hub (host-hygiene vb check).
 sync_clients() {
@@ -116,30 +143,29 @@ sync_clients() {
 }
 
 sync_pc() {
-	local remote_dir
-	remote_dir="$(ssh -o BatchMode=yes "${host}" 'printf "%s/dev/containers/dotfiles-v2" "$HOME"')"
-	ssh -o BatchMode=yes "${host}" \
-		"git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && $(pin_guard "${remote_dir}") && git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' '$(pin_target)'"
-	bootstrap_phase2 "" env "DOCKER_HOST=ssh://${host}" docker
+	local head_sha
+	head_sha="$(printf '%s\n' "$(declare -f checkout_workspace)" 'checkout_workspace "$@"' |
+		ssh -o BatchMode=yes "${host}" "bash -se -- '${ref}' '${sha}' '${policy_blob}'" | tail -n1)"
+	[[ ${head_sha} =~ ^[0-9a-f]{40}$ ]] || {
+		echo "container:sync: could not determine the checked-out revision" >&2
+		exit 1
+	}
+	bootstrap_phase2 "${head_sha}" env "DOCKER_HOST=ssh://${host}" docker
 	sync_clients pc
 }
 
 sync_mac() {
-	local local_dir
+	local head_sha
 	if [[ "$(uname -s)" != "Darwin" ]]; then
 		echo "mac Docker Desktop target must run on macOS" >&2
 		exit 1
 	fi
 
-	local_dir="${HOME}/dev/containers/${name}"
-	git -C "${local_dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}"
-	if [[ -n ${sha} ]] && ! git -C "${local_dir}" merge-base --is-ancestor "${sha}" "origin/${ref}"; then
-		echo "container:sync: refusing, ${sha} is not on origin/${ref} (unknown or not fetched)" >&2
-		exit 3
-	fi
-	git -C "${local_dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "$(pin_target)"
-	local head_sha
-	head_sha="$(git -C "${local_dir}" rev-parse HEAD)"
+	head_sha="$(checkout_workspace "${ref}" "${sha}" "${policy_blob}")"
+	[[ ${head_sha} =~ ^[0-9a-f]{40}$ ]] || {
+		echo "container:sync: could not determine the checked-out revision" >&2
+		exit 1
+	}
 	bootstrap_phase2 "${head_sha}" env -u DOCKER_HOST docker --context desktop-linux
 	sync_clients mac
 }
@@ -184,6 +210,14 @@ run_all_sync() {
 	fi
 }
 
+if [[ ${target} == pc || ${target} == mac ]]; then
+	# Hash and apply one private copy of the runtime policy, so an edit to the working tree
+	# cannot change the predicate the live-container check applies after the revision check.
+	policy_copy_dir="$(mktemp -d)"
+	trap 'rm -rf "${policy_copy_dir:-}"' EXIT
+	cp "${policy_dir}/host-equivalent.jq" "${policy_copy_dir}/host-equivalent.jq"
+	policy_blob="$(git hash-object -- "${policy_copy_dir}/host-equivalent.jq")"
+fi
 case "${target}" in
 pc) sync_pc ;;
 mac) sync_mac ;;

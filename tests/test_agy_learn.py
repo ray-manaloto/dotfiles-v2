@@ -28,7 +28,7 @@ from agy_learn import (
 from agy_learn.cli import main as agy_learn_cli_main
 from agy_learn.ledger import apply_proposals, count_plan_error_rows, migrate_reviews
 from dotfiles_py import NANOSECOND_TIMESTAMP_RE
-from dotfiles_py.generated import (
+from dotfiles_py.generated.agy_learn_schema import (
     EnforcementTier,
     HealFindingKind,
     HealSeverity,
@@ -120,6 +120,7 @@ def test_record_review_requires_provenance_and_accepts_zero_survivors(
         error_count=0,
         survivor_count=0,
         provenance=ProvenanceRef(transcript_step="transcript.jsonl#L42"),
+        plan_id="PID",
         state_dir=state_dir,
     )
     assert zero_clean.rc == 0
@@ -139,6 +140,7 @@ def test_record_review_requires_provenance_and_accepts_zero_survivors(
             plan_error_ref="Errors Encountered row 1: transient timeout",
         ),
         notes="Row 1 transient timeout was already handled by existing retry backoff; zero new rules needed.",
+        plan_id="PID",
         state_dir=state_dir,
     )
     assert zero_with_err_justified.rc == 0
@@ -150,6 +152,63 @@ def test_record_review_requires_provenance_and_accepts_zero_survivors(
     assert errs == []
     assert len(rows) == 2
     assert rows[0].outcome is ReviewVerdict.NO_NEW_PROPOSALS
+
+
+def _git(cwd: Path, *cmd: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *cmd],
+        check=True,
+        capture_output=True,
+        env={**os.environ, "HK": "0"},
+    )
+
+
+def _review(plan_key: str, state_dir: Path, **over):
+    return record_review(
+        plan_key=plan_key,
+        plan_sha256="abc123",
+        outcome=over.pop("outcome", ReviewVerdict.NO_NEW_PROPOSALS),
+        error_count=0,
+        survivor_count=0,
+        provenance=ProvenanceRef(transcript_step="step"),
+        state_dir=state_dir,
+        **over,
+    )
+
+
+def test_record_review_derives_plan_id_and_slug_from_the_worktree(
+    tmp_path: Path,
+) -> None:
+    """Regression (#405): a row without plan_id/worktree_slug is invisible to pr:land."""
+    repo = tmp_path / "wt"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "wt/my-slug")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "i")
+    plan = repo / ".planning" / "2026-12-01-my-slug" / "task_plan.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("x")
+    state_dir = tmp_path / "agy-learn"
+    resp = _review(str(plan), state_dir)
+    assert resp.rc == 0, resp.errors
+    assert resp.review is not None
+    assert resp.review.plan_id == "2026-12-01-my-slug"
+    assert resp.review.worktree_slug == "my-slug"
+    # An explicit value is kept.
+    resp = _review(str(plan), state_dir, plan_id="EXPLICIT", worktree_slug="s2")
+    assert (resp.review.plan_id, resp.review.worktree_slug) == ("EXPLICIT", "s2")
+
+
+def test_record_review_refuses_when_plan_id_cannot_be_derived(tmp_path: Path) -> None:
+    state_dir = tmp_path / "agy-learn"
+    odd = tmp_path / "plans" / "task_plan.md"
+    resp = _review(str(odd), state_dir)
+    assert resp.rc == 1
+    assert resp.errors[0].code is LearnErrorCode.ERR_INVALID_INPUT
+    assert ".planning/<PLAN_ID>/task_plan.md" in resp.errors[0].message
+    assert not (state_dir / "reviews.jsonl").exists()
+    # owing_learn markers are not finished reviews and stay recordable.
+    owing = _review(str(odd), state_dir, outcome=ReviewVerdict.OWING_LEARN)
+    assert owing.rc == 0, owing.errors
 
 
 def test_record_review_canonicalizes_plan_key_and_rejects_bare_slugs(

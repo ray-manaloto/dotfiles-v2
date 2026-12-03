@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Resume stale Codex tabs after a guarded exit"
+#USAGE flag "--dry-run" help="Inspect tabs without sending, closing or opening any"
+#USAGE flag "--wait <dur>" default="30s" help="Bound each tab wait (seconds, or s/m/h)"
+#USAGE flag "--json" help="Print typed per-tab results as JSON"
+#USAGE flag "--plugin-changed" help="Record a successful reviewer-plugin change before scanning"
+set -euo pipefail
+lib_dir="$(cd "$(dirname "$0")/../../lib" && pwd -P)"
+repo_root="$(cd "${lib_dir}/../../../../.." && pwd -P)"
+args=(--wait "${usage_wait:-30s}")
+[[ ${usage_dry_run:-false} == true ]] && args+=(--dry-run)
+[[ ${usage_json:-false} == true ]] && args+=(--json)
+[[ ${usage_plugin_changed:-false} == true ]] && args+=(--plugin-changed)
+if [[ -x "${repo_root}/.venv/bin/python" ]]; then
+	exec "${repo_root}/.venv/bin/python" -I -B -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from codex_trust.restart import main; raise SystemExit(main())' "${lib_dir}" "${args[@]}"
+fi
+exec uv run --project "${repo_root}" --locked --offline --no-dev --quiet python -I -B -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from codex_trust.restart import main; raise SystemExit(main())' "${lib_dir}" "${args[@]}"

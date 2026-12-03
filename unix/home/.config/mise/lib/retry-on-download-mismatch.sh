@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run a command (normally `mise install --locked` or `mise bootstrap`) and
-# re-run it only when it failed with a download-integrity signature:
+# retry a retired Tailscale RC archive (HTTP 404/410) from stable, or retry these packslip failures:
 #   - `sha256 is <hex>, the packslip says <hex>` or `document says <hex>` (packslip backend)
 #   - `bundle is not valid JSON` in a packslip verification error
 #
@@ -33,11 +33,22 @@ log="$(mktemp)"
 trap 'rm -f "${log}"' EXIT
 
 attempt=1
+tailscale_fallback=false
+rc_archive='https://pkgs\.tailscale\.com/release-candidate/tailscale_[0-9]+\.[0-9]+\.[0-9]+_(amd64|arm64)\.tgz(\.sha256)?'
 while :; do
 	"$@" 2>&1 | tee "${log}"
 	rc="${PIPESTATUS[0]}"
 	if [[ ${rc} -eq 0 ]]; then
 		exit 0
+	fi
+	# Promoted Tailscale releases may disappear from the RC directory. Retry
+	# the same locked artifact once, preserving any caller-supplied mirror policy.
+	if [[ ${tailscale_fallback} == false && -z ${MISE_URL_REPLACEMENTS:-} ]] &&
+		grep -Eq "(^|[^[:digit:]])(404|410)[^[:digit:]].*${rc_archive}|${rc_archive}.*[^[:digit:]](404|410)([^[:digit:]]|$)" "${log}"; then
+		export MISE_URL_REPLACEMENTS='{"https://pkgs.tailscale.com/release-candidate/":"https://pkgs.tailscale.com/stable/"}'
+		tailscale_fallback=true
+		echo "${0##*/}: Tailscale RC archive retired; retrying the locked version from stable" >&2
+		continue
 	fi
 	# mise prints the bundle parser error inline or on the next indented line.
 	if ! grep -Eq "${signature}" "${log}" && ! awk '

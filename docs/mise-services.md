@@ -18,7 +18,8 @@ listed at the end of this page.
 
 - **pc** applies services only through `mise run pc:apply-system --apply` (`pc:sync` runs just `dotfiles,tools,task`, and `pc:up` only installs mise then runs `pc:sync`). **The VM** applies them as part of its full bootstrap, `vm:up`.
 - **Mac host:** nothing there runs a full bootstrap, so run `mise run host:services`. It applies
-  `[bootstrap.services]` and the launchd agents, then prints their status.
+  `[bootstrap.services]` and the launchd agents, then prints their status. It previews `[bootstrap.files]` and
+  `[bootstrap.packages]`; `--apply-files` applies them too.
 - **Drift check:** `mise run host:services --check` changes nothing and exits 1 when a declared
   service is missing or differs from its declaration.
 - **Idempotent:** a second apply of an unchanged declaration restarts nothing. Checked live on
@@ -54,7 +55,9 @@ as empty.
 
 ## pitchfork at login
 
-The pitchfork supervisor runs the daily `plugins-update` cron. (Boards are hosted only on pc, as
+The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), the daily `plugins-update`, `host-reclaim`, `drive-offload` and `harness-upgrade` crons (see `docs/harness-upgrades.md`)
+(`pc` runs `host-reclaim` and `drive-offload` from systemd user timers in `config.pc.toml` instead;
+see `docs/fleet-registry.md` and `docs/offload.md`). (Boards are hosted only on pc, as
 the `dev.mise.vercel-board` unit `hub:up` installs; no board runs on the Mac host or the VM.) Before 2026-11-28 nothing started the supervisor after a reboot, so the
 cron only fired if a shell happened to have started it. It is now the
 `dev.mise.pitchfork-supervisor` LaunchAgent in `config.macos.toml`.
@@ -78,6 +81,12 @@ Two details matter:
 | The lock-step sync runner (`sync:all --trigger`, started by `pr:land`) | A transient child of one land, not a service or timer: it holds a kernel `flock` for its life, exits when nothing is dirty, and a missed run is re-triggered by the next land. Nothing is written to launchd, systemd or crontab. State and hold switch: `~/.local/state/dotfiles-v2/lockstep/` (`mise run sync:hold`). |
 | Claude session crons and cloud scheduled tasks | They run a model, so they live in Claude, not on a host. |
 
+## monit disk watch (Mac host)
+
+`dev.mise.monit` is declared in `config.macos.toml` with its 0600 monitrc (`[bootstrap.files]`) and `brew:monit`
+(`[bootstrap.packages]`); `host:services --apply-files` applies all three on the Mac host. In the Tart VM the agent exits 0. See
+`docs/disk-watch.md`.
+
 ## beszel-agent (Mac host and VM)
 
 `dev.mise.beszel-agent` is declared in `config.macos.toml`. Its hub URL names pc's tailnet host, so
@@ -88,3 +97,18 @@ missing, so a fresh bootstrap leaves it stopped instead of retrying.
 
 The remaining hand-installed services (pc's four hub user units and the compose stacks) are being
 moved under mise one group at a time.
+
+## Weekly GitHub Actions audit
+
+Pitchfork refreshes the read-only snapshot every Monday at 06:11 using the
+checkout that provides the installed mise configuration. Run
+`mise run gh:actions-audit --json` for a fresh inventory or add `--check`
+to inspect the saved weekly snapshot.
+
+`mise run gh:actions-audit --prune-closed-pr-caches` deletes merged PR caches
+after checking each PR immediately before deletion. Closed-unmerged caches
+require the additional `--include-closed-unmerged` flag and confirmation in
+an interactive terminal. A closed-unmerged PR can reopen between the check
+and the deletion. The weekly timer only collects data. JSON prune results
+identify deleted, skipped, failed and unattempted cache IDs. Usage totals
+describe the collection before pruning.

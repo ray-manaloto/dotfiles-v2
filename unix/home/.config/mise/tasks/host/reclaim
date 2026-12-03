@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+#MISE description="Reclaim disk with built-in prune tools per the fleet registry (Docker, BuildKit, Tart caches, mise/uv/npm caches); dry run unless --apply"
+#USAGE flag "--target <target>" default="host" help="host (this machine), mac, pc, vm, or all (remote targets run their own host:reclaim)" {
+#USAGE   choices "host" "mac" "pc" "vm" "all"
+#USAGE }
+#USAGE flag "--host <ssh_host>" default="pc" help="SSH alias of the remote Linux host"
+#USAGE flag "--apply" help="Run the planned prune commands (default: dry-run preview)"
+#USAGE flag "--scheduled" help="Scheduled run: apply on this host only, never volumes; a dev container skips with exit 0"
+#USAGE flag "--include-volumes" help="Also remove unused volumes the registry does not declare (never with --scheduled)"
+#USAGE flag "--json" help="Emit schema-validated HostReclaimResponse JSON (one target; not with --target all)"
+#USAGE flag "--registry <path>" help="Registry file (default: ~/.config/mise/assets/fleet-registry.json)"
+#USAGE flag "--expect-local" help="Remote-leaf guard: refuse unless this machine is the --target host"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+lib_dir="$(cd "${script_dir}/../../lib" && pwd -P)"
+repo_root="$(cd "${script_dir}/../../../../../.." && pwd -P)"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} && -x "${common_dir}/../.venv/bin/python" ]]; then
+		venv_py="$(cd "${common_dir}/.." && pwd -P)/.venv/bin/python"
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	if [[ ${usage_scheduled:-false} == "true" ]]; then
+		# Same identity rule as fleet.core.detect_local_host: only a provable fleet host must have
+		# the venv; anywhere else (a dev container, another macOS guest, an unmanaged box) the schedule skips.
+		fleet_host=false
+		case "$(uname -s)" in
+		Darwin)
+			vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)"
+			# A failed or odd probe counts as a fleet host here, so it fails rather than skips.
+			if [[ ${vmm} != "1" ]] || [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+				fleet_host=true
+			fi
+			;;
+		Linux)
+			if [[ ! -e /.dockerenv && ! -e /run/.containerenv && -f "${HOME}/.config/dotfiles-v2/pc-env.sh" ]]; then
+				fleet_host=true
+			fi
+			;;
+		esac
+		if [[ ${fleet_host} != "true" ]]; then
+			echo "SKIP: host:reclaim --scheduled (not a fleet host and no ${repo_root}/.venv)"
+			exit 0
+		fi
+	fi
+	echo "host:reclaim: missing ${repo_root}/.venv/bin/python; run 'mise deps uv' in the dotfiles-v2 checkout" >&2
+	exit 1
+fi
+
+# `--target all`: mise itself runs one leaf per target in parallel (`mise run -j 3 ... :::`, output
+# grouped per leaf, exact per-target exit codes from its --report-file); the leaves never get `all`.
+if [[ ${usage_target:-host} == "all" ]]; then
+	if [[ ${usage_scheduled:-false} == "true" ]]; then
+		echo "host:reclaim: --scheduled runs only on the local host (--target host)" >&2
+		exit 2
+	fi
+	if [[ ${usage_json:-false} == "true" ]]; then
+		echo "host:reclaim: --json needs one target (host, mac, pc or vm); run one leaf per target for JSON" >&2
+		exit 2
+	fi
+	if [[ -n ${usage_registry:-} ]]; then
+		echo "host:reclaim: --registry applies to the local host only; remote leaves use their installed registry" >&2
+		exit 2
+	fi
+	pass=()
+	[[ ${usage_apply:-false} == "true" ]] && pass+=(--apply)
+	[[ ${usage_include_volumes:-false} == "true" ]] && pass+=(--include-volumes)
+	# Leaves resolve host:reclaim from the config dir that holds this script (the checkout being
+	# run), not from whatever ~/.config/mise happens to link to.
+	MISE_CONFIG_DIR="$(cd "${script_dir}/../.." && pwd -P)"
+	export MISE_CONFIG_DIR
+	# shellcheck disable=SC1091 # sourced from the checkout at run time
+	. "${lib_dir}/fanout/report.sh"
+	tmp_dir="$(mktemp -d)"
+	trap 'rm -rf "${tmp_dir:-}"' EXIT
+	report="${tmp_dir}/report.json"
+	leaf=(host:reclaim --host "${usage_host:-pc}" ${pass[@]+"${pass[@]}"})
+	fanout_run "${HOME}" "${report}" 3 \
+		"${leaf[@]}" --target mac ::: "${leaf[@]}" --target pc ::: "${leaf[@]}" --target vm
+	rc=0
+	for t in mac pc vm; do
+		trc=1
+		if fanout_report_ok "${report}"; then
+			trc="$(fanout_report_rc "${report}" host:reclaim "${t}")"
+		fi
+		printf '=== host:reclaim [%s] (rc=%s) ===\n' "${t}" "${trc}" >&2
+		[[ ${trc} -eq 0 ]] || rc=1
+	done
+	if ! fanout_report_ok "${report}"; then
+		echo "host:reclaim: missing or unparsable mise run report from 'mise -C ${HOME} run' (mise rc=${FANOUT_RC})" >&2
+		rc=1
+	fi
+	[[ ${FANOUT_RC} -eq 0 ]] || rc=1
+	exit "${rc}"
+fi
+
+args=(--target "${usage_target:-host}" --host "${usage_host:-pc}")
+[[ ${usage_apply:-false} == "true" ]] && args+=(--apply)
+[[ ${usage_scheduled:-false} == "true" ]] && args+=(--scheduled)
+[[ ${usage_include_volumes:-false} == "true" ]] && args+=(--include-volumes)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ -n ${usage_registry:-} ]] && args+=(--registry "${usage_registry}")
+[[ ${usage_expect_local:-false} == "true" ]] && args+=(--expect-local)
+
+exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from fleet.cli import reclaim_main; raise SystemExit(reclaim_main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
