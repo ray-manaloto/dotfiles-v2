@@ -154,10 +154,9 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     ssh_calls = ssh_log.read_text(encoding="utf-8")
     assert f"agents:register '{name}' 'ray-manaloto/cpp-core'" in ssh_calls
     assert "dotfiles-v2.project" not in ssh_calls
-    assert (
-        "mkdir '.local/state/dotfiles-v2/project-locks/fixture-daemon/proj-cpp-core'"
-        in ssh_calls
-    )
+    assert "ln -sT -- " in ssh_calls
+    lock = ".local/state/dotfiles-v2/project-locks/fixture-daemon/proj-cpp-core"
+    assert f"'{lock}'" in ssh_calls
     assert "dotfiles-v2/.git" not in ssh_calls
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
     assert not (state / f"buildx-{name}.metadata.json").exists()

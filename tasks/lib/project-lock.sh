@@ -9,17 +9,19 @@ take_project_lock() {
 		echo "could not inspect daemon; nothing changed" >&2; return 1
 	}
 	[[ ${daemon} =~ ^[a-zA-Z0-9:-]+$ ]] || return 1
-	project_lock_dir=".local/state/dotfiles-v2/project-locks/${daemon}/${name}"
+	project_lock_path=".local/state/dotfiles-v2/project-locks/${daemon}/${name}"
 	project_lock_owner="$(uuidgen)" || return 1
-	ssh -o BatchMode=yes "${host}" "umask 077; mkdir -p '${project_lock_dir%/*}' && mkdir '${project_lock_dir}' && printf '%s\n' '${project_lock_owner}' > '${project_lock_dir}/owner'" </dev/null || {
-		echo "could not acquire ${project_lock_dir} on ${host}; inspect its owner file" >&2
+	# On pc, ln -T publishes the holder identity in one exclusive operation,
+	# including when an older invocation already holds a directory at this path.
+	ssh -o BatchMode=yes "${host}" "umask 077; mkdir -p '${project_lock_path%/*}' && ln -sT -- '${project_lock_owner}' '${project_lock_path}'" </dev/null || {
+		echo "could not acquire ${project_lock_path} on ${host}; inspect its holder" >&2
 		return 1
 	}
 }
 
 release_project_lock() {
-	ssh -o BatchMode=yes "${host}" "test \"\$(cat '${project_lock_dir}/owner')\" = '${project_lock_owner}' && unlink '${project_lock_dir}/owner' && rmdir '${project_lock_dir}'" </dev/null || {
-		echo "could not release ${project_lock_dir} (owner ${project_lock_owner})" >&2
+	ssh -o BatchMode=yes "${host}" "test \"\$(readlink '${project_lock_path}')\" = '${project_lock_owner}' && unlink '${project_lock_path}'" </dev/null || {
+		echo "could not release ${project_lock_path} (owner ${project_lock_owner})" >&2
 		return 1
 	}
 }
