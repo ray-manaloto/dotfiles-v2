@@ -3367,6 +3367,18 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
     except json.JSONDecodeError as exc:
         return [f"codex-hook-trust: invalid JSON ({exc})"], ""
     errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
+    rpc_failed = any(
+        isinstance(e, dict) and e.get("code") == "ERR_RPC_FAILED"
+        for e in data.get("errors") or []
+    )
+    if errors and rpc_failed:
+        # Incomplete hooks/list discovery: --repair refuses the same way, so never suggest it.
+        errors.append(
+            "fix: Codex hooks/list discovery failed or was incomplete; run `codex --version` and "
+            "`mise run codex:hook-trust --check --json` to see the failing scope, fix it, then re-run "
+            "(docs/codex-hook-trust.md)"
+        )
+        return errors, "\n".join(warnings)
     if errors:
         repairable = (
             "PLUGIN",
@@ -3396,6 +3408,8 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
 def check_codex_hook_guard(repo_root: Path) -> tuple[list[str], str]:
     """hk guard: Codex hook trust and the live hook probe, plus the restart list for stale sessions."""
     trust_errs, trust_msg = check_codex_hook_trust(repo_root)
+    if trust_errs:
+        return trust_errs, trust_msg
     probe_errs, probe_msg = check_codex_hook_probe(repo_root)
     msgs = [m for m in (trust_msg, probe_msg) if m]
     return [*trust_errs, *probe_errs], "\n".join(msgs)

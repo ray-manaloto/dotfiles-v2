@@ -54,8 +54,8 @@ a sample event payload from an empty scratch cwd and checks:
 - the first command token resolves (static check plus runtime rc 127);
 - exit code 0 and completion within the declared timeout (capped at 100s);
 - the stdout JSON contract for the event. Plain text is accepted only for
-  `SessionStart` and `UserPromptSubmit`, and only when it does not start with
-  `{` or `[`.
+  `SessionStart`, `UserPromptSubmit` and `SubagentStart`, and only when it does
+  not start with `{` or `[`.
 
 Hooks Codex would refuse to run (`modified` or `untrusted` trust status) are skipped,
 not executed. Configured hooks otherwise run for real with the live environment and
@@ -68,9 +68,10 @@ A harness whose home or binary is absent is skipped. Probes run with
 
 ## Stale sessions
 
-`--repair` and `plugin-update --apply` write
-`$XDG_STATE_HOME/codex-trust/trust-changed-at.json` (default
-`~/.local/state`). `codex:hook-trust --stale-sessions` (read-only) compares it
+`--repair` and `plugin-update --apply` write a per-Codex-home marker
+`$XDG_STATE_HOME/codex-trust/trust-changed-at-<digest>.json` (default
+`~/.local/state`; `<digest>` is the first 12 hex characters of the SHA-256 of the
+resolved Codex home path). `codex:hook-trust --stale-sessions` (read-only) compares it
 with `ps` start times of running Codex TUI, `exec` and `app-server` processes and
 prints `restart these Codex sessions: <pids>`. The doctor shows the same list as
 a WARN. Restart the listed sessions after a trust change.

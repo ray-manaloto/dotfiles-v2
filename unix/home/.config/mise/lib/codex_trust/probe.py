@@ -628,7 +628,11 @@ def _claude_installed() -> bool:
 def _default_codex_rows(codex_home: Path, cwd: Path) -> Sequence[HookRow]:
     client = CodexAppServerClient(codex_home=codex_home)
     res = client.hooks_list(cwd)
-    entries = res.get("data", [])
+    entries = res.get("data") if isinstance(res, Mapping) else None
+    # Same rule as trust.py's _hooks_list_discovery_error: no scope entry is incomplete
+    # discovery, never "zero hooks" (a passing probe would hide a broken hooks/list).
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("hooks/list returned no scope entries")
     for entry in entries:
         discovery = entry.get("errors") if isinstance(entry, Mapping) else None
         if discovery:

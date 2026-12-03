@@ -568,8 +568,9 @@ def test_probe_rejects_malformed_claude_settings(tmp_path: Path, settings: Any) 
     assert resp.errors[0].code is ProbeErrorCode.ERR_CONFIG_UNREADABLE
 
 
+@pytest.mark.parametrize("empty_scope", [False, True])
 def test_probe_codex_discovery_errors_fail_closed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty_scope: bool
 ) -> None:
     from codex_trust import probe as probe_mod
 
@@ -577,6 +578,8 @@ def test_probe_codex_discovery_errors_fail_closed(
         def __init__(self, codex_home: Path) -> None: ...
 
         def hooks_list(self, cwd: Path) -> dict[str, Any]:
+            if empty_scope:
+                return {"data": []}
             return {
                 "data": [
                     {"cwd": str(cwd), "hooks": [], "errors": [{"message": "boom"}]}
