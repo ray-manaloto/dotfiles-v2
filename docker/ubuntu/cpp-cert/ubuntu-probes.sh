@@ -319,12 +319,20 @@ fi
 
 if want B2; then
 	bad=""
-	for t in gcc-16 g++-16 clang clang++ lldb clangd; do
+	for t in gcc-16 g++-16 clang clang++ lldb clangd clang-format clang-tidy lldb-dap llvm-bolt opt; do
 		c="$(command -v "${t}" || true)"
 		p=""
 		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
 		[[ -n ${p} && (${p} == */gcc-16 || ${p} == */g++-16 || ${p} == */x86_64-linux-gnu-g*-16 || ${p} == */aarch64-linux-gnu-g*-16 || ${p} == /usr/lib/llvm-23/*) ]] ||
 			bad="${bad} ${t}->${p:-missing}"
+	done
+	# `mise x`, `mise run` and `mise activate` prepend tool bin dirs (clang-p2996 lists unversioned names);
+	# LLVM 23 must still own them there (config.container.toml env._.path).
+	for t in clang clang++ clang-format clang-tidy clangd lldb lldb-dap llvm-bolt opt; do
+		c="$(MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 mise x -- sh -c "command -v ${t}" 2>/dev/null || true)"
+		p=""
+		[[ -n ${c} ]] && p="$(readlink -f "${c}")"
+		[[ ${p} == /usr/lib/llvm-23/* ]] || bad="${bad} mise-x:${t}->${p:-missing}"
 	done
 	for t in cc c++ gcc g++; do
 		c="$(command -v "${t}" || true)"
@@ -433,7 +441,12 @@ else
 	fi
 
 	if want C4; then
-		a="$(cmake_probe "${L}" c4 -stdlib=libc++ || true)"
+		# clang-scan-deps locates libc++ relative to the compiler path it is given, so the libc++ lane uses
+		# the real LLVM bin dir of ${L}; a /usr/local/bin/clang++-23 symlink makes it look in /usr/local/include/c++/v1.
+		lc="${L}"
+		lr="$(readlink -f "$(command -v "${L}")" 2>/dev/null || true)"
+		[[ ${L} == clang++-23 && ${lr} == /usr/lib/llvm-*/bin/* ]] && lc="${lr%/*}/clang++" # only the LLVM alias symlink is rewritten; a wrapper or other override stays as given
+		a="$(cmake_probe "${lc}" c4 -stdlib=libc++ || true)"
 		b="$(cmake_probe "${L}" c4b || true)"
 		u="$(cmake_probe clang++ c4u -stdlib=libc++ || true)"
 		[[ ${a} == *"import std ok"* && ${b} == *"import std ok"* && ${u} == *"import std ok"* ]] &&
@@ -632,7 +645,7 @@ if want H2; then
 		"$1" >/dev/null 2>&1
 		echo $?
 	}
-	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/c++/v1/__config_site 2>/dev/null | awk '{print $3}')"
+	def="$(grep -h 'define _LIBCPP_HARDENING_MODE_DEFAULT' /usr/lib/llvm-23/include/c++/v1/__config_site /usr/lib/llvm-23/include/*/c++/v1/__config_site 2>/dev/null | head -1 | awk '{print $3}')"
 	cbad=""
 	"${L}" -std=c++26 -stdlib=libc++ "${PROBE}/h_ctrl.cpp" -o "${PROBE}/h_none" >/dev/null 2>&1 || cbad="${cbad} h0"
 	"${L}" -std=c++26 -stdlib=libc++ -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE "${PROBE}/h_oob.cpp" -o "${PROBE}/h_ext" >/dev/null 2>&1 || cbad="${cbad} h1"

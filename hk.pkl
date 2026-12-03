@@ -1,10 +1,10 @@
-// hk-config v1.2.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v1.3.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/be984a17e01d35b1984f07238c1b299a03032e4a/presets.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/presets.pkl"
 
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/be984a17e01d35b1984f07238c1b299a03032e4a/helpers.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/helpers.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Builtins.pkl"
 
 recheck_after_fix = true
 
@@ -59,6 +59,7 @@ local const picked =
 
 local const betterleaksStep = picked["betterleaks"] as Step
 local const githubActionsGroup = helpers.lintSteps()["github-actions"] as Group
+local const hadolintStep = picked["hadolint"] as Step
 local const hygieneGroup = picked["hygiene"] as Group
 local const miseGroup = picked["mise"] as Group
 local const oxfmtStep = picked["oxfmt"] as Step
@@ -88,6 +89,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   }
   ["zizmor"] = (githubActionsGroup.steps["zizmor"] as Step) {
     depends = List()
+  }
+  ["hadolint"] = (hadolintStep) {
+    // hk 2.15 also matches prose such as docs/dockerfile-cache-layers.md.
+    exclude = List(hadolintStep.exclude as String, "docs/**/*.md")
   }
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
     exclude = lockfileExcludes
@@ -519,7 +524,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       #""$(mise -C "$HOME" which python)" -I -B unix/home/.config/mise/lib/project_harness_overrides.py --root ."#
   }
   ["private-paths"] = new Step {
-    check = "mise run privacy:scan -- {{ files }}"
+    // The scanner reads the index itself; passing an unbounded changed-file list can exceed argv/env limits.
+    check = "mise run privacy:scan"
   }
   ["no-core-worktree"] = new Step {
     check =
@@ -627,7 +633,21 @@ local const prePushExcludedMembers: Mapping<String, Set<String>> = new {
 local const prePushSteps: Mapping<String, Step | Group> = new {
   ["private-paths-outgoing"] = new Step {
     exclusive = true
-    check = "mise run privacy:scan --outgoing"
+    stdin = "{{hook_stdin}}"
+    check = new CommandSpec {
+      command = new Command {
+        argv =
+          List(
+            "mise",
+            "run",
+            "privacy:scan",
+            "--outgoing",
+            "--hook-args",
+            "{{hook_args}}",
+          )
+      }
+      effect = "read"
+    }
   }
   ["betterleaks-commits"] = (Builtins.betterleaks) {
     scan = "commits"

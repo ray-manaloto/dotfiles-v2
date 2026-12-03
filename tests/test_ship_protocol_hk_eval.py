@@ -273,7 +273,6 @@ CASES = [
         "argv",
         "stdin",
     )
-    if not (step == "private-paths-outgoing" and kind == "stdin")
 ] + [("review-receipts", "exclusive"), ("private-paths-outgoing", "exclusive")]
 FIELD_FOR = {
     "argv": "check",
@@ -597,9 +596,15 @@ def test_gate_baseline_check_without_step_covers_every_step(
     )
     src = scratch / "tasks" / "py" / "doctor_checks.py"
     text = src.read_text()
-    needle = '"check": "mise run privacy:scan --outgoing",'
+    needle = (
+        '              "privacy:scan",\n'
+        '              "--outgoing",\n'
+        '              "--hook-args",\n'
+        '              "{{hook_args}}",\n'
+    )
     assert needle in text
-    src.write_text(text.replace(needle, '"check": "true",', 1))
+    broken = needle.replace('"privacy:scan"', '"privacy:scan-broken"', 1)
+    src.write_text(text.replace(needle, broken, 1))
     mutated = subprocess.run(
         [sys.executable, "-I", "-B", str(src), "gate-baseline", "--check"],
         capture_output=True,
