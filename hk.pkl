@@ -897,6 +897,10 @@ hooks {
       ["codex-hook-probe"] {
         check = "python3 -I -B tasks/py/doctor_checks.py codex-hook-probe"
       }
+      ["codex-restart-stale"] {
+        depends = List("codex-hook-trust", "codex-hook-probe")
+        check = "mise run -q codex:restart-stale"
+      }
     }
   }
   ["check"] {

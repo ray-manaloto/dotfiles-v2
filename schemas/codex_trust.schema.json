@@ -4,6 +4,22 @@
   "title": "CodexTrustModels",
   "description": "Schema-first models, enums, hook findings, surface diffs, and typed responses for codex_trust.",
   "$defs": {
+    "RestartStatus": {
+      "type": "string",
+      "enum": ["restarted", "pending", "skipped", "failed"]
+    },
+    "RestartTab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "name", "status", "reason"],
+      "properties": {
+        "address": { "type": "string" },
+        "name": { "type": "string" },
+        "status": { "$ref": "#/$defs/RestartStatus" },
+        "reason": { "type": "string" },
+        "replacement": { "type": ["string", "null"], "default": null }
+      }
+    },
     "CodexTrustCommand": {
       "type": "string",
       "description": "Supported codex_trust CLI commands.",

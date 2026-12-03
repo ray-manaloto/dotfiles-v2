@@ -73,6 +73,8 @@ from .codex_trust_schema import (
     CodexTrustReturnCode,
     CodexTrustReturnEntry,
     HookSurfaceChangeKind,
+    RestartStatus,
+    RestartTab,
 )
 from .common.envelope_schema import (
     CommonEnvelopeDefs,
@@ -644,6 +646,8 @@ __all__ = [
     "ReleaseReviewTools",
     "ReplaySpend",
     "ResearchEntry",
+    "RestartStatus",
+    "RestartTab",
     "Result",
     "RetentionClass",
     "ReturnEntry",

@@ -11,6 +11,26 @@ Schema-first models, enums, hook findings, surface diffs, and typed responses fo
 """
 
 
+class RestartStatus(StrEnum):
+    RESTARTED = "restarted"
+    PENDING = "pending"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+class RestartTab(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    address: StrictStr
+    name: StrictStr
+    status: RestartStatus
+    reason: StrictStr
+    replacement: StrictStr | None = None
+
+
 class CodexTrustCommand(StrEnum):
     """
     Supported codex_trust CLI commands.

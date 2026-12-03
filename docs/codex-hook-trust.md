@@ -74,7 +74,25 @@ A harness whose home or binary is absent is skipped. Probes run with
 resolved Codex home path). `codex:hook-trust --stale-sessions` (read-only) compares it
 with `ps` start times of running Codex TUI, `exec` and `app-server` processes and
 prints `restart these Codex sessions: <pids>`. The doctor shows the same list as
-a WARN. Restart the listed sessions after a trust change.
+a WARN. On the Mac host, a successful repair that changed trust, an applied plugin
+update, a reviewer-plugin sync that changed a Codex plugin or marketplace, and the
+post-merge check run `mise run codex:restart-stale`. CI and guest runs use dry-run
+behavior. To preview the decisions on the host, run
+`mise run codex:restart-stale --dry-run --json`.
+
+The task matches stale TUI PIDs to local Herdr foreground processes. It takes the
+resume ID from the launch arguments or the process's open rollout for that cwd.
+It waits for a working turn using `hc wait` and submits `/quit` with
+`hc send --if idle`. A refused send, including a turn starting during the wait,
+leaves the tab pending. A tab must reach `finished` before it can be closed.
+Shared tabs, the calling terminal and the last tab in a space stay open.
+
+The replacement opens in the same space and folder, using the original tab name,
+model, configuration and working-directory flags. The task reads the replacement
+terminal to verify the continuation prompt and check for a plugin-hook failure.
+`--json` includes each tab's status, reason and replacement address when available.
+`--wait 45s` sets the turn/exit wait budget and the replacement verification budget
+(default 30 seconds each). Run the task again to retry pending sessions.
 
 ## Wiring
 

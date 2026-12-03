@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -28,6 +29,15 @@ def _emit_json(model_obj: BaseModel) -> None:
     sys.stdout.write(
         orjson.dumps(model_obj.model_dump(mode="json")).decode("utf-8") + "\n"
     )
+
+
+def _restart_stale(home: str) -> int:
+    return subprocess.run(
+        ["mise", "run", "-q", "codex:restart-stale"],
+        env={**os.environ, "CODEX_HOME": home},
+        stdout=sys.stderr,
+        check=False,
+    ).returncode
 
 
 def _default_log_path() -> Path:
@@ -122,6 +132,16 @@ def _build_app() -> cyclopts.App:
             for err in resp.errors:
                 sys.stderr.write(f"ERROR {err.code.value}: {err.message or ''}\n")
             _write_restart_list(resp)
+        if (
+            repair
+            and resp.rc == 0
+            and (
+                resp.repaired_keys
+                or resp.pruned_orphans
+                or resp.legacy_baselines_pruned
+            )
+        ):
+            return _restart_stale(resp.codex_home)
         return resp.rc
 
     @app.command(name="hook-probe")
@@ -207,6 +227,8 @@ def _build_app() -> cyclopts.App:
             for err in resp.errors:
                 sys.stderr.write(f"ERROR {err.code.value}: {err.message or ''}\n")
             _write_restart_list(resp)
+        if apply and resp.rc == 0 and resp.applied:
+            return _restart_stale(resp.codex_home)
         return resp.rc
 
     return app
