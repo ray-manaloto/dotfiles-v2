@@ -150,6 +150,21 @@ done
 '''
 hint = "Check the agent:send usage spec, dry-run recipient checks and managed Claude coordination rule."
 
+[doctor.checks.container-sync-allow]
+description = "Claude allow rules for container:sync stay limited to the in-place pc --sha form"
+timeout = "30s"
+run = '''
+set -eu
+settings=unix/home/.config/mise/assets/claude/settings-common.json
+jq -e '
+  ([.permissions.allow[] | select(test("container:"))] | sort) ==
+    ["Bash(MISE_YES=1 mise run container:sync --target pc --sha *)",
+     "Bash(mise run container:sync --target pc --sha *)"]
+  and (.autoMode.allow | any(startswith("Standing in-place pc resync:")))
+  and ([.permissions.deny[] | select(test("container:sync"))] | length == 0)' "$settings" >/dev/null
+'''
+hint = "Only the container:sync --target pc --sha forms may be allowed; never container:up, --target mac or all, or a broader wildcard."
+
 [doctor.checks.decisions-log]
 description = "docs/decisions/decisions-log.md has unique D-ids, required fields and valid amends and supersedes refs"
 timeout = "60s"
