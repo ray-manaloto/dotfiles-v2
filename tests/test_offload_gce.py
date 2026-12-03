@@ -214,7 +214,7 @@ def test_gce_region_mismatch_and_custom_image_project(
         module["launch_gce"](tmp_path / "bootstrap")
 
     monkeypatch.delenv("OFFLOAD_GCE_REGION")
-    monkeypatch.setenv("OFFLOAD_GCE_IMAGE", "projects/custom-proj/global/images/img-1")
+    monkeypatch.setenv("OFFLOAD_GCE_IMAGE", "my-burst-image")
     sub = module["subprocess"]
     launch = Mock()
     monkeypatch.setitem(
@@ -225,7 +225,7 @@ def test_gce_region_mismatch_and_custom_image_project(
     monkeypatch.setattr(sub, "run", launch)
     module["launch_gce"](tmp_path / "bootstrap")
     argv = launch.call_args.args[0]
-    assert argv[argv.index("--image") + 1] == "projects/custom-proj/global/images/img-1"
+    assert argv[argv.index("--image") + 1] == "my-burst-image"
     assert not any(a.startswith("--image-project=") for a in argv)
 
     monkeypatch.setenv("OFFLOAD_GCE_IMAGE_PROJECT", "explicit-proj")

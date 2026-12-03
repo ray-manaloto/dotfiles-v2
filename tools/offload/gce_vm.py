@@ -359,13 +359,16 @@ def launch_gce(startup: Path) -> None:
     subnet = os.environ.get("OFFLOAD_GCE_SUBNET", DEFAULT_SUBNET)
     image = os.environ.get("OFFLOAD_GCE_IMAGE", "").strip()
     image_project = os.environ.get("OFFLOAD_GCE_IMAGE_PROJECT", "").strip()
-    image_args = (
-        ["--image", image] if image else ["--image-family", DEFAULT_IMAGE_FAMILY]
-    )
-    if image_project:
-        image_args.append(f"--image-project={image_project}")
-    elif not image.startswith("projects/"):
-        image_args.append(f"--image-project={DEFAULT_IMAGE_PROJECT}")
+    if image:
+        image_args = ["--image", image]
+        if image_project:
+            image_args.append(f"--image-project={image_project}")
+    else:
+        image_args = [
+            "--image-family",
+            DEFAULT_IMAGE_FAMILY,
+            f"--image-project={image_project or DEFAULT_IMAGE_PROJECT}",
+        ]
 
     verify_budget(project, account, budget_id)
 
