@@ -1565,6 +1565,7 @@ def test_strip_git_core_from_path_preserves_real_ordering(monkeypatch) -> None:
 
 def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
     monkeypatch,
+    tmp_path,
 ) -> None:
     import tomllib
 
@@ -1593,13 +1594,23 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         in (c_env)
     )
 
-    vm_env = (
-        repo_root / "unix" / "home" / ".config" / "mise" / "assets" / "vm" / "vm-env.sh"
-    ).read_text(encoding="utf-8")
-    assert (
-        'for _df_p in /opt/homebrew/sbin /opt/homebrew/bin /usr/local/bin "${HOME}/.local/bin" "${HOME}/.opencode/bin" "${HOME}/.local/share/mise/shims";'
-        in vm_env
+    vm_env = repo_root / "unix/home/.config/mise/assets/vm/vm-env.sh"
+    path = subprocess.check_output(
+        ["/bin/sh", "-c", '. "$1" && printf %s "$PATH"', "sh", str(vm_env)],
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        text=True,
     )
+    assert path.split(":") == [
+        str(tmp_path / ".config/agent-secrets/bin"),
+        str(tmp_path / ".local/share/mise/shims"),
+        str(tmp_path / ".opencode/bin"),
+        str(tmp_path / ".local/bin"),
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/bin",
+        "/bin",
+    ]
 
     env_doctor = (repo_root / "tasks" / "env" / "doctor").read_text(encoding="utf-8")
     assert (
