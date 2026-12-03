@@ -124,9 +124,12 @@ class Rig:
         policy_dir.mkdir(parents=True)
         for asset in ("seccomp.json", "debugger-profile.jq"):
             shutil.copyfile(REPO / "docker/ubuntu" / asset, policy_dir / asset)
-        verifier = Path("tasks/py/debugger_profile.py")
-        (proj / verifier.parent).mkdir(parents=True)
-        shutil.copyfile(REPO / verifier, proj / verifier)
+        for dependency in (
+            Path("tasks/py/debugger_profile.py"),
+            Path("tasks/lib/container-mise-rollback.sh"),
+        ):
+            (proj / dependency.parent).mkdir(parents=True)
+            shutil.copyfile(REPO / dependency, proj / dependency)
         (self.dir / "hostconfig.json").write_text(
             json.dumps(
                 {

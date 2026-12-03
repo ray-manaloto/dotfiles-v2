@@ -279,6 +279,17 @@ if [[ -n $queued ]]; then
 	mv -f "$pending_file.new" "$pending_file"
 fi
 slots_before=$(slot_stamps)
+# A service resource that this plan enables may acquire its first activation
+# timestamp during the apply. Remember only planned, currently inactive gha-slot
+# services; all other slot timestamps must remain unchanged.
+slot_first_enable_units=()
+while IFS= read -r u; do
+	[[ $u =~ ^gha-slot@[a-z0-9_-]+(\.service)?$ ]] || continue
+	u=${u%.service}.service
+	if ! systemctl is-active --quiet "$u" </dev/null; then
+		slot_first_enable_units+=("$u")
+	fi
+done < <(sed -n 's/^CHANGE [^ ]* service:\(gha-slot@[^ ]*\)$/\1/p' "$lock_dir/apply-system.decision")
 
 apply_rc=0
 files_ok=1
@@ -321,16 +332,31 @@ if ((files_ok)); then
 	done
 fi
 
+drained_before_restore=()
 if ((${#drained[@]})); then
+	drained_before_restore=("${drained[@]}")
 	if ! restore_slots; then
 		echo "pc:apply-system: a drained gha-slot unit did not start again" >&2
 		exit 7
 	fi
-	slots_after=$slots_before
-else
-	slots_after=$(slot_stamps)
 fi
-if [[ $slots_before != "$slots_after" ]]; then
+slots_after=$(slot_stamps)
+slot_stamps_match() {
+	local before=$1 after=$2 u a allowed= filtered_before filtered_after
+	for u in ${drained_before_restore[@]+"${drained_before_restore[@]}"}; do
+		allowed+="${allowed:+,}$u"
+	done
+	for u in ${slot_first_enable_units[@]+"${slot_first_enable_units[@]}"}; do
+		a=$(awk -v unit="$u" '$1 == unit {print $2; exit}' <<<"$after")
+		if [[ -n $a ]] && systemctl is-active --quiet "$u" </dev/null && systemctl is-enabled --quiet "$u" </dev/null; then
+			allowed+="${allowed:+,}$u"
+		fi
+	done
+	filtered_before=$(awk -v allowed="$allowed" 'BEGIN {n=split(allowed, units, ","); for (i=1; i<=n; i++) if (units[i] != "") permitted[units[i]]=1} !($1 in permitted)' <<<"$before")
+	filtered_after=$(awk -v allowed="$allowed" 'BEGIN {n=split(allowed, units, ","); for (i=1; i<=n; i++) if (units[i] != "") permitted[units[i]]=1} !($1 in permitted)' <<<"$after")
+	[[ $filtered_before == "$filtered_after" ]]
+}
+if ! slot_stamps_match "$slots_before" "$slots_after"; then
 	echo "pc:apply-system: a gha-slot unit changed ActiveEnterTimestamp during the apply" >&2
 	diff <(printf '%s\n' "$slots_before") <(printf '%s\n' "$slots_after") >&2 || true
 	exit 7

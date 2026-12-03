@@ -311,23 +311,83 @@
     plugin update ("Hook failed: plugin contents changed"). It restarts at a
     turn-safe point via `hc send --if idle`, and runs after `codex:hook-trust
     --repair`, `codex:plugin-update` and post-merge.
+
   - [ ] `dcg-secret-path-anchor`: anchor the `custom.doppler_owner` rules
     (`secret-set-obfuscated` and its siblings) to the repo's `tasks/secret/`
     directory. Today they fire on any globbed path containing `secret/`, such
     as the `dotfiles-v2-telemetry-hop-secret` worktree, and on grouped paths
     containing `agent-secrets`. This has recurred at least 3 times, so it
     needs a `/learn` escalation. (`#467` fixed only the inline `bash -c 'set …'`
-    form.)
+    form.) To reproduce (2026-12-03): a read-only
+    `ls -t …/dotfiles-v2-telemetry-hop-secret/*.log` was blocked as
+    `custom.doppler_owner:secret-set-obfuscated`. The rule should match only
+    the repo's own `tasks/secret/` path, not any `*secret/*` glob.
+
+  - [ ] `pr-ship-docs-only-flaky`: `pr:ship`'s verdict on docs-only PRs
+    depends on timing. Its required-check verdict comes from shipkit 0.1.2,
+    which reads `skipped` required jobs inconsistently:
+    - `#471` and `#475` went RED (`required … failed: Lint, Gates, and Tests;
+      Bootstrap Convergence`) while GitHub reported them `MERGEABLE CLEAN`.
+    - `#476` went READY.
+
+    Fix it upstream with an exact-run docs-only verdict: a skipped required
+    check passes only if the same run's `Changes` job succeeded with
+    `docs_only=true`, and everything else fails closed. Then shipkit `v0.1.3`,
+    the pin bump and a `pr:ship` test table (owner request; shipkit-guest and
+    pr-ship-skips tabs).
+
   - [ ] `codex-brief-plan-format`: new Codex tabs repeatedly fail the
     `pwf-worktree-plan` pre-commit right after `worktree:new` (3 times). State
     the native `## Phases` / `### Phase N:` / `**Status:**` format and the
     `attest-plan.sh --target` step in `task-agent-brief`.
+
   - [ ] `guest-mise-floor`: when the `mise` `min_version` rises (`#468`), the
     running guests fail lockstep before bootstrap. Running containers and the
     VM need a sanctioned no-rebuild upgrade path, the digest-pinned packslip
     install that `tasks/pc/up` and `tasks/vm/up` use, inside `container:sync`
     and `vm:sync`, so no ad-hoc `dcg allow-once` is needed. The project
     containers (`proj-*`) are included.
+
   - [ ] `proj-gh-shim-shadow`: the project containers on `pc` warn that the
     `gh` shim is shadowed by `~/.config/agent-secrets/bin/gh`. Verify that it
     clears after `#469` and the next project sync.
+
+  - [ ] `sec-runner-fixture-quoting` (follow-up from `#473`, advisory
+    `7383761537`, owner-accepted). Two problems in the budget test fixture,
+    neither in runtime code:
+    - (low) The fixture puts its mock `systemctl` and `docker` paths into
+      shell source unquoted, so the planned-cap replay fails under a spaced
+      temp directory. To reproduce:
+      `pytest --basetemp '/tmp/budget fixture' tests/test_pc_runner_budget.py::test_planned_memory_cap_projects_current_fleet_before_slice_deployment`.
+    - (medium) The Linux fixture also runs the Bash-compatibility rewrite for
+      associative arrays. It should run the native script on Linux and
+      rewrite only on macOS's Bash 3.2. The native Linux replay passes 35/35.
+
+  - [ ] `project-containers-followups` (from `#462`, accepted by the lead):
+    - [ ] [#464](https://github.com/ray-manaloto/dotfiles-v2/issues/464)
+      `tasks/cpp/ready`: pass the build configuration to both
+      `cmake --build --config` and `ctest -C`, so multi-config generators find
+      the test binaries (OpenAI advisory `7378564300` F2).
+    - [ ] Document migrating a legacy-mount guest: back up the writable-layer
+      state, verify its identity under the project lock, and retire it while
+      keeping its named volumes (`docs/project-containers.md`; CodeRabbit
+      `4783917378`).
+    - [ ] `container:down`: when a volume-label check fails, print the volume
+      name and the expected project label (CodeRabbit `4783917383`).
+    - [ ] `container:up` help: say that confirming a backup cannot bypass the
+      persistent-mount migration check (CodeRabbit `4783917396`).
+    - [ ] `tests/test_container_up_preflight.py`: make the Docker stub require
+      the requested inspect ID, and assert that a stale caller neither removes
+      nor launches a guest (CodeRabbit `4783917423`).
+    - [ ] `tests/test_container_up_preflight.py`: assert that each recorded
+      preflight and launch uses the image for its own GPU flags (CodeRabbit
+      `4783917431`).
+    - [ ] Retire legacy non-owner bindings (OpenAI advisory `7385051986` F3).
+      `agents:register` now accepts only `ray-manaloto/<repo>`, and its
+      `--unregister` path applies the same check. So does
+      `agents:secrets-write --unregister`. A guest registered earlier under
+      another owner therefore can't be unregistered. Keep the owner
+      restriction for new registrations. For removal, validate the stored
+      binding's repository and accept it, so legacy bindings can be retired.
+      Add a test that a legacy non-owner binding unregisters cleanly and a new
+      non-owner registration is still refused.

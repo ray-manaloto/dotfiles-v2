@@ -26,6 +26,36 @@ def _lib():
     return mod
 
 
+@pytest.mark.parametrize(
+    ("system", "env", "should_restart"),
+    [("macos", "host", True), ("linux", "container", False), ("macos", "vm", False)],
+)
+def test_partial_plugin_sync_runs_restart_and_preserves_failure(
+    monkeypatch, system, env, should_restart
+) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "_platform", lambda _: {"os": system, "env": env})
+    monkeypatch.setattr(lib, "load_manifest", lambda: {})
+    monkeypatch.setattr(
+        lib,
+        "sync",
+        lambda *args, **kwargs: [
+            "codex plugin add sample: rc=0",
+            f"{lib.FAIL}unrelated harness failed",
+        ],
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return lib.subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    assert lib.main(["sync"]) == 1
+    expected = ["mise", "run", "-q", "codex:restart-stale", "--plugin-changed"]
+    assert calls == ([expected] if should_restart else [])
+
+
 def _zip(path: Path, members: dict[str, str]) -> str:
     with zipfile.ZipFile(path, "w") as zf:
         for name, body in members.items():
