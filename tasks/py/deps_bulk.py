@@ -776,14 +776,18 @@ def _row_owned_paths(root, row):
         owned.add("docker/ubuntu/Dockerfile")
     if source == "mise-tool":
         config_dir = Path(root) / "unix/home/.config/mise"
-        environment = str(row.get("environment") or "")
-        env_config = config_dir / f"config.{environment}.toml" if environment else None
-        config_path = (
-            env_config
-            if env_config and env_config.is_file()
-            else config_dir / "config.toml"
-        )
-        owned.add(str(config_path.relative_to(root)))
+        location = Path(str(row.get("location") or ""))
+        if not location.is_relative_to(mise_tools.CONFIG_RELATIVE / "conf.d"):
+            environment = str(row.get("environment") or "")
+            env_config = (
+                config_dir / f"config.{environment}.toml" if environment else None
+            )
+            config_path = (
+                env_config
+                if env_config and env_config.is_file()
+                else config_dir / "config.toml"
+            )
+            owned.add(str(config_path.relative_to(root)))
         for lock_path in config_dir.glob("mise*.lock"):
             if lock_path.is_symlink() or not lock_path.is_file():
                 continue
