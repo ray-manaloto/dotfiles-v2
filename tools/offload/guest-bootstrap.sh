@@ -1,13 +1,16 @@
 #!/bin/sh
 # Private Ubuntu 24.04 arm64 image with apt, curl, systemd and outbound HTTPS.
 set -eu
+rm -f /run/offload-ready
 umask 077
 # shellcheck source=/dev/null
 . /etc/os-release
 test "$ID" = ubuntu
 test "$VERSION_CODENAME" = noble
 test "$(dpkg --print-architecture)" = arm64
-if ! command -v tailscale >/dev/null; then
+minimum=1.104.4
+installed=$(dpkg-query -W -f='${db:Status-Abbrev} ${Version}' tailscale 2>/dev/null || true)
+if [ "${installed%% *}" != ii ] || ! dpkg --compare-versions "${installed##* }" ge "$minimum"; then
 	keyring=/usr/share/keyrings/tailscale-archive-keyring.gpg
 	pending=$(mktemp "${keyring}.XXXXXX")
 	trap 'rm -f "$pending"' EXIT
@@ -19,7 +22,7 @@ if ! command -v tailscale >/dev/null; then
 	apt-get update
 	DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale
 fi
-dpkg --compare-versions "$(dpkg-query -W -f='${Version}' tailscale)" ge 1.104.4
+dpkg --compare-versions "$(dpkg-query -W -f='${Version}' tailscale)" ge "$minimum"
 id dev >/dev/null 2>&1 || useradd --create-home --shell /bin/bash dev
 systemctl enable --now tailscaled
 touch /run/offload-ready

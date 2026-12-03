@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+#MISE description="Run Linux pytest for this worktree's committed HEAD inside the dotfiles-v2 container on pc"
+set -euo pipefail
+
+guest=dev@dotfiles-v2-pc
+ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+cd "$(git rev-parse --show-toplevel)"
+head=$(git rev-parse --verify HEAD)
+reports=$(git rev-parse --path-format=absolute --git-path gate-pc)
+mkdir -p -- "$reports"
+run=$(mktemp -d "$reports/$head.XXXXXXXX")
+remote=
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+cleanup() {
+	local rc=$?
+	trap - EXIT
+	if [[ -n $remote ]]; then
+		mise run pc:trash --host "$guest" "$remote" || rc=1
+	fi
+	if [[ -f $run/head.bundle ]]; then
+		unlink "$run/head.bundle" || rc=1
+	fi
+	if ((rc == 0)) && [[ $(git rev-parse --verify HEAD) != "$head" ]]; then
+		echo "gate:pc: worktree HEAD changed during the run" >&2
+		rc=1
+	fi
+	printf 'gate:pc head=%s exit=%s\n' "$head" "$rc"
+	exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A detached older HEAD can itself be the common ancestor. A fresh checkout
+# can also lack the tracking ref. In both cases the guest still checks its cache.
+basis=none
+if main=$(git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}'); then
+	if common=$(git merge-base "$main" "$head"); then
+		basis=$common
+	fi
+fi
+scratch=$(ssh "${ssh_opts[@]}" "$guest" 'test "$(uname -s)" = Linux && test -f /.dockerenv && test "$(id -un)" = dev && mkdir -p .cache && mktemp -d .cache/gate-pc.XXXXXXXX')
+[[ $scratch =~ ^\.cache/gate-pc\.[a-zA-Z0-9]{8}$ ]]
+remote=$scratch
+transfer=$(ssh "${ssh_opts[@]}" "$guest" bash -se -- "$remote" "$head" "$basis" <<'PREPARE'
+set -euo pipefail
+cd "$1"
+if seed=$(git -C "$HOME/.config/mise" rev-parse --show-toplevel 2>/dev/null); then
+	git clone -q --shared --no-checkout "$seed" repo
+else
+	git init -q repo
+fi
+cd repo
+if ! GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags https://github.com/ray-manaloto/dotfiles-v2.git refs/heads/main:refs/remotes/gate/main; then
+	echo "gate:pc: main fetch failed; checking available objects" >&2
+fi
+if git cat-file -e "$2^{commit}" 2>/dev/null; then
+	echo cached
+elif [[ $3 != none ]] && git cat-file -e "$3^{commit}" 2>/dev/null; then
+	git update-ref refs/gate/basis "$3"
+	echo range
+else
+	echo full
+fi
+PREPARE
+)
+printf 'gate:pc transfer=%s basis=%s\n' "$transfer" "$basis"
+case $transfer in
+range) revisions=("$basis..HEAD") ;;
+full) revisions=(HEAD) ;;
+cached) revisions=() ;;
+*) exit 1 ;;
+esac
+if [[ $transfer != cached ]]; then
+	git bundle create "$run/head.bundle" "${revisions[@]}"
+	[[ $(git bundle list-heads "$run/head.bundle" HEAD) == "$head HEAD" ]]
+	scp "${ssh_opts[@]}" "$run/head.bundle" "$guest:$remote/head.bundle"
+fi
+
+status=0
+ssh "${ssh_opts[@]}" "$guest" bash -se -- "$remote" "$head" <<'GUEST' || status=$?
+set -euo pipefail
+cd "$1"
+if [[ -f head.bundle ]]; then
+	git -C repo fetch -q ../head.bundle HEAD
+fi
+git -C repo checkout -q --detach "$2"
+cd repo
+[[ $(git rev-parse HEAD) == "$2" ]]
+export MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" MISE_TRUSTED_CONFIG_PATHS="$PWD" MISE_YES=1
+export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0
+unset PYTEST_ADDOPTS PYTEST_PLUGINS
+mise run gate:slot -- uv run --locked pytest -c pyproject.toml -n auto --junitxml=../junit.xml
+GUEST
+
+if scp "${ssh_opts[@]}" "$guest:$remote/junit.xml" "$run/junit.xml" && [[ -s $run/junit.xml ]]; then
+	printf 'JUnit: %s\n' "$run/junit.xml"
+else
+	echo "gate:pc: missing Linux pytest JUnit report" >&2
+	if ((status == 0)); then status=1; fi
+fi
+exit "$status"

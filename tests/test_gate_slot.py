@@ -845,7 +845,7 @@ def test_inaccessible_lock_dir_fails_closed(tmp_path: Path) -> None:
     assert res.returncode == 70
 
 
-def test_missing_default_dir_is_never_created(tmp_path: Path) -> None:
+def test_fresh_home_creates_private_default_dir(tmp_path: Path) -> None:
     env = {
         k: v for k, v in env_for(tmp_path, 5).items() if k != "DOTFILES_GATE_SLOTS_DIR"
     }
@@ -858,8 +858,10 @@ def test_missing_default_dir_is_never_created(tmp_path: Path) -> None:
         timeout=30,
         check=False,
     )
-    assert res.returncode == 70
-    assert not (tmp_path / "dev").exists()
+    assert res.returncode == 0, res.stderr
+    slots = tmp_path / "dev/tmp/gate-slots"
+    assert slots.stat().st_mode & 0o777 == 0o700
+    assert (slots / "s1.lock").is_file()
 
 
 def test_flock_error_other_than_busy_fails_closed(tmp_path: Path) -> None:

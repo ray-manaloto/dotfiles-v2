@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(dir=state) as work:
                 stdin=private,
                 check=True,
             )
-    except OSError, subprocess.CalledProcessError:
+    except (OSError, subprocess.CalledProcessError):
         recovery = (
             Path(tempfile.mkdtemp(prefix="unconfirmed-", dir=state)) / public.name
         )
