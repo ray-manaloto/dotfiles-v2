@@ -19,6 +19,9 @@ DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
 KERNEL = {
     "kernel.kptr_restrict": "0",
+    "kernel.perf_event_paranoid": "-1",
+    "kernel.yama.ptrace_scope": "0",
+    "kernel.io_uring_disabled": "0",
     "kernel.sysrq": "16",
     "kernel.printk": "0\t4\t1\t4",
     "kernel.core_pattern": "|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F %I",
@@ -58,6 +61,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/usr/local/sbin/h1-radfan-curve",
     "file:/usr/local/sbin/hw-watch",
     "file:/etc/disk-health.conf",
+    "file:/etc/sysctl.d/90-dotfiles-dev.conf",
     "file:/etc/smartd.conf",
     "file:/usr/local/sbin/smartd-notify",
     "file:/etc/systemd/system/scrutiny.service",

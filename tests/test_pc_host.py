@@ -477,6 +477,22 @@ def test_omarchy_channel_pin_matches_up_and_doctor() -> None:
     assert "[[ $channel == rc ]]" in doctor
 
 
+def test_workstation_sysctls_match_doctor(pc_stack_doctor: ModuleType) -> None:
+    fragment = MISE / "assets/pc/90-dotfiles-dev.conf"
+    settings = dict(
+        line.split(" = ", 1)
+        for line in fragment.read_text().splitlines()
+        if line and not line.startswith("#")
+    )
+    keys = (
+        "kernel.perf_event_paranoid",
+        "kernel.yama.ptrace_scope",
+        "kernel.kptr_restrict",
+        "kernel.io_uring_disabled",
+    )
+    assert settings == {key: pc_stack_doctor.KERNEL[key] for key in keys}
+
+
 def test_pc_reviewer_plugins_match_manifest(pc_stack_doctor: ModuleType) -> None:
     """pc runs the doctor from stdin and cannot read the manifest, so its plugin list is inlined."""
     manifest = json.loads((MISE / "assets/reviewer-plugins.json").read_text())["claude"]

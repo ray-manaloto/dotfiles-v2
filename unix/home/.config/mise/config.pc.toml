@@ -239,6 +239,13 @@ enabled = true
 # SMART history and listens on the tailnet address only. The upstream btrfs-scrub@.timer runs a monthly scrub of /
 # (instance "-" is the escaped path "/"). Files do not notify services: `pc:apply-system --apply` reload-or-restarts
 # smartd or scrutiny itself when it was active and its file changed.
+[bootstrap.files."/etc/sysctl.d/90-dotfiles-dev.conf"]
+os = "linux"
+source = "assets/pc/90-dotfiles-dev.conf"
+owner = "root"
+group = "root"
+mode = "0644"
+
 [bootstrap.files."/etc/disk-health.conf"]
 os = "linux"
 source = "assets/pc/disk-health.conf"
