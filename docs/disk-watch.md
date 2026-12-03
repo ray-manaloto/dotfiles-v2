@@ -75,13 +75,9 @@ Beszel credential is involved, and a rerun converges. Beszel 0.21.2 keeps one Di
 (unique index on user, system and name; declarative alerts are henrygd/beszel#2527), so the 95% line is monit's job.
 Beszel's Disk alert is not per-filesystem (henrygd/beszel#889).
 
-Owner steps (owner-only; they touch credentials or the root-only ntfy topic on pc):
-
-1. `mise run hub:alerts` (preview), then `mise run hub:alerts --apply`.
-2. In the hub UI (Settings > Notifications), add the ntfy URL `ntfy://ntfy.sh/<topic>`. `<topic>` is the value in
-   pc's root-only `/etc/hw-watch/ntfy-topic` (read it with `sudo cat` on pc; never paste it into the repo). Press
-   **Test** to confirm a notification arrives.
-3. Rerun `mise run hub:alerts`: the no-notification warning is gone.
+`mise run hub:alerts --notify-from-pc` previews the change. Add `--apply` to read the private ntfy topic over
+SSH, configure it alongside existing channels, and send a test notification. The task reports the result
+without displaying the topic. Repeating the command sends another test and preserves one matching destination.
 
 ## Tools considered (2026-11-12 research, still valid)
 
