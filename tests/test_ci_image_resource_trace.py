@@ -214,6 +214,71 @@ def test_history_summary_reports_exporter_state_and_duration(
     assert "GHA cache import: not-observed (unavailable)" in markdown
 
 
+def test_hosted_cached_error_vertices_survive_history_report_rollups(
+    tmp_path: Path, monkeypatch
+) -> None:
+    records = []
+    for number in range(1, 16):
+        record: dict[str, object] = {
+            "digest": "sha256:" + format(number, "x") * 64,
+            "name": f"[tools {number}/15] COPY layer-{number}",
+            "started": "2026-12-02T12:00:00Z",
+            "completed": "2026-12-02T12:00:02Z",
+            "cached": number in {1, 2} or number >= 13,
+        }
+        if number >= 13:
+            record["error"] = "private hosted worker diagnostic"
+        records.append(record)
+
+    class Process:
+        stderr = io.StringIO(json.dumps({"vertexes": records}) + "\n")
+        returncode = 0
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(
+        telemetry.subprocess, "Popen", lambda *_args, **_kwargs: Process()
+    )
+    args = argparse.Namespace(
+        build_ref="builder/node/abcdefgh1234",
+        history_timeout_seconds=35,
+        history_output=tmp_path / "history.json",
+        summary=tmp_path / "summary.md",
+        summary_output=tmp_path / "history-summary.md",
+        run_id="47000280158",
+        run_attempt="1",
+        platform="linux/amd64",
+        runner="ubuntu-24.04",
+        image_export_configured="true",
+        cache_export_configured="true",
+        cache_import_configured="true",
+    )
+    args.summary.touch()
+
+    result = telemetry.history_report(args)
+
+    buildkit = result["buildkit"]
+    assert buildkit["available"] is True
+    assert buildkit["failed_vertex_count"] == 3
+    assert buildkit["completed_vertex_count"] == 12
+    assert buildkit["cache_eligible_vertex_count"] == 12
+    assert buildkit["cached_vertex_count"] == 2
+    assert buildkit["cache_hit_pct"] == 16.67
+    assert buildkit["cached_with_error_vertex_count"] == 3
+    assert buildkit["stages"]["tools"]["cached_with_error_vertex_count"] == 3
+    assert (
+        buildkit["stages"]["tools"]["steps"]["13"]["cached_with_error_vertex_count"]
+        == 1
+    )
+    assert "private hosted worker diagnostic" not in args.history_output.read_text(
+        encoding="utf-8"
+    )
+    markdown = args.summary_output.read_text(encoding="utf-8")
+    assert "2/12 completed eligible RUN/COPY/ADD vertices" in markdown
+    assert "Cached RUN/COPY/ADD vertices with errors: 3" in markdown
+
+
 def test_parse_buildkit_solve_status_wire_format_sanitizes_vertex_data() -> None:
     stage_digest = "sha256:" + "1" * 64
     cached_digest = "sha256:" + "2" * 64

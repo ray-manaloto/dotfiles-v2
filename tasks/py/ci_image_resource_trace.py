@@ -674,6 +674,9 @@ def _reduce_vertex_group(vertices: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     successful = [vertex for vertex in eligible if vertex["state"] == "completed"]
     cached = sum(vertex["cached"] for vertex in successful)
+    cached_with_error = sum(
+        vertex["cached"] and vertex["error_observed"] for vertex in eligible
+    )
     return {
         "vertex_count": len(vertices),
         "completed_vertex_count": sum(
@@ -686,6 +689,10 @@ def _reduce_vertex_group(vertices: list[dict[str, Any]]) -> dict[str, Any]:
         "unobserved_vertex_count": sum(
             vertex["state"] == "unobserved" for vertex in vertices
         ),
+        "error_observed_vertex_count": sum(
+            vertex["error_observed"] for vertex in vertices
+        ),
+        "cached_with_error_vertex_count": cached_with_error,
         "duration_sum_ns": sum(durations) if durations else None,
         "active_union_ns": _interval_union_ns(vertices),
         "incomplete_timing_vertex_count": sum(
@@ -829,6 +836,7 @@ def parse_buildkit_progress(
                 "instruction": instruction,
                 "step_index": step_index,
                 "state": state,
+                "error_observed": raw_error is not None,
                 "timing_status": timing_status,
                 "started_ns": started_ns,
                 "completed_ns": completed_ns,
@@ -873,6 +881,9 @@ def parse_buildkit_progress(
         vertex for vertex in cache_eligible if vertex["state"] == "completed"
     ]
     cached_count = sum(vertex["cached"] for vertex in successful_eligible)
+    cached_with_error_count = sum(
+        vertex["cached"] and vertex["error_observed"] for vertex in cache_eligible
+    )
     image_exporters = [
         vertex for vertex in ordered if vertex["stage"] == "image-export"
     ]
@@ -909,6 +920,10 @@ def parse_buildkit_progress(
         "failed_vertex_count": len(failed),
         "cancelled_vertex_count": len(cancelled),
         "unobserved_vertex_count": len(unobserved),
+        "error_observed_vertex_count": sum(
+            vertex["error_observed"] for vertex in ordered
+        ),
+        "cached_with_error_vertex_count": cached_with_error_count,
         "incomplete_timing_vertex_count": sum(
             vertex["duration_ns"] is None for vertex in ordered
         ),
@@ -925,6 +940,7 @@ def parse_buildkit_progress(
         "cache_eligible_vertex_count": len(successful_eligible),
         "cached_vertex_count": cached_count,
         "cache_hit_pct": cache_hit_pct,
+        "cache_hit_population": "completed-cache-eligible-run-copy-add-vertices",
         "failed_cache_eligible_vertex_count": sum(
             vertex["state"] == "failed" for vertex in cache_eligible
         ),
@@ -1141,9 +1157,10 @@ def report(args: argparse.Namespace) -> dict[str, Any]:
         lines.extend(
             [
                 f"- BuildKit vertices: {buildkit['completed_vertex_count']}/{buildkit['vertex_count']} completed",
-                f"- Cached RUN/COPY/ADD vertices: {buildkit['cached_vertex_count']}/{buildkit['cache_eligible_vertex_count']} ({cache_pct:.1f}%)"
+                f"- Cache hit rate among completed eligible RUN/COPY/ADD vertices: {buildkit['cached_vertex_count']}/{buildkit['cache_eligible_vertex_count']} ({cache_pct:.1f}%)"
                 if cache_pct is not None
-                else f"- Cached RUN/COPY/ADD vertices: 0/{buildkit['cache_eligible_vertex_count']} (no eligible completed steps)",
+                else f"- Cache hit rate among completed eligible RUN/COPY/ADD vertices: 0/{buildkit['cache_eligible_vertex_count']} (no eligible completed steps)",
+                f"- Cached RUN/COPY/ADD vertices with errors: {buildkit['cached_with_error_vertex_count']}",
             ]
         )
         for key, label in (
@@ -1213,7 +1230,9 @@ def history_report(args: argparse.Namespace) -> dict[str, Any]:
             f"- Vertices: {buildkit.get('completed_vertex_count', 0)}/"
             f"{buildkit.get('vertex_count', 0)} completed\n"
             f"- Cache hits: {buildkit.get('cached_vertex_count', 0)}/"
-            f"{buildkit.get('cache_eligible_vertex_count', 0)} eligible\n"
+            f"{buildkit.get('cache_eligible_vertex_count', 0)} completed eligible RUN/COPY/ADD vertices\n"
+            f"- Cached RUN/COPY/ADD vertices with errors: "
+            f"{buildkit.get('cached_with_error_vertex_count', 0)}\n"
         )
     else:
         markdown = (

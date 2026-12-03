@@ -111,12 +111,19 @@ def test_cache_denominator_excludes_failed_cancelled_and_unobserved_vertices() -
     assert result["failed_cache_eligible_vertex_count"] == 1
     assert result["cancelled_cache_eligible_vertex_count"] == 1
     assert result["unobserved_cache_eligible_vertex_count"] == 1
+    assert result["error_observed_vertex_count"] == 2
+    assert result["cached_with_error_vertex_count"] == 0
+    assert result["cache_hit_population"] == (
+        "completed-cache-eligible-run-copy-add-vertices"
+    )
     assert stage["cache_eligible_vertex_count"] == 1
     assert stage["cached_vertex_count"] == 1
     assert stage["cache_hit_pct"] == result["cache_hit_pct"]
     assert stage["failed_cache_eligible_vertex_count"] == 1
     assert stage["cancelled_cache_eligible_vertex_count"] == 1
     assert stage["unobserved_cache_eligible_vertex_count"] == 1
+    assert stage["error_observed_vertex_count"] == 2
+    assert stage["cached_with_error_vertex_count"] == 0
     assert stage["steps"]["1"]["cache_eligible_vertex_count"] == 1
     assert stage["steps"]["1"]["cached_vertex_count"] == 1
     assert stage["steps"]["2"]["failed_cache_eligible_vertex_count"] == 1
@@ -125,6 +132,53 @@ def test_cache_denominator_excludes_failed_cancelled_and_unobserved_vertices() -
     assert all(
         "private diagnostic" not in json.dumps(vertex) for vertex in result["vertices"]
     )
+
+
+def test_cached_vertex_error_keeps_timing_cache_and_error_evidence_separate() -> None:
+    digest = "sha256:" + "5" * 64
+    result = telemetry.parse_buildkit_progress(
+        [
+            json.dumps(
+                {
+                    "vertexes": [
+                        {
+                            "digest": digest,
+                            "name": "[tools 2/4] COPY cached-layer",
+                            "started": "2026-12-02T12:00:00Z",
+                            "completed": "2026-12-02T12:00:02Z",
+                            "cached": True,
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "vertexes": [
+                        {
+                            "digest": digest,
+                            "error": "private runner diagnostic",
+                        }
+                    ]
+                }
+            ),
+        ]
+    )
+
+    vertex = result["vertices"][0]
+    stage = result["stages"]["tools"]
+    step = stage["steps"]["2"]
+    assert vertex["state"] == "failed"
+    assert vertex["timing_status"] == "valid"
+    assert vertex["duration_ns"] == 2_000_000_000
+    assert vertex["cached"] is True
+    assert vertex["error_observed"] is True
+    assert result["completed_vertex_count"] == 0
+    assert result["cache_eligible_vertex_count"] == 0
+    assert result["cached_vertex_count"] == 0
+    assert result["cached_with_error_vertex_count"] == 1
+    assert stage["cached_with_error_vertex_count"] == 1
+    assert step["cached_with_error_vertex_count"] == 1
+    assert "private runner diagnostic" not in json.dumps(result)
 
 
 def test_exporter_presence_and_cache_import_are_not_reported_as_zero() -> None:
