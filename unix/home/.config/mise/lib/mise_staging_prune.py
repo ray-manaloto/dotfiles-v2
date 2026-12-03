@@ -7,38 +7,180 @@ import os
 import plistlib
 import re
 import subprocess
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 _STAGING_DIR_RE = re.compile(r".+-[a-z2-7]{8}")
 
 
-def _collect_installs_symlink_targets(
-    installs_dir: Path,
-) -> tuple[list[tuple[str, str]] | None, str | None]:
-    """Collect `(parent_realpath, target_realpath)` pairs for symlinks at depth 1-2 under `installs_dir`."""
-    pairs: list[tuple[str, str]] = []
+def _resolved(path: Path) -> Path:
+    # Preserve dangling references, but propagate permission and symlink-loop errors.
+    return Path(os.path.realpath(path, strict=os.path.ALLOW_MISSING))
+
+
+def _link_refs(root: Path) -> Iterator[tuple[Path, Path]]:
+    """Walk real directories; record links without descending into their targets."""
     try:
-        with os.scandir(installs_dir) as top_it:
-            top_entries = list(top_it)
-    except OSError as exc:
-        return None, f"failed to scan {installs_dir}: {exc}"
-    installs_real = os.path.realpath(installs_dir)
-    for entry in top_entries:
+        root.lstat()
+    except FileNotFoundError:
+        return
+    if root.is_symlink():
+        yield root, _resolved(root)
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    link = Path(entry.path)
+                    yield link, _resolved(link)
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+
+
+def _worktree_refs() -> Iterator[tuple[Path, Path]]:
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parent),
+            "worktree",
+            "list",
+            "--porcelain",
+            "-z",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=15,
+    )
+    records = os.fsdecode(result.stdout).split("\0\0")
+    if records.pop() or not records:
+        raise ValueError("incomplete git worktree list")
+    for record in records:
+        first = record.split("\0", 1)[0]
+        if not first.startswith("worktree /"):
+            raise ValueError("invalid git worktree record")
+        venv = Path(first.removeprefix("worktree ")) / ".venv"
+        if venv.is_symlink():
+            yield venv, _resolved(venv)
+        yield from _link_refs(venv / "bin")
+        cfg = venv / "pyvenv.cfg"
         try:
-            if entry.is_symlink():
-                pairs.append((installs_real, os.path.realpath(entry.path)))
-                continue
-            if not entry.is_dir(follow_symlinks=False):
-                continue
-            parent_real = os.path.realpath(entry.path)
-            with os.scandir(entry.path) as sub_it:
-                for sub in sub_it:
-                    if sub.is_symlink():
-                        pairs.append((parent_real, os.path.realpath(sub.path)))
-        except OSError as exc:
-            return None, f"failed to scan {entry.path}: {exc}"
-    return pairs, None
+            content = cfg.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            if cfg.is_symlink():
+                raise
+            continue
+        for line in content.splitlines():
+            key, sep, value = line.partition("=")
+            if key.strip().lower() == "home":
+                if not sep or not value.strip():
+                    raise ValueError(f"missing home value in {cfg}")
+                yield cfg, _resolved(venv / value.strip())
+
+
+def _linux_process_refs(proc: Path) -> Iterator[tuple[str, Path]]:
+    for number in _live_pids():
+        pid = proc / number
+        for field in ("cwd", "exe"):
+            link = pid / field
+            try:
+                target = link.readlink()
+            except FileNotFoundError:
+                if number in _live_pids():
+                    raise
+                break
+            yield f"PID {pid.name} {field}", target
+
+
+def _live_pids() -> set[str]:
+    result = subprocess.run(
+        ["ps", "-axo", "pid=,uid=,stat="],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    pids = set()
+    for row in result.stdout.splitlines():
+        pid, uid, state = row.split()
+        if not pid.isdecimal():
+            raise ValueError("invalid PID from ps")
+        if int(uid) == os.getuid() and not state.startswith("Z"):
+            pids.add(pid)
+    if not pids:
+        raise ValueError("ps returned no live processes")
+    return pids
+
+
+def _mac_process_refs() -> Iterator[tuple[str, Path]]:
+    expected = _live_pids()
+    result = subprocess.run(
+        ["lsof", "-nP", "-a", "-u", str(os.getuid()), "-d", "cwd,txt", "-F0pfn"],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    if result.stderr:
+        raise ValueError("lsof reported incomplete process information")
+    pid = descriptor = ""
+    observed: dict[str, set[str]] = {}
+    for field in os.fsdecode(result.stdout).split("\0"):
+        field = field.lstrip("\n")
+        if field.startswith("p"):
+            pid = field[1:]
+            descriptor = ""
+        elif field.startswith("f"):
+            descriptor = field[1:]
+        elif field.startswith("n"):
+            if (
+                not pid.isdecimal()
+                or descriptor not in {"cwd", "txt"}
+                or not field.startswith("n/")
+            ):
+                raise ValueError("invalid lsof process path")
+            observed.setdefault(pid, set()).add(descriptor)
+            yield f"PID {pid} {descriptor}", Path(field[1:])
+    if not observed:
+        raise ValueError("lsof returned no process paths")
+    missing = expected - {
+        p for p, fields in observed.items() if fields == {"cwd", "txt"}
+    }
+    if missing and (still_missing := missing & _live_pids()):
+        raise ValueError(
+            f"lsof could not inspect cwd and executable for PID {min(still_missing, key=int)}"
+        )
+
+
+def _reference_reasons(
+    installs: Path, home: Path, candidates: list[Path]
+) -> dict[Path, str]:
+    by_path = {_resolved(candidate): candidate for candidate in candidates}
+    reasons: dict[Path, str] = {}
+
+    def record(source: str | Path, target: Path) -> None:
+        for path in (target, *target.parents):
+            if path in by_path:
+                if isinstance(source, Path) and source.is_relative_to(by_path[path]):
+                    break
+                reasons.setdefault(by_path[path], str(source))
+                break
+
+    for source, target in _worktree_refs():
+        record(source, target)
+    for root in (home / ".local/bin", installs.parent / "shims", installs):
+        for source, target in _link_refs(root):
+            record(source, target)
+    if sys.platform == "darwin":
+        processes = _mac_process_refs()
+    elif sys.platform.startswith("linux"):
+        processes = _linux_process_refs(Path("/proc"))
+    else:
+        raise ValueError(f"unsupported process scan on {sys.platform}")
+    for process, target in processes:
+        record(process, target)
+    return reasons
 
 
 def _collect_mise_ls_install_refs(home: Path) -> tuple[set[str] | None, str | None]:
@@ -89,10 +231,10 @@ def _collect_mise_ls_install_refs(home: Path) -> tuple[set[str] | None, str | No
 
 
 def _collect_ps_cmdlines() -> tuple[list[str] | None, str | None]:
-    """Return running process command lines from `ps -axo args=` or an error string."""
+    """Return running process command lines from `same-uid ps command-line scan` or an error string."""
     try:
         proc = subprocess.run(
-            ["ps", "-axo", "args="],
+            ["ps", "-U", str(os.getuid()), "-o", "args="],
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -100,13 +242,16 @@ def _collect_ps_cmdlines() -> tuple[list[str] | None, str | None]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"`ps -axo args=` failed: {exc}"
+        return None, f"`same-uid ps command-line scan` failed: {exc}"
     if proc.returncode != 0:
         detail = proc.stderr.strip() or f"rc={proc.returncode}"
-        return None, f"`ps -axo args=` exited {proc.returncode}: {detail}"
+        return (
+            None,
+            f"`same-uid ps command-line scan` exited {proc.returncode}: {detail}",
+        )
     lines = [line for line in proc.stdout.splitlines() if line.strip()]
     if not lines:
-        return None, "`ps -axo args=` returned empty process list"
+        return None, "`same-uid ps command-line scan` returned empty process list"
     return lines, None
 
 
@@ -172,14 +317,14 @@ def _collect_launchagent_refs(home: Path) -> tuple[set[str] | None, str | None]:
 
 
 def find_orphaned_mise_staging_dirs(
-    installs_dir: Path, home: Path
+    installs_dir: Path, home: Path, *, kept: dict[Path, str] | None = None
 ) -> tuple[list[Path], list[str]]:
     """Return `(orphaned_dirs, probe_errors)` for inactive `<tool>-<8-char>` mise staging dirs."""
-    if not installs_dir.is_dir():
-        return [], []
     try:
         with os.scandir(installs_dir) as it:
             entries = sorted(it, key=lambda e: e.name)
+    except FileNotFoundError:
+        return [], []
     except OSError as exc:
         return [], [f"staging-dir-check-failed: failed to scan {installs_dir}: {exc}"]
 
@@ -218,9 +363,10 @@ def find_orphaned_mise_staging_dirs(
     launch_refs, la_err = _collect_launchagent_refs(home)
     if launch_refs is None:
         return [], [f"staging-dir-check-failed: {la_err}"]
-    symlink_pairs, sym_err = _collect_installs_symlink_targets(installs_dir)
-    if symlink_pairs is None:
-        return [], [f"staging-dir-check-failed: {sym_err}"]
+    try:
+        reasons = _reference_reasons(installs_dir, home, candidates)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return [], [f"staging-dir-check-failed: {exc}"]
 
     orphans: list[Path] = []
     for cand in candidates:
@@ -231,11 +377,7 @@ def find_orphaned_mise_staging_dirs(
         norm_prefix = f"{cand_norm}{os.sep}"
         str_prefix = f"{cand_str}{os.sep}"
 
-        if any(
-            parent_real != cand_real
-            and (target_real == cand_real or target_real.startswith(real_prefix))
-            for parent_real, target_real in symlink_pairs
-        ):
+        if cand in reasons:
             continue
         if (
             cand_str in ls_refs
@@ -246,16 +388,21 @@ def find_orphaned_mise_staging_dirs(
                 for ref in ls_refs
             )
         ):
+            reasons[cand] = "mise ls --installed"
             continue
         if any(
             cand_real in line or cand_str in line or cand_norm in line
             for line in ps_lines
         ):
+            reasons[cand] = "running process command line"
             continue
         if any(
             cand_real in ref or cand_str in ref or cand_norm in ref
             for ref in launch_refs
         ):
+            reasons[cand] = "LaunchAgent configuration"
             continue
         orphans.append(cand)
+    if kept is not None:
+        kept.update(reasons)
     return orphans, []
