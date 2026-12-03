@@ -262,7 +262,13 @@ def test_persistent_mounts_ignore_kernel_fs_binds_only() -> None:
         assert not check([*base, extra]), extra
 
 
-def _probe(tmp_path: Path, ids: str, tools: dict[str, str]) -> list[dict[str, str]]:
+def _probe(
+    tmp_path: Path,
+    ids: str,
+    tools: dict[str, str],
+    target: str = "pc",
+    env: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     for name, body in tools.items():
@@ -282,7 +288,8 @@ def _probe(tmp_path: Path, ids: str, tools: dict[str, str]) -> list[dict[str, st
         env={
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-            "CERT_TARGET": "pc",
+            "CERT_TARGET": target,
+            **(env or {}),
         },
         capture_output=True,
         text=True,
@@ -303,27 +310,93 @@ def test_r9_r10_require_passwordless_sudo(tmp_path: Path) -> None:
     assert all("passwordless sudo unavailable" in c["evidence"] for c in checks)
 
 
+# bpftrace: only the exact tracepoint program, scoped to its own child, prints the marker.
+BPFTRACE_OK = {
+    "bpftrace": """#!/bin/bash
+[[ $* == *"tracepoint:sched:sched_process_exec /pid == cpid/"* && $* == *"-c /usr/bin/true"* ]] &&
+  echo cert-bpf-ok
+""",
+}
+# perf record: insist on a system-wide, filtered exec tracepoint for an executable
+# script child, then run it; perf script: replay the matching sample from that file.
+PERF_OK = {
+    "perf": r"""#!/bin/bash
+case "$1" in
+  record)
+    for a; do [[ $a == */perf-child ]] && child=$a; [[ $prev == -o ]] && out=$a; prev=$a; done
+    [[ $* == *" -a "* && $* == *"-e sched:sched_process_exec"* ]] || exit 4
+    [[ $* == *"--filter filename == \"$child\""* ]] || exit 5
+    # The child must be an executable script, not a link to a multicall binary.
+    [[ -x $child && ! -L $child && $(head -n1 "$child") == "#!/bin/sh" ]] || exit 3
+    "$child" && echo "$child" >"$out" ;;
+  script)
+    [[ $2 == -i && $* == *"-F event,trace"* ]] || exit 6
+    echo "sched:sched_process_exec: filename=$(cat "$3") pid=1" ;;
+esac
+""",
+}
+
+
 def test_r9_r10_pass_through_sudo_with_tracepoint_output(tmp_path: Path) -> None:
     btf = tmp_path / "vmlinux"
     btf.write_text("")
-    tools = {
-        **MOUNTED,
-        **SUDO_OK,
-        "bpftrace": '#!/bin/sh\ncase "$*" in *sched_process_exec*"-c /usr/bin/true"*) echo cert-bpf-ok ;; esac\n',
-        # perf record: run the child; perf script: print the exec tracepoint for it.
-        "perf": """#!/bin/bash
-case "$1" in
-  record) for a; do [[ $a == */perf-child ]] && child=$a; done
-    # The child must be an executable script, not a link to a multicall binary.
-    [[ -x $child && ! -L $child && $(head -n1 "$child") == "#!/bin/sh" ]] || exit 3
-    echo "$child" >"${TMPDIR:-/tmp}/r10-child" ;;
-  script) echo "sched:sched_process_exec: filename=$(cat "${TMPDIR:-/tmp}/r10-child") pid=1" ;;
-esac
-""",
-    }
-    checks = _probe(tmp_path, "R10", tools)
-    assert [(c["id"], c["status"]) for c in checks] == [("R10", "PASS")], checks
-    assert "sudo perf record -a" in checks[0]["evidence"]
+    checks = _probe(
+        tmp_path,
+        "R9,R10",
+        {**MOUNTED, **SUDO_OK, **BPFTRACE_OK, **PERF_OK},
+        env={"CERT_BTF_VMLINUX": str(btf)},
+    )
+    assert [(c["id"], c["status"]) for c in checks] == [
+        ("R9", "PASS"),
+        ("R10", "PASS"),
+    ], checks
+    assert "sudo bpftrace attached" in checks[0]["evidence"]
+    assert "sudo perf record -a" in checks[1]["evidence"]
+
+
+@pytest.mark.parametrize(
+    ("tools", "btf", "fragment"),
+    [
+        ({"findmnt": "#!/bin/sh\nexit 1\n"}, True, "tracefs is not mounted"),
+        (MOUNTED, False, "kernel BTF unavailable"),
+        ({**MOUNTED, "bpftrace": "#!/bin/sh\nexit 0\n"}, True, "bpftrace:"),
+    ],
+)
+def test_r9_fails_without_tracefs_btf_or_a_tracepoint_hit(
+    tmp_path: Path, tools: dict[str, str], btf: bool, fragment: str
+) -> None:
+    vmlinux = tmp_path / "vmlinux"
+    if btf:
+        vmlinux.write_text("")
+    checks = _probe(
+        tmp_path,
+        "R9",
+        {**SUDO_OK, **tools},
+        env={"CERT_BTF_VMLINUX": str(vmlinux)},
+    )
+    assert checks[0]["status"] == "FAIL"
+    assert fragment in checks[0]["evidence"]
+
+
+def test_r10_fails_when_perf_drops_the_system_wide_filter(tmp_path: Path) -> None:
+    unfiltered = (
+        PERF_OK["perf"]
+        .replace("exit 5", "exit 0")
+        .replace('"$child" && echo', 'echo "/elsewhere" >"$out"; false && echo')
+    )
+    checks = _probe(tmp_path, "R10", {**MOUNTED, **SUDO_OK, "perf": unfiltered})
+    assert checks[0]["status"] == "FAIL"
+
+
+def test_r9_r10_unsupported_on_a_local_guest_without_tracefs(tmp_path: Path) -> None:
+    checks = _probe(
+        tmp_path,
+        "R9,R10",
+        {**SUDO_OK, "findmnt": "#!/bin/sh\nexit 1\n"},
+        target="local",
+    )
+    assert [(c["id"], c["status"]) for c in checks] == [("R9", "N/A"), ("R10", "N/A")]
+    assert all("unsupported-on-target" in c["evidence"] for c in checks)
 
 
 def test_r8_failure_reports_the_seccomp_mode(tmp_path: Path) -> None:

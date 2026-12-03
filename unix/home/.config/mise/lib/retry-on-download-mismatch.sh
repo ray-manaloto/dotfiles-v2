@@ -44,7 +44,7 @@ while :; do
 	# Promoted Tailscale releases may disappear from the RC directory. Retry
 	# the same locked artifact once, preserving any caller-supplied mirror policy.
 	if [[ ${tailscale_fallback} == false && -z ${MISE_URL_REPLACEMENTS:-} ]] &&
-		grep -Eq "(404|410)[^[:digit:]].*${rc_archive}|${rc_archive}.*[^[:digit:]](404|410)([^[:digit:]]|$)" "${log}"; then
+		grep -Eq "(^|[^[:digit:]])(404|410)[^[:digit:]].*${rc_archive}|${rc_archive}.*[^[:digit:]](404|410)([^[:digit:]]|$)" "${log}"; then
 		export MISE_URL_REPLACEMENTS='{"https://pkgs.tailscale.com/release-candidate/":"https://pkgs.tailscale.com/stable/"}'
 		tailscale_fallback=true
 		echo "${0##*/}: Tailscale RC archive retired; retrying the locked version from stable" >&2

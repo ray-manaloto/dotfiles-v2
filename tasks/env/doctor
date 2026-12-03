@@ -231,12 +231,12 @@ check_container() {
 
 	local policy_dir
 	policy_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docker/ubuntu" && pwd)"
-	if ! "${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}}}}' "${name}" |
+	if ! "${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}},"Hostname":{{json .Config.Hostname}}}}' "${name}" |
 		jq -L "${policy_dir}" -e --arg target "${label}" 'include "host-equivalent"; matches_development_container($target == "pc")' >/dev/null; then
 		fail_row "${label}" "cannot verify host-equivalent privilege, namespace, mount or device settings; coordinate recreation with mise run container:up --target ${label}"
 		return
 	fi
-	pass_row "${label}" "privileged, unconfined seccomp/AppArmor, host pid/ipc/net/cgroup, kernel-fs binds and device settings verified"
+	pass_row "${label}" "privileged, unconfined seccomp/AppArmor, host pid/ipc/net/cgroup, kernel-fs binds, hostname entry and device settings verified"
 
 	init_enabled="$("${dcmd[@]}" container inspect --format '{{.HostConfig.Init}}' "${name}")"
 	if [[ ${init_enabled} != "true" ]]; then

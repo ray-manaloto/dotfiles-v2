@@ -57,8 +57,8 @@ project guests, and its preflight) and the `cpp:cert` throwaway guests all use i
 - `--pid host`, `--ipc host`, `--network host` and `--cgroupns host`, but not the host UTS
   namespace, so each guest keeps its own hostname and Tailscale node. The launcher adds
   `--add-host <hostname>:127.0.1.1`, because under `--network host` Docker copies the host's
-  `/etc/hosts`, and without that entry every `sudo` stalls resolving the guest name. `container:up`
-  reuses a guest only when it carries that entry, so a guest launched without it is recreated once.
+  `/etc/hosts`, and without that entry every `sudo` stalls resolving the guest name. The runtime
+  check requires that entry, so a guest launched without it is recreated once.
   The image preflight sets no hostname;
 - `--ulimit memlock=-1`, `nofile=1048576`, `core=-1` and `rtprio=99`;
 - `--init` and `-e container=docker`. Docker starts its init only in a private PID namespace, so under
@@ -72,7 +72,10 @@ project guests, and its preflight) and the `cpp:cert` throwaway guests all use i
 The guest bootstrap gives `dev` passwordless sudo (`/etc/sudoers.d/dev`). Tracefs, debugfs and bpffs
 are root-only on the host, so `sudo bpftrace`, `sudo perf record -a` and tracepoint work run as they
 would on a workstation. `docker/ubuntu/host-equivalent.jq` checks the same settings on a live guest
-for `container:up`, `container:sync` and `env:doctor`. The git-only workspace helper containers are
+for `container:up`, `container:sync` and `env:doctor`, and requires every other runtime setting
+(UTS namespace, read-only root, resource caps, sysctls, tmpfs, runtime, `/sys` binds) at Docker's
+defaults. `--target local` certifies Docker Desktop; another local engine has no tracefs bind, so
+R9 and R10 report unsupported-on-target there. The git-only workspace helper containers are
 not development guests and keep Docker's default isolation. The pc doctor allows `--privileged` only
 for the development guest names. Verify a guest with
 `mise run cpp:cert --target pc --container <name> --only R2,R8,R9,R10,V2,V5,V6,V7`.

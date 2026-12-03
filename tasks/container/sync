@@ -43,7 +43,7 @@ bootstrap_phase2() {
 	local runtime_match cid
 	# Resolve the container once so the runtime check and the exec hit the same one.
 	cid="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${name}")" || return 1
-	runtime_match="$("${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}}}}' "${cid}" |
+	runtime_match="$("${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}},"Hostname":{{json .Config.Hostname}}}}' "${cid}" |
 		jq -L "${policy_copy_dir}" -r --arg target "${target}" 'include "host-equivalent"; matches_development_container($target == "pc")')" || return 1
 	case "${runtime_match}" in
 	false)

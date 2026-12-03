@@ -903,9 +903,11 @@ if want R9; then
 	elif ! sudo -n true 2>/dev/null; then
 		res R9 FAIL "passwordless sudo unavailable for $(id -un)"
 	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
-		res R9 FAIL "tracefs is not mounted at /sys/kernel/tracing"
-	elif [[ ! -r /sys/kernel/btf/vmlinux ]]; then
-		res R9 FAIL "kernel BTF unavailable at /sys/kernel/btf/vmlinux"
+		# Only pc guests bind the host tracefs (tasks/lib/guest-run-flags.sh).
+		[[ ${probe_target} == local ]] && res R9 N/A "unsupported-on-target: eBPF needs the pc tracefs bind" ||
+			res R9 FAIL "tracefs is not mounted at /sys/kernel/tracing"
+	elif [[ ! -r ${CERT_BTF_VMLINUX:-/sys/kernel/btf/vmlinux} ]]; then
+		res R9 FAIL "kernel BTF unavailable at ${CERT_BTF_VMLINUX:-/sys/kernel/btf/vmlinux}"
 	elif o="$(timeout 30 sudo -n bpftrace -q -e 'tracepoint:sched:sched_process_exec /pid == cpid/ { printf("cert-bpf-ok\n"); exit(); }' -c /usr/bin/true 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
 		res R9 PASS "sudo bpftrace attached a tracepoint program"
 	else
@@ -919,7 +921,9 @@ if want R10; then
 	elif ! sudo -n true 2>/dev/null; then
 		res R10 FAIL "passwordless sudo unavailable for $(id -un)"
 	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
-		res R10 FAIL "tracefs is not mounted at /sys/kernel/tracing"
+		# Only pc guests bind the host tracefs (tasks/lib/guest-run-flags.sh).
+		[[ ${probe_target} == local ]] && res R10 N/A "unsupported-on-target: system-wide perf needs the pc tracefs bind" ||
+			res R10 FAIL "tracefs is not mounted at /sys/kernel/tracing"
 	else
 		# Exercise all CPUs with an event filter specific to this run's executable.
 		# A script, not a /bin/true link: Ubuntu's uutils multicall binary rejects a
@@ -999,7 +1003,7 @@ if want V1; then
 	n="$(nproc)"
 	[[ ${cm} == "max "* && ${mm} == "max" && -n ${HOST_THREADS} && ${n} == "${HOST_THREADS}" ]] &&
 		res V1 PASS "cpu.max '${cm}', memory.max ${mm}, nproc ${n} = host ${HOST_THREADS} ${HK}" ||
-		res V1 FAIL "cpu.max '${cm}', memory.max '${mm}', nproc ${n}, host ${HOST_THREADS:-unknown} ${HK}"
+		res V1 FAIL "cgroup /sys/fs/cgroup${v1cg%/}: cpu.max '${cm}', memory.max '${mm}', nproc ${n}, host ${HOST_THREADS:-unknown} ${HK}"
 fi
 
 if want V2; then

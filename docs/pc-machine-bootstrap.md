@@ -463,11 +463,11 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 `linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
 `mise run pc:doctor` reports it as `pc resources differ` with the command to run.
 
-`mise run pc:apply-system` is the guarded path (`--host` selects another alias):
-
 After syncing the merged D46 change, the owner can install and load the pc development
 sysctls with `mise run pc:apply-system --apply --allow-runner-change && ssh -t pc sudo sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf`.
 The pc doctor checks both the mise-managed fragment and the four effective kernel values.
+
+`mise run pc:apply-system` is the guarded path (`--host` selects another alias):
 
 1. It takes the `pc-sync.lock` flock, requires a clean checkout on `main` whose HEAD is contained in
    `origin/main`, requires `~/.config/mise` linked to that checkout, and exits 4 when pc is offline.

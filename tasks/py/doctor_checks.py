@@ -7328,6 +7328,8 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "--ulimit nofile=1048576",
             "--ulimit core=-1",
             "--ulimit rtprio=99",
+            '--hostname "${hostname}"',
+            '--add-host "${hostname}:127.0.1.1"',
             "src=/sys/kernel/tracing,dst=/sys/kernel/tracing",
             "src=/sys/kernel/debug,dst=/sys/kernel/debug",
             "src=/sys/fs/bpf,dst=/sys/fs/bpf",

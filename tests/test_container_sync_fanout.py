@@ -16,6 +16,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -109,7 +110,7 @@ def _exe(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def _guest_inspect(*, pc: bool) -> dict[str, object]:
+def _guest_inspect(*, pc: bool) -> dict[str, Any]:
     """A running D46 guest as docker inspect records it (probed on pc and mac)."""
     binds = [
         {"Type": "bind", "Source": src, "Target": src, **extra}
@@ -121,8 +122,10 @@ def _guest_inspect(*, pc: bool) -> dict[str, object]:
         )
     ]
     return {
-        "Config": {"Labels": {}},
+        "Config": {"Labels": {}, "Hostname": "dotfiles-v2-test"},
         "HostConfig": {
+            "ExtraHosts": ["dotfiles-v2-test:127.0.1.1"],
+            "Runtime": "runc",
             "Privileged": True,
             "Init": True,
             "SecurityOpt": [
@@ -566,6 +569,67 @@ def test_sync_accepts_a_host_equivalent_guest_and_rejects_the_other_targets_bind
 
     assert check(_guest_inspect(pc=pc), pc) == "true"
     assert check(_guest_inspect(pc=pc), not pc) == "false"
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("HostConfig", "UTSMode", "host"),
+        ("HostConfig", "ReadonlyRootfs", True),
+        ("HostConfig", "PidsLimit", 100),
+        ("HostConfig", "Memory", 1 << 30),
+        ("HostConfig", "NanoCpus", 2_000_000_000),
+        ("HostConfig", "CpusetCpus", "0-3"),
+        ("HostConfig", "CgroupParent", "/custom"),
+        ("HostConfig", "Sysctls", {"net.core.somaxconn": "1024"}),
+        ("HostConfig", "Tmpfs", {"/run": ""}),
+        ("HostConfig", "Runtime", "runsc"),
+        ("HostConfig", "Binds", ["/sys:/sys"]),
+        ("HostConfig", "Binds", ["/sys/kernel/debug:/sys/kernel/debug"]),
+        ("HostConfig", "ExtraHosts", []),
+        ("Config", "Hostname", "other-name"),
+    ],
+)
+def test_runtime_predicate_rejects_drift_from_the_launch_defaults(
+    section: str, key: str, value: object
+) -> None:
+    record = _guest_inspect(pc=True)
+    record[section][key] = value
+    out = subprocess.run(
+        [
+            "jq",
+            "-L",
+            str(REPO / "docker/ubuntu"),
+            "-r",
+            'include "host-equivalent"; matches_development_container(true)',
+        ],
+        input=json.dumps(record),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert out == "false", (key, value)
+
+
+def test_runtime_predicate_rejects_an_exact_sys_mount() -> None:
+    record = _guest_inspect(pc=True)
+    record["HostConfig"]["Mounts"].append(
+        {"Type": "bind", "Source": "/sys", "Target": "/sys"}
+    )
+    out = subprocess.run(
+        [
+            "jq",
+            "-L",
+            str(REPO / "docker/ubuntu"),
+            "-r",
+            'include "host-equivalent"; matches_development_container(true)',
+        ],
+        input=json.dumps(record),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert out == "false"
 
 
 def test_profile_check_and_bootstrap_use_one_resolved_container_id(rig: Rig) -> None:
