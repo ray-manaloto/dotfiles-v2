@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -9,12 +10,9 @@ import pytest
 
 HOOK = (
     Path(__file__).resolve().parents[1]
-    / "unix/home/.config/mise/assets/pc/dotfiles-v2-admit.sh"
+    / "unix/home/.config/mise/assets/pc/toolchains-admit.sh"
 )
-REPO = 1467938345
-OWNER = {"login": "sortakool", "id": 1428022}
-RENOVATE = {"login": "renovate[bot]", "id": 29139614}
-OUTSIDER = {"login": "external", "id": 999}
+REPO = 1479802645
 
 
 @pytest.fixture
@@ -35,94 +33,152 @@ def hook_environment() -> dict[str, str]:
 def admitted(
     tmp_path: Path,
     hook_environment: dict[str, str],
-    event: str = "pull_request",
+    event: str = "workflow_dispatch",
     *,
-    actor: dict = OWNER,
-    trigger: str = "sortakool",
-    author: dict = OWNER,
-    head: int | None = REPO,
-    base: int = REPO,
-    sender: dict | None = None,
     repo: int = REPO,
+    repo_name: str = "ray-manaloto/toolchains",
+    repo_id: int = REPO,
     ref: str = "refs/heads/main",
+    workflow_ref: str = "ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main",
+    payload_ref: str = "main",
     raw: str | None = None,
 ) -> bool:
     path = tmp_path / "event.json"
     payload = {
-        "repository": {"id": repo},
-        "sender": actor if sender is None else sender,
-        "ref": ref,
-        "deleted": False,
-        "pull_request": {
-            "head": {"repo": {"id": head} if head else None},
-            "base": {"repo": {"id": base}},
-            "user": author,
-        },
+        "repository": {"id": repo, "full_name": repo_name},
+        "ref": payload_ref,
     }
     path.write_text(json.dumps(payload) if raw is None else raw)
     result = subprocess.run(
         ["bash", str(HOOK)],
         env={
             **hook_environment,
-            "GITHUB_REPOSITORY": "ray-manaloto/dotfiles-v2",
-            "GITHUB_REPOSITORY_ID": str(REPO),
-            "GITHUB_ACTOR": actor["login"],
-            "GITHUB_ACTOR_ID": str(actor["id"]),
-            "GITHUB_TRIGGERING_ACTOR": trigger,
+            "GITHUB_REPOSITORY": "ray-manaloto/toolchains",
+            "GITHUB_REPOSITORY_ID": str(repo_id),
             "GITHUB_EVENT_NAME": event,
             "GITHUB_REF": ref,
+            "GITHUB_WORKFLOW_REF": workflow_ref,
             "GITHUB_EVENT_PATH": str(path),
+            "HOME": str(tmp_path),
         },
         check=False,
     )
     return result.returncode == 0
 
 
-@pytest.mark.parametrize("event", ["push", "pull_request", "workflow_dispatch"])
-def test_owner_event_is_admitted(
-    tmp_path: Path, hook_environment: dict[str, str], event: str
-) -> None:
-    assert admitted(tmp_path, hook_environment, event)
-
-
-def test_same_repo_renovate_is_admitted(
+def test_toolchains_main_workflow_dispatch_is_admitted(
     tmp_path: Path, hook_environment: dict[str, str]
 ) -> None:
-    assert admitted(
-        tmp_path,
-        hook_environment,
-        actor=RENOVATE,
-        trigger="renovate[bot]",
-        author=RENOVATE,
+    assert admitted(tmp_path, hook_environment)
+    assert (tmp_path / ".toolchains-job-admitted").is_dir()
+    # The host's idle-retirement claim uses the same atomic mkdir. Once the hook
+    # wins, retirement must observe the marker and keep waiting for the job.
+    claim = subprocess.run(
+        ["mkdir", str(tmp_path / ".toolchains-job-admitted")], check=False
+    )
+    assert claim.returncode != 0
+
+
+def test_idle_retirement_claim_prevents_a_late_job(
+    tmp_path: Path, hook_environment: dict[str, str]
+) -> None:
+    (tmp_path / ".toolchains-job-admitted").mkdir()
+    assert not admitted(tmp_path, hook_environment)
+
+
+def _wait_for_runner_function() -> str:
+    launcher = (
+        Path(__file__).resolve().parents[1]
+        / "unix/home/.config/mise/assets/pc/gha-slot"
+    ).read_text()
+    start = launcher.index("wait_for_runner() {")
+    end = launcher.index("\n}\n\nqualification_lock()", start) + 2
+    return launcher[start:end]
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected", "expected_waits"),
+    [
+        ("legacy-timeout", 0, 1),
+        ("retirement-wins", 0, 1),
+        ("hook-wins", 0, 2),
+        ("marker-check-fails", 1, 1),
+    ],
+)
+def test_wait_for_runner_arbitrates_timeout_with_atomic_marker(
+    hook_environment: dict[str, str], mode: str, expected: int, expected_waits: int
+) -> None:
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("Bash is required to exercise the launcher timeout policy")
+    script = f"""\
+set -euo pipefail
+MODE={json.dumps(mode)}
+SLOT=toolchains
+[[ "$MODE" == legacy-timeout ]] && SLOT=dotfiles
+MAXMIN=25
+WAITS=0
+trap 'printf "WAITS=%s\\n" "$WAITS"' EXIT
+docker() {{
+  case "$1" in
+    wait) return 0 ;;
+    exec)
+      [[ "$MODE" == legacy-timeout ]] && {{ printf '%s\\n' 'marker probe was unexpected' >&2; return 99; }}
+      case "$3" in
+        mkdir) [[ "$MODE" == retirement-wins ]] && return 0 || return 1 ;;
+        test) [[ "$MODE" == hook-wins ]] && return 0 || return 1 ;;
+      esac ;;
+    inspect) printf '%s\\n' true ;;
+    *) return 2 ;;
+  esac
+}}
+timeout() {{
+  WAITS=$((WAITS + 1))
+  [[ "$WAITS" == 1 ]] && return 124
+  return 0
+}}
+die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
+{_wait_for_runner_function()}
+wait_for_runner fixture
+"""
+    result = subprocess.run(
+        [bash, "-c", script],
+        env=hook_environment,
+        check=False,
+        text=True,
+        capture_output=True,
     )
 
-
-def test_retiring_runner_refuses_a_new_job(
-    tmp_path: Path, hook_environment: dict[str, str]
-) -> None:
-    # The host claimed this disposable runner when its idle deadline expired.
-    (Path(hook_environment["HOME"]) / ".pc-gate-admission").mkdir()
-    assert not admitted(tmp_path, hook_environment)
+    assert result.returncode == expected, result.stderr
+    assert f"WAITS={expected_waits}" in result.stdout
+    if mode == "retirement-wins":
+        assert "runner remained idle" in result.stderr
+    elif mode == "hook-wins":
+        assert "admitted job" not in result.stderr
+    elif mode == "legacy-timeout":
+        assert "runner exceeded its 25-minute lifetime" in result.stderr
+        assert "marker probe was unexpected" not in result.stderr
+    else:
+        assert "cannot determine" in result.stderr
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"actor": OUTSIDER},
-        {"trigger": "external"},
-        {"trigger": ""},
-        {"actor": {**OWNER, "id": OUTSIDER["id"]}},
-        {"author": OUTSIDER},
-        {"sender": RENOVATE},
-        {"head": 1},
-        {"head": None},
-        {"base": 1},
         {"repo": 1},
-        {"event": "pull_request_target"},
-        {"event": "merge_group"},
-        {"event": "workflow_run"},
-        {"event": "push", "ref": "refs/heads/topic"},
-        {"event": "workflow_dispatch", "ref": "refs/tags/v1"},
+        {"repo_name": "ray-manaloto/dotfiles-v2"},
+        {"repo_id": 1467938345},
+        {"event": "push"},
+        {"ref": "refs/heads/topic"},
+        {"ref": "refs/tags/main"},
+        {
+            "workflow_ref": "ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/topic"
+        },
+        {
+            "workflow_ref": "ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@refs/heads/main"
+        },
+        {"payload_ref": "refs/heads/main"},
+        {"payload_ref": "topic"},
         {"raw": ""},
         {"raw": "{"},
         {"raw": "{}"},

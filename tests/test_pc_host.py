@@ -48,6 +48,21 @@ def test_usage_and_dry_run(task: str, offline_env: dict[str, str]) -> None:
     assert not Path(offline_env["PC_CALLS"]).exists()
 
 
+def test_qualify_once_is_limited_to_toolchains(offline_env: dict[str, str]) -> None:
+    path = TASKS / "qualify-once"
+    subprocess.run(["usage", "lint", "-W", "-q", path], env=offline_env, check=True)
+    calls = Path(offline_env["PC_CALLS"])
+    refused = subprocess.run([path, "other"], env=offline_env, check=False)
+    assert refused.returncode == 64
+    assert not calls.exists()
+    subprocess.run(
+        [path, "--host", "fixture", "toolchains"], env=offline_env, check=True
+    )
+    assert calls.read_text().splitlines() == [
+        "-o BatchMode=yes -o ConnectTimeout=10 -- fixture /bin/bash -euo pipefail -s -- toolchains"
+    ]
+
+
 @pytest.mark.parametrize("opt_in", [False, True])
 def test_upgrade_requires_opt_in(opt_in: bool, offline_env: dict[str, str]) -> None:
     offline_env["usage_upgrade_omarchy"] = "true"
@@ -744,91 +759,29 @@ def test_disk_health_conf_ignores_junk_lines_and_last_key_wins(
     }
 
 
-@pytest.mark.parametrize(
-    ("limits", "enabled", "fits"),
-    [
-        ({"a": "20g", "b": "8g"}, {"a", "b"}, True),
-        ({"a": "20g", "b": "14g"}, {"a", "b"}, False),
-        ({"a": "20g", "b": "14g"}, {"a"}, True),
-        ({"a": "32g", "b": "512m"}, {"a", "b"}, False),
-    ],
-)
-def test_doctor_runner_memory_budget_counts_only_declared_slots(
-    pc_stack_doctor: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    limits: dict[str, str],
-    enabled: set[str],
-    fits: bool,
-) -> None:
-    config = {"defaults": {}, "slots": {k: {"memory": v} for k, v in limits.items()}}
-
-    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
-        if args[0] == "sudo":
-            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(config))
-        slot = args[3].removeprefix("gha-slot@").removesuffix(".service")
-        code = 0 if args[1] == "is-enabled" and slot in enabled else 1
-        return subprocess.CompletedProcess(args, code, stdout="")
-
-    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
-    if fits:
-        assert "fit the 32 GiB budget" in pc_stack_doctor.runner_memory_budget()
-    else:
-        with pytest.raises(ValueError, match=r"against the 32 GiB ghajobs\.slice"):
-            pc_stack_doctor.runner_memory_budget()
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("8g", 8 * 1024**3),
-        ("8GB", 8 * 1024**3),
-        ("1.5g", 3 * 1024**3 // 2),
-        ("512m", 512 * 1024**2),
-        ("1t", 1024**4),
-        ("1048576", 1048576),
-        ("64b", 64),
-        ("8 g", 8 * 1024**3),
-        ("8GiB", 8 * 1024**3),
-    ],
-)
-def test_doctor_memory_bytes_follows_docker_units(
-    pc_stack_doctor: ModuleType, value: str, expected: int
-) -> None:
-    assert pc_stack_doctor.memory_bytes(value) == expected
-
-
-@pytest.mark.parametrize("value", ["", "0g", "-1g", "g", "8x", "8  g", "8gbb"])
-def test_doctor_memory_bytes_rejects_malformed_values(
-    pc_stack_doctor: ModuleType, value: str
-) -> None:
-    with pytest.raises(ValueError, match="unparsable"):
-        pc_stack_doctor.memory_bytes(value)
-
-
-@pytest.mark.parametrize(
-    "config",
-    [[], {"slots": []}, {"slots": {"a": "8g"}}, {"defaults": [], "slots": {}}],
-)
-def test_doctor_runner_memory_budget_reports_malformed_config(
-    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, config: object
-) -> None:
-    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(config))
-
-    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
-    with pytest.raises(ValueError, match="must be an object"):
-        pc_stack_doctor.runner_memory_budget()
-
-
-def test_doctor_runner_memory_budget_null_slot_memory_uses_default(
+def test_doctor_runner_memory_budget_uses_installed_checker(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = {"defaults": {"memory": "8g"}, "slots": {"a": {"memory": None}}}
+    calls: list[tuple[str, ...]] = []
 
     def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
-        if args[0] == "sudo":
-            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(config))
-        return subprocess.CompletedProcess(args, 0, stdout="")
+        calls.append(args)
+        return subprocess.CompletedProcess(
+            args, 0, stdout="32 GiB runner budget fits\n"
+        )
 
     monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
-    assert "1 enabled or active slots fit" in pc_stack_doctor.runner_memory_budget()
+    assert pc_stack_doctor.runner_memory_budget() == "32 GiB runner budget fits"
+    assert calls == [("sudo", "-n", "/usr/local/sbin/gha-slot", "budget-check")]
+
+
+def test_doctor_runner_memory_budget_rejects_empty_checker_report(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *args, **_: subprocess.CompletedProcess(args, 0, stdout="  \n"),
+    )
+    with pytest.raises(ValueError, match="budget check returned no report"):
+        pc_stack_doctor.runner_memory_budget()

@@ -69,7 +69,9 @@ including parametrized cases.
 | `tests/test_host_staging_prune.py` | 6 | 1.23 | keep | |
 | `tests/test_env_inventory.py` | 10 | 1.22 | keep | |
 | `tests/test_pc_host.py` | 17 | 1.05 | migrate | `config-hygiene` (`config.pc.toml` content), new `pin-parity`, `reviewer-plugins` |
-| `tests/test_pc_runner_admission.py` | 22 | — | keep | exercises accepted and refused runner events, repository and workflow identity, and one-shot admission behavior with fixtures; runner policy is project code |
+| `tests/test_pc_runner_admission.py` | 19 | — | keep | exercises accepted and refused runner events, repository and workflow identity, and runner retirement |
+| `tests/test_pc_runner_budget.py` | 18 | — | keep | checks active and enabled slot reservations, candidate admission and malformed limits against a fixture cgroup budget |
+| `tests/test_toolchains_runner_policy.py` | 14 | — | keep | validates dedicated organization-group policy, exact repository selection, JIT group targeting and read-only slot dry-run behavior with fixtures |
 | `tests/test_codex_bootstrap.py` | 10 | 0.96 | keep | |
 | `tests/test_deps_audit.py` | 3 | 0.62 | migrate | new doctor `deps-audit-offline` |
 | `tests/test_dotfiles_py.py` | 4 | 0.60 | done | hk `codegen-check` |

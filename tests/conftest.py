@@ -28,7 +28,9 @@ _REAL_CACHE = os.environ.get("MISE_CACHE_DIR") or str(
 )
 
 
-def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit", "node")) -> list[str]:
+def _real_tool_dirs(
+    tools: tuple[str, ...] = ("shipkit", "node", "jq", "usage"),
+) -> list[str]:
     """Real install bin dirs for mise-managed tools the tests run by name.
 
     Under `mise run` these dirs come first on PATH; under plain hk they do not, and the mise shim
@@ -63,7 +65,7 @@ def _real_tool_dirs(tools: tuple[str, ...] = ("shipkit", "node")) -> list[str]:
     return dirs
 
 
-_REAL_TOOL_DIRS = _real_tool_dirs(("shipkit", "jq"))
+_REAL_TOOL_DIRS = _real_tool_dirs()
 # tasks/pr/* resolve shipkit via `mise which`, which cannot work from the throwaway HOME or beside a fake `mise`;
 # DOTFILES_SHIPKIT_BIN is their explicit override.
 _REAL_SHIPKIT = next(

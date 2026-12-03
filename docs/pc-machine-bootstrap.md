@@ -24,111 +24,260 @@ The declarations leave service restarts explicit. NVIDIA supplies
 its refresh units with the toolkit package. Its settled CDI specification
 lives under `/run/cdi`.
 
-## Heavy CI on pc
+## Dedicated toolchains runner
 
-Lint, Gates, and Tests and Bootstrap Convergence use GitHub-hosted runners by
-default. The repository variable `PC_GATE_RUNNER=<qualified-full-workflow-sha>`
-opts eligible jobs into the `dotfiles-v2-gates-v1` label only when the
-hosted policy check observes the same GitHub `job.workflow_sha`. The owner (`sortakool`, including
-subscription agents using that account) and Renovate may trigger jobs. Both
-the original actor and the actor requesting a rerun must be allowed. A pull
-request also needs an allowed author and a head in this repository. Pushes
-must target main, and manual dispatches must target a branch. Other events
-and contributors use hosted CI.
+Dotfiles-v2 CI stays on GitHub-hosted runners. The pc runner is reserved for
+the `ray-manaloto/toolchains` repository's compiler build workflow. Its slot is
+`toolchains`, its repository ID is `1479802645`, and its dedicated runner group
+is `toolchains-ci`. The GitHub App cannot register repository-scoped runners;
+the slot uses organization-scope JIT registration with the dedicated group ID.
+That group must select only repository ID `1479802645` and only the main-branch
+build workflow.
 
-The JIT runner image must provide `bash` and `jq` on `PATH`: the runner invokes
-the job-start admission hook with Bash, and the hook validates the event JSON
-with `jq`. Include both in the disposable runner image and verify they are
-available before registering a runner. At idle expiry, the launcher and
-job-start hook claim the same directory in the fresh runner home. An admitted
-job gets its 25-minute workflow allowance plus one minute to report its result.
+The launcher issues a single-use JIT registration after checking the selected
+repository and runner-group policy. The runner-side job-start hook admits only
+`workflow_dispatch` on `refs/heads/main` from
+`ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main`. Workflow
+YAML filters are not the admission boundary. The hook checks event, repository,
+ref and workflow identity before checkout. Each registered runner handles one
+job and is removed afterward. The job container has no Docker socket or sudo,
+uses the `ghajobs.slice` resource budget, and runs behind the isolated jobs
+network.
 
-Before enabling routing for a newly qualified workflow SHA:
+Owner rollout sequence:
 
-1. Audit the organization runner groups, their selected repositories, workflow
-   restrictions, public access and runner membership. Keep this repository
-   outside shared pc groups. Check fork approval is `all_external_contributors`.
-2. Apply the reviewed pc declarations during a runner maintenance window using
-   the guarded `pc:apply-system` procedure below. On a systemd cgroup v2 host,
-   `ghajobs.slice` caps the combined slot containers at 12 logical CPUs and
-   32 GiB RAM with zero swap. On the 24-thread, 62 GiB pc this leaves 12
-   threads of CPU capacity and about 30 GiB for embedding and other host work.
-   Each slot's individual CPU, memory and PID limits still apply. Budget
-   the sum of per-slot memory limits in `/etc/gha-runner/runner.json` against
-   the 32 GiB ceiling, including the new slot and every service declared
-   running in `unix/home/.config/mise/config.pc.toml`. Before applying, reduce
-   the configured per-slot limits to fit. The `runner-memory-budget` check in
-   `pc:doctor` fails while the enabled or active slots' limits exceed 32 GiB.
-   To retire a slot, set its desired
-   state to stopped and disabled in the managed configuration, drain its work
-   and stop it before the guarded apply. The apply restores slots that were
-   active at the start of its drain.
-3. Create the organization group `dotfiles-v2-ci`. Select only
-   `ray-manaloto/dotfiles-v2`, allow public repositories and restrict workflows
-   to `ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@<sha>`.
-   Use the full commit SHA from the CI caller. The organization App needs
-   self-hosted runner management and access to read the group's policy and
-   selected repository. Run `gha-slot slot add dotfiles-v2 --scope org
-   --group-id <id> --cpus 4 --memory 8g` to prepare a disabled slot.
-   `gha-slot dry-run dotfiles-v2` shows the ID, label, slice and hook.
-   Each new registration reads both group endpoints and sends the verified ID
-   directly to the JIT endpoint. Each container accepts one job.
-4. Run `mise run pc:qualify-once dotfiles-v2`. This unprivileged task uses
-   the remote user's current `XDG_STATE_HOME` to acquire the same shared lock
-   that `pc:sync` and `pc:apply-system` take exclusively, then passes the exact
-   absolute path through `sudo`. The launcher independently takes a shared
-   lock for the full registration and queue wait. Qualification and
-   maintenance therefore cannot overlap. Direct `gha-slot once` for this
-   repository is refused unless it receives the matching path from the task.
-   The persistent `run` command for this repository is accepted only inside
-   its matching systemd service. Verify the named runner appears online and
-   idle in the dedicated group's runner list.
-   On an owner-authored same-repository PR, apply the `pc-runner-deny` label.
-   The qualification workflow requests the group
-   directly. Check the job's scheduling message and runner assignment. Apply
-   `pc-runner-allow` to call the pinned workflow with the same group and label.
-   Require the permitted job to finish on the named JIT runner. A slow queue
-   alone cannot establish refusal. Record both run IDs and cancel any remaining
-   test job before enabling production routing. Check the job-start hook log
-   and verify the container's cgroup parent and kernel limits. The hook checks
-   event and actor identity before checkout.
-5. The managed declaration for `gha-slot@dotfiles-v2` starts stopped and
-   disabled. After both canaries pass, change that declaration to
-   `state = "running"` and `enabled = true` in a reviewed change, merge it,
-   sync the main checkout, then run guarded `pc:apply-system --apply
-   --allow-runner-change`. The doctor inventories the service and future
-   applies enforce its declared state. Verify a fresh
-   runner is online in the dedicated group before setting
-   `PC_GATE_RUNNER=<qualified-full-workflow-sha>`.
+1. Keep dotfiles-v2 workflows on hosted runners. Confirm the toolchains build
+   workflow is merged and its `workflow_dispatch` path is available on `main`.
+   The current workflow ref must be exactly
+   `ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main`; stop
+   here until the file exists on the live repository's main branch.
 
-Before rotating the workflow pin, clear `PC_GATE_RUNNER` and keep it unset
-through qualification so all revisions use hosted CI. Cancel queued pc runs
-and start fresh hosted runs. Commit the reviewed workflow and update both callers and the launcher to
-that commit in the same PR to protected main. CI verifies their pins and
-compares the workflow blob at the pin to the proposed file. Once merged, let
-jobs finish and use the guarded `pc:apply-system` procedure below to install
-the reviewed launcher on pc. Let the task capture and restore the active slots.
-Verify its `DOTFILES_WORKFLOW` matches the caller, then update the group
-policy to the new pin. With `PC_GATE_RUNNER` still unset, run the deny and
-allow canaries against a runner newly registered by that launcher, verify
-both outcomes and the hook log, and record their run IDs. Set
-`PC_GATE_RUNNER=<new-qualified-full-workflow-sha>` only after that
-qualification passes. During a mismatch the launcher refuses
-new registrations.
+2. Create or reconcile the GitHub organization runner group. These commands
+   require an owner credential with organization runner-group administration.
+   First inspect existing groups so a repeated rollout does not create a
+   duplicate:
 
-Routine mise and mise-action updates land in the checked-out composite action
-and use the usual dependency update process. Renovate separates checkout
-updates to the pinned workflow for manual review and a coordinated pin
-rotation.
+   ```sh
+   gh api --paginate orgs/ray-manaloto/actions/runner-groups --jq \
+     '.runner_groups[] | {id,name,default,visibility}'
+   ```
 
-To return to hosted CI, clear the variable, cancel queued pc runs and start
-fresh runs. GitHub queues an offline label for up to 24 hours. It has no
-automatic hosted fallback for an already queued job. [GitHub runner routing](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#routing-precedence-for-self-hosted-runners)
+   For a new group, create it with public-repository and workflow policies
+   already set, then capture the returned numeric ID:
 
-Image Build uses hosted amd64 and arm64 builders. The pc slot has no Docker
-socket, and its network fence blocks host daemons. Moving amd64 image builds
-requires a separately qualified, disposable BuildKit backend whose work is
-also charged to the runner budget.
+   ```sh
+   GROUP_ID=$(gh api --method POST orgs/ray-manaloto/actions/runner-groups \
+     -f name=toolchains-ci \
+     -f visibility=selected \
+     -F 'selected_repository_ids[]=1479802645' \
+     -F allows_public_repositories=true \
+     -F restricted_to_workflows=true \
+     -f 'selected_workflows[]=ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main' \
+     --jq .id) || exit 1
+   printf 'toolchains-ci runner group ID: %s\n' "$GROUP_ID"
+   ```
+
+   If `toolchains-ci` already exists, do not create a duplicate. Obtain its ID
+   from the organization runner-group list, confirm it is not the `Default`
+   group (ID `1`), then reconcile its policy and complete repository selection:
+
+   ```sh
+   GROUP_ID=$(gh api --paginate orgs/ray-manaloto/actions/runner-groups \
+     --jq '.runner_groups[] | select(.name == "toolchains-ci") | .id') || exit 1
+   case "$GROUP_ID" in
+     ''|1|*[!0-9]*) printf 'expected exactly one non-Default toolchains-ci group ID\n' >&2; exit 1 ;;
+   esac
+   gh api --method PATCH "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID" \
+     -f name=toolchains-ci \
+     -f visibility=selected \
+     -F allows_public_repositories=true \
+     -F restricted_to_workflows=true \
+     -f 'selected_workflows[]=ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main'
+   gh api --method PUT "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/repositories" \
+     -F 'selected_repository_ids[]=1479802645'
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID" --jq \
+     '{id,name,default,visibility,allows_public_repositories,restricted_to_workflows,selected_workflows}'
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/repositories" --jq \
+     '{total_count,repositories:[.repositories[]|{id,full_name}]}'
+   ```
+
+   Verify `default` is `false`, `visibility` is `selected`, public
+   repositories are allowed, workflow restriction is enabled with exactly the
+   one workflow ref above, and the repository response has `total_count: 1`
+   with ID `1479802645`. Use this exact group ID in the slot command below.
+   The launcher repeats these checks against GitHub immediately before JIT
+   registration. The GitHub App needs organization runner registration and
+   read access to both group-policy endpoints. Keep its credentials in the
+   host-side App configuration and out of the job container.
+
+3. During a pc runner maintenance window, sync and apply the reviewed launcher
+   and firewall declarations only through the guarded path. First preview,
+   then apply when the preview is expected:
+
+   ```sh
+   mise run pc:sync
+   mise run pc:apply-system
+   mise run pc:apply-system --apply --allow-runner-change
+   ```
+
+   `pc:apply-system` requires the synced remote checkout to be clean, on
+   `main`, contained in `origin/main`, and the runner slots to be idle. It
+   stops active slots for the apply and restores the slots it stopped. On pc,
+   `ghajobs.slice` limits all slot containers together to 12 logical CPUs,
+   32 GiB RAM and zero swap. Run `mise run pc:doctor` and retain the
+   `runner-memory-budget` result before qualification and again before
+   enabling: its projection includes the stopped `toolchains` slot as well as
+   other active or enabled slots. The launcher also exposes a fail-closed
+   preflight that checks the live slice before requesting a JIT token:
+
+   ```sh
+   sudo -n /usr/local/sbin/gha-slot budget-check
+   ```
+
+4. Add the disabled slot with the verified group ID. Run as the pc operator;
+   the command contacts GitHub to reject a wrong group before atomically
+   changing `/etc/gha-runner/runner.json`. It also dry-runs the candidate
+   config. Inspect the resulting config and run the read-only dry-run:
+
+   ```sh
+   sudo /usr/local/sbin/gha-slot slot add toolchains \
+     --name toolchains --scope org --group-id "$GROUP_ID" \
+     --cpus 4 --memory 8g
+   sudo /usr/local/sbin/gha-slot dry-run toolchains
+   sudo systemctl is-enabled gha-slot@toolchains.service
+   sudo systemctl is-active gha-slot@toolchains.service
+   ```
+
+   The last two commands must report disabled and inactive. Do not register a
+   runner until the exact group and workflow policy, `pc:doctor` budget,
+   `toolchains-admit.sh` installation, and network/cgroup checks are all in
+   place.
+
+5. Run the one-shot positive canary with the persistent service still stopped
+   and disabled. In one terminal start qualification; in a separate terminal
+   dispatch the workflow on `main` and capture the run ID:
+
+   ```sh
+   mise run pc:qualify-once toolchains
+   ```
+
+   ```sh
+   sudo -n /usr/local/sbin/gha-slot budget-check
+   # Copy the exact ID printed by pc:qualify-once.
+   RUNNER_ID="123456789"
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" \
+     | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
+   gh workflow run build.yml --repo ray-manaloto/toolchains --ref main
+   gh run list --repo ray-manaloto/toolchains --workflow build.yml \
+     --branch main --event workflow_dispatch --limit 20 \
+     --json databaseId,headBranch,status,conclusion
+   # Set POSITIVE_RUN_ID from the exact newly dispatched run, then:
+   POSITIVE_RUN_ID="123456789"
+   gh run watch "$POSITIVE_RUN_ID" --repo ray-manaloto/toolchains --exit-status
+   ```
+
+   Verify the job used `toolchains-ci`, the runner label is
+   `toolchains-build-v1`, the job-start hook admitted it, and the one-shot
+   runner/container were removed afterward. Record the run ID and evidence for
+   cgroup and network boundaries. The launcher removes the ephemeral runner
+   and container on success, timeout, or interruption.
+
+6. Run a negative scheduler canary only when a non-main branch contains this
+   workflow and source review confirms the same build job is eligible on that
+   ref apart from the runner-group workflow restriction. If branch filters or
+   job `if` conditions would skip the build, the negative result is
+   `UNVERIFIED`; keep routing disabled. Start a fresh one-shot and capture the
+   exact runner ID from its `gha-slot` output. Confirm this ID is online and
+   idle in `toolchains-ci` before dispatch, then inspect it again while the
+   negative run's build job is pending:
+
+   ```sh
+   mise run pc:qualify-once toolchains
+   ```
+
+   ```sh
+   sudo -n /usr/local/sbin/gha-slot budget-check
+   # Copy the exact ID printed by pc:qualify-once and the ID of this dispatch.
+   RUNNER_ID="123456789"
+   NON_MAIN_REF="existing-non-main-ref"
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" --jq \
+     | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
+   gh workflow run build.yml --repo ray-manaloto/toolchains --ref "$NON_MAIN_REF"
+   gh run list --repo ray-manaloto/toolchains --workflow build.yml \
+     --branch "$NON_MAIN_REF" --event workflow_dispatch --limit 20 \
+     --json databaseId,headBranch,headSha,createdAt,status
+   # Set NEGATIVE_RUN_ID from the exact dispatch row; do not select an unrelated latest run.
+   NEGATIVE_RUN_ID="123456789"
+   gh run view "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,headBranch,headSha,status,jobs
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" --jq \
+     | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
+   gh run cancel "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains
+   gh run view "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,status,conclusion
+   gh workflow run build.yml --repo ray-manaloto/toolchains --ref main
+   gh run list --repo ray-manaloto/toolchains --workflow build.yml \
+     --branch main --event workflow_dispatch --limit 20 \
+     --json databaseId,headBranch,headSha,createdAt,status
+   # Set POSITIVE_CONTROL_RUN_ID from that exact main-ref dispatch row.
+   POSITIVE_CONTROL_RUN_ID="123456789"
+   gh run view "$POSITIVE_CONTROL_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,headBranch,headSha,status,jobs
+   ```
+
+   Select each run by its exact ID, dispatch time, branch and head SHA; do not
+   use an unqualified latest run. Confirm the negative build job is pending
+   for a runner rather than skipped, the exact runner stays online with
+   `busy: false`, then cancel that exact negative run. Dispatch the positive
+   main-branch control while the same one-shot runner remains online and
+   confirm it accepts the eligible job and is removed afterward. If no
+   suitable branch/control exists or the same runner cannot accept the
+   positive control, mark the negative canary `UNVERIFIED` and keep routing
+   disabled. This tests GitHub's selected-workflow routing; hook refusals for
+   wrong events, refs and workflow identity are covered by fixtures in
+   `tests/test_pc_runner_admission.py`. Never send a deliberately invalid
+   event to a production runner.
+
+7. Leave the service stopped until the owner accepts both canary records. To
+   enable, change the managed declaration in `config.pc.toml` to
+   `state = "running"` and `enabled = true`, review it, then use the guarded
+   deploy path above. Check `systemctl is-enabled` and `is-active` afterward.
+   Route the toolchains build job to `toolchains-build-v1` only in a reviewed
+   workflow change after this gate.
+
+8. To roll back, first remove the dedicated label from workflow routing and
+   wait for any active job to finish. If a job cannot finish, cancel that exact
+   run and verify it is no longer active. Record the target unit state and
+   runner-group membership. Then stop the target unit explicitly, including
+   when it is disabled: `pc:apply-system` restores every slot that was active
+   when its drain began, so an active target would otherwise be restarted even
+   after the managed declaration changes. In a reviewed change merged to
+   `origin/main`, set the `toolchains` declaration in
+   `unix/home/.config/mise/config.pc.toml` to `state = "stopped"` and
+   `enabled = false`. Then, from the main checkout, run:
+
+   ```sh
+   sudo systemctl stop gha-slot@toolchains.service
+   mise run pc:sync
+   mise run pc:apply-system
+   mise run pc:apply-system --apply --allow-runner-change
+   sudo systemctl is-active gha-slot@toolchains.service
+   sudo systemctl is-enabled gha-slot@toolchains.service
+   ```
+
+   `pc:sync` fast-forwards the pc checkout to the merged declaration. Run the
+   apply commands from that clean synced `main` checkout; the preview must
+   show the stopped/disabled declaration before applying it. The final checks
+   must report inactive and disabled. Confirm the dedicated group has no
+   registered runner, and leave the workflow label removed. Do not start the
+   target unit between the explicit stop and completion of the guarded apply.
+
+The `pc:qualify-once` task shares the maintenance lock used by `pc:sync` and
+`pc:apply-system`. Do not run direct registration commands during maintenance.
+To update the workflow or admission policy, stop routing, publish and review
+the new workflow revision, install its reviewed launcher and hook through the
+guarded apply, then repeat the owner qualification before enabling routing.
+
+Image Build remains hosted. The runner slot has no Docker socket, and its
+network fence blocks access to host daemons. Any disposable BuildKit backend
+requires a separate qualification and resource-budget review.
 
 ## Removing scratch files
 

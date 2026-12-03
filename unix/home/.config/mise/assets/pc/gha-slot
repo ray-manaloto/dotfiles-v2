@@ -16,6 +16,7 @@
 #   gha-slot compiler-once <run-id> <sha> --group-verified  one protected-main CPP compiler qualification
 #   gha-slot once <slot>           warm, then register one single-use (JIT) runner, run one job, clean up
 #   gha-slot run <slot>            loop `once` forever (what gha-slot@<slot>.service runs)
+#   gha-slot budget-check         verify configured runner memory fits the live ghajobs.slice budget
 #
 # Config: /etc/gha-runner/runner.json (override with GHA_RUNNER_CONFIG). Auth: a GitHub App JWT -> a 1-hour
 # installation token -> a single-use JIT runner config; nothing is written to disk and no token is printed.
@@ -39,8 +40,8 @@ SELF="$(realpath "$0")" # for the fresh-process dry-run of a candidate config
 DIR="$(dirname "$CONF")"
 STATE=/var/lib/gha-runner
 NET=gha-jobs NET_SUBNET=172.30.0.0/24
-DOTFILES_WORKFLOW='ray-manaloto/dotfiles-v2/.github/workflows/pc-gates.yml@670b326d9a893db2f13b0fe3523d7820b3351315'
-DOTFILES_HOOK=/etc/gha-runner/dotfiles-v2-admit.sh
+TOOLCHAINS_WORKFLOW='ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main'
+TOOLCHAINS_HOOK=/etc/gha-runner/toolchains-admit.sh
 # The host resolves through the router and Tailscale (both blocked for jobs), so jobs use public resolvers.
 DNS_ARGS="--dns 1.1.1.1 --dns 9.9.9.9"
 
@@ -67,8 +68,8 @@ load_slot() {
   APP=$(slotval app); APP=${APP:-main}
   LABELS=$(jq -er --arg s "$SLOT" --arg r "$REPO" '
     ((.defaults.labels // []) + (.slots[$s].labels_extra // [])) as $labels
-    | if ($r | ascii_downcase) == "dotfiles-v2" then
-        ($labels | map(select(ascii_downcase != "dotfiles-v2-gates-v1")) | unique + ["dotfiles-v2-gates-v1"])
+    | if ($r | ascii_downcase) == "toolchains" then
+        ($labels | map(select(ascii_downcase != "toolchains-build-v1")) | unique + ["toolchains-build-v1"])
       else $labels | unique
       end
     | join(",")
@@ -77,12 +78,12 @@ load_slot() {
   # A dedicated-group marker is valid only with the matching repository and scope.
   # Include the canonical slot name so a corrupted repo/group field cannot fall back
   # to the shared default group. Never inherit a shared group for marked slots.
-  if [[ "${SLOT,,}" == dotfiles-v2 || "${REPO,,}" == dotfiles-v2 || "$has_group" == true ]]; then
-    [[ "$OWNER/$REPO" == ray-manaloto/dotfiles-v2 && "$SCOPE" == org ]] || die "dotfiles-v2 requires its dedicated organization group"
-    [[ "$MAXMIN" =~ ^[1-9][0-9]{0,4}$ ]] || die "dotfiles-v2 requires a positive idle timeout in minutes"
-    GROUP_ID=$(jq -er --arg s "$SLOT" '.slots[$s].group_id | numbers | select(. == floor and . > 1)' "$CONF") || die "dotfiles-v2 requires --group-id for its dedicated group"
-  elif [[ ",${LABELS,,}," == *,dotfiles-v2-gates-v1,* ]]; then
-    die "dotfiles-v2-gates-v1 is reserved for the dotfiles-v2 repository"
+  if [[ "${SLOT,,}" == toolchains || "${REPO,,}" == toolchains || "$has_group" == true ]]; then
+    [[ "$SLOT" == toolchains && "$OWNER/$REPO" == ray-manaloto/toolchains && "$SCOPE" == org ]] || die "toolchains requires its dedicated organization runner group"
+    [[ "$MAXMIN" =~ ^[1-9][0-9]{0,4}$ ]] || die "toolchains requires a positive runner timeout in minutes"
+    GROUP_ID=$(jq -er --arg s "$SLOT" '.slots[$s].group_id | numbers | select(. == floor and . > 1)' "$CONF") || die "toolchains requires --group-id for its dedicated group"
+  elif [[ ",${LABELS,,}," == *,toolchains-build-v1,* ]]; then
+    die "toolchains-build-v1 is reserved for the toolchains repository"
   fi
   TOOLS="gha-tools-$SLOT"; SCC="gha-sccache-$SLOT"
   # Optional pinned CPU list (e.g. "0-9"): then nproc inside the job reports the real count.
@@ -115,8 +116,8 @@ job_args() {
     -e CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" -e CTEST_PARALLEL_LEVEL="$JOBS" -e MAKEFLAGS="-j$JOBS" \
     -e SCCACHE_CACHE_SIZE="$SCSIZE" -e CMAKE_C_COMPILER_LAUNCHER=sccache -e CMAKE_CXX_COMPILER_LAUNCHER=sccache
   limits
-  if [[ "$REPO" == dotfiles-v2 ]]; then
-    printf '%s\n' --mount "type=bind,src=$DOTFILES_HOOK,dst=$DOTFILES_HOOK,readonly" -e "ACTIONS_RUNNER_HOOK_JOB_STARTED=$DOTFILES_HOOK"
+  if [[ "$REPO" == toolchains ]]; then
+    printf '%s\n' --mount "type=bind,src=$TOOLCHAINS_HOOK,dst=$TOOLCHAINS_HOOK,readonly" -e "ACTIONS_RUNNER_HOOK_JOB_STARTED=$TOOLCHAINS_HOOK"
   fi
 }
 
@@ -213,20 +214,20 @@ api() { # method path [json]
 
 # Check immediately before registration. A group id, name or label alone is
 # insufficient. The App needs read access to both policy endpoints.
-check_dotfiles_group() {
+check_toolchains_group() {
   local path="/orgs/$OWNER/actions/runner-groups/$GROUP_ID" group repos
   group=$(api GET "$path") || die "cannot read the dedicated runner group"
-  jq -s -e --argjson id "$GROUP_ID" --arg workflow "$DOTFILES_WORKFLOW" '
+  jq -s -e --argjson id "$GROUP_ID" --arg workflow "$TOOLCHAINS_WORKFLOW" '
     length == 1 and (.[0] | type == "object") and
-    (.[0] | .id == $id and .name == "dotfiles-v2-ci" and .default == false and
+    (.[0] | .id == $id and .name == "toolchains-ci" and .default == false and
     .visibility == "selected" and .allows_public_repositories == true and
     .restricted_to_workflows == true and .selected_workflows == [$workflow])
-  ' <<<"$group" >/dev/null || die "dotfiles-v2 runner group or pinned workflow policy differs"
+  ' <<<"$group" >/dev/null || die "toolchains runner group or workflow policy differs"
   repos=$(api GET "$path/repositories") || die "cannot read selected repositories"
   jq -s -e '
     length == 1 and (.[0] | type == "object") and
-    (.[0] | .total_count == 1 and (.repositories | type == "array") and [.repositories[].id] == [1467938345])
-  ' <<<"$repos" >/dev/null || die "dotfiles-v2 must be the only selected repository"
+    (.[0] | .total_count == 1 and (.repositories | type == "array") and [.repositories[].id] == [1479802645])
+  ' <<<"$repos" >/dev/null || die "toolchains must be the only selected repository"
 }
 
 # Trusted step: shallow-clone the default branch (or use a local dir) and `mise install` its tools into the
@@ -238,7 +239,7 @@ warm() {
   if [ -n "$src" ]; then
     mounts=(-v "$(realpath "$src"):/src:ro")
     envs=(-e WARM_SRC=/src)
-  elif [[ "$REPO" == dotfiles-v2 ]]; then
+  elif [[ "$REPO" == toolchains ]]; then
     # The checkout is public. Keep the runner-management credential on the host.
     envs=(-e WARM_URL="https://github.com/$OWNER/$REPO.git")
   else
@@ -273,21 +274,27 @@ wait_for_runner() {
     124) ;;
     *) die "docker wait failed for $SLOT (exit $rc)" ;;
   esac
-  if [[ "$REPO" != dotfiles-v2 ]]; then
+  if [[ "$SLOT" != toolchains ]]; then
     echo "gha-slot $SLOT: runner exceeded its ${MAXMIN}-minute lifetime; recycling" >&2
     return
   fi
-  if docker exec "$cid" sh -c 'mkdir "${HOME:?}/.pc-gate-admission"'; then
-    echo "gha-slot $SLOT: retiring idle runner" >&2
+  if docker exec "$cid" mkdir /home/runner/.toolchains-job-admitted; then
+    echo "gha-slot $SLOT: runner remained idle for ${MAXMIN} minutes; recycling" >&2
     return
   fi
-  # An admitted job gets its full 25-minute workflow budget plus a minute to
-  # publish the result. If the container just exited, docker wait returns now.
+  if ! docker exec "$cid" test -d /home/runner/.toolchains-job-admitted; then
+    if [[ $(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null) == false ]]; then
+      return
+    fi
+    die "cannot determine whether the timed-out toolchains runner admitted a job"
+  fi
+  # The idle deadline starts when the JIT runner starts listening. An admitted
+  # toolchains build gets a separate bounded MAXMIN window to finish.
   rc=0
-  timeout --kill-after=5s 26m docker wait "$cid" || rc=$?
+  timeout --kill-after=5s "$((MAXMIN * 60))" docker wait "$cid" || rc=$?
   case "$rc" in
     0) ;;
-    124|137) echo "gha-slot $SLOT: job exceeded its cleanup deadline; recycling" >&2 ;;
+    124|137) echo "gha-slot $SLOT: admitted job exceeded ${MAXMIN} minutes; recycling" >&2 ;;
     *) die "docker wait failed for admitted job in $SLOT (exit $rc)" ;;
   esac
 }
@@ -305,14 +312,115 @@ qualification_lock() {
   flock --shared --nonblock 8 || die "pc maintenance is in progress"
 }
 
+slot_runtime_lock() {
+  local lock="$STATE/$SLOT.lock"
+  install -d -m 700 "$STATE" || die "cannot prepare runner state directory"
+  [[ -d "$STATE" && ! -L "$STATE" && $(stat -c '%u:%a' "$STATE") == 0:700 ]] ||
+    die "runner state directory must be root-owned mode 0700"
+  [[ ! -L "$lock" ]] || die "runner slot lock must not be a symlink"
+  (umask 077; : >>"$lock") || die "cannot create runner slot lock"
+  [[ -f "$lock" && ! -L "$lock" && $(stat -c '%u:%a' "$lock") == 0:600 ]] ||
+    die "runner slot lock must be root-owned mode 0600"
+  exec 7<"$lock" || die "cannot open runner slot lock"
+  flock --nonblock 7 || die "gha-slot $SLOT already has a runner round in progress"
+}
+
+check_toolchains_memory_budget() {
+  local require_candidate=${1:-0}
+  local limit slot memory bytes total=0 unit active_rc enabled_rc enabled_state include slots_raw candidate_present=0
+  local -a configured_slots=()
+  jq -se 'length == 1 and (.[0] | type == "object" and (.slots | type == "object") and ((.defaults // {}) | type == "object") and all(.slots[]; type == "object"))' "$CONF" >/dev/null 2>&1 ||
+    die "runner configuration has an invalid slots shape"
+  if [[ "$require_candidate" == 1 ]]; then
+    jq -e '.slots.toolchains | type == "object"' "$CONF" >/dev/null 2>&1 ||
+      die "toolchains qualification slot is not provisioned"
+  fi
+  /usr/bin/systemctl is-active --quiet ghajobs.slice || die "ghajobs.slice is not active"
+  slots_raw=$(jq -r '.slots | keys[]' "$CONF") || die "cannot read configured runner slots"
+  if [[ -n "$slots_raw" ]]; then
+    while IFS= read -r slot; do
+      [[ -n "$slot" ]] || die "cannot parse configured runner slot name"
+      configured_slots+=("$slot")
+    done <<<"$slots_raw"
+  fi
+  [[ -r /sys/fs/cgroup/ghajobs.slice/memory.max ]] || die "cannot read the runner memory budget"
+  limit=$(</sys/fs/cgroup/ghajobs.slice/memory.max)
+  [[ "$limit" =~ ^[0-9]{1,19}$ ]] || die "runner memory budget is not finite or representable"
+  (( limit <= 9223372036854775807 )) || die "runner memory budget is not representable"
+  for slot in "${configured_slots[@]}"; do
+    include=1
+    if [[ "$slot" == toolchains ]]; then
+      candidate_present=1
+    else
+      unit="gha-slot@$slot.service"
+      if /usr/bin/systemctl is-active "$unit" >/dev/null 2>&1; then
+        active_rc=0
+      else
+        active_rc=$?
+      fi
+      case "$active_rc" in
+        0) ;;
+        3)
+          if enabled_state=$(/usr/bin/systemctl is-enabled "$unit" 2>/dev/null); then
+            enabled_rc=0
+          else
+            enabled_rc=$?
+          fi
+          case "$enabled_rc:$enabled_state" in
+            0:enabled|0:enabled-runtime|0:static|0:indirect|0:linked|0:linked-runtime|0:alias|0:generated|0:transient) ;;
+            1:disabled|1:masked|1:masked-runtime) include=0 ;;
+            *) die "cannot determine the enabled or active state of $unit" ;;
+          esac
+          ;;
+        *) die "cannot determine the enabled or active state of $unit" ;;
+      esac
+    fi
+    memory=$(jq -er --arg s "$slot" '(.slots[$s].memory // .defaults.memory) | strings | select(length > 0)' "$CONF") ||
+      die "slot $slot has no memory limit"
+    bytes=$(python3 -I -B - "$memory" <<'PY'
+import re
+import sys
+from decimal import Decimal, localcontext
+
+memory = sys.argv[1].strip().lower()
+match = re.fullmatch(
+    r"([0-9]+(?:\.[0-9]+)?) ?([kmgtp]?)i?b?", memory
+)
+if match is None:
+    print("")
+else:
+    suffix = match[2]
+    exponent = "kmgtp".find(suffix) + 1 if suffix else 0
+    with localcontext() as context:
+        context.prec = 64
+        value = int(Decimal(match[1]) * 1024**exponent)
+    print(value if 0 < value <= 9223372036854775807 else "")
+PY
+    ) || die "cannot parse slot $slot memory limit"
+    [[ "$bytes" =~ ^[0-9]+$ ]] || die "slot $slot has an invalid memory limit"
+    if [[ "$include" == 1 ]]; then
+      (( bytes <= 9223372036854775807 - total )) || die "configured runner memory limits overflow the budget calculation"
+      total=$((total + bytes))
+    fi
+  done
+  (( total <= limit )) || die "configured runner slots exceed ghajobs.slice memory.max"
+  if [[ "$candidate_present" == 1 ]]; then
+    echo "gha-slot: configured runner slots including the toolchains candidate fit the live ghajobs.slice memory.max"
+  else
+    echo "gha-slot: configured runner slots fit the live ghajobs.slice memory.max (toolchains candidate not provisioned)"
+  fi
+}
+
 once() {
   load_slot "$1"
-  if [[ "$REPO" == dotfiles-v2 ]]; then
+  slot_runtime_lock
+  if [[ "$REPO" == toolchains ]]; then
     if [[ "$2" == service ]]; then
       [[ $(</proc/self/cgroup) == */"gha-slot@$SLOT.service" ]] || die "start the managed gha-slot@$SLOT.service unit"
     else
       qualification_lock
     fi
+    check_toolchains_memory_budget 1
   fi
   check_service_fence
   maybe_wipe
@@ -339,11 +447,10 @@ once() {
   # before the runner is registered, so a signal at any point of the round removes what it made.
   trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
   TOKEN=$(app_token) || die "cannot get the runner registration token"
-  if [[ "$REPO" == dotfiles-v2 ]]; then
-    # Its root mise config is tool-free. The CI workflow installs its locked global tools.
-    [[ -f "$DOTFILES_HOOK" && ! -L "$DOTFILES_HOOK" && $(stat -c '%u:%a' "$DOTFILES_HOOK") == 0:555 ]] ||
-      die "missing root-owned dotfiles-v2 admission hook"
-    check_dotfiles_group
+  if [[ "$REPO" == toolchains ]]; then
+    [[ -f "$TOOLCHAINS_HOOK" && ! -L "$TOOLCHAINS_HOOK" && $(stat -c '%u:%a' "$TOOLCHAINS_HOOK") == 0:555 ]] ||
+      die "missing root-owned toolchains admission hook"
+    check_toolchains_group
   else
     warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
   fi
@@ -367,6 +474,8 @@ once() {
   wait_for_runner "$cid"
   cleanup; trap - EXIT INT TERM
   TOKEN=""
+  flock -u 7
+  exec 7<&-
 }
 
 test_run() { # $1 = name suffix, rest = bash script; a job-shaped container without GitHub
@@ -504,15 +613,15 @@ slot_add() {
   ! jq -e --arg n "$name" '.slots | has($n)' "$CONF" >/dev/null || die "slot '$name' already exists in $CONF"
   check_no_volumes "$name"
   OWNER=$(cfg .github.owner)
-  if [[ "${repo,,}" == dotfiles-v2 ]]; then
-    [[ "$OWNER/$repo" == ray-manaloto/dotfiles-v2 && "$scope" == org && -z "$verified" && "$group_id" =~ ^[1-9][0-9]*$ && "$group_id" != 1 ]] || die "dotfiles-v2 needs its dedicated --group-id and org scope"
+  if [[ "${repo,,}" == toolchains ]]; then
+    [[ "$repo" == toolchains && "$name" == toolchains && "$OWNER/$repo" == ray-manaloto/toolchains && "$scope" == org && -z "$verified" && "$group_id" =~ ^[1-9][0-9]*$ && "$group_id" != 1 ]] || die "toolchains needs its dedicated slot name, --group-id and org scope"
     GROUP_ID=$group_id
     APP=$(jq -r '.defaults.app // "main"' "$CONF")
     TOKEN=$(app_token) || die "cannot verify the dedicated group"
-    check_dotfiles_group
+    check_toolchains_group
     TOKEN=""
   elif [[ -n "$group_id" ]]; then
-    die "--group-id is reserved for the restricted dotfiles-v2 group"
+    die "--group-id is reserved for the restricted toolchains group"
   elif [ "$scope" = org ]; then
     echo "gha-slot: slot $name registers org-scope runners in $OWNER's Default runner group; only repositories that group allows can use it"
     if [ -n "$verified" ]; then
@@ -533,6 +642,10 @@ slot_add() {
 }
 
 case "${1:-}" in
+  budget-check)
+    [[ $# == 1 ]] || die "usage: gha-slot budget-check"
+    check_toolchains_memory_budget
+    ;;
   slot)
     case "${2:-}" in
       add) shift 2; slot_add "$@" ;;

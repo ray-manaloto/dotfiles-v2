@@ -33,15 +33,13 @@ FENCE = {
         "-A INPUT -i br-gha ! -p ipv6-icmp -m conntrack --ctstate NEW -j DROP",
     ),
 }
-RUNNER_CONFIG = "/etc/gha-runner/runner.json"
-# Keep equal to MemoryMax in assets/pc/ghajobs.slice.
-RUNNER_MEMORY_BUDGET = 32 * 1024**3
+RUNNER_BUDGET_CHECKER = "/usr/local/sbin/gha-slot"
 # Match the names in config.pc.toml. Keep an independent baseline so removing
 # a declaration itself still fails the doctor.
 PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/systemd/system/gha-slot@.service",
     "file:/etc/systemd/system/ghajobs.slice",
-    "file:/etc/gha-runner/dotfiles-v2-admit.sh",
+    "file:/etc/gha-runner/toolchains-admit.sh",
     "file:/etc/systemd/system/gha-fence.service",
     "file:/etc/gha-runner/fence.rules",
     "file:/etc/gha-runner/fence6.rules",
@@ -75,7 +73,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:gha-slot@dotfiles",
     "service:gha-slot@hft-challenges-prototype",
     "service:gha-slot@knowledge-base-v2",
-    "service:gha-slot@dotfiles-v2",
+    "service:gha-slot@toolchains",
     "service:acu-trial.service",
     "service:h1-pump-full.service",
     "service:h1-radfan-curve.service",
@@ -469,50 +467,11 @@ def fence_drops() -> str:
     return "each of the 3 fence drops is present once"
 
 
-def memory_bytes(value: str) -> int:
-    """Parse a docker --memory value (units.RAMInBytes: b, k/kb, m/mb, g/gb, t/tb, p/pb)."""
-    match = re.fullmatch(
-        r"([0-9]+(?:\.[0-9]+)?) ?([kmgtp]?)i?b?", value.strip().lower()
-    )
-    if match is None or float(match[1]) <= 0:
-        raise ValueError(f"unparsable slot memory limit {value!r}")
-    return int(
-        float(match[1]) * 1024 ** ("kmgtp".find(match[2]) + 1 if match[2] else 0)
-    )
-
-
 def runner_memory_budget() -> str:
-    config = json.loads(run("sudo", "-n", "cat", RUNNER_CONFIG).stdout)
-    if not isinstance(config, dict) or not isinstance(config.get("slots"), dict):
-        raise ValueError(f"{RUNNER_CONFIG} must be an object with a slots object")
-    defaults = {} if config.get("defaults") is None else config["defaults"]
-    if not isinstance(defaults, dict):
-        raise ValueError(f"{RUNNER_CONFIG} defaults must be an object")
-    total, names = 0, []
-    for slot, settings in config["slots"].items():
-        if not isinstance(settings, dict):
-            raise ValueError(f"slot {slot} must be an object")
-        unit = f"gha-slot@{slot}.service"
-        # Enabled units return at boot and active ones hold memory now.
-        if not any(
-            run("systemctl", state, "--quiet", unit, accepted=(0, 1, 3, 4)).returncode
-            == 0
-            for state in ("is-enabled", "is-active")
-        ):
-            continue
-        # A null slot value falls back to the default, like gha-slot's jq `//`.
-        limit = settings.get("memory") or defaults.get("memory")
-        if limit is None:
-            raise ValueError(f"slot {slot} has no memory limit")
-        total += memory_bytes(str(limit))
-        names.append(slot)
-    if total > RUNNER_MEMORY_BUDGET:
-        raise ValueError(
-            f"enabled or active slots ({', '.join(names)}) allow {total / 1024**3:.0f} GiB "
-            f"against the {RUNNER_MEMORY_BUDGET // 1024**3} GiB ghajobs.slice; lower "
-            "their limits or retire slots before routing more work"
-        )
-    return f"{len(names)} enabled or active slots fit the {RUNNER_MEMORY_BUDGET // 1024**3} GiB budget"
+    report = run("sudo", "-n", RUNNER_BUDGET_CHECKER, "budget-check").stdout.strip()
+    if not report:
+        raise ValueError("gha-slot budget check returned no report")
+    return report
 
 
 def apt_cache_route() -> str:

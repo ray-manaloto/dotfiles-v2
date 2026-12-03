@@ -1,14 +1,14 @@
 #!/usr/bin/env -S usage exec bash
 # shellcheck shell=bash
 #MISE description="Run one guarded JIT runner qualification round on pc"
-#USAGE arg "<slot>" help="Configured runner slot; dotfiles-v2 requires its dedicated group"
+#USAGE arg "<slot>" help="Dedicated toolchains runner slot"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 set -euo pipefail
 
 host=${usage_host:-pc}
 slot=${usage_slot:?}
-[[ $slot =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || {
-	echo "pc:qualify-once: invalid slot name" >&2
+[[ $slot == toolchains ]] || {
+	echo "pc:qualify-once: only the dedicated toolchains slot may be qualified" >&2
 	exit 64
 }
 ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$host" /bin/bash -euo pipefail -s -- "$slot" <<'REMOTE'
