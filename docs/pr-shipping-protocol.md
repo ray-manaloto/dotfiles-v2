@@ -322,6 +322,10 @@ gate still runs after their launcher dies).
   A directly gated `pr:ship` holds the lane through local gates and the Git pre-push hook, then explicitly unlocks it on
   successful push. Other worktrees can use the lane during the remote CI wait. A ship nested inside another gate keeps
   the outer command's lane for its usual lifetime.
+- **Disk guard (exit 73):** a gate never starts while the data volume is at or above the fleet registry's `disk_fail_percent`
+  (95%), the threshold `fleet:status` and the `disk-pressure` doctor check use. Waiting frees nothing, so it refuses at once with the
+  free GiB and the `host:reclaim` remediation; a lead grant does not waive it. `--status` shows the disk use. `roll:start --apply`
+  refuses the same way before resuming any agent (2026-12-02 disk-full incident).
 - **Fail closed (exit 70):** an unreadable operating-system pressure signal, a missing or inaccessible lock dir, or any open/flock error
   other than "busy". A command that is not found exits 127 before taking a lane (a late exec failure: 127 not found, 126 not executable);
   a usage error exits 64 and a timeout 75.

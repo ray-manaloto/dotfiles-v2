@@ -88,3 +88,16 @@ duration = "1h"
 contents = "write"
 pull_requests = "write"
 workflows = "write"
+
+[leases.gh-knowledge-base-v2]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["knowledge-base-v2"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-knowledge-base-v2.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"

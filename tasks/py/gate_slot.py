@@ -19,6 +19,10 @@ Run long compiler builds through `mise run bg:heavy -- <cmd>` so they are deprio
   runs the command.
 * Lead grant (`--grant REASON`, `--revoke`): appends a record to `<dir>/bypass-grants.jsonl` valid for 4 hours. While one is
   unexpired it may waive CPU pressure only. A use holds a lane and is logged to `<dir>/bypass.log` and stderr.
+* Disk guard (exit 73): a gate never starts while the data volume (`/System/Volumes/Data` on macOS, `/` elsewhere) is
+  at or above the fleet registry's `disk_fail_percent` (95%; `unix/home/.config/mise/assets/fleet-registry.json`, the
+  same threshold `fleet:status`, the `disk-pressure` doctor check and monit use). Waiting does not free space, so it
+  refuses at once with the free GiB and the reclaim command; a lead grant does not waive it (2026-12-02 disk-full).
 * Fail closed (exit 70): unreadable pressure, a missing/inaccessible lock dir, or any open/flock error other than "busy".
   The default dir `~/dev/tmp/gate-slots` is never created here (`DOTFILES_GATE_SLOTS_DIR` set explicitly is).
 * Status (`--status`): read-only. Each lane is probed with a non-blocking shared flock, so busy/free comes from the kernel.
@@ -29,7 +33,9 @@ Run long compiler builds through `mise run bg:heavy -- <cmd>` so they are deprio
   alone never admits anything. A stale marker is dropped and the lane is acquired normally.
 
 Test hooks: `DOTFILES_GATE_LANE_COUNT`, `DOTFILES_GATE_LOAD` (load stub), `DOTFILES_GATE_POLL`, `DOTFILES_GATE_NCPU`, `DOTFILES_GATE_PSI_CPU`,
-`DOTFILES_GATE_PSI_MEM`, `DOTFILES_GATE_MEMPRESSURE` (signal stubs), `DOTFILES_GATE_STATUS_EVERY`, `DOTFILES_GATE_MAX_WAIT`.
+`DOTFILES_GATE_PSI_MEM`, `DOTFILES_GATE_MEMPRESSURE` (signal stubs), and, only with `DOTFILES_GATE_TEST_HOOKS=1` so a
+stale shell cannot disable the disk guard, `DOTFILES_GATE_DISK_USED` (disk use percent stub), `DOTFILES_GATE_DISK_PATH`,
+`DOTFILES_GATE_REGISTRY`; `DOTFILES_GATE_STATUS_EVERY`, `DOTFILES_GATE_MAX_WAIT`.
 Runs under the mise-managed python3 (`python3 -I -B`): stdlib only.
 Usage: gate_slot.py [--status] [--grant REASON] [--revoke] [--timeout N] [--label X] [--cmd-string "<shell-quoted cmd>"] [-- cmd args...]
 """
@@ -71,6 +77,13 @@ DEFAULT_DIR = "~/dev/tmp/gate-slots"
 EX_USAGE = 64
 EX_FAIL_CLOSED = 70
 EX_TIMEOUT = 75
+EX_DISK_FULL = 73
+GIB = 1 << 30
+MAC_DATA = "/System/Volumes/Data"
+REGISTRY = (
+    Path(__file__).resolve().parents[2]
+    / "unix/home/.config/mise/assets/fleet-registry.json"
+)
 EX_GRANT = 65
 HIGH_FD = 100
 CONSUMED_ENV = (
@@ -227,6 +240,73 @@ def signals() -> dict[str, float | None]:
         "mem_level": mem_pressure_level(),
         "cpu_available": mac_cpu_available(),
     }
+
+
+def disk_hook(name: str) -> str | None:
+    """A disk test hook, honoured only under DOTFILES_GATE_TEST_HOOKS=1 so an inherited value cannot weaken the guard."""
+    if os.environ.get("DOTFILES_GATE_TEST_HOOKS") != "1":
+        return None
+    return os.environ.get(name) or None
+
+
+def disk_fail_percent() -> int:
+    """The fleet registry's fail threshold; fail closed when it cannot be read."""
+    path = Path(disk_hook("DOTFILES_GATE_REGISTRY") or REGISTRY)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))["retention"][
+            "disk_fail_percent"
+        ]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        die(EX_FAIL_CLOSED, f"cannot read disk_fail_percent from {path}: {exc}")
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 100:
+        die(
+            EX_FAIL_CLOSED,
+            f"{path}: disk_fail_percent must be an integer from 1 to 100",
+        )
+    return value
+
+
+def disk_reading() -> tuple[str, int, int | None]:
+    """(path, used percent as df reports it, free bytes or None when stubbed)."""
+    # macOS: always the data volume (never a fallback to the sealed system volume `/`); fail closed if unreadable.
+    path = disk_hook("DOTFILES_GATE_DISK_PATH") or (
+        MAC_DATA if sys.platform == "darwin" else "/"
+    )
+    stub = disk_hook("DOTFILES_GATE_DISK_USED")
+    if stub is not None:
+        try:
+            value = float(stub)
+        except ValueError:
+            value = -1.0
+        if not (math.isfinite(value) and 0 <= value <= 100):
+            die(EX_USAGE, "DOTFILES_GATE_DISK_USED must be a number from 0 to 100")
+        return path, math.ceil(value), None
+    try:
+        st = os.statvfs(path)
+    except OSError as exc:
+        die(EX_FAIL_CLOSED, f"cannot stat {path}: {exc}")
+    used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    free = st.f_bavail * st.f_frsize
+    if st.f_blocks <= 0 or used + free <= 0:
+        die(EX_FAIL_CLOSED, f"{path} reports no capacity; cannot judge free space")
+    percent = math.ceil(100 * used / (used + free))
+    return path, min(percent, 100), free
+
+
+def disk_full_reason(
+    reading: tuple[str, int, int | None] | None = None, limit: int | None = None
+) -> str | None:
+    """Why the disk is too full for a gate (same rule as fleet:status: used% >= fail%), or None."""
+    path, percent, free = reading or disk_reading()
+    limit = disk_fail_percent() if limit is None else limit
+    if percent < limit:
+        return None
+    left = "unknown" if free is None else f"{free / GIB:.1f} GiB"
+    return (
+        f"{path} is {percent}% used ({left} free), at or above the fleet fail threshold {limit}%. "
+        "The command was not run: a full disk fails every agent and gate (2026-12-02). Remediation: preview "
+        "`mise run host:reclaim`, then `mise run host:reclaim --apply`, then retry (docs/fleet-registry.md)."
+    )
 
 
 def describe(sig: dict[str, float | None]) -> str:
@@ -493,6 +573,10 @@ def acquire(
     announced: float | None = None
     every = env_float("DOTFILES_GATE_STATUS_EVERY", 60.0) or 60.0
     while True:
+        # A job running in another lane can fill the disk while this gate waits: refuse now (exit 73), not at timeout.
+        full = disk_full_reason()
+        if full is not None:
+            die(EX_DISK_FULL, full)
         sig = signals()
         reason, used_grant = admission(base, sig)
         if reason is None:
@@ -506,6 +590,9 @@ def acquire(
                     now = time.monotonic()
                     if not allow_zero_timeout_attempt and now >= deadline:
                         os.close(fd)
+                        full = disk_full_reason()
+                        if full is not None:
+                            die(EX_DISK_FULL, full)
                         die(
                             EX_TIMEOUT,
                             f"no slot after {now - waited_at:.0f}s; the command was not run. "
@@ -521,6 +608,10 @@ def acquire(
         now = time.monotonic()
         waited = now - waited_at
         if now >= deadline:
+            # A disk that filled during this last pass is the reason to report, not the timeout.
+            full = disk_full_reason()
+            if full is not None:
+                die(EX_DISK_FULL, full)
             die(
                 EX_TIMEOUT,
                 f"no slot after {waited:.0f}s; the command was not run. {describe(sig)}. "
@@ -619,8 +710,12 @@ def status(base: Path) -> int:
     sig = signals()
     gnt = active_grant(base)
     reason = blocked_reason(sig, waive_cpu=bool(gnt))
+    reading, limit = disk_reading(), disk_fail_percent()
+    full = disk_full_reason(reading, limit)
+    path, percent, _ = reading
     out(
-        f"slots dir: {base} ({describe(sig)}; admission: {reason or 'open'}"
+        f"slots dir: {base} ({describe(sig)}; disk {path} {percent}% used (fail at {limit}%)"
+        f"; admission: {('DISK FULL' if full else None) or reason or 'open'}"
         f"; {len(lanes())} lanes, at most {cpu_budget() // lane_limit()} xdist workers per lane"
         + (
             f"; BYPASS GRANT until {clean(gnt['expires_at'], 40)}: {clean(gnt['reason'], 120)}"
@@ -725,6 +820,14 @@ def main(argv: list[str] | None = None) -> int:
         die(
             EX_USAGE, "--status cannot be combined with --grant, --revoke, or a command"
         )
+    if not args.status and args.grant is None and not args.revoke and args.cmd:
+        if shutil.which(args.cmd[0]) is None:
+            die(127, f"command not found: {args.cmd[0]}")
+        # The disk guard comes first: before the lock dir is created (that write fails on a full disk) and before
+        # nested admission (an outer job may be what filled the disk).
+        full = disk_full_reason()
+        if full is not None:
+            die(EX_DISK_FULL, full)
     base = lock_dir(create=not args.status)
     if args.status:
         return status(base)
@@ -737,8 +840,6 @@ def main(argv: list[str] | None = None) -> int:
             EX_USAGE,
             "no command given; use: mise run gate:slot [--status] [--timeout N] [--label X] -- <cmd> [args...]",
         )
-    if shutil.which(args.cmd[0]) is None:
-        die(127, f"command not found: {args.cmd[0]}")
     held = nested_fd(base)
     if held is not None:
         exec_gate(args.cmd, *held)
@@ -805,6 +906,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(
             f"gate:slot: holding {lane} under a lead CPU pressure grant until {clean(gnt['expires_at'], 40)} ({clean(gnt['reason'], 120)})\n"
         )
+    # Re-checked once the lane is held: the disk may have filled while this gate waited.
+    full = disk_full_reason()
+    if full is not None:
+        os.close(fd)
+        die(EX_DISK_FULL, full)
     write_label(fd, label, args.cmd)
     try:
         high = fcntl.fcntl(

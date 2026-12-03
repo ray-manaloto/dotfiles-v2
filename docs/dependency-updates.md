@@ -131,11 +131,18 @@ that require owner review.
 - `rebaseWhen` is `conflicted`: Renovate rebases a branch only when it conflicts. The
   default (`auto`) force-pushed each Renovate PR about 15 times in 6 hours, and every
   push cancelled the in-flight CI run (`cancel-in-progress` in `ci.yml`).
-- `tailscale` is held on the dashboard while its release asset 404s on
-  `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
-  Before a bulk relock, the task also requires the exact stable GitHub release
-  and successful HEAD checks for both official `amd64` and `arm64` package
-  assets on `pkgs.tailscale.com`.
+- `tailscale` remains held on the dashboard while its stable release asset is
+  unavailable; `allowedVersions` keeps the `>= 1.104.4` floor. The container
+  pin is separately configured against Tailscale's `release-candidate` track
+  with explicit `http:tailscale` URLs. The dependency audit reads that track
+  only when the configured amd64 and arm64 URLs name the same channel and
+  pinned version. It matches archive links exactly and requires successful
+  availability checks for both architecture tarballs before reporting an
+  update. A transport failure or ambiguous channel is `unknown`; an older
+  channel version is not reported as an update. This avoids comparing a
+  release-candidate pin against stale stable-track results.
+  This does not change Renovate's stable-track hold policy; revisit that policy
+  separately if Renovate should manage the container's release-candidate pin.
 - `minimumReleaseAge` is `1 hour` (the preset, matching mise's global
   `minimum_release_age = "1h"`), and none for `ray-manaloto/**` and `jdx/**` packages
   (mise's per-tool `"0s"` overrides). `minimumReleaseAgeBehaviour` is
