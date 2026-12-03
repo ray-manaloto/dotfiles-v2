@@ -410,6 +410,18 @@ def test_zcode_reads_newest_daily_log_first(tmp_path: Path) -> None:
     assert quota.probe_zcode(home=home, now=NOW).available is True
 
 
+def test_quota_diagnostic_redacts_current_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("first", "second"):
+        home = tmp_path / name
+        monkeypatch.setenv("HOME", str(home))
+        assert (
+            quota.sanitize_diagnostic(f"failed at {home}/secret")
+            == "failed at ~/secret"
+        )
+
+
 def test_quota_stage1_edge_cases(tmp_path: Path) -> None:
     # Claude Code CLI surface exhaustion skips even without a model field.
     cli_surf = {
