@@ -4,8 +4,9 @@ Portable user-level agent conventions managed by `dotfiles-v2` across macOS
 hosts, Linux containers, and macOS VMs.
 
 - **Agent communication:** Claude to Claude uses `SendMessage` (target names
-  come from `ListAgents`; verify the peer is live first); the `hc send`
-  doorbell below is for `agy` tabs only. For `agy <-> agy`, send full structured payloads via
+  come from `ListAgents`; verify the peer is live first). For lead and shepherd
+  coordination, use `agent-send <tab-id> --file <path>` from dotfiles-v2.
+  For `agy <-> agy`, send full structured payloads via
   native `send_message` (include the sender `conversationId` and request explicit
   receipt confirmation), discover live peer tabs dynamically by matching
   `--conversation <uuid>` in `hc ls --json` / `hc get <id> --json` (never
