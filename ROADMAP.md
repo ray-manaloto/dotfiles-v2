@@ -339,3 +339,22 @@
     - (medium) The Linux fixture also runs the Bash-compatibility rewrite for
       associative arrays. It should run the native script on Linux and
       rewrite only on macOS's Bash 3.2. The native Linux replay passes 35/35.
+  - [ ] `project-containers-followups` (from `#462`, accepted by the lead):
+    - [ ] [#464](https://github.com/ray-manaloto/dotfiles-v2/issues/464)
+      `tasks/cpp/ready`: pass the build configuration to both
+      `cmake --build --config` and `ctest -C`, so multi-config generators find
+      the test binaries (OpenAI advisory `7378564300` F2).
+    - [ ] Document migrating a legacy-mount guest: back up the writable-layer
+      state, verify its identity under the project lock, and retire it while
+      keeping its named volumes (`docs/project-containers.md`; CodeRabbit
+      `4783917378`).
+    - [ ] `container:down`: when a volume-label check fails, print the volume
+      name and the expected project label (CodeRabbit `4783917383`).
+    - [ ] `container:up` help: say that confirming a backup cannot bypass the
+      persistent-mount migration check (CodeRabbit `4783917396`).
+    - [ ] `tests/test_container_up_preflight.py`: make the Docker stub require
+      the requested inspect ID, and assert that a stale caller neither removes
+      nor launches a guest (CodeRabbit `4783917423`).
+    - [ ] `tests/test_container_up_preflight.py`: assert that each recorded
+      preflight and launch uses the image for its own GPU flags (CodeRabbit
+      `4783917431`).
