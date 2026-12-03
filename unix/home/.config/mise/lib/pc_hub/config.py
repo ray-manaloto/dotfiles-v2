@@ -9,7 +9,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,7 @@ from dotfiles_py.generated.pc_hub_schema import (
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
+from mise_config_files import global_config
 
 LOGGER = get_logger("pc_hub")
 
@@ -1313,24 +1313,22 @@ def validate_pc_hub_repo(repo_root: Path) -> PcHubValidationOutcome:
     )
 
     # Ensure global [tools] never adds non-registry beszel, macmon, or OTel collectors.
-    global_cfg = repo_root / "unix" / "home" / ".config" / "mise" / "config.toml"
-    if global_cfg.is_file():
-        cfg_data = tomllib.loads(global_cfg.read_text(encoding="utf-8"))
-        tools_tbl = cfg_data.get("tools") if isinstance(cfg_data, dict) else None
-        if isinstance(tools_tbl, dict):
-            forbidden_tools = {
-                "beszel",
-                "beszel-agent",
-                "macmon",
-                "alloy",
-                "otelcol",
-                "grafana",
-            }
-            found = sorted(set(str(k) for k in tools_tbl) & forbidden_tools)
-            if found:
-                violations.append(
-                    f"unix/home/.config/mise/config.toml: forbidden tools in [tools]: {', '.join(found)}"
-                )
+    global_mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    tools_tbl = global_config(global_mise_dir).get("tools")
+    if isinstance(tools_tbl, dict):
+        forbidden_tools = {
+            "beszel",
+            "beszel-agent",
+            "macmon",
+            "alloy",
+            "otelcol",
+            "grafana",
+        }
+        found = sorted(tools_tbl.keys() & forbidden_tools)
+        if found:
+            violations.append(
+                f"unix/home/.config/mise: forbidden tools in [tools]: {', '.join(found)}"
+            )
 
     ts, ns = now_ns_pair()
     ok = not violations

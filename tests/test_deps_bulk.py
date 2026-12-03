@@ -2115,7 +2115,10 @@ def test_verification_gate_captures_and_sanitizes_filesystem_failure(
     assert str(tmp_path) not in bulk._failure_reason(root, error.value)
 
 
-def test_row_owned_paths_survives_malformed_trial_lock_and_registry(tmp_path):
+@pytest.mark.parametrize(
+    "fragment", [None, "unix/home/.config/mise/conf.d/runtime.toml"]
+)
+def test_row_owned_paths_survives_malformed_trial_lock_and_registry(tmp_path, fragment):
     config_dir = tmp_path / "unix/home/.config/mise"
     config_dir.mkdir(parents=True)
     (config_dir / "config.toml").write_text('[tools]\nexample = "1.0.0"\n')
@@ -2130,10 +2133,13 @@ def test_row_owned_paths_survives_malformed_trial_lock_and_registry(tmp_path):
             "name": "example",
             "source": "mise-tool",
             "owned_paths": ["unix/home/.config/mise/locks/example/new/file"],
+            "location": fragment,
         },
     )
 
-    assert "unix/home/.config/mise/config.toml" in owned
+    assert ("unix/home/.config/mise/config.toml" in owned) == (fragment is None)
+    if fragment:
+        assert fragment in owned
     assert "unix/home/.config/mise/locks/example/new/file" in owned
 
 

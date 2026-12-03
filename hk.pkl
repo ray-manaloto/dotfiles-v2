@@ -36,8 +36,10 @@ local const miseConfigGlobs =
     "mise.*.toml",
     "mise/**/mise.toml",
     "mise/**/mise.*.toml",
+    "mise/conf.d/*.toml",
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.*.toml",
+    "unix/home/.config/mise/conf.d/*.toml",
     "unix/home/.config/mise/conf.d/**/*.toml",
   )
 
@@ -169,9 +171,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
             "docker/ubuntu/cuda/mise.toml",
             "unix/home/.config/mise/config.toml",
             "unix/home/.config/mise/config.*.toml",
+            "unix/home/.config/mise/conf.d/*.toml",
             "unix/home/.config/mise/conf.d/**/*.toml",
             "mise/**/mise.toml",
             "mise/**/mise.*.toml",
+            "mise/conf.d/*.toml",
           )
         exclude = List()
       }
@@ -244,6 +248,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         ".mise.toml",
         ".mise.*.toml",
         "mise/**/mise*.toml",
+        "mise/conf.d/*.toml",
         ".tool-versions",
         "package.json",
         "mise.lock",
@@ -255,6 +260,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "unix/home/.config/mise/config*.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
         "unix/home/.config/mise/mise.lock",
         "unix/home/.config/mise/mise.*.lock",
         "unix/home/.config/mise/locks/**",
@@ -314,6 +321,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "unix/home/.config/mise/config*.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
+        "mise/conf.d/*.toml",
         "unix/home/.config/herdr-app/programs.json",
         "unix/home/.config/fnox/*.toml",
         "unix/home/.gemini/config/hooks.json",
@@ -424,6 +434,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "mise.toml",
+        "mise/conf.d/*.toml",
         "hk.pkl",
         "tasks/**",
         "docs/**",
@@ -488,6 +499,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/assets/codex/**",
         "unix/home/.config/mise/assets/claude/**",
         "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
         "unix/home/.config/mise/mise.lock",
         "unix/home/.codex/**",
         "unix/home/.claude/**",

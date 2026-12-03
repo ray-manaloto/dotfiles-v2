@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 from tasks_py_loader import load_module
 
+from mise_config_files import merged_config, project_config_paths
+
 
 def _load_task_module(name: str):
     return load_module(name)
@@ -180,6 +182,40 @@ def test_doctor_checks_no_project_tools_and_pre_cutover_gate(monkeypatch) -> Non
         strict_errs, _ = doc_mod.check_host_option_a(root, strict_host=True)
         assert any("host-mise-parity" in e for e in strict_errs)
         assert os.path.isdir(fake_home)
+
+
+@pytest.mark.parametrize(
+    ("fragment", "content", "expected"),
+    [
+        ("mise/conf.d/tools.toml", '[tools]\nruff = "0.17.6"\n', "[tools]"),
+        (
+            "mise/conf.d/aliases.toml",
+            '[tool_alias]\npython = "python@3.15"\n',
+            "[tool_alias]",
+        ),
+    ],
+)
+def test_no_project_tools_checks_mise_conf_d_fragments(
+    tmp_path: Path, fragment: str, content: str, expected: str
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    git_env = _clean_git_env()
+    subprocess.run(
+        ["git", "init", str(tmp_path)], env=git_env, check=True, capture_output=True
+    )
+    fragment_path = tmp_path / fragment
+    fragment_path.parent.mkdir(parents=True)
+    fragment_path.write_text(content, encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", fragment],
+        env=git_env,
+        check=True,
+        capture_output=True,
+    )
+
+    errors = doc_mod.check_no_project_tools(tmp_path)
+
+    assert any(fragment in error and expected in error for error in errors), errors
 
 
 def test_schema_contract_check_nested_composites_and_doctor_multi_lock_entries(
@@ -1639,7 +1675,6 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
     monkeypatch,
     tmp_path,
 ) -> None:
-    import tomllib
 
     repo_root, doc_mod = _load_doctor_checks()
 
@@ -1690,7 +1725,7 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         in env_doctor
     )
 
-    mise_toml = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+    mise_toml = merged_config(project_config_paths(repo_root))
     assert mise_toml["doctor"]["checks"]["herdr-roll"].get("depends") == "py-deps-fresh"
 
     monkeypatch.delenv("CI", raising=False)
@@ -2995,7 +3030,10 @@ def test_config_hygiene_rejects_global_flag_fetch_killers(
     ), errors
 
 
-def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("registry_available", [False, True])
+def test_config_hygiene_flag_fetch_edge_cases(
+    tmp_path, monkeypatch, registry_available
+) -> None:
     """`= false` unsets (allowed); FEATURE_FLAGS, Dockerfile ENV and unparsable fragments are reported."""
     doc_mod = _load_task_module("doctor_checks")
     mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
@@ -3016,6 +3054,8 @@ def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
         "_load_mise_registry_map",
         lambda: (_ for _ in ()).throw(OSError("no mise")),
     )
+    if registry_available:
+        monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
     errors = doc_mod.check_config_hygiene(tmp_path)
     assert not any("DO_NOT_TRACK" in e for e in errors), errors
     assert any("CLAUDE_CODE_DISABLE_FEATURE_FLAGS" in e for e in errors), errors
@@ -3025,7 +3065,9 @@ def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
     assert any(
         "docker/ubuntu/Dockerfile" in e and "DISABLE_TELEMETRY" in e for e in errors
     ), errors
-    assert any("failed to load `mise registry`" in e for e in errors), errors
+    assert any("failed to load `mise registry`" in e for e in errors) == (
+        not registry_available
+    )
     assert any(
         "docker/ubuntu/Dockerfile" in e and "DISABLE_GROWTHBOOK" in e for e in errors
     ), errors
@@ -3137,12 +3179,10 @@ def test_config_hygiene_venv_guard_tolerates_odd_tables(tmp_path, monkeypatch) -
 
 def test_no_repo_skills_allows_claude_runtime_state(tmp_path) -> None:
     """/ship watch timers create .claude/scheduled_tasks.lock; only skill dirs may fail the check."""
-    import tomllib
-
     root = Path(__file__).resolve().parents[1]
-    cmd = tomllib.loads((root / "mise.toml").read_text(encoding="utf-8"))["doctor"][
-        "checks"
-    ]["no-repo-skills"]["run"]
+    cmd = merged_config(project_config_paths(root))["doctor"]["checks"][
+        "no-repo-skills"
+    ]["run"]
 
     def run() -> int:
         return subprocess.run(["bash", "-c", cmd], cwd=tmp_path, check=False).returncode

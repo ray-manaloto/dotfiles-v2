@@ -405,10 +405,13 @@ description = "Global mise config blocks non-native AI harnesses and mise instal
 timeout = "60s"
 run = '''
 python3 - <<'PY'
-import tomllib
+import sys
 from pathlib import Path
+sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
+from mise_config_files import global_config
 
-cfg = tomllib.loads(Path("unix/home/.config/mise/config.toml").read_text(encoding="utf-8"))
+mise_dir = Path("unix/home/.config/mise")
+cfg = global_config(mise_dir)
 tools = set(cfg.get("tools", {}))
 settings = cfg.get("settings", {})
 required = {"claude", "codex", "agy", "opencode", "mise"}
@@ -432,14 +435,16 @@ import json
 import os
 import shutil
 import subprocess
-import tomllib
+import sys
 from pathlib import Path
+sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
+from mise_config_files import global_config
 
 json.loads(Path("unix/home/.zcode/cli/setting.json").read_text(encoding="utf-8"))
-cfg = tomllib.loads(Path("unix/home/.config/mise/config.toml").read_text(encoding="utf-8"))
+cfg = global_config(Path("unix/home/.config/mise"))
 dotfiles = cfg.get("dotfiles", {})
 for key in ("~/.zcode/cli/setting.json", "~/.zcode/AGENTS.md"):
-    assert key in dotfiles, f"Missing {key} in unix/home/.config/mise/config.toml [dotfiles]"
+    assert key in dotfiles, f"Missing {key} in unix/home/.config/mise global [dotfiles] declarations"
 if shutil.which("zcode"):
     env = dict(os.environ)
     env["ZCODE_CLI_SETTINGS_FILE"] = str(Path("unix/home/.zcode/cli/setting.json").resolve())
@@ -455,7 +460,7 @@ if shutil.which("zcode"):
     assert zcfg.get("diagnostics") == [], zcfg
 PY
 '''
-hint = "Keep unix/home/.zcode/cli/setting.json valid, registered in [dotfiles] with ~/.zcode/AGENTS.md, and passing zcode doctor --json. Details: `mise run doctor:explain zcode-config`."
+hint = "Keep unix/home/.zcode/cli/setting.json valid, registered in global [dotfiles] declarations with ~/.zcode/AGENTS.md, and passing zcode doctor --json. Details: `mise run doctor:explain zcode-config`."
 
 [doctor.checks.agy-code-review-guard]
 description = "Antigravity code-review PreToolUse guard hook, always-on protocol rule, and hooks.json registration are valid"
@@ -501,27 +506,29 @@ test ! -e unix/home/.codex/mcp-jdx.toml
 test ! -e unix/home/.config/mise/assets/gemini/mcp-jdx.json
 node --check unix/home/.config/mise/assets/board/server.mjs
 python3 - <<'PY'
+import sys
 import tomllib
 from pathlib import Path
+sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
+from mise_config_files import global_config, global_config_paths
 
 mise_dir = Path("unix/home/.config/mise")
-cfg = tomllib.loads((mise_dir / "config.toml").read_text(encoding="utf-8"))
+cfg = global_config(mise_dir)
 tools = set(cfg.get("tools", {}))
 for tool in ("aube", "communique", "fnox", "hk", "npm:@vercel/board", "packslip:grafana/flint", "pitchfork", "usage"):
-    assert tool in tools, f"Missing {tool} in unix/home/.config/mise/config.toml [tools]"
+    assert tool in tools, f"Missing {tool} in global mise [tools] declarations"
 
 all_dotfiles: dict[str, object] = {}
 all_groups: list[dict[str, object]] = []
-for cfg_path in sorted(mise_dir.glob("config*.toml")):
-    cdata = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-    df = cdata.get("dotfiles")
-    if isinstance(df, dict):
-        all_dotfiles.update(df)
-    dg = cdata.get("dotfile_groups")
-    if isinstance(dg, dict):
-        for grp in dg.values():
-            if isinstance(grp, dict):
-                all_groups.append(grp)
+for cfg_path in global_config_paths(mise_dir, environments=True):
+    with cfg_path.open("rb") as stream:
+        cdata = tomllib.load(stream)
+    dotfiles = cdata.get("dotfiles")
+    if isinstance(dotfiles, dict):
+        all_dotfiles.update(dotfiles)
+    groups = cdata.get("dotfile_groups")
+    if isinstance(groups, dict):
+        all_groups.extend(grp for grp in groups.values() if isinstance(grp, dict))
 
 skills_task_txt = (mise_dir / "tasks" / "bootstrap" / "skills").read_text(encoding="utf-8")
 
@@ -559,7 +566,7 @@ for key in (
     "~/.claude/skills/vercel-board",
     "~/.agents/AGENTS.md",
 ):
-    assert has_target(key), f"Missing {key} across unix/home/.config/mise/config*.toml [dotfiles]/[dotfile_groups] and bootstrap:skills"
+    assert has_target(key), f"Missing {key} across global mise [dotfiles]/[dotfile_groups] declarations and bootstrap:skills"
 assert "~/.gemini/config/skills" not in all_dotfiles, "Retired ~/.gemini/config/skills mirror must not be declared in [dotfiles]"
 deps = set(cfg.get("tasks", {}).get("bootstrap", {}).get("depends", []))
 assert "bootstrap:skills" in deps, f"bootstrap:skills missing from [tasks.bootstrap].depends: {deps}"

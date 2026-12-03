@@ -33,6 +33,7 @@ from dotfiles_py.generated.deps_audit_schema import (
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
+from mise_config_files import global_config, global_config_paths
 
 logger = get_logger("deps_audit")
 
@@ -430,6 +431,8 @@ def _load_locked_entries(
 
 
 def _lock_name_for_config(config_relpath: str) -> str:
+    if "conf.d" in Path(config_relpath).parts:
+        return "mise.lock"
     config_name = Path(config_relpath).name
     suffix = config_name.removeprefix("config").removesuffix(".toml").lstrip(".")
     return f"mise.{suffix}.lock" if suffix else "mise.lock"
@@ -529,7 +532,11 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         tuple[str, str, str, list[str], str, bool, dict[str, str], str | None]
     ] = []
     tailscale_channels: dict[str, str | None] = {}
-    for cfg_path in sorted(mise_dir.glob("config*.toml")):
+    try:
+        shared_tool_aliases = global_config(mise_dir).get("tool_alias")
+    except OSError, tomllib.TOMLDecodeError:
+        shared_tool_aliases = {}
+    for cfg_path in global_config_paths(mise_dir, environments=True):
         rel = cfg_path.relative_to(repo_root).as_posix()
         try:
             data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
@@ -543,7 +550,14 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                 # avoid an alias/lock-key mismatch. Keep the stable user-facing
                 # identity while looking up its backend-specific pin.
                 key = "tailscale" if resolver_key == "http:tailscale" else resolver_key
-                tool_aliases = data.get("tool_alias")
+                tool_aliases = (
+                    dict(shared_tool_aliases)
+                    if isinstance(shared_tool_aliases, dict)
+                    else {}
+                )
+                local_tool_aliases = data.get("tool_alias")
+                if isinstance(local_tool_aliases, dict):
+                    tool_aliases.update(local_tool_aliases)
                 configured_backend = (
                     str(tool_aliases.get(resolver_key) or resolver_key)
                     if isinstance(tool_aliases, dict)
@@ -1047,17 +1061,16 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         all_hk = sorted({v for pair in hk_matches for v in pair})
         cur_hk = all_hk[0]
         cfg_hk: str | None = None
-        global_toml = repo_root / "unix" / "home" / ".config" / "mise" / "config.toml"
-        if global_toml.is_file():
-            try:
-                cdata = tomllib.loads(global_toml.read_text(encoding="utf-8"))
-                hk_spec = (cdata.get("tools") or {}).get("hk")
-                if isinstance(hk_spec, dict):
-                    cfg_hk = str(hk_spec.get("version") or "")
-                elif isinstance(hk_spec, str):
-                    cfg_hk = hk_spec
-            except OSError, tomllib.TOMLDecodeError:
-                pass
+        global_mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+        try:
+            cdata = global_config(global_mise_dir)
+            hk_spec = (cdata.get("tools") or {}).get("hk")
+            if isinstance(hk_spec, dict):
+                cfg_hk = str(hk_spec.get("version") or "")
+            elif isinstance(hk_spec, str):
+                cfg_hk = hk_spec
+        except OSError, tomllib.TOMLDecodeError:
+            pass
         lat_tag, rel_url = (None, "https://github.com/jdx/hk/releases")
         if not offline:
             lat_tag, rel_url = _gh_latest_tag("jdx/hk")
@@ -1066,7 +1079,7 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         if len(all_hk) > 1:
             skew_notes.append(f"hk.pkl mixed versions: {', '.join(all_hk)}")
         if cfg_hk and cfg_hk != cur_hk:
-            skew_notes.append(f"hk.pkl={cur_hk} != config.toml hk={cfg_hk}")
+            skew_notes.append(f"hk.pkl={cur_hk} != global mise config hk={cfg_hk}")
         skew_note = "; ".join(skew_notes) if skew_notes else None
         if skew_note or (lat_hk and lat_hk != cur_hk):
             st_hk = DepsAuditStatus.OUTDATED

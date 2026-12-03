@@ -26,6 +26,111 @@ def _fixture_root(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def test_global_fragment_locations_and_config_precedence(tmp_path: Path) -> None:
+    config_dir = tmp_path / "mise"
+    (config_dir / "conf.d" / "10-runtime").mkdir(parents=True)
+    (config_dir / "conf.d" / "20-overrides").mkdir(parents=True)
+    paths = {
+        Path("conf.d/10-runtime/mise.toml"): b'[tools]\npython = "3.14"\n',
+        Path("conf.d/20-overrides/mise.toml"): b'[tools]\nruff = "0.14"\n',
+        Path("config.toml"): b'[tools]\npython = "3.15"\n',
+        Path("config.pc.toml"): b'[tools]\npython = "3.13"\n',
+    }
+    for relative, content in paths.items():
+        destination = config_dir / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content)
+
+    assert deps_bulk_mise._effective_config_path(config_dir, "", "python") == (
+        config_dir / "config.toml"
+    )
+    assert deps_bulk_mise._effective_config_path(config_dir, "pc", "python") == (
+        config_dir / "config.pc.toml"
+    )
+    assert deps_bulk_mise._config_relative_for_row(
+        {
+            "location": str(
+                deps_bulk_mise.CONFIG_RELATIVE / "conf.d/10-runtime/mise.toml"
+            )
+        }
+    ) == Path("conf.d/10-runtime/mise.toml")
+    assert deps_bulk_mise._managed_config_files(config_dir).keys() >= paths.keys()
+
+
+def test_lock_config_resolution_respects_fragment_and_environment_owner() -> None:
+    files = {
+        Path("conf.d/10-runtime/mise.toml"): b'[tools]\npython = "3.14"\n',
+        Path("config.toml"): b'[tools]\nruff = "0.14"\n',
+        Path("config.pc.toml"): b'[tools]\npython = "3.15"\n',
+    }
+
+    assert deps_bulk_mise._config_for_lock(Path("mise.lock"), files, "python") == Path(
+        "conf.d/10-runtime/mise.toml"
+    )
+    assert deps_bulk_mise._config_for_lock(
+        Path("mise.pc.lock"), files, "python"
+    ) == Path("config.pc.toml")
+
+
+def test_discover_apply_and_relock_update_global_fragment_owner(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
+    fragment = config_dir / "conf.d" / "10-runtime" / "mise.toml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text('[tools]\npython = "3.14.0"\n')
+    (config_dir / "config.toml").write_text("[settings]\nauto_install = false\n")
+    fake = _fake_mise(tmp_path)
+    rows = deps_bulk_mise.discover(root, str(fake))
+    row = next(
+        row
+        for row in rows
+        if row.get("name") == "python" and row.get("candidate_kind") == "bump"
+    )
+    assert row["location"].endswith("conf.d/10-runtime/mise.toml")
+    row["status"] = "selected"
+
+    deps_bulk_mise.apply(root, row, str(fake))
+    deps_bulk_mise.relock(root, [row], str(fake))
+
+    assert 'python = "3.15.0"' in fragment.read_text()
+    assert "python" not in (config_dir / "config.toml").read_text()
+    lock_entry = tomllib.loads((config_dir / "mise.lock").read_text())["tools"][
+        "python"
+    ]
+    if isinstance(lock_entry, list):
+        lock_entry = lock_entry[0]
+    assert lock_entry["version"] == "3.15.0"
+
+
+def test_global_config_path_guard_rejects_hidden_and_linked_fragments(
+    tmp_path: Path,
+) -> None:
+    config_dir = tmp_path / "mise"
+    (config_dir / "conf.d").mkdir(parents=True)
+    assert not deps_bulk_mise._is_global_config_relative(Path("conf.d/.hidden.toml"))
+    assert not deps_bulk_mise._is_global_config_relative(
+        Path("conf.d/.hidden/mise.toml")
+    )
+
+    (config_dir / "conf.d" / "topic").symlink_to(tmp_path / "missing-topic")
+    with pytest.raises(ValueError, match=r"conf.d entry must not be a symlink"):
+        deps_bulk_mise._managed_config_files(config_dir)
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    fragment = Path("conf.d/topic/mise.toml")
+    with pytest.raises(ValueError, match=r"conf.d entry must not be a symlink"):
+        deps_bulk_mise._publish_lock_changes(
+            config_dir,
+            scratch,
+            {fragment: b'[tools]\npython = "3.13"\n'},
+            {fragment: b'[tools]\npython = "3.14"\n'},
+            {"python": "3.14"},
+        )
+
+
 def _write_pypi_sidecar(config: Path, relative: str, payload: str) -> str:
     directory = config / relative
     directory.mkdir(parents=True)
@@ -53,7 +158,7 @@ def _write_pypi_sidecar(config: Path, relative: str, payload: str) -> str:
 def _fake_mise(tmp_path: Path) -> Path:
     executable = tmp_path / "mise-fake"
     executable.write_text(
-        "#!/usr/bin/env python3\n"
+        f"#!{sys.executable}\n"
         "import json, os, pathlib, sys\n"
         "if sys.argv[1] == 'outdated':\n"
         "    pathlib.Path(__file__ + '.capture').write_text(json.dumps({'home': os.environ['HOME'], 'data': os.environ['MISE_DATA_DIR'], 'system_config': os.environ['MISE_SYSTEM_CONFIG_DIR'], 'auto_install': os.environ['MISE_AUTO_INSTALL'], 'https_proxy_present': bool(os.environ.get('HTTPS_PROXY')), 'ca_present': bool(os.environ.get('NODE_EXTRA_CA_CERTS')), 'ssh_agent_present': bool(os.environ.get('SSH_AUTH_SOCK')), 'global_config_present': bool(os.environ.get('GIT_CONFIG_GLOBAL'))}))\n"
@@ -78,7 +183,7 @@ def _fake_mise(tmp_path: Path) -> Path:
         "elif sys.argv[1] == 'lock':\n"
         "    import re\n"
         "    tool, version = sys.argv[-1].rsplit('@', 1)\n"
-        "    resolved = {'latest': '3.14.2', '3.14': '3.14.2', '3': '3.14.2', '3.15': '3.15.0'}.get(version, version)\n"
+        "    resolved = {'latest': '3.14.2', '3.14': '3.14.2', '3.14.0': '3.14.2', '3': '3.14.2', '3.15': '3.15.0'}.get(version, version)\n"
         "    tool = tool.removeprefix('pypi:')\n"
         "    lock_name = 'mise.' + os.environ['MISE_ENV'] + '.lock' if os.environ.get('MISE_ENV') else 'mise.lock'\n"
         "    prior = pathlib.Path.cwd() / lock_name\n"

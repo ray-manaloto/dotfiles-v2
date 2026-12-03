@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from mise_config_files import global_config
+
 REPO = Path(__file__).resolve().parents[1]
 PROBE = REPO / "tasks" / "cpp" / "reflection"
 TOOL = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
@@ -245,10 +247,7 @@ def test_reflection_rejects_disagreeing_pins(tmp_path: Path) -> None:
 
 def test_repo_pins_agree_across_config_files() -> None:
     mise_dir = REPO / "unix" / "home" / ".config" / "mise"
-    pins = {
-        name: tomllib.loads((mise_dir / name).read_text(encoding="utf-8"))["tools"][
-            TOOL
-        ]["version"]
-        for name in ("config.toml", "config.container.toml")
-    }
-    assert set(pins.values()) == {PIN}, pins
+    with (mise_dir / "config.container.toml").open("rb") as stream:
+        container = tomllib.load(stream)
+    assert global_config(mise_dir)["tools"][TOOL]["version"] == PIN
+    assert container["tools"][TOOL]["version"] == PIN

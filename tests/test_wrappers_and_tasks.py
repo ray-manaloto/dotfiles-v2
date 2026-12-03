@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from mise_config_files import global_config, merged_config, project_config_paths
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TASKS_DIR = REPO_ROOT / "tasks"
 MISE_TASKS_DIR = REPO_ROOT / "unix" / "home" / ".config" / "mise" / "tasks"
@@ -946,14 +948,8 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     root_zcode_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert any("stale ~/.zcode/skills root symlink" in e for e in root_zcode_errs)
 
-    # Git config [hook] blocks in unix/home/.config/mise/config.toml must parse cleanly without `;` comment truncation.
-    import tomllib
-
-    mise_cfg = tomllib.loads(
-        (REPO_ROOT / "unix" / "home" / ".config" / "mise" / "config.toml").read_text(
-            encoding="utf-8"
-        )
-    )
+    # Git config [hook] blocks must parse cleanly without `;` comment truncation.
+    mise_cfg = global_config(REPO_ROOT / "unix" / "home" / ".config" / "mise")
     gc = tmp_path / "gitconfig"
     gc.write_text(
         mise_cfg["dotfiles"]["~/.gitconfig/gh-doctor"]["block"]
@@ -1005,12 +1001,8 @@ SCOPE_AWARE_DOCTOR_CHECKS = (
 
 def test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it() -> None:
     """Pushes must depend on the branch, not on live-host drift (owner decision 2026-11-25)."""
-    import tomllib
-
     repo = REPO_ROOT
-    checks = tomllib.loads((repo / "mise.toml").read_text(encoding="utf-8"))["doctor"][
-        "checks"
-    ]
+    checks = merged_config(project_config_paths(repo))["doctor"]["checks"]
     gate = "sh tasks/py/host_check.sh "
     for name in WRAPPED_HOST_DOCTOR_CHECKS:
         assert checks[name]["run"].startswith(gate), name
@@ -1021,7 +1013,7 @@ def test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it() -> None:
             "python3 -I -B tasks/py/doctor_checks.py "
         ), name
     gc = repo / "unix/home/.config/mise/config.toml"
-    cfg = tomllib.loads(gc.read_text(encoding="utf-8"))
+    cfg = global_config(gc.parent)
     block = cfg["dotfiles"]["~/.gitconfig/gh-doctor"]["block"]
     pre_push = subprocess.run(
         ["git", "config", "--file", "-", "--get", "hook.gh-doctor-pre-push.command"],

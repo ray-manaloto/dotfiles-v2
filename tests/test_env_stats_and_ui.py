@@ -26,6 +26,7 @@ from dotfiles_py.generated import (
     EnvTargetState,
 )
 from env_stats.collector import collect_env_stats
+from mise_config_files import global_config
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TASKS_DIR = REPO_ROOT / "tasks"
@@ -41,10 +42,8 @@ def _make_stub(directory: Path, name: str, body: str) -> Path:
 
 
 def test_bottom_locked_and_env_top_targets(tmp_path: Path) -> None:
-    cfg_txt = (
-        REPO_ROOT / "unix" / "home" / ".config" / "mise" / "config.toml"
-    ).read_text(encoding="utf-8")
-    cfg = tomllib.loads(cfg_txt)
+    cfg_dir = REPO_ROOT / "unix" / "home" / ".config" / "mise"
+    cfg = global_config(cfg_dir)
     tools = cfg["tools"]
     assert tools.get("bottom") == "0.15.0"
     for forbidden in ("btop", "beszel", "macmon", "alloy", "otelcol"):

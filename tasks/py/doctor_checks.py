@@ -8,6 +8,7 @@ import difflib
 import fnmatch
 import hashlib
 import http.client
+import importlib
 import json
 import os
 import platform
@@ -27,7 +28,19 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
 from pathlib import Path
 from pprint import pformat
+from types import ModuleType
 from typing import Any
+
+
+def _mise_config_files() -> ModuleType:
+    """Load managed config readers only for checks that inspect mise config files."""
+    lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+    sys.path.insert(0, str(lib_dir))
+    try:
+        return importlib.import_module("mise_config_files")
+    finally:
+        sys.path.remove(str(lib_dir))
+
 
 FORBIDDEN_PROJECT_RUNTIME_DEPS = frozenset(
     {
@@ -129,6 +142,7 @@ def check_no_project_tools(repo_root: Path) -> list[str]:
         ".mise.toml",
         ".mise.*.toml",
         "mise/**/mise*.toml",
+        "mise/conf.d/*.toml",
     )
     for path in mise_tomls:
         if not path.is_file():
@@ -220,7 +234,9 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
     lock_path = repo_root / "unix" / "home" / ".config" / "mise" / "mise.lock"
     locks_dir = repo_root / "unix" / "home" / ".config" / "mise" / "locks"
 
-    cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    if not cfg_path.is_file():
+        return ["mise.lock missing required unix/home/.config/mise/config.toml"]
+    cfg = _mise_config_files().global_config(cfg_path.parent)
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     platforms = [str(p) for p in cfg.get("settings", {}).get("lockfile_platforms", [])]
     tools_cfg = cfg.get("tools", {})
@@ -681,6 +697,11 @@ def check_host_option_a(
         )
 
     errors: list[str] = []
+    mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    if not (mise_dir / "config.toml").is_file():
+        return [
+            "host-mise-parity: missing required unix/home/.config/mise/config.toml"
+        ], ""
     expected_mise = (
         _main_checkout_root(repo_root) / "unix" / "home" / ".config" / "mise"
     ).resolve(strict=False)
@@ -689,11 +710,7 @@ def check_host_option_a(
             f"host-mise-parity: ~/.config/mise must be an existing symlink to {expected_mise} (got {resolved_mise})"
         )
 
-    cfg = tomllib.loads(
-        (repo_root / "unix" / "home" / ".config" / "mise" / "config.toml").read_text(
-            encoding="utf-8"
-        )
-    )
+    cfg = _mise_config_files().global_config(mise_dir)
     cur_os = _current_mise_os()
     try:
         ls_raw = subprocess.check_output(
@@ -1104,6 +1121,7 @@ def _collect_host_tools_and_wrappers(
         if isinstance(data.get("tools"), dict):
             used_tools.update(str(k) for k in data["tools"])
 
+    # Pruning conservatively protects declarations even in inactive fragments.
     for cfg_path in sorted(mise_dir.glob("config*.toml")):
         _collect(cfg_path, collect_wrappers=True)
     conf_d = mise_dir / "conf.d"
@@ -2481,7 +2499,11 @@ def _shell_startup_flag_names(line: str) -> set[str]:
     return names
 
 
-def _check_flag_fetch_env(repo_root: Path, mise_dir: Path) -> list[str]:
+def _check_flag_fetch_env(
+    repo_root: Path,
+    mise_dir: Path,
+    malformed_configs: set[Path] | None = None,
+) -> list[str]:
     """Reject global [env] / Dockerfile ENV entries that turn off Claude Code feature-flag fetching."""
     errors: list[str] = []
     msg = (
@@ -2490,23 +2512,26 @@ def _check_flag_fetch_env(repo_root: Path, mise_dir: Path) -> list[str]:
     )
     # Global env files: user config*.toml, conf.d/<topic>/mise.toml fragments, and repo-root/doctor mise configs.
     env_files = {
-        *mise_dir.glob("config*.toml"),
+        *_mise_config_files().global_config_paths(mise_dir, environments=True),
         *mise_dir.glob("conf.d/**/mise.toml"),
         *mise_dir.glob("conf.d/*.toml"),
         *repo_root.glob("mise.toml"),
         *repo_root.glob("mise.*.toml"),
         *repo_root.glob(".mise.toml"),
         *repo_root.glob(".mise.*.toml"),
+        *_mise_config_files().project_config_paths(repo_root),
         *repo_root.glob("mise/doctor/mise.toml"),
     }
     for env_file in sorted(f for f in env_files if f.is_file()):
         rel = env_file.relative_to(repo_root).as_posix()
         try:
             cfg = tomllib.loads(env_file.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             errors.append(
                 f"config-hygiene: {rel}: cannot parse for [env] flag-fetch check: {exc}"
             )
+            if malformed_configs is not None:
+                malformed_configs.add(env_file)
             continue
         env_tbl = cfg.get("env")
         settings = cfg.get("settings")
@@ -2604,7 +2629,8 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     if not main_cfg_path.is_file():
         return ["config-hygiene: missing unix/home/.config/mise/config.toml"]
 
-    errors.extend(_check_flag_fetch_env(repo_root, mise_dir))
+    malformed_configs: set[Path] = set()
+    errors.extend(_check_flag_fetch_env(repo_root, mise_dir, malformed_configs))
 
     try:
         raw_reg_map = _load_mise_registry_map()
@@ -2612,13 +2638,21 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
         return [*errors, f"config-hygiene: failed to load `mise registry`: {exc}"]
 
     reg_map, short_to_backends = _normalize_registry_entries(raw_reg_map)
-
     # 1, 2, 3, 4 & 6. Registry canonical short names, hyphenated npm prerelease, wrapper checks, and dotfiles paths across config*.toml.
     # Short-name rule: a backend-qualified key is an error only when `mise registry` already maps it to a
     # short name (so upstream can switch backends). Tools absent from the registry keep an explicit backend.
-    for cfg_file in sorted(mise_dir.glob("config*.toml")):
-        cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+    for cfg_file in _mise_config_files().global_config_paths(
+        mise_dir, environments=True
+    ):
+        if cfg_file in malformed_configs:
+            continue
         rel = cfg_file.relative_to(repo_root).as_posix()
+        try:
+            cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"config-hygiene: {rel}: cannot parse mise config: {exc}")
+            malformed_configs.add(cfg_file)
+            continue
         # Trust is set once per root and inherited by every worktree (docs/harness-trust.md).
         # Paranoid mode approves files one by one, and since mise 2026.11.15 it refuses any
         # config reached through the ~/.config/mise link, so it must stay off.
@@ -2681,7 +2715,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
                         f"config-hygiene: {rel} [dotfiles].{target_key!r} has raw parent traversal `..` in source={src!r}"
                     )
 
-    errors.extend(_check_dotfiles_parity(repo_root, mise_dir))
+    errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (
@@ -2771,8 +2805,13 @@ _P2996_SWIG_RELEASE = re.compile(
 def check_p2996_host_tools(repo_root: Path) -> list[str]:
     """Require a macOS-scoped SWIG release compatible with the p2996 LLDB build."""
     rel = "unix/home/.config/mise/config.toml"
+    mise_dir = repo_root / "unix/home/.config/mise"
     try:
-        data = tomllib.loads((repo_root / rel).read_text(encoding="utf-8"))
+        if not (mise_dir / "config.toml").is_file():
+            return [
+                f"p2996-host-tools: {rel}: unreadable (missing required config.toml)"
+            ]
+        data = _mise_config_files().global_config(mise_dir)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return [f"p2996-host-tools: {rel}: unreadable ({exc})"]
     tools = data.get("tools")
@@ -2931,7 +2970,9 @@ def _is_group_excluded(rel_in_group: str, excludes: list[str]) -> bool:
     return False
 
 
-def _check_dotfiles_parity(repo_root: Path, mise_dir: Path) -> list[str]:
+def _check_dotfiles_parity(
+    repo_root: Path, mise_dir: Path, malformed_configs: set[Path]
+) -> list[str]:
     """Verify [dotfiles] and [dotfile_groups] stay bidirectionally aligned with unix/home/."""
     home_root = repo_root / "unix" / "home"
     if not home_root.is_dir():
@@ -2942,8 +2983,17 @@ def _check_dotfiles_parity(repo_root: Path, mise_dir: Path) -> list[str]:
     groups: list[tuple[str, str, list[str], dict[str, Any]]] = []
     has_real_dotfiles_tree = (home_root / ".zshenv").is_file()
 
-    for cfg_file in sorted(mise_dir.glob("config*.toml")):
-        cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+    for cfg_file in _mise_config_files().global_config_paths(
+        mise_dir, environments=True
+    ):
+        if cfg_file in malformed_configs:
+            continue
+        try:
+            cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            rel_cfg = cfg_file.relative_to(repo_root).as_posix()
+            errors.append(f"config-hygiene: {rel_cfg}: cannot parse mise config: {exc}")
+            continue
         rel_cfg = cfg_file.relative_to(repo_root).as_posix()
         dotfiles = cfg_data.get("dotfiles")
         if isinstance(dotfiles, dict):
@@ -2969,7 +3019,7 @@ def _check_dotfiles_parity(repo_root: Path, mise_dir: Path) -> list[str]:
                     elif (
                         has_real_dotfiles_tree
                         and ".." not in Path(src).parts
-                        and not (mise_dir / src).exists()
+                        and not (cfg_file.parent / src).exists()
                     ):
                         errors.append(
                             f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r} missing source {src!r}"
@@ -3179,7 +3229,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     assets = repo_root / "unix/home/.config/mise/assets/codex"
     try:
         mise_dir = assets.parents[1]
-        dotfiles = tomllib.loads((mise_dir / "config.toml").read_text())["dotfiles"]
+        dotfiles = _mise_config_files().global_config(mise_dir)["dotfiles"]
         for target, source in (
             ("egm-deep.config.toml", "profiles/egm-deep.config.toml"),
             ("egm-deep", "egm-deep"),
@@ -4594,11 +4644,10 @@ GATE_BASELINE_REGEN_CMD = "python3 -I -B tasks/py/doctor_checks.py gate-baseline
 def _pinned_hk_version(repo_root: Path) -> str | None:
     """`[tools].hk` version pinned in the managed global mise config, or None when unreadable."""
     try:
-        cfg = tomllib.loads(
-            (
-                repo_root / "unix" / "home" / ".config" / "mise" / "config.toml"
-            ).read_text(encoding="utf-8")
-        )
+        mise_dir = repo_root / "unix/home/.config/mise"
+        if not (mise_dir / "config.toml").is_file():
+            return None
+        cfg = _mise_config_files().global_config(mise_dir)
     except (OSError, tomllib.TOMLDecodeError):  # fmt: skip
         return None
     tool = cfg.get("tools", {}).get("hk")
@@ -4853,10 +4902,9 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
         for rule in SHIP_PACK_RULES
         if pack_text and f"name: {rule}" not in pack_text
     )
-    cfg = (repo_root / "unix" / "home" / ".config" / "mise" / "config.toml").read_text(
-        encoding="utf-8"
-    )
-    if '"~/.config/dcg/packs/ship-protocol.yaml"' not in cfg:
+    mise_dir = repo_root / "unix/home/.config/mise"
+    cfg = _mise_config_files().global_config(mise_dir)
+    if "~/.config/dcg/packs/ship-protocol.yaml" not in cfg.get("dotfiles", {}):
         errors.append(
             "ship-protocol: [dotfiles] does not link ~/.config/dcg/packs/ship-protocol.yaml"
         )
@@ -6561,9 +6609,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
     """Service kinds declared in the managed mise configs and pitchfork config, with where."""
     mise_dir = repo_root / "unix/home/.config/mise"
     found: dict[str, list[str]] = {}
-    paths = sorted(mise_dir.glob("config*.toml")) + sorted(
-        mise_dir.glob("conf.d/*/mise.toml")
-    )
+    paths = _mise_config_files().global_config_paths(mise_dir, environments=True)
     for path in paths:
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -7360,6 +7406,17 @@ def _report(label: str, errors: list[str], ok_msg: str) -> int:
     return 0
 
 
+ADVISORY_CHECKS = {
+    "reviewer-plugins-auth": check_reviewer_plugins_auth,
+    "main-checkout-plan-pin": check_main_checkout_plan_pin,
+    "apt-snapshot-age": check_apt_snapshot_age,
+    "native-status-coverage": check_native_status_coverage,
+    "landed-plan-open-phases": check_landed_plan_open_phases,
+    "host-dns": check_host_dns,
+    "stale-workaround": check_stale_workaround,
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fast deterministic dotfiles-v2 gates")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -7373,13 +7430,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mise-doctor-clean")
     sub.add_parser("host-hygiene")
     sub.add_parser("reviewer-plugins")
-    sub.add_parser("reviewer-plugins-auth")
-    sub.add_parser("main-checkout-plan-pin")
-    sub.add_parser("apt-snapshot-age")
-    sub.add_parser("native-status-coverage")
-    sub.add_parser("landed-plan-open-phases")
-    sub.add_parser("host-dns")
-    sub.add_parser("stale-workaround")
+    for name in ADVISORY_CHECKS:
+        sub.add_parser(name)
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
@@ -7429,9 +7481,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
     sub.add_parser("plugin-load-health")
+    sub.add_parser("list-advisories")
 
     args = parser.parse_args(argv)
     repo_root = Path.cwd().resolve()
+
+    if args.cmd == "list-advisories":
+        sys.stdout.write("".join(f"{name}\n" for name in ADVISORY_CHECKS))
+        return 0
 
     if args.cmd == "no-project-tools":
         return _report(
@@ -7607,25 +7664,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)
-    if args.cmd in (
-        "reviewer-plugins-auth",
-        "main-checkout-plan-pin",
-        "apt-snapshot-age",
-        "native-status-coverage",
-        "landed-plan-open-phases",
-        "host-dns",
-        "stale-workaround",
-    ):
+    if args.cmd in ADVISORY_CHECKS:
         # Warn-only (like roadmap-drift): exit 0 so a host-auth or stale-pin note never fails doctor.
-        warn_check = {
-            "reviewer-plugins-auth": check_reviewer_plugins_auth,
-            "main-checkout-plan-pin": check_main_checkout_plan_pin,
-            "apt-snapshot-age": check_apt_snapshot_age,
-            "native-status-coverage": check_native_status_coverage,
-            "landed-plan-open-phases": check_landed_plan_open_phases,
-            "host-dns": check_host_dns,
-            "stale-workaround": check_stale_workaround,
-        }[args.cmd]
+        warn_check = ADVISORY_CHECKS[args.cmd]
         warnings, msg = warn_check(repo_root)
         for warning in warnings:
             sys.stdout.write(f"WARN  {warning}\n")
