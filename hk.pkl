@@ -285,6 +285,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
   }
+  ["pc-runner-config"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.pc.toml",
+        "unix/home/.config/mise/assets/pc/{runner.json,ghajobs.slice}",
+        "tasks/py/pc_runner_config.py",
+        "hk.pkl",
+      )
+    check = "python3 -I -B tasks/py/pc_runner_config.py"
+  }
   ["pitchfork-config"] = new Step {
     glob = List("pitchfork.toml", "unix/home/.config/pitchfork/config.toml")
     check = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
@@ -758,6 +768,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["usage-lint"] = fastSteps["usage-lint"]
   ["jouet-rules"] = fastSteps["jouet-rules"]
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
+  ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]

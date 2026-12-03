@@ -36,6 +36,13 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+[bootstrap.files."/etc/gha-runner/runner.json"]
+os = "linux"
+source = "assets/pc/runner.json"
+owner = "root"
+group = "root"
+mode = "0600"
+
 [bootstrap.files."/etc/gha-runner/toolchains-admit.sh"]
 os = "linux"
 source = "assets/pc/toolchains-admit.sh"

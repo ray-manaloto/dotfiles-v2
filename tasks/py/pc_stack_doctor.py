@@ -39,6 +39,7 @@ RUNNER_BUDGET_CHECKER = "/usr/local/sbin/gha-slot"
 PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/systemd/system/gha-slot@.service",
     "file:/etc/systemd/system/ghajobs.slice",
+    "file:/etc/gha-runner/runner.json",
     "file:/etc/gha-runner/toolchains-admit.sh",
     "file:/etc/systemd/system/gha-fence.service",
     "file:/etc/gha-runner/fence.rules",
@@ -466,6 +467,55 @@ def fence_drops() -> str:
     return "each of the 3 fence drops is present once"
 
 
+def runner_config() -> str:
+    installed = "/etc/gha-runner/runner.json"
+    declared = Path.home() / ".config/mise/assets/pc/runner.json"
+    hint = "mise run pc:apply-system --apply --allow-runner-change"
+    rows = ["slot  memory  cpus  state"]
+    problems = []
+    try:
+        if run(
+            "sudo", "-n", "cmp", "-s", installed, str(declared), accepted=(0, 1)
+        ).returncode:
+            problems.append("installed runner config differs from source")
+    except ValueError as error:
+        problems.append(
+            f"cannot compare installed and declared runner config ({error})"
+        )
+    try:
+        inventory = run(
+            "sudo",
+            "-n",
+            "jq",
+            "-er",
+            ".defaults as $d | .slots | to_entries[] | "
+            "[.key, (.value.memory // $d.memory), (.value.cpus // $d.cpus)] | @tsv",
+            installed,
+        )
+        for line in inventory.stdout.splitlines():
+            name, memory, cpus = line.split("\t")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", name):
+                raise ValueError("invalid installed slot name")
+            unit = f"gha-slot@{name}.service"
+            state = run(
+                "systemctl", "show", "--property=UnitFileState", "--value", unit
+            ).stdout.strip()
+            active = run(
+                "systemctl", "show", "--property=ActiveState", "--value", unit
+            ).stdout.strip()
+            rows.append(
+                f"{name}  {memory}  {cpus}  {state or 'unknown'}/{active or 'unknown'}"
+            )
+            if state != "enabled" or active != "active":
+                problems.append(f"{unit} requires enabled/active")
+    except ValueError as error:
+        problems.append(str(error))
+    table = "\n" + "\n".join(rows)
+    if problems:
+        raise ValueError(", ".join(problems) + f"; run {hint}" + table)
+    return table
+
+
 def runner_memory_budget() -> str:
     report = run("sudo", "-n", RUNNER_BUDGET_CHECKER, "budget-check").stdout.strip()
     if not report:
@@ -540,6 +590,7 @@ def main() -> int:
         ("pending-updates", pending_updates),
         ("fence-drops", fence_drops),
         ("runner-memory-budget", runner_memory_budget),
+        ("runner-config", runner_config),
         ("apt-cache-route", apt_cache_route),
     )
     ok = True
