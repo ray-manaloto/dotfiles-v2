@@ -20,7 +20,7 @@ re-add a rule the preset covers; change the preset instead.
 
 ## Flow
 
-1. **Overnight batching.** Renovate creates eligible update branches between midnight and 6 a.m. in
+1. **Overnight batching.** Renovate creates and refreshes eligible update branches between midnight and 6 a.m. in
    `America/Chicago`. The existing non-major grouping and package-specific schedules still apply.
 2. **PR and checks.** Every non-major update is a normal PR; CI runs on it as on
    any other PR. Majors, `hk` and `tailscale` wait for approval on the Dependency

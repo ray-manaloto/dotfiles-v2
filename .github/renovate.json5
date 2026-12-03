@@ -15,6 +15,7 @@
   automergeType: "pr",
   timezone: "America/Chicago",
   schedule: ["* 0-5 * * *"],
+  updateNotScheduled: false,
   // Rebase a Renovate branch only when it conflicts. The default ("auto") force-pushes every time main moves (about
   // 15 pushes per PR in 6h), and each push cancels the in-flight CI run (`cancel-in-progress` in ci.yml).
   rebaseWhen: "conflicted",
