@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from tasks_py_loader import load_module
 report = load_module("gha_cache_report")
 
 NOW = datetime(2026, 12, 2, 18, tzinfo=UTC)
+CACHE_IDS = count(1)
 
 
 def cache(
@@ -22,7 +24,7 @@ def cache(
 ) -> dict[str, Any]:
     created_at = NOW - timedelta(hours=age_hours)
     return {
-        "id": abs(hash((key, ref, size, age_hours))) % (2**31),
+        "id": next(CACHE_IDS),
         "key": key,
         "ref": ref,
         "size_in_bytes": size,
@@ -139,6 +141,7 @@ def test_timestamp_with_non_utc_offset_is_accepted() -> None:
 
 def test_fetch_snapshot_paginates_until_a_short_page() -> None:
     first = [cache(f"blob-{index}") for index in range(report.PAGE_SIZE)]
+    last = cache("next-page")
     calls: list[str] = []
 
     def runner(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -155,7 +158,7 @@ def test_fetch_snapshot_paginates_until_a_short_page() -> None:
             assert "sort=created_at&direction=asc" in path
             payload = [
                 {"total_count": 101, "actions_caches": first},
-                {"total_count": 101, "actions_caches": [cache("next-page")]},
+                {"total_count": 101, "actions_caches": [last]},
             ]
         return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
 
