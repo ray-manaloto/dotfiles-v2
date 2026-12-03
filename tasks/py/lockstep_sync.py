@@ -472,6 +472,16 @@ def image_matches(
         paths = image_inputs(recipe, dockerfile) if recipe else None
         return (
             paths is not None
+            and git(
+                root,
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=all",
+                "--",
+                *paths,
+            )
+            == ""
             and git(root, "diff", "--quiet", old, sha, "--", *paths) == ""
         )
     except KeyError, TypeError, ValueError, AttributeError:

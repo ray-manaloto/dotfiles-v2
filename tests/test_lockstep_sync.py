@@ -257,13 +257,26 @@ def test_fans_out_concurrently_and_writes_a_valid_receipt(lk: Env) -> None:
         ("payload", True),
         ("docker/ubuntu/Dockerfile", True),
         (".dockerignore", True),
+        ("assets/local.json.lock", True),
     ],
 )
 def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -> None:
     recipe = lk.root / "docker/ubuntu/Dockerfile"
-    recipe.write_text(recipe.read_text() + "COPY payload /workspace/\n")
+    recipe.write_text(
+        recipe.read_text() + "COPY payload /workspace/\nCOPY assets/ /assets/\n"
+    )
     (lk.root / "payload").write_text("before")
-    git(lk.root, "add", "docker/ubuntu/Dockerfile", "payload")
+    (lk.root / "assets").mkdir()
+    (lk.root / "assets/tracked").touch()
+    (lk.root / ".gitignore").write_text("*.json.lock\n")
+    git(
+        lk.root,
+        "add",
+        "docker/ubuntu/Dockerfile",
+        "payload",
+        "assets/tracked",
+        ".gitignore",
+    )
     git(lk.root, "commit", "-qm", "build inputs")
     lk.record_build()
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -271,8 +284,9 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
     assert all(result["up_ran"] for result in lk.last()["targets"].values())
     with (lk.root / change).open("a") as out:
         out.write("# change\n")
-    git(lk.root, "add", change)
-    git(lk.root, "commit", "-qm", "new revision")
+    if not change.endswith(".json.lock"):
+        git(lk.root, "add", change)
+        git(lk.root, "commit", "-qm", "new revision")
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
     for result in lk.last()["targets"].values():
