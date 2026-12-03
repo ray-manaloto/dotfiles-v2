@@ -119,6 +119,30 @@ run = "python3 -I -B tasks/py/dcg_repro.py"
 description = "Validate docs/decisions/decisions-log.md and owner-directives.md (unique D-ids, required fields, valid amends and supersedes)"
 run = "python3 -I -B tasks/py/decisions_log_check.py"
 
+[doctor.checks.agent-send]
+description = "Herdr file-reference delivery accepts agent tabs and refuses shell tabs"
+timeout = "30s"
+run = '''
+set -eu
+settings=unix/home/.config/mise/assets/claude/settings-common.json
+jq -e '(.autoMode.allow | any(startswith("Herdr agent coordination:"))) and
+  (.permissions.allow | index("Bash(agent-send *)") != null and
+  all(startswith("Bash(mise run agent:send") | not))' "$settings" >/dev/null
+mise tasks info agent:send >/dev/null
+fixture=$(mktemp)
+trap 'rm -f "$fixture"' EXIT
+export AGENT_SEND_DRY_RUN_FIXTURE="$fixture"
+for app in codex antigravity claude-code zsh; do
+  jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"idle"}}' >"$fixture"
+  if unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run; then
+    test "$app" != zsh
+  else
+    test "$app" = zsh
+  fi
+done
+'''
+hint = "Check the agent:send usage spec, dry-run recipient checks and managed Claude coordination rule."
+
 [doctor.checks.decisions-log]
 description = "docs/decisions/decisions-log.md has unique D-ids, required fields and valid amends and supersedes refs"
 timeout = "60s"

@@ -1,0 +1,99 @@
+#!/usr/bin/python3 -I
+"""Send a fixed file reference to a local Herdr agent."""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+HC = Path.home() / ".local/bin/hc"
+AGENTS = {"codex", "claude-code", "antigravity"}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("tab", help="local Herdr terminal ID")
+    parser.add_argument(
+        "--file", type=Path, required=True, help="existing message file"
+    )
+    parser.add_argument("--dry-run", action="store_true", help="check without sending")
+    parser.add_argument(
+        "--interrupt", action="store_true", help="interrupt before sending"
+    )
+    args = parser.parse_args()
+    tab = args.tab
+    if not re.fullmatch(r"t[1-9][0-9a-z]*", tab):
+        raise ValueError("expected a local terminal ID")
+    path = args.file.resolve(strict=True)
+    if not path.is_file() or not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(path)):
+        raise ValueError("expected a regular file with a shell-safe absolute path")
+    dry_run = args.dry_run
+    fixture = os.environ.get("AGENT_SEND_DRY_RUN_FIXTURE")
+    if fixture and not dry_run:
+        raise ValueError("fixtures require --dry-run")
+
+    def recipient() -> tuple[str, str]:
+        raw = (
+            Path(fixture).read_bytes()
+            if fixture
+            else subprocess.check_output([HC, "get", tab, "--json"])
+        )
+        info = json.loads(raw)
+        status = info.get("status") or {}
+        agent = status.get("app") if isinstance(status, dict) else None
+        if (
+            info.get("address") != tab
+            or info.get("state") != "live"
+            or agent not in AGENTS
+        ):
+            raise ValueError("refused: target is not a live local agent tab")
+        return agent, status.get("state", "")
+
+    def condition(agent: str, state: str) -> str:
+        if state == "idle" or (agent != "antigravity" and state == "working"):
+            return state
+        sys.stderr.write("queued: target busy\n")
+        raise SystemExit(75)
+
+    agent, state = recipient()
+    condition(agent, state)
+    prefix = "Wake doorbell: read" if agent == "antigravity" else "Read and follow"
+    message = f"{prefix} {path}"
+    if agent == "antigravity" and len(message) > 220:
+        raise ValueError("doorbell exceeds 220 characters")
+    if not dry_run and args.interrupt:
+        subprocess.run([HC, "interrupt", tab], check=True)
+    current_agent, state = recipient()
+    if current_agent != agent:
+        raise ValueError("refused: foreground agent changed")
+    expected = condition(agent, state)
+    if dry_run:
+        sys.stdout.write(f"dry-run: {agent} {tab} --if {expected}\n")
+        return 0
+    log = Path.home() / ".local/state/dotfiles-v2/agent-send.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with os.fdopen(
+        os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab"
+    ) as stream:
+        subprocess.run([HC, "send", "--if", expected, tab, message], check=True)
+        record = dict(
+            time=datetime.now(UTC).isoformat(),
+            sender=os.environ.get("HC_TERMINAL_ID") or "local",
+            target=tab,
+            agent=agent,
+            bytes=len(message.encode()),
+            file=str(path),
+        )
+        stream.write(json.dumps(record).encode() + b"\n")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))

@@ -4,14 +4,14 @@ Portable user-level agent conventions managed by `dotfiles-v2` across macOS
 hosts, Linux containers, and macOS VMs.
 
 - **Agent communication:** Claude to Claude uses `SendMessage` (target names
-  come from `ListAgents`; verify the peer is live first); the `hc send`
-  doorbell below is for `agy` tabs only. For `agy <-> agy`, send full structured payloads via
+  come from `ListAgents`; verify the peer is live first). For lead and shepherd
+  coordination, use `agent-send <tab-id> --file <path>` from dotfiles-v2.
+  For `agy <-> agy`, send full structured payloads via
   native `send_message` (include the sender `conversationId` and request explicit
   receipt confirmation), discover live peer tabs dynamically by matching
   `--conversation <uuid>` in `hc ls --json` / `hc get <id> --json` (never
-  hardcode stale tab IDs across `agy` restarts), and send a 1-line
-  `hc send <tab-id> "Wake doorbell: ..."` (`<= 220` chars) only when
-  `status.state` is `"idle"` or `"done"` (omit `--if idle` when `"done"`). Never
+  hardcode stale tab IDs across `agy` restarts), and use the wrapper for an idle
+  file-reference doorbell (up to 220 characters). Never
   send payloads via `hc send`, and never touch `ANTIGRAVITY_CSRF_TOKEN`. When
   reporting peer messages to the owner, name the target as `tab-name (id)`, state
   the channel (`native send_message`, plus `hc send` idle doorbell if sent), and
