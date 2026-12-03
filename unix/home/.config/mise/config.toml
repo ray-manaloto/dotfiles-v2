@@ -337,6 +337,7 @@ exclude = ["*"]
 	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run prepare-commit-msg --from-hook
 	event = prepare-commit-msg
 ''' }
+"~/.local/bin/agent-send" = { main_checkout = true }
 "~/.local/bin/agentsview" = { source = "assets/agentsview/agentsview-wrapper.sh", main_checkout = true }
 "~/.local/bin/agy-statusline" = { main_checkout = true }
 "~/.local/bin/board" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
