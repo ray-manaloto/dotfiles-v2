@@ -321,18 +321,16 @@
     `custom.doppler_owner:secret-set-obfuscated`. The rule should match only
     the repo's own `tasks/secret/` path, not any `*secret/*` glob.
 
-  - [ ] `pr-ship-docs-only-flaky`: `pr:ship`'s verdict on docs-only PRs
+  - [x] `pr-ship-docs-only-flaky`: `pr:ship`'s verdict on docs-only PRs
     depends on timing. Its required-check verdict comes from shipkit 0.1.2,
     which reads `skipped` required jobs inconsistently:
     - `#471` and `#475` went RED (`required … failed: Lint, Gates, and Tests;
       Bootstrap Convergence`) while GitHub reported them `MERGEABLE CLEAN`.
     - `#476` went READY.
 
-    Fix it upstream with an exact-run docs-only verdict: a skipped required
-    check passes only if the same run's `Changes` job succeeded with
-    `docs_only=true`, and everything else fails closed. Then shipkit `v0.1.3`,
-    the pin bump and a `pr:ship` test table (owner request; shipkit-guest and
-    pr-ship-skips tabs).
+    Shipkit `v0.1.3` verifies that the same run's `Changes` job succeeded
+    with `docs_only=true` before accepting a skipped job on the allowlist.
+    - [ ] shipkit: print skipped (docs-only) per accepted job (pr_ship.cpp:357)
 
   - [ ] `codex-brief-plan-format`: new Codex tabs repeatedly fail the
     `pwf-worktree-plan` pre-commit right after `worktree:new` (3 times). State

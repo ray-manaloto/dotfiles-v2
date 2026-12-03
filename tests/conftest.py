@@ -54,7 +54,9 @@ def _real_tool_dirs(
                 timeout=10,
                 check=True,
                 stdin=subprocess.DEVNULL,
-                cwd=REPO_ROOT,
+                cwd=REPO_ROOT / "unix/home/.config/mise"
+                if tool == "shipkit"
+                else REPO_ROOT,
             ).stdout.strip()
         except OSError, subprocess.SubprocessError:
             continue
