@@ -7,6 +7,7 @@ import json
 import signal
 from pathlib import Path
 
+import pytest
 from tasks_py_loader import load_module
 
 telemetry = load_module("ci_image_resource_trace")
@@ -432,6 +433,88 @@ def test_collector_does_not_sleep_with_negative_delay_at_deadline_race(
     final_status = json.loads(status.read_text(encoding="utf-8"))
     assert final_status["state"] == "stopped"
     assert final_status["sample_count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("interval", float("nan")),
+        ("interval", float("inf")),
+        ("console_interval", float("nan")),
+        ("console_interval", float("inf")),
+    ],
+)
+def test_collect_rejects_nonfinite_intervals_before_files_or_signals(
+    tmp_path: Path, monkeypatch, field: str, value: float
+) -> None:
+    output = tmp_path / "not-created" / "trace.jsonl"
+    status = tmp_path / "not-created" / "status.json"
+    kwargs = {"interval": 1.0, "console_interval": 1.0}
+    kwargs[field] = value
+
+    def unexpected_signal_registration(*_args) -> None:
+        raise AssertionError("invalid interval reached signal registration")
+
+    monkeypatch.setattr(telemetry.signal, "signal", unexpected_signal_registration)
+
+    with pytest.raises(ValueError, match="finite and positive"):
+        telemetry.collect(
+            output,
+            kwargs.pop("interval"),
+            status_output=status,
+            **kwargs,
+        )
+
+    assert not output.parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("--interval", "nan"),
+        ("--interval", "inf"),
+        ("--console-interval", "nan"),
+        ("--console-interval", "inf"),
+    ],
+)
+def test_cli_rejects_nonfinite_intervals_before_files_or_signals(
+    tmp_path: Path, monkeypatch, capsys, option: str, value: str
+) -> None:
+    output = tmp_path / "not-created" / "trace.jsonl"
+    status = tmp_path / "not-created" / "status.json"
+    argv = [
+        "--output",
+        str(output),
+        "--sampler-status",
+        str(status),
+        "--interval",
+        "1",
+        "--console-interval",
+        "1",
+    ]
+    argv[argv.index(option) + 1] = value
+
+    def unexpected_signal_registration(*_args) -> None:
+        raise AssertionError("invalid interval reached signal registration")
+
+    monkeypatch.setattr(telemetry.signal, "signal", unexpected_signal_registration)
+
+    with pytest.raises(SystemExit) as exc_info:
+        telemetry.main(argv)
+
+    assert exc_info.value.code == 2
+    assert f"{option} must be finite and positive" in capsys.readouterr().err
+    assert not output.parent.exists()
+
+
+def test_output_help_does_not_claim_samples_are_appended(capsys) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        telemetry.main(["--output", "trace.jsonl", "--help"])
+
+    assert exc_info.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "Write resource samples to a trace until signaled" in help_text
+    assert "Append resource samples" not in help_text
 
 
 def test_collect_restarts_trace_at_sequence_one(tmp_path: Path, monkeypatch) -> None:

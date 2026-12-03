@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import signal
@@ -237,6 +238,15 @@ def _write_sample_frame(sequence: int, record: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def _is_positive_finite(value: float) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
 def collect(
     output: Path,
     interval: float,
@@ -245,8 +255,14 @@ def collect(
     console_interval: float = 60,
     max_console_frames: int = 62,
 ) -> None:
-    if interval <= 0 or console_interval <= 0 or max_console_frames < 0:
-        raise ValueError("sampling intervals and frame cap must be positive")
+    if (
+        not _is_positive_finite(interval)
+        or not _is_positive_finite(console_interval)
+        or max_console_frames < 0
+    ):
+        raise ValueError(
+            "sampling intervals must be finite and positive; frame cap must be nonnegative"
+        )
     output.parent.mkdir(parents=True, exist_ok=True)
     stopping = False
     sequence = 0
@@ -1229,7 +1245,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument(
-        "--output", type=Path, help="Append resource samples until signaled"
+        "--output", type=Path, help="Write resource samples to a trace until signaled"
     )
     mode.add_argument(
         "--report", action="store_true", help="Write build JSON and job summary"
@@ -1291,8 +1307,10 @@ def main(argv: list[str] | None = None) -> int:
         checkpoint(args)
         return 0
     if args.output is not None:
-        if args.interval <= 0:
-            parser.error("--interval must be positive")
+        if not _is_positive_finite(args.interval):
+            parser.error("--interval must be finite and positive")
+        if not _is_positive_finite(args.console_interval):
+            parser.error("--console-interval must be finite and positive")
         collect(
             args.output,
             args.interval,
