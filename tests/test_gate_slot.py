@@ -464,6 +464,7 @@ def test_only_one_concurrent_waiter_can_consume_a_grant(tmp_path: Path) -> None:
     for process in contenders:
         process.communicate(timeout=10)
     assert sorted(process.returncode for process in contenders) == [0, 75, 75]
+    assert len((slots / "bypass.log").read_text().splitlines()) == 1
 
 
 @pytest.mark.parametrize(("siblings", "workers"), [(0, 6), (1, 4), (2, 2)])

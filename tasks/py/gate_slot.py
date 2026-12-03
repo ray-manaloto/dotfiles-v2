@@ -399,6 +399,7 @@ def append_line(
     *,
     deadline: float | None = None,
     expected_grant: dict | None = None,
+    consume_grant: dict | None = None,
 ) -> None:
     try:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
@@ -426,6 +427,20 @@ def append_line(
                 die(
                     EX_TIMEOUT,
                     "the lead CPU grant expired or changed; the command was not run",
+                )
+            if consume_grant is not None:
+                # Serialize contenders on the audit log. Only the process that
+                # consumes the still-active grant may append a use record.
+                append_line(
+                    path.parent / GRANT_FILE,
+                    json.dumps(
+                        {
+                            "consumed_at": stamp(time.time()),
+                            "label": consume_grant["label"],
+                        }
+                    ),
+                    deadline=deadline,
+                    expected_grant=consume_grant,
                 )
             size = os.fstat(fd).st_size
             if size and os.pread(fd, 1, size - 1) != b"\n":
@@ -935,16 +950,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"{stamp(time.time())} pid={os.getpid()} lane={lane} who={clean(label, 80)} "
                 f"cmd={clean(os.path.basename(args.cmd[0]))} grant_expires={clean(gnt['expires_at'], 40)} reason={clean(gnt['reason'], 120)}",
                 deadline=deadline,
-            )
-        except BaseException:
-            os.close(fd)
-            raise
-        try:
-            append_line(
-                base / GRANT_FILE,
-                json.dumps({"consumed_at": stamp(time.time()), "label": label}),
-                deadline=deadline,
-                expected_grant=gnt,
+                consume_grant=gnt,
             )
         except BaseException:
             os.close(fd)
