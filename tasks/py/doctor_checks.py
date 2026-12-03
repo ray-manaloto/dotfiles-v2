@@ -3442,8 +3442,12 @@ def check_codex_hook_probe(repo_root: Path) -> tuple[list[str], str]:
             "Fix: unset CODEX_HOME or point it at the Codex home directory"
         ], ""
     claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
-    has_codex = codex_home.is_dir() and shutil.which("codex") is not None
-    has_claude = (claude_home / "settings.json").is_file()
+    has_codex = (codex_home / "config.toml").is_file() and shutil.which(
+        "codex"
+    ) is not None
+    has_claude = (claude_home / "settings.json").is_file() and shutil.which(
+        "claude"
+    ) is not None
     if not has_codex and not has_claude:
         return [], "no Codex or Claude hooks on this host: nothing to probe"
     venv_py = _codex_trust_python(repo_root)
@@ -3451,8 +3455,11 @@ def check_codex_hook_probe(repo_root: Path) -> tuple[list[str], str]:
         return [
             "codex-hook-probe: cannot probe hooks, missing .venv/bin/python. Fix: run `uv sync` (or `mise run py-deps-fresh`) in the main checkout"
         ], ""
+    probe_args = ["hook-probe", "--json"]
+    if not has_codex:
+        probe_args.extend(["--harness", "claude"])
     try:
-        proc = _run_codex_trust_cli(repo_root, venv_py, ["hook-probe", "--json"], 150)
+        proc = _run_codex_trust_cli(repo_root, venv_py, probe_args, 150)
     except subprocess.TimeoutExpired:
         return [
             "codex-hook-probe: the probe itself timed out after 150s "

@@ -32,12 +32,19 @@ def _emit_json(model_obj: BaseModel) -> None:
 
 
 def _restart_stale(home: str) -> int:
-    return subprocess.run(
-        ["mise", "run", "-q", "codex:restart-stale"],
-        env={**os.environ, "CODEX_HOME": home},
-        stdout=sys.stderr,
-        check=False,
-    ).returncode
+    try:
+        return subprocess.run(
+            ["mise", "run", "-q", "codex:restart-stale"],
+            env={**os.environ, "CODEX_HOME": home},
+            stdout=sys.stderr,
+            check=False,
+        ).returncode
+    except OSError as exc:
+        sys.stderr.write(
+            f"Codex changes were applied, but restart could not start: {exc}. "
+            "Restore mise and run `mise run codex:restart-stale` for the same Codex home.\n"
+        )
+        return 1
 
 
 def _default_log_path() -> Path:

@@ -478,7 +478,7 @@ def test_probe_timeout_cap_fits_doctor_budget() -> None:
     src = (
         Path(__file__).resolve().parents[1] / "tasks/py/doctor_checks.py"
     ).read_text()
-    m = re.search(r'\["hook-probe", "--json"\], (\d+)\)', src)
+    m = re.search(r"_run_codex_trust_cli\(repo_root, venv_py, probe_args, (\d+)\)", src)
     assert m
     budget = int(m.group(1))
     assert budget >= MAX_TIMEOUT_CAP_SEC + 30
@@ -805,6 +805,38 @@ def test_doctor_fails_for_explicit_invalid_codex_home(
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     errs, _ = doctor.check_codex_hook_trust(REPO_ROOT)
     assert errs == []
+
+
+def test_guard_only_probes_claude_without_codex_config(tmp_path, monkeypatch):
+    import subprocess
+
+    doctor = _doctor_module()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CI", "DOTFILES_DOCTOR_SCOPE"):
+        monkeypatch.delenv(key, raising=False)
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/settings.json").write_text("{}")
+    monkeypatch.setattr(doctor.shutil, "which", lambda binary: binary)
+    monkeypatch.setattr(doctor, "_codex_trust_python", lambda _: sys.executable)
+    calls = []
+
+    def run(root, python, args, timeout):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, '{"harnesses":["claude"]}', "")
+
+    monkeypatch.setattr(doctor, "_run_codex_trust_cli", run)
+    errors, _ = doctor.check_codex_hook_guard(REPO_ROOT)
+    assert not errors
+    assert calls == [["hook-probe", "--json", "--harness", "claude"]]
+
+
+def test_restart_reports_applied_changes_when_mise_missing(monkeypatch, capfd):
+    from codex_trust.cli import _restart_stale
+
+    monkeypatch.setenv("PATH", "")
+    assert _restart_stale("sample-home") == 1
+    assert "changes were applied" in capfd.readouterr().err
 
 
 def test_trust_repair_never_prunes_on_incomplete_hooks_list(tmp_path: Path) -> None:
