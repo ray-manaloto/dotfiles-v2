@@ -14,7 +14,7 @@ Policy (from the registry `retention` block):
   decisions, 2026-12-01);
 - unused undeclared volumes: reported, removed only with `--include-volumes` (never scheduled);
 - Tart OCI/IPSW caches: `tart prune --entries caches` (never `--entries vms`, so no local VM is pruned);
-- `mise cache prune -v` (one retry after `MISE_RETRY_DELAY_S`), `uv cache prune` (`UV_LOCK_TIMEOUT=300`,
+- `mise cache prune -v`, `uv cache prune` (`UV_LOCK_TIMEOUT=300`,
   uv's own default, never `--force`), `npm cache verify`.
 Applied runs record each action's change in free space (`freed_bytes`) and, for a failure, the last lines of
 its output (`output_tail`) with the first real error line as the note, not the tool's closing footer.
@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import re
 import shutil
-import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 
@@ -63,16 +62,6 @@ from fleet.core import (
 BUILD_CACHE_KEEP_TYPE = "type!=exec.cachemount"
 # uv's own default lock wait (5 minutes). 60 s skipped the 2026-12-02 run while an agent held the cache.
 UV_LOCK_TIMEOUT_S = "300"
-# One retry for `mise cache prune`: a concurrent mise process can write into a directory the prune is
-# evicting whole, which mise does not excuse (it only forgives entries that are already gone).
-MISE_RETRY_DELAY_S = 30.0
-# The retry is skipped after a timeout and gets a shorter limit, so both attempts plus the delay fit inside the
-# remote leaf's 3600 s deadline (fleet/cli.py) with APPLY_TIMEOUT_S for the first attempt.
-MISE_RETRY_TIMEOUT_S = 600.0
-MISE_RETRY_MIN_S = 60.0
-# fleet/cli.py REMOTE_RECLAIM_TIMEOUT_S (3600 s) less a reserve for planning, measuring and the report.
-LEAF_BUDGET_S = 3300.0
-TIMEOUT_RC = 124
 TAIL_LINES = 20
 TAIL_WIDTH = 300
 # mise always closes an error with this hint; it says nothing about the cause.
@@ -628,9 +617,17 @@ def _recheck(action: ReclaimAction, runner: Runner, now: datetime) -> ReclaimAct
     )
 
 
+URL_USERINFO = re.compile(r"(\b[a-z][\w+.-]*://)[^/\s@]+@", re.IGNORECASE)
+
+
 def _lines(err: str, out: str) -> list[str]:
-    """Every non-empty line of stderr, then stdout."""
-    return [ln.rstrip() for ln in f"{err}\n{out}".splitlines() if ln.strip()]
+    """Every non-empty line of stderr, then stdout; a URL's user:password part is masked before the line is shown
+    or written to host-reclaim.log.jsonl."""
+    return [
+        URL_USERINFO.sub(r"\1***@", ln.rstrip())
+        for ln in f"{err}\n{out}".splitlines()
+        if ln.strip()
+    ]
 
 
 def _tail(err: str, out: str) -> list[str]:
@@ -650,7 +647,7 @@ def _error_line(err: str, out: str) -> str | None:
             if re.search(r"\berror\b", line, re.IGNORECASE) and not MISE_FOOTER.search(
                 line
             ):
-                return line.strip()[:TAIL_WIDTH]
+                return URL_USERINFO.sub(r"\1***@", line.strip())[:TAIL_WIDTH]
     return None
 
 
@@ -682,18 +679,13 @@ def apply_actions(
     now: datetime | None = None,
     *,
     free: Callable[[], int | None] | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-    clock: Callable[[], float] = time.monotonic,
 ) -> list[ReclaimAction]:
     """Run every planned action in order; a failure is recorded and the rest still run.
 
     *free* returns the data volume's free bytes; when given, each action that runs records the change
-    across it as `freed_bytes`. The one mise retry runs only when it fits, with its delay, inside
-    LEAF_BUDGET_S from the start of this call, so a remote leaf still returns its report before the
-    caller's deadline.
+    across it as `freed_bytes`.
     """
     now = now or datetime.now(UTC)
-    started = clock()
     done: list[ReclaimAction] = []
     for action in actions:
         if action.status is ReclaimStatus.PLANNED:
@@ -703,18 +695,6 @@ def apply_actions(
             continue
         before = _measure(free)
         rc, out, err = runner(action.argv, APPLY_TIMEOUT_S)
-        retried = False
-        first = ""
-        room = LEAF_BUDGET_S - (clock() - started) - MISE_RETRY_DELAY_S
-        if (
-            rc not in (0, TIMEOUT_RC)
-            and action.source is ReclaimSource.MISE_CACHE
-            and room >= MISE_RETRY_MIN_S
-        ):
-            first = _error_line(err, out) or _failure_note(err, out, rc)
-            sleep(MISE_RETRY_DELAY_S)
-            rc, out, err = runner(action.argv, min(MISE_RETRY_TIMEOUT_S, room))
-            retried = True
         after = _measure(free)
         freed = after - before if before is not None and after is not None else None
         if rc == 0:
@@ -724,9 +704,6 @@ def apply_actions(
                         "status": ReclaimStatus.APPLIED,
                         "rc": rc,
                         "freed_bytes": freed,
-                        "note": f"applied on retry; first attempt: {first}"[:TAIL_WIDTH]
-                        if retried
-                        else action.note,
                     }
                 )
             )
@@ -745,11 +722,6 @@ def apply_actions(
             )
             continue
         note = _failure_note(err, out, rc)
-        if retried:
-            # A retry that printed no error line keeps the first attempt's cause.
-            if _error_line(err, out) is None and first:
-                note = first
-            note = f"failed twice ({MISE_RETRY_DELAY_S:g}s apart): {note}"[:TAIL_WIDTH]
         done.append(
             action.model_copy(
                 update={

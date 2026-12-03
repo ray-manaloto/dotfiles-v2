@@ -331,9 +331,10 @@ def disk_level(used_percent: int, retention: FleetRetention) -> FleetDiskLevel:
 def _reading(
     path: str, total: int, used: int, free: int, retention: FleetRetention
 ) -> FleetDiskReading:
-    """Use% the way df reports it: used / (used + available), rounded up."""
+    """Use% the way df reports it: used / (used + available), rounded up. A volume with no usable capacity
+    (used + available is zero) reads as 100%: full, never a healthy 0%."""
     used = max(used, 0)
-    percent = math.ceil(100 * used / (used + free)) if used + free else 0
+    percent = math.ceil(100 * used / (used + free)) if used + free > 0 else 100
     return FleetDiskReading(
         path=path,
         total_bytes=total,
@@ -356,22 +357,9 @@ def disk_full_refusal(
     registry = registry or load_registry()
     plat = platform or sys.platform
     host = FleetHost.MAC if plat == "darwin" else FleetHost.PC
-    seen: list[Any] = []
-
-    def measured(path: str) -> Any:
-        seen.append(usage(path))
-        return seen[-1]
-
     reading = read_disk(
-        Target(host, [], local=True), _no_runner, registry.retention, measured
+        Target(host, [], local=True), _no_runner, registry.retention, usage
     )
-    # used + available is the df denominator; zero means no usable capacity, never 0% used.
-    if reading.total_bytes <= 0 or (
-        seen and max(int(seen[-1].used), 0) + int(seen[-1].free) <= 0
-    ):
-        raise RuntimeError(
-            f"{reading.path} reports no capacity; cannot judge free space"
-        )
     if reading.level is not FleetDiskLevel.FAIL:
         return None
     return (

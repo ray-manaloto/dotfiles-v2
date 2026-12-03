@@ -547,3 +547,92 @@ def test_alert_falls_back_when_the_venv_cannot_import_disk_watch(
     )
     assert res.returncode == 1, res.stderr
     assert "cannot import disk_watch.cli" in log.read_text().splitlines()[-1]
+
+
+def test_monit_initializing_or_unknown_status_warns(tmp_path: Path) -> None:
+    exe = tmp_path / "monit"
+    exe.write_text("")
+    header = " Service Name    Status          Type\n"
+    for rows in (
+        " data    Initializing    Filesystem\n disk-log    Status ok    Program\n",
+        " data    OK    Filesystem\n disk-log\n",
+    ):
+        f = check.monit(
+            runner_for({"summary": (0, header + rows, "")}), str(exe), tmp_path
+        )
+        assert f.level is DiskCheckLevel.WARN, rows
+    hot = " data    Resource limit matched    Filesystem\n disk-log    Status ok    Program\n"
+    f = check.monit(runner_for({"summary": (0, header + hot, "")}), str(exe), tmp_path)
+    assert f.level is DiskCheckLevel.OK
+
+
+def test_a_failed_process_scan_is_reported_and_keeps_the_old_baseline(
+    tmp_path: Path,
+) -> None:
+    def broken():
+        raise OSError(0, "proc_listallpids returned no processes")
+
+    _first, _ = watch.sample(
+        tmp_path,
+        "/x",
+        usage=lambda p: (300 * GIB, 80),
+        counters=lambda: ({}, 0),
+        snap=lambda: None,
+        clock=lambda: 1,
+    )
+    kept = (tmp_path / "written.json").read_text()
+    second, problem = watch.sample(
+        tmp_path,
+        "/x",
+        usage=lambda p: (299 * GIB, 80),
+        counters=broken,
+        snap=lambda: None,
+        clock=lambda: 2,
+    )
+    assert problem and "process scan failed" in problem
+    assert (
+        not second.writers_measured and (tmp_path / "written.json").read_text() == kept
+    )
+
+
+def test_the_previous_sample_comes_from_the_rotated_log(tmp_path: Path) -> None:
+    def take(free: int) -> DiskSample:
+        record, _ = watch.sample(
+            tmp_path,
+            "/x",
+            usage=lambda p: (free, 80),
+            counters=lambda: ({}, 0),
+            snap=lambda: None,
+            clock=lambda: 1,
+        )
+        return record
+
+    take(300 * GIB)
+    # Rotated, then the first append failed and left only a torn line.
+    (tmp_path / "samples.jsonl").replace(tmp_path / "samples.jsonl.1")
+    (tmp_path / "samples.jsonl").write_text('{"torn')
+    assert take(270 * GIB).drop_bytes == 30 * GIB
+
+
+def test_concurrent_samples_never_interleave(tmp_path: Path) -> None:
+    import threading
+
+    def take(i: int) -> None:
+        watch.sample(
+            tmp_path,
+            "/x",
+            usage=lambda p: (300 * GIB - i, 80),
+            counters=lambda: ({f"{i}:5": (i, 1, "/bin/x")}, 0),
+            snap=lambda: None,
+            clock=lambda: 10,
+        )
+
+    threads = [threading.Thread(target=take, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    lines = (tmp_path / "samples.jsonl").read_text().splitlines()
+    assert len(lines) == 8 and all(DiskSample.model_validate_json(ln) for ln in lines)
+    saved = json.loads((tmp_path / "written.json").read_text())
+    assert saved["at_ns"] == DiskSample.model_validate_json(lines[-1]).timestamp_unix_ns

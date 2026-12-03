@@ -168,8 +168,12 @@ def written(
     reused pid counts as a new process; and how many processes macOS refused (another user's, root's)."""
     lib = ctypes.CDLL(lib_path)
     room = lib.proc_listallpids(None, 0) * 2
+    if room <= 0:
+        raise OSError(ctypes.get_errno(), "proc_listallpids could not count processes")
     pids = (ctypes.c_int * room)()
     count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+    if count <= 0:
+        raise OSError(ctypes.get_errno(), "proc_listallpids returned no processes")
     found: dict[str, tuple[int, int, str]] = {}
     refused = 0
     for pid in pids[:count]:
@@ -230,8 +234,20 @@ def writers(
 
 
 def spawn_snapshot() -> None:
-    """Start disk:snapshot in its own session and don't wait: it takes minutes, and monit times a program out."""
+    """Start disk:snapshot in its own session and don't wait: it takes minutes, and monit times a program out.
+    Its stderr goes to snapshot.err in the state folder, so a snapshot that failed to start leaves its reason."""
     quiet = subprocess.DEVNULL
+    try:
+        errors = (state_dir() / "snapshot.err").open("a")
+    except OSError:
+        errors = None
+    with contextlib.ExitStack() as stack:
+        if errors is not None:
+            stack.enter_context(errors)
+        _start_snapshot(quiet, errors or quiet)
+
+
+def _start_snapshot(quiet: int, errors) -> None:
     subprocess.Popen(
         [
             sys.executable,
@@ -244,7 +260,7 @@ def spawn_snapshot() -> None:
         ],
         stdin=quiet,
         stdout=quiet,
-        stderr=quiet,
+        stderr=errors,
         start_new_session=True,
     )
 
@@ -281,7 +297,8 @@ def sample(
     clock: Callable[[], int] | None = None,
 ) -> tuple[DiskSample, str | None]:
     """Append one DiskSample to folder/samples.jsonl and keep each process's counter in folder/written.json.
-    The log moves to samples.jsonl.1 past LOG_BYTES (about two weeks of lines)."""
+    The log moves to samples.jsonl.1 past LOG_BYTES (about two weeks of lines). One run at a time (a lock across
+    read, repair, rotation, append and baseline), so a manual run cannot interleave with monit's."""
     # Defaults resolve at call time, so tests (and Linux CI) can replace the module's functions.
     usage = usage or disk_usage
     counters = counters or written
@@ -289,8 +306,22 @@ def sample(
     clock = clock or mach_now
     path = path or data_path()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (folder / ".sample.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _sample(folder, path, usage, counters, snap, clock)
+
+
+def _sample(
+    folder: Path,
+    path: str,
+    usage: Callable[[str], tuple[int, int]],
+    counters: Callable[[], tuple[dict[str, tuple[int, int, str]], int]],
+    snap: Callable[[], None],
+    clock: Callable[[], int],
+) -> tuple[DiskSample, str | None]:
     log, kept = folder / "samples.jsonl", folder / "written.json"
-    previous = last_record(log)
+    # After a rotation whose first append failed, the newest good sample is in the rotated log.
+    previous = last_record(log) or last_record(folder / "samples.jsonl.1")
     since: int | None = None
     # The baseline names the sample it was taken with; any other baseline (missing, from an older sample because
     # its write failed, unreadable) would credit several intervals' writes to this one, so it is not used.
@@ -301,7 +332,13 @@ def sample(
             before = {str(key): int(value) for key, value in saved["counters"].items()}
             since = int(saved["at_abs"])
     at_abs = clock()
-    now, refused = counters()
+    scan_problem = None
+    try:
+        now, refused = counters()
+    except OSError as failed:
+        # A failed process scan is reported, never saved as an empty baseline that looks like a quiet minute.
+        now, refused, before = {}, 0, None
+        scan_problem = f"process scan failed: {failed}"
     free, percent = usage(path)
     drop = None if previous is None else previous.free_bytes - free
     ts, ns = now_ns_pair()
@@ -324,6 +361,8 @@ def sample(
     repair_tail(log)
     with log.open("a") as out:
         out.write(record.model_dump_json() + "\n")
+    if scan_problem is not None:
+        return record, scan_problem
     problem = write_atomic(
         kept,
         json.dumps(

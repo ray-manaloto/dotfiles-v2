@@ -605,6 +605,10 @@ def acquire(
         now = time.monotonic()
         waited = now - waited_at
         if now >= deadline:
+            # A disk that filled during this last pass is the reason to report, not the timeout.
+            full = disk_full_reason()
+            if full is not None:
+                die(EX_DISK_FULL, full)
             die(
                 EX_TIMEOUT,
                 f"no slot after {waited:.0f}s; the command was not run. {describe(sig)}. "
@@ -813,6 +817,14 @@ def main(argv: list[str] | None = None) -> int:
         die(
             EX_USAGE, "--status cannot be combined with --grant, --revoke, or a command"
         )
+    if not args.status and args.grant is None and not args.revoke and args.cmd:
+        if shutil.which(args.cmd[0]) is None:
+            die(127, f"command not found: {args.cmd[0]}")
+        # The disk guard comes first: before the lock dir is created (that write fails on a full disk) and before
+        # nested admission (an outer job may be what filled the disk).
+        full = disk_full_reason()
+        if full is not None:
+            die(EX_DISK_FULL, full)
     base = lock_dir(create=not args.status)
     if args.status:
         return status(base)
@@ -825,12 +837,6 @@ def main(argv: list[str] | None = None) -> int:
             EX_USAGE,
             "no command given; use: mise run gate:slot [--status] [--timeout N] [--label X] -- <cmd> [args...]",
         )
-    if shutil.which(args.cmd[0]) is None:
-        die(127, f"command not found: {args.cmd[0]}")
-    # The disk guard comes first: a nested gate (an outer job may be what filled the disk) is refused as well.
-    full = disk_full_reason()
-    if full is not None:
-        die(EX_DISK_FULL, full)
     held = nested_fd(base)
     if held is not None:
         exec_gate(args.cmd, *held)

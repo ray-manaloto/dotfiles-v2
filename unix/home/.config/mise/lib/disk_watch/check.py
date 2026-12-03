@@ -34,7 +34,9 @@ DOCKER_RAW = "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
 MONIT = "/opt/homebrew/bin/monit"
 # The monitrc services that make up the disk watch (config.macos.toml).
 WATCHED = ("data", "disk-log")
-BAD_STATUS = re.compile(r"not monitored|failed|does not exist|timeout", re.IGNORECASE)
+# Healthy monit summary statuses; anything else (Initializing, Not monitored, Status failed, ...) warns. On data,
+# a matched space limit is the watch doing its job.
+GOOD_STATUS = {"ok", "status ok", "accessible", "running"}
 CACHE_LIMIT = re.compile(r"^\s*CacheLimit:\s*(.+?)\s*$", re.MULTILINE)
 Run = Callable[[list[str], float], tuple[int, str, str]]
 
@@ -166,7 +168,7 @@ def monit(
     missing = [s for s in WATCHED if s not in rows]
     # Any failing status (a logger that keeps exiting non-zero, a missing filesystem) counts as not watching;
     # "Resource limit matched" on data is the watch working, so it passes.
-    idle = [s for s in WATCHED if s in rows and BAD_STATUS.search(rows[s])]
+    idle = [s for s in WATCHED if s in rows and not _healthy(s, rows[s])]
     if missing or idle:
         what = "; ".join(
             ([f"missing {', '.join(missing)}"] if missing else [])
@@ -179,6 +181,17 @@ def monit(
             "`monit -c ~/.config/monit/monitrc monitor all`",
         )
     return _finding(name, DiskCheckLevel.OK, "monit is watching data and disk-log")
+
+
+def _healthy(service: str, row: str) -> bool:
+    """A summary row is `name  status  type`, columns two or more spaces apart."""
+    columns = re.split(r"\s{2,}", row.strip())
+    if len(columns) < 3:
+        return False
+    status = columns[1].strip().lower()
+    return status in GOOD_STATUS or (
+        service == "data" and status.endswith("limit matched")
+    )
 
 
 def is_vm(home: Path | None = None) -> bool:

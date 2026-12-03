@@ -1263,41 +1263,25 @@ MISE_FAIL = (
 
 
 def test_failure_keeps_the_real_error_and_the_tail_not_the_footer() -> None:
-    slept: list[float] = []
     runner = FakeRunner({"mise cache prune": (1, "", MISE_FAIL)})
     (done,) = reclaim.apply_actions(
         [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
         runner,
-        sleep=slept.append,
     )
     assert done.status is ReclaimStatus.FAILED
     assert "Directory not empty" in (done.note or "")
     assert "Run with --verbose" not in (done.note or "")
     assert done.output_tail[-1].endswith("for more information")
     assert len(done.output_tail) == 3
-    # mise gets exactly one retry after the delay.
-    assert slept == [reclaim.MISE_RETRY_DELAY_S] and len(runner.calls) == 2
-    assert (done.note or "").startswith("failed twice")
+    assert len(runner.calls) == 1
 
 
-def test_mise_retry_success_is_applied_with_the_first_error_noted() -> None:
-    results = iter([(1, "", MISE_FAIL), (0, "", "INFO cache pruned 3 files, 1 KiB\n")])
-    (done,) = reclaim.apply_actions(
-        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
-        lambda argv, timeout: next(results),
-        sleep=lambda s: None,
-    )
-    assert done.status is ReclaimStatus.APPLIED
-    assert "Directory not empty" in (done.note or "")
-
-
-def test_other_tools_are_not_retried_and_tail_is_bounded() -> None:
+def test_tail_is_bounded() -> None:
     noisy = "\n".join(f"line {i}" for i in range(50)) + "\nerror: boom\n"
     runner = FakeRunner({"npm": (1, "", noisy)})
     (done,) = reclaim.apply_actions(
         [_planned(ReclaimSource.NPM_CACHE, ["npm", "cache", "verify"])],
         runner,
-        sleep=lambda s: pytest.fail("npm must not be retried"),
     )
     assert len(runner.calls) == 1
     assert len(done.output_tail) == reclaim.TAIL_LINES
@@ -1404,87 +1388,12 @@ def test_uv_busy_is_classified_from_the_full_output() -> None:
     assert done.status is ReclaimStatus.SKIPPED
 
 
-def test_mise_is_not_retried_after_a_timeout_and_the_retry_is_bounded() -> None:
-    seen: list[float] = []
-
-    def runner(argv, timeout):
-        seen.append(timeout)
-        return (124, "", "timed out after 1800s: mise cache prune -v")
-
-    (done,) = reclaim.apply_actions(
-        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
-        runner,
-        sleep=lambda s: pytest.fail("no retry after a timeout"),
-    )
-    assert seen == [reclaim.APPLY_TIMEOUT_S] and done.status is ReclaimStatus.FAILED
-    assert (
-        reclaim.APPLY_TIMEOUT_S
-        + reclaim.MISE_RETRY_DELAY_S
-        + reclaim.MISE_RETRY_TIMEOUT_S
-        < 3600
-    )
-    seen.clear()
-    results = iter([(1, "", MISE_FAIL), (1, "", "")])
-    (done,) = reclaim.apply_actions(
-        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
-        lambda argv, timeout: seen.append(timeout) or next(results),
-        sleep=lambda s: None,
-    )
-    assert seen == [reclaim.APPLY_TIMEOUT_S, reclaim.MISE_RETRY_TIMEOUT_S]
-    # A silent retry keeps the first attempt's cause.
-    assert "Directory not empty" in (done.note or "")
-
-
-def test_disk_full_refusal_rejects_a_zero_capacity_reading(registry) -> None:
-    zero = Usage(total=0, used=0, free=0)
-    with pytest.raises(RuntimeError, match="no capacity"):
-        core.disk_full_refusal(registry, usage=lambda p: zero, platform="darwin")
-
-
 def test_tail_keeps_stderr_ahead_of_verbose_stdout() -> None:
     progress = "\n".join(f"INFO pruning {i}" for i in range(25))
     tail = reclaim._tail("mise ERROR Permission denied (os error 13)\n", progress)
     assert len(tail) == reclaim.TAIL_LINES
     assert tail[0].startswith("mise ERROR Permission denied")
     assert tail[-1] == "INFO pruning 24"
-
-
-def test_a_progress_only_retry_keeps_the_first_error() -> None:
-    results = iter(
-        [
-            (1, "", "mise ERROR Permission denied (os error 13)\n"),
-            (1, "INFO pruning 1\n", ""),
-        ]
-    )
-    (done,) = reclaim.apply_actions(
-        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
-        lambda argv, timeout: next(results),
-        sleep=lambda s: None,
-    )
-    assert "Permission denied" in (done.note or "")
-
-
-def test_mise_retry_is_skipped_when_it_would_miss_the_leaf_deadline() -> None:
-    ticks = iter([0.0, reclaim.LEAF_BUDGET_S - 30.0])
-    (done,) = reclaim.apply_actions(
-        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
-        lambda argv, timeout: (1, "", MISE_FAIL),
-        sleep=lambda s: pytest.fail("no retry past the leaf budget"),
-        clock=lambda: next(ticks),
-    )
-    assert done.status is ReclaimStatus.FAILED and "failed twice" not in (
-        done.note or ""
-    )
-    seen: list[float] = []
-    ticks = iter([0.0, reclaim.LEAF_BUDGET_S - 400.0])
-    results = iter([(1, "", MISE_FAIL), (0, "", "")])
-    reclaim.apply_actions(
-        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
-        lambda argv, timeout: seen.append(timeout) or next(results),
-        sleep=lambda s: None,
-        clock=lambda: next(ticks),
-    )
-    assert seen[1] == 400.0 - reclaim.MISE_RETRY_DELAY_S
 
 
 def test_default_runner_keeps_output_printed_before_a_timeout() -> None:
@@ -1498,8 +1407,66 @@ def test_default_runner_keeps_output_printed_before_a_timeout() -> None:
     )
 
 
-def test_disk_full_refusal_rejects_zero_usable_capacity(registry) -> None:
-    # Blocks exist, but none is used or available: no denominator, so no verdict.
-    reserved = Usage(total=100 * 1024**3, used=0, free=0)
-    with pytest.raises(RuntimeError, match="no capacity"):
-        core.disk_full_refusal(registry, usage=lambda p: reserved, platform="darwin")
+def test_no_usable_capacity_reads_as_full(registry) -> None:
+    for usage in (
+        Usage(total=0, used=0, free=0),
+        Usage(total=100 * 1024**3, used=0, free=0),
+    ):
+        refusal = core.disk_full_refusal(
+            registry, usage=lambda p, u=usage: u, platform="darwin"
+        )
+        assert refusal is not None and "100% used" in refusal
+
+
+def test_output_masks_url_credentials() -> None:
+    secret = "hunter" + "2-not-real"
+    err = f"error: fetch https://bob:{secret}@example.com/x failed\n"
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.NPM_CACHE, ["npm", "cache", "verify"])],
+        FakeRunner({"npm": (1, "", err)}),
+    )
+    text = "\n".join([done.note or "", *done.output_tail])
+    assert secret not in text and "https://***@example.com/x" in text
+
+
+def test_roll_start_uv_fallback_refuses_on_a_full_disk(tmp_path: Path) -> None:
+    """Without a venv, roll:start --apply would `uv run` (which can write); gate:slot's disk rule refuses first."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "repo"
+    tasks = repo / "unix/home/.config/mise/tasks/roll"
+    assets = repo / "unix/home/.config/mise/assets"
+    (repo / "unix/home/.config/mise/lib").mkdir(parents=True)
+    (repo / "tasks/py").mkdir(parents=True)
+    tasks.mkdir(parents=True)
+    assets.mkdir(parents=True)
+    (tasks / "start").write_text(
+        (root / "unix/home/.config/mise/tasks/roll/start").read_text()
+    )
+    (repo / "tasks/py/gate_slot.py").write_text(
+        (root / "tasks/py/gate_slot.py").read_text()
+    )
+    # A 1% fail threshold makes any real disk full.
+    (assets / "fleet-registry.json").write_text(
+        '{"retention": {"disk_fail_percent": 1}}'
+    )
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    marker = tmp_path / "uv-ran"
+    (bindir / "uv").write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+    (bindir / "uv").chmod(0o755)
+    res = subprocess.run(
+        ["bash", str(tasks / "start")],
+        env={
+            "PATH": f"{bindir}:/usr/bin:/bin",
+            "usage_apply": "true",
+            "HOME": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert res.returncode == 73, res.stderr
+    assert "host:reclaim" in res.stderr and not marker.exists()

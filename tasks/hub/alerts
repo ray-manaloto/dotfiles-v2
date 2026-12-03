@@ -21,6 +21,9 @@ host="${usage_host:-pc}"
 hub_url="${usage_hub_url:-}"
 apply="${usage_apply:-false}"
 
+# Decimal, even with leading zeros (bash would read 085 as octal); canonical from here on.
+[[ ${value} =~ ^[0-9]{1,9}$ ]] && value=$((10#${value}))
+[[ ${minutes} =~ ^[0-9]{1,9}$ ]] && minutes=$((10#${minutes}))
 [[ ${value} =~ ^[0-9]+$ && ${value} -ge 1 && ${value} -le 100 ]] || {
 	echo "hub:alerts: --value must be 1-100" >&2
 	exit 2
