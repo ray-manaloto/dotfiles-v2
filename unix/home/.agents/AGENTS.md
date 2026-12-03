@@ -133,14 +133,15 @@ as `tab-name (id)`.
 ## Environment credentials and Doppler
 
 Use `fnox --non-interactive proxy run -- <cmd>` when a command requires managed
-provider authentication (and avoid `fnox set` on a Doppler provider). Manage Doppler entries
+provider authentication. The fnox Doppler provider reads secrets. Manage Doppler entries
 <!-- agnix-disable-next-line CDX-AG-002 -->
 only through the `secret` mise tasks (`pbpaste | mise run secret:set` to add a
 new name, which refuses an existing one; `set --replace` to change an existing
 name, `delete` with owner approval, `list`, and `doctor`). `secret:set` fails
 closed: any run aborts on an unreadable Doppler names listing, and `--replace`
 also refuses a missing name, an unreadable current value, or a `${...}`
-reference (change that at the referenced config).
+reference (change that at the referenced config). Only the owner's terminal may
+select the personal login with `--owner --project dotfiles --config pc`.
 
 ## Scratch, Spotlight & remote Linux host (`pc`) upgrades
 
