@@ -2276,7 +2276,8 @@ def test_hub_up_packaging_resolves_every_staged_file(tmp_path: Path) -> None:
     assert "COMPOSE_PROFILES='${" not in up_text  # no profile variable drives hub:up
     # A plain hub:up never flips the mode: no explicit telemetry stop, mode read from the active Caddyfile.
     assert "stop telemetry-gate" not in up_text
-    assert 'remote_lifecycle mode "${state_dir}"' in up_text
+    assert 'remote_lifecycle activate-release "${state_dir}"' in up_text
+    assert 'remote_lifecycle mode "${state_dir}"' not in up_text
     env_clean = {
         k: v
         for k, v in os.environ.items()
@@ -2428,12 +2429,68 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     assert (existing / "otel_ingest_token").read_text(encoding="utf-8") == "o" * 32
     assert oct((existing / "otel_ingest_token").stat().st_mode & 0o777) == "0o400"
 
+    # A partial backup destination before publication leaves every live file untouched.
+    backup_failure = tmp_path / "backup-failure" / "secrets"
+    backup_failure.mkdir(parents=True)
+    backup_inodes = {}
+    for _key, file, _fill, _n in spec:
+        path = backup_failure / file
+        path.write_text("o" * 32, encoding="utf-8")
+        path.chmod(0o400)
+        backup_inodes[file] = path.stat().st_ino
+    backup_count = tmp_path / "backup-count"
+    backup_shim_dir = tmp_path / "backup-shim"
+    backup_shim_dir.mkdir()
+    backup_shim = backup_shim_dir / "cp"
+    backup_shim.write_text(
+        "#!/bin/sh\n"
+        f"count_file={backup_count}\n"
+        "count=0\n"
+        '[ ! -f "$count_file" ] || count=$(cat "$count_file")\n'
+        "count=$((count + 1))\n"
+        'printf \'%s\\n\' "$count" >"$count_file"\n'
+        'if [ "$count" -eq 2 ]; then\n'
+        '  printf partial >"$3"\n'
+        "  exit 1\n"
+        "fi\n"
+        'exec /bin/cp "$@"\n',
+        encoding="utf-8",
+    )
+    backup_shim.chmod(0o755)
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script],
+        env={
+            "SECRETS_DIR": str(backup_failure),
+            "PATH": f"{backup_shim_dir}:/usr/bin:/bin",
+            **names,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    for _key, file, _fill, _n in spec:
+        path = backup_failure / file
+        assert path.read_text(encoding="utf-8") == "o" * 32
+        assert oct(path.stat().st_mode & 0o777) == "0o400"
+        assert path.stat().st_ino == backup_inodes[file]
+    assert not (backup_failure / ".rotated").exists()
+    assert not list(backup_failure.glob(".fetch.*"))
+
     # A publication failure after an earlier write restores every prior file and its restrictive mode.
     partial = tmp_path / "partial" / "secrets"
     partial.mkdir(parents=True)
-    for _key, file, _fill, _n in spec:
-        (partial / file).write_text("o" * 32, encoding="utf-8")
-        (partial / file).chmod(0o400)
+    partial_inodes = {}
+    partial_contents = {}
+    for key, file, _fill, _n in spec:
+        path = partial / file
+        original = names[key] if file == "grafana_viewer_password" else "o" * 32
+        path.write_text(original, encoding="utf-8")
+        path.chmod(
+            0o440 if file in {"otel_ingest_token", "grafana_viewer_password"} else 0o400
+        )
+        partial_inodes[file] = path.stat().st_ino
+        partial_contents[file] = original
     marker = tmp_path / "chmod-failed-once"
     shim_dir = tmp_path / "shim"
     shim_dir.mkdir()
@@ -2457,8 +2514,15 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     )
     assert res.returncode == 1
     for _key, file, _fill, _n in spec:
-        assert (partial / file).read_text(encoding="utf-8") == "o" * 32
-        assert oct((partial / file).stat().st_mode & 0o777) == "0o400"
+        path = partial / file
+        assert path.read_text(encoding="utf-8") == partial_contents[file]
+        want_mode = (
+            "0o440"
+            if file in {"otel_ingest_token", "grafana_viewer_password"}
+            else "0o400"
+        )
+        assert oct(path.stat().st_mode & 0o777) == want_mode
+        assert path.stat().st_ino == partial_inodes[file]
     assert not (partial / ".rotated").exists()
 
     # Symlink destinations are refused before writes, so a path outside the private directory is untouched.

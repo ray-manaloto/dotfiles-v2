@@ -121,28 +121,29 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 		mkdir -p "${SECRETS_DIR}"
 		chmod 0700 "${SECRETS_DIR}"
 		tmp="$(mktemp -d "${SECRETS_DIR}/.fetch.XXXXXXXX")"
+		modified=()
+		cleanup() {
+			if [[ -n ${tmp:-} ]]; then rm -rf -- "${tmp}"; fi
+		}
+		trap cleanup EXIT
 		rollback() {
 			status=$?
 			trap - EXIT
 			if ((status != 0)) && [[ -n ${tmp:-} && -d ${tmp} ]]; then
-				for pair in ${pairs}; do
-					file="${pair%%/*}"
+				for file in "${modified[@]}"; do
 					path="${SECRETS_DIR}/${file}"
 					if [[ -f ${tmp}/old.${file} ]]; then
 						chmod 0600 "${path}" || true
 						cat "${tmp}/old.${file}" >"${path}" || true
-						chmod 0400 "${path}" || true
+						chmod "$(cat "${tmp}/mode.${file}")" "${path}" || true
 					elif [[ -e ${tmp}/absent.${file} ]]; then
 						rm -f -- "${path}" || true
 					fi
 				done
 			fi
-			if [[ -n ${tmp:-} ]]; then
-				rm -rf -- "${tmp}"
-			fi
+			cleanup
 			exit "${status}"
 		}
-		trap rollback EXIT
 		for pair in ${pairs}; do
 			file="${pair%%/*}"
 			key="${pair##*/}"
@@ -151,24 +152,32 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 			printf "%s" "${value}" >"${tmp}/new.${file}"
 			if [[ -e ${path} ]]; then
 				cp -p "${path}" "${tmp}/old.${file}"
+				mode="$(stat -c %a "${path}" 2>/dev/null || stat -f %Lp "${path}")"
+				printf "%s" "${mode}" >"${tmp}/mode.${file}"
 			else
 				: >"${tmp}/absent.${file}"
 			fi
 			if [[ ! -e ${path} ]] || ! cmp -s "${tmp}/new.${file}" "${path}"; then touch "${tmp}/changed"; fi
 		done
 		if [[ -f ${tmp}/changed ]]; then
+			trap rollback EXIT
 			for pair in ${pairs}; do
 				file="${pair%%/*}"
 				path="${SECRETS_DIR}/${file}"
 				if cmp -s "${tmp}/new.${file}" "${path}"; then
+					mode="$(cat "${tmp}/mode.${file}")"
+					[[ ${mode} != 400 ]] || continue
 					chmod 0400 "${path}"
+					modified+=("${file}")
 					continue
 				fi
 				if [[ -e ${path} ]]; then
 					chmod 0600 "${path}"
+					modified+=("${file}")
 					cat "${tmp}/new.${file}" >"${path}"
 				else
 					mv "${tmp}/new.${file}" "${path}"
+					modified+=("${file}")
 				fi
 				chmod 0400 "${path}"
 			done

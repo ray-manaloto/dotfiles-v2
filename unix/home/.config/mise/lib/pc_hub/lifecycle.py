@@ -28,9 +28,10 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -912,33 +913,248 @@ def stage_release(
     return rid
 
 
-def switch_stack(state_dir: Path, rid: str) -> str | None:
-    """Atomically point `stack` at releases/<rid>; migrate a legacy plain directory first. Returns old target."""
+def _switch_stack_locked(state_dir: Path, rid: str) -> str | None:
+    """Atomically switch stack while the caller holds deploy.lock; return the old target."""
     releases = state_dir / "releases"
     stack = state_dir / "stack"
     if not RELEASE_NAME.fullmatch(rid):
         raise LifecycleError("release name is not a plain release id")
-    with deploy_lock(state_dir):
-        if not (releases / rid / "compose.yaml").is_file():
-            raise LifecycleError("release is not staged (no compose.yaml)")
-        if stack.exists() and not stack.is_symlink():
-            # A directory cannot be renamed over by a link, so there is a short window (under the deploy
-            # lock) without `stack`; the new link is prepared first so only two renames remain inside it.
-            legacy = releases / f"legacy-{int(time.time())}"
-            releases.mkdir(parents=True, exist_ok=True)
-            link = state_dir / ".stack.legacy"
-            if link.is_symlink() or link.exists():
-                link.unlink()
-            os.symlink(os.path.relpath(legacy, state_dir), link)
-            os.replace(stack, legacy)
-            os.replace(link, stack)
-        old = os.readlink(stack) if stack.is_symlink() else None
-        tmp = state_dir / ".stack.new"
-        if tmp.is_symlink() or tmp.exists():
-            tmp.unlink()
-        os.symlink(os.path.join("releases", rid), tmp)
-        os.replace(tmp, stack)
+    if not (releases / rid / "compose.yaml").is_file():
+        raise LifecycleError("release is not staged (no compose.yaml)")
+    if stack.exists() and not stack.is_symlink():
+        # A directory cannot be renamed over by a link, so there is a short window (under the deploy
+        # lock) without `stack`; the new link is prepared first so only two renames remain inside it.
+        legacy = releases / f"legacy-{int(time.time())}"
+        releases.mkdir(parents=True, exist_ok=True)
+        link = state_dir / ".stack.legacy"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        os.symlink(os.path.relpath(legacy, state_dir), link)
+        os.replace(stack, legacy)
+        os.replace(link, stack)
+    old = os.readlink(stack) if stack.is_symlink() else None
+    tmp = state_dir / ".stack.new"
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    os.symlink(os.path.join("releases", rid), tmp)
+    os.replace(tmp, stack)
     return old
+
+
+def switch_stack(state_dir: Path, rid: str) -> str | None:
+    """Atomically point `stack` at releases/<rid>; migrate a legacy plain directory first. Returns old target."""
+    with deploy_lock(state_dir):
+        return _switch_stack_locked(state_dir, rid)
+
+
+HUB_UP_SERVICES = (
+    "caddy",
+    "beszel",
+    "docker-socket-proxy",
+    "beszel-agent",
+    "valkey",
+    "searxng",
+)
+
+
+def _atomic_replace(path: Path, content: bytes, mode: int, prefix: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _activate_env_candidate(
+    state_dir: Path, candidate: Path
+) -> tuple[bytes | None, int | None]:
+    """Publish a unique candidate, carrying forward only the latest telemetry metadata values."""
+    if candidate.parent != state_dir or not candidate.name.startswith(
+        ".env.candidate."
+    ):
+        raise LifecycleError(
+            "env candidate must be a unique file inside the hub state directory"
+        )
+    try:
+        candidate_stat = candidate.lstat()
+    except OSError as exc:
+        raise LifecycleError("env candidate is unavailable") from exc
+    if not stat.S_ISREG(candidate_stat.st_mode):
+        raise LifecycleError("env candidate must be a regular file")
+    try:
+        candidate_bytes = candidate.read_bytes()
+    except OSError as exc:
+        raise LifecycleError("env candidate is unreadable") from exc
+
+    telemetry_keys = (b"PC_HUB_SECRETS_DIR", b"PC_HUB_UID", b"PC_HUB_GID")
+    telemetry_key_set = set(telemetry_keys)
+    candidate_lines = candidate_bytes.splitlines()
+    candidate_metadata = {
+        line.partition(b"=")[0]
+        for line in candidate_lines
+        if line.partition(b"=")[0] in telemetry_key_set
+    }
+    if candidate_metadata != telemetry_key_set:
+        raise LifecycleError("env candidate is missing telemetry metadata defaults")
+    live_env = state_dir / ".env"
+    try:
+        live_stat = live_env.stat()
+        previous = live_env.read_bytes()
+        previous_mode = stat.S_IMODE(live_stat.st_mode)
+    except FileNotFoundError:
+        previous, previous_mode = None, None
+    except OSError as exc:
+        raise LifecycleError("live env file is unreadable") from exc
+
+    # The candidate owns the rendered hub values. Preserve only these three telemetry-owned values from
+    # the latest live file at lock acquisition; old or unknown keys are intentionally scrubbed.
+    live_telemetry: dict[bytes, bytes] = {}
+    if previous is not None:
+        for line in previous.splitlines():
+            key = line.partition(b"=")[0]
+            if key in telemetry_key_set:
+                live_telemetry[key] = line
+    defaults = {
+        line.partition(b"=")[0]: line
+        for line in candidate_lines
+        if line.partition(b"=")[0] in telemetry_key_set
+    }
+    rendered = [
+        line
+        for line in candidate_lines
+        if line.partition(b"=")[0] not in telemetry_key_set
+    ]
+    merged = (
+        b"\n".join(
+            rendered
+            + [live_telemetry.get(key, defaults[key]) for key in telemetry_keys]
+        )
+        + b"\n"
+    )
+    try:
+        _atomic_replace(live_env, merged, 0o600, ".env.activate.")
+    except OSError as exc:
+        raise LifecycleError("could not publish env candidate") from exc
+    with suppress(OSError):
+        candidate.unlink(missing_ok=True)
+    return previous, previous_mode
+
+
+def _restore_env(
+    state_dir: Path, previous: bytes | None, previous_mode: int | None
+) -> None:
+    live_env = state_dir / ".env"
+    if previous is None:
+        live_env.unlink(missing_ok=True)
+        return
+    _atomic_replace(
+        live_env,
+        previous,
+        previous_mode if previous_mode is not None else 0o600,
+        ".env.rollback.",
+    )
+
+
+def activate_release(
+    ctx: Ctx, rid: str, env_candidate: Path, front_port: int = 8880
+) -> tuple[str | None, str]:
+    """Switch shared services with current mode and env atomically under one deploy lock."""
+    state_dir = ctx.state_dir
+    with deploy_lock(state_dir):
+        mode = current_mode(state_dir)
+        active_caddy_before = (
+            ctx.active_caddyfile.read_bytes()
+            if ctx.active_caddyfile.is_file()
+            else None
+        )
+        previous_release = _switch_stack_locked(state_dir, rid)
+        previous_env: bytes | None = None
+        previous_env_mode: int | None = None
+        env_published = False
+        try:
+            ensure_active_caddyfile(ctx)
+            previous_env, previous_env_mode = _activate_env_candidate(
+                state_dir, env_candidate
+            )
+            env_published = True
+            compose = [
+                "docker",
+                "compose",
+                "-f",
+                str(state_dir / "releases" / rid / "compose.yaml"),
+                "--env-file",
+                str(state_dir / ".env"),
+                "up",
+                "-d",
+                *HUB_UP_SERVICES,
+            ]
+            up = ctx.runner(compose, env={})
+            if up.rc != 0:
+                raise LifecycleError(f"docker compose up failed (exit {up.rc})")
+            refresh_caddy(ctx, mode, front_port)
+        except (LifecycleError, OSError) as exc:
+            rollback_notes = []
+            if env_published:
+                try:
+                    _restore_env(state_dir, previous_env, previous_env_mode)
+                except OSError:
+                    rollback_notes.append("live env restore failed")
+            active_caddy_after = (
+                ctx.active_caddyfile.read_bytes()
+                if ctx.active_caddyfile.is_file()
+                else None
+            )
+            caddy_changed = active_caddy_after != active_caddy_before
+            try:
+                if active_caddy_before is None:
+                    ctx.active_caddyfile.unlink(missing_ok=True)
+                else:
+                    ctx.active_caddyfile.parent.mkdir(parents=True, exist_ok=True)
+                    ctx.active_caddyfile.write_bytes(active_caddy_before)
+            except OSError:
+                rollback_notes.append("previous Caddyfile restore failed")
+            if previous_release is not None:
+                previous_id = previous_release.removeprefix("releases/")
+                try:
+                    _switch_stack_locked(state_dir, previous_id)
+                    rollback = ctx.runner(
+                        [
+                            "docker",
+                            "compose",
+                            "-f",
+                            str(state_dir / "releases" / previous_id / "compose.yaml"),
+                            "--env-file",
+                            str(state_dir / ".env"),
+                            "up",
+                            "-d",
+                            *HUB_UP_SERVICES,
+                        ],
+                        env={},
+                    )
+                    if rollback.rc != 0:
+                        rollback_notes.append("previous release re-apply failed")
+                except LifecycleError, OSError:
+                    rollback_notes.append("previous release restore failed")
+            else:
+                stack = state_dir / "stack"
+                if stack.is_symlink() and os.readlink(stack) == f"releases/{rid}":
+                    stack.unlink()
+            if caddy_changed:
+                restart = ctx.runner(["docker", "restart", CADDY_CONTAINER], env={})
+                if restart.rc != 0:
+                    rollback_notes.append("Caddy restart after restore failed")
+            detail = str(exc)
+            if rollback_notes:
+                detail += "; " + "; ".join(rollback_notes)
+            raise LifecycleError(detail) from exc
+    return previous_release, mode
 
 
 RELEASE_NAME = re.compile(r"[0-9a-f]{16}|legacy-[0-9]+")
@@ -992,6 +1208,7 @@ def main(argv: list[str]) -> int:
         "switch",
         "mode",
         "refresh-caddy",
+        "activate-release",
         "activate-b2",
         "activate-b2-locked",
         "preflight-activate-b2-locked",
@@ -1036,6 +1253,13 @@ def main(argv: list[str]) -> int:
             with deploy_lock(state_dir):
                 ensure_active_caddyfile(ctx)
             _emit(json.dumps({"ok": True, "previous": previous}))
+        elif cmd == "activate-release":
+            if len(argv) != 5:
+                raise LifecycleError(
+                    "activate-release requires STATE_DIR RELEASE_ID ENV_CANDIDATE FRONT_PORT"
+                )
+            previous, mode = activate_release(ctx, argv[2], Path(argv[3]), int(argv[4]))
+            _emit(json.dumps({"ok": True, "previous": previous, "mode": mode}))
         elif cmd == "preflight-activate-b2-locked":
             if len(argv) != 3:
                 raise LifecycleError(

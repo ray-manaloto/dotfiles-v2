@@ -510,6 +510,9 @@ def test_live_doctor_rejects_equal_or_missing_hop_credential_without_echoing_val
     secret_dir.mkdir(parents=True)
     producer = "fixture" + "-producer-" + "e5" * 20
     hop = "fixture" + "-hop-" + "f6" * 20
+    admin_password = "fixture" + "-admin"
+    viewer_password = "fixture" + "-viewer"
+    stale_hop = "stale" + "-hop"
     producer_path = secret_dir / "otel_ingest_token"
     hop_path = secret_dir / "otel_hop_token"
     producer_path.write_text(producer, encoding="utf-8")
@@ -521,8 +524,8 @@ def test_live_doctor_rejects_equal_or_missing_hop_credential_without_echoing_val
         "grafana_admin_password": secret_dir / "grafana_admin_password",
         "grafana_viewer_password": secret_dir / "grafana_viewer_password",
     }
-    paths["grafana_admin_password"].write_text("fixture" + "-admin", encoding="utf-8")
-    paths["grafana_viewer_password"].write_text("fixture" + "-viewer", encoding="utf-8")
+    paths["grafana_admin_password"].write_text(admin_password, encoding="utf-8")
+    paths["grafana_viewer_password"].write_text(viewer_password, encoding="utf-8")
     for path in paths.values():
         path.chmod(0o400)
     mounts = {}
@@ -541,6 +544,13 @@ def test_live_doctor_rejects_equal_or_missing_hop_credential_without_echoing_val
             mounted_values[f"{container}:{target}"] = paths[filename].read_text(
                 encoding="utf-8"
             )
+
+    fixture_credentials = (producer, hop, admin_password, viewer_password, stale_hop)
+
+    def assert_no_fixture_credentials(result: subprocess.CompletedProcess[str]) -> None:
+        output = result.stdout + result.stderr
+        assert all(value not in output for value in fixture_credentials)
+
     mount_data = tmp_path / "mounts.json"
     mount_data.write_text(json.dumps(mounts), encoding="utf-8")
     mounted_data = tmp_path / "mounted-values.json"
@@ -644,7 +654,7 @@ urllib.request.build_opener = _build_opener
 exec(REMOTE_SOURCE, globals())
 """
         harness = harness.replace("REMOTE_SOURCE", repr(remote))
-        return subprocess.run(
+        result = subprocess.run(
             [sys.executable, "-I", "-B", "-c", harness],
             env={
                 "HOME": str(home),
@@ -665,12 +675,13 @@ exec(REMOTE_SOURCE, globals())
             text=True,
             check=False,
         )
+        assert_no_fixture_credentials(result)
+        return result
 
     result = run_remote()
     assert result.returncode == 0, result.stderr
     green = json.loads(result.stdout)
     assert green["ok"] is True, green
-    assert producer not in result.stdout + result.stderr
 
     # LGTM must carry the real Grafana credential binds as well as the hop token.
     missing_grafana_bind = {**mounts}
@@ -681,14 +692,12 @@ exec(REMOTE_SOURCE, globals())
     ]
     missing_grafana = run_remote(mounts_override=missing_grafana_bind)
     assert "pc-hub-lgtm credential mount set is unexpected" in missing_grafana.stdout
-    assert producer not in missing_grafana.stdout + missing_grafana.stderr
     mount_data.write_text(json.dumps(mounts), encoding="utf-8")
 
     # Every host credential source must remain owner-readable only.
     paths["grafana_admin_password"].chmod(0o600)
     widened_mode = run_remote()
     assert "Grafana admin credential file mode must be 0400" in widened_mode.stdout
-    assert producer not in widened_mode.stdout + widened_mode.stderr
     paths["grafana_admin_password"].chmod(0o400)
 
     # Equal producer and hop credentials are rejected even when the HTTP fixture accepts that hop value.
@@ -702,17 +711,15 @@ exec(REMOTE_SOURCE, globals())
     assert (
         "LGTM hop credential must differ from the producer credential" in result.stdout
     )
-    assert producer not in result.stdout + result.stderr
 
     # A stale collector inode and a collector missing the hop bind both fail closed without exposing values.
     stale = dict(mounted_values, **{})
-    stale["pc-hub-otelcol:/run/secrets/otel_hop_token"] = "stale" + "-hop"
+    stale["pc-hub-otelcol:/run/secrets/otel_hop_token"] = stale_hop
     stale_result = run_remote(mounted_override=stale)
     assert (
         "front collector hop mounted credential differs from its source file"
         in stale_result.stdout
     )
-    assert producer not in stale_result.stdout + stale_result.stderr
 
     hop_path.chmod(0o600)
     hop_path.write_text(hop, encoding="utf-8")
@@ -747,7 +754,6 @@ exec(REMOTE_SOURCE, globals())
         "front collector hop credential mount is missing or unreadable"
         in missing_front.stdout
     )
-    assert producer not in missing_front.stdout + missing_front.stderr
 
     hop_path.unlink()
     missing = run_remote(
@@ -758,7 +764,6 @@ exec(REMOTE_SOURCE, globals())
     )
     assert missing.returncode == 0, missing.stderr
     assert "LGTM hop credential file is missing or unreadable" in missing.stdout
-    assert producer not in missing.stdout + missing.stderr
 
 
 # --- blocker 5: hub:status uses the parsed Serve allowlist -----------------------------------------
@@ -845,25 +850,43 @@ def test_legacy_secret_cleanup_never_truncates_when_new_file_cannot_be_written(
 
 def test_hub_up_never_names_telemetry_services_in_either_mode() -> None:
     """B2 hub:up must not create, recreate or stop telemetry: only explicit shared services, no profile."""
-    text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
-    assert (
-        'core_services="caddy beszel docker-socket-proxy beszel-agent valkey searxng"'
-        in text
+    task_text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
+    lifecycle_text = (
+        REPO_ROOT / "unix/home/.config/mise/lib/pc_hub/lifecycle.py"
+    ).read_text(encoding="utf-8")
+    assert '"activate-release"' in lifecycle_text
+    assert "remote_lifecycle activate-release " in task_text
+    assert task_text.index("REMOTE_BINS") < task_text.index(
+        "remote_lifecycle activate-release "
     )
-    ups = [
-        ln
-        for ln in text.splitlines()
-        if "docker compose" in ln and " up -d" in ln and "ssh" in ln
-    ]
-    assert len(ups) == 2
-    for ln in ups:
-        assert "${core_services}" in ln
-        assert "--remove-orphans" not in ln and "COMPOSE_PROFILES" not in ln
-        for svc in ("otelcol", "lgtm", "telemetry-gate", "telemetry-guard"):
-            assert svc not in ln
-    assert "compose_profiles" not in text
+    assert ".env.candidate.${run_id}" in task_text
+    assert "mv -f '${env_candidate}' '${state_dir}/.env'" not in task_text
+    services_start = lifecycle_text.index("HUB_UP_SERVICES = (")
+    services_end = lifecycle_text.index("\n)", services_start)
+    service_block = lifecycle_text[services_start:services_end]
+    for service in (
+        "caddy",
+        "beszel",
+        "docker-socket-proxy",
+        "beszel-agent",
+        "valkey",
+        "searxng",
+    ):
+        assert f'"{service}"' in service_block
+    for service in ("otelcol", "lgtm", "telemetry-gate", "telemetry-guard"):
+        assert f'"{service}"' not in service_block
+    assert "core_services" not in task_text
     # Drift stays visible without acting on it.
-    assert "WARNING: running telemetry services differ" in text
+    assert "WARNING: running telemetry services differ" in task_text
+    activation_start = lifecycle_text.index("def activate_release(")
+    activation_end = lifecycle_text.index("\n\nRELEASE_NAME", activation_start)
+    activation = lifecycle_text[activation_start:activation_end]
+    assert "--remove-orphans" not in activation and "COMPOSE_PROFILES" not in activation
+    assert "refresh_caddy(ctx, mode, front_port)" in activation
+    assert (
+        "with deploy_lock(state_dir):\n        mode = current_mode(state_dir)"
+        in activation
+    )
     # The names must be exactly the compose services that carry no profile.
     compose = (REPO_ROOT / "docker/pc-hub/compose.yaml").read_text(encoding="utf-8")
     import yaml
@@ -885,9 +908,15 @@ def test_hub_up_compose_targets_the_release_dir_and_drift_hash_is_one_flag_value
 ):
     """The `stack` symlink hides release changes from compose; `--hash` takes one comma-separated value."""
     up = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
-    for ln in up.splitlines():
-        if "docker compose" in ln and "ssh" in ln:
-            assert "${stack_dir}/compose.yaml" not in ln
+    assert "remote_lifecycle activate-release " in up
+    assert up.index("REMOTE_BINS") < up.index("remote_lifecycle activate-release ")
+    assert "${stack_dir}/compose.yaml" not in up
+    lifecycle = (
+        REPO_ROOT / "unix/home/.config/mise/lib/pc_hub/lifecycle.py"
+    ).read_text(encoding="utf-8")
+    assert 'str(state_dir / "releases" / rid / "compose.yaml")' in lifecycle
+    assert '"--env-file"' in lifecycle
+    assert '"up",\n                "-d",\n                *HUB_UP_SERVICES' in lifecycle
     assert "--hash='otelcol,lgtm,telemetry-gate'" in up
     assert "--hash otelcol" not in up
     tele = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")

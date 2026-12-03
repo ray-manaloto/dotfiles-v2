@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -304,6 +305,204 @@ def _ctx(tmp_path: Path, fail: set[str] | None = None) -> tuple[lc.Ctx, FakeHost
     ctx = lc.Ctx(state_dir=state, runner=host, sleep=lambda _s: None)
     lc.ensure_active_caddyfile(ctx)
     return ctx, host
+
+
+def test_activate_release_holds_lock_through_env_compose_and_caddy_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ctx_value, host = _ctx(tmp_path)
+    state = host.state
+    old_id, new_id = "1111111111111111", "2222222222222222"
+    old_dir = state / "releases" / old_id
+    os.replace(state / "releases" / "r1", old_dir)
+    (state / "stack").unlink()
+    os.symlink(f"releases/{old_id}", state / "stack")
+    new_dir = state / "releases" / new_id
+    new_dir.mkdir()
+    (new_dir / "compose.yaml").write_text("name: pc-hub\n")
+    (new_dir / "Caddyfile").write_text(B2_CADDY)
+    (new_dir / "Caddyfile.b1").write_text(B1_CADDY + "# release update\n")
+    (state / ".env").write_text(
+        "PC_HUB_TS_HOST=old\nPC_HUB_SECRETS_DIR=/telemetry-current\n"
+        "PC_HUB_UID=77\nPC_HUB_GID=99\nOBSOLETE_ENTRY=remove\n"
+    )
+    candidate = state / ".env.candidate.race"
+    candidate.write_text(
+        "PC_HUB_TS_HOST=new\nPC_HUB_SECRETS_DIR=/candidate\n"
+        "PC_HUB_UID=11\nPC_HUB_GID=12\n"
+    )
+
+    compose_entered = threading.Event()
+    allow_compose = threading.Event()
+    caddy_entered = threading.Event()
+    allow_caddy = threading.Event()
+    updater_attempted = threading.Event()
+    updater_done = threading.Event()
+    activation_result: list[int] = []
+    activation_errors: list[BaseException] = []
+
+    def controlled_runner(argv: list[str], **kwargs: Any) -> lc.Result:
+        if "up -d" in " ".join(argv):
+            compose_entered.set()
+            if not allow_compose.wait(5):
+                raise AssertionError("compose activation was not released")
+        if argv[:3] == ["docker", "restart", lc.CADDY_CONTAINER]:
+            caddy_entered.set()
+            if not allow_caddy.wait(5):
+                raise AssertionError("Caddy refresh was not released")
+        return host(argv, **kwargs)
+
+    monkeypatch.setattr(lc, "subprocess_runner", controlled_runner)
+
+    _ctx_value.runner = controlled_runner
+
+    def activate() -> None:
+        try:
+            activation_result.append(
+                lc.activate_release(_ctx_value, new_id, candidate, 8880)[0] is not None
+            )
+        except BaseException as exc:
+            activation_errors.append(exc)
+
+    def concurrent_update() -> None:
+        compose_entered.wait(5)
+        updater_attempted.set()
+        with lc.deploy_lock(state):
+            live = (state / ".env").read_text()
+            live = live.replace(
+                "PC_HUB_SECRETS_DIR=/telemetry-current",
+                "PC_HUB_SECRETS_DIR=/telemetry-update",
+            ).replace("PC_HUB_UID=77", "PC_HUB_UID=88")
+            (state / ".env").write_text(live)
+        updater_done.set()
+
+    activation_thread = threading.Thread(target=activate)
+    updater_thread = threading.Thread(target=concurrent_update)
+    activation_thread.start()
+    updater_thread.start()
+
+    assert compose_entered.wait(5)
+    assert updater_attempted.wait(5)
+    assert not updater_done.wait(0.05)
+    during_compose = (state / ".env").read_text()
+    assert "PC_HUB_TS_HOST=new" in during_compose
+    assert "PC_HUB_SECRETS_DIR=/telemetry-current" in during_compose
+    assert "PC_HUB_UID=77" in during_compose
+    assert "PC_HUB_GID=99" in during_compose
+    assert "OBSOLETE_ENTRY" not in during_compose
+    allow_compose.set()
+    assert caddy_entered.wait(5)
+    assert not updater_done.wait(0.05)
+    allow_caddy.set()
+    activation_thread.join(5)
+    updater_thread.join(5)
+
+    assert not activation_thread.is_alive() and not updater_thread.is_alive()
+    assert not activation_errors
+    assert activation_result == [True]
+    assert updater_done.is_set()
+    final_env = (state / ".env").read_text()
+    assert "PC_HUB_SECRETS_DIR=/telemetry-update" in final_env
+    assert "PC_HUB_UID=88" in final_env
+    assert "PC_HUB_GID=99" in final_env
+    assert "OBSOLETE_ENTRY" not in final_env
+    assert not candidate.exists()
+    assert lc.current_mode(state) == "b1"
+
+
+def test_activate_release_cli_dispatches_locked_transaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _ctx_value, host = _ctx(tmp_path)
+    state = host.state
+    release_id = "3333333333333333"
+    release = state / "releases" / release_id
+    release.mkdir()
+    (release / "compose.yaml").write_text("name: pc-hub\n")
+    (release / "Caddyfile").write_text(B2_CADDY)
+    (release / "Caddyfile.b1").write_text(B1_CADDY)
+    candidate = state / ".env.candidate.cli"
+    candidate.write_text(
+        "PC_HUB_TS_HOST=cli\nPC_HUB_SECRETS_DIR=/default\n"
+        "PC_HUB_UID=1000\nPC_HUB_GID=1000\n"
+    )
+    monkeypatch.setattr(lc, "subprocess_runner", host)
+
+    rc = lc.main(["activate-release", str(state), release_id, str(candidate), "8880"])
+
+    result = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert result == {"ok": True, "previous": "releases/r1", "mode": "b1"}
+    assert os.readlink(state / "stack") == f"releases/{release_id}"
+    assert any("up -d caddy beszel" in call for call in host.calls)
+    env = (state / ".env").read_text()
+    assert "PC_HUB_SECRETS_DIR=/default" in env
+    assert "PC_HUB_UID=1000" in env
+    assert "PC_HUB_GID=1000" in env
+
+
+def test_activate_release_reads_mode_after_waiting_for_deploy_lock(
+    tmp_path: Path,
+) -> None:
+    ctx, _host = _ctx(tmp_path)
+    state = ctx.state_dir
+    release_id = "5555555555555555"
+    release = state / "releases" / release_id
+    release.mkdir()
+    (release / "compose.yaml").write_text("name: pc-hub\n")
+    (release / "Caddyfile").write_text(B2_CADDY)
+    (release / "Caddyfile.b1").write_text(B1_CADDY)
+    candidate = state / ".env.candidate.mode"
+    candidate.write_text(
+        "PC_HUB_SECRETS_DIR=/default\nPC_HUB_UID=1000\nPC_HUB_GID=1000\n"
+    )
+    attempted = threading.Event()
+    result: list[tuple[str | None, str]] = []
+
+    def activate() -> None:
+        attempted.set()
+        result.append(lc.activate_release(ctx, release_id, candidate, 8880))
+
+    with lc.deploy_lock(state):
+        activation_thread = threading.Thread(target=activate)
+        activation_thread.start()
+        assert attempted.wait(5)
+        # Model a B1/B2 switch that completed before this activation acquired the lock.
+        ctx.active_caddyfile.write_text(B2_CADDY)
+    activation_thread.join(5)
+
+    assert not activation_thread.is_alive()
+    assert result == [("releases/r1", "b2")]
+    assert lc.current_mode(state) == "b2"
+
+
+def test_first_install_activation_failure_restores_env_caddy_and_stack(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    release_id = "4444444444444444"
+    release = state / "releases" / release_id
+    release.mkdir(parents=True)
+    (release / "compose.yaml").write_text("name: pc-hub\n")
+    (release / "Caddyfile").write_text(B2_CADDY)
+    (release / "Caddyfile.b1").write_text(B1_CADDY)
+    (state / ".env").write_text("CUSTOM=old\n")
+    candidate = state / ".env.candidate.first"
+    candidate.write_text(
+        "PC_HUB_TS_HOST=new\nPC_HUB_SECRETS_DIR=/default\n"
+        "PC_HUB_UID=1000\nPC_HUB_GID=1000\n"
+    )
+    host = FakeHost(state, fail={"up -d"})
+    ctx = lc.Ctx(state_dir=state, runner=host, sleep=lambda _s: None)
+
+    with pytest.raises(lc.LifecycleError, match="docker compose up failed"):
+        lc.activate_release(ctx, release_id, candidate, 8880)
+
+    assert (state / ".env").read_text() == "CUSTOM=old\n"
+    assert not (state / "stack").exists()
+    assert not ctx.active_caddyfile.exists()
 
 
 def _index(calls: list[str], needle: str, start: int = 0) -> int:

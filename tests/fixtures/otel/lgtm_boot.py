@@ -206,10 +206,13 @@ def _command_failure(result: subprocess.CompletedProcess[str]) -> str:
     return f"rc={result.returncode}: {output[-500:]}"
 
 
-def require_observation(label: str, result: subprocess.CompletedProcess[str]) -> str:
+def require_observation(
+    label: str,
+    result: subprocess.CompletedProcess[str],
+) -> str:
     """Fail closed when Docker did not provide the evidence a check consumes."""
     if result.returncode != 0:
-        raise RuntimeError(f"{label} failed: {_command_failure(result)}")
+        raise RuntimeError(f"{label} failed (rc={result.returncode})")
     return result.stdout
 
 
@@ -723,40 +726,61 @@ def run() -> dict:
                 "--rm",
                 "--pid",
                 f"container:{otelcol}",
+                "--user",
+                f"{env['PC_HUB_UID']}:{env['PC_HUB_GID']}",
                 "--entrypoint",
-                "sh",
+                "cat",
                 proc_helper,
-                "-c",
-                f"cat /proc/[0-9]*/{kind} 2>/dev/null | tr '\\0' '\\n'",
+                f"/proc/1/{kind}",
                 check=False,
             )
 
         otelcol_cmdlines = otelcol_proc_blob("cmdline")
         otelcol_environs = otelcol_proc_blob("environ")
+        otelcol_cmdline_text = (
+            otelcol_cmdlines.stdout.replace("\0", "\n")
+            if otelcol_cmdlines.returncode == 0
+            else ""
+        )
+        otelcol_environ_text = (
+            otelcol_environs.stdout.replace("\0", "\n")
+            if otelcol_environs.returncode == 0
+            else ""
+        )
         # Documented residual: the image ignores *__FILE, so the admin password sits in the lgtm process
-        # environment; every other credential (ingest token, viewer password) must be absent from environ.
+        # environment; every other credential must be absent from both service environments.
         admin_pw = values["grafana_admin_password"]
         env_secrets = [v for k, v in values.items() if k != "grafana_admin_password"]
-        checks["no_secret_in_cmdline_environ_logs_or_config"] = (
-            all(
-                r.returncode == 0 and len(r.stdout) > 100
-                for r in (cmdlines, environs, otelcol_cmdlines, otelcol_environs)
-            )
-            and not any(
+        disclosure_observations = {
+            "lgtm_cmdline_read": cmdlines.returncode == 0,
+            "lgtm_cmdline_nonempty": len(cmdlines.stdout) > 100,
+            "lgtm_environ_read": environs.returncode == 0,
+            "lgtm_environ_nonempty": len(environs.stdout) > 100,
+            "otelcol_cmdline_read": otelcol_cmdlines.returncode == 0,
+            "otelcol_cmdline_nonempty": bool(otelcol_cmdline_text.strip()),
+            "otelcol_environ_read": otelcol_environs.returncode == 0,
+            "otelcol_environ_nonempty": bool(otelcol_environ_text.strip()),
+            "no_secret_in_cmdlines_logs_or_config": not any(
                 v in blob
                 for v in values.values()
                 for blob in (
                     cmdlines.stdout,
-                    otelcol_cmdlines.stdout,
+                    otelcol_cmdline_text,
                     logs_all,
                     rendered,
                 )
-            )
-            and not any(
-                v in blob
-                for v in env_secrets
-                for blob in (environs.stdout, otelcol_environs.stdout)
-            )
+            ),
+            "no_non_admin_secret_in_lgtm_environ": not any(
+                v in environs.stdout for v in env_secrets
+            ),
+            # Grafana's admin password is exempt only in LGTM, never in the collector.
+            "no_secret_in_otelcol_environ": not any(
+                v in otelcol_environ_text for v in values.values()
+            ),
+        }
+        report["disclosure_observations"] = disclosure_observations
+        checks["no_secret_in_cmdline_environ_logs_or_config"] = all(
+            disclosure_observations.values()
         )
         report["admin_password_in_lgtm_environ"] = admin_pw in environs.stdout
 
@@ -1054,13 +1078,12 @@ def run() -> dict:
         return report
     finally:
         if not report.get("ok"):
+            log_read_codes = report.setdefault("log_read_rc", {})
             for service in ("lgtm", "otelcol", "telemetry-gate", "telemetry-guard"):
                 cid = container_of(project, service)
                 if cid:
                     logs = replay.docker("logs", "--tail", "25", cid, check=False)
-                    report.setdefault("log_tails", {})[service] = (
-                        logs.stdout + logs.stderr
-                    )[-1200:]
+                    log_read_codes[service] = logs.returncode
         cleanup_errors = []
         for cleanup_project in reversed(projects_to_clean):
             try:
