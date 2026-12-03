@@ -457,6 +457,13 @@ def _load_boot_fixture():
     return module
 
 
+def test_boot_fixture_leaves_container_names_to_compose(tmp_path: Path) -> None:
+    boot = _load_boot_fixture()
+    stack = boot.prepare_stack(tmp_path)
+    assert "container_name:" in (boot.STACK / "compose.yaml").read_text()
+    assert "container_name:" not in (stack / "compose.yaml").read_text()
+
+
 def test_boot_fixture_teardown_removes_a_container_that_compose_down_missed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -488,7 +495,7 @@ def test_boot_fixture_teardown_removes_a_container_that_compose_down_missed(
     boot.teardown("pchubtest", Path("/nonexistent"), {})
 
     assert removed == ["abc123", "def456"]
-    assert downs and downs[0][0] == "down"
+    assert downs == [("down", "-v", "--remove-orphans")] * 2
 
 
 def _grafana_api_functions(script: str) -> str:

@@ -158,6 +158,8 @@ def prepare_stack(work: Path) -> Path:
     text = (stack / "compose.yaml").read_text(encoding="utf-8")
     text = re.sub(r"127\.0\.0\.1:\d+:(\d+)", r"127.0.0.1::\1", text)
     text = re.sub(r"^\s*platform: .*\n", "", text, flags=re.MULTILINE)
+    # Let Compose scope container names to the qualification case, including failed creates.
+    text = re.sub(r"^    container_name: .*\n", "", text, flags=re.MULTILINE)
     (stack / "compose.yaml").write_text(text, encoding="utf-8")
     return stack
 
@@ -182,12 +184,7 @@ def clear_dir(directory: Path) -> None:
 
 
 def teardown(project: str, stack: Path, env: dict[str, str]) -> None:
-    """`compose down`, then force-remove any container of the project that a failed `up` left half-created.
-
-    The services use fixed container_name values, so one container that a failing `up` finished creating after
-    `down` listed the project would collide with the next `up` (the native runner hit this; Docker Desktop's
-    slower daemon did not).
-    """
+    """Remove the case's containers and release its volumes and fixed telemetry subnet."""
     compose(project, stack, env, "down", "-v", "--remove-orphans")
     for _ in range(5):
         left = replay.docker(
@@ -198,10 +195,10 @@ def teardown(project: str, stack: Path, env: dict[str, str]) -> None:
             check=False,
         ).stdout.split()
         if not left:
-            return
+            break
         replay.docker("rm", "-f", *left, check=False)
         time.sleep(1)
-    compose(project, stack, env, "down", "-v", "--remove-orphans")
+    compose(project, stack, env, "down", "-v", "--remove-orphans").check_returncode()
 
 
 def running_services(project: str) -> list[str]:
@@ -466,9 +463,10 @@ def run() -> dict:
             clear_dir(secret_dir) if secret_dir.exists() else None
             if mutated is not None:
                 write_secrets(secret_dir, mutated)
-            res = compose(project, stack, env, "up", "-d")
+            case_project = f"{project}-{label.replace('_', '-')}"
+            res = compose(case_project, stack, env, "up", "-d")
             time.sleep(2)
-            live = running_services(project)
+            live = running_services(case_project)
             output = res.stdout + res.stderr
             # The refusal must come from the telemetry-guard one-shot (exit 64), not an unrelated failure.
             guarded = not guard_ran or (
@@ -486,7 +484,7 @@ def run() -> dict:
                     "live": sorted(live),
                     "output_tail": output[-1500:],
                 }
-            teardown(project, stack, env)
+            teardown(case_project, stack, env)
 
         fails_closed("missing_secrets_fail_closed", None, guard_ran=False)
         fails_closed(
