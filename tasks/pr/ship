@@ -20,7 +20,7 @@ if [[ -n ${shipkit_bin} ]]; then
 		exit 1
 	}
 else
-	shipkit_bin="$(mise -C "${shipkit_config}" which shipkit </dev/null 2>/dev/null || true)"
+	shipkit_bin="$(MISE_CONFIG_DIR="${shipkit_config}" mise which shipkit </dev/null 2>/dev/null || true)"
 fi
 [[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C unix/home/.config/mise install --locked.' >&2
