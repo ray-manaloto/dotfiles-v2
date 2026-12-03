@@ -55,8 +55,9 @@ if [ -n "$FAKE_HANDSHAKE" ]; then
 fi
 while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
 if [ -e "$FAKE_DIR/advance" ] && mkdir "$FAKE_DIR/advanced" 2>/dev/null; then
-  git -C "$FAKE_ROOT" -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m landed-mid-run
-  git -C "$FAKE_ROOT" update-ref refs/remotes/origin/main HEAD
+  tip=$(cat "$FAKE_DIR/advance")
+  printf 'update HEAD %s\\nupdate refs/remotes/origin/main %s\\n' "$tip" "$tip" |
+    git -C "$FAKE_ROOT" update-ref --stdin || exit 1
 fi
 if [ -e "$FAKE_DIR/floor-$key" ]; then rm "$FAKE_DIR/floor-$key"; exit 5; fi
 [ -e "$FAKE_DIR/rc-$key" ] && exit "$(cat "$FAKE_DIR/rc-$key")"
@@ -716,11 +717,15 @@ def test_a_checkout_head_that_differs_from_origin_is_noted_but_never_regated(
 
 def test_main_moving_during_the_run_is_recorded_as_synced_unverified(lk: Env) -> None:
     verified = git(lk.root, "rev-parse", "origin/main")
-    (lk.fake / "advance").write_text("")  # a leaf lands a newer commit while it syncs
+    # Prepare the commit before fan-out so advancing the refs never needs the worktree index.
+    landed = git(
+        lk.root, "commit-tree", "HEAD^{tree}", "-p", verified, "-m", "landed-mid-run"
+    )
+    (lk.fake / "advance").write_text(landed)
     assert lk.run("run", "--sha", verified).returncode == 0
     receipt = lk.last()
     tip = git(lk.root, "rev-parse", "origin/main")
-    assert tip != verified
+    assert tip == landed
     assert receipt["status"] == "synced-unverified"
     assert receipt["sha"] == verified and receipt["synced_sha"] == tip
     LockstepReceipt.model_validate(receipt)
