@@ -3176,6 +3176,62 @@ def check_herdr_app_bundle() -> tuple[list[str], str]:
 
 def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     """Validate the managed config and rule files using the installed CLI."""
+    assets = repo_root / "unix/home/.config/mise/assets/codex"
+    try:
+        mise_dir = assets.parents[1]
+        dotfiles = tomllib.loads((mise_dir / "config.toml").read_text())["dotfiles"]
+        for target, source in (
+            ("egm-deep.config.toml", "profiles/egm-deep.config.toml"),
+            ("egm-deep", "egm-deep"),
+        ):
+            entry = dotfiles[f"~/.codex/{target}"]
+            expected_entry = {"source": f"assets/codex/{source}", "mode": "copy"}
+            if target.endswith(".toml"):
+                expected_entry["permissions"] = "0600"
+            if entry != expected_entry:
+                return [f"egm-deep: restore the managed copy of {target}"], ""
+        profile = tomllib.loads((assets / "profiles/egm-deep.config.toml").read_text())
+        agents = profile["agents"]
+        if not isinstance(agents, dict):
+            return ["egm-deep requires an agents table"], ""
+        expected_v2 = {
+            "enabled": True,
+            "max_concurrent_threads_per_session": 9,
+            "disable_native_tools": False,
+            "wait_agent_enabled": True,
+        }
+        if (
+            profile.get("sandbox_mode") != "read-only"
+            or profile.get("approval_policy") != "never"
+            or profile.get("model") != "gpt-6.2-sol"
+            or profile.get("model_reasoning_effort") != "medium"
+            or agents.get("default_subagent_model") != "gpt-6.2-astra"
+            or agents.get("default_subagent_reasoning_effort") != "xhigh"
+            or json.dumps(profile["features"]["multi_agent_v2"], sort_keys=True)
+            != json.dumps(expected_v2, sort_keys=True)
+        ):
+            return [
+                "egm-deep requires a read-only Sol/medium lead, Astra/xhigh reviewers and nine slots"
+            ], ""
+        defaults = sorted((assets / "agents").glob("egm-*.toml"))
+        if len(defaults) != 8:
+            return ["expected eight default EGM roles"], ""
+        for path in defaults:
+            role = tomllib.loads(path.read_text())
+            name = path.stem.replace("egm-", "egm-deep-", 1)
+            role["name"] = name
+            del role["model"], role["model_reasoning_effort"]
+            relative = f"egm-deep/{path.name}"
+            if agents[name]["config_file"] != relative:
+                return [f"{name}: expected config_file {relative}"], ""
+            deep = assets / relative
+            if json.dumps(
+                tomllib.loads(deep.read_text()), sort_keys=True
+            ) != json.dumps(role, sort_keys=True):
+                return [f"{name}: keep the default rubric and inherit deep routing"], ""
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        return [f"invalid EGM deep profile or role: {exc}"], ""
+
     codex = shutil.which("codex")
     if not codex:
         return [], "not verified: Codex not installed"
@@ -3197,7 +3253,6 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     if tuple(map(int, match.groups())) < minimum:
         return [], f"not verified: {version} is below the supported minimum 0.172.0"
 
-    assets = repo_root / "unix/home/.config/mise/assets/codex"
     rules = repo_root / "unix/home/.codex/rules"
     errors: list[str] = []
     with tempfile.TemporaryDirectory(prefix="codex-managed-config-") as directory:
@@ -3228,7 +3283,8 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             startup = ["app-server", "--strict-config", "--print-startup-config"]
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
-            for name in ("astra", "luna", "review", "sol"):
+            shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
+            for name in ("astra", "egm-deep", "luna", "review", "sol"):
                 profile = assets / "profiles" / f"{name}.config.toml"
                 shutil.copyfile(profile, config)
                 run_check(profile.name, startup)
@@ -3250,7 +3306,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             errors.append(str(exc))
     return (
         errors,
-        "native CLI accepted the merged config, four profiles and execpolicy rules",
+        "native CLI accepted the merged config, five profiles and execpolicy rules",
     )
 
 

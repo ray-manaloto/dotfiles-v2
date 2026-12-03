@@ -101,3 +101,16 @@ duration = "1h"
 contents = "write"
 pull_requests = "write"
 workflows = "write"
+
+[leases.gh-shipkit]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["shipkit"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-shipkit.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"

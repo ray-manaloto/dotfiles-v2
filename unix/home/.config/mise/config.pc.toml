@@ -29,6 +29,20 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+[bootstrap.files."/etc/systemd/system/ghajobs.slice"]
+os = "linux"
+source = "assets/pc/ghajobs.slice"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/etc/gha-runner/toolchains-admit.sh"]
+os = "linux"
+source = "assets/pc/toolchains-admit.sh"
+owner = "root"
+group = "root"
+mode = "0555"
+
 [bootstrap.files."/etc/systemd/system/gha-fence.service"]
 os = "linux"
 source = "assets/pc/gha-fence.service"
@@ -111,6 +125,12 @@ enabled = true
 [bootstrap.services."gha-slot@knowledge-base-v2"]
 state = "running"
 enabled = true
+
+# Kept stopped until the dedicated-group canary passes. After qualification,
+# change this declaration to running/enabled and apply it through pc:apply-system.
+[bootstrap.services."gha-slot@toolchains"]
+state = "stopped"
+enabled = false
 
 [bootstrap.services."acu-trial.service"]
 state = "running"
