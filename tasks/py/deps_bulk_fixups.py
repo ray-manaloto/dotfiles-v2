@@ -40,9 +40,10 @@ from dotfiles_py.generated.deps_bulk_fixups_schema import (  # noqa: E402
 def load_registry(repo_root: Path) -> dict[str, Any]:
     """Load the checked-in fixup registry and validate the runtime contract."""
     path = repo_root / REGISTRY_PATH
+    registry_text = path.read_text(encoding="utf-8")
     try:
-        registry = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        registry = json.loads(registry_text)
+    except json.JSONDecodeError as exc:
         raise RuntimeError(f"Cannot load dependency fixup registry: {path}") from exc
     if not isinstance(registry, dict) or registry.get("$schema_version") != 1:
         raise RuntimeError("Unsupported dependency fixup registry schema version")
@@ -524,10 +525,11 @@ def _tailscale_config_channel(
     if not relative:
         raise RuntimeError("http:tailscale candidate has no owning config location")
     config_path = _repo_file(repo_root, relative)
+    config_text = config_path.read_text(encoding="utf-8")
     try:
-        document = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RuntimeError("cannot read http:tailscale owning config") from exc
+        document = tomllib.loads(config_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise RuntimeError("cannot parse http:tailscale owning config") from exc
     tools = document.get("tools", {})
     spec = tools.get("http:tailscale") if isinstance(tools, dict) else None
     if not isinstance(spec, dict):

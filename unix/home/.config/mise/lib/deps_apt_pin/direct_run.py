@@ -269,7 +269,7 @@ def run_direct(
             ):
                 out.errors.append(
                     _err(
-                        AptPinErrorCode.ERR_INDEX_FAILED,
+                        AptPinErrorCode.ERR_SNAPSHOT_STALE,
                         f"ubuntu pins would change but the archive Date ({target_id}) is not "
                         f"newer than APT::Snapshot {current_id}; refused",
                     )

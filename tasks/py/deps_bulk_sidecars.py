@@ -9,10 +9,12 @@ import os
 import re
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import tomllib
 import warnings
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -74,8 +76,8 @@ def _lock_refs(config_dir: Path) -> list[dict[str, str]]:
             raise ValueError(f"refusing linked or non-file mise lock: {lock_path.name}")
         try:
             lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise ValueError(f"cannot read {lock_path.name}: {exc}") from exc
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"cannot parse {lock_path.name}") from exc
         tools = lock.get("tools", {})
         if not isinstance(tools, dict):
             raise ValueError(f"{lock_path.name} has no tools table")
@@ -235,9 +237,9 @@ def _verify_npm_identity(
 ) -> None:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except json.JSONDecodeError as exc:
         raise ValueError(
-            f"cannot read npm sidecar manifest: {relative}/package.json"
+            f"cannot parse npm sidecar manifest: {relative}/package.json"
         ) from exc
     if not isinstance(manifest, dict):
         raise ValueError(f"invalid npm sidecar manifest: {relative}/package.json")
@@ -256,9 +258,9 @@ def _verify_npm_identity(
         lock_data = yaml.load(
             lock_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader
         )
-    except (OSError, yaml.YAMLError) as exc:
+    except yaml.YAMLError as exc:
         raise ValueError(
-            f"cannot read npm sidecar lock: {relative}/aube-lock.yaml"
+            f"cannot parse npm sidecar lock: {relative}/aube-lock.yaml"
         ) from exc
     dependencies = _aube_root_dependencies(lock_data, relative)
     root_pin = dependencies.get(package)
@@ -325,8 +327,8 @@ def _verify_pypi_identity(
     try:
         manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
         lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise ValueError(f"cannot read PyPI sidecar manifest: {relative}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"cannot parse PyPI sidecar manifest: {relative}") from exc
     project = manifest.get("project", {})
     dependencies = (
         project.get("dependencies", []) if isinstance(project, dict) else None
@@ -736,8 +738,10 @@ def publish_sidecars(
             parent_fd = -1
             stage_fd = -1
             graph_fd = -1
+            stage_parent_fd = -1
             stage_root = None
             stage_identity = None
+            graph_identity = None
             graph_name = "graph"
             previous_mask = signal.pthread_sigmask(
                 signal.SIG_BLOCK,
@@ -748,6 +752,7 @@ def publish_sidecars(
                     tempfile.mkdtemp(prefix=".deps-bulk-stage-", dir=destination.parent)
                 )
                 stage_identity = stage_root.stat(follow_symlinks=False)
+                stage_parent_fd = os.open(destination.parent, directory_flags)
                 stage_fd = os.open(stage_root, directory_flags)
                 opened_stage = os.fstat(stage_fd)
                 if (opened_stage.st_dev, opened_stage.st_ino) != (
@@ -760,6 +765,7 @@ def publish_sidecars(
                 _copy_directory_into_fd(source, graph_fd)
                 os.fsync(graph_fd)
                 identity = os.fstat(graph_fd)
+                graph_identity = (identity.st_dev, identity.st_ino)
                 current_stage_graph = os.stat(
                     graph_name, dir_fd=stage_fd, follow_symlinks=False
                 )
@@ -797,18 +803,41 @@ def publish_sidecars(
                     if parent_fd >= 0:
                         os.close(parent_fd)
                     if stage_fd >= 0:
-                        os.close(stage_fd)
-                    if (
-                        stage_root is not None
-                        and stage_identity is not None
-                        and stage_root.exists()
-                    ):
-                        current_root = stage_root.stat(follow_symlinks=False)
-                        if (current_root.st_dev, current_root.st_ino) == (
-                            stage_identity.st_dev,
-                            stage_identity.st_ino,
-                        ):
-                            shutil.rmtree(stage_root)
+                        try:
+                            if graph_identity is None:
+                                try:
+                                    graph = os.stat(
+                                        graph_name,
+                                        dir_fd=stage_fd,
+                                        follow_symlinks=False,
+                                    )
+                                except FileNotFoundError:
+                                    graph = None
+                                if graph is not None:
+                                    graph_identity = (graph.st_dev, graph.st_ino)
+                            if graph_identity is not None:
+                                _remove_tree_at(stage_fd, graph_name, graph_identity)
+                        finally:
+                            os.close(stage_fd)
+                    if stage_root is not None and stage_identity is not None:
+                        if stage_parent_fd < 0:
+                            try:
+                                stage_parent_fd = os.open(
+                                    stage_root.parent, directory_flags
+                                )
+                            except FileNotFoundError:
+                                stage_parent_fd = -1
+                        if stage_parent_fd >= 0:
+                            try:
+                                _remove_empty_directory_at(
+                                    stage_parent_fd,
+                                    stage_root.name,
+                                    (stage_identity.st_dev, stage_identity.st_ino),
+                                )
+                            finally:
+                                os.close(stage_parent_fd)
+                    elif stage_parent_fd >= 0:
+                        os.close(stage_parent_fd)
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
     except BaseException as publish_error:
@@ -851,6 +880,88 @@ def _assert_repository_target(repo_root: Path, target: Path) -> None:
             raise ValueError("mise sidecar target resolves outside the worktree")
 
 
+def _same_identity(info: os.stat_result, identity: tuple[int, int]) -> bool:
+    return (info.st_dev, info.st_ino) == identity
+
+
+def _clear_directory_fd(directory_fd: int) -> None:
+    """Remove children through an already-open directory descriptor."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    for name in os.listdir(directory_fd):
+        try:
+            before = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISDIR(before.st_mode):
+            try:
+                child_fd = os.open(name, flags, dir_fd=directory_fd)
+            except FileNotFoundError:
+                continue
+            try:
+                opened = os.fstat(child_fd)
+                identity = (before.st_dev, before.st_ino)
+                if not _same_identity(opened, identity):
+                    continue
+                _clear_directory_fd(child_fd)
+            finally:
+                os.close(child_fd)
+            try:
+                current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if _same_identity(current, identity):
+                os.rmdir(name, dir_fd=directory_fd)
+            continue
+        try:
+            current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if _same_identity(current, (before.st_dev, before.st_ino)):
+            os.unlink(name, dir_fd=directory_fd)
+
+
+def _remove_tree_at(
+    parent_fd: int, name: str, expected_identity: tuple[int, int]
+) -> bool:
+    """Clear and remove only the directory opened with the expected identity."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        before = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(before.st_mode) or not _same_identity(
+        before, expected_identity
+    ):
+        return False
+    try:
+        directory_fd = os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return False
+    try:
+        if not _same_identity(os.fstat(directory_fd), expected_identity):
+            return False
+        _clear_directory_fd(directory_fd)
+    finally:
+        os.close(directory_fd)
+    return _remove_empty_directory_at(parent_fd, name, expected_identity)
+
+
+def _remove_empty_directory_at(
+    parent_fd: int, name: str, expected_identity: tuple[int, int]
+) -> bool:
+    """Remove an empty entry only while its parent still names the owner inode."""
+    try:
+        current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(current.st_mode) or not _same_identity(
+        current, expected_identity
+    ):
+        return False
+    os.rmdir(name, dir_fd=parent_fd)
+    return True
+
+
 def _remove_owned_sidecar(
     target_config: Path,
     directory: str,
@@ -858,6 +969,7 @@ def _remove_owned_sidecar(
     inode: int,
     *,
     prefix: str,
+    retired_directories: list[tuple[str, int, int]] | None = None,
 ) -> None:
     """Quarantine by atomic rename, verify identity, then remove the graph."""
     path = _directory(target_config, directory)
@@ -875,10 +987,16 @@ def _remove_owned_sidecar(
     )
     quarantine_identity = quarantine.stat(follow_symlinks=False)
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    parent_fd = quarantine_fd = -1
+    parent_fd = quarantine_fd = quarantine_parent_fd = -1
     try:
+        quarantine_parent_fd = os.open(quarantine.parent, flags)
         parent_fd = os.open(path.parent, flags)
         quarantine_fd = os.open(quarantine, flags)
+        if not _same_identity(
+            os.fstat(quarantine_fd),
+            (quarantine_identity.st_dev, quarantine_identity.st_ino),
+        ):
+            return
         previous_mask = signal.pthread_sigmask(
             signal.SIG_BLOCK,
             {signal.SIGTERM, signal.SIGINT, signal.SIGHUP},
@@ -889,32 +1007,37 @@ def _remove_owned_sidecar(
             if (moved.st_dev, moved.st_ino) != (device, inode):
                 _rename_noreplace(quarantine_fd, "graph", parent_fd, path.name)
                 return
+            if retired_directories is not None:
+                identity = (directory, device, inode)
+                if identity not in retired_directories:
+                    retired_directories.append(identity)
         except FileNotFoundError:
             return
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         # The verified graph has left its tracked path. Cleanup failure leaves
         # only that graph in the private ignored quarantine for later recovery.
-        shutil.rmtree(quarantine / "graph")
+        _remove_tree_at(quarantine_fd, "graph", (device, inode))
     finally:
         if quarantine_fd >= 0:
             os.close(quarantine_fd)
         if parent_fd >= 0:
             os.close(parent_fd)
-        try:
-            current_quarantine = quarantine.stat(follow_symlinks=False)
-            if (current_quarantine.st_dev, current_quarantine.st_ino) == (
-                quarantine_identity.st_dev,
-                quarantine_identity.st_ino,
-            ):
-                quarantine.rmdir()
-        except OSError:
-            pass
+        if quarantine_parent_fd >= 0:
+            with suppress(OSError):
+                _remove_empty_directory_at(
+                    quarantine_parent_fd,
+                    quarantine.name,
+                    (quarantine_identity.st_dev, quarantine_identity.st_ino),
+                )
+            os.close(quarantine_parent_fd)
 
 
 def prune_obsolete_sidecars(
     target_config: Path,
     directories: list[tuple[str, int, int]],
+    *,
+    retired_directories: list[tuple[str, int, int]] | None = None,
 ) -> None:
     """Best-effort prune old graphs after lock publication has committed."""
     referenced = {ref["path"] for ref in _lock_refs(target_config)}
@@ -933,6 +1056,7 @@ def prune_obsolete_sidecars(
                 device,
                 inode,
                 prefix="deps-bulk-retired-",
+                retired_directories=retired_directories,
             )
         except InterruptedError, KeyboardInterrupt:
             raise

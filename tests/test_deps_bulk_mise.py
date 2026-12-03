@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -738,6 +737,29 @@ def test_mise_lock_read_preserves_filesystem_error(
         deps_bulk_mise._assert_locked_version(tmp_path, "", "python", "3.14.2")
 
 
+def test_mise_config_read_preserves_filesystem_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('[tools.python]\nversion = "3.14.2"\n', encoding="utf-8")
+    read_text = Path.read_text
+
+    def fail_config_read(path: Path, *args, **kwargs):
+        if path == config:
+            raise OSError(13, "permission denied", str(tmp_path / "private-cache"))
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_config_read)
+    with pytest.raises(deps_bulk_mise.MiseFilesystemError) as error:
+        deps_bulk_mise._requested_version(config, "python")
+    from tasks_py_loader import load_module
+
+    bulk = load_module("deps_bulk")
+    private_path = str(tmp_path / "private-cache")
+    assert private_path not in str(error.value)
+    assert private_path not in bulk._failure_reason(tmp_path, error.value)
+
+
 @pytest.mark.parametrize(
     ("failure", "expected"),
     [
@@ -1322,14 +1344,20 @@ def test_old_graph_cleanup_failure_keeps_committed_lock_and_private_residue(
     for path, content in after.items():
         (scratch / path).write_bytes(content)
 
-    original_rmtree = shutil.rmtree
+    sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
+    original_remove = sidecars._remove_tree_at
 
-    def fail_retired_graph_cleanup(path: str | os.PathLike[str]) -> None:
-        if Path(path).name == "graph":
+    def fail_retired_graph_cleanup(
+        parent_fd: int, name: str, identity: tuple[int, int]
+    ) -> bool:
+        if identity == retired_identity:
             raise OSError("injected old graph cleanup failure")
-        original_rmtree(path)
+        return original_remove(parent_fd, name, identity)
 
-    monkeypatch.setattr(shutil, "rmtree", fail_retired_graph_cleanup)
+    original_graph = (target / old_dir).stat()
+    retired_identity = (original_graph.st_dev, original_graph.st_ino)
+    monkeypatch.setattr(sidecars, "_remove_tree_at", fail_retired_graph_cleanup)
     with pytest.warns(RuntimeWarning, match="cleanup failed"):
         deps_bulk_mise._publish_lock_changes(
             target,
@@ -1382,19 +1410,23 @@ def test_publisher_keeps_committed_graphs_if_retirement_cleanup_is_interrupted(
     (scratch / lock).write_bytes(after[lock])
     assert not (scratch / old_dir).exists()
 
-    import shutil
-
-    original_rmtree = shutil.rmtree
+    sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
+    original_remove = sidecars._remove_tree_at
     interrupted = False
 
-    def interrupt_after_retirement(path: str | os.PathLike[str]) -> None:
+    def interrupt_after_retirement(
+        parent_fd: int, name: str, identity: tuple[int, int]
+    ) -> bool:
         nonlocal interrupted
-        if not interrupted and Path(path).name == "graph":
+        if not interrupted and identity == retired_identity:
             interrupted = True
             raise InterruptedError("retirement cleanup interrupted")
-        original_rmtree(path)
+        return original_remove(parent_fd, name, identity)
 
-    monkeypatch.setattr(shutil, "rmtree", interrupt_after_retirement)
+    original_graph = (target / old_dir).stat()
+    retired_identity = (original_graph.st_dev, original_graph.st_ino)
+    monkeypatch.setattr(sidecars, "_remove_tree_at", interrupt_after_retirement)
     with pytest.raises(InterruptedError, match="retirement cleanup interrupted"):
         deps_bulk_mise._publish_lock_changes(
             target,
@@ -1446,14 +1478,20 @@ def test_publisher_keeps_new_graph_if_retirement_is_interrupted_before_delete(
     (scratch / config).write_bytes(after[config])
     (scratch / lock).write_bytes(new_lock)
 
-    original_rmtree = shutil.rmtree
+    sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
+    original_remove = sidecars._remove_tree_at
 
-    def interrupt_recovery_cleanup(path: str | os.PathLike[str]) -> None:
-        if Path(path).name == "graph":
+    def interrupt_recovery_cleanup(
+        parent_fd: int, name: str, identity: tuple[int, int]
+    ) -> bool:
+        if identity == retired_identity:
             raise InterruptedError("retirement interrupted")
-        original_rmtree(path)
+        return original_remove(parent_fd, name, identity)
 
-    monkeypatch.setattr(shutil, "rmtree", interrupt_recovery_cleanup)
+    original_graph = (target / old_dir).stat()
+    retired_identity = (original_graph.st_dev, original_graph.st_ino)
+    monkeypatch.setattr(sidecars, "_remove_tree_at", interrupt_recovery_cleanup)
     with pytest.raises(InterruptedError, match="retirement interrupted"):
         deps_bulk_mise._publish_lock_changes(
             target,

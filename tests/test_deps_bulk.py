@@ -1,5 +1,6 @@
 """Bulk gate isolation and command-line safety through the orchestration entry point."""
 
+import hashlib
 import json
 import os
 import signal
@@ -623,9 +624,337 @@ def test_checkpoint_rejects_staged_out_of_scope_change_and_preserves_it_on_rollb
 
     assert (tmp_path / "pin.txt").read_text() == "base\n"
     assert (tmp_path / "unrelated.txt").read_text() == "concurrent\n"
-    assert "unrelated.txt" in bulk.git_paths(
+
+
+def test_sidecar_install_race_keeps_concurrent_owner_through_coordinator_rollback(
+    tmp_path, monkeypatch
+):
+    repo = tmp_path / "repo"
+    config_relative = "unix/home/.config/mise"
+    config_dir = repo / config_relative
+    scratch = tmp_path / "scratch"
+    old_path = "locks/npm-tool/1.0.0"
+    new_path = "locks/npm-tool/1.1.0"
+
+    def write_graph(root, relative, version, graph_name):
+        directory = root / relative
+        directory.mkdir(parents=True)
+        (directory / "package.json").write_text(
+            json.dumps(
+                {
+                    "name": "mise-npm-install",
+                    "dependencies": {"tool": version},
+                }
+            )
+            + "\n"
+        )
+        lock = (
+            "importers:\n"
+            "  .:\n"
+            "    dependencies:\n"
+            "      tool:\n"
+            f"        specifier: {version}\n"
+            f"        version: {version}\n\n"
+            "packages:\n"
+            f"  tool@{version}: {{resolution: {{integrity: sha512-{graph_name}}}}}\n\n"
+            "snapshots:\n"
+            f"  tool@{version}: {{}}\n"
+        )
+        (directory / "aube-lock.yaml").write_text(lock)
+        return "sha256:" + hashlib.sha256(lock.encode()).hexdigest()
+
+    old_digest = write_graph(config_dir, old_path, "1.0.0", "old")
+    new_digest = write_graph(scratch, new_path, "1.1.0", "new")
+    (config_dir / "mise.lock").write_text(
+        '[[tools."npm:tool"]]\n'
+        'version = "1.0.0"\n'
+        f'aube = {{ path = "{old_path}", digest = "{old_digest}" }}\n'
+    )
+    (scratch / "mise.lock").write_text(
+        '[[tools."npm:tool"]]\n'
+        'version = "1.1.0"\n'
+        f'aube = {{ path = "{new_path}", digest = "{new_digest}" }}\n'
+    )
+    _git_repo(
+        repo,
+        {
+            f"{config_relative}/mise.lock": (config_dir / "mise.lock").read_text(),
+            f"{config_relative}/{old_path}/package.json": (
+                config_dir / old_path / "package.json"
+            ).read_text(),
+            f"{config_relative}/{old_path}/aube-lock.yaml": (
+                config_dir / old_path / "aube-lock.yaml"
+            ).read_text(),
+        },
+    )
+
+    sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    original_rename = sidecars._rename_noreplace
+    owner_marker = "created by concurrent writer\n"
+    raced = False
+
+    def create_racing_destination(source_fd, source, destination_fd, destination):
+        nonlocal raced
+        if destination == "1.1.0" and not raced:
+            competing = config_dir / new_path
+            competing.mkdir()
+            (competing / "owner.txt").write_text(owner_marker)
+            raced = True
+        return original_rename(source_fd, source, destination_fd, destination)
+
+    monkeypatch.setattr(sidecars, "_rename_noreplace", create_racing_destination)
+    row = {
+        "name": "tool",
+        "source": "fixture",
+        "location": f"{config_relative}/mise.lock",
+        "status": "selected",
+    }
+
+    def apply(_root, _row):
+        sidecars.publish_sidecars(config_dir, scratch, {"npm:tool"})
+
+    with pytest.raises((FileExistsError, RuntimeError)):
+        bulk.apply_group(
+            repo,
+            [row],
+            {"fixture": SimpleNamespace(apply=apply)},
+            lambda: None,
+        )
+
+    assert raced
+    assert (config_dir / new_path / "owner.txt").read_text() == owner_marker
+    assert (config_dir / old_path / "aube-lock.yaml").exists()
+
+
+def test_concurrent_mise_lock_edit_during_gates_survives_post_gate_rollback(
+    tmp_path, monkeypatch
+):
+    config_relative = "unix/home/.config/mise/config.toml"
+    lock_relative = "unix/home/.config/mise/mise.lock"
+    _git_repo(
+        tmp_path,
+        {
+            config_relative: '[tools]\npython = "3.14.0"\n',
+            lock_relative: 'lockfile_version = 5\n[tools.python]\nversion = "3.14.0"\n',
+        },
+    )
+    config = tmp_path / config_relative
+    lock = tmp_path / lock_relative
+    baseline = (
+        bulk.command(tmp_path, "git", "write-tree", capture=True).decode().strip()
+    )
+    config_candidate = b'[tools]\npython = "3.14.2"\n'
+    lock_candidate = b'lockfile_version = 5\n[tools.python]\nversion = "3.14.2"\n'
+    concurrent_edit = (
+        b'lockfile_version = 5\n[tools.python]\nversion = "3.14.9"\n'
+        b"# written while gate was running\n"
+    )
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.mise_tools, "relock", lambda *_args: None)
+    gate_calls = []
+
+    def gate(_root):
+        gate_calls.append(True)
+        if len(gate_calls) == 1:
+            lock.write_bytes(concurrent_edit)
+
+    monkeypatch.setattr(bulk, "gates", gate)
+    row = {
+        "name": "python",
+        "source": "mise-tool",
+        "location": config_relative,
+        "status": "selected",
+    }
+
+    def apply(_root, _row):
+        config.write_bytes(config_candidate)
+        lock.write_bytes(lock_candidate)
+
+    with pytest.raises(RuntimeError, match=r"mise\.lock"):
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {"mise-tool": SimpleNamespace(apply=apply)},
+            lambda: None,
+        )
+
+    assert config.read_bytes() == b'[tools]\npython = "3.14.0"\n'
+    assert gate_calls
+    assert row["status"] == "selected"
+    assert lock.read_bytes() == concurrent_edit
+    assert lock_relative not in bulk.git_paths(
         tmp_path, "diff", "--cached", "--name-only", "--no-renames", baseline
     )
+    assert lock_relative in bulk.git_paths(
+        tmp_path, "diff", "--name-only", "--no-renames"
+    )
+
+
+def test_failed_mise_scratch_call_does_not_claim_a_live_concurrent_edit(
+    tmp_path, monkeypatch
+):
+    config_relative = "unix/home/.config/mise/config.toml"
+    lock_relative = "unix/home/.config/mise/mise.lock"
+    _git_repo(
+        tmp_path,
+        {
+            config_relative: '[tools]\npython = "3.14.0"\n',
+            lock_relative: 'lockfile_version = 5\n[tools.python]\nversion = "3.14.0"\n',
+        },
+    )
+    lock = tmp_path / lock_relative
+    concurrent = b'lockfile_version = 5\n[tools.python]\nversion = "3.14.9"\n'
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    row = {
+        "name": "python",
+        "source": "mise-tool",
+        "location": config_relative,
+        "owned_paths": [config_relative, lock_relative],
+        "status": "selected",
+    }
+
+    def failed_scratch_apply(_root, _row):
+        lock.write_bytes(concurrent)
+        raise OSError("injected resolver failure")
+
+    with pytest.raises(RuntimeError, match=r"mise\.lock"):
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {"mise-tool": SimpleNamespace(apply=failed_scratch_apply)},
+            lambda: None,
+        )
+
+    assert lock.read_bytes() == concurrent
+    assert lock_relative not in bulk.git_paths(
+        tmp_path, "diff", "--cached", "--name-only", "--no-renames"
+    )
+    assert lock_relative in bulk.git_paths(
+        tmp_path, "diff", "--name-only", "--no-renames"
+    )
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_sigterm_during_mise_sidecar_retirement_restores_only_absent_old_graph(
+    tmp_path, monkeypatch, replacement
+):
+    config_relative = "unix/home/.config/mise/config.toml"
+    lock_relative = "unix/home/.config/mise/mise.lock"
+    old_relative = "unix/home/.config/mise/locks/python/3.14.0"
+    old_file_relative = f"{old_relative}/owner.txt"
+    config_before = '[tools]\npython = "3.14.0"\n'
+    lock_before = 'lockfile_version = 5\n[tools.python]\nversion = "3.14.0"\n'
+    config_after = '[tools]\npython = "3.14.2"\n'
+    lock_after = 'lockfile_version = 5\n[tools.python]\nversion = "3.14.2"\n'
+    _git_repo(
+        tmp_path,
+        {
+            config_relative: config_before,
+            lock_relative: lock_before,
+            old_file_relative: "accepted old graph\n",
+        },
+    )
+    config_dir = tmp_path / "unix/home/.config/mise"
+    old_graph = config_dir / "locks/python/3.14.0"
+    identity = old_graph.stat(follow_symlinks=False)
+    scratch = tmp_path.with_name(tmp_path.name + "-scratch")
+    scratch.mkdir()
+    before = bulk.mise_tools._managed_config_files(config_dir)
+    after = {
+        Path("config.toml"): config_after.encode(),
+        Path("mise.lock"): lock_after.encode(),
+    }
+    for relative, content in after.items():
+        (scratch / relative).write_bytes(content)
+
+    sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+
+    def publish_without_new_graph(
+        _target,
+        _source,
+        _tools,
+        *,
+        obsolete_directories,
+        **_kwargs,
+    ):
+        obsolete_directories.append(
+            ("locks/python/3.14.0", identity.st_dev, identity.st_ino)
+        )
+        return [], []
+
+    monkeypatch.setattr(sidecars, "publish_sidecars", publish_without_new_graph)
+    original_prune = sidecars.prune_obsolete_sidecars
+    retired_receipts = []
+
+    def capture_retirement_receipt(target, directories, *, retired_directories=None):
+        retired_receipts.append(retired_directories)
+        return original_prune(
+            target, directories, retired_directories=retired_directories
+        )
+
+    monkeypatch.setattr(sidecars, "prune_obsolete_sidecars", capture_retirement_receipt)
+    original_remove = sidecars._remove_tree_at
+
+    def remove_then_signal(directory_fd, name, expected_identity):
+        if replacement:
+            old_graph.mkdir()
+            (old_graph / "owner.txt").write_text("concurrent replacement\n")
+        else:
+            original_remove(directory_fd, name, expected_identity)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(sidecars, "_remove_tree_at", remove_then_signal)
+    row = {
+        "name": "python",
+        "source": "mise-tool",
+        "location": config_relative,
+        "owned_paths": [config_relative, lock_relative, old_file_relative],
+        "status": "selected",
+    }
+
+    def publish(root, selected_row):
+        bulk.mise_tools._publish_lock_changes(
+            config_dir,
+            scratch,
+            before,
+            after,
+            {"python": "3.14.2"},
+            selected_requests={"python": "3.14.2"},
+            planned_scopes={""},
+            repo_root=root,
+            owned_paths=selected_row["owned_paths"],
+            mutation_ledger=selected_row["_bulk_mutation_ledger"],
+        )
+
+    with pytest.raises(
+        bulk.cancellation.CancellationRequested, match="SIGTERM"
+    ) as cancellation_error:
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {"mise-tool": SimpleNamespace(apply=publish)},
+            lambda: None,
+        )
+
+    assert (config_dir / "config.toml").read_text() == config_before
+    assert (config_dir / "mise.lock").read_text() == lock_before
+    assert retired_receipts == [
+        [("locks/python/3.14.0", identity.st_dev, identity.st_ino)]
+    ]
+    if replacement:
+        assert (old_graph / "owner.txt").read_text() == "concurrent replacement\n"
+    else:
+        assert (old_graph / "owner.txt").read_text() == "accepted old graph\n", getattr(
+            cancellation_error.value, "__notes__", ()
+        )
 
 
 def test_snapshot_binds_head_index_worktree_and_rejects_hidden_index_flags(tmp_path):
@@ -902,23 +1231,34 @@ def test_gate_cannot_change_the_staged_tree_after_it_was_tested(tmp_path, monkey
     monkeypatch.setattr(bulk, "gates", gate)
     row = dict(name="demo", source="fixture", location=pin.name, status="selected")
     phases = []
-    bulk.apply_group(
-        tmp_path,
-        [row],
-        {
-            "fixture": SimpleNamespace(
-                apply=lambda root, selected: pin.write_text("candidate\n")
-            )
-        },
-        lambda: None,
-        progress=lambda **updates: phases.append(updates),
-    )
+    with pytest.raises(RuntimeError, match=r"rollback preserved paths.*pin\.txt"):
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {
+                "fixture": SimpleNamespace(
+                    apply=lambda root, selected: pin.write_text("candidate\n")
+                )
+            },
+            lambda: None,
+            progress=lambda **updates: phases.append(updates),
+        )
 
-    assert row["status"] == "dropped"
-    assert "staged dependency tree" in row["reason"]
-    assert pin.read_text() == "base\n"
+    assert row["status"] == "selected"
+    assert pin.read_text() == "gate changed staged input\n"
+    assert (
+        subprocess.run(
+            ["git", "show", f":{pin.name}"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        == "gate changed staged input\n"
+    )
+    assert gate_calls == 1
     assert phases[0]["phase"] == "verifying"
-    assert phases[-1]["phase"] == "applying"
+    assert phases[-1]["phase"] == "verifying"
 
 
 @pytest.mark.parametrize("body_failure", [False, True])
@@ -1424,6 +1764,39 @@ def test_real_sync_wrapper_distinguishes_candidate_conflict_from_outage(
     out, err = capsys.readouterr()
     assert diagnostic not in out + err
     assert out + err == ""
+
+
+def test_verification_gate_captures_and_sanitizes_filesystem_failure(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    diagnostic = f"Permission denied reading {tmp_path / 'private-cache'} (os error 13)"
+    fake_mise = bin_dir / "mise"
+    fake_mise.write_text(
+        "#!" + sys.executable + "\n"
+        "import sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[-3:] == ['hk', 'check', '--all']:\n"
+        f" print({diagnostic!r}, file=sys.stderr)\n"
+        " raise SystemExit(1)\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    fake_mise.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        bulk.gates(root)
+
+    assert error.value.stderr and diagnostic.encode() in error.value.stderr
+    assert bulk._infrastructure_error(error.value)
+    assert bulk._error_code(error.value) == "ERR_IO_FAILURE"
+    assert diagnostic not in bulk._failure_reason(root, error.value)
+    assert str(tmp_path) not in bulk._failure_reason(root, error.value)
 
 
 def test_row_owned_paths_survives_malformed_trial_lock_and_registry(tmp_path):

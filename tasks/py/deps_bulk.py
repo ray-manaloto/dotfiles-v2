@@ -2,16 +2,19 @@
 
 # ruff: noqa: T201 -- this task prints its plan, progress and artifact locations.
 import argparse
+import hashlib
 import html
 import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tomllib
 from contextlib import contextmanager
 from datetime import date
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from urllib.parse import quote, unquote, urlsplit
@@ -517,6 +520,7 @@ def gates(root):
             "gate:slot",
             "--",
             *args,
+            classify_stderr=True,
             environment=gate_environment,
         )
 
@@ -531,6 +535,139 @@ def _changed_since(root, tree):
     staged = git_paths(root, "diff", "--cached", "--name-only", "--no-renames", tree)
     tracked, new = modified(root)
     return sorted(set(staged) | set(tracked) | set(new))
+
+
+def _path_state(path):
+    """Describe one worktree entry closely enough for compare-before-restore."""
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return None
+    identity = (entry.st_mode, entry.st_dev, entry.st_ino)
+    if stat.S_ISREG(entry.st_mode):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return ("file", *identity, digest)
+    if stat.S_ISLNK(entry.st_mode):
+        return ("symlink", *identity, os.readlink(path))
+    if stat.S_ISDIR(entry.st_mode):
+        return ("directory", *identity)
+    return ("other", *identity)
+
+
+def _index_path_state(root, relative):
+    return command(
+        root,
+        "git",
+        "ls-files",
+        "--stage",
+        "-z",
+        "--",
+        ":(literal)" + relative,
+        capture=True,
+    )
+
+
+def _tree_has_path(root, tree, relative):
+    return bool(
+        command(
+            root,
+            "git",
+            "ls-tree",
+            "-z",
+            tree,
+            "--",
+            ":(literal)" + relative,
+            capture=True,
+        )
+    )
+
+
+def _tree_paths_under(root, tree, relative):
+    raw = command(
+        root,
+        "git",
+        "ls-tree",
+        "-r",
+        "--name-only",
+        "-z",
+        tree,
+        "--",
+        ":(literal)" + relative,
+        capture=True,
+    )
+    return [os.fsdecode(path) for path in raw.split(b"\0") if path]
+
+
+def _remove_empty_parents(path, root):
+    parent = path.parent
+    root = Path(root)
+    while parent != root:
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+
+
+class TrialMutationLedger:
+    """Record only worktree and sidecar states reached by successful trial writes."""
+
+    def __init__(self):
+        self.files = {}
+        self.index = {}
+        self.sidecars = []
+        self.retired_sidecars = []
+
+    def record(self, root, paths):
+        paths = set(paths)
+        if not paths:
+            return
+        for relative in paths:
+            self.files[relative] = _path_state(Path(root) / relative)
+            self.index[relative] = _index_path_state(root, relative)
+
+    def record_rows(self, root, rows):
+        paths = set().union(*(_row_owned_paths(root, row) for row in rows))
+        self.record(root, paths)
+
+    def record_sidecars(self, directories):
+        known = set(self.sidecars)
+        for directory in directories:
+            item = tuple(directory)
+            if item not in known:
+                self.sidecars.append(item)
+                known.add(item)
+
+    def record_retired_paths(self, root, tree):
+        for directory, _, _ in self.retired_sidecars:
+            repository_path = (mise_tools.CONFIG_RELATIVE / directory).as_posix()
+            self.record(root, _tree_paths_under(root, tree, repository_path))
+
+
+def _run_trial_writer(root, rows, writer):
+    # Mise owns isolated scratch execution and registers only bytes it
+    # successfully publishes. A failed resolver/fixup must never turn a live
+    # concurrent edit into a trial receipt.
+    ledger = (
+        None
+        if any(row.get("source") == "mise-tool" for row in rows)
+        else _mutation_ledger(rows)
+    )
+    try:
+        result = writer()
+    except (
+        cancellation.CancellationRequested,
+        KeyboardInterrupt,
+        InterruptedError,
+    ):
+        raise
+    except BaseException:
+        if ledger is not None:
+            ledger.record_rows(root, rows)
+        raise
+    if ledger is not None:
+        ledger.record_rows(root, rows)
+    return result
 
 
 def _row_owned_paths(root, row):
@@ -635,6 +772,17 @@ def _row_owned_paths(root, row):
     return owned
 
 
+def _mutation_ledger(rows):
+    return next(
+        (
+            row.get("_bulk_mutation_ledger")
+            for row in rows
+            if isinstance(row.get("_bulk_mutation_ledger"), TrialMutationLedger)
+        ),
+        None,
+    )
+
+
 def checkpoint(root, baseline_tree=None, owned_paths=None, expected_identity=None):
     if baseline_tree is None:
         baseline_tree = (
@@ -665,22 +813,72 @@ def checkpoint(root, baseline_tree=None, owned_paths=None, expected_identity=Non
     )
 
 
-def _rollback_inner(root, baseline_tree=None, owned_paths=None, preserve_paths=None):
+def _rollback_inner(
+    root,
+    baseline_tree=None,
+    owned_paths=None,
+    preserve_paths=None,
+    mutation_ledger=None,
+):
     """Restore selected trial files to their last accepted index snapshot."""
     if baseline_tree is None:
         baseline_tree = (
             command(root, "git", "write-tree", capture=True).decode().strip()
         )
+    retired_restore_paths = set()
+    retired_conflicts = []
+    if mutation_ledger is not None:
+        config_dir = Path(root) / mise_tools.CONFIG_RELATIVE
+        for directory, device, inode in mutation_ledger.retired_sidecars:
+            directory_path = config_dir / directory
+            repository_path = (mise_tools.CONFIG_RELATIVE / directory).as_posix()
+            baseline_paths = _tree_paths_under(root, baseline_tree, repository_path)
+            try:
+                current = directory_path.lstat()
+            except FileNotFoundError:
+                retired_restore_paths.update(baseline_paths)
+                for path in baseline_paths:
+                    mutation_ledger.files.setdefault(path, None)
+            else:
+                if (current.st_dev, current.st_ino) != (device, inode):
+                    retired_conflicts.extend(baseline_paths or [directory])
     changed = _changed_since(root, baseline_tree)
     untracked = set(git_paths(root, "ls-files", "--others", "--exclude-standard"))
     tracked = [path for path in changed if path not in untracked]
     new = [path for path in changed if path in untracked]
     preserved = set(preserve_paths or ())
     allowed = set(owned_paths or ()) - preserved
-    owned_tracked = [path for path in tracked if path in allowed]
-    owned_new = [path for path in new if path in allowed]
+    candidates = set(changed) & allowed
+    eligible = set(candidates)
+    conflicts = list(retired_conflicts)
+    if mutation_ledger is not None:
+        eligible &= set(mutation_ledger.files)
+        for path in sorted(eligible):
+            if _path_state(Path(root) / path) != mutation_ledger.files[path]:
+                eligible.remove(path)
+                conflicts.append(path)
+    missing_receipts = sorted(candidates - eligible - set(conflicts))
+    conflicts.extend(missing_receipts)
     unexpected = sorted(set(changed) - allowed - preserved)
-    if owned_tracked:
+    staged_paths = [path for path in tracked if path in candidates]
+    worktree_paths = [path for path in eligible if path in changed]
+    if mutation_ledger is not None:
+        index_matches = []
+        for path in staged_paths:
+            if (
+                path in mutation_ledger.index
+                and _index_path_state(root, path) == mutation_ledger.index[path]
+            ):
+                index_matches.append(path)
+            elif path in retired_restore_paths and path not in mutation_ledger.index:
+                # Cancellation before checkpoint leaves these index entries at
+                # the baseline tree already; only the worktree graph needs
+                # restoring.
+                continue
+            else:
+                conflicts.append(path)
+        staged_paths = index_matches
+    if staged_paths:
         command(
             root,
             "git",
@@ -688,16 +886,63 @@ def _rollback_inner(root, baseline_tree=None, owned_paths=None, preserve_paths=N
             "--source",
             baseline_tree,
             "--staged",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+            data=b"".join(
+                os.fsencode(":(literal)" + path) + b"\0" for path in staged_paths
+            ),
+        )
+    absent_from_baseline = [
+        path for path in worktree_paths if not _tree_has_path(root, baseline_tree, path)
+    ]
+    for path in absent_from_baseline:
+        candidate = Path(root) / path
+        if candidate.is_file() or candidate.is_symlink():
+            candidate.unlink()
+            _remove_empty_parents(candidate, root)
+        else:
+            conflicts.append(path)
+    tracked_paths = [
+        path
+        for path in worktree_paths
+        if path not in absent_from_baseline
+        and (mutation_ledger is None or path not in new)
+    ]
+    if tracked_paths:
+        command(
+            root,
+            "git",
+            "restore",
+            "--source",
+            baseline_tree,
             "--worktree",
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
             data=b"".join(
-                os.fsencode(":(literal)" + path) + b"\0" for path in owned_tracked
+                os.fsencode(":(literal)" + path) + b"\0" for path in tracked_paths
             ),
         )
-    for path in owned_new:
-        command(root, "git", "clean", "-fd", "--", ":(literal)" + path)
-    remaining = sorted(set(_changed_since(root, baseline_tree)) & allowed)
+    for path in (
+        path
+        for path in worktree_paths
+        if path in new and path not in absent_from_baseline
+    ):
+        candidate = Path(root) / path
+        if candidate.is_file() or candidate.is_symlink():
+            candidate.unlink()
+            _remove_empty_parents(candidate, root)
+        else:
+            conflicts.append(path)
+    if mutation_ledger is not None and mutation_ledger.sidecars:
+        import deps_bulk_sidecars
+
+        deps_bulk_sidecars.discard_staged_sidecars(
+            Path(root) / mise_tools.CONFIG_RELATIVE,
+            mutation_ledger.sidecars,
+        )
+    remaining = sorted(
+        (set(_changed_since(root, baseline_tree)) & eligible) - set(conflicts)
+    )
     if remaining:
         raise RuntimeError(
             "rollback could not restore the trial snapshot: " + ", ".join(remaining[:8])
@@ -707,12 +952,25 @@ def _rollback_inner(root, baseline_tree=None, owned_paths=None, preserve_paths=N
             "rollback restored selected files but left unrelated changes for inspection: "
             + ", ".join(unexpected[:8])
         )
+    if conflicts:
+        raise RuntimeError(
+            "rollback preserved paths that no longer match the trial state: "
+            + ", ".join(sorted(set(conflicts))[:8])
+        )
 
 
-def rollback(root, baseline_tree=None, owned_paths=None, preserve_paths=None):
+def rollback(
+    root,
+    baseline_tree=None,
+    owned_paths=None,
+    preserve_paths=None,
+    mutation_ledger=None,
+):
     """Restore owned trial paths while deferring repeated termination signals."""
     with cancellation.rollback_boundary():
-        return _rollback_inner(root, baseline_tree, owned_paths, preserve_paths)
+        return _rollback_inner(
+            root, baseline_tree, owned_paths, preserve_paths, mutation_ledger
+        )
 
 
 def release_reference(item, delta_url=None):
@@ -961,6 +1219,7 @@ def _rollback_cancelled_trial(target, identity, baseline, rows, owned_before, ex
             baseline,
             owned_before | owned_after,
             preserve_paths=preserve_paths,
+            mutation_ledger=_mutation_ledger(rows),
         )
     except BaseException as rollback_error:
         detail = (
@@ -1028,28 +1287,44 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
         ) and callable(getattr(other_sources, "apply_group", None))
         if is_uv_batch:
             _check_branch(target, identity)
-            other_sources.apply_group(target, rows)
+            _run_trial_writer(
+                target, rows, partial(other_sources.apply_group, target, rows)
+            )
             _check_branch(target, identity)
             for row in rows:
                 _check_branch(target, identity)
-                notes_by_row[id(row)].extend(fixups.apply(target, row) or [])
+                notes_by_row[id(row)].extend(
+                    _run_trial_writer(target, [row], partial(fixups.apply, target, row))
+                    or []
+                )
                 _check_branch(target, identity)
         else:
             for row in rows:
                 _check_branch(target, identity)
-                adapters[row["source"]].apply(target, row)
+                _run_trial_writer(
+                    target,
+                    [row],
+                    partial(adapters[row["source"]].apply, target, row),
+                )
                 _check_branch(target, identity)
-                notes_by_row[id(row)].extend(fixups.apply(target, row) or [])
+                notes_by_row[id(row)].extend(
+                    _run_trial_writer(target, [row], partial(fixups.apply, target, row))
+                    or []
+                )
                 _check_branch(target, identity)
 
         _check_branch(target, identity)
         owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
+        ledger = _mutation_ledger(rows)
         checkpoint(
             target,
             baseline_tree=baseline,
             owned_paths=owned_before | owned_after,
             expected_identity=identity,
         )
+        if ledger is not None:
+            ledger.record_rows(target, rows)
+            ledger.record_retired_paths(target, baseline)
     except mise_tools.MiseManagedFilesDrift:
         raise
     except (
@@ -1062,12 +1337,22 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
     except SystemExit:
         _check_branch(target, identity)
         owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
-        rollback(target, baseline, owned_before | owned_after)
+        rollback(
+            target,
+            baseline,
+            owned_before | owned_after,
+            mutation_ledger=_mutation_ledger(rows),
+        )
         raise
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         _check_branch(target, identity)
         owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
-        rollback(target, baseline, owned_before | owned_after)
+        rollback(
+            target,
+            baseline,
+            owned_before | owned_after,
+            mutation_ledger=_mutation_ledger(rows),
+        )
         if _infrastructure_error(exc):
             raise
         if len(rows) > 1 and all(
@@ -1089,7 +1374,12 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
     except BaseException:
         _check_branch(target, identity)
         owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
-        rollback(target, baseline, owned_before | owned_after)
+        rollback(
+            target,
+            baseline,
+            owned_before | owned_after,
+            mutation_ledger=_mutation_ledger(rows),
+        )
         raise
     return [(row, notes_by_row[id(row)]) for row in rows]
 
@@ -1148,7 +1438,12 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
             raise
         _check_branch(target, identity)
         owned_after = set().union(*(_row_owned_paths(target, row) for row in group))
-        rollback(target, before, owned_before | owned_after)
+        rollback(
+            target,
+            before,
+            owned_before | owned_after,
+            mutation_ledger=_mutation_ledger(group),
+        )
         raise
     if not pending:
         return
@@ -1157,6 +1452,9 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
         if any(row["source"] == "mise-tool" for row, _ in pending):
             mise_tools.relock(target, [row for row, _ in pending])
             _check_branch(target, identity)
+            ledger = _mutation_ledger([row for row, _ in pending])
+            if ledger is not None:
+                ledger.record_retired_paths(target, before)
             owned_after = set().union(
                 *(_row_owned_paths(target, row) for row, _ in pending)
             )
@@ -1167,6 +1465,8 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
                     owned_paths=owned_before | owned_after,
                     expected_identity=identity,
                 )
+                if ledger is not None:
+                    ledger.record_retired_paths(target, before)
         _check_branch(target, identity)
         tested_tree = (
             command(target, "git", "write-tree", capture=True).decode().strip()
@@ -1209,14 +1509,24 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
         owned_after = set().union(
             *(_row_owned_paths(target, row) for row, _ in pending)
         )
-        rollback(target, before, owned_before | owned_after)
+        rollback(
+            target,
+            before,
+            owned_before | owned_after,
+            mutation_ledger=_mutation_ledger([row for row, _ in pending]),
+        )
         raise
     except (subprocess.SubprocessError, RuntimeError, ValueError, OSError) as exc:
         _check_branch(target, identity)
         owned_after = set().union(
             *(_row_owned_paths(target, row) for row, _ in pending)
         )
-        rollback(target, before, owned_before | owned_after)
+        rollback(
+            target,
+            before,
+            owned_before | owned_after,
+            mutation_ledger=_mutation_ledger([row for row, _ in pending]),
+        )
         if progress is not None:
             progress(
                 phase="applying",
@@ -1260,7 +1570,12 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
         owned_after = set().union(
             *(_row_owned_paths(target, row) for row, _ in pending)
         )
-        rollback(target, before, owned_before | owned_after)
+        rollback(
+            target,
+            before,
+            owned_before | owned_after,
+            mutation_ledger=_mutation_ledger([row for row, _ in pending]),
+        )
         raise
     else:
         _check_gate_tree(target, identity, tested_tree)
@@ -1289,6 +1604,7 @@ def _restore_cancelled_trial(
                 baseline,
                 owned_before | owned_after,
                 preserve_paths=preserve_paths,
+                mutation_ledger=_mutation_ledger(group),
             )
             for row, snapshot in zip(group, row_snapshots, strict=True):
                 row.clear()
@@ -1310,6 +1626,25 @@ def _restore_cancelled_trial(
 
 
 def apply_group(target, group, adapters, save, progress=None):
+    """Run a row group with private, per-trial mutation receipts."""
+    ledger = TrialMutationLedger()
+    previous = [
+        (row, "_bulk_mutation_ledger" in row, row.get("_bulk_mutation_ledger"))
+        for row in group
+    ]
+    for row in group:
+        row["_bulk_mutation_ledger"] = ledger
+    try:
+        return _apply_group_transaction(target, group, adapters, save, progress)
+    finally:
+        for row, existed, value in previous:
+            if existed:
+                row["_bulk_mutation_ledger"] = value
+            else:
+                row.pop("_bulk_mutation_ledger", None)
+
+
+def _apply_group_transaction(target, group, adapters, save, progress=None):
     """Run a complete row trial behind the coordinator cancellation boundary."""
     with cancellation.cancellation_boundary():
         baseline = command(target, "git", "write-tree", capture=True).decode().strip()
@@ -1326,7 +1661,12 @@ def apply_group(target, group, adapters, save, progress=None):
                 owned_after = set().union(
                     *(_row_owned_paths(target, row) for row in group)
                 )
-                rollback(target, baseline, owned_before | owned_after)
+                rollback(
+                    target,
+                    baseline,
+                    owned_before | owned_after,
+                    mutation_ledger=_mutation_ledger(group),
+                )
                 for row, snapshot in zip(group, row_snapshots, strict=True):
                     row.clear()
                     row.update(snapshot)
@@ -1360,6 +1700,10 @@ def apply_group(target, group, adapters, save, progress=None):
 
 
 def _error_code(exc):
+    if isinstance(
+        exc, subprocess.CalledProcessError
+    ) and other_sources._resolver_filesystem_failure(os.fsdecode(exc.stderr or b"")):
+        return "ERR_IO_FAILURE"
     if isinstance(exc, subprocess.SubprocessError):
         return "ERR_SUBPROCESS_FAILED"
     if isinstance(exc, OSError):

@@ -119,6 +119,41 @@ def test_exact_version_validation_and_dpkg_compare() -> None:
     )
 
 
+def test_direct_producer_marks_snapshot_policy_refusal_as_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from deps_apt_pin.direct import DirectResult
+
+    snapshot = tmp_path / "unix/home/.config/mise/assets/container/apt-snapshot.conf"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text('APT::Snapshot "20261201T000000Z";\n', encoding="utf-8")
+    _write_min_repo(
+        tmp_path,
+        '[bootstrap.packages]\n"apt:curl" = "1.0-1"\n',
+    )
+    live = DirectResult(
+        candidates={"amd64": {"curl": "2.0-1"}, "arm64": {"curl": "2.0-1"}},
+        groups={"curl": "ubuntu"},
+        present={"amd64": {}, "arm64": {}},
+        ubuntu_date=datetime(2026, 12, 1, tzinfo=UTC),
+        problems=[],
+        refused_groups=set(),
+    )
+    monkeypatch.setattr(
+        "deps_apt_pin.direct_run.resolve_direct",
+        lambda *_args, **_kwargs: live,
+    )
+
+    result = run_apt_pin(tmp_path, resolver=AptPinResolver.DIRECT)
+
+    assert result.rc == 2
+    assert [entry.code for entry in result.errors] == [
+        AptPinErrorCode.ERR_SNAPSHOT_STALE
+    ]
+
+
 def test_rewriter_latest_update_skew_collapse_and_multiline_safety(
     tmp_path: Path,
 ) -> None:

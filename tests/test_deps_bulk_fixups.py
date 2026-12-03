@@ -57,6 +57,23 @@ def test_registry_accepts_a_new_dependency_entry_without_schema_changes(
     assert "example-tool" in deps_bulk_fixups.load_registry(tmp_path)
 
 
+def test_registry_read_io_error_remains_typed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _registry(tmp_path)
+    target = tmp_path / REGISTRY_PATH
+    original = Path.read_text
+
+    def fail_registry_read(path: Path, *args, **kwargs):
+        if path == target:
+            raise OSError(5, "input/output error")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_registry_read)
+    with pytest.raises(OSError):
+        deps_bulk_fixups.load_registry(tmp_path)
+
+
 @pytest.mark.parametrize(
     ("second_name", "second_alias"),
     [("other", "brew:tailscale"), ("brew:tailscale", "alternate:tailscale")],

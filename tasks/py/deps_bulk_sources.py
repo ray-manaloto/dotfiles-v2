@@ -27,6 +27,11 @@ _LIB = (
     / "mise"
     / "lib"
 )
+_GENERATED_LIB = _LIB.resolve()
+if str(_GENERATED_LIB) not in sys.path:
+    sys.path.insert(0, str(_GENERATED_LIB))
+from dotfiles_py.generated.deps_apt_pin_schema import AptPinResponse  # noqa: E402
+
 _COMMAND_TIMEOUT_SECONDS = 180
 _UBUNTU_HOST_KEYRING = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
 _RESOLVER_TRANSPORT_FAILURE = re.compile(
@@ -65,7 +70,8 @@ _RESOLVER_FILESYSTEM_FAILURE = re.compile(
     r"(?ix)(?:"
     r"(?:no\s+space\s+left\s+on\s+device|disk\s+is\s+full)"
     r"|(?:permission\s+denied|read-only\s+file\s+system)"
-    r"|(?:input/output\s+error|i/o\s+error|os\s+error\s+(?:5|13|28))"
+    r"|(?:input/output\s+error|i/o\s+error|os\s+error\s+(?:5|13|28)|"
+    r"errno\s+(?:5|13|28)|(?:error|errno|code)\s*[:=]\s*E(?:IO|ACCESS|NOSPC)\b)"
     r"|(?:failed\s+to\s+(?:create|write|initialize|init)\s+(?:cache|directory|file))"
     r")"
 )
@@ -76,7 +82,7 @@ class ResolverInfrastructureError(RuntimeError):
 
 
 class ResolverFilesystemError(OSError):
-    """A uv command could not continue because of a local filesystem failure."""
+    """A resolver could not continue because of a local filesystem failure."""
 
 
 class _TypedSourceError(str):
@@ -2237,6 +2243,25 @@ def _apt_payload_infrastructure_failure(payload: dict[str, Any] | None) -> bool:
     )
 
 
+def _valid_apt_update_payload(payload: dict[str, Any] | None, returncode: int) -> bool:
+    """Require the native deps:apt-pin response envelope before classifying an update."""
+    if payload is None:
+        return False
+    try:
+        response = AptPinResponse.model_validate(payload)
+    except ValueError:
+        return False
+    return response.command == "deps:apt-pin" and response.rc == returncode
+
+
+def _apt_payload_io_failure(payload: dict[str, Any]) -> bool:
+    errors = payload.get("errors")
+    return isinstance(errors, list) and any(
+        isinstance(error, dict) and error.get("code") == "ERR_IO_FAILURE"
+        for error in errors
+    )
+
+
 def _error_row(
     source: str,
     name: str,
@@ -2522,12 +2547,21 @@ def _run_update(
                 ) from exc
             raise
     apt_update = command[:3] == ["mise", "run", "deps:apt-pin"]
-    if apt_update and _apt_payload_infrastructure_failure(
-        _json_payload(process.stdout or "")
-    ):
-        raise ResolverInfrastructureError(
-            "apt-pin update reported a structured infrastructure failure"
-        )
+    if apt_update:
+        payload = _json_payload(process.stdout or "")
+        if not _valid_apt_update_payload(payload, process.returncode):
+            raise ResolverInfrastructureError(
+                "apt-pin update produced a missing or malformed structured response"
+            )
+        assert payload is not None
+        if _apt_payload_io_failure(payload):
+            raise ResolverFilesystemError(
+                "apt-pin update reported a structured I/O failure"
+            )
+        if _apt_payload_infrastructure_failure(payload):
+            raise ResolverInfrastructureError(
+                "apt-pin update reported a structured infrastructure failure"
+            )
     if process.returncode:
         if command[0] == "uv" and _resolver_filesystem_failure(
             f"{process.stdout or ''}\n{process.stderr or ''}"

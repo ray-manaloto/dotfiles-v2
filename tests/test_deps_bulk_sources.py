@@ -15,6 +15,44 @@ from tasks_py_loader import load_module
 deps_bulk_sources = load_module("deps_bulk_sources")
 
 
+def _apt_update_json(*, rc: int, errors: list[dict[str, Any]]) -> str:
+    timestamp = "20261203T120000.000000000+0000"
+    summary = {
+        "files_checked": 1,
+        "files_modified": 0,
+        "total": 1,
+        "current": 0,
+        "updated": 0,
+        "drifted": 1,
+        "skewed": 0,
+        "errors_count": len(errors),
+        "timestamp": timestamp,
+        "timestamp_unix_ns": 0,
+        "errors": errors,
+        "returns": [],
+    }
+    return json.dumps(
+        {
+            "command": "deps:apt-pin",
+            "repo_root": "/repo",
+            "base_image": None,
+            "check_only": False,
+            "apt_cache_used": False,
+            "rc": rc,
+            "summary": summary,
+            "items": [],
+            "timestamp": timestamp,
+            "timestamp_unix_ns": 0,
+            "errors": errors,
+            "returns": [],
+            "resolver": "direct",
+            "group": "llvm",
+            "installable_only": False,
+            "snapshot": None,
+        }
+    )
+
+
 @pytest.fixture(autouse=True)
 def isolate_apt_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DEPS_APT_PIN_KEYRING_UBUNTU", raising=False)
@@ -729,16 +767,14 @@ def test_apt_apply_updates_request_json_and_abort_on_index_failure(
         lambda _repo: "20261201T120000Z",
     )
     commands: list[list[str]] = []
-    output = json.dumps(
-        {
-            "items": [],
-            "errors": [
-                {
-                    "code": "ERR_INDEX_FAILED",
-                    "message": "HTTP Error 503 while fetching signed package index",
-                }
-            ],
-        }
+    output = _apt_update_json(
+        rc=2,
+        errors=[
+            {
+                "code": "ERR_INDEX_FAILED",
+                "message": "HTTP Error 503 while fetching signed package index",
+            }
+        ],
     )
 
     def run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -788,7 +824,7 @@ def test_apt_apply_updates_request_json_and_abort_on_index_failure(
 def test_apt_apply_keeps_expected_structured_refusals_candidate_specific(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str
 ) -> None:
-    output = json.dumps({"items": [], "errors": [{"code": code}]})
+    output = _apt_update_json(rc=2, errors=[{"code": code}])
     monkeypatch.setattr(
         deps_bulk_sources.cancellation,
         "run",
@@ -811,6 +847,91 @@ def test_apt_apply_keeps_expected_structured_refusals_candidate_specific(
         )
 
     assert not isinstance(error.value, deps_bulk_sources.ResolverInfrastructureError)
+
+
+@pytest.mark.parametrize("output", ["", "not json", '{"items": [], "errors": []}'])
+def test_apt_apply_requires_a_valid_structured_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    monkeypatch.setattr(
+        deps_bulk_sources.cancellation,
+        "run",
+        lambda command, **_kwargs: subprocess.CompletedProcess(command, 1, output, ""),
+    )
+
+    with pytest.raises(deps_bulk_sources.ResolverInfrastructureError):
+        deps_bulk_sources.apply(
+            tmp_path,
+            {
+                "source": "apt-pin",
+                "name": "apt:llvm",
+                "group": "llvm",
+                "package": "llvm",
+                "location": "config.container.toml",
+                "new": "amd64=2",
+                "status": "drifted",
+                "source_status": "drifted",
+            },
+        )
+
+
+def test_apt_apply_rejects_schema_invalid_response_with_valid_outer_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    malformed = json.loads(_apt_update_json(rc=1, errors=[]))
+    malformed["summary"] = {"files_checked": "one"}
+    output = json.dumps(malformed)
+    monkeypatch.setattr(
+        deps_bulk_sources.cancellation,
+        "run",
+        lambda command, **_kwargs: subprocess.CompletedProcess(command, 1, output, ""),
+    )
+
+    with pytest.raises(deps_bulk_sources.ResolverInfrastructureError):
+        deps_bulk_sources.apply(
+            tmp_path,
+            {
+                "source": "apt-pin",
+                "name": "apt:llvm",
+                "group": "llvm",
+                "package": "llvm",
+                "location": "config.container.toml",
+                "new": "amd64=2",
+                "status": "drifted",
+                "source_status": "drifted",
+            },
+        )
+
+
+def test_apt_apply_preserves_structured_io_error_category(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = _apt_update_json(
+        rc=2,
+        errors=[{"code": "ERR_IO_FAILURE", "message": "index cache read failed"}],
+    )
+    monkeypatch.setattr(
+        deps_bulk_sources.cancellation,
+        "run",
+        lambda command, **_kwargs: subprocess.CompletedProcess(command, 2, output, ""),
+    )
+
+    with pytest.raises(deps_bulk_sources.ResolverFilesystemError) as error:
+        deps_bulk_sources.apply(
+            tmp_path,
+            {
+                "source": "apt-pin",
+                "name": "apt:llvm",
+                "group": "llvm",
+                "package": "llvm",
+                "location": "config.container.toml",
+                "new": "amd64=2",
+                "status": "drifted",
+                "source_status": "drifted",
+            },
+        )
+
+    assert deps_bulk_sources._exception_error_code(error.value) == "ERR_IO_FAILURE"
 
 
 def test_uv_lock_discovery_uses_isolated_scratch_and_lists_transitive_changes(
@@ -1538,6 +1659,7 @@ def test_resolver_classifier_recognizes_transport_and_retryable_http_failures(
         "error: failed to initialize cache: Permission denied (os error 13)",
         "No space left on device while writing cache entry",
         "failed to write cache: Input/output error",
+        "cache error: EIO",
     ],
 )
 def test_uv_resolver_classifies_local_filesystem_failures_as_io(
@@ -1545,6 +1667,23 @@ def test_uv_resolver_classifies_local_filesystem_failures_as_io(
 ) -> None:
     assert deps_bulk_sources._resolver_filesystem_failure(diagnostic)
     assert deps_bulk_sources._resolver_error_code(1, diagnostic) == "ERR_IO_FAILURE"
+
+
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        "Because project depends on eio==2.0, version solving failed.",
+        "No solution: project depends on eio==2.0 which is unavailable.",
+    ],
+)
+def test_uv_resolver_classifier_keeps_eio_package_conflicts_candidate_specific(
+    diagnostic: str,
+) -> None:
+    assert not deps_bulk_sources._resolver_filesystem_failure(diagnostic)
+    assert (
+        deps_bulk_sources._resolver_error_code(1, diagnostic)
+        == "ERR_PRECONDITION_FAILED"
+    )
 
 
 def test_uv_apply_aborts_on_local_filesystem_failure(

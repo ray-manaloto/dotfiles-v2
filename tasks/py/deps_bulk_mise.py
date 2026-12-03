@@ -357,7 +357,7 @@ def _bootstrap_observations(config_dir: Path) -> list[dict[str, Any]]:
         env_name = match.group(1) or ""
         try:
             document = tomllib.loads(config.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError:
+        except tomllib.TOMLDecodeError:
             # The native `mise outdated` call for this declared environment
             # reports malformed configuration as an error row.
             continue
@@ -527,6 +527,7 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
             planned_scopes={str(env_name or "")},
             repo_root=root,
             owned_paths=row.setdefault("owned_paths", []),
+            mutation_ledger=row.get("_bulk_mutation_ledger"),
         )
 
 
@@ -659,9 +660,13 @@ def _tailscale_target_urls(
         raise RuntimeError("Tailscale URL rewrite requires the http backend")
     try:
         document = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except OSError as exc:
+        raise MiseFilesystemError(
+            f"cannot read http:tailscale config ({type(exc).__name__})"
+        ) from exc
+    except tomllib.TOMLDecodeError as exc:
         raise RuntimeError(
-            "cannot read http:tailscale config in isolated resolver"
+            "cannot parse http:tailscale config in isolated resolver"
         ) from exc
     tools = document.get("tools", {})
     spec = tools.get(tool) if isinstance(tools, dict) else None
@@ -758,9 +763,13 @@ def _effective_config_path(config_dir: Path, env_name: str, tool: str) -> Path:
             env_tools = tomllib.loads(env_config.read_text(encoding="utf-8")).get(
                 "tools", {}
             )
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except OSError as exc:
+            raise MiseFilesystemError(
+                f"cannot inspect mise environment config {env_config.name} ({type(exc).__name__})"
+            ) from exc
+        except tomllib.TOMLDecodeError as exc:
             raise RuntimeError(
-                f"cannot inspect mise environment config {env_config.name}: {exc}"
+                f"cannot parse mise environment config {env_config.name}"
             ) from exc
         if tool in env_tools:
             return env_config
@@ -1049,8 +1058,12 @@ def _expected_platforms(config_dir: Path, env_name: str, tool: str) -> set[str] 
             continue
         try:
             document = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise RuntimeError(f"cannot inspect {path.name}: {exc}") from exc
+        except OSError as exc:
+            raise MiseFilesystemError(
+                f"cannot inspect {path.name} ({type(exc).__name__})"
+            ) from exc
+        except tomllib.TOMLDecodeError as exc:
+            raise RuntimeError(f"cannot parse {path.name}") from exc
         settings = document.get("settings", {})
         if settings is not None and not isinstance(settings, dict):
             raise RuntimeError(f"settings table is malformed in {path.name}")
@@ -1066,8 +1079,12 @@ def _expected_platforms(config_dir: Path, env_name: str, tool: str) -> set[str] 
     config_path = _effective_config_path(config_dir, env_name, tool)
     try:
         tools = tomllib.loads(config_path.read_text(encoding="utf-8")).get("tools", {})
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RuntimeError(f"cannot inspect {config_path.name}: {exc}") from exc
+    except OSError as exc:
+        raise MiseFilesystemError(
+            f"cannot inspect {config_path.name} ({type(exc).__name__})"
+        ) from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise RuntimeError(f"cannot parse {config_path.name}") from exc
     if not isinstance(tools, dict) or tool not in tools:
         raise RuntimeError(f"{tool} is missing from [tools] in {config_path.name}")
     value = tools[tool]
@@ -1155,6 +1172,7 @@ def _publish_lock_changes(
     planned_scopes: set[str] | None = None,
     repo_root: Path | None = None,
     owned_paths: list[str] | None = None,
+    mutation_ledger: Any | None = None,
 ) -> None:
     """Publish only selected config/lock changes and their immutable sidecars."""
     selected_tools = set(selected_versions)
@@ -1430,6 +1448,8 @@ def _publish_lock_changes(
                     )
                 _atomic_write(destination, content)
     except BaseException as publish_error:
+        if mutation_ledger is not None:
+            mutation_ledger.record_sidecars(owned_sidecars)
         restore_errors: list[BaseException] = []
         try:
             with cancellation.rollback_boundary():
@@ -1523,10 +1543,26 @@ def _publish_lock_changes(
                     paths=tuple(sorted(conflicting_paths)),
                 ) from publish_error
         raise
+    # Record actual published managed bytes before cleanup can deliver a
+    # deferred termination signal. A successfully moved old graph is separately
+    # registered by the caller-owned retirement list for compare-safe rollback.
+    if mutation_ledger is not None and repo_root is not None:
+        mutation_ledger.record_sidecars(owned_sidecars)
+        mutation_ledger.record(
+            repo_root,
+            [(CONFIG_RELATIVE / relative).as_posix() for relative in changed],
+        )
     # Retire old graphs only after the lock transaction has committed. An
     # interrupted or failed cleanup leaves an unreferenced graph behind.
     if sidecar_publisher is not None:
-        sidecar_publisher.prune_obsolete_sidecars(config_dir, obsolete_sidecars)
+        retired_sidecars = (
+            mutation_ledger.retired_sidecars if mutation_ledger is not None else []
+        )
+        sidecar_publisher.prune_obsolete_sidecars(
+            config_dir,
+            obsolete_sidecars,
+            retired_directories=retired_sidecars,
+        )
 
 
 def _assert_repository_config_path(root: Path, relative: Path) -> None:
@@ -1647,9 +1683,13 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
                         overridden_tools = tomllib.loads(
                             override.read_text(encoding="utf-8")
                         ).get("tools", {})
-                    except (OSError, tomllib.TOMLDecodeError) as exc:
+                    except OSError as exc:
+                        raise MiseFilesystemError(
+                            f"cannot inspect mise environment config {override.name} ({type(exc).__name__})"
+                        ) from exc
+                    except tomllib.TOMLDecodeError as exc:
                         raise RuntimeError(
-                            f"cannot inspect mise environment config {override.name}: {exc}"
+                            f"cannot parse mise environment config {override.name}"
                         ) from exc
                     if name in overridden_tools:
                         continue
@@ -1707,6 +1747,14 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
                 planned_scopes={env_name},
                 repo_root=root,
                 owned_paths=_relock_owned_paths(selected_rows, tool),
+                mutation_ledger=next(
+                    (
+                        row.get("_bulk_mutation_ledger")
+                        for row in selected_rows
+                        if row.get("_bulk_mutation_ledger") is not None
+                    ),
+                    None,
+                ),
             )
 
 

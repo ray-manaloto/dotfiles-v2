@@ -433,6 +433,8 @@ def test_snapshot_not_newer_than_current_refuses_ubuntu_group(tmp_path: Path) ->
     repo, idx = make_repo(tmp_path, snapshot="20270101T000000Z"), make_indexes(tmp_path)
     resp = run(repo, idx, "group=ubuntu")
     assert resp.rc == 2
+    assert any(e.code == AptPinErrorCode.ERR_SNAPSHOT_STALE for e in resp.errors)
+    assert all(e.code != AptPinErrorCode.ERR_INDEX_FAILED for e in resp.errors)
     assert snapshot_of(repo) == "20270101T000000Z"
     assert read_cfg(repo, "config.container.toml") == CONFIG
 
