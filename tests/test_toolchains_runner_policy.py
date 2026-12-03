@@ -481,6 +481,52 @@ def test_toolchains_dry_run_uses_dedicated_group_label_and_read_only_hook(
     assert "dotfiles-v2-admit.sh" not in result.stdout
 
 
+def test_runbook_restores_manual_qualification_before_cache_requalification() -> None:
+    runbook = " ".join(
+        (ROOT / "docs/pc-machine-bootstrap.md").read_text().replace("`", "").split()
+    )
+    refresh = runbook.index("If a later toolchain change requires a cache refresh")
+    refresh_instructions = runbook[refresh : runbook.index("8. To roll back", refresh)]
+
+    restore_manual_route = refresh_instructions.index(
+        "manual-only qualification routing"
+    )
+    keep_ordinary_hosted = refresh_instructions.index("ordinary builds remain hosted")
+    warm_requalification = refresh_instructions.index("warm-cache qualification")
+    cold_requalification = refresh_instructions.index("cold-cache qualification")
+    service_promotion = refresh_instructions.index(
+        "apply and verify the persistent service first"
+    )
+    ordinary_promotion = refresh_instructions.index(
+        "routes ordinary builds to this group"
+    )
+    assert "first complete the rollback in step 8" in refresh_instructions
+    assert (
+        "only the explicit workflow_dispatch with qualify_pc_runner=true on main "
+        "selects toolchains-ci and toolchains-build-v1"
+    ) in refresh_instructions
+
+    assert (
+        restore_manual_route
+        < keep_ordinary_hosted
+        < warm_requalification
+        < cold_requalification
+        < service_promotion
+        < ordinary_promotion
+    )
+
+    rollback = runbook[runbook.index("8. To roll back") :]
+    hosted_recheck = rollback.index(
+        "recheck that ordinary and qualification dispatches still target hosted runners"
+    )
+    manual_restore = rollback.index("restore the manual-only route described in step 7")
+    manual_selector = rollback.index(
+        "only workflow_dispatch with qualify_pc_runner=true on main may select "
+        "toolchains-ci and toolchains-build-v1"
+    )
+    assert hosted_recheck < manual_restore < manual_selector
+
+
 def test_slot_add_verifies_and_persists_the_dedicated_group(
     tmp_path: Path,
     jq_environment: dict[str, str],

@@ -332,9 +332,32 @@ Owner rollout sequence:
    merge the separate workflow change routing ordinary builds to this group
    and label. Keep ordinary builds hosted if any readiness check fails.
 
-   If a later toolchain change requires a cache refresh, follow step 8 to drain and
-   disable the service before wiping or warming its volumes, then requalify
-   before promotion.
+   If a later toolchain change requires a cache refresh, first complete the
+   rollback in step 8. That rollback restores hosted selectors for ordinary and
+   qualification dispatches and leaves the persistent service stopped and
+   disabled. Before requalification, merge a reviewed workflow change that
+   restores **manual-only qualification routing**: ordinary builds remain
+   hosted, while only the explicit `workflow_dispatch` with
+   `qualify_pc_runner=true` on `main` selects `toolchains-ci` and
+   `toolchains-build-v1`. Keep the persistent service disabled and the group
+   empty before each one-shot registration. During the run, expect only that
+   one-shot runner in the group; verify the group is empty again after cleanup.
+
+   Refresh and requalify the cache in this order, using the one-shot procedure
+   in step 5 for each run:
+
+   1. Wipe the stale cache and warm its replacement with
+      `sudo /usr/local/sbin/gha-slot wipe toolchains` followed by
+      `sudo /usr/local/sbin/gha-slot warm toolchains`; require the warm-cache
+      qualification to pass and the group to be empty after cleanup.
+   2. Wipe the cache again and do not warm it; require the cold-cache
+      qualification to pass and the group to be empty after cleanup.
+
+   Keep ordinary builds hosted through both runs. Only after both pass, promote
+   in the order above: apply and verify the persistent service first, confirming
+   its sole group member is online and idle, then merge the separate workflow
+   change that routes ordinary builds to this group. Keep ordinary builds hosted
+   if either qualification or any readiness check fails.
 
 8. To roll back, first restore the full previously reviewed hosted `runs-on`
    selector in every build routing path, removing both the dedicated runner
@@ -366,6 +389,12 @@ Owner rollout sequence:
    must report inactive and disabled. Confirm the dedicated group has no
    registered runner, and leave the workflow label removed. Do not start the
    target unit between the explicit stop and completion of the guarded apply.
+   If another cache refresh or qualification is needed, first recheck that
+   ordinary and qualification dispatches still target hosted runners. Then
+   restore the manual-only route described in step 7 before starting a new
+   one-shot: only `workflow_dispatch` with `qualify_pc_runner=true` on `main`
+   may select `toolchains-ci` and `toolchains-build-v1`. Keep ordinary builds
+   hosted until requalification and promotion finish.
 
 The `pc:qualify-once` task shares the maintenance lock used by `pc:sync` and
 `pc:apply-system`. Do not run direct registration commands during maintenance.

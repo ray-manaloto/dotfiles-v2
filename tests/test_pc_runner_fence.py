@@ -224,14 +224,18 @@ check_result() {{
   [[ "$FAILURE" != "$check-$count" ]]
 }}
 systemctl() {{
-  [[ "$*" == 'is-active --quiet gha-fence.service' ]] || return 2
+  [[ $# == 3 && $1 == is-active && $2 == --quiet && $3 == gha-fence.service ]] || return 2
   check_result service
 }}
 iptables() {{
-  case "$*" in
-    '-t mangle -C INPUT -i br-gha -m conntrack --ctstate NEW -j DROP')
+  [[ $# -ge 6 && $1 == -t && $2 == mangle && $3 == -C && $5 == -i && $6 == br-gha ]] || return 2
+  case "$4" in
+    INPUT)
+      [[ $# == 12 && $7 == -m && $8 == conntrack && $9 == --ctstate &&
+         ${{10}} == NEW && ${{11}} == -j && ${{12}} == DROP ]] || return 2
       check_result ipv4-input ;;
-    '-t mangle -C FORWARD -i br-gha -o tailscale0 -j DROP')
+    FORWARD)
+      [[ $# == 10 && $7 == -o && $8 == tailscale0 && $9 == -j && ${{10}} == DROP ]] || return 2
       check_result ipv4-tailnet ;;
     *) return 2 ;;
   esac
@@ -250,8 +254,8 @@ qualification_lock() {{ :; }}
 require_toolchains_service_disabled() {{ :; }}
 check_toolchains_memory_budget() {{ :; }}
 maybe_wipe() {{ :; }}
-ensure_volumes() {{ :; }}
-check_toolchains_group() {{ :; }}
+ensure_volumes() {{ record volumes; }}
+check_toolchains_group() {{ record group; }}
 app_token() {{ printf fixture-token; }}
 cfg() {{ printf 'https://api.example.test'; }}
 stat() {{ printf '0:555'; }}
@@ -284,89 +288,27 @@ once toolchains manual
     return result, events
 
 
-@pytest.mark.parametrize(
-    ("failure", "expected_checks"),
-    [
-        ("service-1", ["service-1"]),
-        ("ipv4-input-1", ["service-1", "ipv4-input-1"]),
-        (
-            "ipv4-tailnet-1",
-            ["service-1", "ipv4-input-1", "ipv4-tailnet-1"],
-        ),
-        (
-            "ipv6-input-1",
-            ["service-1", "ipv4-input-1", "ipv4-tailnet-1", "ipv6-input-1"],
-        ),
-        (
-            "service-2",
-            [
-                "service-1",
-                "ipv4-input-1",
-                "ipv4-tailnet-1",
-                "ipv6-input-1",
-                "service-2",
-            ],
-        ),
-        (
-            "ipv4-input-2",
-            [
-                "service-1",
-                "ipv4-input-1",
-                "ipv4-tailnet-1",
-                "ipv6-input-1",
-                "service-2",
-                "ipv4-input-2",
-            ],
-        ),
-        (
-            "ipv4-tailnet-2",
-            [
-                "service-1",
-                "ipv4-input-1",
-                "ipv4-tailnet-1",
-                "ipv6-input-1",
-                "service-2",
-                "ipv4-input-2",
-                "ipv4-tailnet-2",
-            ],
-        ),
-        (
-            "ipv6-input-2",
-            [
-                "service-1",
-                "ipv4-input-1",
-                "ipv4-tailnet-1",
-                "ipv6-input-1",
-                "service-2",
-                "ipv4-input-2",
-                "ipv4-tailnet-2",
-                "ipv6-input-2",
-            ],
-        ),
-    ],
-)
+FENCE_CHECKS = ("service", "ipv4-input", "ipv4-tailnet", "ipv6-input")
+FIRST_PASS = [f"{check}-1" for check in FENCE_CHECKS]
+SECOND_PASS = [f"{check}-2" for check in FENCE_CHECKS]
+REGISTRATION_EVENTS = [*FIRST_PASS, "volumes", "group", *SECOND_PASS, "POST"]
+
+
+@pytest.mark.parametrize("failure", [*FIRST_PASS, *SECOND_PASS])
 def test_once_fence_prerequisite_failures_prevent_jit_post(
-    tmp_path: Path, failure: str, expected_checks: list[str]
+    tmp_path: Path, failure: str
 ) -> None:
     result, events = _run_registration(tmp_path, failure)
 
     assert result.returncode != 0
-    calls = events.read_text().splitlines()
-    assert "POST" not in calls
-    assert calls == expected_checks
+    assert (
+        events.read_text().splitlines()
+        == REGISTRATION_EVENTS[: REGISTRATION_EVENTS.index(failure) + 1]
+    )
 
 
 def test_once_checks_all_service_fences_before_jit_post(tmp_path: Path) -> None:
     result, events = _run_registration(tmp_path, "none")
 
     assert result.returncode == 0, result.stderr
-    calls = events.read_text().splitlines()
-    prerequisites = [
-        "service",
-        "ipv4-input",
-        "ipv4-tailnet",
-        "ipv6-input",
-    ]
-    assert calls[:4] == [f"{check}-1" for check in prerequisites]
-    assert calls[4:8] == [f"{check}-2" for check in prerequisites]
-    assert calls[8] == "POST"
+    assert events.read_text().splitlines() == REGISTRATION_EVENTS
