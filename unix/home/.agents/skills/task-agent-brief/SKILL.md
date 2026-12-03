@@ -54,6 +54,9 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 
 ## 4. Gates and commits
 
+- For changes touching Python or tasks, run `mise run gate:pc` on the committed HEAD before `pr:ship`.
+  It transfers a Git bundle to the Linux container on pc, runs pytest under its shared gate slot,
+  and prints the local JUnit path. Require exit zero on the SHA being shipped.
 - Run the local shipping gates, `pr:ship` and `pr:finish` while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
   lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure for up to 4h, with each use logged and lane and memory limits enforced), and the Shared gate slots section of
