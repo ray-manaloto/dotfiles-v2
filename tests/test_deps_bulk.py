@@ -1833,7 +1833,12 @@ def test_worktree_post_hook_clears_uv_redirects_for_initial_sync(tmp_path):
     ]
 
 
-def test_worktree_post_hook_preserves_uv_environment_for_ordinary_worktrees(tmp_path):
+def test_worktree_post_hook_preserves_uv_environment_for_ordinary_worktrees(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("DOTFILES_BULK_UV_SCOPE", raising=False)
+    monkeypatch.setenv("UV_PROJECT", "/outside/project-root")
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", "/outside/venv")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     capture = tmp_path / "captured.txt"
@@ -1868,8 +1873,8 @@ def test_worktree_post_hook_preserves_uv_environment_for_ordinary_worktrees(tmp_
         "/outside/project",
         "/outside/uv.env",
         "/outside/python",
-        "unset",
-        "unset",
+        "/outside/project-root",
+        "/outside/venv",
     ]
 
 
