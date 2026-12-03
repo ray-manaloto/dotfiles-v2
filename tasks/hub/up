@@ -15,7 +15,7 @@ caddy_port="${usage_caddy_port:-8880}"
 beszel_email="${usage_beszel_email:-}"
 mac_ssh="${usage_mac_ssh:-}"
 mac_interval="${usage_mac_interval:-15m}"
-printf '%s' "${mac_interval}" | grep -qxE '[1-9][0-9]*(s|m|h)' || {
+grep -qxE '[1-9][0-9]*(s|m|h)' <<<"${mac_interval}" || {
 	echo "hub:up: --mac-interval must look like 15m" >&2
 	exit 1
 }
@@ -321,9 +321,9 @@ mkdir -p "${REMOTE_HOME}/.local/share/pc-hub/ollama/models"
 board_prefix="${REMOTE_HOME}/.local/share/pc-hub/board"
 vb_bin="${board_prefix}/node_modules/.bin/vb"
 board_pkg="${board_prefix}/node_modules/@vercel/board/package.json"
-if [[ ! -x ${vb_bin} ]] || ! grep -Fq '"version": "0.57.0"' "${board_pkg}" 2>/dev/null; then
+if [[ ! -x ${vb_bin} ]] || ! grep -Fq '"version": "0.58.1"' "${board_pkg}" 2>/dev/null; then
 	mkdir -p "${board_prefix}"
-	npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.57.0" >/dev/null
+	npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.58.1" >/dev/null
 fi
 ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"
 
