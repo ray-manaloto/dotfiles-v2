@@ -1,0 +1,455 @@
+"""Manage GCE C4A burst private networking, budget checks, and Tailscale join."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+DEFAULT_NETWORK = "offload-vpc"
+DEFAULT_SUBNET = "offload-us-central1"
+DEFAULT_SUBNET_RANGE = "10.128.0.0/20"
+DEFAULT_FIREWALL = "offload-allow-iap-ssh"
+DEFAULT_ROUTER = "offload-router"
+DEFAULT_NAT = "offload-nat"
+DEFAULT_IMAGE_FAMILY = "ubuntu-2404-lts-arm64"
+DEFAULT_IMAGE_PROJECT = "ubuntu-os-cloud"
+IAP_SOURCE_RANGE = "35.235.240.0/20"
+NETWORK_TAG = "offload-burst"
+
+
+def _get_json(args: list[str]) -> Any:
+    return json.loads(subprocess.check_output(args, text=True))
+
+
+def _describe_json(args: list[str], *, label: str) -> Any | None:
+    proc = subprocess.run(args, capture_output=True, text=True, check=False)
+    if proc.returncode == 0:
+        return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    err = proc.stderr or proc.stdout or ""
+    if (
+        "was not found" in err
+        or "NOT_FOUND" in err
+        or re.search(r"\bNAT\b[^\n]*\bnot found\b", err)
+    ):
+        return None
+    raise RuntimeError(f"{label} describe failed: {err.strip()}")
+
+
+def _service_account(project: str) -> str:
+    return f"offload-burst@{project}.iam.gserviceaccount.com"
+
+
+def _region_from_env() -> str:
+    if region := os.environ.get("OFFLOAD_GCE_REGION", "").strip():
+        return region
+    if zone := os.environ.get("OFFLOAD_GCE_ZONE", "").strip():
+        return zone.rsplit("-", 1)[0]
+    return "us-central1"
+
+
+def verify_budget(project: str, account: str, budget_id: str) -> None:
+    """Require active billing and a project-scoped USD 30/mo budget with alerts."""
+    budget = _get_json(
+        [
+            "gcloud",
+            "billing",
+            "budgets",
+            "describe",
+            budget_id,
+            "--billing-account",
+            account,
+            "--format=json",
+        ]
+    )
+    number = subprocess.check_output(
+        ["gcloud", "projects", "describe", project, "--format=value(projectNumber)"],
+        text=True,
+    ).strip()
+    billing = _get_json(
+        ["gcloud", "billing", "projects", "describe", project, "--format=json"]
+    )
+    amount = budget["amount"]["specifiedAmount"]
+    filters = budget["budgetFilter"]
+    if (
+        billing.get("billingAccountName") != "billingAccounts/" + account
+        or not billing.get("billingEnabled")
+        or filters.get("projects") != ["projects/" + number]
+        or filters.get("calendarPeriod", "MONTH") != "MONTH"
+        or any(
+            filters.get(k)
+            for k in (
+                "customPeriod",
+                "services",
+                "labels",
+                "subaccounts",
+                "creditTypes",
+                "resourceAncestors",
+            )
+        )
+        or amount.get("currencyCode") != "USD"
+        or int(amount["units"]) != 30
+        or int(amount.get("nanos", 0)) != 0
+        or not any(
+            0 < float(r["thresholdPercent"]) <= 1
+            for r in budget.get("thresholdRules", [])
+        )
+        or budget.get("notificationsRule", {}).get("disableDefaultIamRecipients", False)
+    ):
+        raise ValueError(
+            "expected active billing and a project-scoped USD 30 budget with alerts"
+        )
+
+
+def ensure_private_network(
+    project: str,
+    region: str,
+    *,
+    network: str = DEFAULT_NETWORK,
+    subnet: str = DEFAULT_SUBNET,
+    subnet_range: str = DEFAULT_SUBNET_RANGE,
+    firewall: str = DEFAULT_FIREWALL,
+    router: str = DEFAULT_ROUTER,
+    nat: str = DEFAULT_NAT,
+) -> Any:
+    """Idempotently provision private VPC, PGA subnet, IAP SSH rule, and zero-idle Cloud NAT."""
+    if (
+        _describe_json(
+            [
+                "gcloud",
+                "compute",
+                "networks",
+                "describe",
+                network,
+                "--project",
+                project,
+                "--format=json",
+            ],
+            label="network",
+        )
+        is None
+    ):
+        subprocess.run(
+            [
+                "gcloud",
+                "compute",
+                "networks",
+                "create",
+                network,
+                "--project",
+                project,
+                "--subnet-mode=custom",
+                "--bgp-routing-mode=regional",
+                "--quiet",
+            ],
+            check=True,
+        )
+
+    subnet_info = _describe_json(
+        [
+            "gcloud",
+            "compute",
+            "networks",
+            "subnets",
+            "describe",
+            subnet,
+            "--project",
+            project,
+            "--region",
+            region,
+            "--format=json",
+        ],
+        label="subnet",
+    )
+    if subnet_info is None:
+        subprocess.run(
+            [
+                "gcloud",
+                "compute",
+                "networks",
+                "subnets",
+                "create",
+                subnet,
+                "--project",
+                project,
+                "--network",
+                network,
+                "--region",
+                region,
+                "--range",
+                subnet_range,
+                "--enable-private-ip-google-access",
+                "--quiet",
+            ],
+            check=True,
+        )
+    elif not subnet_info.get("privateIpGoogleAccess"):
+        subprocess.run(
+            [
+                "gcloud",
+                "compute",
+                "networks",
+                "subnets",
+                "update",
+                subnet,
+                "--project",
+                project,
+                "--region",
+                region,
+                "--enable-private-ip-google-access",
+                "--quiet",
+            ],
+            check=True,
+        )
+
+    if (
+        _describe_json(
+            [
+                "gcloud",
+                "compute",
+                "firewall-rules",
+                "describe",
+                firewall,
+                "--project",
+                project,
+                "--format=json",
+            ],
+            label="firewall",
+        )
+        is None
+    ):
+        subprocess.run(
+            [
+                "gcloud",
+                "compute",
+                "firewall-rules",
+                "create",
+                firewall,
+                "--project",
+                project,
+                "--network",
+                network,
+                "--direction=INGRESS",
+                "--action=ALLOW",
+                "--rules=tcp:22",
+                f"--source-ranges={IAP_SOURCE_RANGE}",
+                f"--target-tags={NETWORK_TAG}",
+                "--quiet",
+            ],
+            check=True,
+        )
+
+    if (
+        _describe_json(
+            [
+                "gcloud",
+                "compute",
+                "routers",
+                "describe",
+                router,
+                "--project",
+                project,
+                "--region",
+                region,
+                "--format=json",
+            ],
+            label="router",
+        )
+        is None
+    ):
+        subprocess.run(
+            [
+                "gcloud",
+                "compute",
+                "routers",
+                "create",
+                router,
+                "--project",
+                project,
+                "--network",
+                network,
+                "--region",
+                region,
+                "--quiet",
+            ],
+            check=True,
+        )
+
+    if (
+        _describe_json(
+            [
+                "gcloud",
+                "compute",
+                "routers",
+                "nats",
+                "describe",
+                nat,
+                "--router",
+                router,
+                "--project",
+                project,
+                "--region",
+                region,
+                "--format=json",
+            ],
+            label="nat",
+        )
+        is None
+    ):
+        subprocess.run(
+            [
+                "gcloud",
+                "compute",
+                "routers",
+                "nats",
+                "create",
+                nat,
+                "--router",
+                router,
+                "--project",
+                project,
+                "--region",
+                region,
+                "--auto-allocate-nat-external-ips",
+                f"--nat-custom-subnet-ip-ranges={subnet}",
+                "--quiet",
+            ],
+            check=True,
+        )
+
+    return _get_json(
+        [
+            "gcloud",
+            "compute",
+            "routers",
+            "get-nat-ip-info",
+            router,
+            "--project",
+            project,
+            "--region",
+            region,
+            "--format=json",
+        ]
+    )
+
+
+def launch_gce(startup: Path) -> None:
+    """Verify the USD 30 project budget and launch one private 1h self-deleting C4A VM."""
+    project = os.environ["OFFLOAD_GCE_PROJECT"]
+    account = os.environ["OFFLOAD_BILLING_ACCOUNT"]
+    budget_id = os.environ["OFFLOAD_BUDGET_ID"]
+    zone = os.environ["OFFLOAD_GCE_ZONE"]
+    network = os.environ.get("OFFLOAD_GCE_NETWORK", DEFAULT_NETWORK)
+    subnet = os.environ.get("OFFLOAD_GCE_SUBNET", DEFAULT_SUBNET)
+    image = os.environ.get("OFFLOAD_GCE_IMAGE", "").strip()
+
+    verify_budget(project, account, budget_id)
+
+    args = [
+        "gcloud",
+        "compute",
+        "instances",
+        "create",
+        "offload-c4a",
+        "--project",
+        project,
+        "--zone",
+        zone,
+        f"--impersonate-service-account={_service_account(project)}",
+        "--machine-type=c4a-standard-1",
+        "--provisioning-model=STANDARD",
+        "--max-run-duration=1h",
+        "--instance-termination-action=DELETE",
+        "--no-service-account",
+        "--no-scopes",
+        "--no-address",
+        "--network",
+        network,
+        "--subnet",
+        subnet,
+        f"--tags={NETWORK_TAG}",
+        *(["--image", image] if image else ["--image-family", DEFAULT_IMAGE_FAMILY]),
+        f"--image-project={DEFAULT_IMAGE_PROJECT}",
+        "--boot-disk-type=hyperdisk-balanced",
+        "--boot-disk-auto-delete",
+        "--metadata-from-file",
+        f"startup-script={startup}",
+        "--quiet",
+    ]
+    subprocess.run(args, check=True)
+
+
+def create_and_join() -> None:
+    """Create the private C4A VM and join it to the offload tailnet over IAP SSH."""
+    startup = Path(__file__).with_name("guest-bootstrap.sh")
+    if not startup.is_file():
+        raise FileNotFoundError(
+            f"Missing shared guest bootstrap script: {startup}; merge upstream offload PR first"
+        )
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from tailnet_join import join_guest  # ty: ignore[import-not-found]
+
+    api_key = os.environ.pop("TAILSCALE_API_KEY")
+    project = os.environ["OFFLOAD_GCE_PROJECT"]
+    zone = os.environ["OFFLOAD_GCE_ZONE"]
+    if "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" not in os.environ:
+        adc_file = (
+            Path(os.environ.get("CLOUDSDK_CONFIG", Path.home() / ".config/gcloud"))
+            / "application_default_credentials.json"
+        )
+        if adc_file.is_file():
+            os.environ["CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"] = str(adc_file)
+    launch_gce(startup)
+    remote = [
+        "gcloud",
+        "compute",
+        "ssh",
+        "offload-c4a",
+        "--project",
+        project,
+        "--zone",
+        zone,
+        "--tunnel-through-iap",
+        f"--impersonate-service-account={_service_account(project)}",
+        "--quiet",
+        "--ssh-flag=-oBatchMode=yes",
+        "--command",
+    ]
+    join_guest(remote, "offload-c4a", api_key)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("network")
+    sub.add_parser("create")
+    args = parser.parse_args(argv)
+
+    if args.command == "network":
+        info = ensure_private_network(
+            os.environ["OFFLOAD_GCE_PROJECT"],
+            _region_from_env(),
+            network=os.environ.get("OFFLOAD_GCE_NETWORK", DEFAULT_NETWORK),
+            subnet=os.environ.get("OFFLOAD_GCE_SUBNET", DEFAULT_SUBNET),
+            subnet_range=os.environ.get(
+                "OFFLOAD_GCE_SUBNET_RANGE", DEFAULT_SUBNET_RANGE
+            ),
+            firewall=os.environ.get("OFFLOAD_GCE_FIREWALL", DEFAULT_FIREWALL),
+            router=os.environ.get("OFFLOAD_GCE_ROUTER", DEFAULT_ROUTER),
+            nat=os.environ.get("OFFLOAD_GCE_NAT", DEFAULT_NAT),
+        )
+        sys.stdout.write(json.dumps(info) + "\n")
+    else:
+        create_and_join()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

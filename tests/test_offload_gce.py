@@ -1,0 +1,202 @@
+"""Exercise GCE budget gating, private egress provisioning, and launch flags."""
+
+from __future__ import annotations
+
+import json
+import os
+import runpy
+import subprocess
+import sys
+import types
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+
+GCE_MODULE = Path(__file__).parents[1] / "tools/offload/gce_vm.py"
+
+
+def _set_gce_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OFFLOAD_GCE_PROJECT", "gce_project")
+    monkeypatch.setenv("OFFLOAD_BILLING_ACCOUNT", "billing_account")
+    monkeypatch.setenv("OFFLOAD_BUDGET_ID", "budget_id")
+    monkeypatch.setenv("OFFLOAD_GCE_ZONE", "us-central1-a")
+    monkeypatch.delenv("OFFLOAD_GCE_IMAGE", raising=False)
+    monkeypatch.delenv("OFFLOAD_GCE_NETWORK", raising=False)
+    monkeypatch.delenv("OFFLOAD_GCE_SUBNET", raising=False)
+
+
+@pytest.mark.parametrize(
+    ("change", "allowed"),
+    [
+        ({}, True),
+        ({"projects": ["projects/other"]}, False),
+        ({"services": ["services/other"]}, False),
+        ({"creditTypes": ["PROMOTION"]}, False),
+        ({"calendarPeriod": "YEAR"}, False),
+        ({"customPeriod": {"startDate": {"year": 2020}}}, False),
+    ],
+)
+def test_gce_budget_scope_and_private_flags(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: dict, allowed: bool
+) -> None:
+    module = runpy.run_path(str(GCE_MODULE))
+    _set_gce_env(monkeypatch)
+    budget = {
+        "budgetFilter": {"projects": ["projects/123"], **change},
+        "amount": {"specifiedAmount": {"currencyCode": "USD", "units": "30"}},
+        "thresholdRules": [{"thresholdPercent": 0.9}],
+    }
+    billing = {
+        "billingAccountName": "billingAccounts/billing_account",
+        "billingEnabled": True,
+    }
+    sub = module["subprocess"]
+    launch = Mock()
+    monkeypatch.setattr(
+        sub,
+        "check_output",
+        Mock(side_effect=[json.dumps(budget), "123", json.dumps(billing)]),
+    )
+    monkeypatch.setattr(sub, "run", launch)
+    if allowed:
+        module["launch_gce"](tmp_path / "bootstrap")
+        argv = launch.call_args.args[0]
+        assert {
+            "--max-run-duration=1h",
+            "--instance-termination-action=DELETE",
+            "--no-service-account",
+            "--no-scopes",
+            "--no-address",
+            "--provisioning-model=STANDARD",
+            "--boot-disk-type=hyperdisk-balanced",
+            "--boot-disk-auto-delete",
+            "--tags=offload-burst",
+        } <= set(argv)
+        assert argv[argv.index("--network") + 1] == "offload-vpc"
+        assert argv[argv.index("--subnet") + 1] == "offload-us-central1"
+        assert argv[argv.index("--image-family") + 1] == "ubuntu-2404-lts-arm64"
+    else:
+        with pytest.raises(ValueError, match="project-scoped"):
+            module["launch_gce"](tmp_path / "bootstrap")
+        launch.assert_not_called()
+
+
+def test_ensure_private_network_creates_missing_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = runpy.run_path(str(GCE_MODULE))
+    sub = module["subprocess"]
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        if "describe" in argv:
+            if "nats" in argv:
+                return subprocess.CompletedProcess(
+                    argv,
+                    1,
+                    stdout="",
+                    stderr="ERROR: (gcloud.compute.routers.nats.describe) NAT `offload-nat` not found",
+                )
+            return subprocess.CompletedProcess(
+                argv, 1, stdout="", stderr="ERROR: resource was not found"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(sub, "run", fake_run)
+    monkeypatch.setattr(sub, "check_output", lambda argv, **_kw: "[]")
+
+    info = module["ensure_private_network"]("dotfiles-v2-burst", "us-central1")
+    assert info == []
+    creates = [c for c in calls if "create" in c]
+    assert len(creates) == 5
+    flat = [" ".join(c) for c in creates]
+    assert any("--subnet-mode=custom" in s for s in flat)
+    assert any("--enable-private-ip-google-access" in s for s in flat)
+    assert any("--source-ranges=35.235.240.0/20" in s for s in flat)
+    assert any("--auto-allocate-nat-external-ips" in s for s in flat)
+
+
+def test_ensure_private_network_is_idempotent_and_fails_on_non_404(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = runpy.run_path(str(GCE_MODULE))
+    sub = module["subprocess"]
+    calls: list[list[str]] = []
+
+    def fake_ok(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[2:4] == ["networks", "subnets"] and "describe" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout='{"privateIpGoogleAccess": true}', stderr=""
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(sub, "run", fake_ok)
+    monkeypatch.setattr(sub, "check_output", lambda argv, **_kw: "[]")
+    module["ensure_private_network"]("dotfiles-v2-burst", "us-central1")
+    assert not any("create" in c or "update" in c for c in calls)
+
+    monkeypatch.setattr(
+        sub,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv, 1, stdout="", stderr="PERMISSION_DENIED"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
+        module["ensure_private_network"]("dotfiles-v2-burst", "us-central1")
+
+
+def test_create_and_join_passes_iap_command_prefix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = runpy.run_path(str(GCE_MODULE))
+    _set_gce_env(monkeypatch)
+    fake_ts_key = "not" + "-a-real-tskey"
+    monkeypatch.setenv("TAILSCALE_API_KEY", fake_ts_key)
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path))
+    monkeypatch.delenv("CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE", raising=False)
+    adc_file = tmp_path / "application_default_credentials.json"
+    adc_file.write_text("{}", encoding="utf-8")
+
+    orig_is_file = Path.is_file
+    monkeypatch.setattr(
+        Path,
+        "is_file",
+        lambda self: True if self.name == "guest-bootstrap.sh" else orig_is_file(self),
+    )
+
+    recorded: list[tuple[list[str], str, str]] = []
+    fake_tailnet_join: Any = types.ModuleType("tailnet_join")
+    fake_tailnet_join.join_guest = lambda remote, hostname, api_key: recorded.append(
+        (list(remote), hostname, api_key)
+    )
+    monkeypatch.setitem(sys.modules, "tailnet_join", fake_tailnet_join)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    launch_calls: list[Path] = []
+    monkeypatch.setitem(
+        module["create_and_join"].__globals__,
+        "launch_gce",
+        lambda startup: launch_calls.append(startup),
+    )
+
+    module["create_and_join"]()
+
+    assert "TAILSCALE_API_KEY" not in os.environ
+    assert os.environ["CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"] == str(adc_file)
+    assert len(launch_calls) == 1
+    assert len(recorded) == 1
+    remote, hostname, api_key = recorded[0]
+    assert hostname == "offload-c4a"
+    assert api_key == fake_ts_key
+    assert remote[-1] == "--command"
+    assert "--tunnel-through-iap" in remote
+    assert "--ssh-flag=-oBatchMode=yes" in remote
+    assert (
+        "--impersonate-service-account=offload-burst@gce_project.iam.gserviceaccount.com"
+        in remote
+    )

@@ -616,6 +616,134 @@
       "decision": "keep",
       "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
       "replacement": "TypeScript native CLI where the dotfiles TypeScript toolchain is provisioned"
+    },
+    {
+      "name": "firebase",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "keep",
+      "reason": "Official Antigravity Firebase skills plugin declares no MCP server and pairs with the mise-pinned firebase CLI.",
+      "replacement": "firebase CLI"
+    },
+    {
+      "name": "gcalendar",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "keep",
+      "reason": "Official Antigravity Google Calendar plugin declares no MCP server and uses Google-managed OAuth with fine-grained action policy.",
+      "replacement": "gwscli"
+    },
+    {
+      "name": "gdocs",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "keep",
+      "reason": "Official Antigravity Google Docs plugin declares no MCP server and uses Google-managed OAuth with fine-grained action policy.",
+      "replacement": "gwscli"
+    },
+    {
+      "name": "gdrive",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "keep",
+      "reason": "Official Antigravity Google Drive plugin declares no MCP server and provides the native @drive context provider.",
+      "replacement": "gwscli"
+    },
+    {
+      "name": "gemini-api",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "keep",
+      "reason": "Official Antigravity Gemini API plugin bundles Gemini API/Live skills and the keyless docs-lookup MCP.",
+      "replacement": "Google GenAI SDK and ctx7 gemini-api docs"
+    },
+    {
+      "name": "gemini-skills@gemini-skills",
+      "kind": "plugin",
+      "harnesses": ["claude", "codex"],
+      "decision": "keep",
+      "reason": "Official Gemini API skills plugin declares no MCP server across Claude and Codex.",
+      "replacement": "Google GenAI SDK and ctx7 gemini-api docs"
+    },
+    {
+      "name": "gmail",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "keep",
+      "reason": "Official Antigravity Gmail plugin declares no MCP server and uses Google-managed OAuth with fine-grained action policy.",
+      "replacement": "gwscli"
+    },
+    {
+      "name": "google-cloud-developer",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "keep",
+      "reason": "Official Antigravity Google Cloud plugin provides safety-critical gcloud skills, dynamic skill discovery, and native Google Developer Knowledge MCP.",
+      "replacement": "gcloud CLI and gcloud-cli skill"
+    },
+    {
+      "name": "gsheets",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "keep",
+      "reason": "Official Antigravity Google Sheets plugin declares no MCP server and uses Google-managed OAuth with fine-grained action policy.",
+      "replacement": "gwscli"
+    },
+    {
+      "name": "gslides",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "keep",
+      "reason": "Official Antigravity Google Slides plugin declares no MCP server and uses Google-managed OAuth with fine-grained action policy.",
+      "replacement": "gwscli"
+    },
+    {
+      "name": "gcloud-mcp",
+      "kind": "server",
+      "harnesses": ["agy", "claude", "codex", "opencode"],
+      "decision": "cli",
+      "reason": "Use the mise-pinned gcloud CLI with gcloud-cli / google-cloud-developer skills instead of the local stdio MCP wrapper.",
+      "replacement": "gcloud CLI with gcloud-cli skill"
+    },
+    {
+      "name": "cloudcli",
+      "kind": "server",
+      "harnesses": ["agy", "claude", "codex", "opencode"],
+      "decision": "cli",
+      "reason": "Preview remote gcloud MCP blocks auth, config, alpha, beta, and compute ssh; use the local gcloud CLI.",
+      "replacement": "gcloud CLI with gcloud-cli skill"
+    },
+    {
+      "name": "colab-mcp",
+      "kind": "server",
+      "harnesses": ["agy", "claude", "codex", "opencode"],
+      "decision": "cli",
+      "reason": "Use google-colab-cli (--auth adc) and colab-operator skill instead of the browser-coupled colab-mcp stdio bridge.",
+      "replacement": "colab CLI with colab-operator skill"
+    },
+    {
+      "name": "kaggle-mcp",
+      "kind": "server",
+      "harnesses": ["agy", "claude", "codex", "opencode"],
+      "decision": "cli",
+      "reason": "Use kaggle CLI through fnox offload-kaggle with kaggle-cli skill instead of remote Kaggle MCP.",
+      "replacement": "kaggle CLI via fnox offload-kaggle with kaggle-cli skill"
+    },
+    {
+      "name": "google-workspace-mcp",
+      "kind": "server",
+      "harnesses": ["agy", "claude", "codex", "opencode"],
+      "decision": "cli",
+      "reason": "Use official gwscli (and Antigravity zero-MCP Workspace plugins inside agy) for terminal agents.",
+      "replacement": "gwscli CLI with gwscli skill"
+    },
+    {
+      "name": "dak",
+      "kind": "plugin",
+      "harnesses": ["agy"],
+      "decision": "cli",
+      "reason": "Data Agent Kit spawns 13+ stdio Node MCP proxy servers and a telemetry hook globally; enable only per-project when needed.",
+      "replacement": "gcloud/bq CLIs or project-scoped opt-in"
     }
   ]
 }

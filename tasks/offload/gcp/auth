@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Start Google CLI and Colab ADC consent in the submitting user's browser"
+set -euo pipefail
+gcloud auth login
+gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
+exec gcloud auth application-default set-quota-project "${OFFLOAD_GCE_PROJECT:-dotfiles-v2-burst}"

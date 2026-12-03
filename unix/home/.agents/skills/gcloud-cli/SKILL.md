@@ -1,0 +1,28 @@
+---
+name: gcloud-cli
+description: >-
+  Use when managing Google Cloud resources (`gcloud`, `bq`, `gcloud storage`),
+  opening IAM-authenticated `cloud-sql-proxy` tunnels, or deploying with
+  `firebase` CLI using keyless impersonation and budget-first checks.
+---
+
+# Google Cloud, Cloud SQL Proxy & Firebase CLIs
+
+Cross-harness guide for the `mise`-pinned Google infrastructure CLIs (`http:gcloud`, `cloud-sql-proxy`, `firebase`) instead of stdio `gcloud-mcp` or preview `cloudcli`.
+
+## Safety & Flag Discovery Rules
+
+- **Verify commands before invoking:** Never guess flags or subcommands; inspect `gcloud <group> <command> --help` (or `firebase <cmd> --help`, `cloud-sql-proxy --help`) first.
+- **Explicit scope on every mutating or query command:** Always pass `--project="$PROJECT"`, `--region`/`--zone`, `--quiet` for non-interactive runs, and bounded `--limit`, `--filter`, or `--format=json` on list queries so context stays small.
+- **Keyless identity only (never create SA JSON keys):** Authenticate with `gcloud auth login` + ADC (`mise run offload:gcp:auth`) and act via `--impersonate-service-account=offload-burst@<project>.iam.gserviceaccount.com`.
+- **Budget & network invariants for `dotfiles-v2-burst`:**
+  - Verify active billing and the project-scoped USD 30/month budget with alert thresholds before launching any GCE VM (`mise run offload:gcp:create` enforces this in code).
+  - Use custom VPC `offload-vpc` + subnet `offload-us-central1` + IAP-only SSH (`35.235.240.0/20` TCP:22) + Public Cloud NAT `--auto-allocate-nat-external-ips` (`$0.00/mo` at 0 VMs).
+  - Never create VMs with public IPs (`--no-address`) or default service accounts (`--no-service-account --no-scopes`); always pair `--max-run-duration=1h` with `--instance-termination-action=DELETE`.
+  - Verify Cloud NAT idle state with `gcloud compute routers get-nat-ip-info offload-router --region=us-central1 --project=dotfiles-v2-burst --format=json` (`result` empty when 0 VMs exist).
+
+## Companion Tools
+
+- **`cloud-sql-proxy`:** Connect locally over IAM-authenticated tunnels (`cloud-sql-proxy INSTANCE_CONNECTION_NAME`) without opening Cloud SQL public authorized networks.
+- **`firebase`:** Available natively on `macos` and `linux/x64` (`os = ["macos", "linux/x64"]`); pair inside Antigravity with the `firebase` skills plugin (`reviewer-plugins.json`).
+- **Antigravity IDE note:** In `agy`, the `google-cloud-developer` plugin provides Google's dynamic skill discovery (`finding-google-skills`) and `developer-knowledge` MCP (`google_credentials` auth).

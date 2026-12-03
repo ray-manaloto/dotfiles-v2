@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#MISE description="Install or optionally upgrade the official Google Workspace CLI (gwscli) idempotently"
+#USAGE flag "--upgrade" help="Re-run the official installer to upgrade gwscli when already installed"
+#USAGE flag "--dry-run" help="Report whether gwscli would be installed or upgraded without making changes"
+set -euo pipefail
+
+# Official installer (https://dl.google.com/workspace-cli/install.sh) places the static binary
+# in GWSCLI_INSTALL_DIR (~/.local/bin/gwscli) and writes README/notices under ~/.gwscli.
+bin_dir="${HOME}/.local/bin"
+gwscli="${bin_dir}/gwscli"
+
+action="keep"
+if [[ ! -x ${gwscli} ]]; then
+	action="install"
+elif [[ ${usage_upgrade:-false} == "true" ]]; then
+	action="upgrade"
+fi
+
+if [[ ${usage_dry_run:-false} == "true" ]]; then
+	printf 'bootstrap:gwscli: would %s %s\n' "${action}" "${gwscli}"
+	exit 0
+fi
+
+if [[ ${MISE_OFFLINE:-0} == "1" || ${MISE_OFFLINE:-false} == "true" ]]; then
+	if [[ -x ${gwscli} ]]; then
+		"${gwscli}" version </dev/null
+	fi
+	exit 0
+fi
+
+if [[ ${action} != "keep" ]]; then
+	mkdir -p "${bin_dir}"
+	script="$(mktemp)"
+	trap 'rm -f "${script}"' EXIT
+	curl -fsSLo "${script}" https://dl.google.com/workspace-cli/install.sh
+	GWSCLI_INSTALL_DIR="${bin_dir}" PATH="${bin_dir}:${PATH}" bash "${script}" </dev/null
+fi
+"${gwscli}" version </dev/null

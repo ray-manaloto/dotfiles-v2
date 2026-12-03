@@ -87,6 +87,21 @@
     },
     {
       "serverName": "ruv-swarm"
+    },
+    {
+      "serverName": "gcloud-mcp"
+    },
+    {
+      "serverName": "cloudcli"
+    },
+    {
+      "serverName": "colab-mcp"
+    },
+    {
+      "serverName": "kaggle-mcp"
+    },
+    {
+      "serverName": "google-workspace-mcp"
     }
   ],
   "disableClaudeAiConnectors": true,

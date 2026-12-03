@@ -230,6 +230,23 @@ url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64
 checksum = "sha256:b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10"
 url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-darwin-aarch64.zip"
 
+[[tools.cloud-sql-proxy]]
+version = "2.28.2"
+backend = "aqua:GoogleCloudPlatform/cloud-sql-proxy"
+specifiers = ["2.28.2"]
+
+[tools.cloud-sql-proxy."platforms.linux-arm64"]
+checksum = "sha256:34679c7d1f81dd83e9ee0748c3c8924c32d8f63e81e7cd5e3b730ec5792b50d2"
+url = "https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.28.2/cloud-sql-proxy.linux.arm64"
+
+[tools.cloud-sql-proxy."platforms.linux-x64"]
+checksum = "sha256:e7270ee200aa080fe75f435bc2ccea45b018b5a68c9540f4e8c4b312e767cf48"
+url = "https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.28.2/cloud-sql-proxy.linux.amd64"
+
+[tools.cloud-sql-proxy."platforms.macos-arm64"]
+checksum = "sha256:3524e4b2ef762b493067ae828eb42092eb675f6bd53dc1027c2214d0d943e5e0"
+url = "https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.28.2/cloud-sql-proxy.darwin.arm64"
+
 [[tools.cmake]]
 version = "4.5.1"
 backend = "aqua:Kitware/CMake"
@@ -387,6 +404,12 @@ checksum = "sha256:81bf98a16d3d7230e4a9123fcede243d71ea31a577113476ed43f1cdf4773
 url = "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/sharkdp/fd/releases/assets/719971048"
 provenance = "github-attestations"
+
+[[tools.firebase]]
+version = "15.38.1"
+aube = { path = "locks/firebase/15.38.1", digest = "sha256:5616e443447ca798be9dd5a22e9e4021f05b127b70bdb9b9f93712334221ffc4" }
+backend = "npm:firebase-tools"
+specifiers = ["15.38.1"]
 
 [[tools.fnox]]
 version = "1.51.0"
@@ -891,6 +914,27 @@ url = "https://github.com/jdx/hk/releases/download/v2.15.0/hk-aarch64-apple-darw
 signer = "sigstore-oidc:https://github.com/jdx/hk/.github/workflows/release.yml"
 repository_ids = { repository = "922514152" }
 
+[[tools."http:gcloud"]]
+version = "594.0.1"
+backend = "http:gcloud"
+specifiers = ["594.0.1"]
+
+[tools."http:gcloud".options]
+format = "tar.gz"
+strip_components = "1"
+
+[tools."http:gcloud"."platforms.linux-arm64"]
+checksum = "sha256:ab9d36381e5e1de6efb4969ffa71d5c9b4765b7d4a534542dcb0360c062fbbe6"
+url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-linux-arm.tar.gz"
+
+[tools."http:gcloud"."platforms.linux-x64"]
+checksum = "sha256:8fc798fd0638428551f80277a568112d08afcf9cafd967d1cf39ae0918df2a1d"
+url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-linux-x86_64.tar.gz"
+
+[tools."http:gcloud"."platforms.macos-arm64"]
+checksum = "sha256:2e51f02d41d0d5f405e64f4db55f75dbc71de0c92ee4172c67a3d418427775a1"
+url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-darwin-arm.tar.gz"
+
 [[tools.hyperfine]]
 version = "2.0.0"
 backend = "aqua:sharkdp/hyperfine"
@@ -1300,6 +1344,25 @@ uv = { path = "locks/pypi-gcovr/8.9~04848359", digest = "sha256:1c810ed3ca10401e
 
 [tools."pypi:gcovr".options]
 python = "3.14"
+
+[[tools."pypi:google-colab-cli"]]
+version = "0.8.0"
+backend = "pypi:google-colab-cli"
+specifiers = ["0.8.0"]
+uv = { path = "locks/pypi-google-colab-cli/0.8.0~42ecaac5", digest = "sha256:3037bd70c8055abed0dbc7cd19256375eb35b151895bf82cb3d6eeb102ac97d1" }
+
+[tools."pypi:google-colab-cli".options]
+python = "3.13"
+
+[[tools."pypi:kaggle"]]
+version = "2.2.5"
+backend = "pypi:kaggle"
+specifiers = ["2.2.5"]
+uv = { path = "locks/pypi-kaggle/2.2.5~40a84024", digest = "sha256:b036b93b53fb014e7115a072eae1a305502283d184a547440c9d705762196d3f" }
+
+[tools."pypi:kaggle".options]
+python = "3.13"
+with = '["six==1.17.0"]'
 
 [[tools."pypi:repowise"]]
 version = "0.63.0"

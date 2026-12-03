@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#MISE description="Set up keyless impersonation and required APIs on the dedicated GCE burst project"
+set -euo pipefail
+project=${OFFLOAD_GCE_PROJECT:?}
+account="offload-burst@${project}.iam.gserviceaccount.com"
+owner=$(gcloud config get account)
+test -n "$owner" && test "$owner" != '(unset)'
+gcloud services enable \
+	billingbudgets.googleapis.com \
+	cloudbilling.googleapis.com \
+	iam.googleapis.com \
+	iamcredentials.googleapis.com \
+	compute.googleapis.com \
+	iap.googleapis.com \
+	cloudresourcemanager.googleapis.com \
+	colaboratory.googleapis.com \
+	--project="$project" \
+	--quiet
+accounts=$(gcloud iam service-accounts list --project="$project" --format='value(email)')
+if ! grep -Fxq "$account" <<<"$accounts"; then
+	gcloud iam service-accounts create offload-burst --project="$project" --display-name="Offload burst" --quiet
+fi
+gcloud iam service-accounts add-iam-policy-binding "$account" \
+	--project="$project" \
+	--member="user:$owner" \
+	--role=roles/iam.serviceAccountTokenCreator \
+	--condition=None \
+	--quiet
+gcloud projects add-iam-policy-binding "$project" \
+	--member="serviceAccount:$account" \
+	--role=roles/compute.instanceAdmin.v1 \
+	--condition=None \
+	--quiet
+gcloud projects add-iam-policy-binding "$project" \
+	--member="serviceAccount:$account" \
+	--role=roles/iap.tunnelResourceAccessor \
+	--condition=None \
+	--quiet
