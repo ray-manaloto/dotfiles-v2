@@ -101,6 +101,18 @@ class Env:
         mise = bindir / "mise"
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
+        for name, body in {
+            "docker": 'case "$*" in *"container inspect"*) echo "sha256:'
+            + "1" * 64
+            + '|false" ;; *"image inspect"*) echo "sha256:'
+            + "1" * 64
+            + '" ;; esac',
+            "ssh": 'echo "hostname pc"',
+            "curl": "exit 1",
+        }.items():
+            executable = bindir / name
+            executable.write_text("#!/bin/sh\n" + body + "\n")
+            executable.chmod(0o755)
         gh = bindir / "gh"
         gh.write_text(FAKE_GH, encoding="utf-8")
         gh.chmod(0o755)
@@ -135,6 +147,28 @@ class Env:
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", f"pin {version}")
         git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def record_build(self) -> None:
+        inventory = self.state / "dotfiles-v2/inventory"
+        inventory.mkdir(parents=True, exist_ok=True)
+        args = {
+            "vcs:revision": git(self.root, "rev-parse", "HEAD"),
+            "vcs:localdir:context": ".",
+            "vcs:localdir:dockerfile": "docker/ubuntu",
+        }
+        invocation = {
+            "configSource": {"entryPoint": "Dockerfile"},
+            "parameters": {"root": {"request": {"args": args}}},
+        }
+        for target in ("mac", "pc"):
+            (inventory / f"buildx-{target}.metadata.json").write_text(
+                json.dumps(
+                    {
+                        "containerimage.digest": "sha256:" + "1" * 64,
+                        "buildx.build.provenance": {"invocation": invocation},
+                    }
+                )
+            )
 
     def run(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {**self.env, **extra}
@@ -216,6 +250,35 @@ def test_fans_out_concurrently_and_writes_a_valid_receipt(lk: Env) -> None:
     assert not any(" pc:up" in c for c in calls)  # pin unchanged: no up
 
 
+@pytest.mark.parametrize(
+    "change,rebuild",
+    [
+        ("README.md", False),
+        ("payload", True),
+        ("docker/ubuntu/Dockerfile", True),
+        (".dockerignore", True),
+    ],
+)
+def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -> None:
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(recipe.read_text() + "COPY payload /workspace/\n")
+    (lk.root / "payload").write_text("before")
+    git(lk.root, "add", "docker/ubuntu/Dockerfile", "payload")
+    git(lk.root, "commit", "-qm", "build inputs")
+    lk.record_build()
+    with (lk.root / change).open("a") as out:
+        out.write("# change\n")
+    git(lk.root, "add", change)
+    git(lk.root, "commit", "-qm", "new revision")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    for result in lk.last()["targets"].values():
+        assert result["up_ran"] is rebuild
+        labels = [step["name"] for step in result["steps"]]
+        assert "container:sync" in labels
+        assert any("build skipped" in label for label in labels) is (not rebuild)
+
+
 def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:
     (lk.fake / "rc-vm").write_text("3")
     proc = lk.run("run")
@@ -254,6 +317,7 @@ def test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit(lk: Env) -> N
     assert any("container:up --target mac" in c for c in lk.calls())
     assert lk.last()["targets"]["pc"]["up_ran"] is True
     # Same pin again: no up. A guest below the floor exits 5: up once, then the sync is retried.
+    lk.record_build()
     (lk.fake / "calls").unlink()
     (lk.fake / "floor-vm").write_text("")
     (lk.fake / "floor-ctr-pc").write_text(
@@ -631,8 +695,12 @@ def test_leaves_receive_the_verified_sha(lk: Env) -> None:
     ):
         assert any(task in c and f"--sha {verified}" in c for c in calls), (task, calls)
     before = len(calls)
-    assert lk.run("run").returncode == 0  # a manual run pins nothing
-    assert not any("--sha" in c for c in lk.calls()[before:] if "sync" in c)
+    assert lk.run("run").returncode == 0
+    for call in lk.calls()[before:]:
+        if "container:sync" in call:
+            assert f"--sha {verified}" in call
+        elif "sync" in call:
+            assert "--sha" not in call
 
 
 PIN_SNIPPET = r"""

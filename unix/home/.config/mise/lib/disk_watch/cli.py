@@ -37,7 +37,11 @@ def alert_cmd() -> int:
 @app.command(name="log")
 def log_cmd() -> int:
     """Append one sample of free space and the biggest writers to samples.jsonl."""
-    record, problem = watch.sample(watch.state_dir())
+    try:
+        record, problem = watch.sample(watch.state_dir())
+    except OSError as exc:
+        sys.stderr.write(f"disk:log: {exc}\n")
+        return 1
     sys.stdout.write(record.model_dump_json() + "\n")
     if problem:
         # monit's disk-log rule alerts on a non-zero exit (a failed scan, snapshot or baseline write; usually a full
@@ -50,7 +54,11 @@ def log_cmd() -> int:
 @app.command(name="snapshot")
 def snapshot_cmd() -> int:
     """Record the biggest folders, ps and big or deleted-but-open files in a new folder."""
-    done = watch.snapshot(watch.state_dir() / "snapshots", watch.roots())
+    try:
+        done = watch.snapshot(watch.state_dir() / "snapshots", watch.roots())
+    except OSError as exc:
+        sys.stderr.write(f"disk:snapshot: {exc}\n")
+        return 1
     sys.stdout.write(done.model_dump_json() + "\n")
     return 0
 

@@ -6,12 +6,13 @@
 #USAGE flag "--host <ssh_host>" default="pc" help="SSH alias of the pc hub host (only to learn its tailnet name)"
 #USAGE flag "--hub-url <url>" help="Override the Beszel hub URL (default: https://<pc-ts-host>/beszel)"
 #USAGE flag "--apply" help="Upsert the alert (default: read-only preview)"
+#USAGE flag "--notify-from-pc" help="Configure and test the pc ntfy destination when applying"
 # The off-host second alarm of the disk watch (docs/disk-watch.md). The hub trusts the Tailscale-User-Login header
 # that Tailscale Serve adds for tailnet requests (docker/pc-hub/compose.yaml TRUSTED_AUTH_HEADER, Caddyfile), so this
 # needs no Beszel password or token. POST /api/beszel/user-alerts upserts by (user, system, name) with overwrite, so a
 # rerun converges (Beszel 0.21.2 internal/alerts/alerts_api.go). Beszel keeps one Disk alert per system and user, so the
 # 95% line lives in monit on the Mac, not here. Notifications go to the channels in Beszel's Settings > Notifications;
-# this task only reports whether one exists (adding the ntfy URL is an owner step: docs/disk-watch.md).
+# --notify-from-pc obtains the private topic over SSH.
 set -euo pipefail
 
 system="${usage_system:-Mac}"
@@ -41,6 +42,10 @@ minutes="$(decimal "${minutes}")" || minutes="invalid"
 	exit 2
 }
 
+if [[ ${usage_notify_from_pc:-false} == true && (-n ${hub_url} || ${host} != pc) ]]; then
+	echo "hub:alerts: --notify-from-pc requires the trusted pc hub" >&2
+	exit 2
+fi
 if [[ -z ${hub_url} ]]; then
 	ts_host="$(ssh -o BatchMode=yes "${host}" 'tailscale status --json | jq -er ".Self.DNSName // empty | sub(\"\\\\.$\"; \"\")"' </dev/null)"
 	hub_url="https://${ts_host}/beszel"
@@ -72,11 +77,42 @@ if ! have="$(disk_alert)"; then
 	echo "hub:alerts: cannot read the current Disk alert for ${system}; nothing was changed" >&2
 	exit 1
 fi
-channels="$(get --get "${api}/collections/user_settings/records" | jq -r '[.items[] | ((.settings.webhooks // []) | length)] | add // 0')"
+settings="$(get --get "${api}/collections/user_settings/records")"
+channels="$(jq -r '[.items[] | ((.settings.webhooks // []) | length)] | add // 0' <<<"${settings}")"
+
+if [[ ${usage_notify_from_pc:-false} == true && ${apply} == true ]]; then
+	id="$(jq -er 'select(.totalItems == 1 and (.items | length) == 1) | .items[0].id | select(test("^[a-z0-9]{15}$"))' <<<"${settings}")" || {
+		echo 'hub:alerts: expected exactly one accessible user settings record' >&2
+		exit 1
+	}
+	topic="$(ssh -o BatchMode=yes pc 'sudo -n cat /etc/hw-watch/ntfy-topic' </dev/null)"
+	[[ ${topic} =~ ^[A-Za-z0-9_-]+$ ]] || {
+		echo 'hub:alerts: invalid pc topic' >&2; exit 1
+	}
+	# Secret-bearing data travels on stdin. Discard API bodies and parse diagnostics that could echo it.
+	url_json="$(jq -Rn '{url: ("ntfy://ntfy.sh/" + input)}' <<<"${topic}")"
+	payload="$(printf '%s\n' "${settings}" "${url_json}" | jq -ces '
+		.[1].url as $url | .[0].items[0].settings | select(type == "object")
+		| (.webhooks // []) as $hooks | if ($hooks | type) != "array" then error("invalid webhooks")
+		elif ([$hooks[] | select(. == $url)] | length) == 1 then false
+		else {settings: (.webhooks = (($hooks - [$url]) + [$url]))} end | if . == false then "present" else . end' 2>/dev/null)"
+	if [[ ${payload} != '"present"' ]]; then
+		get -X PATCH -H 'Content-Type: application/json' --data-binary @- "${api}/collections/user_settings/records/${id}" <<<"${payload}" >/dev/null
+	fi
+	if ! get -X POST -H 'Content-Type: application/json' --data-binary @- "${api}/beszel/test-notification" <<<"${url_json}" |
+		jq -e '.err == false' >/dev/null 2>&1; then
+		echo 'hub:alerts: ntfy test notification failed' >&2
+		exit 1
+	fi
+	echo 'hub:alerts: pc ntfy destination configured and tested'
+	channels=1
+elif [[ ${usage_notify_from_pc:-false} == true ]]; then
+	echo 'hub:alerts: DRY-RUN; --apply configures and tests pc ntfy'
+fi
 
 printf 'hub:alerts: system %s (%s), Disk alert now: %s, wanted: %s%% for %s min\n' "${system}" "${system_id}" "${have}" "${value}" "${minutes}"
 if [[ ${channels} == "0" ]]; then
-	echo "hub:alerts: WARN no notification URL is set in Beszel (Settings > Notifications); alerts will only show in the hub UI. Owner step: docs/disk-watch.md" >&2
+	echo "hub:alerts: WARN no notification URL is set in Beszel; use --apply --notify-from-pc" >&2
 fi
 
 if [[ ${have} == "${value}% for ${minutes} min" ]]; then

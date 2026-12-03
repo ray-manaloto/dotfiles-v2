@@ -325,6 +325,141 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
         signal.signal(signal.SIGTERM, old)
 
 
+def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
+    """Return conservative repo-root pathspecs. Unknown COPY or context mounts require a build."""
+    inputs = [
+        dockerfile,
+        dockerfile + ".dockerignore",
+        ".dockerignore",
+        "tasks/container/up",
+    ]
+    stages = set()
+    for line in recipe.replace("\\\n", " ").splitlines():
+        line = line.strip()
+        if re.match(r"#\s*escape\s*=", line, re.I):
+            return None
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(None, 1)
+        op = fields[0].upper()
+        rest = fields[1] if len(fields) == 2 else ""
+        if op == "FROM":
+            stages.update(re.findall(r"\s+AS\s+(\S+)$", rest, re.I))
+        if op == "RUN" and any(
+            not mount.startswith("type=cache,")
+            for mount in re.findall(r"--mount=(\S+)", rest)
+        ):
+            return None
+        if op not in {"COPY", "ADD"}:
+            continue
+        stage = ""
+        while rest.startswith("--"):
+            parts = rest.split(None, 1)
+            if len(parts) != 2:
+                return None
+            flag, rest = parts
+            if flag.startswith("--from="):
+                stage = flag.removeprefix("--from=")
+            elif not flag.startswith("--chown="):
+                return None
+        if stage and stage in stages:
+            continue
+        if stage:
+            return None
+        args = json.loads(rest) if rest.startswith("[") else shlex.split(rest)
+        if not isinstance(args, list) or len(args) < 2:
+            return None
+        for source in args[:-1]:
+            if (
+                not re.fullmatch(r"[\w./ -]+", source)
+                or ".." in Path(source).parts
+                or source.startswith("/")
+            ):
+                return None
+            inputs.append(source)
+    return inputs
+
+
+def probe(argv: list[str]) -> str | None:
+    try:
+        return subprocess.check_output(
+            argv,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            timeout=15,
+        ).strip()
+    except OSError, subprocess.SubprocessError:
+        return None
+
+
+def docker_target(name: str) -> list[str]:
+    if name == "ctr-mac":
+        return ["env", "-u", "DOCKER_HOST", "docker", "--context", "desktop-linux"]
+    return ["docker", "--host", "ssh://pc"]
+
+
+def image_matches(root: Path, target: str, sha: str, image_id: str | None) -> bool:
+    """Bind the last build's revision and context to the image actually tagged on this engine."""
+    if not image_id or not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+        return False
+    inventory = state_dir().parent / "inventory"
+    meta = read_json(inventory / f"buildx-{target.removeprefix('ctr-')}.metadata.json")
+    if not meta or meta.get("containerimage.digest") != image_id:
+        return False
+    try:
+        invocation = meta["buildx.build.provenance"]["invocation"]
+        args = invocation["parameters"]["root"]["request"]["args"]
+        old = args["vcs:revision"]
+        if (
+            not re.fullmatch(r"[a-f0-9]{40}", old)
+            or args["vcs:localdir:context"] != "."
+        ):
+            return False
+        directory = args["vcs:localdir:dockerfile"]
+        filename = invocation["configSource"]["entryPoint"]
+        dockerfile = str(Path(directory) / filename)
+        if dockerfile != "docker/ubuntu/Dockerfile":
+            return False
+        live = probe(
+            [
+                *docker_target(target),
+                "container",
+                "inspect",
+                "--format",
+                '{{.Image}}|{{index .Config.Labels "io.dotfiles-v2.cuda"}}',
+                "dotfiles-v2",
+            ]
+        )
+        if not live:
+            return False
+        running, _, cuda = live.partition("|")
+        expected_target = "pc-cuda" if target == "ctr-pc" and cuda == "true" else None
+        if running != image_id or args.get("target") != expected_target:
+            return False
+        ssh_config = probe(["ssh", "-G", "pc"])
+        hostname = re.search(r"^hostname (\S+)$", ssh_config or "", re.M)
+        if not hostname:
+            return False
+        cache = f"http://{hostname[1]}:3142"
+        available = probe(
+            ["curl", "-fsS", "--noproxy", "*", "--max-time", "2", cache + "/healthz"]
+        )
+        expected = (
+            {"build-arg:DOTFILES_APT_CACHE": cache} if available is not None else {}
+        )
+        if {k: v for k, v in args.items() if k.startswith("build-arg:")} != expected:
+            return False
+        recipe = git(root, "show", f"{sha}:{dockerfile}")
+        paths = image_inputs(recipe, dockerfile) if recipe else None
+        return (
+            paths is not None
+            and git(root, "diff", "--quiet", old, sha, "--", *paths) == ""
+        )
+    except KeyError, TypeError, ValueError, AttributeError:
+        return False
+
+
 def cmd_target(args: argparse.Namespace) -> int:
     root = Path(args.root)
     run_dir = Path(args.run_dir)
@@ -345,12 +480,61 @@ def cmd_target(args: argparse.Namespace) -> int:
             )
             return code
 
+        engine = docker_target(args.name) if args.name in {"ctr-mac", "ctr-pc"} else []
+        previous = (
+            probe(
+                [*engine, "image", "inspect", "--format", "{{.Id}}", "dotfiles-v2:dev"]
+            )
+            if engine
+            else None
+        )
+
         def up() -> int:
             nonlocal up_ran
             up_ran = True
-            return step("up", plan["up"])
+            code = step("up", plan["up"])
+            if code or args.name != "ctr-mac":
+                return code
+            code = step(
+                "prune build cache",
+                [*engine, "buildx", "prune", "--force", "--max-used-space", "20gb"],
+            )
+            if (
+                code
+                or not previous
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", previous)
+            ):
+                return code
+            dangling = probe(
+                [
+                    *engine,
+                    "image",
+                    "ls",
+                    "--filter",
+                    "dangling=true",
+                    "--no-trunc",
+                    "--quiet",
+                ]
+            )
+            if dangling is None:
+                return 1
+            if previous in dangling.splitlines():
+                return step(
+                    "remove superseded image", [*engine, "image", "rm", previous]
+                )
+            return 0
 
-        if args.needs_up and plan["up"]:
+        if engine and image_matches(
+            root, args.name, args.sha or f"origin/{args.ref}", previous
+        ):
+            steps.append(
+                {
+                    "name": "build skipped: image inputs unchanged since recorded build",
+                    "rc": 0,
+                    "seconds": 0,
+                }
+            )
+        elif (engine or args.needs_up) and plan["up"]:
             rc = up()
         for label, argv in plan["sync"] if rc == 0 else []:
             rc = step(label, argv)
@@ -557,7 +741,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "--pin",
                     pin,
                     "--sha",
-                    args.sha,
+                    (args.sha or sha) if name in {"ctr-mac", "ctr-pc"} else args.sha,
                     *(["--needs-up"] if needs_up else []),
                 ],
                 stdin=subprocess.DEVNULL,

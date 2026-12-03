@@ -30,6 +30,8 @@ from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import psutil
+
 from dotfiles_py.generated.disk_watch_schema import (
     DiskSample,
     DiskSnapshot,
@@ -91,7 +93,7 @@ def disk_usage(path: str) -> tuple[int, int]:
     st = os.statvfs(path)
     used = (st.f_blocks - st.f_bfree) * st.f_frsize
     free = st.f_bavail * st.f_frsize
-    percent = math.ceil(100 * used / (used + free)) if used + free else 0
+    percent = math.ceil(100 * used / (used + free)) if used + free else 100
     return free, min(percent, 100)
 
 
@@ -335,10 +337,15 @@ def _sample(
     since: int | None = None
     # The baseline names the sample it was taken with; any other baseline (missing, from an older sample because
     # its write failed, unreadable) would credit several intervals' writes to this one, so it is not used.
+    boot = psutil.boot_time()
     before: dict[str, int] | None = None
     with contextlib.suppress(OSError, ValueError, AttributeError, KeyError, TypeError):
         saved = json.loads(kept.read_text())
-        if previous is not None and saved["at_ns"] == previous.timestamp_unix_ns:
+        if (
+            previous is not None
+            and saved.get("boot") == boot
+            and saved["at_ns"] == previous.timestamp_unix_ns
+        ):
             before = {str(key): int(value) for key, value in saved["counters"].items()}
             since = int(saved["at_abs"])
     at_abs = clock()
@@ -379,6 +386,7 @@ def _sample(
             {
                 "at_ns": ns,
                 "at_abs": at_abs,
+                "boot": boot,
                 "counters": {key: total for key, (_, total, _) in now.items()},
             }
         ),
@@ -532,10 +540,16 @@ def snapshot(
         if not mine:
             return DiskSnapshot(folder=None, timed_out=[])
         folder = fresh(parent, now_ns_pair()[0])
+        problems = []
+
+        def save(name: str, content: str) -> None:
+            try:
+                (folder / name).write_text(content)
+            except OSError as exc:
+                problems.append(f"{name}: {exc}")
+
         free, percent = disk_usage(data)
-        (folder / "free.txt").write_text(
-            f"{data}: {free / GIB:.1f} GiB free, {percent}% used\n"
-        )
+        save("free.txt", f"{data}: {free / GIB:.1f} GiB free, {percent}% used\n")
         with ThreadPoolExecutor(max_workers=4) as pool:
             sizes = pool.submit(lambda: [biggest(root, seconds) for root in where])
             ps = pool.submit(
@@ -547,18 +561,20 @@ def snapshot(
             files = pool.submit(bounded, ["lsof", "-nP", "-F", "pcnst", data], seconds)
             unlinked = pool.submit(bounded, ["lsof", "-nP", "+L1"], seconds)
             measured = sizes.result()
-            (folder / "folders.txt").write_text("".join(text for text, _ in measured))
+            save("folders.txt", "".join(text for text, _ in measured))
             ps_out, _, ps_problem = ps.result()
-            (folder / "ps.txt").write_text(
+            save(
+                "ps.txt",
                 section("processes, highest CPU first", ps_problem)
-                + "".join(f"{ln}\n" for ln in ps_out.splitlines()[:PS_LINES])
+                + "".join(f"{ln}\n" for ln in ps_out.splitlines()[:PS_LINES]),
             )
             files_out, _, files_problem = files.result()
             # lsof exits 1 when one of its selections matched nothing; that is not a failure here.
             gone_out, _, gone_problem = unlinked.result()
             big = big_open(files_out)[:LSOF_LINES]
             gone = gone_out.splitlines()[:LSOF_LINES]
-            (folder / "lsof.txt").write_text(
+            save(
+                "lsof.txt",
                 section(
                     f"open regular files of {BIG // GIB} GiB or more",
                     quiet_lsof(files_problem),
@@ -567,8 +583,10 @@ def snapshot(
                 + section(
                     "deleted while still open (lsof +L1)", quiet_lsof(gone_problem)
                 )
-                + "".join(f"{ln}\n" for ln in gone)
+                + "".join(f"{ln}\n" for ln in gone),
             )
+        if problems:
+            raise OSError("; ".join(problems))
         late = [
             str(root)
             for root, (_, stopped) in zip(where, measured, strict=True)
