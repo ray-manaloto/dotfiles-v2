@@ -8,8 +8,8 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
+from time import gmtime, monotonic, sleep, strftime, time_ns
 
 HC = Path.home() / ".local/bin/hc"
 AGENTS = {"codex", "claude-code", "antigravity"}
@@ -19,9 +19,9 @@ def defer(tab: str, source: Path) -> None:
     inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox" / tab
     inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
     payload = source.read_bytes()
-    ns = time.time_ns()
+    ns = time_ns()
     seconds, nanos = divmod(ns, 10**9)
-    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(seconds)) + f".{nanos:09d}+0000"
+    stamp = strftime("%Y%m%dT%H%M%S", gmtime(seconds)) + f".{nanos:09d}+0000"
     with tempfile.NamedTemporaryFile(dir=inbox, delete=False) as tmp:
         try:
             tmp.write(payload)
@@ -73,57 +73,74 @@ def main() -> int:
             else subprocess.check_output([HC, "get", tab, "--json"])
         )
         info = json.loads(raw)
+        if not isinstance(info, dict):
+            raise ValueError("refused: invalid terminal metadata")
         status = info.get("status") or {}
         agent = status.get("app") if isinstance(status, dict) else None
         if (
             info.get("address") != tab
             or info.get("state") != "live"
+            or not isinstance(agent, str)
             or agent not in AGENTS
         ):
             raise ValueError("refused: target is not a live local agent tab")
         return agent, status.get("state", "")
 
-    def condition(agent: str, state: str) -> str:
-        if state in ("idle", "done") or (agent != "antigravity" and state == "working"):
-            return state
-        sys.stderr.write("queued: target busy\n")
-        raise SystemExit(75)
-
     agent, state = recipient()
-    condition(agent, state)
     prefix = "Wake doorbell: read" if agent == "antigravity" else "Read and follow"
     message = f"{prefix} {path}"
     if agent == "antigravity" and len(message) > 220:
         raise ValueError("doorbell exceeds 220 characters")
-    if not dry_run and args.interrupt:
+    interrupted = args.interrupt and state in ("working", "done")
+    if interrupted and dry_run:
+        sys.stdout.write(f"dry-run: interrupt {agent} {tab}, then send if idle\n")
+        return 0
+    if interrupted:
         subprocess.run([HC, "interrupt", tab], check=True)
-    current_agent, state = recipient()
-    if current_agent != agent:
-        raise ValueError("refused: foreground agent changed")
-    expected = condition(agent, state)
+    deadline = monotonic() + 10
+    while True:
+        current_agent, state = recipient()
+        if current_agent != agent:
+            raise ValueError("refused: foreground agent changed")
+        if state == "idle" or (
+            not args.interrupt and agent != "antigravity" and state == "working"
+        ):
+            break
+        if (
+            not interrupted
+            or state not in ("working", "done")
+            or monotonic() >= deadline
+        ):
+            detail = " (interrupt sent; file not sent)" if interrupted else ""
+            sys.stderr.write(f"queued: target busy{detail}\n")
+            return 75
+        sleep(0.25)
     if dry_run:
-        sys.stdout.write(f"dry-run: {agent} {tab} --if {expected}\n")
+        sys.stdout.write(f"dry-run: {agent} {tab} --if {state}\n")
         return 0
     log = Path.home() / ".local/state/dotfiles-v2/agent-send.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with os.fdopen(
         os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab"
     ) as stream:
-        condition_args = [] if expected == "done" else ["--if", expected]
-        sent = subprocess.run([HC, "send", *condition_args, tab, message], check=False)
+        sent = subprocess.run([HC, "send", "--if", state, tab, message], check=False)
         if sent.returncode == 9:
             defer(tab, path)
             return 9
         sent.check_returncode()
         record = dict(
-            time=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+            time=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime()),
             sender=os.environ.get("HC_TERMINAL_ID") or "local",
             target=tab,
             agent=agent,
             bytes=len(message.encode()),
             file=str(path),
         )
-        stream.write(json.dumps(record).encode() + b"\n")
+        try:
+            stream.write(json.dumps(record).encode() + b"\n")
+            stream.flush()
+        except OSError as exc:
+            sys.exit(f"file reference sent; audit write failed: {exc}")
     return 0
 
 
