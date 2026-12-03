@@ -5388,6 +5388,13 @@ def _bash_rule_names_git_push(rule: str) -> bool:
         if wrapper == "nice" and command == "-n":
             next(arguments, None)
             command = next(arguments, "")
+        if wrapper == "env":
+            while command in {"-u", "--unset", "-i", "--ignore-environment"} or (
+                command.startswith("-u") or command.startswith("--unset=")
+            ):
+                if command in {"-u", "--unset"}:
+                    next(arguments, None)
+                command = next(arguments, "")
         if command == "--":
             command = next(arguments, "")
         if wrapper == "env":
