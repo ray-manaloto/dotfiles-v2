@@ -89,6 +89,9 @@ def _run(
     bin_dir = tmp_path / "bin"
     for d in (ws, home, fake, bin_dir):
         d.mkdir()
+    retry = Path("unix/home/.config/mise/lib/retry-on-download-mismatch.sh")
+    (ws / retry).parent.mkdir(parents=True)
+    shutil.copyfile(REPO / retry, ws / retry)
     config = home / ".config/mise"
     config.mkdir(parents=True)
     (config / "original").write_text("prior configuration")

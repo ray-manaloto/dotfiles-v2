@@ -17,7 +17,9 @@ hosts, Linux containers, and macOS VMs.
   reporting peer messages to the owner, name the target as `tab-name (id)`, state
   the channel (`native send_message`, plus `hc send` idle doorbell if sent), and
   distinguish **dispatched (receipt pending)** from **receipt confirmed**.
-- **Containers:** Always pass `-e container=docker`; never pass `--privileged`.
+- **Development guests (D46):** Provide reproducible containers and VMs with the
+  privileges available to the developer on the corresponding native host. Keep
+  `-e container=docker` so guest diagnostics identify Docker consistently.
   Every project other than dotfiles-v2 runs its agents in its own dotfiles-v2 container on `pc`
   (`mise run container:up --project ray-manaloto/<repo>`) or the VM, never on a bare host (D39).
   Every new project is C++26; its guest is ready only after the C++26 readiness
@@ -51,7 +53,7 @@ hosts, Linux containers, and macOS VMs.
   AgentsView misses something known to be agy-only, such as `brain/` artifacts).
   Preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run`
   for Node 26 CLI TLS, and on Env 2-4 guests use
-  `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:1055 NODE_USE_ENV_PROXY=1`.
+  `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
   Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
   for mise configs.
 - **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `unix/home/.config/mise/assets/mcp-policy.json`
