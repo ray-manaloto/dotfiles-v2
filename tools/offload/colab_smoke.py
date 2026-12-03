@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,19 +17,35 @@ def main() -> int:
         raise FileNotFoundError(
             f"Missing shared probe script: {probe_path}; merge upstream offload PR first"
         )
-    with tempfile.TemporaryDirectory() as work:
+    work = Path(tempfile.mkdtemp(prefix="colab-smoke-"))
+    session_config = work / "sessions.json"
+    keep_config = False
+    try:
         output = subprocess.check_output(
             [
                 "colab",
                 "--auth",
                 "adc",
                 "--config",
-                str(Path(work, "sessions.json")),
+                str(session_config),
                 "run",
                 str(probe_path),
             ],
             text=True,
         )
+    except BaseException:
+        keep_config = session_config.is_file()
+        if keep_config:
+            quoted = shlex.quote(str(session_config))
+            sys.stderr.write(
+                f"colab_smoke: preserved session config at {session_config}\n"
+                f"colab_smoke: inspect with: colab --auth adc --config {quoted} sessions\n"
+                f"colab_smoke: stop with:    colab --auth adc --config {quoted} stop -s <name>\n"
+            )
+        raise
+    finally:
+        if not keep_config:
+            shutil.rmtree(work, ignore_errors=True)
     for line in output.splitlines():
         if line.strip().startswith("{"):
             result = json.loads(line)

@@ -72,27 +72,46 @@ file_sha256() {
 platform="$(detect_platform)"
 expected_sha="$(pinned_sha256 "${platform}")"
 current_sha=""
-if [[ -x ${gwscli} ]]; then
+if [[ -f ${gwscli} && -x ${gwscli} ]]; then
 	current_sha="$(file_sha256 "${gwscli}")"
 fi
 
 action="keep"
-if [[ ! -x ${gwscli} ]]; then
+if [[ ! -f ${gwscli} || ! -x ${gwscli} ]]; then
 	action="install"
-elif [[ ${usage_upgrade:-false} == "true" && ${current_sha} != "${expected_sha}" ]]; then
-	action="upgrade"
+elif [[ ${current_sha} != "${expected_sha}" ]]; then
+	if [[ ${usage_upgrade:-false} == "true" ]]; then
+		action="upgrade"
+	else
+		action="mismatch"
+	fi
 fi
 
 if [[ ${usage_dry_run:-false} == "true" ]]; then
+	if [[ ${action} == "mismatch" ]]; then
+		echo "bootstrap:gwscli: checksum mismatch at ${gwscli} (expected ${expected_sha}, got ${current_sha}); rerun with --upgrade to replace it" >&2
+		exit 1
+	fi
 	printf 'bootstrap:gwscli: would %s %s (pinned %s %s)\n' "${action}" "${gwscli}" "${GWSCLI_VERSION}" "${platform}"
 	exit 0
 fi
 
 if [[ ${MISE_OFFLINE:-0} == "1" || ${MISE_OFFLINE:-false} == "true" ]]; then
-	if [[ -x ${gwscli} ]]; then
-		"${gwscli}" version </dev/null
+	if [[ ! -f ${gwscli} || ! -x ${gwscli} ]]; then
+		echo "bootstrap:gwscli: offline mode requires an executable pinned binary at ${gwscli}" >&2
+		exit 1
 	fi
+	if [[ ${current_sha} != "${expected_sha}" ]]; then
+		echo "bootstrap:gwscli: checksum mismatch in offline mode at ${gwscli} (expected ${expected_sha}, got ${current_sha}); rerun online with --upgrade to replace it" >&2
+		exit 1
+	fi
+	"${gwscli}" version </dev/null
 	exit 0
+fi
+
+if [[ ${action} == "mismatch" ]]; then
+	echo "bootstrap:gwscli: checksum mismatch at ${gwscli} (expected ${expected_sha}, got ${current_sha}); rerun with --upgrade to replace it" >&2
+	exit 1
 fi
 
 if [[ ${action} != "keep" ]]; then

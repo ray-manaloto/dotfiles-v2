@@ -6,7 +6,7 @@ Use Colab for an isolated Python experiment, GPU training run, or interactive no
 mise run offload:colab:smoke
 ```
 
-Use the owner's local ADC from `mise run offload:gcp:auth`, including the `colaboratory` scope (`colaboratory.googleapis.com` enabled by `mise run offload:gcp:identity`). The CLI stores session metadata in a temporary directory via `--config`. The probe prints the arithmetic result, architecture, and counter status. If interrupted, inspect active runtimes via `colab --auth adc sessions` and release stale sessions with `colab --auth adc stop -s <name>`.
+Use the owner's local ADC from `mise run offload:gcp:auth`, including the `colaboratory` scope (`colaboratory.googleapis.com` enabled by `mise run offload:gcp:identity`). The CLI stores session metadata in a temporary `sessions.json` via `--config`. On clean completion the temporary directory is removed; on interruption or failure after `sessions.json` is written, the script preserves that file and prints recovery commands passing its `--config <path>` (`colab --auth adc --config <path> sessions` and `colab --auth adc --config <path> stop -s <name>`). The probe prints the arithmetic result, architecture, and counter status.
 
 Google AI Ultra includes 2,000 compute units per month, premium accelerators, up to 24 hours of continuous background execution, and native Antigravity CLI (`agy`) integration inside Colab web runtimes. Check the signed-in balance before allocating hardware. [Colab pricing](https://colab.research.google.com/signup) · [Colab FAQ](https://research.google.com/colaboratory/faq.html) · [Additional terms, August 2026](https://research.google.com/colaboratory/tos_v6.html) · [Official CLI instructions](https://github.com/googlecolab/google-colab-cli/tree/v0.8.0)
 

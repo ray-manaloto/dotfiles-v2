@@ -11,6 +11,10 @@ import time
 import uuid
 from pathlib import Path
 
+POLL_TIMEOUT_SECONDS = 900.0
+POLL_INTERVAL_SECONDS = 10.0
+CLI_TIMEOUT_SECONDS = 120.0
+
 
 def main() -> int:
     probe_path = Path(__file__).with_name("probe.py")
@@ -44,20 +48,36 @@ def main() -> int:
             ),
             encoding="utf-8",
         )
-        subprocess.run(["kaggle", "kernels", "push", "-p", directory], check=True)
-        for _ in range(90):
-            status = subprocess.check_output(
-                ["kaggle", "kernels", "status", kernel], text=True
-            ).lower()
+        subprocess.run(
+            ["kaggle", "kernels", "push", "-p", directory],
+            check=True,
+            timeout=CLI_TIMEOUT_SECONDS,
+        )
+        deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(kernel)
+            try:
+                status = subprocess.check_output(
+                    ["kaggle", "kernels", "status", kernel],
+                    text=True,
+                    timeout=remaining,
+                ).lower()
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError(kernel) from exc
             if "complete" in status:
                 break
             if any(word in status for word in ("error", "cancel", "failed")):
                 raise RuntimeError(status)
-            time.sleep(10)
-        else:
-            raise TimeoutError(kernel)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(kernel)
+            time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
         subprocess.run(
-            ["kaggle", "kernels", "output", kernel, "-p", directory], check=True
+            ["kaggle", "kernels", "output", kernel, "-p", directory],
+            check=True,
+            timeout=CLI_TIMEOUT_SECONDS,
         )
         result = json.loads((root / "result.json").read_text(encoding="utf-8"))
     if result["job"] != 55:

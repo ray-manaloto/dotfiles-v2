@@ -13,7 +13,7 @@ Cross-harness guide for the `mise`-pinned Google infrastructure CLIs (`http:gclo
 ## Safety & Flag Discovery Rules
 
 - **Verify commands before invoking:** Never guess flags or subcommands; inspect `gcloud <group> <command> --help` (or `firebase <cmd> --help`, `cloud-sql-proxy --help`) first.
-- **Explicit scope on every mutating or query command:** Always pass `--project="$PROJECT"`, `--region`/`--zone`, `--quiet` for non-interactive runs, and bounded `--limit`, `--filter`, or `--format=json` on list queries so context stays small.
+- **Explicit scope where supported:** Pass `--project="$PROJECT"` for project-scoped commands, pass `--region` for regional resources or `--zone` for zonal resources (omit location flags on global commands such as `gcloud projects describe`), pass `--quiet` for non-interactive runs, and bound list output with `--limit`, `--filter`, or `--format=json` so context stays small.
 - **Keyless identity only (never create SA JSON keys):** Authenticate with `gcloud auth login` + ADC (`mise run offload:gcp:auth`) and act via `--impersonate-service-account=offload-burst@<project>.iam.gserviceaccount.com`.
 - **Budget & network invariants for `dotfiles-v2-burst`:**
   - Verify active billing and the project-scoped USD 30/month budget with alert thresholds before launching any GCE VM (`mise run offload:gcp:create` enforces this in code).
