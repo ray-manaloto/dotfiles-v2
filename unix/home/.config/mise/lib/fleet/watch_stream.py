@@ -177,11 +177,12 @@ def follow() -> int:
                 for line in lines:
                     message = json.loads(line)
                     refresh, changed = changed_fact(message)
-                    if refresh:
+                    if message.get("method") == "missed":
                         history.clear()
-                    elif changed:
+                    elif changed or refresh:
+                        affected = message.get("params", {}).get("terminal")
                         for entry in list(history):
-                            if entry[0] == changed:
+                            if entry[0] == affected:
                                 del history[entry]
                     inventory_changed |= refresh
                     if changed:

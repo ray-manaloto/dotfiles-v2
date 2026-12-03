@@ -146,8 +146,25 @@ def collect(
             error(f"Could not resolve PR #{number}")
             return None
 
+    def snapshot() -> FleetWatchSnapshot:
+        return FleetWatchSnapshot(
+            timestamp=stamp,
+            timestamp_unix_ns=ns,
+            tabs=tabs,
+            events=events,
+            errors=errors,
+            returns=[
+                ReturnEntry(
+                    code=CommonReturnCode.RET_PARTIAL
+                    if errors
+                    else CommonReturnCode.RET_OK
+                )
+            ],
+        )
+
     if not live.listed or not live.inventory_valid:
         error("hc ls unavailable or malformed")
+        return snapshot()
     try:
         prs = json.loads(
             command(
@@ -375,18 +392,7 @@ def collect(
         inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox"
         for path in sorted(inbox.glob("*/*.md")):
             emit(Kind.DELIVERY_DEFERRED, path.parent.name, path.name)
-    return FleetWatchSnapshot(
-        timestamp=stamp,
-        timestamp_unix_ns=ns,
-        tabs=tabs,
-        events=events,
-        errors=errors,
-        returns=[
-            ReturnEntry(
-                code=CommonReturnCode.RET_PARTIAL if errors else CommonReturnCode.RET_OK
-            )
-        ],
-    )
+    return snapshot()
 
 
 def main(once: bool) -> int:

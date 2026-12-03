@@ -322,3 +322,9 @@ def test_partial_snapshot_exit(monkeypatch, capsys):
     monkeypatch.setattr(watch, "collect", lambda _: snapshot)
     assert watch.main(True) == 2
     assert json.loads(capsys.readouterr().out)["errors"] == snapshot.errors
+
+
+def test_invalid_inventory_emits_no_actions():
+    live = SimpleNamespace(listed=True, inventory_valid=False)
+    snapshot = watch.collect({}, watch.Sources(live))
+    assert snapshot.errors and not snapshot.tabs and not snapshot.events
