@@ -115,6 +115,7 @@ if lib_dir not in sys.path:
 from mise_staging_prune import (
     _collect_launchagent_refs,
     _collect_ps_cmdlines,
+    _resolved,
     find_orphaned_mise_staging_dirs,
 )
 
@@ -129,7 +130,7 @@ def touches_kept(rows):
         raw = row["install_path"]
         if not isinstance(raw, str) or not os.path.isabs(raw):
             raise ValueError("invalid mise install_path")
-        target = Path(os.path.realpath(raw, strict=os.path.ALLOW_MISSING))
+        target = _resolved(Path(raw))
         if any(target.is_relative_to(path) or path.is_relative_to(target) for path in kept_paths):
             return True
     return False

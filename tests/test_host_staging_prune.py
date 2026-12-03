@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -20,6 +21,34 @@ def _repo_root() -> Path:
 def _write_exec(path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
+
+
+def test_resolver_without_allow_missing(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    root = tmp_path.resolve(strict=True)
+    link = root / "alias"
+    link.symlink_to("missing/target")
+    cycle = root / "cycle"
+    cycle.symlink_to("cycle")
+    denied = root / "denied"
+    original = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if Path(path) == denied:
+            raise PermissionError("denied")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.delattr(os.path, "ALLOW_MISSING", raising=False)
+        patch.setattr(os, "readlink", readlink)
+        assert staging._resolved(link / "bin") == root / "missing/target/bin"
+        with pytest.raises(OSError) as caught:
+            staging._resolved(cycle)
+        assert caught.value.errno == errno.ELOOP
+        with pytest.raises(PermissionError):
+            staging._resolved(denied / "bin")
 
 
 @pytest.fixture

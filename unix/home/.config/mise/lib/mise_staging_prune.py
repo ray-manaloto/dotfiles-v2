@@ -9,7 +9,7 @@ import plistlib
 import re
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator
 from functools import cache
 from pathlib import Path
 from xml.parsers.expat import ExpatError
@@ -17,9 +17,48 @@ from xml.parsers.expat import ExpatError
 _STAGING_DIR_RE = re.compile(r".+-[a-z2-7]{8}")
 
 
+def _path_tracer(
+    candidates: Collection[Path],
+) -> Callable[[Path], tuple[Path, frozenset[Path]]]:
+    resolving: set[Path] = set()
+
+    @cache
+    def trace(path: Path) -> tuple[Path, frozenset[Path]]:
+        """Keep every installation needed to traverse a link, including intermediate hops."""
+        if path == path.parent:
+            return path, frozenset()
+        if path in resolving:
+            raise OSError(errno.ELOOP, "symlink loop", path)
+        resolving.add(path)
+        try:
+            parent, touched = trace(path.parent)
+            if path.name == "..":
+                return parent.parent, touched
+            entry = parent / path.name
+            if entry in candidates:
+                touched = touched.union((entry,))
+            try:
+                destination = entry.readlink()
+            except OSError as exc:
+                if exc.errno not in (errno.EINVAL, errno.ENOENT):
+                    raise
+                return entry, touched
+            final, more = trace(parent / destination)
+            return final, touched | more
+        finally:
+            resolving.remove(path)
+
+    return trace
+
+
 def _resolved(path: Path) -> Path:
     # Preserve dangling references, but propagate permission and symlink-loop errors.
-    return Path(os.path.realpath(path, strict=os.path.ALLOW_MISSING))
+    allow_missing = getattr(os.path, "ALLOW_MISSING", None)
+    if allow_missing is not None:
+        return Path(os.path.realpath(path, strict=allow_missing))
+    trace = _path_tracer(())
+    resolved, _ = trace(path.absolute())
+    return resolved
 
 
 def _link_refs(root: Path) -> Iterator[tuple[Path, Path]]:
@@ -176,33 +215,7 @@ def _reference_reasons(
                 reasons.setdefault(by_path[path], str(source))
                 break
 
-    resolving: set[Path] = set()
-
-    @cache
-    def trace(path: Path) -> tuple[Path, frozenset[Path]]:
-        """Keep every installation needed to traverse a link, including intermediate hops."""
-        if path == path.parent:
-            return path, frozenset()
-        if path in resolving:
-            raise ValueError(f"symlink loop at {path}")
-        resolving.add(path)
-        try:
-            parent, touched = trace(path.parent)
-            if path.name == "..":
-                return parent.parent, touched
-            entry = parent / path.name
-            if entry in by_path:
-                touched = touched.union((entry,))
-            try:
-                destination = entry.readlink()
-            except OSError as exc:
-                if exc.errno not in (errno.EINVAL, errno.ENOENT):
-                    raise
-                return entry, touched
-            final, more = trace(parent / destination)
-            return final, touched | more
-        finally:
-            resolving.remove(path)
+    trace = _path_tracer(by_path.keys())
 
     def record_link(source: Path, target: Path) -> None:
         _, touched = trace(target)
