@@ -4,24 +4,48 @@
 # read here at each call and handed to the real gh in its environment only: never argv, never an export
 # that a long-lived shell or agent would keep after it expires. git reaches it through the managed
 # `credential.https://github.com.helper = !gh auth git-credential`. With no token file this is plain gh.
-# Resolve the pinned executable from the user's managed config before reading the token.
-if ! _as_real="$(mise -C "${HOME}" which --tool github-cli gh)" || [ ! -x "${_as_real}" ]; then
-	echo "gh: no gh found in the managed github-cli installation" >&2
-	exit 127
-fi
+_as_token_file=""
 # AGENT_SECRETS_DIR (tests, or a guest with its folder elsewhere) is checked first.
 for _as_dir in ${AGENT_SECRETS_DIR:+"${AGENT_SECRETS_DIR}"} /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 	if [ -s "${_as_dir}/gh-token" ] && [ -r "${_as_dir}/gh-token" ]; then
-		_as_tok=""
-		IFS= read -r _as_tok <"${_as_dir}/gh-token" || [ -n "${_as_tok}" ]
-		if [ -n "${_as_tok}" ]; then
-			GH_TOKEN="${_as_tok}"
-			export GH_TOKEN
-			# GH_TOKEN wins over GITHUB_TOKEN anyway; drop it so nothing stale reaches gh's children.
-			unset GITHUB_TOKEN
-		fi
+		_as_token_file="${_as_dir}/gh-token"
 		break
 	fi
 done
-unset _as_dir _as_tok
-exec "${_as_real}" "$@"
+# Only the managed executable receives the rotating token.
+if _as_real="$(mise -C "${HOME}" which --tool github-cli gh 2>/dev/null)" && [ -x "${_as_real}" ]; then
+	if [ -n "${_as_token_file}" ]; then
+		_as_tok=""
+		IFS= read -r _as_tok <"${_as_token_file}" || [ -n "${_as_tok}" ]
+		if [ -n "${_as_tok}" ]; then
+			export GH_TOKEN="${_as_tok}"
+			unset GITHUB_TOKEN
+		fi
+	fi
+	exec "${_as_real}" "$@"
+fi
+# Before bootstrap installs github-cli, a tokenless guest can use an existing gh.
+if [ -z "${_as_token_file}" ]; then
+	_as_path="${PATH}:"
+	_as_data="${MISE_DATA_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/mise}"
+	_as_mise="$(command -v mise)" || _as_mise=""
+	_as_fallback=""
+	while [ -n "${_as_path}" ]; do
+		_as_dir="${_as_path%%:*}"
+		_as_path="${_as_path#*:}"
+		[ -n "${_as_dir}" ] || continue
+		_as_real="${_as_dir}/gh"
+		[ -f "${_as_real}" ] && [ -x "${_as_real}" ] || continue
+		if [ "${_as_real}" -ef "$0" ] || [ "${_as_real}" -ef "${_as_mise}" ] ||
+			[ "${_as_dir}" -ef "${_as_data}/shims" ] || [ "${_as_dir}" -ef "${_as_data}/command-wrappers/bin" ]; then
+			continue
+		fi
+		_as_fallback="${_as_real}"
+		break
+	done
+	if [ -n "${_as_fallback}" ]; then
+		exec "${_as_fallback}" "$@"
+	fi
+fi
+echo "gh: no gh found for this guest" >&2
+exit 127
