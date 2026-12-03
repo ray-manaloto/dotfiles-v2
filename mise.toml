@@ -167,6 +167,7 @@ jq -e '
 # The task must keep rejecting a repeated flag so a trailing --target cannot override pc (static check, never runs a sync).
 grep -q 'given more than once' tasks/container/sync
 grep -q 'resyncs to main only' tasks/container/sync
+grep -q 'needs a 40-hex value' tasks/container/sync
 '''
 hint = "Only the container:sync --target pc --sha forms may be allowed; never container:up, --target mac or all, or a broader wildcard."
 
