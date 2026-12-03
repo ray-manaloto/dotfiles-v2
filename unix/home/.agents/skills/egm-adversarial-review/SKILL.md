@@ -16,7 +16,7 @@ Prepend this metadata header to every EGM review report so Ring 0–3 re-reviews
 
 ## 2. Tiered Model / Effort Routing (Spare Flagship Quotas)
 
-Never fan out all Goldfish reviewers on `fable` or unrestricted `gpt-6.2-astra`. Always pin explicit model + effort per reviewer role and keep synthesis in the lead session:
+Use the cost-tiered reviewers by default and keep synthesis in the lead session. Reserve the Codex deep profile for an explicitly requested deep review.
 
 ### Claude Code (`2.1.332+`, lead on `opus` / `medium`, `--advisor opus`)
 
@@ -39,6 +39,10 @@ Codex installs EGM natively (`codex plugin marketplace add google/elephant-goldf
 | `egm-design`, `egm-inventive-catalyst` | `gpt-6.2-astra` / `low` |
 | `egm-codebase-details`, `egm-implementation-readiness`, `egm-zoom-out` | `gpt-6.2-sol` / `medium` |
 | `egm-comprehension`, `egm-structural`, `egm-style` | `gpt-6-luna` / `high` |
+
+#### Deep Codex review (0.173.0+)
+
+Launch `codex --no-daemon --profile egm-deep` when the owner requests an all-Astra review, for example before accepting a high-impact design. Ask the lead to spawn each of the eight roles in the table above with the prefix `egm-deep-` in place of `egm-`, using `fork_turns: "none"` and omitting model and effort overrides. Give each child the artifact path and its own review question. The profile supplies Astra/xhigh for the eight fresh children and nine thread slots including the Sol/medium lead. Eight independent flagship reviews at xhigh consume more quota and can take longer. Use `--profile review` for routine reviews.
 
 ### Antigravity CLI (`1.5.17+`)
 
