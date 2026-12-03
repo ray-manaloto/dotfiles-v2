@@ -47,7 +47,7 @@ git -C repo fetch -q ../head.bundle HEAD
 git -C repo checkout -q --detach FETCH_HEAD
 cd repo
 [[ $(git rev-parse HEAD) == "$2" ]]
-export MISE_TRUSTED_CONFIG_PATHS="$PWD" MISE_YES=1
+export MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" MISE_TRUSTED_CONFIG_PATHS="$PWD" MISE_YES=1
 unset PYTEST_ADDOPTS PYTEST_PLUGINS
 mise run gate:slot -- uv run --locked pytest -c pyproject.toml -n auto --junitxml=../junit.xml
 GUEST
