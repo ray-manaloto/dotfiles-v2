@@ -441,6 +441,7 @@ jobs:
         timeout-minutes: 1
         env:
           BUILD_REF: ${{ fromJSON(steps.image.outputs.metadata || '{}')['buildx.build.ref'] }}
+          CACHE_EXPORT_CONFIGURED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
           python3 -I -B tasks/py/ci_image_resource_trace.py \
@@ -455,7 +456,7 @@ jobs:
             --platform "${IMAGE_PLATFORM}" \
             --runner "${IMAGE_RUNNER}" \
             --image-export-configured false \
-            --cache-export-configured true \
+            --cache-export-configured "${CACHE_EXPORT_CONFIGURED}" \
             --cache-import-configured true
 
           valid=false
