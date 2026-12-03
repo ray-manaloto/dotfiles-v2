@@ -1743,7 +1743,10 @@ def test_gates_sync_the_trial_environment_first(tmp_path, monkeypatch):
     assert calls[1][1]["environment"]["UV_PROJECT_ENVIRONMENT"] == str(
         tmp_path / ".venv"
     )
-    assert calls[1][0][-3:] == ("hk", "check", "--all")
+    assert [args for args, _ in calls[1:]] == [
+        ("mise", "run", "gate:slot", "--", "hk", "check", "--all"),
+        ("mise", "run", "gate:slot", "--", "mise", "doctor", "project"),
+    ]
 
 
 def test_command_removes_inherited_uv_redirects_for_scoped_environment(
