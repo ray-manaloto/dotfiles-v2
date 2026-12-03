@@ -164,7 +164,7 @@ check system $HOST
 program = "/bin/sh"
 args = [
   "-c",
-  '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] && exit 0; [ -x /opt/homebrew/bin/monit ] || { echo "monit not installed: run mise run host:services" >&2; exit 0; }; exec /opt/homebrew/bin/monit -I -c "$HOME/.config/monit/monitrc"',
+  '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] && exit 0; [ -x /opt/homebrew/bin/monit ] || { echo "monit not installed: run mise run host:services" >&2; exit 1; }; exec /opt/homebrew/bin/monit -I -c "$HOME/.config/monit/monitrc"',
 ]
 run_at_load = true
 keep_alive_on_failure = true

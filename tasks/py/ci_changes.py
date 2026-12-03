@@ -41,6 +41,7 @@ IMAGE_TRIGGERS = (
     ".dockerignore",
     ".github/workflows/ci.yml",
     "tasks/py/ci_changes.py",
+    "tasks/py/ci_image_resource_trace.py",
 )
 
 
