@@ -590,6 +590,9 @@ def acquire(
                     now = time.monotonic()
                     if not allow_zero_timeout_attempt and now >= deadline:
                         os.close(fd)
+                        full = disk_full_reason()
+                        if full is not None:
+                            die(EX_DISK_FULL, full)
                         die(
                             EX_TIMEOUT,
                             f"no slot after {now - waited_at:.0f}s; the command was not run. "

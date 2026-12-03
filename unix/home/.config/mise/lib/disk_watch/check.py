@@ -36,7 +36,13 @@ MONIT = "/opt/homebrew/bin/monit"
 WATCHED = ("data", "disk-log")
 # Healthy monit summary statuses; anything else (Initializing, Not monitored, Status failed, ...) warns. On data,
 # a matched space limit is the watch doing its job.
-GOOD_STATUS = {"ok", "status ok", "accessible", "running"}
+# Each disk-watch service's monit type and its healthy summary statuses (monit 6.0); anything else warns, including
+# Initializing, Not monitored, Status failed and a service of the wrong type. A matched space limit on data is the
+# watch doing its job.
+EXPECTED = {
+    "data": ("filesystem", {"ok", "accessible", "resource limit matched"}),
+    "disk-log": ("program", {"status ok"}),
+}
 CACHE_LIMIT = re.compile(r"^\s*CacheLimit:\s*(.+?)\s*$", re.MULTILINE)
 Run = Callable[[list[str], float], tuple[int, str, str]]
 
@@ -188,10 +194,8 @@ def _healthy(service: str, row: str) -> bool:
     columns = re.split(r"\s{2,}", row.strip())
     if len(columns) < 3:
         return False
-    status = columns[1].strip().lower()
-    return status in GOOD_STATUS or (
-        service == "data" and status.endswith("limit matched")
-    )
+    kind, good = EXPECTED[service]
+    return columns[2].strip().lower() == kind and columns[1].strip().lower() in good
 
 
 def is_vm(home: Path | None = None) -> bool:

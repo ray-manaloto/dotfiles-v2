@@ -1536,3 +1536,25 @@ def test_disk_full_is_reported_even_when_the_lock_dir_cannot_be_created(
     res = gate(blocker / "slots", 5, "--", "true", DOTFILES_GATE_DISK_USED="96")
     assert res.returncode == 73, res.stderr
     assert "host:reclaim" in res.stderr
+
+
+def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
+    monkeypatch, tmp_path: Path
+) -> None:
+    mod = load_module("gate_slot")
+    calls = {"disk": 0}
+
+    def disk() -> str | None:
+        calls["disk"] += 1
+        return None if calls["disk"] == 1 else "disk full"
+
+    ticks = iter([0.0, 10.0, 10.0, 10.0])
+    monkeypatch.setattr(mod, "disk_full_reason", disk)
+    monkeypatch.setattr(mod, "signals", lambda: {})
+    monkeypatch.setattr(mod, "admission", lambda base, sig: (None, None))
+    monkeypatch.setattr(mod, "lanes", lambda: ["s1"])
+    monkeypatch.setattr(mod, "try_lock", lambda path: os.open(os.devnull, os.O_RDONLY))
+    monkeypatch.setattr(mod.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(SystemExit) as exc:
+        mod.acquire(tmp_path, deadline=5.0, poll=0.1)
+    assert exc.value.code == 73

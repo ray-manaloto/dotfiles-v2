@@ -21,9 +21,17 @@ host="${usage_host:-pc}"
 hub_url="${usage_hub_url:-}"
 apply="${usage_apply:-false}"
 
-# Decimal, even with leading zeros (bash would read 085 as octal); canonical from here on.
-[[ ${value} =~ ^[0-9]{1,9}$ ]] && value=$((10#${value}))
-[[ ${minutes} =~ ^[0-9]{1,9}$ ]] && minutes=$((10#${minutes}))
+# Decimal digits only; leading zeros are dropped before any arithmetic (bash reads 085 as octal) and anything
+# longer than three digits is rejected (no overflow), so the value is canonical from here on.
+decimal() {
+	local digits="$1"
+	[[ ${digits} =~ ^[0-9]+$ ]] || return 1
+	digits="${digits#"${digits%%[!0]*}"}"
+	[[ ${#digits} -le 3 ]] || return 1
+	echo "${digits:-0}"
+}
+value="$(decimal "${value}")" || value="invalid"
+minutes="$(decimal "${minutes}")" || minutes="invalid"
 [[ ${value} =~ ^[0-9]+$ && ${value} -ge 1 && ${value} -le 100 ]] || {
 	echo "hub:alerts: --value must be 1-100" >&2
 	exit 2

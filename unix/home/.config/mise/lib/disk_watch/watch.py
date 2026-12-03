@@ -233,18 +233,19 @@ def writers(
     ]
 
 
-def spawn_snapshot() -> None:
+def spawn_snapshot() -> str | None:
     """Start disk:snapshot in its own session and don't wait: it takes minutes, and monit times a program out.
     Its stderr goes to snapshot.err in the state folder, so a snapshot that failed to start leaves its reason."""
     quiet = subprocess.DEVNULL
     try:
         errors = (state_dir() / "snapshot.err").open("a")
-    except OSError:
-        errors = None
-    with contextlib.ExitStack() as stack:
-        if errors is not None:
-            stack.enter_context(errors)
-        _start_snapshot(quiet, errors or quiet)
+    except OSError as failed:
+        # Without its log the child inherits this process's stderr (monit's capture), and disk:log reports why.
+        _start_snapshot(quiet, None)
+        return f"snapshot.err cannot be opened ({failed.strerror or failed}); snapshot errors go to disk:log's stderr"
+    with errors:
+        _start_snapshot(quiet, errors)
+    return None
 
 
 def _start_snapshot(quiet: int, errors) -> None:
@@ -293,7 +294,7 @@ def sample(
     *,
     usage: Callable[[str], tuple[int, int]] | None = None,
     counters: Callable[[], tuple[dict[str, tuple[int, int, str]], int]] | None = None,
-    snap: Callable[[], None] | None = None,
+    snap: Callable[[], str | None] | None = None,
     clock: Callable[[], int] | None = None,
 ) -> tuple[DiskSample, str | None]:
     """Append one DiskSample to folder/samples.jsonl and keep each process's counter in folder/written.json.
@@ -316,7 +317,7 @@ def _sample(
     path: str,
     usage: Callable[[str], tuple[int, int]],
     counters: Callable[[], tuple[dict[str, tuple[int, int, str]], int]],
-    snap: Callable[[], None],
+    snap: Callable[[], str | None],
     clock: Callable[[], int],
 ) -> tuple[DiskSample, str | None]:
     log, kept = folder / "samples.jsonl", folder / "written.json"
@@ -354,15 +355,14 @@ def _sample(
         unreadable_pids=refused,
         snapshot=drop is not None and drop >= DROP_BYTES,
     )
-    if record.snapshot:
-        snap()
+    snap_problem = snap() if record.snapshot else None
     if log.exists() and log.stat().st_size > LOG_BYTES:
         log.replace(folder / "samples.jsonl.1")
     repair_tail(log)
     with log.open("a") as out:
         out.write(record.model_dump_json() + "\n")
-    if scan_problem is not None:
-        return record, scan_problem
+    if scan_problem is not None or snap_problem is not None:
+        return record, "; ".join(p for p in (scan_problem, snap_problem) if p)
     problem = write_atomic(
         kept,
         json.dumps(

@@ -636,3 +636,41 @@ def test_concurrent_samples_never_interleave(tmp_path: Path) -> None:
     assert len(lines) == 8 and all(DiskSample.model_validate_json(ln) for ln in lines)
     saved = json.loads((tmp_path / "written.json").read_text())
     assert saved["at_ns"] == DiskSample.model_validate_json(lines[-1]).timestamp_unix_ns
+
+
+def test_monit_requires_the_service_type_and_an_exact_status(tmp_path: Path) -> None:
+    exe = tmp_path / "monit"
+    exe.write_text("")
+    header = " Service Name    Status          Type\n"
+    for rows in (
+        " data    Unknown limit matched    Filesystem\n disk-log    Status ok    Program\n",
+        " data    OK    Program\n disk-log    Status ok    Program\n",
+        " data    OK    Filesystem\n disk-log    OK    Filesystem\n",
+    ):
+        f = check.monit(
+            runner_for({"summary": (0, header + rows, "")}), str(exe), tmp_path
+        )
+        assert f.level is DiskCheckLevel.WARN, rows
+
+
+def test_a_snapshot_log_that_cannot_open_is_reported(
+    tmp_path: Path, monkeypatch
+) -> None:
+    started: list[object] = []
+    monkeypatch.setattr(watch, "state_dir", lambda: tmp_path / "missing" / "dir")
+    monkeypatch.setattr(
+        watch, "_start_snapshot", lambda quiet, errors: started.append(errors)
+    )
+    problem = watch.spawn_snapshot()
+    assert problem and "snapshot.err" in problem and started == [None]
+    frees = iter([300 * GIB, 270 * GIB])
+    for _ in range(2):
+        record, problem = watch.sample(
+            tmp_path / "s",
+            "/x",
+            usage=lambda p: (next(frees), 80),
+            counters=lambda: ({}, 0),
+            snap=lambda: "snapshot.err cannot be opened",
+            clock=lambda: 1,
+        )
+    assert record.snapshot and problem and "snapshot.err" in problem

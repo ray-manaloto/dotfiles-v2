@@ -147,7 +147,7 @@ check filesystem data with path /System/Volumes/Data
         repeat every 30 cycles
 
 # One line a minute of free space and the processes that wrote most; a 20 GiB drop since the last line starts
-# disk:snapshot, so a write-then-delete that is back within minutes still gets named.
+# disk:snapshot (a drop between two samples; one written and deleted between samples is not seen).
 check program disk-log with path "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:log" with timeout 50 seconds
     if status != 0 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
         repeat every 240 cycles
