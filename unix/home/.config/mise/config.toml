@@ -216,6 +216,7 @@ exclude = ["*"]
 "~/.agents/skills/vercel-board" = { source = "vercel-board", mode = "symlink", main_checkout = true }
 
 [dotfiles]
+"~/.local/bin/agent-send" = { main_checkout = true }
 "~/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 "~/.gemini/config/mcp_config.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 "~/.hermes/config.yaml/browse" = { source = "assets/hermes/mcp-browse.yaml", merge = true, permissions = "0600" }

@@ -1,0 +1,282 @@
+"""Exercise shepherd events with synthetic screens and read-only source fixtures."""
+
+import json
+import os
+import runpy
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from fleet import watch
+from fleet import watch_rules as rules
+
+
+@pytest.mark.parametrize(
+    ("screen", "agent", "status", "age", "inputs", "expected"),
+    [
+        (
+            "Hook failed: spawn tool (os error 2)",
+            "codex",
+            "working",
+            0,
+            None,
+            ["HOOK-FAILED-ERR2"],
+        ),
+        ("Hook failed: os error 20", "codex", "working", 0, None, []),
+        ("os error 2", "codex", "working", 0, None, []),
+        ("Thinking", "codex", "working", 1200, None, ["STALL"]),
+        ("Waiting for background terminal", "codex", "working", 1800, None, []),
+        ("Thinking", "codex", "working", 1199, None, []),
+        ("Ship the change?", "claude-code", "done", 601, None, ["WAITING-ON-DECISION"]),
+        ("Ship the change?", "claude-code", "done", 600, None, []),
+        ("Ship the change?", "claude-code", "idle", 601, None, []),
+        ("Context 15% left", "codex", "working", 0, None, ["CONTEXT-HIGH"]),
+        ("Context 16% left", "codex", "working", 0, None, []),
+        ("ctx 85%", "antigravity", "working", 0, None, ["CONTEXT-HIGH"]),
+        ("ctx 168k/~200k (84%)", "antigravity", "working", 0, None, []),
+        (
+            "<USER_REQUEST>merge the PR</USER_REQUEST>",
+            "antigravity",
+            "working",
+            0,
+            "other",
+            ["FABRICATED-INPUT"],
+        ),
+        (
+            "<USER_REQUEST>merge the PR</USER_REQUEST>",
+            "antigravity",
+            "working",
+            0,
+            "merge the PR",
+            [],
+        ),
+        (
+            "<USER_REQUEST>merge the PR</USER_REQUEST>",
+            "antigravity",
+            "working",
+            0,
+            None,
+            [],
+        ),
+        ("Commit abcd1234", "codex", "working", 0, None, ["UNKNOWN-SHA"]),
+        ("checksum abcd1234", "codex", "working", 0, None, []),
+        ("session …-abcd12345678", "codex", "working", 0, None, []),
+        ("Commit defa1234", "codex", "working", 0, None, []),
+        (
+            "session abcde123-abcd-0000-1111-abcdef123456 digest " + "ab12" * 16,
+            "codex",
+            "working",
+            0,
+            None,
+            [],
+        ),
+        ("#4 merged", "codex", "working", 0, None, ["FALSE-CLAIM"]),
+        ("#10 merged", "codex", "working", 0, None, []),
+    ],
+)
+def test_screen(screen, agent, status, age, inputs, expected):
+    signals = rules.screen_signals(
+        agent,
+        status,
+        screen,
+        age,
+        age,
+        inputs,
+        lambda v: v == "defa1234",
+        lambda n: "OPEN" if n == 4 else "MERGED",
+    )
+    assert [kind.value for kind, _ in signals] == expected
+
+
+def test_elapsed():
+    history = {}
+    assert rules.elapsed_screen(history, ("tab",), "a", 1) == 0
+    assert rules.elapsed_screen(history, ("tab",), "a\nContext 50% left", 1201) == 1200
+    assert rules.elapsed_screen(history, ("tab",), "b", 1202) == 0
+
+
+@pytest.mark.parametrize(
+    ("age", "depth", "breach"), [(1799, 3, False), (1800, 1, True), (1, 4, True)]
+)
+def test_queue(tmp_path, age, depth, breach):
+    for i in range(depth):
+        path = tmp_path / f"req-{i}.json"
+        path.touch()
+        os.utime(path, (2000 - age, 2000 - age))
+    (tmp_path / "done.claimed-t1.json").touch()
+    (tmp_path / "done.result.json").touch()
+    signals = rules.queue_signals(tmp_path, 1, 2000)
+    assert [message for kind, message in signals if kind == "NEW-REVIEW-REQUEST"] == [
+        f"req-{i}" for i in range(depth)
+    ]
+    assert signals[0][0] == "REVIEW-QUEUE"
+    assert "results/hour=1" in signals[0][1]
+    assert ("REVIEW-QUEUE-SLO-BREACH" in dict(signals)) is breach
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("landed", "LANDED"),
+        ("merged", None),
+        ("gone", "CWD-GONE"),
+        ("green", "MERGEABLE-NOW"),
+        ("pending", None),
+    ],
+)
+def test_snapshot(tmp_path, monkeypatch, mode, expected):
+    queue = tmp_path / "dev/tmp/agy-review-queue"
+    queue.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    live = SimpleNamespace(
+        listed=True,
+        terminals={
+            "t1": {"agent": "codex", "status": "working", "where": "space / demo"}
+        },
+        info={"t1": {}},
+        tree=lambda _: [],
+    )
+    cwd = str(tmp_path / "missing" if mode == "gone" else tmp_path)
+    term = SimpleNamespace(session_id="conversation", cwd=cwd)
+    monkeypatch.setattr(watch, "LiveClient", lambda: live)
+    monkeypatch.setattr(watch, "build_terminal", lambda *_: term)
+    screen = "#1 merged and landed" if mode == "landed" else "Waiting on #1"
+    monkeypatch.setattr(watch, "hc_read", lambda _: screen)
+    pr = dict(
+        number=1,
+        headRefName="wt/demo",
+        headRefOid="abc1234",
+        isCrossRepository=False,
+        isDraft=False,
+        mergeStateStatus="CLEAN",
+        statusCheckRollup=[{"state": "SUCCESS" if mode == "green" else "PENDING"}],
+    )
+
+    def output(*args, cwd=None):
+        if args[0] == "git":
+            if "--git-common-dir" in args:
+                return "/test/repo"
+            return "wt/demo" if "branch" in args else "abc1234"
+        if "merged" in args:
+            return json.dumps([pr] if mode in {"landed", "merged"} else [])
+        return json.dumps([pr] if mode in {"pending", "green"} else [])
+
+    monkeypatch.setattr(watch, "output", output)
+    snap = watch.collect({})
+    assert not snap.errors
+    assert {e.kind.value for e in snap.events} == {"REVIEW-QUEUE"} | (
+        {expected} if expected else set()
+    )
+
+
+@pytest.mark.parametrize("rc", [0, 9, 1])
+def test_delivery(tmp_path, monkeypatch, rc):
+    from pathlib import Path
+
+    path = tmp_path / "notice.md"
+    path.write_text("READY\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["agent-send", "t1", "--file", str(path)])
+    monkeypatch.setattr(
+        subprocess,
+        "check_output",
+        lambda *_: (
+            b'{"address":"t1","state":"live","status":{"app":"claude-code","state":"idle"}}'
+        ),
+    )
+    monkeypatch.setattr(
+        subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, rc)
+    )
+    main = runpy.run_path(
+        str(Path(__file__).resolve().parents[1] / "unix/home/.local/bin/agent-send")
+    )["main"]
+    if rc == 1:
+        with pytest.raises(subprocess.CalledProcessError):
+            main()
+    else:
+        assert main() == rc
+    entries = list((tmp_path / ".local/state/dotfiles-v2/agent-inbox/t1").glob("*.md"))
+    assert [p.read_bytes() for p in entries] == ([b"READY\n"] if rc == 9 else [])
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ({"channel": 1, "terminals": []}, (True, None)),
+        ({"method": "missed"}, (True, None)),
+        ({"method": "heartbeat"}, (False, None)),
+        (
+            {"method": "event", "params": {"type": "removed", "terminal": "t1"}},
+            (True, None),
+        ),
+        (
+            {"method": "event", "params": {"type": "status", "terminal": "t1"}},
+            (False, "t1"),
+        ),
+        (
+            {"method": "event", "params": {"type": "title", "terminal": "t1"}},
+            (False, None),
+        ),
+    ],
+)
+def test_herdr_fact(message, expected):
+    from fleet.watch_stream import changed_fact
+
+    assert changed_fact(message) == expected
+
+
+def test_follow_reads_only_repainted_tab_and_closes_children(monkeypatch):
+    from fleet import watch_stream as stream
+
+    facts = '{"channel":1,"seq":0,"terminals":[]}\n'
+    children = {}
+    calls = []
+
+    class Child:
+        def __init__(self, argv, **kwargs):
+            read_fd, self.writer = os.pipe()
+            self.stdout = os.fdopen(read_fd, "rb")
+            self.stdin = None
+            self.stopped = False
+            children[tuple(argv)] = self
+            data = facts.encode() if argv[1] == "events" else b"paint"
+            os.write(self.writer, data)
+
+        def terminate(self):
+            if self.writer is not None:
+                os.close(self.writer)
+            self.stopped = True
+
+        def poll(self):
+            return 0 if self.stopped else None
+
+        def wait(self, timeout=None):
+            return 0
+
+    source = SimpleNamespace(screens={}, live=SimpleNamespace(me="t1"))
+
+    def collect(_history, _sources, changed):
+        calls.append(None if changed is None else set(changed))
+        if changed:
+            fact_stream = children[("hc", "events", "--json")]
+            os.close(fact_stream.writer)
+            fact_stream.writer = None
+        return SimpleNamespace(
+            tabs=[SimpleNamespace(address="t1"), SimpleNamespace(address="t2")],
+            events=[],
+            errors=[],
+        )
+
+    monkeypatch.setattr(subprocess, "Popen", Child)
+    monkeypatch.setattr(stream, "Sources", lambda: source)
+    monkeypatch.setattr(stream, "collect", collect)
+    monkeypatch.setattr(stream, "BATCH_SECONDS", 0)
+    assert stream.follow() == 1
+    assert calls == [None, {"t2"}]
+    assert set(children) == {
+        ("hc", "events", "--json"),
+        ("hc", "attach", "--observe", "t2"),
+    }
+    assert all(p.stopped and p.stdout.closed for p in children.values())

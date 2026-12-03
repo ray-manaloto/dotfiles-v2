@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Watch agent tabs, PRs and the pre-push review queue"
+#USAGE flag "--once" help="Print one JSON snapshot"
+#USAGE flag "--json" help="Use JSON output (default)"
+#USAGE flag "--follow" help="Stream changes as JSON lines (default)"
+set -euo pipefail
+if [[ ${usage_once:-false} == true && ${usage_follow:-false} == true ]]; then
+	echo "--once and --follow are mutually exclusive" >&2
+	exit 2
+fi
+root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+cd "${root}"
+exec .venv/bin/python -I -B -c 'import sys; sys.path.insert(0, "unix/home/.config/mise/lib"); from fleet.watch import main; raise SystemExit(main(sys.argv[1] == "true"))' "${usage_once:-false}"

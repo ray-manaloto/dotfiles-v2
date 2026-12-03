@@ -1,0 +1,343 @@
+"""Collect a read-only shepherd snapshot. Keep screen history only in memory."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import time
+from contextlib import suppress
+from functools import cache
+from pathlib import Path
+
+from dotfiles_py.generated.common.envelope_schema import (
+    CommonErrorCode,
+    CommonReturnCode,
+    ErrorEntry,
+    ReturnEntry,
+)
+from dotfiles_py.generated.fleet_watch_event_schema import FleetWatchEvent
+from dotfiles_py.generated.fleet_watch_event_schema import WatchEventKind as Kind
+from dotfiles_py.generated.fleet_watch_snapshot_schema import (
+    FleetWatchSnapshot,
+    WatchTab,
+)
+from dotfiles_py.time_ns import now_ns_pair
+from fleet.watch_rules import (
+    context,
+    elapsed_screen,
+    green,
+    queue_signals,
+    screen_signals,
+)
+from herdr_roll.adapters import claude_record_for_tree
+from herdr_roll.graph import build_terminal
+from herdr_roll.herdr import LiveClient, hc_read, inspect_agy_cli_log
+
+PR_FIELDS = "number,headRefName,headRefOid,state,mergeStateStatus,isDraft,statusCheckRollup,isCrossRepository"
+
+
+def output(*args: str, cwd: str | None = None) -> str:
+    return subprocess.run(
+        args,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=30,
+        check=True,
+    ).stdout.strip()
+
+
+def agy_inputs(live, term) -> str | None:
+    proof = inspect_agy_cli_log(
+        live.tree(term.address), term.session_id, fg_argv=term.fg_argv
+    )
+    if (
+        not proof.pid_matched
+        or not proof.log_path
+        or (term.session_id and not proof.conversation_matched)
+    ):
+        return None
+    with Path(proof.log_path).open(errors="replace") as stream:
+        lines = (
+            line.partition("HandleUserInput")[2]
+            for line in stream
+            if "HandleUserInput" in line
+        )
+        return " ".join(" ".join(lines).replace(r"\n", " ").replace(r"\"", '"').split())
+
+
+class Sources:
+    """Keep expensive metadata for one reconciliation interval."""
+
+    def __init__(self, live=None):
+        self.live = live if live is not None else LiveClient()
+        self.command = cache(output)
+        self.screens: dict[str, str] = {}
+        self.terminal = cache(lambda address: build_terminal(self.live, address, None))
+        self.claude_name = cache(self._claude_name)
+
+    def _claude_name(self, address):
+        term = self.terminal(address)
+        record = claude_record_for_tree(term.fg_pid, self.live.tree(address))
+        return (record or {}).get("name")
+
+    def screen(self, address):
+        if address not in self.screens:
+            self.screens[address] = hc_read(address)
+        return self.screens[address]
+
+
+def collect(
+    history: dict, sources: Sources | None = None, changed: set[str] | None = None
+) -> FleetWatchSnapshot:
+    stamp, ns = now_ns_pair()
+    now = ns / 1e9
+    sources = sources or Sources()
+    live = sources.live
+    command = sources.command
+    errors: list[ErrorEntry] = []
+    events: list[FleetWatchEvent] = []
+    tabs: list[WatchTab] = []
+    active: set[tuple] = set()
+    waiters: dict[int, list[str]] = {}
+
+    def error(message: str) -> None:
+        errors.append(
+            ErrorEntry(code=CommonErrorCode.ERR_SUBPROCESS_FAILED, message=message)
+        )
+
+    def emit(kind: Kind, subject: str, message: str) -> None:
+        events.append(
+            FleetWatchEvent(
+                timestamp=stamp, kind=kind, subject=subject, message=message
+            )
+        )
+
+    @cache
+    def pr_state(number: int) -> str | None:
+        try:
+            return command(
+                "gh", "pr", "view", str(number), "--json", "state", "-q", ".state"
+            )
+        except OSError, subprocess.SubprocessError:
+            error(f"Could not resolve PR #{number}")
+            return None
+
+    if not live.listed:
+        error("hc ls unavailable")
+    try:
+        prs = json.loads(
+            command(
+                "gh",
+                "pr",
+                "list",
+                "--state",
+                "open",
+                "--limit",
+                "1000",
+                "--json",
+                PR_FIELDS,
+            )
+        )
+    except OSError, ValueError, subprocess.SubprocessError:
+        error("Open PR inventory unavailable")
+        prs = []
+    branches = {p["headRefName"]: p for p in prs if not p["isCrossRepository"]}
+    repo = command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+
+    @cache
+    def sibling_repos() -> tuple[Path, ...]:
+        parent = Path(repo).parent.parent
+        return tuple(path.parent for path in parent.glob("*/.git") if path.is_dir())
+
+    @cache
+    def in_repo(value: str, directory: str) -> bool | None:
+        try:
+            command("git", "cat-file", "-e", value + "^{commit}", cwd=directory)
+            return True
+        except subprocess.CalledProcessError:
+            return False
+        except OSError, subprocess.TimeoutExpired:
+            return None
+
+    reviewers = 0
+    for address, row in live.terminals.items():
+        if changed is not None and address not in changed:
+            continue
+        agent = row.get("agent")
+        if agent not in {"codex", "antigravity", "claude-code", "claude"}:
+            continue
+        name = row.get("where", "").rsplit(" / ", 1)[-1]
+        reviewers += int(
+            agent == "antigravity" and name.startswith("agy-prepush-reviewer")
+        )
+        local = "/" not in address
+        term = sources.terminal(address) if local else None
+        session = term.session_id if term else None
+        if local and term and agent in {"claude", "claude-code"}:
+            session = sources.claude_name(address)
+        cwd = term.cwd if term else row.get("cwd")
+        exists = Path(cwd).is_dir() if cwd and local else None
+        if exists is False:
+            emit(Kind.CWD_GONE, address, "Working directory disappeared")
+        screen = sources.screen(address)
+        status = row.get("status")
+        key = (address, session, status)
+        if screen:
+            active.add(key)
+        else:
+            error(f"Screen unavailable for {address}")
+        age = elapsed_screen(history, key, screen, time.monotonic()) if screen else 0
+        since = live.info.get(address, {}).get("status_ms")
+        status_age = max(0, now - since / 1000) if since else age
+        head = branch = None
+        ours = False
+        if exists:
+            try:
+                head = command("git", "rev-parse", "HEAD", cwd=cwd)
+                ours = (
+                    command(
+                        "git",
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--git-common-dir",
+                        cwd=cwd,
+                    )
+                    == repo
+                )
+                branch = command("git", "branch", "--show-current", cwd=cwd)
+            except subprocess.SubprocessError, OSError:
+                pass
+        pr = branches.get(branch) if ours else None
+        if ours and branch and branch.startswith("wt/") and not pr:
+            try:
+                previous = json.loads(
+                    command(
+                        "gh",
+                        "pr",
+                        "list",
+                        "--head",
+                        branch,
+                        "--state",
+                        "merged",
+                        "--limit",
+                        "1",
+                        "--json",
+                        "number,headRefOid,isCrossRepository",
+                    )
+                )
+                if (
+                    previous
+                    and not previous[0]["isCrossRepository"]
+                    and previous[0]["headRefOid"] == head
+                ):
+                    pr = previous[0]
+                    if re.search(r"\bmerged and landed\b", screen, re.I):
+                        emit(
+                            Kind.LANDED,
+                            address,
+                            f"Landing reported for merged #{pr['number']} at the worktree HEAD",
+                        )
+            except ValueError, OSError, subprocess.SubprocessError:
+                error(f"Merged PR lookup unavailable for {address}")
+        if ours:
+            for number in re.findall(
+                r"\bwait(?:s|ing)?\s+(?:on|for)\s+(?:PR\s*)?#(\d+)", screen, re.I
+            ):
+                waiters.setdefault(int(number), []).append(address)
+
+        def commit_exists(value: str, cwd=cwd, head=head) -> bool | None:
+            if not head:
+                return None
+            local_result = in_repo(value, cwd)
+            if local_result is not False:
+                return local_result
+            uncertain = False
+            for sibling in sibling_repos():
+                result = in_repo(value, str(sibling))
+                if result:
+                    return True
+                uncertain |= result is None
+            return None if uncertain else False
+
+        inputs = None
+        if term and agent == "antigravity" and "<USER_REQUEST>" in screen:
+            with suppress(OSError):
+                inputs = agy_inputs(live, term)
+            if inputs is None:
+                error(f"Input log unavailable for {address}")
+        for kind, detail in screen_signals(
+            agent,
+            status,
+            screen,
+            age,
+            status_age,
+            inputs,
+            commit_exists,
+            pr_state if ours else lambda _: None,
+        ):
+            emit(kind, address, detail)
+        tabs.append(
+            WatchTab(
+                address=address,
+                name=name,
+                agent=agent,
+                status=status,
+                session=session,
+                context_percent=context(agent, screen),
+                wait_seconds=int(status_age) if since else None,
+                cwd=cwd,
+                cwd_exists=exists,
+                head=head,
+                pr=pr["number"] if pr else None,
+                pr_head=pr["headRefOid"] if pr else None,
+            )
+        )
+    for key in history.keys() - active:
+        if changed is None or key[0] in changed:
+            del history[key]
+    for pr in branches.values() if changed is None else ():
+        if green(pr):
+            owners = [t for t in tabs if t.pr == pr["number"]]
+            behind = [t.address for t in owners if t.head != pr["headRefOid"]]
+            emit(
+                Kind.MERGEABLE_NOW,
+                f"#{pr['number']}",
+                f"worktrees={[t.address for t in owners]} waiting={waiters.get(pr['number'], [])} differing_heads={behind}",
+            )
+    if changed is None:
+        try:
+            for kind, detail in queue_signals(
+                Path.home() / "dev/tmp/agy-review-queue", reviewers, now
+            ):
+                emit(kind, "reviewers", detail)
+        except OSError:
+            error("Review queue unavailable")
+        inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox"
+        for path in sorted(inbox.glob("*/*.md")):
+            emit(Kind.DELIVERY_DEFERRED, path.parent.name, path.name)
+    return FleetWatchSnapshot(
+        timestamp=stamp,
+        timestamp_unix_ns=ns,
+        tabs=tabs,
+        events=events,
+        errors=errors,
+        returns=[
+            ReturnEntry(
+                code=CommonReturnCode.RET_PARTIAL if errors else CommonReturnCode.RET_OK
+            )
+        ],
+    )
+
+
+def main(once: bool) -> int:
+    if once:
+        snapshot = collect({})
+        sys.stdout.write(snapshot.model_dump_json() + "\n")
+        return int(bool(snapshot.errors))
+    from fleet.watch_stream import follow
+
+    return follow()

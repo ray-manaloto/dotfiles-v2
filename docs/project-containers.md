@@ -72,7 +72,7 @@ That is `docker exec -it proj-<repo> bash -lc 'cd /project && exec bash -il'` on
 as `dev`: `ssh dev@proj-<repo>-pc`, then `cd /project`. A Herdr tab for an agent:
 
 ```sh
-herdr-app do tab.new --space <id> --name <repo> --folder ~ --argv '["ssh", "-t", "dev@proj-<repo>-pc", "cd /project && claude"]'
+herdr-app do tab.new --space <id> --name <repo> --folder ~ --argv '["ssh", "-t", "dev@proj-<repo>-pc", "cd /project && claude --name <repo>"]'
 ```
 
 ## C++26 readiness (D45)
