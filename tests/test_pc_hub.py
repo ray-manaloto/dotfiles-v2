@@ -2372,10 +2372,18 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         "cross_role_reuse": "duplicates another secret",
     }
     for name, (env_values, want) in cases.items():
-        secrets = tmp_path / name / "secrets"
+        case_dir = tmp_path / name
+        secrets = case_dir / "secrets"
+        transaction = case_dir / "transaction"
+        transaction.mkdir(parents=True)
         res = subprocess.run(
             ["/bin/bash", "-euo", "pipefail", "-c", script],
-            env={"SECRETS_DIR": str(secrets), "PATH": "/usr/bin:/bin", **env_values},
+            env={
+                "SECRETS_DIR": str(secrets),
+                "FETCH_TRANSACTION_DIR": str(transaction),
+                "PATH": "/usr/bin:/bin",
+                **env_values,
+            },
             capture_output=True,
             text=True,
             check=False,
@@ -2395,13 +2403,20 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
                 assert oct(path.stat().st_mode & 0o777) == "0o400"
     # Matching contents still get their restrictive mode repaired without marking a rotation.
     secrets = tmp_path / "good" / "secrets"
+    transaction = tmp_path / "good" / "transaction"
+    transaction.mkdir(exist_ok=True)
     mode_only = secrets / "otel_ingest_token"
     mode_only_inode = mode_only.stat().st_ino
     (secrets / ".rotated").unlink()
     mode_only.chmod(0o440)
     res = subprocess.run(
         ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={"SECRETS_DIR": str(secrets), "PATH": "/usr/bin:/bin", **names},
+        env={
+            "SECRETS_DIR": str(secrets),
+            "FETCH_TRANSACTION_DIR": str(transaction),
+            "PATH": "/usr/bin:/bin",
+            **names,
+        },
         capture_output=True,
         text=True,
         check=False,
@@ -2412,11 +2427,18 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     assert oct(mode_only.stat().st_mode & 0o777) == "0o400"
     assert not (secrets / ".rotated").exists()
     # A rotated value rewrites the same inode (bind mounts follow it) and flags a restart.
+    shutil.rmtree(transaction)
+    transaction.mkdir()
     inode = (secrets / "otel_ingest_token").stat().st_ino
     rotated = dict(names, **{spec[0][0]: "d4" * 32})
     res = subprocess.run(
         ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={"SECRETS_DIR": str(secrets), "PATH": "/usr/bin:/bin", **rotated},
+        env={
+            "SECRETS_DIR": str(secrets),
+            "FETCH_TRANSACTION_DIR": str(transaction),
+            "PATH": "/usr/bin:/bin",
+            **rotated,
+        },
         capture_output=True,
         text=True,
         check=False,
@@ -2429,6 +2451,8 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     # Existing files are prevalidated as a set before any update; a bad destination leaves prior values intact.
     existing = tmp_path / "existing" / "secrets"
     existing.mkdir(parents=True)
+    existing_transaction = tmp_path / "existing" / "transaction"
+    existing_transaction.mkdir()
     for _key, file, _fill, _n in spec:
         (existing / file).write_text("o" * 32, encoding="utf-8")
         (existing / file).chmod(0o400)
@@ -2436,7 +2460,12 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     (existing / "grafana_viewer_password").mkdir()
     res = subprocess.run(
         ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={"SECRETS_DIR": str(existing), "PATH": "/usr/bin:/bin", **names},
+        env={
+            "SECRETS_DIR": str(existing),
+            "FETCH_TRANSACTION_DIR": str(existing_transaction),
+            "PATH": "/usr/bin:/bin",
+            **names,
+        },
         capture_output=True,
         text=True,
         check=False,
@@ -2446,116 +2475,22 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     assert (existing / "otel_ingest_token").read_text(encoding="utf-8") == "o" * 32
     assert oct((existing / "otel_ingest_token").stat().st_mode & 0o777) == "0o400"
 
-    # A partial backup destination before publication leaves every live file untouched.
-    backup_failure = tmp_path / "backup-failure" / "secrets"
-    backup_failure.mkdir(parents=True)
-    backup_inodes = {}
-    for _key, file, _fill, _n in spec:
-        path = backup_failure / file
-        path.write_text("o" * 32, encoding="utf-8")
-        path.chmod(0o400)
-        backup_inodes[file] = path.stat().st_ino
-    backup_count = tmp_path / "backup-count"
-    backup_shim_dir = tmp_path / "backup-shim"
-    backup_shim_dir.mkdir()
-    backup_shim = backup_shim_dir / "cp"
-    backup_shim.write_text(
-        "#!/bin/sh\n"
-        f"count_file={backup_count}\n"
-        "count=0\n"
-        '[ ! -f "$count_file" ] || count=$(cat "$count_file")\n'
-        "count=$((count + 1))\n"
-        'printf \'%s\\n\' "$count" >"$count_file"\n'
-        'if [ "$count" -eq 2 ]; then\n'
-        '  printf partial >"$3"\n'
-        "  exit 1\n"
-        "fi\n"
-        'exec /bin/cp "$@"\n',
-        encoding="utf-8",
-    )
-    backup_shim.chmod(0o755)
-    res = subprocess.run(
-        ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={
-            "SECRETS_DIR": str(backup_failure),
-            "PATH": f"{backup_shim_dir}:/usr/bin:/bin",
-            **names,
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 1
-    for _key, file, _fill, _n in spec:
-        path = backup_failure / file
-        assert path.read_text(encoding="utf-8") == "o" * 32
-        assert oct(path.stat().st_mode & 0o777) == "0o400"
-        assert path.stat().st_ino == backup_inodes[file]
-    assert not (backup_failure / ".rotated").exists()
-    assert not list(backup_failure.glob(".fetch.*"))
-
-    # A publication failure after an earlier write restores every prior file and its restrictive mode.
-    partial = tmp_path / "partial" / "secrets"
-    partial.mkdir(parents=True)
-    partial_inodes = {}
-    partial_contents = {}
-    for key, file, _fill, _n in spec:
-        path = partial / file
-        original = (
-            names[key]
-            if file in {"otel_ingest_token", "grafana_viewer_password"}
-            else "o" * 32
-        )
-        path.write_text(original, encoding="utf-8")
-        path.chmod(
-            0o440 if file in {"otel_ingest_token", "grafana_viewer_password"} else 0o400
-        )
-        partial_inodes[file] = path.stat().st_ino
-        partial_contents[file] = original
-    marker = tmp_path / "write-failed"
-    shim_dir = tmp_path / "shim"
-    shim_dir.mkdir()
-    cat_shim = shim_dir / "cat"
-    cat_shim.write_text(
-        "#!/bin/sh\n"
-        f"marker={marker}\n"
-        'case "$1" in\n'
-        '  */new.grafana_admin_password) printf partial; : >"$marker"; exit 1 ;;\n'
-        "esac\n"
-        'exec /bin/cat "$@"\n',
-        encoding="utf-8",
-    )
-    cat_shim.chmod(0o755)
-    res = subprocess.run(
-        ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={"SECRETS_DIR": str(partial), "PATH": f"{shim_dir}:/usr/bin:/bin", **names},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 1
-    assert marker.exists()
-    for _key, file, _fill, _n in spec:
-        path = partial / file
-        assert path.read_text(encoding="utf-8") == partial_contents[file]
-        want_mode = (
-            "0o440"
-            if file in {"otel_ingest_token", "grafana_viewer_password"}
-            else "0o400"
-        )
-        assert oct(path.stat().st_mode & 0o777) == want_mode
-        assert path.stat().st_ino == partial_inodes[file]
-    assert not (partial / ".rotated").exists()
-
     # Symlink destinations are refused before writes, so a path outside the private directory is untouched.
     linked = tmp_path / "linked" / "secrets"
     linked.mkdir(parents=True)
+    linked_transaction = tmp_path / "linked" / "transaction"
+    linked_transaction.mkdir()
     target = tmp_path / "outside"
     target.write_text("preserve", encoding="utf-8")
     (linked / "otel_ingest_token").symlink_to(target)
     res = subprocess.run(
         ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={"SECRETS_DIR": str(linked), "PATH": "/usr/bin:/bin", **names},
+        env={
+            "SECRETS_DIR": str(linked),
+            "FETCH_TRANSACTION_DIR": str(linked_transaction),
+            "PATH": "/usr/bin:/bin",
+            **names,
+        },
         capture_output=True,
         text=True,
         check=False,
@@ -2708,6 +2643,184 @@ def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
     assert rollback_helper.startswith(str(state / ".lifecycle."))
     assert rollback_helper != helper_paths[0]
     assert not list(state.glob(".lifecycle.*"))
+
+
+@pytest.mark.parametrize(
+    ("failure", "marker_was_present", "absent_file"),
+    (
+        pytest.param("env", False, None, id="env-failure-marker-absent"),
+        pytest.param("env", True, None, id="env-failure-marker-present"),
+        pytest.param(
+            "activation", False, "otel_hop_token", id="activation-failure-marker-absent"
+        ),
+        pytest.param("activation", True, None, id="activation-failure-marker-present"),
+        pytest.param("backup", False, None, id="partial-backup-before-publication"),
+        pytest.param(
+            "partial-write", True, None, id="partial-live-write-marker-present"
+        ),
+    ),
+)
+def test_hub_telemetry_rolls_back_credentials_after_late_activation_failures(
+    tmp_path: Path, failure: str, marker_was_present: bool, absent_file: str | None
+) -> None:
+    """A failed env publication or activation restores the entire prior credential state."""
+    names = (
+        ("PC_HUB_OTEL_INGEST_TOKEN", "otel_ingest_token"),
+        ("PC_HUB_OTEL_HOP_TOKEN", "otel_hop_token"),
+        ("PC_HUB_GRAFANA_ADMIN_PASSWORD", "grafana_admin_password"),
+        ("PC_HUB_GRAFANA_VIEWER_PASSWORD", "grafana_viewer_password"),
+    )
+    old_values = {
+        key: ("old" + "-") + fill * 32
+        for (key, _file), fill in zip(names, ("a", "b", "c", "d"), strict=True)
+    }
+    new_values = {
+        key: ("new" + "-") + fill * 32
+        for (key, _file), fill in zip(names, ("e", "f", "g", "h"), strict=True)
+    }
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "ssh").write_text(
+        "#!/bin/bash\n"
+        "while [[ $1 == -o ]]; do shift 2; done\n"
+        "shift\n"
+        'if [[ $1 == /bin/bash ]]; then exec "$@"; fi\n'
+        'exec /bin/bash -c "$*"\n',
+        encoding="utf-8",
+    )
+    (bindir / "fnox").write_text(
+        "#!/bin/bash\n"
+        "while [[ $# -gt 0 && $1 != -- ]]; do shift; done\n"
+        "[[ $# -gt 0 ]] && shift\n"
+        'export PC_HUB_OTEL_INGEST_TOKEN="${FAKE_INGEST}"\n'
+        'export PC_HUB_OTEL_HOP_TOKEN="${FAKE_HOP}"\n'
+        'export PC_HUB_GRAFANA_ADMIN_PASSWORD="${FAKE_ADMIN}"\n'
+        'export PC_HUB_GRAFANA_VIEWER_PASSWORD="${FAKE_VIEWER}"\n'
+        'exec "$@"\n',
+        encoding="utf-8",
+    )
+    (bindir / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bindir / "python3").write_text(
+        "#!/bin/bash\n"
+        'case "$*" in *preflight-activate-b2-locked*) exit 0 ;; esac\n'
+        'case "$*" in *" activate-b2-locked "*)\n'
+        '  rm -f -- "$5/telemetry-secrets/.rotated"\n'
+        "  [[ ${FAIL_AT:-} != activation ]] || exit 23\n"
+        ";; esac\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (bindir / "mv").write_text(
+        "#!/bin/bash\n"
+        "if [[ ${FAIL_AT:-} == env && ${*: -1} == */.env ]]; then exit 24; fi\n"
+        'exec /bin/mv "$@"\n',
+        encoding="utf-8",
+    )
+    (bindir / "cp").write_text(
+        "#!/bin/bash\n"
+        'destination="${@: -1}"\n'
+        'if [[ -e "$(dirname "$0")/fail_backup" && ${destination} == */old.otel_ingest_token ]]; then\n'
+        '  rm -f "$(dirname "$0")/fail_backup"\n'
+        '  printf partial >"${destination}"\n'
+        "  exit 25\n"
+        "fi\n"
+        'exec /bin/cp "$@"\n',
+        encoding="utf-8",
+    )
+    (bindir / "cat").write_text(
+        "#!/bin/bash\n"
+        'if [[ -e "$(dirname "$0")/fail_partial_write" && $1 == */new.grafana_admin_password ]]; then\n'
+        '  rm -f "$(dirname "$0")/fail_partial_write"\n'
+        "  printf partial\n"
+        "  exit 26\n"
+        "fi\n"
+        'exec /bin/cat "$@"\n',
+        encoding="utf-8",
+    )
+    for name in ("ssh", "fnox", "flock", "python3", "mv", "cp", "cat"):
+        (bindir / name).chmod(0o755)
+    if failure == "backup":
+        (bindir / "fail_backup").touch()
+    elif failure == "partial-write":
+        (bindir / "fail_partial_write").touch()
+
+    home = tmp_path / "remote-home"
+    state = home / ".local/state/pc-hub"
+    stack = state / "stack"
+    secrets = state / "telemetry-secrets"
+    stack.mkdir(parents=True)
+    secrets.mkdir()
+    (stack / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+    original_env = "EXISTING=value\nPC_HUB_SECRETS_DIR=old\n"
+    (state / ".env").write_text(original_env, encoding="utf-8")
+    original_files: dict[str, tuple[str, int, int, int]] = {}
+    for (_key, file), value in zip(names, old_values.values(), strict=True):
+        if file == absent_file:
+            continue
+        path = secrets / file
+        original_value = (
+            new_values[names[0][0]]
+            if failure == "partial-write" and file == "otel_ingest_token"
+            else value
+        )
+        original_mode = (
+            0o440
+            if failure == "partial-write" and file == "otel_ingest_token"
+            else 0o400
+        )
+        path.write_text(original_value, encoding="utf-8")
+        path.chmod(original_mode)
+        original_files[file] = (
+            original_value,
+            path.stat().st_ino,
+            original_mode,
+            path.stat().st_mtime_ns,
+        )
+    if marker_was_present:
+        (secrets / ".rotated").write_text("previous rotation\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "usage_host": "pc",
+        "usage_mode": "b2",
+        "FAIL_AT": failure,
+        "FAKE_INGEST": new_values[names[0][0]],
+        "FAKE_HOP": new_values[names[1][0]],
+        "FAKE_ADMIN": new_values[names[2][0]],
+        "FAKE_VIEWER": new_values[names[3][0]],
+    }
+    result = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "telemetry")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    expected_status = {"env": 24, "activation": 23, "backup": 25, "partial-write": 26}[
+        failure
+    ]
+    assert result.returncode == expected_status, (failure, result.stdout, result.stderr)
+    for value in (*old_values.values(), *new_values.values()):
+        assert value not in result.stdout + result.stderr
+    assert (state / ".env").read_text(encoding="utf-8") == original_env
+    for _key, file in names:
+        path = secrets / file
+        if file == absent_file:
+            assert not path.exists()
+            continue
+        old_value, old_inode, old_mode, old_mtime_ns = original_files[file]
+        assert path.read_text(encoding="utf-8") == old_value
+        assert path.stat().st_ino == old_inode
+        assert path.stat().st_mode & 0o777 == old_mode
+        assert path.stat().st_mtime_ns == old_mtime_ns
+    marker = secrets / ".rotated"
+    assert marker.exists() is marker_was_present
+    if marker_was_present:
+        assert marker.read_text(encoding="utf-8") == "previous rotation\n"
+    assert not list(secrets.glob(".fetch.*"))
+    assert not list(state.glob(".env.new.*"))
+    assert not list(state.glob(".telemetry-transaction.*"))
 
 
 def test_hub_telemetry_fetch_uses_strict_fnox_profile() -> None:

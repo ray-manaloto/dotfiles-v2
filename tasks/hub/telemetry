@@ -84,8 +84,8 @@ fi
 # otherwise fail the whole batch and leave all four unset.
 secrets_dir="${state_dir}/telemetry-secrets"
 # shellcheck disable=SC2016 # the script is expanded on pc, not here
-printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secrets_dir}" \
-	'for v in $(compgen -e); do case "${v}" in PATH|HOME|SECRETS_DIR|PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_OTEL_HOP_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD|PC_HUB_GRAFANA_VIEWER_PASSWORD) ;; *) unset "${v}" 2>/dev/null || true ;; esac; done
+printf -v fetch_cmd 'env SECRETS_DIR=%q FETCH_TRANSACTION_DIR="${transaction_dir}" /bin/bash -euo pipefail -c %q' "${secrets_dir}" \
+	'for v in $(compgen -e); do case "${v}" in PATH|HOME|SECRETS_DIR|FETCH_TRANSACTION_DIR|PC_HUB_OTEL_INGEST_TOKEN|PC_HUB_OTEL_HOP_TOKEN|PC_HUB_GRAFANA_ADMIN_PASSWORD|PC_HUB_GRAFANA_VIEWER_PASSWORD) ;; *) unset "${v}" 2>/dev/null || true ;; esac; done
 		umask 077
 		pairs="otel_ingest_token/PC_HUB_OTEL_INGEST_TOKEN otel_hop_token/PC_HUB_OTEL_HOP_TOKEN grafana_admin_password/PC_HUB_GRAFANA_ADMIN_PASSWORD grafana_viewer_password/PC_HUB_GRAFANA_VIEWER_PASSWORD"
 		values=""
@@ -125,30 +125,16 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 		fi
 		mkdir -p "${SECRETS_DIR}"
 		chmod 0700 "${SECRETS_DIR}"
+		backup_dir="${FETCH_TRANSACTION_DIR}"
+		if [[ ! -d ${backup_dir} || -L ${backup_dir} ]]; then
+			echo "hub:telemetry: refusing B2: transaction backup directory is unavailable" >&2
+			exit 1
+		fi
 		tmp="$(mktemp -d "${SECRETS_DIR}/.fetch.XXXXXXXX")"
-		modified=()
 		cleanup() {
 			if [[ -n ${tmp:-} ]]; then rm -rf -- "${tmp}"; fi
 		}
 		trap cleanup EXIT
-		rollback() {
-			status=$?
-			trap - EXIT
-			if ((status != 0)) && [[ -n ${tmp:-} && -d ${tmp} ]]; then
-				for file in "${modified[@]}"; do
-					path="${SECRETS_DIR}/${file}"
-					if [[ -f ${tmp}/old.${file} ]]; then
-						chmod 0600 "${path}" || true
-						cat "${tmp}/old.${file}" >"${path}" || true
-						chmod "$(cat "${tmp}/mode.${file}")" "${path}" || true
-					elif [[ -e ${tmp}/absent.${file} ]]; then
-						rm -f -- "${path}" || true
-					fi
-				done
-			fi
-			cleanup
-			exit "${status}"
-		}
 		for pair in ${pairs}; do
 			file="${pair%%/*}"
 			key="${pair##*/}"
@@ -157,38 +143,41 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 			mode=""
 			printf "%s" "${value}" >"${tmp}/new.${file}"
 			if [[ -e ${path} ]]; then
-				cp -p "${path}" "${tmp}/old.${file}"
+				cp -p "${path}" "${backup_dir}/old.${file}"
 				mode="$(stat -c %a "${path}" 2>/dev/null || stat -f %Lp "${path}")"
-				printf "%s" "${mode}" >"${tmp}/mode.${file}"
 			else
-				: >"${tmp}/absent.${file}"
+				: >"${backup_dir}/absent.${file}"
 			fi
 			if [[ ! -e ${path} ]] || ! cmp -s "${tmp}/new.${file}" "${path}"; then touch "${tmp}/content-changed"; fi
-			if [[ -e ${path} && ${mode} != 400 ]]; then touch "${tmp}/mode-changed"; fi
+			if [[ -e ${path} && ${mode} != 400 ]]; then touch "${tmp}/mode-changed.${file}"; fi
 		done
-		if [[ -f ${tmp}/content-changed || -f ${tmp}/mode-changed ]]; then
-			trap rollback EXIT
-			for pair in ${pairs}; do
-				file="${pair%%/*}"
-				path="${SECRETS_DIR}/${file}"
-				if cmp -s "${tmp}/new.${file}" "${path}"; then
-					mode="$(cat "${tmp}/mode.${file}")"
-					[[ ${mode} != 400 ]] || continue
-					chmod 0400 "${path}"
-					modified+=("${file}")
-					continue
-				fi
-				if [[ -e ${path} ]]; then
-					chmod 0600 "${path}"
-					modified+=("${file}")
-					cat "${tmp}/new.${file}" >"${path}"
-				else
-					mv "${tmp}/new.${file}" "${path}"
-					modified+=("${file}")
-				fi
+		if [[ -e ${SECRETS_DIR}/.rotated ]]; then
+			cp -p "${SECRETS_DIR}/.rotated" "${backup_dir}/old.rotated"
+		else
+			: >"${backup_dir}/absent.rotated"
+		fi
+		for pair in ${pairs}; do
+			file="${pair%%/*}"
+			path="${SECRETS_DIR}/${file}"
+			if cmp -s "${tmp}/new.${file}" "${path}"; then
+				[[ -f ${tmp}/mode-changed.${file} ]] || continue
+				touch "${backup_dir}/modified.${file}"
 				chmod 0400 "${path}"
-			done
-			if [[ -f ${tmp}/content-changed ]]; then touch "${SECRETS_DIR}/.rotated"; fi
+				continue
+			fi
+			if [[ -e ${path} ]]; then
+				touch "${backup_dir}/modified.${file}"
+				chmod 0600 "${path}"
+				cat "${tmp}/new.${file}" >"${path}"
+			else
+				touch "${backup_dir}/modified.${file}"
+				mv "${tmp}/new.${file}" "${path}"
+			fi
+			chmod 0400 "${path}"
+		done
+		if [[ -f ${tmp}/content-changed ]]; then
+			touch "${backup_dir}/modified.rotated"
+			touch "${SECRETS_DIR}/.rotated"
 		fi'
 
 # One deploy lock covers secret publication, env replacement, activation and any required restart. B1/B2
@@ -198,18 +187,82 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 remote_b2_cmd=$(cat <<EOF
 exec 9>'${state_dir}/deploy.lock'
 flock -w 600 -x 9
+umask 077
+transaction_dir=\$(mktemp -d '${state_dir}/.telemetry-transaction.XXXXXXXX')
+chmod 0700 "\$transaction_dir"
+env_tmp=""
+env_published=false
+rollback_transaction() {
+	status=\$?
+	trap - EXIT
+	if ((status == 0)); then exit 0; fi
+	set +e
+	errors=()
+	restore_snapshot() {
+		name=\$1 path=\$2 strategy=\$3
+		if [[ -f \$transaction_dir/old.\$name ]]; then
+			if [[ \$strategy == inplace && -f \$path ]] && cmp -s "\$transaction_dir/old.\$name" "\$path"; then
+				old_mode=\$(stat -c %a "\$transaction_dir/old.\$name" 2>/dev/null || stat -f %Lp "\$transaction_dir/old.\$name") || return 1
+				live_mode=\$(stat -c %a "\$path" 2>/dev/null || stat -f %Lp "\$path") || return 1
+				[[ -n \$old_mode && -n \$live_mode ]] || return 1
+				if [[ \$old_mode == \$live_mode ]]; then return 0; fi
+				chmod "\$old_mode" "\$path" && touch -r "\$transaction_dir/old.\$name" "\$path"
+				return \$?
+			fi
+			if [[ \$strategy == atomic ]]; then
+				mv -f "\$transaction_dir/old.\$name" "\$path"
+			else
+				[[ -e \$path ]] || return 1
+				chmod 0600 "\$path" && cp -p "\$transaction_dir/old.\$name" "\$path" && touch -r "\$transaction_dir/old.\$name" "\$path"
+			fi
+		elif [[ -f \$transaction_dir/absent.\$name ]]; then
+			rm -f -- "\$path"
+		else
+			return 1
+		fi
+	}
+	if [[ \$env_published == true ]]; then
+		restore_snapshot env '${state_dir}/.env' atomic || errors+=(.env)
+	fi
+	for file in otel_ingest_token otel_hop_token grafana_admin_password grafana_viewer_password; do
+		[[ -f \$transaction_dir/modified.\$file ]] || continue
+		restore_snapshot "\$file" '${secrets_dir}'/"\$file" inplace || errors+=("\$file")
+	done
+	if [[ -f \$transaction_dir/modified.rotated ]]; then
+		restore_snapshot rotated '${secrets_dir}/.rotated' atomic || errors+=(.rotated)
+	fi
+	[[ -z \$env_tmp ]] || rm -f -- "\$env_tmp"
+	if ((\${#errors[@]} > 0)); then
+		printf 'hub:telemetry: rollback incomplete; protected backups retained at %s; restore failed for: %s\\n' "\$transaction_dir" "\${errors[*]}" >&2
+	else
+		rm -rf -- "\$transaction_dir" || printf 'hub:telemetry: rollback restored state but protected backup cleanup failed at %s\\n' "\$transaction_dir" >&2
+	fi
+	exit "\$status"
+}
+trap rollback_transaction EXIT
+if [[ -e '${state_dir}/.env' ]]; then
+	cp -p '${state_dir}/.env' "\$transaction_dir/old.env"
+else
+	: >"\$transaction_dir/absent.env"
+fi
 python3 -I -B '${remote_lifecycle_path}' preflight-activate-b2-locked '${state_dir}' 9
 fnox --non-interactive -c "\$HOME/.config/fnox/config.pc.toml" -P hub-telemetry --no-defaults exec -- ${fetch_cmd}
 rc=0
 env_tmp=\$(mktemp '${state_dir}/.env.new.XXXXXXXX')
-trap 'rm -f -- "\$env_tmp"' EXIT
 grep -v -E '^(PC_HUB_SECRETS_DIR|PC_HUB_UID|PC_HUB_GID)=' '${state_dir}/.env' >"\$env_tmp" || rc=\$?
 [ \$rc -le 1 ]
 printf 'PC_HUB_SECRETS_DIR=%s\\nPC_HUB_UID=%s\\nPC_HUB_GID=%s\\n' '${secrets_dir}' \$(id -u) \$(id -g) >>"\$env_tmp"
 chmod 0600 "\$env_tmp"
+if [[ -f \$transaction_dir/old.rotated ]]; then touch "\$transaction_dir/modified.rotated"; fi
 mv -f "\$env_tmp" '${state_dir}/.env'
-trap - EXIT
+env_published=true
+env_tmp=""
 python3 -I -B '${remote_lifecycle_path}' activate-b2-locked '${state_dir}' 9 '${caddy_port}'
+trap - EXIT
+if ! rm -rf -- "\$transaction_dir"; then
+	echo "hub:telemetry: B2 active but protected transaction backup cleanup failed at \$transaction_dir" >&2
+	exit 1
+fi
 EOF
 )
 ssh -o BatchMode=yes "${host}" /bin/bash -euo pipefail -s <<<"${remote_b2_cmd}"
