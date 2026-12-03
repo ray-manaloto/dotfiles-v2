@@ -108,10 +108,10 @@
     {
       "name": "browse",
       "kind": "server",
-      "harnesses": ["claude", "codex"],
+      "harnesses": ["agy", "claude", "codex", "hermes", "opencode", "zcode"],
       "decision": "keep",
-      "reason": "Browser access has no equivalent CLI workflow.",
-      "replacement": null
+      "reason": "D4: paired owner-profile research across harnesses, with extension handoff for login and consent.",
+      "replacement": "Claude in Chrome when available, then agent-browser over local CDP"
     },
     {
       "name": "claude-in-chrome",

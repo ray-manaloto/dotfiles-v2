@@ -81,6 +81,8 @@ any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
   section of `docs/pr-shipping-protocol.md` define every field; read those, not memory. The `research` array must list
   all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`.
 - `head` is the exact committed sha under review, so commit before each round.
+- For any degraded last30days source, run `last30days-browser-fallback`. Mark the source
+  error in the last30days note and add a `browser-<tool>` entry with visits and outcomes.
 - Record Stage 1: `... agy-code-review-guard.py --record --review-report <stage1.md> --summary "..."`.
 - Record Stage 2: `... --verify --run "<command that drives the changed behaviour, absolute paths>" --proof "<what you observed>"`.
   The guard executes `--run`. It must be able to fail (exit non-zero when a verdict

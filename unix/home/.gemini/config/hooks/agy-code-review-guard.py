@@ -807,6 +807,23 @@ def _research_problems(research: list[dict[str, Any]]) -> list[str]:
             problems.append(
                 f"{where}.note: required when result is {result}: say {why} (route {route})"
             )
+    degraded = any(
+        e["route"] == "last30days"
+        and (
+            e["result"] == "failed"
+            or re.search(r"\bdegraded\b", e.get("note", ""), re.I)
+        )
+        for e in research
+    )
+    if degraded and not any(
+        re.fullmatch(r"browser-[a-z0-9][a-z0-9_-]*", e["route"])
+        and e["result"] in {"used", "no-hit", "failed"}
+        for e in research
+    ):
+        problems.append(
+            "$.research: degraded last30days requires a browser-<tool> entry naming the "
+            "owner-profile browser route attempted, sites visited and outcome"
+        )
     missing = [r for r in STAGE1_RESEARCH_ROUTES if r not in seen]
     if missing:
         problems.append(

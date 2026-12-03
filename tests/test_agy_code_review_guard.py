@@ -1338,6 +1338,43 @@ def _research_fails(repo: Path, research: Any, match: str) -> None:
         _record(_load_guard(), repo, _report(data))
 
 
+@pytest.mark.parametrize(
+    ("result", "note", "browser_result", "valid"),
+    [
+        ("failed", "Reddit HTTP 402", None, False),
+        ("used", "Degraded: Reddit HTTP 403", None, False),
+        ("used", "Degraded: GitHub rate limited", "not-applicable", False),
+        ("failed", "Reddit HTTP 402", "no-hit", True),
+        ("used", "Degraded: Reddit HTTP 403", "used", True),
+        ("failed", "Reddit HTTP 402", "failed", True),
+        ("used", "Found relevant discussions", None, True),
+    ],
+)
+def test_last30days_browser_fallback(
+    repo: Path, result: str, note: str, browser_result: str | None, valid: bool
+) -> None:
+    entries = _research(
+        last30days={"result": result, "query": "browser tools", "note": note}
+    )
+    if browser_result:
+        entries.append(
+            {
+                "route": "browser-agent-browser",
+                "query": "GitHub issues for browser tools",
+                "result": browser_result,
+                "note": "Chrome connection prompt"
+                if browser_result == "failed"
+                else note,
+            }
+        )
+    if valid:
+        data = _block(_head(repo), [])
+        data["research"] = entries
+        assert _record(_load_guard(), repo, _report(data))["open"] == 0
+    else:
+        _research_fails(repo, entries, "browser-")
+
+
 def test_stage1_research_gate_rules(repo: Path) -> None:
     guard = _load_guard()
     head = _head(repo)
