@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -42,7 +43,7 @@ def _restart_stale(home: str) -> int:
     except OSError as exc:
         sys.stderr.write(
             f"Codex changes were applied, but restart could not start: {exc}. "
-            "Restore mise and run `mise run codex:restart-stale` for the same Codex home.\n"
+            f"Restore mise and run: CODEX_HOME={shlex.quote(home)} mise run codex:restart-stale\n"
         )
         return 1
 

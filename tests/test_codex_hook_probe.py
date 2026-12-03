@@ -835,8 +835,10 @@ def test_restart_reports_applied_changes_when_mise_missing(monkeypatch, capfd):
     from codex_trust.cli import _restart_stale
 
     monkeypatch.setenv("PATH", "")
-    assert _restart_stale("sample-home") == 1
-    assert "changes were applied" in capfd.readouterr().err
+    assert _restart_stale("sample home") == 1
+    error = capfd.readouterr().err
+    assert "changes were applied" in error
+    assert "CODEX_HOME='sample home' mise run codex:restart-stale" in error
 
 
 def test_trust_repair_never_prunes_on_incomplete_hooks_list(tmp_path: Path) -> None:
