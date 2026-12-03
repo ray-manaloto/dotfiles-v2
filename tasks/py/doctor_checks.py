@@ -3424,23 +3424,33 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [f"codex-hook-trust: invalid JSON ({exc})"], ""
     if not isinstance(data, dict):
         return ["codex-hook-trust: expected a JSON object from hook-trust --check"], ""
-    for field, required in (
-        ("findings", {"key": str, "status": str, "issue": str}),
-        ("errors", {"code": str}),
-        (
-            "stale_sessions",
-            {"pid": int, "kind": str, "started_at": str, "command": str},
-        ),
-    ):
-        items = data.get(field)
-        if not isinstance(items, list) or any(
-            not isinstance(item, dict)
-            or any(type(item.get(key)) is not kind for key, kind in required.items())
-            for item in items
-        ):
-            return [f"codex-hook-trust: invalid {field} in hook-trust response"], ""
-    if any(type(item.get("advisory", False)) is not bool for item in data["findings"]):
-        return ["codex-hook-trust: invalid advisory flag in hook-trust response"], ""
+    # The doctor uses system Python. Validate the wire response with the same
+    # generated model and project interpreter as the CLI, without importing its deps here.
+    lib = repo_root / "unix/home/.config/mise/lib"
+    try:
+        validation = subprocess.run(
+            [
+                str(venv_py),
+                "-I",
+                "-B",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from dotfiles_py.generated.codex_trust_schema import CodexTrustResponse; "
+                "CodexTrustResponse.model_validate_json(sys.stdin.buffer.read())",
+                str(lib),
+            ],
+            input=proc.stdout.strip().splitlines()[-1],
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        return [f"codex-hook-trust: could not validate response: {exc}"], ""
+    if validation.returncode:
+        return [
+            "codex-hook-trust: response does not match the CodexTrustResponse schema"
+        ], ""
     errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
     rpc_failed = any(
         isinstance(e, dict) and e.get("code") == "ERR_RPC_FAILED"

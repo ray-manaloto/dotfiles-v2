@@ -857,11 +857,21 @@ def test_probe_pool_never_exceeds_requested_workers(
         ("null", "expected a JSON object"),
         ("[]", "expected a JSON object"),
         ("1", "expected a JSON object"),
-        ('{"findings":"bad","errors":"bad","stale_sessions":{}}', "invalid findings"),
-        ('{"findings":[],"errors":[{}],"stale_sessions":[]}', "invalid errors"),
+        (
+            '{"findings":[{"key":"x","status":"bogus","issue":"invalid status","advisory":true}]}',
+            "CodexTrustResponse schema",
+        ),
+        (
+            '{"findings":"bad","errors":"bad","stale_sessions":{}}',
+            "CodexTrustResponse schema",
+        ),
+        (
+            '{"findings":[],"errors":[{}],"stale_sessions":[]}',
+            "CodexTrustResponse schema",
+        ),
         (
             '{"findings":[],"errors":[],"stale_sessions":[null]}',
-            "invalid stale_sessions",
+            "CodexTrustResponse schema",
         ),
     ],
 )
@@ -870,6 +880,22 @@ def test_doctor_rejects_malformed_trust_json(
 ):
     import subprocess
 
+    fields = json.loads(payload)
+    if isinstance(fields, dict):
+        payload = json.dumps(
+            {
+                "command": "hook-trust",
+                "rc": 0,
+                "codex_home": str(tmp_path),
+                "cwd": ".",
+                "applied": False,
+                "timestamp": "20261203T010101.000000000Z",
+                "timestamp_unix_ns": 0,
+                "returns": [],
+                "errors": [],
+                **fields,
+            }
+        )
     doctor = _doctor_module()
     (tmp_path / "config.toml").touch()
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
