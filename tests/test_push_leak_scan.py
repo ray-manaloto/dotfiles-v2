@@ -156,6 +156,31 @@ def test_hook_args_preserves_the_complete_destination() -> None:
     )
 
 
+@pytest.mark.parametrize("hook_args", ["", " "])
+def test_manual_empty_input_scans_requested_range(monkeypatch, hook_args):
+    class HookInput:
+        buffer = io.BytesIO(b"")
+
+    scanned = []
+    monkeypatch.setattr(scan.sys, "stdin", HookInput())
+    monkeypatch.setenv("HK_FROM_REF", A)
+    monkeypatch.setenv("HK_TO_REF", C)
+    monkeypatch.setattr(
+        scan, "scan_with_betterleaks", lambda opts: scanned.append(opts) or 0
+    )
+    assert scan.main([hook_args]) == 0
+    assert scanned == [[f"{A}..{C}"]]
+
+
+@pytest.mark.parametrize(("stdin", "expected"), [(b"", 0), (b" ", 2), (b"\n", 2)])
+def test_real_push_accepts_only_zero_bytes_as_no_updates(monkeypatch, stdin, expected):
+    class HookInput:
+        buffer = io.BytesIO(stdin)
+
+    monkeypatch.setattr(scan.sys, "stdin", HookInput())
+    assert scan.main(["origin url"]) == expected
+
+
 def test_main_preserves_a_spaced_direct_destination(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

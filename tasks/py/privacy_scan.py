@@ -68,9 +68,10 @@ def pushed_commits(
     to_ref: str = "",
 ) -> set[str]:
     """Resolve commits with the same target-aware range logic as push_leak_scan.py."""
-    if not stdin.strip():
-        if hook_args:
-            raise ValueError("pre-push hook input is missing")
+    if not stdin:
+        if hook_args not in {"", " "}:
+            push_leak_scan.parse_hook_args(hook_args)
+            return set()
         if from_ref or to_ref:
             opts = push_leak_scan.range_log_opts(from_ref, to_ref)
         else:
@@ -177,6 +178,23 @@ def privacy_scan(
             sys.stderr.write("privacy:scan: cannot determine pushed commits\n")
             raise SystemExit(2) from error
         for commit in commits:
+            # `git show` quotes non-ASCII filenames in its patch by default. Keep
+            # the raw NUL-delimited names too, so UTF-8 private paths are matched.
+            names = push_leak_scan.run_git(
+                [
+                    "diff-tree",
+                    "--root",
+                    "--no-commit-id",
+                    "--name-only",
+                    "--no-renames",
+                    "-r",
+                    "-z",
+                    "-m",
+                    commit,
+                ],
+                capture_output=True,
+                check=True,
+            ).stdout
             # git show prints the patch too, so a path added or removed in the diff counts.
             shown = push_leak_scan.run_git(
                 [
@@ -193,7 +211,9 @@ def privacy_scan(
                 capture_output=True,
                 check=True,
             ).stdout
-            if any(p in shown for p in patterns):
+            if any(p in shown for p in patterns) or any(
+                p in name for p in patterns for name in names.split(b"\0") if name
+            ):
                 found.append(f"commit {commit[:12]} holds a private path")
         for oid, data in noncommit_objects.items():
             if any(p in data for p in patterns):

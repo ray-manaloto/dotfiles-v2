@@ -126,11 +126,12 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
             HK_FROM_REF=base,
             HK_TO_REF=head,
         ).returncode
-        == 2
+        == 0
     )
     assert (
         scan(
             usage_outgoing="true",
+            usage_hook_args=" ",
             HK_FROM_REF=base,
             HK_TO_REF=head,
         ).returncode
@@ -257,17 +258,30 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
         == 1
     )
 
+    # Keep this push range independent of the earlier commit-message fixture.
+    git("reset", "--hard", base)
     binary = tmp_path / "payload.bin"
-    binary.write_bytes(b"binary\0" + pattern.encode())
+    binary.write_bytes(b"binary\0clean payload")
     git("add", "--", binary.name)
-    git("commit", "-qm", "add binary fixture")
+    git("commit", "-qm", "add clean binary fixture")
     head = git("rev-parse", "HEAD")
-    push = f"refs/heads/feature {head} refs/heads/feature {'0' * 40}\n".encode()
     assert (
         scan(
-            stdin=push,
             usage_outgoing="true",
-            usage_hook_args=f"origin {remote}",
+            HK_FROM_REF=base,
+            HK_TO_REF=head,
+        ).returncode
+        == 0
+    )
+    binary.write_bytes(b"binary\0" + pattern.encode())
+    git("add", "--", binary.name)
+    git("commit", "-qm", "add private binary payload")
+    head = git("rev-parse", "HEAD")
+    assert (
+        scan(
+            usage_outgoing="true",
+            HK_FROM_REF=base,
+            HK_TO_REF=head,
         ).returncode
         == 1
     )
@@ -281,6 +295,68 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     link.unlink()
     link.symlink_to(pattern + "missing-target")
     assert scan(usage_file="link").returncode == 1
+
+
+def test_outgoing_scan_checks_raw_utf8_filenames(tmp_path: Path) -> None:
+    pattern = "/home/élise/"
+    env = isolated_env() | {"PRIVATE_PATTERNS": pattern}
+    git_env = isolated_env()
+
+    def git(*args: str) -> str:
+        result = subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=tmp_path,
+            env=git_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip()
+
+    def scan(from_ref: str, to_ref: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [sys.executable, "-I", "-B", SCRIPT],
+            cwd=tmp_path,
+            env=env
+            | {
+                "usage_outgoing": "true",
+                "HK_FROM_REF": from_ref,
+                "HK_TO_REF": to_ref,
+            },
+            capture_output=True,
+            check=False,
+        )
+
+    git("init", "-q")
+    (tmp_path / "seed").write_text("clean seed")
+    git("add", "--", "seed")
+    git("commit", "-qm", "clean seed")
+    base = git("rev-parse", "HEAD")
+    private_file = tmp_path / "example" / "home" / "élise" / "note"
+    private_file.parent.mkdir(parents=True)
+    private_file.write_text("clean content")
+    git("add", "--", "example/home/élise/note")
+    git("commit", "-qm", "add private path")
+    head = git("rev-parse", "HEAD")
+
+    patch = subprocess.run(
+        ["git", "show", "--patch", "--no-ext-diff", head],
+        cwd=tmp_path,
+        env=git_env,
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert pattern.encode() not in patch
+    assert scan(base, head).returncode == 1
 
 
 def test_mise_task_passes_prepush_stdin_and_remote_to_scanner(tmp_path: Path) -> None:

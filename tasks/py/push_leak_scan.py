@@ -82,9 +82,14 @@ def parse_push_records(
     the object ID fields are decoded after validating their byte representation.
     """
     records: list[tuple[bytes, bytes, bytes, bytes]] = []
-    for raw in hook_stdin.split(b"\n"):
-        if not raw:
-            continue
+    if not hook_stdin:
+        return records
+    lines = hook_stdin.split(b"\n")
+    # Git terminates its last record with LF. Accept that one terminator, while
+    # refusing blank records inside a non-empty stream (including b"\n").
+    if lines[-1] == b"":
+        lines.pop()
+    for raw in lines:
         fields = raw.split(b" ")
         if len(fields) != 4 or any(not field for field in fields):
             raise ValueError(f"unexpected pre-push line: {raw!r}")
@@ -247,15 +252,19 @@ def main(argv: list[str]) -> int:
         )
         return 2
     try:
-        # Keep destinations with spaces intact; hk passes both values as one argument.
-        _remote_name, destination = parse_hook_args(argv[0])
         hook_stdin = sys.stdin.buffer.read()
-        if hook_stdin.strip():
+        if hook_stdin:
+            _remote_name, destination = parse_hook_args(argv[0])
             opts = push_log_opts(hook_stdin, destination)
-        else:
+        elif argv[0] in {"", " "}:
+            # With no Git remote, hk renders its two empty arguments as one space.
             opts = range_log_opts(
                 os.environ.get("HK_FROM_REF", ""), os.environ.get("HK_TO_REF", "")
             )
+        else:
+            parse_hook_args(argv[0])
+            # An up-to-date Git push supplies a remote but no ref records.
+            opts = None
     except (OSError, ValueError) as exc:
         sys.stderr.write(f"push-leak-scan: {exc}\n")
         return 2
