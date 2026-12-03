@@ -77,7 +77,7 @@ trap cleanup EXIT
 if [[ -n ${json_out} && ${json_out} != /* ]]; then
 	json_out="${PWD}/${json_out}"
 fi
-cp -r "${probes}"/. "${PROBE}"/
+cp -R "${probes}"/. "${PROBE}"/
 cd "${PROBE}" || exit 2
 
 pass_cnt=0
@@ -821,7 +821,7 @@ if want R4; then
 	printf 'int dot(const int*a,const int*b,int n){int s=0;for(int i=0;i<n;++i)s+=a[i]*b[i];return s;}\n' >"${PROBE}/k.cpp"
 	[[ ${ARCH} == "aarch64" ]] && cpu=apple-m2 cf=-mcpu=apple-m2 || cpu=znver3 cf=-march=znver3
 	o="$("${L}" -O2 "${cf}" -S "${PROBE}/k.cpp" -o "${PROBE}/k.s" 2>&1 &&
-		llvm-mca-23 -mcpu="${cpu}" "${PROBE}/k.s" 2>/dev/null | grep -m1 Iterations || true)"
+		llvm-mca-23 -mcpu="${cpu}" "${PROBE}/k.s" 2>/dev/null | awk '/Iterations/ && !seen { print; seen = 1 }' || true)"
 	[[ ${o} == *100* ]] &&
 		res R4 PASS "llvm-mca-23 -mcpu=${cpu}: Iterations 100" ||
 		res R4 FAIL "llvm-mca-23 failed: ${o:-empty}"

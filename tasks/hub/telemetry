@@ -18,7 +18,7 @@ case "${mode}" in b1 | b2) ;; *)
 	exit 1
 	;;
 esac
-printf '%s' "${caddy_port}" | grep -qxE '[0-9]{2,5}' || {
+grep -qxE '[0-9]{2,5}' <<<"${caddy_port}" || {
 	echo "hub:telemetry: --caddy-port must be a port number" >&2
 	exit 1
 }

@@ -219,7 +219,7 @@ if [[ ${restart} == "true" ]]; then
 		if [[ -f ${daemon_log} ]] && (($(wc -c <"${daemon_log}") < log_mark)); then
 			log_mark=0 # the log was rotated or truncated during the wait
 		fi
-		if [[ -f ${daemon_log} ]] && tail -c "+$((log_mark + 1))" "${daemon_log}" 2>/dev/null | grep -q "Authenticated as "; then
+		if [[ -f ${daemon_log} ]] && tail -c "+$((log_mark + 1))" "${daemon_log}" 2>/dev/null | grep "Authenticated as " >/dev/null; then
 			authed=1
 			break
 		fi
