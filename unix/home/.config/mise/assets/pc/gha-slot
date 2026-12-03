@@ -16,7 +16,8 @@
 #   gha-slot once <slot>           register one single-use (JIT) runner, run one job, clean up
 #                                  (warms legacy slots; toolchains must be warmed and qualified separately)
 #   gha-slot run <slot>            loop `once` forever (what gha-slot@<slot>.service runs)
-#   gha-slot budget-check         verify configured runner memory fits the live ghajobs.slice budget
+#   gha-slot budget-check [--memory-cap SIZE]
+#                                  project configured and live runner memory against the current or planned slice cap
 #
 # Config: /etc/gha-runner/runner.json (override with GHA_RUNNER_CONFIG). Auth: a GitHub App JWT -> a 1-hour
 # installation token -> a single-use JIT runner config; nothing is written to disk and no token is printed.
@@ -106,6 +107,10 @@ limits() { # resource and security limits shared by job, warm and test container
   return 0
 }
 
+volume_helper_limits() { # ownership helpers only chown or stat two volume roots
+  printf '%s\n' --cpus 1 --memory 512m --memory-swap 512m --pids-limit 64 --shm-size 64m
+}
+
 job_args() {
   # $1 = container name. --cpus is a quota, so nproc still shows all 24 threads; tell build tools the real
   # parallelism so they don't oversubscribe the slot.
@@ -180,6 +185,8 @@ check_service_fence() { # mirror gha-slot@.service's ExecStartPre checks; direct
 
 ensure_volumes() {
   local v quota period memory budget=/sys/fs/cgroup/ghajobs.slice
+  local -a helper_limits=()
+  mapfile -t helper_limits < <(volume_helper_limits)
   # A missing slice file can otherwise yield an unlimited implicit slice. Check the kernel's
   # actual limits, including on manual warm/exec runs outside gha-slot@.service.
   [[ $(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}') == 'systemd 2' ]] || die "runner budget requires Docker with systemd cgroup v2"
@@ -201,12 +208,12 @@ ensure_volumes() {
       created=1
     fi
     if (( created )); then
-      if ! docker run --rm -e container=docker --cgroup-parent ghajobs.slice --network none -u 0 -v "$v:/v" --entrypoint sh "$IMAGE" -c 'chown 1001:1001 /v'; then
+      if ! docker run --rm -e container=docker --cgroup-parent ghajobs.slice "${helper_limits[@]}" --network none -u 0 -v "$v:/v" --entrypoint sh "$IMAGE" -c 'chown 1001:1001 /v'; then
         docker volume rm -f "$v" >/dev/null 2>&1 || echo "gha-slot: failed to remove incompletely initialized volume $v" >&2
         die "cannot initialize runner volume $v ownership"
       fi
     fi
-    owner=$(docker run --rm -e container=docker --cgroup-parent ghajobs.slice --network none -u 0 -v "$v:/v:ro" --entrypoint sh "$IMAGE" -c 'stat -c %u:%g /v') || die "cannot verify runner volume $v ownership"
+    owner=$(docker run --rm -e container=docker --cgroup-parent ghajobs.slice "${helper_limits[@]}" --network none -u 0 -v "$v:/v:ro" --entrypoint sh "$IMAGE" -c 'stat -c %u:%g /v') || die "cannot verify runner volume $v ownership"
     [[ "$owner" == 1001:1001 ]] || die "runner volume $v has owner $owner, expected 1001:1001"
   done
   install -d -m 700 "$STATE" || die "cannot initialize runner state directory"
@@ -390,24 +397,52 @@ slot_runtime_lock() {
   flock --nonblock 7 || die "gha-slot $SLOT already has a runner round in progress"
 }
 
+memory_bytes() {
+  python3 -I -B - "$1" <<'PY'
+import re
+import sys
+from decimal import Decimal, localcontext
+
+memory = sys.argv[1].strip().lower()
+match = re.fullmatch(
+    r"([0-9]+(?:\.[0-9]+)?) ?([kmgtp]?)i?b?", memory
+)
+if match is None:
+    print("")
+else:
+    suffix = match[2]
+    exponent = "kmgtp".find(suffix) + 1 if suffix else 0
+    with localcontext() as context:
+        context.prec = 64
+        value = int(Decimal(match[1]) * 1024**exponent)
+    print(value if 0 < value <= 9223372036854775807 else "")
+PY
+}
+
 check_toolchains_memory_budget() {
-  local require_candidate=${1:-0}
+  local require_candidate=${1:-0} planned_memory_cap=${2:-}
   local limit slot memory bytes total=0 unit active_rc enabled_rc enabled_state reserve slots_raw candidate_present=0
-  local slice_rc container_ids cid detail cname parent allocation running matched_slot
-  local untracked_total=0
+  local slice_rc container_ids cid detail cname parent allocation running matched_slot managed_slot round_id
+  local untracked_total=0 budget_description
   local -a configured_slots=()
-  local -A reservations=() live_allocations=()
+  local -A reservations=() live_round_allocations=() live_manual_allocations=()
   jq -se 'length == 1 and (.[0] | type == "object" and (.slots | type == "object") and ((.defaults // {}) | type == "object") and all(.slots[]; type == "object"))' "$CONF" >/dev/null 2>&1 ||
     die "runner configuration has an invalid slots shape"
   if [[ "$require_candidate" == 1 ]]; then
     jq -e '.slots.toolchains | type == "object"' "$CONF" >/dev/null 2>&1 ||
       die "toolchains qualification slot is not provisioned"
   fi
-  # `budget-check` is also used by the read-only doctor. A cold slice is
-  # projected from systemd's effective MemoryMax without starting it.
-  if /usr/bin/systemctl is-active --quiet ghajobs.slice; then
+  # `--memory-cap` projects a planned value for pre-deployment. It does not
+  # change systemd state, and still inspects the current config and containers.
+  # Without an override, the read-only doctor path projects the inactive unit's
+  # effective MemoryMax without starting the slice.
+  if [[ -n "$planned_memory_cap" ]]; then
+    limit=$(memory_bytes "$planned_memory_cap") || die "cannot parse the planned runner memory cap"
+    budget_description="planned MemoryMax $planned_memory_cap"
+  elif /usr/bin/systemctl is-active --quiet ghajobs.slice; then
     if [[ -r /sys/fs/cgroup/ghajobs.slice/memory.max ]]; then
       limit=$(</sys/fs/cgroup/ghajobs.slice/memory.max)
+      budget_description="live ghajobs.slice memory.max"
     else
       die "cannot read the live runner memory budget"
     fi
@@ -416,6 +451,7 @@ check_toolchains_memory_budget() {
     if [[ "$slice_rc" == 3 ]]; then
       limit=$(/usr/bin/systemctl show --property=MemoryMax --value ghajobs.slice) ||
         die "cannot read the configured runner memory budget"
+      budget_description="configured ghajobs.slice MemoryMax"
     else
       die "cannot determine whether ghajobs.slice is active"
     fi
@@ -427,7 +463,8 @@ check_toolchains_memory_budget() {
     while IFS= read -r slot; do
       [[ -n "$slot" ]] || die "cannot parse configured runner slot name"
       configured_slots+=("$slot")
-      live_allocations["$slot"]=0
+      live_round_allocations["$slot"]=0
+      live_manual_allocations["$slot"]=0
     done <<<"$slots_raw"
   fi
   for slot in "${configured_slots[@]}"; do
@@ -461,26 +498,7 @@ check_toolchains_memory_budget() {
     fi
     memory=$(jq -er --arg s "$slot" '(.slots[$s].memory // .defaults.memory) | strings | select(length > 0)' "$CONF") ||
       die "slot $slot has no memory limit"
-    bytes=$(python3 -I -B - "$memory" <<'PY'
-import re
-import sys
-from decimal import Decimal, localcontext
-
-memory = sys.argv[1].strip().lower()
-match = re.fullmatch(
-    r"([0-9]+(?:\.[0-9]+)?) ?([kmgtp]?)i?b?", memory
-)
-if match is None:
-    print("")
-else:
-    suffix = match[2]
-    exponent = "kmgtp".find(suffix) + 1 if suffix else 0
-    with localcontext() as context:
-        context.prec = 64
-        value = int(Decimal(match[1]) * 1024**exponent)
-    print(value if 0 < value <= 9223372036854775807 else "")
-PY
-    ) || die "cannot parse slot $slot memory limit"
+    bytes=$(memory_bytes "$memory") || die "cannot parse slot $slot memory limit"
     [[ "$bytes" =~ ^[0-9]+$ ]] || die "slot $slot has an invalid memory limit"
     [[ "$reserve" == 1 ]] && reservations["$slot"]=$bytes
   done
@@ -491,9 +509,9 @@ PY
   container_ids=$(docker ps --format '{{.ID}}') || die "cannot list live containers for the runner budget"
   while IFS= read -r cid; do
     [[ -n "$cid" ]] || continue
-    detail=$(docker inspect --format '{{.Name}}|{{.HostConfig.CgroupParent}}|{{.HostConfig.Memory}}|{{.State.Running}}' "$cid") ||
+    detail=$(docker inspect --format '{{.Name}}|{{.HostConfig.CgroupParent}}|{{.HostConfig.Memory}}|{{.State.Running}}|{{index .Config.Labels "gha-slot.service-slot"}}|{{index .Config.Labels "gha-slot.round"}}' "$cid") ||
       die "cannot inspect a live container for the runner budget"
-    IFS='|' read -r cname parent allocation running <<<"$detail"
+    IFS='|' read -r cname parent allocation running managed_slot round_id <<<"$detail"
     case "$parent" in
       ghajobs.slice|/ghajobs.slice|ghajobs.slice/*|/ghajobs.slice/*) ;;
       *) continue ;;
@@ -504,14 +522,24 @@ PY
     cname=${cname#/}
     matched_slot=
     for slot in "${configured_slots[@]}"; do
-      if [[ "$cname" == "pc-x86-$slot-"* ]] && (( ${#slot} > ${#matched_slot} )); then
+      if [[ "$managed_slot" == "$slot" || "$cname" == "pc-x86-$slot-"* ]] && (( ${#slot} > ${#matched_slot} )); then
         matched_slot=$slot
       fi
     done
     if [[ -n "$matched_slot" ]]; then
-      (( allocation <= 9223372036854775807 - live_allocations["$matched_slot"] )) ||
-        die "live runner allocations overflow the budget calculation"
-      live_allocations["$matched_slot"]=$((live_allocations["$matched_slot"] + allocation))
+      # Only service rounds carry the provenance label. The exclusive
+      # toolchains qualification round is also covered by its candidate
+      # reservation; legacy foreground JIT rounds stay additional allocations.
+      # Exec/warm containers with familiar names always add on top.
+      if [[ "$managed_slot" == "$matched_slot" || ( "$matched_slot" == toolchains && -n "$round_id" ) ]]; then
+        (( allocation <= 9223372036854775807 - live_round_allocations["$matched_slot"] )) ||
+          die "live runner round allocations overflow the budget calculation"
+        live_round_allocations["$matched_slot"]=$((live_round_allocations["$matched_slot"] + allocation))
+      else
+        (( allocation <= 9223372036854775807 - live_manual_allocations["$matched_slot"] )) ||
+          die "live manual runner allocations overflow the budget calculation"
+        live_manual_allocations["$matched_slot"]=$((live_manual_allocations["$matched_slot"] + allocation))
+      fi
     else
       (( allocation <= 9223372036854775807 - untracked_total )) ||
         die "unattributed runner allocations overflow the budget calculation"
@@ -521,31 +549,42 @@ PY
 
   for slot in "${configured_slots[@]}"; do
     reserve=${reservations["$slot"]:-0}
-    bytes=${live_allocations["$slot"]:-0}
+    bytes=${live_round_allocations["$slot"]:-0}
     if (( bytes > reserve )); then reserve=$bytes; fi
     (( reserve <= 9223372036854775807 - total )) || die "configured runner memory limits overflow the budget calculation"
     total=$((total + reserve))
+    bytes=${live_manual_allocations["$slot"]:-0}
+    (( bytes <= 9223372036854775807 - total )) || die "manual runner allocations overflow the budget calculation"
+    total=$((total + bytes))
   done
   (( untracked_total <= 9223372036854775807 - total )) || die "unattributed runner allocations overflow the budget calculation"
   total=$((total + untracked_total))
   (( total <= limit )) || die "configured runner slots exceed ghajobs.slice memory.max"
   if [[ "$candidate_present" == 1 ]]; then
-    echo "gha-slot: configured runner slots including the toolchains candidate fit the live ghajobs.slice memory.max"
+    echo "gha-slot: configured runner slots including the toolchains candidate fit $budget_description"
   else
-    echo "gha-slot: configured runner slots fit the live ghajobs.slice memory.max (toolchains candidate not provisioned)"
+    echo "gha-slot: configured runner slots fit $budget_description (toolchains candidate not provisioned)"
   fi
 }
 
 once() {
   load_slot "$1"
   slot_runtime_lock
-  if [[ "$REPO" == toolchains ]]; then
-    if [[ "$2" == service ]]; then
-      [[ $(</proc/self/cgroup) == */"gha-slot@$SLOT.service" ]] || die "start the managed gha-slot@$SLOT.service unit"
-    else
-      qualification_lock
-      require_toolchains_service_disabled
+  local managed_service_round=0
+  if [[ "$2" == service ]]; then
+    # Only proven systemd rounds get the service provenance label. Preserve
+    # legacy foreground use as an additional manual allocation; toolchains
+    # cannot qualify or run outside the managed unit unless explicitly manual.
+    if [[ $(</proc/self/cgroup) == */"gha-slot@$SLOT.service" ]]; then
+      managed_service_round=1
+    elif [[ "$REPO" == toolchains ]]; then
+      die "start the managed gha-slot@$SLOT.service unit"
     fi
+  elif [[ "$REPO" == toolchains ]]; then
+    qualification_lock
+    require_toolchains_service_disabled
+  fi
+  if [[ "$REPO" == toolchains ]]; then
     check_toolchains_memory_budget 1
   fi
   check_service_fence
@@ -558,7 +597,7 @@ once() {
   fi
   local name body resp jit rid cid round_id
   round_id="$(date +%s)-$$-$RANDOM"
-  name="pc-x86-$SLOT-$round_id"
+  name="pc-x86-$SLOT-$(date +%Y%m%d%H%M%S)"
   ROUND_CLEANUP_NAME=$name
   ROUND_CLEANUP_ID=$round_id
   ROUND_CLEANUP_CID=
@@ -567,7 +606,13 @@ once() {
   cleanup() { # safe to run twice, and scoped to this round's container and JIT runner
     local failed=0 label code
     if [[ -n "$ROUND_CLEANUP_CID" ]]; then
-      docker rm -f "$ROUND_CLEANUP_CID" >/dev/null 2>&1 || { echo "gha-slot $SLOT: failed to remove container $ROUND_CLEANUP_CID" >&2; failed=1; }
+      if docker rm -f "$ROUND_CLEANUP_CID" >/dev/null 2>&1; then
+        ROUND_CLEANUP_CID=
+        ROUND_CLEANUP_LAUNCH_ATTEMPTED=0
+      else
+        echo "gha-slot $SLOT: failed to remove container $ROUND_CLEANUP_CID" >&2
+        failed=1
+      fi
     elif [[ "$ROUND_CLEANUP_LAUNCH_ATTEMPTED" == 1 ]]; then
       label=$(docker inspect -f '{{index .Config.Labels "gha-slot.round"}}' "$ROUND_CLEANUP_NAME" 2>/dev/null) || {
         echo "gha-slot $SLOT: could not verify cleanup of round container $ROUND_CLEANUP_NAME" >&2
@@ -575,7 +620,12 @@ once() {
         label=
       }
       if [[ "$label" == "$ROUND_CLEANUP_ID" ]]; then
-        docker rm -f "$ROUND_CLEANUP_NAME" >/dev/null 2>&1 || { echo "gha-slot $SLOT: failed to remove round container $ROUND_CLEANUP_NAME" >&2; failed=1; }
+        if docker rm -f "$ROUND_CLEANUP_NAME" >/dev/null 2>&1; then
+          ROUND_CLEANUP_LAUNCH_ATTEMPTED=0
+        else
+          echo "gha-slot $SLOT: failed to remove round container $ROUND_CLEANUP_NAME" >&2
+          failed=1
+        fi
       elif [[ -n "$label" ]]; then
         echo "gha-slot $SLOT: refusing to remove container $ROUND_CLEANUP_NAME with a different round label" >&2
         failed=1
@@ -593,7 +643,10 @@ once() {
         echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID; remove it by hand" >&2
         failed=1
       else
-        case "$code" in 204|404) ;; *) echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;; esac
+        case "$code" in
+          204|404) ROUND_CLEANUP_RID= ;;
+          *) echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;;
+        esac
       fi
     fi
     return "$failed"
@@ -624,6 +677,11 @@ once() {
   jit=$(jq -er '.encoded_jit_config | strings | select(length > 0)' <<<"$resp") || die "GitHub returned no JIT configuration"
   echo "gha-slot $SLOT: runner $name (id $rid, $SCOPE scope) waiting for one job for $OWNER/$REPO (labels [$LABELS])"
   mapfile -t args < <(job_args "$name")
+  if [[ "$managed_service_round" == 1 ]]; then
+    # Budget projection uses this marker to offset only an actual managed
+    # service round while adding manual containers independently.
+    args+=(--label "gha-slot.service-slot=$SLOT")
+  fi
   args+=(--label "gha-slot.round=$round_id")
   # The runner reads its single-use config from ACTIONS_RUNNER_INPUT_JITCONFIG, so the config is in no process's
   # argv (ps), on the host or in the container. The listener removes the variable from its environment when it
@@ -814,8 +872,13 @@ slot_add() {
 
 case "${1:-}" in
   budget-check)
-    [[ $# == 1 ]] || die "usage: gha-slot budget-check"
-    check_toolchains_memory_budget
+    if [[ $# == 1 ]]; then
+      check_toolchains_memory_budget
+    elif [[ $# == 3 && "$2" == --memory-cap && -n "$3" ]]; then
+      check_toolchains_memory_budget 0 "$3"
+    else
+      die "usage: gha-slot budget-check [--memory-cap SIZE]"
+    fi
     ;;
   slot)
     case "${2:-}" in

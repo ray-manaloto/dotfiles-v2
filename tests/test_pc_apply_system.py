@@ -218,6 +218,12 @@ DIRTY_PLAN = {
     ]
 }
 RUNNER_PLAN = {"resources": [res("file", "/usr/local/sbin/gha-slot", "update")]}
+FIRST_ENABLE_PLAN = {
+    "resources": [
+        res("file", "/usr/local/sbin/gha-slot", "update"),
+        res("service", "gha-slot@toolchains", "update"),
+    ]
+}
 CLEAN_PLAN: dict = {"resources": []}
 
 
@@ -280,6 +286,8 @@ def run_apply(
     fail_files: bool = False,
     fail_restart: bool = False,
     list_units_rc: int = 0,
+    first_enable: bool = False,
+    unexpected_slot_start: bool = False,
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -314,7 +322,7 @@ def run_apply(
 "bootstrap --only linux-systemd-units --yes") touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
 *--dry-run*) echo "would write file /etc/smartd.conf";;
 *"--only files"*) {"echo failing >&2; exit 1" if fail_files else ":"}; echo "mise $*" >> "{calls}";;
-*"--only services"*) {'echo 200 > "' + str(tmp_path) + '/stamp"' if move_slots else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
+*"--only services"*) {'echo 200 > "' + str(tmp_path) + '/stamp"' if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
 *) echo "mise $*" >> "{calls}";;
 esac""",
     )
@@ -322,9 +330,10 @@ esac""",
         bindir,
         "systemctl",
         f"""case "$1" in
-is-active) case " {active} " in *" $3 "*) exit 0;; *) exit 3;; esac;;
-list-units) [ {list_units_rc} -eq 0 ] || exit {list_units_rc}; echo "gha-slot@glaze.service loaded active running x"; echo "gha-slot@dotfiles.service loaded active running x";;
-show) cat "{tmp_path}/stamp";;
+is-active) case "$3" in gha-slot@toolchains.service) [ -f "{tmp_path}/toolchains-active" ]; exit $?;; gha-slot@unexpected.service) [ -f "{tmp_path}/unexpected-active" ]; exit $?;; esac; case " {active} " in *" $3 "*) exit 0;; *) exit 3;; esac;;
+is-enabled) [[ "$3" == gha-slot@toolchains.service ]] && [ -f "{tmp_path}/toolchains-active" ]; exit $?;;
+list-units) [ {list_units_rc} -eq 0 ] || exit {list_units_rc}; echo "gha-slot@glaze.service loaded active running x"; echo "gha-slot@dotfiles.service loaded active running x"; echo "gha-slot@unused.service loaded inactive dead x"; if [ -f "{tmp_path}/toolchains-active" ]; then echo "gha-slot@toolchains.service loaded active running x"; elif [ {1 if first_enable else 0} -eq 1 ]; then echo "gha-slot@toolchains.service loaded inactive dead x"; fi; if [ -f "{tmp_path}/unexpected-active" ]; then echo "gha-slot@unexpected.service loaded active running x"; else echo "gha-slot@unexpected.service loaded inactive dead x"; fi;;
+show) case "$2" in gha-slot@toolchains.service) cat "{tmp_path}/toolchains-stamp" 2>/dev/null || echo 100;; gha-slot@unexpected.service) cat "{tmp_path}/unexpected-stamp" 2>/dev/null || echo 100;; gha-slot@unused.service) {"echo 200" if move_slots else "echo 100"};; *) cat "{tmp_path}/stamp";; esac;;
 reload-or-restart) echo "systemctl $*" >> "{calls}"; exit {1 if fail_restart else 0};;
 *) echo "systemctl $*" >> "{calls}";;
 esac""",
@@ -436,6 +445,31 @@ def test_runner_change_with_flag_and_idle_slots_applies_without_restarting_runne
 
 def test_a_moved_slot_timestamp_fails_the_apply(tmp_path: Path, host: Path) -> None:
     result, _ = run_apply(tmp_path, move_slots=True)
+    assert result.returncode == 7 and "ActiveEnterTimestamp" in result.stderr
+
+
+def test_first_enable_of_planned_runner_allows_its_activation_timestamp(
+    tmp_path: Path, host: Path
+) -> None:
+    result, _ = run_apply(
+        tmp_path,
+        allow="true",
+        plans=(FIRST_ENABLE_PLAN, CLEAN_PLAN),
+        first_enable=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_first_enable_does_not_mask_an_unplanned_slot_start(
+    tmp_path: Path, host: Path
+) -> None:
+    result, _ = run_apply(
+        tmp_path,
+        allow="true",
+        plans=(FIRST_ENABLE_PLAN, CLEAN_PLAN),
+        first_enable=True,
+        unexpected_slot_start=True,
+    )
     assert result.returncode == 7 and "ActiveEnterTimestamp" in result.stderr
 
 

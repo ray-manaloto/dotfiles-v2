@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -293,9 +294,13 @@ def test_once_posts_jit_config_to_org_endpoint_with_dedicated_group(
     expected_status: int,
 ) -> None:
     capture = tmp_path / "request.txt"
+    events = tmp_path / "cleanup-events.txt"
+    docker_args = tmp_path / "docker-args.txt"
     script = f"""\
 set -euo pipefail
 CAPTURE={json.dumps(str(capture))}
+EVENTS={json.dumps(str(events))}
+DOCKER_ARGS={json.dumps(str(docker_args))}
 OWNER=ray-manaloto REPO=toolchains SCOPE=org RUNNERS=/orgs/ray-manaloto/actions/runners
 SLOT=toolchains GROUP_ID=42 LABELS=self-hosted,linux,x64,toolchains-build-v1
 TOOLCHAINS_HOOK={json.dumps(str(ROOT / "unix/home/.config/mise/assets/pc/toolchains-admit.sh"))}
@@ -319,7 +324,7 @@ flock() {{ :; }}
 wait_for_runner() {{ :; }}
 mapfile() {{ local line; args=(); while IFS= read -r line; do args[${{#args[@]}}]=$line; done; }}
 job_args() {{ printf '%s\\n' run -d --name "$1"; }}
-docker() {{ case "$1" in run) printf 'cid-123\\n' ;; rm) [[ "$CLEANUP_FAILURE" == container ]] && return 1 || return 0 ;; inspect) printf 'unused\\n' ;; *) return 2 ;; esac; }}
+docker() {{ case "$1" in run) printf '%s\\n' "$@" > "$DOCKER_ARGS"; printf 'cid-123\\n' ;; rm) printf 'docker-rm\\n' >> "$EVENTS"; [[ "$CLEANUP_FAILURE" == container ]] && return 1 || return 0 ;; inspect) printf 'unused\\n' ;; *) return 2 ;; esac; }}
 curl() {{
   local method= url= body= previous=
   for arg do
@@ -329,9 +334,11 @@ curl() {{
     url=$arg
   done
   if [[ "$method" == POST ]]; then
+    printf 'post\\n' >> "$EVENTS"
     printf '%s\\n%s\\n%s\\n' "$method" "$url" "$body" > "$CAPTURE"
     printf '%s\\n' '{{"runner":{{"id":321}},"encoded_jit_config":"opaque"}}'
   else
+    printf 'delete\\n' >> "$EVENTS"
     [[ "$CLEANUP_FAILURE" == runner ]] && printf '500' || printf '204'
   fi
 }}
@@ -357,10 +364,35 @@ once toolchains manual
         == "https://api.example.test/orgs/ray-manaloto/actions/runners/generate-jitconfig"
     )
     body = json.loads(raw_body)
-    assert body["name"].startswith("pc-x86-toolchains-")
+    assert re.fullmatch(r"pc-x86-toolchains-\d{14}", body["name"])
     assert body["runner_group_id"] == 42
     assert body["labels"] == ["self-hosted", "linux", "x64", "toolchains-build-v1"]
     assert body["work_folder"] == "_work"
+    args = docker_args.read_text().splitlines()
+    assert args[args.index("--name") + 1] == body["name"]
+    round_labels = [
+        args[i + 1]
+        for i, arg in enumerate(args[:-1])
+        if arg == "--label" and args[i + 1].startswith("gha-slot.round=")
+    ]
+    assert len(round_labels) == 1
+    assert re.fullmatch(r"gha-slot.round=\d+-\d+-\d+", round_labels[0])
+    if cleanup_failure == "runner":
+        assert events.read_text().splitlines() == [
+            "post",
+            "docker-rm",
+            "delete",
+            "delete",
+        ]
+    elif cleanup_failure == "container":
+        assert events.read_text().splitlines() == [
+            "post",
+            "docker-rm",
+            "delete",
+            "docker-rm",
+        ]
+    else:
+        assert events.read_text().splitlines() == ["post", "docker-rm", "delete"]
 
 
 def test_once_and_run_dispatch_preserve_service_mode(

@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import TypedDict
 
@@ -21,11 +22,13 @@ class BudgetFixture(TypedDict):
     memory_max: str
     calls: str
     containers: str
+    systemctl: str
+    docker: str
 
 
 def _budget_function() -> str:
     source = LAUNCHER.read_text()
-    start = source.index("check_toolchains_memory_budget() {")
+    start = source.index("memory_bytes() {")
     end = source.index("\n}\n\nonce()", start) + 2
     return source[start:end]
 
@@ -64,7 +67,7 @@ def budget_runner(tmp_path: Path) -> tuple[str, BudgetFixture]:
         "#!/bin/bash\n"
         'if [[ "$1" == ps ]]; then awk -F "\\t" "NF { print \\$1 }" "$CONTAINER_DATA"; exit 0; fi\n'
         'if [[ "$1" == inspect && "$2" == --format ]]; then\n'
-        '  awk -F "\\t" -v id="$4" \'$1 == id { printf "%s|%s|%s|%s\\n", $2, $3, $4, $5; found=1 } END { exit !found }\' "$CONTAINER_DATA"; exit $?\n'
+        '  awk -F "\\t" -v id="$4" \'$1 == id { printf "%s|%s|%s|%s|%s|%s\\n", $2, $3, $4, $5, $6, $7; found=1 } END { exit !found }\' "$CONTAINER_DATA"; exit $?\n'
         "fi\n"
         "exit 9\n"
     )
@@ -83,32 +86,48 @@ def budget_runner(tmp_path: Path) -> tuple[str, BudgetFixture]:
         # Linux uses Bash 4 associative arrays. Translate those few lookups to
         # indexed arrays in the extracted copy so policy runs on macOS Bash 3.2.
         .replace(
-            "local -A reservations=() live_allocations=()",
-            "local -a reservations=() live_allocations=()",
+            "local -A reservations=() live_round_allocations=() live_manual_allocations=()",
+            "local -a reservations=() live_round_allocations=() live_manual_allocations=()",
         )
         .replace(
             "local -a configured_slots=()\n",
             'local -a configured_slots=()\n  local index\n  slot_index() { local target=$1 i; for ((i=0; i<${#configured_slots[@]}; i++)); do [[ ${configured_slots[$i]} == "$target" ]] && { printf "%s" "$i"; return 0; }; done; return 1; }\n',
         )
         .replace(
-            'live_allocations["$slot"]=0',
-            "live_allocations[${#configured_slots[@]}-1]=0",
+            'live_round_allocations["$slot"]=0',
+            "live_round_allocations[${#configured_slots[@]}-1]=0",
+        )
+        .replace(
+            'live_manual_allocations["$slot"]=0',
+            "live_manual_allocations[${#configured_slots[@]}-1]=0",
         )
         .replace(
             '[[ "$reserve" == 1 ]] && reservations["$slot"]=$bytes',
             'if [[ "$reserve" == 1 ]]; then index=$(slot_index "$slot"); reservations[$index]=$bytes; fi',
         )
         .replace(
-            '(( allocation <= 9223372036854775807 - live_allocations["$matched_slot"] )) ||',
-            'index=$(slot_index "$matched_slot") || die "cannot map live container to configured slot"\n      (( allocation <= 9223372036854775807 - live_allocations[$index] )) ||',
+            '(( allocation <= 9223372036854775807 - live_round_allocations["$matched_slot"] )) ||',
+            'index=$(slot_index "$matched_slot") || die "cannot map live container to configured slot"\n        (( allocation <= 9223372036854775807 - live_round_allocations[$index] )) ||',
         )
         .replace(
-            'live_allocations["$matched_slot"]=$((live_allocations["$matched_slot"] + allocation))',
-            "live_allocations[$index]=$((live_allocations[$index] + allocation))",
+            'live_round_allocations["$matched_slot"]=$((live_round_allocations["$matched_slot"] + allocation))',
+            "live_round_allocations[$index]=$((live_round_allocations[$index] + allocation))",
         )
         .replace(
-            'reserve=${reservations["$slot"]:-0}\n    bytes=${live_allocations["$slot"]:-0}',
-            'index=$(slot_index "$slot")\n    reserve=${reservations[$index]:-0}\n    bytes=${live_allocations[$index]:-0}',
+            '(( allocation <= 9223372036854775807 - live_manual_allocations["$matched_slot"] )) ||',
+            'index=$(slot_index "$matched_slot") || die "cannot map manual container to configured slot"\n        (( allocation <= 9223372036854775807 - live_manual_allocations[$index] )) ||',
+        )
+        .replace(
+            'live_manual_allocations["$matched_slot"]=$((live_manual_allocations["$matched_slot"] + allocation))',
+            "live_manual_allocations[$index]=$((live_manual_allocations[$index] + allocation))",
+        )
+        .replace(
+            'reserve=${reservations["$slot"]:-0}\n    bytes=${live_round_allocations["$slot"]:-0}',
+            'index=$(slot_index "$slot")\n    reserve=${reservations[$index]:-0}\n    bytes=${live_round_allocations[$index]:-0}',
+        )
+        .replace(
+            'bytes=${live_manual_allocations["$slot"]:-0}',
+            "bytes=${live_manual_allocations[$index]:-0}",
         )
     )
     script = f"""\
@@ -116,7 +135,7 @@ set -euo pipefail
 CONF={json.dumps(str(config))}
 die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
 {function}
-check_toolchains_memory_budget "${{REQUIRE_CANDIDATE:-0}}"
+check_toolchains_memory_budget "${{REQUIRE_CANDIDATE:-0}}" "${{PLANNED_MEMORY_CAP:-}}"
 """
     env = {
         key: os.environ[key] for key in ("PATH", "HOME", "USER") if key in os.environ
@@ -138,6 +157,8 @@ check_toolchains_memory_budget "${{REQUIRE_CANDIDATE:-0}}"
         "memory_max": str(memory_max),
         "calls": str(calls),
         "containers": str(containers),
+        "systemctl": str(systemctl),
+        "docker": str(docker),
     }
 
 
@@ -152,15 +173,16 @@ def run_budget(
     limit_gib: int = 32,
     require_candidate: bool = False,
     slice_active: bool = True,
-    containers: tuple[tuple[str, str, str, int, bool], ...] = (),
+    containers: tuple[tuple[str, str, str, int, bool, str, str], ...] = (),
+    memory_cap: str = "",
 ) -> subprocess.CompletedProcess[str]:
     bash, paths = budget_runner
     Path(paths["config"]).write_text(json.dumps({"defaults": {}, "slots": slots}))
     Path(paths["memory_max"]).write_text(str(limit_gib * 1024**3))
     Path(paths["containers"]).write_text(
         "".join(
-            f"{cid}\t{name}\t{parent}\t{allocation}\t{str(running).lower()}\n"
-            for cid, name, parent, allocation, running in containers
+            f"{cid}\t{name}\t{parent}\t{allocation}\t{str(running).lower()}\t{service_slot}\t{round_id}\n"
+            for cid, name, parent, allocation, running, service_slot, round_id in containers
         )
     )
     env = {
@@ -174,6 +196,7 @@ def run_budget(
             f"gha-slot@{slot}.service" for slot in unknown_enabled
         ),
         "REQUIRE_CANDIDATE": str(int(require_candidate)),
+        "PLANNED_MEMORY_CAP": memory_cap,
         "SLICE_ACTIVE": str(slice_active).lower(),
         "SYSTEMD_MEMORY_MAX": str(limit_gib * 1024**3),
     }
@@ -343,11 +366,77 @@ def test_cold_slice_doctor_projection_uses_configured_cap_without_starting_it(
     assert not any("start " in call for call in calls)
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="exercise the installed Linux launcher"
+)
+def test_planned_memory_cap_projects_current_fleet_before_slice_deployment(
+    tmp_path: Path,
+    budget_runner: tuple[str, BudgetFixture],
+) -> None:
+    bash, paths = budget_runner
+    Path(paths["config"]).write_text(
+        json.dumps({"defaults": {}, "slots": {"legacy": {"memory": "24g"}}})
+    )
+    launcher = tmp_path / "gha-slot"
+    launcher.write_text(
+        LAUNCHER.read_text().replace("/usr/bin/systemctl", paths["systemctl"])
+    )
+    result = subprocess.run(
+        [bash, str(launcher), "budget-check", "--memory-cap", "32g"],
+        env={
+            **paths["env"],
+            "GHA_RUNNER_CONFIG": paths["config"],
+            "PATH": f"{Path(paths['docker']).parent}:{paths['env']['PATH']}",
+            "ACTIVE_UNITS": "gha-slot@legacy.service",
+            "SLICE_ACTIVE": "false",
+            "SYSTEMD_MEMORY_MAX": str(64 * 1024**3),
+        },
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "fit planned MemoryMax 32g" in result.stdout
+    calls = Path(paths["calls"]).read_text().splitlines()
+    assert not any("ghajobs.slice" in call for call in calls)
+    assert not any("start " in call for call in calls)
+
+
+def test_planned_memory_cap_includes_candidate_after_slot_provisioning(
+    budget_runner: tuple[str, BudgetFixture],
+) -> None:
+    result = run_budget(
+        budget_runner,
+        slots={"legacy": {"memory": "25g"}, "toolchains": {"memory": "8g"}},
+        active=("legacy",),
+        slice_active=False,
+        limit_gib=64,
+        memory_cap="32g",
+    )
+    assert result.returncode != 0
+    assert "exceed ghajobs.slice memory.max" in result.stderr
+    calls = Path(budget_runner[1]["calls"]).read_text().splitlines()
+    assert not any("ghajobs.slice" in call for call in calls)
+
+
+@pytest.mark.parametrize("memory_cap", ["max", "0", "9223372036854775808"])
+def test_planned_memory_cap_rejects_unlimited_zero_or_overflow(
+    budget_runner: tuple[str, BudgetFixture], memory_cap: str
+) -> None:
+    result = run_budget(
+        budget_runner,
+        slots={"toolchains": {"memory": "8g"}},
+        memory_cap=memory_cap,
+    )
+    assert result.returncode != 0
+    assert "runner memory budget is not finite or representable" in result.stderr
+
+
 @pytest.mark.parametrize(
     ("reservations", "containers", "fits"),
     [
         (
-            {"active": {"memory": "24g"}, "toolchains": {"memory": "8g"}},
+            {"active": {"memory": "16g"}, "toolchains": {"memory": "8g"}},
             (
                 (
                     "managed",
@@ -355,13 +444,23 @@ def test_cold_slice_doctor_projection_uses_configured_cap_without_starting_it(
                     "ghajobs.slice",
                     16 * 1024**3,
                     True,
+                    "active",
+                    "service-round",
                 ),
-                ("manual", "pc-x86-active-exec-1", "ghajobs.slice", 8 * 1024**3, True),
+                (
+                    "manual",
+                    "pc-x86-active-exec-1",
+                    "ghajobs.slice",
+                    8 * 1024**3,
+                    True,
+                    "",
+                    "",
+                ),
             ),
             True,
         ),
         (
-            {"active": {"memory": "24g"}, "toolchains": {"memory": "8g"}},
+            {"active": {"memory": "16g"}, "toolchains": {"memory": "8g"}},
             (
                 (
                     "managed",
@@ -369,8 +468,63 @@ def test_cold_slice_doctor_projection_uses_configured_cap_without_starting_it(
                     "ghajobs.slice",
                     16 * 1024**3,
                     True,
+                    "active",
+                    "service-round",
                 ),
-                ("manual", "pc-x86-active-exec-1", "ghajobs.slice", 12 * 1024**3, True),
+                (
+                    "manual",
+                    "pc-x86-active-exec-1",
+                    "ghajobs.slice",
+                    12 * 1024**3,
+                    True,
+                    "",
+                    "",
+                ),
+            ),
+            False,
+        ),
+        (
+            {"active": {"memory": "16g"}, "toolchains": {"memory": "8g"}},
+            (
+                (
+                    "manual",
+                    "pc-x86-active-exec-1",
+                    "ghajobs.slice",
+                    16 * 1024**3,
+                    True,
+                    "",
+                    "",
+                ),
+            ),
+            False,
+        ),
+        (
+            {"toolchains": {"memory": "8g"}},
+            (
+                (
+                    "candidate",
+                    "pc-x86-toolchains-qualification-1",
+                    "ghajobs.slice",
+                    8 * 1024**3,
+                    True,
+                    "",
+                    "qualification-round",
+                ),
+            ),
+            True,
+        ),
+        (
+            {"active": {"memory": "16g"}, "toolchains": {"memory": "8g"}},
+            (
+                (
+                    "legacy-service",
+                    "pc-x86-active-20261203120000",
+                    "ghajobs.slice",
+                    16 * 1024**3,
+                    True,
+                    "",
+                    "old-round-label",
+                ),
             ),
             False,
         ),
@@ -383,6 +537,8 @@ def test_cold_slice_doctor_projection_uses_configured_cap_without_starting_it(
                     "ghajobs.slice",
                     8 * 1024**3,
                     True,
+                    "",
+                    "",
                 ),
                 (
                     "manual-b",
@@ -390,24 +546,39 @@ def test_cold_slice_doctor_projection_uses_configured_cap_without_starting_it(
                     "ghajobs.slice",
                     8 * 1024**3,
                     True,
+                    "",
+                    "",
                 ),
             ),
             True,
         ),
         (
             {"active": {"memory": "16g"}, "toolchains": {"memory": "8g"}},
-            (("other", "untracked-container", "ghajobs.slice", 8 * 1024**3, True),),
+            (
+                (
+                    "other",
+                    "untracked-container",
+                    "ghajobs.slice",
+                    8 * 1024**3,
+                    True,
+                    "",
+                    "",
+                ),
+            ),
             True,
         ),
         (
             {"active": {"memory": "24g"}, "toolchains": {"memory": "8g"}},
-            (("other", "untracked-container", "ghajobs.slice", 1, True),),
+            (("other", "untracked-container", "ghajobs.slice", 1, True, "", ""),),
             False,
         ),
     ],
     ids=[
         "service-plus-manual-no-double-count",
         "service-plus-manual-over",
+        "manual-container-adds-to-idle-service-reservation",
+        "one-shot-candidate-uses-exclusive-reservation",
+        "pre-upgrade-unmarked-service-round-is-conservative-extra",
         "disabled-manual-consumers",
         "unattributed-consumer-fit",
         "unattributed-consumer-over",
@@ -416,7 +587,7 @@ def test_cold_slice_doctor_projection_uses_configured_cap_without_starting_it(
 def test_budget_accounts_live_slice_containers_without_double_counting(
     budget_runner: tuple[str, BudgetFixture],
     reservations: dict[str, dict[str, str]],
-    containers: tuple[tuple[str, str, str, int, bool], ...],
+    containers: tuple[tuple[str, str, str, int, bool, str, str], ...],
     fits: bool,
 ) -> None:
     result = run_budget(
@@ -426,6 +597,33 @@ def test_budget_accounts_live_slice_containers_without_double_counting(
         containers=containers,
     )
     assert (result.returncode == 0) is fits, result.stderr
+
+
+def test_volume_ownership_helpers_have_finite_slice_limits() -> None:
+    source = LAUNCHER.read_text()
+    helper_start = source.index("volume_helper_limits() {")
+    helper_end = source.index("\n}\n", helper_start) + 2
+    helper = source[helper_start:helper_end]
+    assert "--memory 512m --memory-swap 512m" in helper
+    assert "--pids-limit 64" in helper
+
+    start = source.index("ensure_volumes() {")
+    end = source.index("\n}\n\nwipe()", start) + 2
+    ensure_volumes = source[start:end]
+    assert ensure_volumes.count('"${helper_limits[@]}"') == 2
+    assert "--cgroup-parent ghajobs.slice" in ensure_volumes
+
+
+def test_service_rounds_have_explicit_provenance_after_cgroup_guard() -> None:
+    source = LAUNCHER.read_text()
+    start = source.index("once() {")
+    end = source.index("\n}\n\ntest_run()", start) + 2
+    once = source[start:end]
+    guard = once.index('[[ $(</proc/self/cgroup) == */"gha-slot@$SLOT.service" ]]')
+    marker = once.index('args+=(--label "gha-slot.service-slot=$SLOT")')
+    assert guard < marker
+    assert 'if [[ "$managed_service_round" == 1 ]]; then' in once
+    assert 'elif [[ "$REPO" == toolchains ]]; then' in once
 
 
 @pytest.mark.parametrize(

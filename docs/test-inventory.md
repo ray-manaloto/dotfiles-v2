@@ -99,18 +99,25 @@ Modules added after the timing run (2026-11-27, not in the totals above):
 
 The timing table above is a historical snapshot. A current focused collection
 of the five runner-related modules below used
-`./.venv/bin/python -B -m pytest --collect-only -q -o addopts=''` on the
-current worktree. It collected 142 tests; these counts are not part of the
+`./.venv/bin/pytest --collect-only -q -o addopts='' tests/test_pc_host.py
+tests/test_pc_runner_fence.py tests/test_pc_runner_admission.py
+tests/test_pc_runner_budget.py tests/test_toolchains_runner_policy.py` on the
+current worktree. It collected 157 tests; these counts are not part of the
 historical 609-test timing total.
 
 | Module | Current tests | Coverage |
 | --- | ---: | --- |
 | `tests/test_pc_host.py` | 67 | PC task usage, dry-run and qualification CLI behavior; guarded `qualify-once` remote execution, lock refusals and sudo failure propagation; PC configuration, CDI doctor retries, runner memory-budget reporting, and disk-health configuration, SMART, Scrutiny and watcher behavior. |
-| `tests/test_pc_runner_fence.py` | 9 | Launcher network preflight: exact bridge settings, the six required forwarding drops before the terminal return, duplicate/missing and late-rule rejection, mangle and host-input drops, and qualification-order help text. |
+| `tests/test_pc_runner_fence.py` | 14 | Launcher network preflight: exact bridge settings, the six required forwarding drops before the terminal return, duplicate/missing and late-rule rejection, mangle and host-input drops, and qualification-order help text. Extracted `once()` fixture fails each registration-time service/IPv4/IPv6 fence prerequisite without posting JIT, and verifies both ordered fence passes precede POST. |
 | `tests/test_pc_runner_admission.py` | 20 | Workflow/repository/ref identity admission and refusal cases; atomic admission-marker races with idle retirement; timeout arbitration, marker probe failures, and container failure handling. |
-| `tests/test_pc_runner_budget.py` | 25 | Fixture-backed cgroup memory projections for active/enabled slots and the toolchains candidate; required-candidate checks, cold-slice read-only behavior, live-container accounting without double counting, and fail-closed handling of malformed limits or unknown service state. |
-| `tests/test_toolchains_runner_policy.py` | 21 | Dedicated runner-group policy, exact repository selection and empty-runner requirement; mock JIT POST request body and organization endpoint, cleanup failures, dispatch service-mode preservation, dry-run output, and persisted group ID. The JIT request is captured by a fixture; the GitHub endpoint is not called. |
-| **Focused total** | **142** | |
+| `tests/test_pc_runner_budget.py` | 35 | Fixture-backed cgroup memory projections for active/enabled slots and the toolchains candidate; planned MemoryMax checks before and after candidate provisioning; separate managed-round and manual-container allocations, including candidate and legacy-round attribution; cold-slice read-only behavior, finite helper limits, service-round provenance labels, and fail-closed malformed limits or unknown service state. |
+| `tests/test_toolchains_runner_policy.py` | 21 | Dedicated runner-group policy, exact repository selection and empty-runner requirement; mock JIT POST request body and organization endpoint, generated runner identity and round label, cleanup call ordering/counts at partial-failure boundaries, dispatch service-mode preservation, dry-run output, and persisted group ID. The JIT request is captured by a fixture; the GitHub endpoint is not called. |
+| **Focused total** | **157** | |
+
+Related host-apply coverage outside this focused runner collection:
+`tests/test_pc_apply_system.py` collects 68 tests, including the planned first
+runner enable's activation-timestamp allowance and refusal of an unexpected
+slot start.
 
 ## Per-test detail (migrate and done)
 

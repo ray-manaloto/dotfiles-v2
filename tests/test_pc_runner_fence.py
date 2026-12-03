@@ -28,6 +28,31 @@ def _netguard() -> str:
     return source[start:end]
 
 
+def _launcher_function(start_marker: str, end_marker: str) -> str:
+    source = LAUNCHER.read_text()
+    start = source.index(start_marker)
+    end = source.index(end_marker, start) + 2
+    return source[start:end]
+
+
+def _service_fence() -> str:
+    function = _launcher_function("check_service_fence() {", "\n}\n\nensure_volumes()")
+    for executable in ("/usr/bin/systemctl", "/usr/bin/iptables", "/usr/bin/ip6tables"):
+        if executable not in function:
+            pytest.fail(
+                f"launcher fence path changed; refusing unmocked execution: {executable}"
+            )
+    return (
+        function.replace("/usr/bin/systemctl", "systemctl")
+        .replace("/usr/bin/iptables", "iptables")
+        .replace("/usr/bin/ip6tables", "ip6tables")
+    )
+
+
+def _once() -> str:
+    return _launcher_function("once() {", "\n}\n\ntest_run()")
+
+
 def _network(
     *,
     bridge: str = "br-gha",
@@ -162,3 +187,114 @@ def test_launcher_help_describes_toolchains_qualification_order() -> None:
         in source
     )
     assert "mise run pc:qualify-once toolchains" in source
+
+
+def _run_registration(
+    tmp_path: Path, failure: str
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    bash = shutil.which("bash")
+    jq = shutil.which("jq")
+    if bash is None or jq is None:
+        pytest.skip("Bash and jq are required to exercise launcher registration")
+    hook = tmp_path / "toolchains-admit.sh"
+    hook.write_text("fixture")
+    events = tmp_path / "events.txt"
+    script = f"""\
+set -euo pipefail
+FAILURE={json.dumps(failure)}
+EVENTS={json.dumps(str(events))}
+OWNER=ray-manaloto REPO=toolchains SCOPE=org RUNNERS=/orgs/ray-manaloto/actions/runners
+SLOT=toolchains GROUP_ID=42 LABELS=self-hosted,linux,x64,toolchains-build-v1
+TOOLCHAINS_HOOK={json.dumps(str(hook))}
+TOKEN=fixture IMAGE=fixture SEED=true MAXMIN=25
+exec 7<>/dev/null
+die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
+record() {{ printf '%s\\n' "$*" >> "$EVENTS"; }}
+systemctl() {{ record systemctl; [[ "$FAILURE" != service ]]; }}
+iptables() {{
+  case "$*" in
+    '-t mangle -C INPUT -i br-gha -m conntrack --ctstate NEW -j DROP')
+      record ipv4-input; [[ "$FAILURE" != ipv4-input ]] ;;
+    '-t mangle -C FORWARD -i br-gha -o tailscale0 -j DROP')
+      record ipv4-tailnet; [[ "$FAILURE" != ipv4-tailnet ]] ;;
+    *) return 2 ;;
+  esac
+}}
+ip6tables() {{ record ipv6-input; [[ "$FAILURE" != ipv6-input ]]; }}
+load_slot() {{ SLOT=$1; }}
+slot_runtime_lock() {{ :; }}
+qualification_lock() {{ :; }}
+require_toolchains_service_disabled() {{ :; }}
+check_toolchains_memory_budget() {{ :; }}
+maybe_wipe() {{ :; }}
+ensure_volumes() {{ :; }}
+check_toolchains_group() {{ :; }}
+app_token() {{ printf fixture-token; }}
+cfg() {{ printf 'https://api.example.test'; }}
+stat() {{ printf '0:555'; }}
+flock() {{ :; }}
+mapfile() {{ args=(run -d --name runner); }}
+job_args() {{ printf '%s\\n' run -d --name "$1"; }}
+docker() {{ case "$1" in run) printf 'cid-123\\n' ;; rm) : ;; *) return 2 ;; esac; }}
+wait_for_runner() {{ :; }}
+curl() {{ printf 204; }}
+api() {{
+  if [[ "$1" == POST ]]; then
+    record POST
+    printf '%s\\n' '{{"runner":{{"id":321}},"encoded_jit_config":"opaque"}}'
+  else
+    return 2
+  fi
+}}
+{_service_fence()}
+{_once()}
+once toolchains manual
+"""
+    result = subprocess.run(
+        [bash, "-c", script],
+        env={**os.environ, "PATH": f"{Path(jq).parent}:{os.environ.get('PATH', '')}"},
+        check=False,
+        text=True,
+        capture_output=True,
+        cwd=tmp_path,
+    )
+    return result, events
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_checks"),
+    [
+        ("service", ["systemctl"]),
+        ("ipv4-input", ["systemctl", "ipv4-input"]),
+        ("ipv4-tailnet", ["systemctl", "ipv4-input", "ipv4-tailnet"]),
+        (
+            "ipv6-input",
+            ["systemctl", "ipv4-input", "ipv4-tailnet", "ipv6-input"],
+        ),
+    ],
+)
+def test_once_fence_prerequisite_failures_prevent_jit_post(
+    tmp_path: Path, failure: str, expected_checks: list[str]
+) -> None:
+    result, events = _run_registration(tmp_path, failure)
+
+    assert result.returncode != 0
+    calls = events.read_text().splitlines()
+    assert "POST" not in calls
+    assert calls == expected_checks
+
+
+def test_once_checks_all_service_fences_before_jit_post(tmp_path: Path) -> None:
+    result, events = _run_registration(tmp_path, "none")
+
+    assert result.returncode == 0, result.stderr
+    calls = events.read_text().splitlines()
+    prerequisites = [
+        "systemctl",
+        "ipv4-input",
+        "ipv4-tailnet",
+        "ipv6-input",
+    ]
+    assert calls[:4] == prerequisites
+    assert calls[4:8] == prerequisites
+    assert calls[8] == "POST"

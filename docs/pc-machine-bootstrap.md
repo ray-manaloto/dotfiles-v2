@@ -120,20 +120,32 @@ Owner rollout sequence:
    Before the first JIT registration, require the runner endpoint to report
    `total_count: 0`. If it contains any runner, reconcile and remove every
    existing member before qualification; do not allow an unqualified member
-   to share this group. Recheck that the group is empty after each one-shot
-   runner is removed and immediately before production routing.
+   to share this group. Require the group to be empty immediately before each
+   JIT registration and after each one-shot runner is removed. Before
+   production routing, require the verified persistent service runner to be
+   its sole member, online and idle.
    The launcher repeats these checks against GitHub immediately before JIT
    registration. The GitHub App needs organization runner registration and
    read access to both group-policy endpoints. Keep its credentials in the
    host-side App configuration and out of the job container.
 
-3. During a pc runner maintenance window, sync and apply the reviewed launcher
-   and firewall declarations only through the guarded path. First preview,
-   then apply when the preview is expected:
+3. During a pc runner maintenance window, sync the reviewed launcher and
+   firewall declarations. Before applying the new slice limit, project the
+   existing active and enabled runner slots plus live container allocations
+   against the intended 32 GiB cap using the synced candidate launcher:
 
    ```sh
    mise run pc:sync
-   mise run pc:apply-system
+   ssh pc 'sudo -n bash "$HOME/dev/dotfiles-v2/unix/home/.config/mise/assets/pc/gha-slot" budget-check --memory-cap 32g'
+   ```
+
+   This read-only preflight does not start the slice or change service state.
+   Stop rollout if legacy reservations and live allocations exceed 32 GiB;
+   resolve that capacity before installing the cap. Then preview and apply the
+   reviewed runner-affecting changes through the guarded path:
+
+   ```sh
+   mise run pc:apply-system --allow-runner-change
    mise run pc:apply-system --apply --allow-runner-change
    ```
 
@@ -141,26 +153,12 @@ Owner rollout sequence:
    `main`, contained in `origin/main`, and the runner slots to be idle. It
    stops active slots for the apply and restores the slots it stopped. On pc,
    `ghajobs.slice` limits all slot containers together to 12 logical CPUs,
-   32 GiB RAM and zero swap. Run `mise run pc:doctor` and retain the
-   `runner-memory-budget` result before qualification and again before
-   enabling: its projection includes the stopped `toolchains` slot as well as
-   other active or enabled slots. The launcher also exposes a fail-closed
-   preflight that checks the configured or live slice budget before requesting
-   a JIT token. `budget-check` is read-only: when the slice is active it reads
-   the live cgroup memory limit; when the slice is cold it projects the
-   systemd `MemoryMax` setting. It does not start the slice:
-
-   ```sh
-   sudo systemctl is-active ghajobs.slice
-   sudo -n /usr/local/sbin/gha-slot budget-check
-   ```
-
-   Manual qualification also requires `gha-slot@toolchains.service` to be
-   disabled and inactive. The one-shot path activates `ghajobs.slice` before
-   creating job containers, verifies live CPU, memory, and swap limits, then
-   rechecks the budget against live `memory.max` before requesting JIT
-   registration. Qualification stops if the live limits do not match the
-   reviewed budget.
+   32 GiB RAM and zero swap. The installed `budget-check` reads the live cgroup
+   limit when the slice is active and the systemd `MemoryMax` when it is cold;
+   it does not start the slice. Run `mise run pc:doctor` and retain the
+   `runner-memory-budget` result after applying the cap, before qualification,
+   and again before enabling. Its projection includes the stopped `toolchains`
+   slot as well as other active or enabled slots.
 
 4. Add the disabled slot with the verified group ID. Run as the pc operator;
    the command contacts GitHub to reject a wrong group before atomically
@@ -176,10 +174,40 @@ Owner rollout sequence:
    sudo systemctl is-active gha-slot@toolchains.service
    ```
 
-   The last two commands must report disabled and inactive. Do not register a
-   runner until the exact group and workflow policy, `pc:doctor` budget,
+   The last two commands must report disabled and inactive. Recheck the full
+   projected budget with the candidate slot included before qualification:
+
+   ```sh
+   ssh pc 'sudo -n bash "$HOME/dev/dotfiles-v2/unix/home/.config/mise/assets/pc/gha-slot" budget-check --memory-cap 32g'
+   ```
+
+   Stop if the candidate reservation plus legacy reservations and live
+   allocations exceed the 32 GiB cap. The installed launcher preflight also
+   checks the configured or live slice budget before requesting a JIT token.
+   Manual qualification requires `gha-slot@toolchains.service` to be disabled
+   and inactive. The one-shot path activates `ghajobs.slice` before creating
+   job containers, verifies live CPU, memory, and swap limits, then rechecks
+   the budget against live `memory.max` before requesting JIT registration.
+   Qualification stops if the live limits do not match the reviewed budget.
+   Do not register a runner until the exact group and workflow policy, budget,
    `toolchains-admit.sh` installation, and network/cgroup checks are all in
    place.
+
+   Warm the trusted tool cache after provisioning and before qualification:
+
+   ```sh
+   sudo /usr/local/sbin/gha-slot warm toolchains
+   ```
+
+   Cache volumes older than `cache_max_age_days` (default 7) are removed
+   between rounds. If the cache has expired, wipe the old volumes and warm the
+   replacement before qualification; warming an expired volume alone does not
+   reset its age marker:
+
+   ```sh
+   sudo /usr/local/sbin/gha-slot wipe toolchains
+   sudo /usr/local/sbin/gha-slot warm toolchains
+   ```
 
 5. Before registration, verify the group runner inventory is empty. Keep the
    persistent service stopped and disabled. In one terminal start the
@@ -253,6 +281,7 @@ Owner rollout sequence:
      | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
    gh run cancel "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains
    gh run view "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,status,conclusion
+   # Repeat the run view until completed/cancelled before dispatching the control.
    gh workflow run build.yml --repo ray-manaloto/toolchains --ref main \
      -f qualify_pc_runner=true
    gh run list --repo ray-manaloto/toolchains --workflow build.yml \
@@ -269,8 +298,15 @@ Owner rollout sequence:
    SHA; do not use an unqualified latest run. Capture the negative build job
    ID and verify it requested the same group and label as the positive job,
    is pending for a runner rather than skipped, and leaves the exact runner
-   online with `busy: false`. Cancel that exact negative run, then dispatch
-   the positive main-branch control on the same one-shot runner. Require its
+   online with `busy: false`. Record any GitHub policy or eligibility message
+   shown for that job. A generic pending status and an idle runner do not prove
+   that the workflow-group policy withheld assignment; if GitHub exposes no
+   policy-specific evidence, record scheduler enforcement as `UNVERIFIED` and
+   keep production routing disabled. Cancel that exact negative run and poll
+   its run status until it is terminal with `status=completed` and
+   `conclusion=cancelled`; do not dispatch the control while it is cancelling
+   or otherwise active. Then dispatch the positive main-branch control on the
+   same one-shot runner. Require its
    exact job to succeed on that runner and verify the group inventory is empty
    after cleanup. If the negative job is skipped, redirected, or does not
    request the same selector, mark the canary `UNVERIFIED` and keep routing
@@ -290,9 +326,13 @@ Owner rollout sequence:
    merge the separate workflow change routing ordinary builds to this group
    and label. Keep ordinary builds hosted if any readiness check fails.
 
-8. To roll back, first remove the dedicated label from workflow routing and
-   wait for any active job to finish. If a job cannot finish, cancel that exact
-   run and verify it is no longer active. Record the target unit state and
+8. To roll back, first restore the full previously reviewed hosted `runs-on`
+   selector in every build routing path, removing both the dedicated runner
+   group and label selectors. Verify ordinary and qualification dispatches
+   target hosted runners, then wait for any active dedicated-runner job to
+   finish. If a job cannot finish, cancel that exact run and verify it is no
+   longer active. Removing only the label leaves the group selector able to
+   target the dedicated group. Record the target unit state and
    runner-group membership. Then stop the target unit explicitly, including
    when it is disabled: `pc:apply-system` restores every slot that was active
    when its drain began, so an active target would otherwise be restarted even
@@ -304,7 +344,7 @@ Owner rollout sequence:
    ```sh
    sudo systemctl stop gha-slot@toolchains.service
    mise run pc:sync
-   mise run pc:apply-system
+   mise run pc:apply-system --allow-runner-change
    mise run pc:apply-system --apply --allow-runner-change
    sudo systemctl is-active gha-slot@toolchains.service
    sudo systemctl is-enabled gha-slot@toolchains.service
@@ -319,9 +359,13 @@ Owner rollout sequence:
 
 The `pc:qualify-once` task shares the maintenance lock used by `pc:sync` and
 `pc:apply-system`. Do not run direct registration commands during maintenance.
-To update the workflow or admission policy, stop routing, publish and review
-the new workflow revision, install its reviewed launcher and hook through the
-guarded apply, then repeat the owner qualification before enabling routing.
+To rotate the workflow or admission policy, restore hosted routing and verify
+no build path selects the dedicated group, wait for active jobs to finish,
+then explicitly stop and disable the persistent service before manual
+qualification. Publish and review the new workflow revision, install its
+reviewed launcher and hook through the guarded apply, repeat the owner
+qualification and both scheduler canaries, then re-enable routing only after
+the owner accepts the results.
 
 Image Build remains hosted. The runner slot has no Docker socket, and its
 network fence blocks access to host daemons. Any disposable BuildKit backend
