@@ -218,6 +218,22 @@ def test_persistent_mounts_ignore_kernel_fs_binds_only() -> None:
             {"Type": "bind", "Source": "/etc", "Destination": "/host-etc", "RW": True},
         ]
     )
+    for extra in (
+        {
+            "Type": "bind",
+            "Source": "/sys/class",
+            "Destination": "/sys/class",
+            "RW": True,
+        },
+        {
+            "Type": "bind",
+            "Source": "/sys/kernel",
+            "Destination": "/sys/kernel",
+            "RW": True,
+        },
+        {"Type": "bind", "Source": "/tmp", "Destination": "/sys/fs/bpf", "RW": True},
+    ):
+        assert not check([*base, extra]), extra
 
 
 def _probe(tmp_path: Path, ids: str, tools: dict[str, str]) -> list[dict[str, str]]:
@@ -295,7 +311,7 @@ def test_r8_failure_reports_the_seccomp_mode(tmp_path: Path) -> None:
             [
                 ("/dotfiles-v2", "true"),
                 ("/proj-cpp-core", "true"),
-                ("/proj-cpp-core-candidate-abc", "true"),
+                ("/proj-cpp-core-candidate-aB3dE9", "true"),
                 ("/dotfiles-v2-cpp-cert-pc-12-34", "true"),
                 ("/pc-hub-board", "false"),
             ],

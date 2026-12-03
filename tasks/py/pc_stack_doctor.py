@@ -277,7 +277,8 @@ def rr_zen() -> str:
 # D46: development guests (container:up, project guests and their candidates,
 # cpp:cert throwaways) run --privileged by design; every other container must not.
 DEV_GUEST_NAME = re.compile(
-    r"/(?:dotfiles-v2|dotfiles-v2-cpp-cert-[A-Za-z0-9_.-]+|proj-[a-z0-9][a-z0-9-]*)"
+    r"/(?:dotfiles-v2|dotfiles-v2-cpp-cert-[A-Za-z0-9_.-]+"
+    r"|proj-[a-z0-9][a-z0-9-]*(?:-candidate-[A-Za-z0-9]+)?)"
 )
 
 
