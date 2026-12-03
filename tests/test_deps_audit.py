@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -130,6 +131,9 @@ def test_deps_audit_reports_malformed_shared_fragment_as_hk_preset_error(
         encoding="utf-8",
     )
 
+    with pytest.raises(tomllib.TOMLDecodeError, match=r"broken\.toml.*Expected"):
+        auditor.global_config(mise_dir)
+
     response = audit_dependencies(
         tmp_path,
         offline=True,
@@ -144,7 +148,9 @@ def test_deps_audit_reports_malformed_shared_fragment_as_hk_preset_error(
     item_note = response.items[0].note or ""
     error_message = response.summary.errors[0].message or ""
     assert "shared mise configuration" in item_note
+    assert "broken.toml" in item_note
     assert "Expected ']'" in item_note
+    assert "broken.toml" in error_message
     assert "Expected ']'" in error_message
 
 

@@ -171,7 +171,10 @@ def discover(root: Path, mise_bin: str = "mise") -> list[dict[str, Any]]:
             }
         ]
 
-    rows.extend(_bootstrap_observations(config_dir))
+    try:
+        rows.extend(_bootstrap_observations(config_dir))
+    except ValueError as exc:
+        rows.append(_error_row("", str(exc)))
     for env_name in _environments(config_dir):
         try:
             temp, child_env, scratch_config = _isolated_environment(

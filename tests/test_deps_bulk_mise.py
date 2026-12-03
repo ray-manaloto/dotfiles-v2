@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -170,13 +171,16 @@ def _write_pypi_sidecar(config: Path, relative: str, payload: str) -> str:
     return f"sha256:{digest}"
 
 
-def _fake_mise(tmp_path: Path) -> Path:
+def _fake_mise(tmp_path: Path, interpreter: str = sys.executable) -> Path:
     executable = tmp_path / "mise-fake"
-    executable.write_text(
-        f"#!{sys.executable}\n"
+    source = tmp_path / "mise-fake.py"
+    source.write_text(
         "import json, os, pathlib, sys\n"
-        "if sys.argv[1] == 'outdated':\n"
-        "    pathlib.Path(__file__ + '.capture').write_text(json.dumps({'home': os.environ['HOME'], 'data': os.environ['MISE_DATA_DIR'], 'system_config': os.environ['MISE_SYSTEM_CONFIG_DIR'], 'auto_install': os.environ['MISE_AUTO_INSTALL'], 'https_proxy_present': bool(os.environ.get('HTTPS_PROXY')), 'ca_present': bool(os.environ.get('NODE_EXTRA_CA_CERTS')), 'ssh_agent_present': bool(os.environ.get('SSH_AUTH_SOCK')), 'global_config_present': bool(os.environ.get('GIT_CONFIG_GLOBAL'))}))\n"
+        "fake_executable = pathlib.Path(os.environ['DEPS_BULK_FAKE_MISE_PATH'])\n"
+        "if sys.argv[1] == 'probe':\n"
+        "    print(sys.executable)\n"
+        "elif sys.argv[1] == 'outdated':\n"
+        "    pathlib.Path(str(fake_executable) + '.capture').write_text(json.dumps({'home': os.environ['HOME'], 'data': os.environ['MISE_DATA_DIR'], 'system_config': os.environ['MISE_SYSTEM_CONFIG_DIR'], 'auto_install': os.environ['MISE_AUTO_INSTALL'], 'https_proxy_present': bool(os.environ.get('HTTPS_PROXY')), 'ca_present': bool(os.environ.get('NODE_EXTRA_CA_CERTS')), 'ssh_agent_present': bool(os.environ.get('SSH_AUTH_SOCK')), 'global_config_present': bool(os.environ.get('GIT_CONFIG_GLOBAL'))}))\n"
         "    if os.environ.get('MISE_ENV') == 'pc':\n"
         "        secret = 'not' + '-a-real-one'\n"
         "        url = 'https://' + 'user:' + secret + '@example.invalid/tool?token=' + secret\n"
@@ -206,16 +210,57 @@ def _fake_mise(tmp_path: Path) -> Path:
         "    if not prior_content.strip(): prior_content = 'lockfile_version = 5\\n'\n"
         "    prior_content = re.sub(r'(?ms)^\\[tools\\.' + re.escape(tool) + r'\\]\\n.*?(?=^\\[|\\Z)', '', prior_content)\n"
         "    lock_content = prior_content.rstrip() + ('\\n\\n' if prior_content.strip() else '') + '[tools.' + tool + ']\\nversion = \\\"' + resolved + '\\\"\\n'\n"
-        "    if pathlib.Path(__file__ + '.collateral').exists(): lock_content += '[tools.ruff]\\nversion = \\\"0.15.0\\\"\\n'\n"
+        "    if pathlib.Path(str(fake_executable) + '.collateral').exists(): lock_content += '[tools.ruff]\\nversion = \\\"0.15.0\\\"\\n'\n"
         "    (pathlib.Path.cwd() / lock_name).write_text(lock_content)\n"
-        "    pathlib.Path(__file__ + '.capture').write_text(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}))\n"
+        "    pathlib.Path(str(fake_executable) + '.capture').write_text(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}))\n"
         "else:\n"
         "    config_name = 'config.' + os.environ['MISE_ENV'] + '.toml' if os.environ.get('MISE_ENV') else 'config.toml'\n"
         "    config = pathlib.Path.cwd() / config_name; config.write_text(config.read_text() + '# isolated update\\n')\n"
-        "    pathlib.Path(__file__ + '.capture').write_text(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}))\n"
+        "    pathlib.Path(str(fake_executable) + '.capture').write_text(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}))\n"
+    )
+    executable.write_text(
+        "#!/bin/sh\n"
+        f'DEPS_BULK_FAKE_MISE_PATH={shlex.quote(str(executable))} exec {shlex.quote(interpreter)} {shlex.quote(str(source))} "$@"\n'
     )
     executable.chmod(0o755)
     return executable
+
+
+def test_fake_mise_launcher_handles_interpreter_paths_with_spaces(
+    tmp_path: Path,
+) -> None:
+    interpreter_dir = tmp_path / "python interpreter"
+    interpreter_dir.mkdir()
+    interpreter = interpreter_dir / "python3"
+    interpreter.symlink_to(sys.executable)
+    fake_dir = tmp_path / "fake mise"
+    fake_dir.mkdir()
+
+    fake = _fake_mise(fake_dir, str(interpreter))
+    result = subprocess.run(
+        [str(fake), "probe"], capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()) == interpreter
+
+
+def test_discover_returns_structured_errors_for_invalid_fragment_symlink(
+    tmp_path: Path,
+) -> None:
+    root = _fixture_root(tmp_path)
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
+    (config_dir / "conf.d").mkdir()
+    (config_dir / "conf.d" / "linked-topic").symlink_to(tmp_path / "missing-topic")
+
+    rows = deps_bulk_mise.discover(root, "must-not-run")
+
+    errors = [row for row in rows if row.get("status") == "error"]
+    mise_errors = [row for row in errors if row.get("name") == "mise"]
+    assert {row["environment"] for row in mise_errors} >= {"", "pc"}
+    assert all(isinstance(row.get("reason"), str) and row["reason"] for row in errors)
+    assert all(row["source"] == "mise-tool" for row in errors)
+    assert any("symlink" in row["reason"] for row in mise_errors)
 
 
 def test_discovery_isolates_environment_and_keeps_successes(
