@@ -1130,6 +1130,12 @@ url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.gz"
 checksum = "sha256:1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe"
 url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-arm64.tar.gz"
 
+[[tools."npm:@opencode/browse"]]
+version = "0.1.5"
+aube = { path = "locks/npm-opencode-browse/0.1.5", digest = "sha256:d4f6dab8d6dc937e0a02392e69a6ce7efdd28294e16ae01092da88c0b071cda5" }
+backend = "npm:@opencode/browse"
+specifiers = ["0.1.5"]
+
 [[tools."npm:@vercel/board"]]
 version = "0.57.0"
 aube = { path = "locks/npm-vercel-board/0.57.0", digest = "sha256:c377d3203d7b2fea1ad92d5043fb4d0dd47f14e8144803fe78ecc878c128d016" }
