@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import plistlib
@@ -9,6 +10,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Iterator
+from functools import cache
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
@@ -27,19 +29,22 @@ def _link_refs(root: Path) -> Iterator[tuple[Path, Path]]:
     except FileNotFoundError:
         return
     if root.is_symlink():
-        yield root, _resolved(root)
+        yield root, root
     pending = [root]
     while pending:
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
                 if entry.is_symlink():
                     link = Path(entry.path)
-                    yield link, _resolved(link)
+                    yield link, link
                 elif entry.is_dir(follow_symlinks=False):
                     pending.append(Path(entry.path))
 
 
 def _worktree_refs() -> Iterator[tuple[Path, Path]]:
+    env = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        env.pop(key, None)
     result = subprocess.run(
         [
             "git",
@@ -52,6 +57,7 @@ def _worktree_refs() -> Iterator[tuple[Path, Path]]:
         ],
         capture_output=True,
         check=True,
+        env=env,
         timeout=15,
     )
     records = os.fsdecode(result.stdout).split("\0\0")
@@ -63,7 +69,7 @@ def _worktree_refs() -> Iterator[tuple[Path, Path]]:
             raise ValueError("invalid git worktree record")
         venv = Path(first.removeprefix("worktree ")) / ".venv"
         if venv.is_symlink():
-            yield venv, _resolved(venv)
+            yield venv, venv
         yield from _link_refs(venv / "bin")
         cfg = venv / "pyvenv.cfg"
         try:
@@ -77,7 +83,10 @@ def _worktree_refs() -> Iterator[tuple[Path, Path]]:
             if key.strip().lower() == "home":
                 if not sep or not value.strip():
                     raise ValueError(f"missing home value in {cfg}")
-                yield cfg, _resolved(venv / value.strip())
+                target = Path(value.strip())
+                if not target.is_absolute():
+                    raise ValueError(f"ambiguous relative home value in {cfg}")
+                yield cfg, target
 
 
 def _linux_process_refs(proc: Path) -> Iterator[tuple[str, Path]]:
@@ -167,11 +176,44 @@ def _reference_reasons(
                 reasons.setdefault(by_path[path], str(source))
                 break
 
+    resolving: set[Path] = set()
+
+    @cache
+    def trace(path: Path) -> tuple[Path, frozenset[Path]]:
+        """Keep every installation needed to traverse a link, including intermediate hops."""
+        if path == path.parent:
+            return path, frozenset()
+        if path in resolving:
+            raise ValueError(f"symlink loop at {path}")
+        resolving.add(path)
+        try:
+            parent, touched = trace(path.parent)
+            if path.name == "..":
+                return parent.parent, touched
+            entry = parent / path.name
+            if entry in by_path:
+                touched = touched.union((entry,))
+            try:
+                destination = entry.readlink()
+            except OSError as exc:
+                if exc.errno not in (errno.EINVAL, errno.ENOENT):
+                    raise
+                return entry, touched
+            final, more = trace(parent / destination)
+            return final, touched | more
+        finally:
+            resolving.remove(path)
+
+    def record_link(source: Path, target: Path) -> None:
+        _, touched = trace(target)
+        for candidate in touched:
+            record(source, candidate)
+
     for source, target in _worktree_refs():
-        record(source, target)
+        record_link(source, target)
     for root in (home / ".local/bin", installs.parent / "shims", installs):
         for source, target in _link_refs(root):
-            record(source, target)
+            record_link(source, target)
     if sys.platform == "darwin":
         processes = _mac_process_refs()
     elif sys.platform.startswith("linux"):
@@ -365,7 +407,7 @@ def find_orphaned_mise_staging_dirs(
         return [], [f"staging-dir-check-failed: {la_err}"]
     try:
         reasons = _reference_reasons(installs_dir, home, candidates)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         return [], [f"staging-dir-check-failed: {exc}"]
 
     orphans: list[Path] = []

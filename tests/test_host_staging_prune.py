@@ -248,7 +248,7 @@ def test_host_prune_dry_run_apply_and_fail_closed(tmp_path: Path) -> None:
     interpreter.parent.mkdir(parents=True)
     staging = fx["installs_dir"] / "python-2say6xtg"
     (staging / "bin").mkdir(parents=True)
-    (staging / "bin" / "python3").touch()
+    (staging / "bin" / "python3").symlink_to(sys.executable)
     interpreter.symlink_to(staging / "bin" / "python3")
     cfg_install = fx["installs_dir"] / "python-abcdefgh"
     (cfg_install / "bin").mkdir(parents=True)
@@ -261,6 +261,7 @@ def test_host_prune_dry_run_apply_and_fail_closed(tmp_path: Path) -> None:
     _write_exec(
         bin_dir / "git",
         f"""#!/bin/sh
+[ -z "${{GIT_DIR+x}}" ] || exit 1
 printf 'worktree %s\\0HEAD test\\0detached\\0\\0' '{worktree}'
 """,
     )
@@ -309,6 +310,7 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
     sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
     base_env = {
         "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
+        "GIT_DIR": str(tmp_path / "other.git"),
         "HOME": str(fx["home"]),
         "MISE_DATA_DIR": str(fx["data_dir"]),
         "MISE_STATE_DIR": str(fx["state_dir"]),
