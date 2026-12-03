@@ -10,6 +10,7 @@ import pytest
 from test_container_up_preflight import (
     CONTAINER_UP,
     REPO_ROOT,
+    _function_source,
     _harness,
     _records,
     _write_executable,
@@ -19,6 +20,61 @@ GH_WRAPPER = REPO_ROOT / "unix/home/.config/agent-secrets/bin/gh"
 CONTAINER_DOWN = REPO_ROOT / "tasks/container/down"
 # Split so secret scanners never see a token-shaped literal.
 FAKE_TOKEN = "ghs" + "_" + "not-a-real-one"
+
+
+@pytest.mark.parametrize("start", ["absent", "existing", "same", "detached", "moved"])
+def test_failed_upgrade_restores_workspace_refs(tmp_path: Path, start: str) -> None:
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'project_workspace_git() { git -c core.hooksPath=/dev/null "$@"; }',
+            *map(
+                _function_source,
+                ["workspace_target_tip", "remember_workspace", "restore_workspace"],
+            ),
+            """
+            git init -q -b original
+            git config user.name fixture
+            git config user.email fixture@example.invalid
+            git commit -qm original --allow-empty
+            before=$(git rev-parse HEAD)
+            git checkout -qb upstream
+            git commit -qm upgrade --allow-empty
+            upgrade=$(git rev-parse HEAD)
+            git checkout -q original
+            ref=release
+            case "$1" in
+                existing) git branch release "$before" ;;
+                same) git checkout -qb release ;;
+                detached) git checkout -q --detach ;;
+            esac
+            old_head=$(git rev-parse --symbolic-full-name HEAD)
+            workspace_sha=$upgrade
+            remember_workspace fixture
+            git checkout -q -B release "$upgrade"
+            if [[ $1 == moved ]]; then
+                git commit -qm unexpected --allow-empty
+                moved=$(git rev-parse HEAD)
+                if restore_workspace; then exit 1; fi
+                [[ $(git rev-parse refs/heads/release) == "$moved" ]]
+            else
+                restore_workspace
+                [[ $(git rev-parse HEAD) == "$before" ]]
+                [[ $(git rev-parse --symbolic-full-name HEAD) == "$old_head" ]]
+                case "$1" in
+                    existing|same) [[ $(git rev-parse refs/heads/release) == "$before" ]] ;;
+                    *) if git show-ref --verify --quiet refs/heads/release; then exit 1; fi ;;
+                esac
+            fi
+            """,
+        ]
+    )
+    subprocess.run(
+        ["bash", "-c", script, "fixture", start],
+        cwd=tmp_path,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+        check=True,
+    )
 
 
 def _run_up(env: dict[str, str], **usage: str) -> subprocess.CompletedProcess[str]:

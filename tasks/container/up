@@ -312,23 +312,45 @@ project_workspace_git() {
 		"${rollback_image}" git -c core.hooksPath=/dev/null "$@" </dev/null
 }
 
+workspace_target_tip() {
+	project_workspace_git for-each-ref --format='%(refname) %(objectname) %(symref)' "refs/heads/${ref}" |
+		awk -v target="refs/heads/${ref}" '$1 == target {if (NF != 2) exit 1; print $2}'
+}
+
 remember_workspace() {
 	rollback_image="$1"
-	workspace_branch="$(project_workspace_git rev-parse --abbrev-ref HEAD)" || return 1
-	workspace_target_before="$(project_workspace_git for-each-ref --format='%(refname) %(objectname)' "refs/heads/${ref}" |
-		awk -v target="refs/heads/${ref}" '$1 == target {print $2}')" || return 1
+	workspace_branch="$(project_workspace_git rev-parse --symbolic-full-name HEAD)" || return 1
+	# An empty result means this exact branch did not exist before the upgrade.
+	workspace_target_before="$(workspace_target_tip)" || return 1
+	if [[ -z ${workspace_sha} ]]; then
+		project_workspace_git fetch -q "${repo_url}" "${ref}" || return 1
+		workspace_sha="$(project_workspace_git rev-parse --verify 'FETCH_HEAD^{commit}')" || return 1
+	fi
 	workspace_before="$(project_workspace_git rev-parse --verify 'HEAD^{commit}')" || return 1
 	[[ ${workspace_before} =~ ^[0-9a-f]{40}$ ]]
 }
 
 restore_workspace() {
-	if [[ ${workspace_branch} == HEAD ]]; then
-		project_workspace_git checkout --no-overwrite-ignore --detach "${workspace_before}" || return 1
-	else
-		project_workspace_git checkout --no-overwrite-ignore -B "${workspace_branch}" "${workspace_before}" || return 1
+	local current original target_ref="refs/heads/${ref}"
+	current="$(workspace_target_tip)" || return 1
+	if [[ ${current} != "${workspace_target_before}" && ${current} != "${workspace_sha}" ]]; then
+		echo "container:up: ${target_ref} changed unexpectedly; refusing rollback" >&2
+		return 1
 	fi
-	if [[ ${workspace_branch} != "${ref}" && -n ${workspace_target_before} ]]; then
-		project_workspace_git update-ref "refs/heads/${ref}" "${workspace_target_before}" || return 1
+	if [[ ${workspace_branch} != HEAD && ${workspace_branch} != "${target_ref}" ]]; then
+		original="$(project_workspace_git rev-parse --verify "${workspace_branch}")" || return 1
+		[[ ${original} == "${workspace_before}" ]] || return 1
+	fi
+	project_workspace_git checkout --no-overwrite-ignore --detach "${workspace_before}" || return 1
+	if [[ ${current} != "${workspace_target_before}" ]]; then
+		if [[ -n ${workspace_target_before} ]]; then
+			project_workspace_git update-ref --no-deref "${target_ref}" "${workspace_target_before}" "${workspace_sha}" || return 1
+		else
+			project_workspace_git update-ref --no-deref -d "${target_ref}" "${workspace_sha}" || return 1
+		fi
+	fi
+	if [[ ${workspace_branch} != HEAD ]]; then
+		project_workspace_git checkout --no-overwrite-ignore --no-guess "${workspace_branch#refs/heads/}" || return 1
 	fi
 }
 
