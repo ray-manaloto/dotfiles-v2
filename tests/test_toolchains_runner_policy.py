@@ -500,14 +500,15 @@ def test_runbook_restores_manual_qualification_before_cache_requalification() ->
     ordinary_promotion = refresh_instructions.index(
         "routes ordinary builds to this group"
     )
-    assert "first complete the rollback in step 8" in refresh_instructions
+    rollback_first = refresh_instructions.index("first complete the rollback in step 8")
     assert (
         "only the explicit workflow_dispatch with qualify_pc_runner=true on main "
         "selects toolchains-ci and toolchains-build-v1"
     ) in refresh_instructions
 
     assert (
-        restore_manual_route
+        rollback_first
+        < restore_manual_route
         < keep_ordinary_hosted
         < warm_requalification
         < cold_requalification
