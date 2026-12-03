@@ -1,0 +1,5 @@
+#!/bin/sh
+# systemd-sleep calls hooks before sleep and again after the kernel resumes.
+if [ "$1" = post ]; then
+	exec /usr/bin/systemctl restart rr-zen.service
+fi

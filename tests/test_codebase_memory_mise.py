@@ -13,11 +13,12 @@ HOOK_PATH = "$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"
 PLATFORMS = ("macos-arm64", "linux-arm64", "linux-x64")
 
 sys.path.insert(0, str(MISE / "lib"))
+from mise_config_files import global_config  # noqa: E402
 from pc_hub import CODEBASE_MEMORY_MCP_VERSION  # noqa: E402
 
 
 def _config() -> dict:
-    return tomllib.loads((MISE / "config.toml").read_text())
+    return global_config(MISE)
 
 
 def test_tool_covers_every_platform_and_matches_pc_version() -> None:

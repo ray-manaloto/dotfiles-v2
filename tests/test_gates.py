@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 from tasks_py_loader import load_module
 
+from mise_config_files import merged_config, project_config_paths
+
 
 def _load_task_module(name: str):
     return load_module(name)
@@ -180,6 +182,65 @@ def test_doctor_checks_no_project_tools_and_pre_cutover_gate(monkeypatch) -> Non
         strict_errs, _ = doc_mod.check_host_option_a(root, strict_host=True)
         assert any("host-mise-parity" in e for e in strict_errs)
         assert os.path.isdir(fake_home)
+
+
+@pytest.mark.parametrize(
+    ("fragment", "content", "expected"),
+    [
+        ("mise/conf.d/tools.toml", '[tools]\nruff = "0.17.6"\n', "[tools]"),
+        (
+            "mise/conf.d/aliases.toml",
+            '[tool_alias]\npython = "python@3.15"\n',
+            "[tool_alias]",
+        ),
+    ],
+)
+def test_no_project_tools_checks_mise_conf_d_fragments(
+    tmp_path: Path, fragment: str, content: str, expected: str
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    git_env = _clean_git_env()
+    subprocess.run(
+        ["git", "init", str(tmp_path)], env=git_env, check=True, capture_output=True
+    )
+    fragment_path = tmp_path / fragment
+    fragment_path.parent.mkdir(parents=True)
+    fragment_path.write_text(content, encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", fragment],
+        env=git_env,
+        check=True,
+        capture_output=True,
+    )
+
+    errors = doc_mod.check_no_project_tools(tmp_path)
+
+    assert any(fragment in error and expected in error for error in errors), errors
+
+
+@pytest.mark.parametrize(
+    ("content", "diagnostic"),
+    [
+        (b'[tools\nhk = "2.15.0"\n', "line"),
+        (b'[tools]\nhk = "2.15.0"\n\xff', "decode"),
+    ],
+)
+def test_mise_lock_integrity_reports_bad_global_fragment(
+    tmp_path: Path, content: bytes, diagnostic: str
+) -> None:
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    fragment = mise_dir / "conf.d/runtime/mise.toml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_bytes(content)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+
+    errors = _load_task_module("doctor_checks").check_mise_lock_integrity(tmp_path)
+
+    assert len(errors) == 1
+    assert "mise.lock cannot read global mise config" in errors[0]
+    assert str(fragment) in errors[0]
+    assert diagnostic.lower() in errors[0].lower()
 
 
 def test_schema_contract_check_nested_composites_and_doctor_multi_lock_entries(
@@ -636,6 +697,132 @@ def test_check_mise_lock_integrity_accepts_canonical_npm_registry_tool() -> None
         (lock_pkg_dir / "aube-lock.yaml").unlink()
         missing_errs = doc_mod.check_mise_lock_integrity(root)
         assert any("aube-lock.yaml" in e for e in missing_errs)
+
+
+def test_mise_lock_integrity_reads_flat_and_folder_global_fragments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    folder = mise_dir / "conf.d/runtime"
+    folder.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[settings]\nlockfile_platforms = ["macos-arm64"]\n', encoding="utf-8"
+    )
+    (mise_dir / "conf.d/tools.toml").write_text(
+        '[tools]\nripgrep = "14.1.0"\n', encoding="utf-8"
+    )
+    (folder / "mise.toml").write_text('[tools]\nuv = "0.9.22"\n', encoding="utf-8")
+    (mise_dir / "mise.lock").write_text(
+        '[[tools.ripgrep]]\nversion = "14.1.0"\n'
+        '[tools.ripgrep."platforms.macos-arm64"]\nurl = "https://example.invalid/ripgrep"\n'
+        '[[tools.uv]]\nversion = "0.9.22"\n'
+        '[tools.uv."platforms.macos-arm64"]\nurl = "https://example.invalid/uv"\n',
+        encoding="utf-8",
+    )
+
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+
+def test_mise_lock_integrity_reports_helper_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+
+    class BrokenReader:
+        @staticmethod
+        def global_config(_path: Path) -> dict[str, object]:
+            raise ValueError("invalid section type in conf.d/bad.toml")
+
+    monkeypatch.setattr(doc_mod, "_mise_config_files", lambda: BrokenReader)
+
+    errors = doc_mod.check_mise_lock_integrity(tmp_path)
+
+    assert len(errors) == 1
+    assert "cannot read global mise config" in errors[0]
+    assert "conf.d/bad.toml" in errors[0]
+
+
+def test_host_mise_parity_reports_shared_reader_value_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_live_host_skipped", lambda: False)
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    monkeypatch.setattr(
+        doc_mod,
+        "_is_dotfiles_v2_mise_cutover",
+        lambda _home, repo_root=None: (True, mise_dir),
+    )
+
+    class BrokenReader:
+        @staticmethod
+        def global_config(_path: Path) -> dict[str, object]:
+            raise ValueError("invalid section type in conf.d/bad.toml")
+
+    monkeypatch.setattr(doc_mod, "_mise_config_files", lambda: BrokenReader)
+
+    errors, message = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert "cannot read global mise config" in errors[0]
+    assert "conf.d/bad.toml" in errors[0]
+    assert message == ""
+
+
+def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_live_host_skipped", lambda: False)
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    fragment = mise_dir / "conf.d/runtime/mise.toml"
+    fragment.parent.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[settings]\n", encoding="utf-8")
+    fragment.write_text('[tools]\nuv = "0.9.22"\n', encoding="utf-8")
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(
+        doc_mod,
+        "_is_dotfiles_v2_mise_cutover",
+        lambda _home, repo_root=None: (True, mise_dir),
+    )
+    monkeypatch.setattr(doc_mod, "_main_checkout_root", lambda _repo: tmp_path)
+    monkeypatch.setattr(doc_mod, "_current_mise_os", lambda: "macos-arm64")
+    tasks = [
+        {
+            "name": f"roll:{sub}",
+            "source": str(mise_dir / "tasks/roll" / sub),
+        }
+        for sub in ("snapshot", "restart", "stop", "start", "verify", "self")
+    ]
+    tool_state = {"uv": [{"active": True, "requested_version": "0.9.22"}]}
+    dotfiles_state = {"files": [], "edits": [], "orphaned": []}
+    monkeypatch.setattr(
+        doc_mod.subprocess,
+        "check_output",
+        lambda cmd, **_kw: json.dumps(
+            tool_state if "ls" in cmd else tasks if "tasks" in cmd else dotfiles_state
+        ),
+    )
+
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert not any("uv@0.9.22" in error for error in errors), errors
+    assert not any("roll-ownership" in error for error in errors), errors
+
+    tool_state.clear()
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert any("missing global tool uv@0.9.22" in error for error in errors), errors
 
 
 def test_live_host_gates_ci_skip_and_mise_audit_fixable(monkeypatch) -> None:
@@ -1432,6 +1619,15 @@ def test_codex_managed_config_not_verified_without_codex(
     )
 
 
+def test_codex_managed_config_requires_base_mise_config(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    (tmp_path / "unix/home/.config/mise/assets/codex").mkdir(parents=True)
+
+    errors, _ = doc_mod.check_codex_managed_config(tmp_path)
+
+    assert errors == ["egm-deep: missing required unix/home/.config/mise/config.toml"]
+
+
 def test_codex_managed_config_repo_scope_skips_host_binary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1639,7 +1835,6 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
     monkeypatch,
     tmp_path,
 ) -> None:
-    import tomllib
 
     repo_root, doc_mod = _load_doctor_checks()
 
@@ -1690,7 +1885,7 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         in env_doctor
     )
 
-    mise_toml = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+    mise_toml = merged_config(project_config_paths(repo_root))
     assert mise_toml["doctor"]["checks"]["herdr-roll"].get("depends") == "py-deps-fresh"
 
     monkeypatch.delenv("CI", raising=False)
@@ -2995,7 +3190,10 @@ def test_config_hygiene_rejects_global_flag_fetch_killers(
     ), errors
 
 
-def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("registry_available", [False, True])
+def test_config_hygiene_flag_fetch_edge_cases(
+    tmp_path, monkeypatch, registry_available
+) -> None:
     """`= false` unsets (allowed); FEATURE_FLAGS, Dockerfile ENV and unparsable fragments are reported."""
     doc_mod = _load_task_module("doctor_checks")
     mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
@@ -3016,6 +3214,8 @@ def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
         "_load_mise_registry_map",
         lambda: (_ for _ in ()).throw(OSError("no mise")),
     )
+    if registry_available:
+        monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
     errors = doc_mod.check_config_hygiene(tmp_path)
     assert not any("DO_NOT_TRACK" in e for e in errors), errors
     assert any("CLAUDE_CODE_DISABLE_FEATURE_FLAGS" in e for e in errors), errors
@@ -3025,7 +3225,9 @@ def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
     assert any(
         "docker/ubuntu/Dockerfile" in e and "DISABLE_TELEMETRY" in e for e in errors
     ), errors
-    assert any("failed to load `mise registry`" in e for e in errors), errors
+    assert any("failed to load `mise registry`" in e for e in errors) == (
+        not registry_available
+    )
     assert any(
         "docker/ubuntu/Dockerfile" in e and "DISABLE_GROWTHBOOK" in e for e in errors
     ), errors
@@ -3137,12 +3339,10 @@ def test_config_hygiene_venv_guard_tolerates_odd_tables(tmp_path, monkeypatch) -
 
 def test_no_repo_skills_allows_claude_runtime_state(tmp_path) -> None:
     """/ship watch timers create .claude/scheduled_tasks.lock; only skill dirs may fail the check."""
-    import tomllib
-
     root = Path(__file__).resolve().parents[1]
-    cmd = tomllib.loads((root / "mise.toml").read_text(encoding="utf-8"))["doctor"][
-        "checks"
-    ]["no-repo-skills"]["run"]
+    cmd = merged_config(project_config_paths(root))["doctor"]["checks"][
+        "no-repo-skills"
+    ]["run"]
 
     def run() -> int:
         return subprocess.run(["bash", "-c", cmd], cwd=tmp_path, check=False).returncode
@@ -4145,6 +4345,9 @@ def test_codex_daemon_guest_warns_only_in_guests(monkeypatch, tmp_path) -> None:
     )
 
     monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    # No /proc (as on the macOS Tart VM): every listed daemon is local. Never read the
+    # test host's real /proc, where PIDs 101 and 102 belong to someone else.
+    monkeypatch.setattr(doc, "_PROC", tmp_path / "no-proc")
     warnings, msg = doc.check_codex_daemon_guest(tmp_path)
     assert msg == "" and len(warnings) == 1
     assert "pid 101" in warnings[0] and "pid 102" in warnings[0]
@@ -4518,6 +4721,58 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
     )
     assert len(warns) == 2 and all("not in SERVICE_KIND_COVERAGE" in w for w in warns)
     assert doc_mod.main(["native-status-coverage"]) == 0  # warn-only exit code
+
+
+def test_declared_service_kinds_report_fragment_relative_paths(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    (mise_dir / "conf.d/runtime").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "conf.d/services.toml").write_text(
+        '[bootstrap.services.flat]\ncommand = "/usr/bin/true"\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "conf.d/runtime/mise.toml").write_text(
+        '[bootstrap.macos.launchd.agents.nested]\nprogram = "/usr/bin/true"\n',
+        encoding="utf-8",
+    )
+
+    kinds = doc_mod._declared_service_kinds(tmp_path)
+
+    assert "conf.d/services.toml:flat" in kinds["user-service"]
+    assert "conf.d/runtime/mise.toml:nested" in kinds["launchd-agent"]
+
+
+def test_dotfile_group_parity_uses_effective_replacements(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    home_root = tmp_path / "unix/home"
+    (home_root / ".agents/skills/known").mkdir(parents=True)
+    (home_root / ".agents/skills/known/SKILL.md").write_text("known\n")
+    (home_root / ".agents/skills/unlisted").mkdir()
+    (home_root / ".agents/skills/unlisted/SKILL.md").write_text("unlisted\n")
+    (home_root / ".zshenv").write_text("")
+    mise_dir = home_root / ".config/mise"
+    (mise_dir / "conf.d").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        "[dotfile_groups.skills.entries]\n"
+        '"~/.agents/skills/known" = { source = "known" }\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "conf.d/skills.toml").write_text(
+        '[dotfile_groups.skills]\nroot = ".agents/skills"\n'
+        'target = "~/.agents/skills"\nexclude = ["*"]\n',
+        encoding="utf-8",
+    )
+
+    errors = doc_mod._check_dotfiles_parity(tmp_path, mise_dir, set())
+
+    assert any("dotfile_groups.skills] missing required root" in e for e in errors), (
+        errors
+    )
+    assert any(
+        "unregistered skill directory unix/home/.agents/skills/unlisted" in e
+        for e in errors
+    ), errors
 
 
 def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
@@ -5420,3 +5675,78 @@ def test_check_mise_lock_integrity_honors_os_arch_scopes(tmp_path: Path) -> None
     errs = doc_mod.check_mise_lock_integrity(tmp_path)
     assert any("platforms.macos-arm64" in e for e in errs)
     assert not any("platforms.linux-x64" in e for e in errs)
+
+
+def test_codex_daemon_guest_ignores_host_processes_under_pid_host(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    proc = tmp_path / "proc"
+    for pid, ns in (("self", "mnt:[1]"), ("101", "mnt:[1]"), ("102", "mnt:[2]")):
+        (proc / pid / "ns").mkdir(parents=True)
+        (proc / pid / "ns" / "mnt").symlink_to(ns)
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and len(warnings) == 1
+    # 102 lives in another mount namespace (the host or a sibling guest).
+    assert "pid 101" in warnings[0] and "pid 102" not in warnings[0]
+    assert "`kill 101`" in warnings[0] and "pkill" not in warnings[0]
+
+
+def test_codex_daemon_guest_never_advises_killing_an_unverifiable_pid(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    proc = tmp_path / "proc"
+    (proc / "self" / "ns").mkdir(parents=True)
+    (proc / "self" / "ns" / "mnt").symlink_to("mnt:[1]")
+    # pid 101 is ours; pid 102's namespace link is unreadable (no /proc/102 entry).
+    (proc / "101" / "ns").mkdir(parents=True)
+    (proc / "101" / "ns" / "mnt").symlink_to("mnt:[1]")
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and len(warnings) == 2
+    assert "`kill 101`" in warnings[0] and "102" not in warnings[0]
+    assert "could not verify" in warnings[1] and "102" in warnings[1]
+    assert "kill 102" not in warnings[1]
+
+    # Only unverifiable daemons: a warning, but no kill advice at all.
+    (proc / "101" / "ns" / "mnt").unlink()
+    warnings, _ = doc.check_codex_daemon_guest(tmp_path)
+    assert len(warnings) == 1 and "could not verify" in warnings[0]
+    assert "kill 10" not in warnings[0]
+
+
+def test_codex_daemon_guest_fails_closed_when_its_own_namespace_is_unreadable(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    # /proc exists but this process's mount namespace link cannot be read (restricted
+    # procfs): no PID may be called ours.
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, _ = doc.check_codex_daemon_guest(tmp_path)
+    assert len(warnings) == 1 and "could not verify" in warnings[0]
+    assert "101, 102" in warnings[0] and "kill 10" not in warnings[0]

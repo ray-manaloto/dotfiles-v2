@@ -8,8 +8,9 @@ mise's default per-check timeout is 10s. Under the parallel lock-step sync load,
 from __future__ import annotations
 
 import re
-import tomllib
 from pathlib import Path
+
+from mise_config_files import merged_config, project_config_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_SECONDS = 30
@@ -22,7 +23,7 @@ def _seconds(value: str) -> int:
 
 
 def test_every_project_doctor_check_declares_a_timeout_of_at_least_30s() -> None:
-    data = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
+    data = merged_config(project_config_paths(ROOT))
     checks = data["doctor"]["checks"]
     assert checks, "no [doctor.checks.*] tables found"
     bad = {
@@ -37,4 +38,6 @@ def test_container_up_mirrors_runtime_supplementary_groups_before_tailscale() ->
     text = (ROOT / "tasks" / "container" / "up").read_text(encoding="utf-8")
     body = text.split("ensure_tailscale_container() {", 1)[1]
     assert "ensure_runtime_supplementary_groups" in body.split("ready=0", 1)[1][:200]
-    assert "/proc/1/status" in text and "usermod -aG" in text
+    # Under --pid host the guest main process is not PID 1; read its own status.
+    assert "/proc/${GUEST_MAIN_PID}/status" in text and "usermod -aG" in text
+    assert "/proc/1/status" not in text

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Build the Ubuntu 26.10 mise image with userspace Tailscale SSH, sync checkout, and start non-privileged container(s)"
+#MISE description="Build the Ubuntu 26.10 mise image with userspace Tailscale SSH, sync the checkout, and start development containers"
 #MISE secrets=["TAILSCALE_API_KEY"]
 #USAGE flag "--target <target>" default="pc" help="Target environment: pc, mac, or all"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
@@ -64,7 +64,11 @@ elif [[ -n ${project_repo} && ${tag} != "dotfiles-v2:${name}" && ${tag} != "dotf
 	exit 1
 fi
 root="$(git rev-parse --show-toplevel)"
-seccomp_profile="${root}/docker/ubuntu/seccomp.json"
+guest_ports="$(jq -ce --arg guest "${name}" -f "${root}/docker/ubuntu/guest-ports.jq" "${root}/docker/ubuntu/guest-ports.json")"
+ts_udp_port="$(jq -r .udp <<<"${guest_ports}")"
+ts_proxy_port="$(jq -r .proxy <<<"${guest_ports}")"
+# shellcheck source=tasks/lib/guest-run-flags.sh
+source "${root}/tasks/lib/guest-run-flags.sh"
 if [[ ${usage_cuda:-false} == true && ${usage_no_cuda:-false} == true ]]; then
 	echo "container:up: choose only one of --cuda and --no-cuda" >&2
 	exit 1
@@ -73,20 +77,13 @@ if [[ ${target} == mac && (${usage_cuda:-false} == true || ${usage_no_cuda:-fals
 	echo "container:up: CUDA selection requires --target pc or all" >&2
 	exit 1
 fi
-# Validate and use one private copy so an edit to the working tree during the build
-# cannot change the profile that preflight, reuse checks and launches apply.
+# Private scratch for the ref check and candidate names.
 profile_tmp_dir="$(mktemp -d)"
 meta_tmp=""
 cleanup_build_metadata() {
 	[[ -z ${meta_tmp} ]] || rm -f -- "${meta_tmp}"
 }
 trap 'cleanup_build_metadata; rm -rf "${profile_tmp_dir:-}"' EXIT
-cp "${seccomp_profile}" "${profile_tmp_dir}/seccomp.json"
-seccomp_profile="${profile_tmp_dir}/seccomp.json"
-python3 -I -B "${root}/tasks/py/debugger_profile.py" --validate "${seccomp_profile}" || {
-	echo "container:up: debugger seccomp reference is invalid; refusing to build or recreate a container" >&2
-	exit 1
-}
 
 resolve_ref() {
 	local r="${usage_ref:-}"
@@ -152,10 +149,27 @@ mint_tailscale_authkey() {
 # default caps only) so the two sets match. Idempotent; a no-op when the runtime adds no extra groups.
 ensure_runtime_supplementary_groups() {
 	local -a dcmd=("$@")
+	local main_pid=1 pid_mode full_id
+	# Under --pid=host /proc/1 is the host init: read the guest's main process, which shares the
+	# host pid namespace, by its host PID instead.
+	pid_mode="$("${dcmd[@]}" container inspect --format '{{.HostConfig.PidMode}}' "${guest_id:?}")" || return 1
+	if [[ ${pid_mode} == host ]]; then
+		main_pid="$("${dcmd[@]}" container inspect --format '{{.State.Pid}}' "${guest_id:?}")" || return 1
+		full_id="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${guest_id:?}")" || return 1
+		[[ ${main_pid} =~ ^[1-9][0-9]*$ ]] || return 1
+	fi
 	# As root with a system-only PATH: the image PATH starts with folders dev can write.
-	"${dcmd[@]}" exec -i -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${guest_id:?}" /bin/bash -euo pipefail -s <<'EOF'
+	"${dcmd[@]}" exec -i -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin -e "GUEST_MAIN_PID=${main_pid}" \
+		-e "GUEST_PID_MODE=${pid_mode}" -e "GUEST_ID=${full_id:-${guest_id:?}}" "${guest_id:?}" /bin/bash -euo pipefail -s <<'EOF'
+# A host PID can be recycled between the inspect and this exec: it must still be in this
+# guest's cgroup (the container ID is part of the path under --cgroupns host).
+if [[ ${GUEST_PID_MODE} == host ]] && ! grep -Fq "${GUEST_ID}" "/proc/${GUEST_MAIN_PID}/cgroup"; then
+	echo "container:up: pid ${GUEST_MAIN_PID} is not this guest's main process" >&2
+	exit 1
+fi
 want="$(id -G dev | tr ' ' '\n' | sort -u)"
-for gid in $(awk '/^Groups:/ { for (i = 2; i <= NF; i++) print $i }' /proc/1/status | sort -u); do
+gids="$(awk '/^Groups:/ { for (i = 2; i <= NF; i++) print $i }' "/proc/${GUEST_MAIN_PID}/status" | sort -u)"
+for gid in ${gids}; do
 	grep -qx "${gid}" <<<"${want}" && continue
 	grp="$(getent group "${gid}" | cut -d: -f1 || true)"
 	if [[ -z ${grp} ]]; then
@@ -196,7 +210,7 @@ ensure_tailscale_container() {
 		run_ssh="$("${dcmd[@]}" exec "${guest_id:?}" tailscale debug prefs | jq -r '.RunSSH | select(type == "boolean")')" || return 1
 		[[ ${run_ssh} == true || ${run_ssh} == false ]] || return 1
 		if [[ ${cur_hostname} != "${ts_hostname}" || ${run_ssh} != "true" ]]; then
-			"${dcmd[@]}" exec "${guest_id:?}" tailscale set --ssh --hostname="${ts_hostname}" --accept-dns=false
+			"${dcmd[@]}" exec "${guest_id:?}" tailscale set --ssh --hostname="${ts_hostname}" --accept-dns=false --accept-routes=false
 		fi
 	else
 		key="$(mint_tailscale_authkey "${ts_hostname}")"
@@ -206,7 +220,7 @@ ensure_tailscale_container() {
 			trap "rm -f \"\${keyfile}\"" EXIT
 			chmod 0600 "${keyfile}"
 			cat >"${keyfile}"
-			tailscale up --auth-key="file:${keyfile}" --ssh --hostname="${TS_HOSTNAME}" --accept-dns=false --timeout=30s
+			tailscale up --auth-key="file:${keyfile}" --ssh --hostname="${TS_HOSTNAME}" --accept-dns=false --accept-routes=false --timeout=30s
 		'
 		unset key
 	fi
@@ -230,7 +244,7 @@ run_phase2_bootstrap() {
 	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${guest_id:?}" /bin/bash -euo pipefail -c '
-		MISE_LOCKED=1 /bin/bash -c "$2" bash mise -E container,linux bootstrap \
+		MISE_LOCKED=1 /bin/bash -c "$2" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \
@@ -309,8 +323,9 @@ rollback_image=""
 # fails closed. A plain --mount creates an unlabelled volume on a miss.
 project_mount_options="volume-driver=local,volume-opt=dotfiles-v2.require-existing=true"
 project_workspace_git() {
+	# A git-only helper, not a development guest: it keeps Docker's default isolation.
 	"${pc_docker[@]}" run --rm --init -e container=docker --ipc private \
-		--security-opt "seccomp=${seccomp_profile}" --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
+		--mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
 		"${rollback_image}" git -c core.hooksPath=/dev/null "$@" </dev/null
 }
 
@@ -407,7 +422,8 @@ finish_project() {
 sync_project_workspace() {
 	local mode="$1" image="$2"
 	shift 2
-	local -a run=("$@" run --rm --init -e container=docker --ipc private --security-opt "seccomp=${seccomp_profile}" --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}")
+	# A git-only helper, not a development guest: it keeps Docker's default isolation.
+	local -a run=("$@" run --rm --init -e container=docker --ipc private --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}")
 	# The new volume mounts root-owned: hand only its top folder to dev, as root with a system PATH.
 	# shellcheck disable=SC2016
 	[[ ${mode} == check ]] || "${run[@]}" -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${image}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
@@ -495,15 +511,22 @@ require_persistent_mounts() {
 }
 
 needs_recreate() {
-	local want_image="$1" hostname="$2" cuda="$3" image config runtime matches
-	shift 3
+	local want_image="$1" hostname="$2" cuda="$3" is_pc="$4" image config runtime matches
+	shift 4
 	[[ ${guest_id} != none ]] || return 0
 	image="$("$@" container inspect --format '{{.Image}}' "${guest_id}")" || exit 1
 	[[ ${image} == "${want_image}" ]] || return 0
 	runtime="$("$@" container inspect --format '{{json .HostConfig}}' "${guest_id}" |
-		jq -L "${root}/docker/ubuntu" -r --argjson cuda "${cuda}" --slurpfile profile "${seccomp_profile}" -f "${root}/docker/ubuntu/matches-runtime.jq")" || exit 1
+		jq -L "${root}/docker/ubuntu" -r --argjson cuda "${cuda}" --argjson is_pc "${is_pc}" \
+			--arg host_entry "${hostname}:127.0.1.1" \
+			'include "host-equivalent"; matches_development_hostconfig($cuda; $is_pc)
+				and ((.ExtraHosts // []) | index($host_entry) != null)')" || exit 1
 	config="$("$@" container inspect --format '{{json .Config}}' "${guest_id}")" || exit 1
-	matches="$(jq -r --arg hostname "${hostname}" '.Hostname == $hostname and (.Env | index("MISE_ENV=container") != null)' <<<"${config}")" || exit 1
+	matches="$(jq -r --arg hostname "${hostname}" --arg udp "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
+		--arg proxy "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" '
+		.Hostname == $hostname and
+		(.Env | index("MISE_ENV=container") != null and index($udp) != null and index($proxy) != null)
+	' <<<"${config}")" || exit 1
 	[[ ${runtime} != true || ${matches} != true ]]
 }
 
@@ -559,19 +582,16 @@ start_existing_container() {
 }
 
 preflight_image() {
-	local image_id="$1" want_cuda="$2"
-	shift 2
-	local -a dcmd=("$@") gpu_flags=() probe=(/usr/bin/true)
+	local image_id="$1" want_cuda="$2" guest_target="$3"
+	shift 3
+	local -a dcmd=("$@") gpu_flags=() probe=(/usr/bin/true) guest_flags=()
 	if [[ ${want_cuda} == true ]]; then
 		gpu_flags+=(--gpus 'device=0,"capabilities=compute,utility"')
 		probe=(nvidia-smi -L)
 	fi
-	"${dcmd[@]}" run --rm --init \
-		-e container=docker \
-		--ipc private \
-		--security-opt "seccomp=${seccomp_profile}" \
-		--cap-add SYS_PTRACE \
-		--cap-add PERFMON \
+	guest_run_flags "${guest_target}" || return 1
+	"${dcmd[@]}" run --rm \
+		"${guest_flags[@]}" \
 		${gpu_flags[@]+"${gpu_flags[@]}"} \
 		"${image_id}" "${probe[@]}"
 }
@@ -664,7 +684,8 @@ fi
 up_pc() {
 	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file iid_tmp build_succeeded existing_snapshot existing_cuda
 	local old_id=none launch_name="${name}" launch=(run -d)
-	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=()
+	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=() guest_flags=()
+	guest_run_flags pc "${ts_hostname}" || return 1
 	if [[ -n ${project_repo} ]]; then
 		project_args=(--label "io.dotfiles-v2.project=${project_repo}" -e DOTFILES_AGY_GUEST_LOGIN=1)
 		local spec suffix destination
@@ -738,9 +759,9 @@ up_pc() {
 		project_args+=(-v "${remote_dir}:/workspace")
 	fi
 
-	if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" "${pc_docker[@]}"; then
+	if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
-		preflight_image "${want_image}" "${cuda}" "${pc_docker[@]}" || return 1
+		preflight_image "${want_image}" "${cuda}" pc "${pc_docker[@]}" || return 1
 		if [[ -n ${project_repo} ]]; then
 			# Stop the old guest so nothing writes /workspace between this check and the switch below. Until
 			# it is removed, every failure starts it again (restart_stopped_guest in the EXIT trap), so the
@@ -761,15 +782,11 @@ up_pc() {
 			remove_container_for_recreate "${existing_snapshot}" "${pc_docker[@]}" || return 1
 		fi
 		guest_id="$("${pc_docker[@]}" "${launch[@]}" \
-			--init \
-			--ipc private \
-			--security-opt "seccomp=${seccomp_profile}" \
+			"${guest_flags[@]}" \
 			${gpu_flags[@]+"${gpu_flags[@]}"} \
-			--cap-add SYS_PTRACE \
-			--cap-add PERFMON \
 			--name "${launch_name}" \
-			--hostname "${ts_hostname}" \
-			-e container=docker \
+			-e "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
+			-e "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" \
 			-e MISE_ENV=container \
 			--restart unless-stopped \
 			${project_args[@]+"${project_args[@]}"} \
@@ -784,7 +801,7 @@ up_pc() {
 				require_project_volume "${name}-${v}" "${pc_docker[@]}" || return 1
 			done
 			require_persistent_mounts "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
-			if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" "${pc_docker[@]}"; then
+			if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
 				echo "container:up: candidate configuration mismatch" >&2
 				return 1
 			fi
@@ -848,6 +865,8 @@ require_lockstep_checkout() {
 
 up_mac() {
 	local guest_id local_dir keys want_image ts_hostname="${name}-mac" meta_file iid_tmp existing_snapshot
+	local -a guest_flags=()
+	guest_run_flags mac "${ts_hostname}" || return 1
 	if [[ "$(uname -s)" != "Darwin" ]]; then
 		echo "mac Docker Desktop target must run on macOS" >&2
 		exit 1
@@ -904,18 +923,14 @@ up_mac() {
 		cp "${meta_tmp}" "${DOTFILES_LOCKSTEP_BUILD_METADATA}" || return 1
 	fi
 
-	if needs_recreate "${want_image}" "${ts_hostname}" false env -u DOCKER_HOST docker --context desktop-linux; then
-		preflight_image "${want_image}" false env -u DOCKER_HOST docker --context desktop-linux || return 1
+	if needs_recreate "${want_image}" "${ts_hostname}" false false env -u DOCKER_HOST docker --context desktop-linux; then
+		preflight_image "${want_image}" false mac env -u DOCKER_HOST docker --context desktop-linux || return 1
 		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 		guest_id="$(env -u DOCKER_HOST docker --context desktop-linux run -d \
-			--init \
-			--ipc private \
-			--security-opt "seccomp=${seccomp_profile}" \
-			--cap-add SYS_PTRACE \
-			--cap-add PERFMON \
+			"${guest_flags[@]}" \
 			--name "${name}" \
-			--hostname "${ts_hostname}" \
-			-e container=docker \
+			-e "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
+			-e "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" \
 			-e MISE_ENV=container \
 			--restart unless-stopped \
 			-v "${local_dir}:/workspace" \
