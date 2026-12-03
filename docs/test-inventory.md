@@ -48,7 +48,7 @@ point at that tree and will go stale when the test files change.
 ## Module inventory
 
 Modules are sorted by serial time. "Tests" is the number of collected items,
-including parametrized cases.
+including parametrized cases, at the timing-run base commit above.
 
 | Module | Tests | Serial s | Verdict | Target check(s) / notes |
 | --- | ---: | ---: | --- | --- |
@@ -71,7 +71,7 @@ including parametrized cases.
 | `tests/test_pc_host.py` | 17 | 1.05 | migrate | `config-hygiene` (`config.pc.toml` content), new `pin-parity`, `reviewer-plugins` |
 | `tests/test_pc_runner_admission.py` | 19 | — | keep | exercises accepted and refused runner events, repository and workflow identity, and runner retirement |
 | `tests/test_pc_runner_budget.py` | 18 | — | keep | checks active and enabled slot reservations, candidate admission and malformed limits against a fixture cgroup budget |
-| `tests/test_toolchains_runner_policy.py` | 14 | — | keep | validates dedicated organization-group policy, exact repository selection, JIT group targeting and read-only slot dry-run behavior with fixtures |
+| `tests/test_toolchains_runner_policy.py` | 14 | — | keep | validates dedicated organization-group policy, exact repository selection, persisted group ID, and dry-run group/label/hook output with fixtures; does not call the JIT endpoint or assert its request body |
 | `tests/test_codex_bootstrap.py` | 10 | 0.96 | keep | |
 | `tests/test_deps_audit.py` | 3 | 0.62 | migrate | new doctor `deps-audit-offline` |
 | `tests/test_dotfiles_py.py` | 4 | 0.60 | done | hk `codegen-check` |
@@ -97,6 +97,23 @@ Modules added after the timing run (2026-11-27, not in the totals above):
 | `tests/test_herdr_tidy.py` | 6 | n/a | keep | `shipkit herdr tidy` / `tasks/herdr/tidy` rules with a fake `hc` |
 
 `tests/tasks_py_loader.py` is a helper and has no tests.
+
+## Current runner test collection
+
+The timing table above is a historical snapshot. A current focused collection
+of the five runner-related modules below used
+`./.venv/bin/python -B -m pytest --collect-only -q -o addopts=''` on the
+current worktree. It collected 142 tests; these counts are not part of the
+historical 609-test timing total.
+
+| Module | Current tests | Coverage |
+| --- | ---: | --- |
+| `tests/test_pc_host.py` | 67 | PC task usage, dry-run and qualification CLI behavior; guarded `qualify-once` remote execution, lock refusals and sudo failure propagation; PC configuration, CDI doctor retries, runner memory-budget reporting, and disk-health configuration, SMART, Scrutiny and watcher behavior. |
+| `tests/test_pc_runner_fence.py` | 9 | Launcher network preflight: exact bridge settings, the six required forwarding drops before the terminal return, duplicate/missing and late-rule rejection, mangle and host-input drops, and qualification-order help text. |
+| `tests/test_pc_runner_admission.py` | 20 | Workflow/repository/ref identity admission and refusal cases; atomic admission-marker races with idle retirement; timeout arbitration, marker probe failures, and container failure handling. |
+| `tests/test_pc_runner_budget.py` | 25 | Fixture-backed cgroup memory projections for active/enabled slots and the toolchains candidate; required-candidate checks, cold-slice read-only behavior, live-container accounting without double counting, and fail-closed handling of malformed limits or unknown service state. |
+| `tests/test_toolchains_runner_policy.py` | 21 | Dedicated runner-group policy, exact repository selection and empty-runner requirement; mock JIT POST request body and organization endpoint, cleanup failures, dispatch service-mode preservation, dry-run output, and persisted group ID. The JIT request is captured by a fixture; the GitHub endpoint is not called. |
+| **Focused total** | **142** | |
 
 ## Per-test detail (migrate and done)
 
@@ -158,8 +175,9 @@ come from a separate serial rerun of the single test, not from the run above.
    - **The whole suite runs two or three times per gate.** `hk check --all`
      already runs pytest: the `check` hook uses `checkSteps`, which is
      `fastSteps` plus the `pytest` step (`hk.pkl`, `checkSteps` and
-     `hooks["check"]`). The reusable `.github/workflows/pc-gates.yml` job
-     "Lint, Gates, and Tests" runs the suite once through `hk check --all`.
+     `hooks["check"]`). The `.github/workflows/ci.yml` job
+     "Lint, Gates, and Tests" runs on GitHub-hosted runners and invokes
+     `hk check --all --skip-step private-paths`, followed by `mise run py:test`.
      `tasks/pr/ship` does the same: `hk check --all` and then
      `mise run -q py:test`. `git push` then runs the pre-push `pytest` step a
      third time when the pushed files match its glob. The timings above show the

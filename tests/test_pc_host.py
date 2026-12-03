@@ -63,6 +63,135 @@ def test_qualify_once_is_limited_to_toolchains(offline_env: dict[str, str]) -> N
     ]
 
 
+def _qualify_once_env(
+    tmp_path: Path,
+    *,
+    lock_state: str = "present",
+    flock_result: int = 0,
+    sudo_result: int = 0,
+) -> tuple[dict[str, str], Path, Path]:
+    """Run the real remote payload locally while stubbing SSH, sudo, and flock."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "qualify-calls"
+    lock_dir = tmp_path / "state/dotfiles-v2"
+    lock_dir.mkdir(parents=True)
+    lock = lock_dir / "pc-sync.lock"
+    if lock_state == "present":
+        lock.touch()
+    elif lock_state == "symlink":
+        target = tmp_path / "other-lock"
+        target.touch()
+        lock.symlink_to(target)
+
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        "#!/bin/bash\n"
+        'printf "ssh:%s\\n" "$*" >>"$QUALIFY_CALLS"\n'
+        'while [[ "$1" != -- ]]; do shift; done\n'
+        "shift\n"
+        "shift\n"  # host; execute the supplied remote command with stdin intact
+        'exec "$@"\n'
+    )
+    ssh.chmod(0o755)
+    sudo = bin_dir / "sudo"
+    sudo.write_text(
+        "#!/bin/bash\n"
+        'printf "sudo:%s\\n" "$*" >>"$QUALIFY_CALLS"\n'
+        f"exit {sudo_result}\n"
+    )
+    sudo.chmod(0o755)
+    flock = bin_dir / "flock"
+    flock.write_text(
+        "#!/bin/bash\n"
+        'printf "flock:%s\\n" "$*" >>"$QUALIFY_CALLS"\n'
+        f"exit {flock_result}\n"
+    )
+    flock.chmod(0o755)
+    stat = bin_dir / "stat"
+    stat.write_text('#!/bin/bash\n[[ "$1" == -c && "$2" == %u ]] || exit 2\nid -u\n')
+    stat.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "QUALIFY_CALLS": str(calls),
+    }
+    return env, calls, lock
+
+
+def test_qualify_once_executes_guarded_remote_payload_and_sudo(
+    tmp_path: Path,
+) -> None:
+    env, calls, lock = _qualify_once_env(tmp_path)
+    result = subprocess.run(
+        [TASKS / "qualify-once", "--host", "fixture", "toolchains"],
+        env=env,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    recorded = calls.read_text().splitlines()
+    assert recorded[0] == (
+        "ssh:-o BatchMode=yes -o ConnectTimeout=10 -- fixture "
+        "/bin/bash -euo pipefail -s -- toolchains"
+    )
+    assert recorded[1] == "flock:--shared --nonblock 9"
+    assert recorded[2] == (
+        f"sudo:-n env XDG_STATE_HOME={tmp_path / 'state'} "
+        f"PC_SYNC_LOCK={lock} /usr/local/sbin/gha-slot once toolchains"
+    )
+
+
+@pytest.mark.parametrize(
+    ("lock_state", "flock_result", "expected", "sudo_called"),
+    [
+        ("missing", 0, 75, False),
+        ("symlink", 0, 75, False),
+        ("present", 1, 75, False),
+    ],
+    ids=["missing-lock", "symlink-lock", "maintenance-lock-held"],
+)
+def test_qualify_once_fails_closed_before_sudo(
+    tmp_path: Path,
+    lock_state: str,
+    flock_result: int,
+    expected: int,
+    sudo_called: bool,
+) -> None:
+    env, calls, _ = _qualify_once_env(
+        tmp_path, lock_state=lock_state, flock_result=flock_result
+    )
+    result = subprocess.run(
+        [TASKS / "qualify-once", "--host", "fixture", "toolchains"],
+        env=env,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == expected
+    recorded = calls.read_text().splitlines()
+    assert any(line.startswith("flock:") for line in recorded) is (
+        lock_state == "present"
+    )
+    assert any(line.startswith("sudo:") for line in recorded) is sudo_called
+
+
+def test_qualify_once_propagates_sudo_failure(tmp_path: Path) -> None:
+    env, calls, _ = _qualify_once_env(tmp_path, sudo_result=42)
+    result = subprocess.run(
+        [TASKS / "qualify-once", "--host", "fixture", "toolchains"],
+        env=env,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 42
+    assert any(line.startswith("sudo:") for line in calls.read_text().splitlines())
+
+
 @pytest.mark.parametrize("opt_in", [False, True])
 def test_upgrade_requires_opt_in(opt_in: bool, offline_env: dict[str, str]) -> None:
     offline_env["usage_upgrade_omarchy"] = "true"

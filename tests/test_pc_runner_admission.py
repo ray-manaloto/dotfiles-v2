@@ -99,14 +99,19 @@ def _wait_for_runner_function() -> str:
 @pytest.mark.parametrize(
     ("mode", "expected", "expected_waits"),
     [
-        ("legacy-timeout", 0, 1),
-        ("retirement-wins", 0, 1),
+        ("legacy-timeout", 1, 1),
+        ("retirement-wins", 1, 1),
         ("hook-wins", 0, 2),
         ("marker-check-fails", 1, 1),
+        ("container-failed", 1, 1),
     ],
 )
 def test_wait_for_runner_arbitrates_timeout_with_atomic_marker(
-    hook_environment: dict[str, str], mode: str, expected: int, expected_waits: int
+    tmp_path: Path,
+    hook_environment: dict[str, str],
+    mode: str,
+    expected: int,
+    expected_waits: int,
 ) -> None:
     bash = shutil.which("bash")
     if bash is None:
@@ -114,28 +119,35 @@ def test_wait_for_runner_arbitrates_timeout_with_atomic_marker(
     script = f"""\
 set -euo pipefail
 MODE={json.dumps(mode)}
+WAIT_LOG={json.dumps(str(tmp_path / "wait.log"))}
 SLOT=toolchains
 [[ "$MODE" == legacy-timeout ]] && SLOT=dotfiles
 MAXMIN=25
 WAITS=0
-trap 'printf "WAITS=%s\\n" "$WAITS"' EXIT
+trap 'wc -l < "$WAIT_LOG" | tr -d " " | sed "s/^/WAITS=/"' EXIT
 docker() {{
   case "$1" in
-    wait) return 0 ;;
+    wait)
+      if [[ "$MODE" == container-failed ]]; then printf '%s\\n' 17; return 0; fi
+      printf '%s\\n' 0
+      return 0 ;;
     exec)
       [[ "$MODE" == legacy-timeout ]] && {{ printf '%s\\n' 'marker probe was unexpected' >&2; return 99; }}
       case "$3" in
         mkdir) [[ "$MODE" == retirement-wins ]] && return 0 || return 1 ;;
         test) [[ "$MODE" == hook-wins ]] && return 0 || return 1 ;;
       esac ;;
-    inspect) printf '%s\\n' true ;;
+    inspect) printf '%s\\n' 'true 0' ;;
     *) return 2 ;;
   esac
 }}
 timeout() {{
-  WAITS=$((WAITS + 1))
-  [[ "$WAITS" == 1 ]] && return 124
-  return 0
+  printf '%s\\n' timeout >> "$WAIT_LOG"
+  local calls
+  calls=$(wc -l < "$WAIT_LOG")
+  [[ "$calls" =~ ^[[:space:]]*1[[:space:]]*$ && "$MODE" != container-failed ]] && return 124
+  shift 2
+  "$@"
 }}
 die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
 {_wait_for_runner_function()}
@@ -156,8 +168,10 @@ wait_for_runner fixture
     elif mode == "hook-wins":
         assert "admitted job" not in result.stderr
     elif mode == "legacy-timeout":
-        assert "runner exceeded its 25-minute lifetime" in result.stderr
+        assert "did not receive a job within 25 minutes" in result.stderr
         assert "marker probe was unexpected" not in result.stderr
+    elif mode == "container-failed":
+        assert "exited with status 17" in result.stderr
     else:
         assert "cannot determine" in result.stderr
 

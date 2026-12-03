@@ -20,6 +20,7 @@ class BudgetFixture(TypedDict):
     config: str
     memory_max: str
     calls: str
+    containers: str
 
 
 def _budget_function() -> str:
@@ -39,7 +40,10 @@ def budget_runner(tmp_path: Path) -> tuple[str, BudgetFixture]:
     systemctl.write_text(
         "#!/bin/bash\n"
         'printf "%s\\n" "$*" >>"$SYSTEMCTL_CALLS"\n'
-        'if [[ "$1 $2" == "is-active --quiet" && "$3" == ghajobs.slice ]]; then exit 0; fi\n'
+        'if [[ "$1 $2" == "is-active --quiet" && "$3" == ghajobs.slice ]]; then\n'
+        '  [[ "$SLICE_ACTIVE" == true ]] && exit 0 || exit 3\n'
+        "fi\n"
+        'if [[ "$1 $2 $3" == "show --property=MemoryMax --value" && "$4" == ghajobs.slice ]]; then printf "%s\\n" "$SYSTEMD_MEMORY_MAX"; exit 0; fi\n'
         "unit=${@: -1}\n"
         'if [[ "$1" == is-active ]]; then\n'
         '  [[ ",$ACTIVE_UNITS," == *",$unit,"* ]] && { printf active; exit 0; }\n'
@@ -55,13 +59,57 @@ def budget_runner(tmp_path: Path) -> tuple[str, BudgetFixture]:
     )
     systemctl.chmod(0o755)
 
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/bash\n"
+        'if [[ "$1" == ps ]]; then awk -F "\\t" "NF { print \\$1 }" "$CONTAINER_DATA"; exit 0; fi\n'
+        'if [[ "$1" == inspect && "$2" == --format ]]; then\n'
+        '  awk -F "\\t" -v id="$4" \'$1 == id { printf "%s|%s|%s|%s\\n", $2, $3, $4, $5; found=1 } END { exit !found }\' "$CONTAINER_DATA"; exit $?\n'
+        "fi\n"
+        "exit 9\n"
+    )
+    docker.chmod(0o755)
+
     memory_max = tmp_path / "memory.max"
     config = tmp_path / "runner.json"
     calls = tmp_path / "systemctl.calls"
+    containers = tmp_path / "containers.tsv"
+    containers.touch()
     function = (
         _budget_function()
         .replace("/usr/bin/systemctl", str(systemctl))
         .replace("/sys/fs/cgroup/ghajobs.slice/memory.max", str(memory_max))
+        .replace("docker ", f"{docker} ")
+        # Linux uses Bash 4 associative arrays. Translate those few lookups to
+        # indexed arrays in the extracted copy so policy runs on macOS Bash 3.2.
+        .replace(
+            "local -A reservations=() live_allocations=()",
+            "local -a reservations=() live_allocations=()",
+        )
+        .replace(
+            "local -a configured_slots=()\n",
+            'local -a configured_slots=()\n  local index\n  slot_index() { local target=$1 i; for ((i=0; i<${#configured_slots[@]}; i++)); do [[ ${configured_slots[$i]} == "$target" ]] && { printf "%s" "$i"; return 0; }; done; return 1; }\n',
+        )
+        .replace(
+            'live_allocations["$slot"]=0',
+            "live_allocations[${#configured_slots[@]}-1]=0",
+        )
+        .replace(
+            '[[ "$reserve" == 1 ]] && reservations["$slot"]=$bytes',
+            'if [[ "$reserve" == 1 ]]; then index=$(slot_index "$slot"); reservations[$index]=$bytes; fi',
+        )
+        .replace(
+            '(( allocation <= 9223372036854775807 - live_allocations["$matched_slot"] )) ||',
+            'index=$(slot_index "$matched_slot") || die "cannot map live container to configured slot"\n      (( allocation <= 9223372036854775807 - live_allocations[$index] )) ||',
+        )
+        .replace(
+            'live_allocations["$matched_slot"]=$((live_allocations["$matched_slot"] + allocation))',
+            "live_allocations[$index]=$((live_allocations[$index] + allocation))",
+        )
+        .replace(
+            'reserve=${reservations["$slot"]:-0}\n    bytes=${live_allocations["$slot"]:-0}',
+            'index=$(slot_index "$slot")\n    reserve=${reservations[$index]:-0}\n    bytes=${live_allocations[$index]:-0}',
+        )
     )
     script = f"""\
 set -euo pipefail
@@ -75,6 +123,9 @@ check_toolchains_memory_budget "${{REQUIRE_CANDIDATE:-0}}"
     }
     env.update(
         SYSTEMCTL_CALLS=str(calls),
+        CONTAINER_DATA=str(containers),
+        SYSTEMD_MEMORY_MAX=str(32 * 1024**3),
+        SLICE_ACTIVE="true",
         ACTIVE_UNITS="",
         ENABLED_UNITS="",
         UNKNOWN_ACTIVE_UNITS="",
@@ -86,6 +137,7 @@ check_toolchains_memory_budget "${{REQUIRE_CANDIDATE:-0}}"
         "config": str(config),
         "memory_max": str(memory_max),
         "calls": str(calls),
+        "containers": str(containers),
     }
 
 
@@ -99,10 +151,18 @@ def run_budget(
     unknown_enabled: tuple[str, ...] = (),
     limit_gib: int = 32,
     require_candidate: bool = False,
+    slice_active: bool = True,
+    containers: tuple[tuple[str, str, str, int, bool], ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     bash, paths = budget_runner
     Path(paths["config"]).write_text(json.dumps({"defaults": {}, "slots": slots}))
     Path(paths["memory_max"]).write_text(str(limit_gib * 1024**3))
+    Path(paths["containers"]).write_text(
+        "".join(
+            f"{cid}\t{name}\t{parent}\t{allocation}\t{str(running).lower()}\n"
+            for cid, name, parent, allocation, running in containers
+        )
+    )
     env = {
         **paths["env"],
         "ACTIVE_UNITS": ",".join(f"gha-slot@{slot}.service" for slot in active),
@@ -114,7 +174,11 @@ def run_budget(
             f"gha-slot@{slot}.service" for slot in unknown_enabled
         ),
         "REQUIRE_CANDIDATE": str(int(require_candidate)),
+        "SLICE_ACTIVE": str(slice_active).lower(),
+        "SYSTEMD_MEMORY_MAX": str(limit_gib * 1024**3),
     }
+    if not slice_active:
+        Path(paths["memory_max"]).unlink(missing_ok=True)
     return subprocess.run(
         [bash, "-c", paths["script"]],
         env=env,
@@ -256,6 +320,112 @@ def test_toolchains_candidate_memory_is_projected_in_every_service_state(
     assert (result.returncode == 0) is fits, result.stderr
     calls = Path(budget_runner[1]["calls"]).read_text().splitlines()
     assert not any("toolchains" in call for call in calls)
+
+
+def test_cold_slice_budget_check_is_read_only() -> None:
+    source = _budget_function()
+    assert "systemctl start" not in source
+    assert "systemctl show --property=MemoryMax --value ghajobs.slice" in source
+
+
+def test_cold_slice_doctor_projection_uses_configured_cap_without_starting_it(
+    budget_runner: tuple[str, BudgetFixture],
+) -> None:
+    result = run_budget(
+        budget_runner,
+        slots={"toolchains": {"memory": "8g"}},
+        slice_active=False,
+        limit_gib=32,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = Path(budget_runner[1]["calls"]).read_text().splitlines()
+    assert "show --property=MemoryMax --value ghajobs.slice" in calls
+    assert not any("start " in call for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("reservations", "containers", "fits"),
+    [
+        (
+            {"active": {"memory": "24g"}, "toolchains": {"memory": "8g"}},
+            (
+                (
+                    "managed",
+                    "pc-x86-active-service",
+                    "ghajobs.slice",
+                    16 * 1024**3,
+                    True,
+                ),
+                ("manual", "pc-x86-active-exec-1", "ghajobs.slice", 8 * 1024**3, True),
+            ),
+            True,
+        ),
+        (
+            {"active": {"memory": "24g"}, "toolchains": {"memory": "8g"}},
+            (
+                (
+                    "managed",
+                    "pc-x86-active-service",
+                    "ghajobs.slice",
+                    16 * 1024**3,
+                    True,
+                ),
+                ("manual", "pc-x86-active-exec-1", "ghajobs.slice", 12 * 1024**3, True),
+            ),
+            False,
+        ),
+        (
+            {"manual": {"memory": "64g"}, "toolchains": {"memory": "8g"}},
+            (
+                (
+                    "manual-a",
+                    "pc-x86-manual-warm-1",
+                    "ghajobs.slice",
+                    8 * 1024**3,
+                    True,
+                ),
+                (
+                    "manual-b",
+                    "pc-x86-manual-exec-1",
+                    "ghajobs.slice",
+                    8 * 1024**3,
+                    True,
+                ),
+            ),
+            True,
+        ),
+        (
+            {"active": {"memory": "16g"}, "toolchains": {"memory": "8g"}},
+            (("other", "untracked-container", "ghajobs.slice", 8 * 1024**3, True),),
+            True,
+        ),
+        (
+            {"active": {"memory": "24g"}, "toolchains": {"memory": "8g"}},
+            (("other", "untracked-container", "ghajobs.slice", 1, True),),
+            False,
+        ),
+    ],
+    ids=[
+        "service-plus-manual-no-double-count",
+        "service-plus-manual-over",
+        "disabled-manual-consumers",
+        "unattributed-consumer-fit",
+        "unattributed-consumer-over",
+    ],
+)
+def test_budget_accounts_live_slice_containers_without_double_counting(
+    budget_runner: tuple[str, BudgetFixture],
+    reservations: dict[str, dict[str, str]],
+    containers: tuple[tuple[str, str, str, int, bool], ...],
+    fits: bool,
+) -> None:
+    result = run_budget(
+        budget_runner,
+        slots=reservations,
+        active=tuple(slot for slot in reservations if slot == "active"),
+        containers=containers,
+    )
+    assert (result.returncode == 0) is fits, result.stderr
 
 
 @pytest.mark.parametrize(

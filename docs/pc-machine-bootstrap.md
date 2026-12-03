@@ -44,6 +44,16 @@ job and is removed afterward. The job container has no Docker socket or sudo,
 uses the `ghajobs.slice` resource budget, and runs behind the isolated jobs
 network.
 
+Keep ordinary toolchains builds on GitHub-hosted runners through qualification
+and promotion. The downstream `build.yml` must provide an explicit manual
+qualification opt-in, for example a `workflow_dispatch` boolean input
+`qualify_pc_runner` defaulting to `false`. Only that opt-in path may request
+the dedicated runner, using both group `toolchains-ci` and label
+`toolchains-build-v1`; a normal dispatch must continue to use hosted runners.
+The opt-in path must run the same build job so the positive canary exercises
+the real job. Do not promote normal workflow routing until both scheduler
+canaries pass and the owner approves a separate reviewed workflow change.
+
 Owner rollout sequence:
 
 1. Keep dotfiles-v2 workflows on hosted runners. Confirm the toolchains build
@@ -99,12 +109,19 @@ Owner rollout sequence:
      '{id,name,default,visibility,allows_public_repositories,restricted_to_workflows,selected_workflows}'
    gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/repositories" --jq \
      '{total_count,repositories:[.repositories[]|{id,full_name}]}'
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" --jq \
+     '{total_count,runners:[.runners[]|{id,name,status,busy,labels}]}'
    ```
 
    Verify `default` is `false`, `visibility` is `selected`, public
    repositories are allowed, workflow restriction is enabled with exactly the
    one workflow ref above, and the repository response has `total_count: 1`
    with ID `1479802645`. Use this exact group ID in the slot command below.
+   Before the first JIT registration, require the runner endpoint to report
+   `total_count: 0`. If it contains any runner, reconcile and remove every
+   existing member before qualification; do not allow an unqualified member
+   to share this group. Recheck that the group is empty after each one-shot
+   runner is removed and immediately before production routing.
    The launcher repeats these checks against GitHub immediately before JIT
    registration. The GitHub App needs organization runner registration and
    read access to both group-policy endpoints. Keep its credentials in the
@@ -128,11 +145,22 @@ Owner rollout sequence:
    `runner-memory-budget` result before qualification and again before
    enabling: its projection includes the stopped `toolchains` slot as well as
    other active or enabled slots. The launcher also exposes a fail-closed
-   preflight that checks the live slice before requesting a JIT token:
+   preflight that checks the configured or live slice budget before requesting
+   a JIT token. `budget-check` is read-only: when the slice is active it reads
+   the live cgroup memory limit; when the slice is cold it projects the
+   systemd `MemoryMax` setting. It does not start the slice:
 
    ```sh
+   sudo systemctl is-active ghajobs.slice
    sudo -n /usr/local/sbin/gha-slot budget-check
    ```
+
+   Manual qualification also requires `gha-slot@toolchains.service` to be
+   disabled and inactive. The one-shot path activates `ghajobs.slice` before
+   creating job containers, verifies live CPU, memory, and swap limits, then
+   rechecks the budget against live `memory.max` before requesting JIT
+   registration. Qualification stops if the live limits do not match the
+   reviewed budget.
 
 4. Add the disabled slot with the verified group ID. Run as the pc operator;
    the command contacts GitHub to reject a wrong group before atomically
@@ -153,94 +181,111 @@ Owner rollout sequence:
    `toolchains-admit.sh` installation, and network/cgroup checks are all in
    place.
 
-5. Run the one-shot positive canary with the persistent service still stopped
-   and disabled. In one terminal start qualification; in a separate terminal
-   dispatch the workflow on `main` and capture the run ID:
+5. Before registration, verify the group runner inventory is empty. Keep the
+   persistent service stopped and disabled. In one terminal start the
+   one-shot; in a separate terminal use the explicit qualification opt-in to
+   dispatch the same build job on `main`:
 
    ```sh
    mise run pc:qualify-once toolchains
    ```
 
    ```sh
+   sudo systemctl is-active ghajobs.slice
    sudo -n /usr/local/sbin/gha-slot budget-check
-   # Copy the exact ID printed by pc:qualify-once.
+   # Copy the exact JIT runner ID printed by pc:qualify-once.
    RUNNER_ID="123456789"
    gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" \
      | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
-   gh workflow run build.yml --repo ray-manaloto/toolchains --ref main
+   gh workflow run build.yml --repo ray-manaloto/toolchains --ref main \
+     -f qualify_pc_runner=true
    gh run list --repo ray-manaloto/toolchains --workflow build.yml \
      --branch main --event workflow_dispatch --limit 20 \
-     --json databaseId,headBranch,status,conclusion
-   # Set POSITIVE_RUN_ID from the exact newly dispatched run, then:
+     --json databaseId,headBranch,headSha,createdAt,status,conclusion
+   # Set POSITIVE_RUN_ID from this exact dispatch (head SHA and dispatch time).
    POSITIVE_RUN_ID="123456789"
    gh run watch "$POSITIVE_RUN_ID" --repo ray-manaloto/toolchains --exit-status
+   gh api "repos/ray-manaloto/toolchains/actions/runs/$POSITIVE_RUN_ID/jobs" \
+     --jq '.jobs[] | {id,name,run_id,run_attempt,status,conclusion,runner_id,runner_name,runner_group_name,labels}'
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" --jq \
+     '{total_count,runners:[.runners[]|{id,name,status,busy,labels}]}'
    ```
 
-   Verify the job used `toolchains-ci`, the runner label is
-   `toolchains-build-v1`, the job-start hook admitted it, and the one-shot
-   runner/container were removed afterward. Record the run ID and evidence for
-   cgroup and network boundaries. The launcher removes the ephemeral runner
-   and container on success, timeout, or interruption.
+   Attribute qualification to the exact workflow run ID and attempt, build job
+   ID, JIT runner ID/name, `runner_group_name=toolchains-ci`, and
+   `toolchains-build-v1` label. Require the job conclusion to be `success`,
+   verify the job-start hook admitted it, inspect cgroup and network evidence,
+   and verify the runner-group inventory is empty after cleanup. A successful
+   `pc:qualify-once` command alone does not prove that the build job passed or
+   that cleanup succeeded.
 
-6. Run a negative scheduler canary only when a non-main branch contains this
-   workflow and source review confirms the same build job is eligible on that
-   ref apart from the runner-group workflow restriction. If branch filters or
-   job `if` conditions would skip the build, the negative result is
-   `UNVERIFIED`; keep routing disabled. Start a fresh one-shot and capture the
-   exact runner ID from its `gha-slot` output. Confirm this ID is online and
-   idle in `toolchains-ci` before dispatch, then inspect it again while the
-   negative run's build job is pending:
+6. Run the negative scheduler canary only when a non-main branch contains the
+   same qualification opt-in and build job. Source review must confirm this
+   exact job still requests group `toolchains-ci` and label
+   `toolchains-build-v1`, and is neither skipped nor redirected to hosted CI.
+   Start a fresh one-shot, capture its exact JIT runner ID, and confirm the
+   runner is online and idle before dispatch. Then request qualification on
+   the non-main ref:
 
    ```sh
    mise run pc:qualify-once toolchains
    ```
 
    ```sh
+   sudo systemctl is-active ghajobs.slice
    sudo -n /usr/local/sbin/gha-slot budget-check
-   # Copy the exact ID printed by pc:qualify-once and the ID of this dispatch.
+   # Copy the exact JIT runner ID printed by pc:qualify-once.
    RUNNER_ID="123456789"
    NON_MAIN_REF="existing-non-main-ref"
    gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" \
      | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
-   gh workflow run build.yml --repo ray-manaloto/toolchains --ref "$NON_MAIN_REF"
+   gh workflow run build.yml --repo ray-manaloto/toolchains --ref "$NON_MAIN_REF" \
+     -f qualify_pc_runner=true
    gh run list --repo ray-manaloto/toolchains --workflow build.yml \
      --branch "$NON_MAIN_REF" --event workflow_dispatch --limit 20 \
-     --json databaseId,headBranch,headSha,createdAt,status
+     --json databaseId,headBranch,headSha,createdAt,status,conclusion
    # Set NEGATIVE_RUN_ID from the exact dispatch row; do not select an unrelated latest run.
    NEGATIVE_RUN_ID="123456789"
    gh run view "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,headBranch,headSha,status,jobs
+   gh api "repos/ray-manaloto/toolchains/actions/runs/$NEGATIVE_RUN_ID/jobs" \
+     --jq '.jobs[] | {id,name,run_id,run_attempt,status,conclusion,runner_id,runner_name,runner_group_name,labels}'
    gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" \
      | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
    gh run cancel "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains
    gh run view "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,status,conclusion
-   gh workflow run build.yml --repo ray-manaloto/toolchains --ref main
+   gh workflow run build.yml --repo ray-manaloto/toolchains --ref main \
+     -f qualify_pc_runner=true
    gh run list --repo ray-manaloto/toolchains --workflow build.yml \
      --branch main --event workflow_dispatch --limit 20 \
-     --json databaseId,headBranch,headSha,createdAt,status
+     --json databaseId,headBranch,headSha,createdAt,status,conclusion
    # Set POSITIVE_CONTROL_RUN_ID from that exact main-ref dispatch row.
    POSITIVE_CONTROL_RUN_ID="123456789"
    gh run view "$POSITIVE_CONTROL_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,headBranch,headSha,status,jobs
+   gh api "repos/ray-manaloto/toolchains/actions/runs/$POSITIVE_CONTROL_RUN_ID/jobs" \
+     --jq '.jobs[] | {id,name,run_id,run_attempt,status,conclusion,runner_id,runner_name,runner_group_name,labels}'
    ```
 
-   Select each run by its exact ID, dispatch time, branch and head SHA; do not
-   use an unqualified latest run. Confirm the negative build job is pending
-   for a runner rather than skipped, the exact runner stays online with
-   `busy: false`, then cancel that exact negative run. Dispatch the positive
-   main-branch control while the same one-shot runner remains online and
-   confirm it accepts the eligible job and is removed afterward. If no
-   suitable branch/control exists or the same runner cannot accept the
-   positive control, mark the negative canary `UNVERIFIED` and keep routing
+   Select each run by exact run ID, attempt, dispatch time, branch and head
+   SHA; do not use an unqualified latest run. Capture the negative build job
+   ID and verify it requested the same group and label as the positive job,
+   is pending for a runner rather than skipped, and leaves the exact runner
+   online with `busy: false`. Cancel that exact negative run, then dispatch
+   the positive main-branch control on the same one-shot runner. Require its
+   exact job to succeed on that runner and verify the group inventory is empty
+   after cleanup. If the negative job is skipped, redirected, or does not
+   request the same selector, mark the canary `UNVERIFIED` and keep routing
    disabled. This tests GitHub's selected-workflow routing; hook refusals for
    wrong events, refs and workflow identity are covered by fixtures in
    `tests/test_pc_runner_admission.py`. Never send a deliberately invalid
    event to a production runner.
 
-7. Leave the service stopped until the owner accepts both canary records. To
-   enable, change the managed declaration in `config.pc.toml` to
-   `state = "running"` and `enabled = true`, review it, then use the guarded
-   deploy path above. Check `systemctl is-enabled` and `is-active` afterward.
-   Route the toolchains build job to `toolchains-build-v1` only in a reviewed
-   workflow change after this gate.
+7. Keep normal workflow dispatches hosted until the owner accepts both canary
+   records and confirms the group is empty after one-shot cleanup. To promote,
+   use a separate reviewed workflow change to route the normal build job to
+   `toolchains-ci` and `toolchains-build-v1`, then change the managed service
+   declaration in `config.pc.toml` to `state = "running"` and `enabled = true`
+   and apply it through the guarded path above. Verify the service state and
+   group membership before treating the runner as promoted.
 
 8. To roll back, first remove the dedicated label from workflow routing and
    wait for any active job to finish. If a job cannot finish, cancel that exact

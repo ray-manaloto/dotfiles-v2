@@ -102,17 +102,48 @@ def _group_check_function() -> str:
     return source[start:end]
 
 
+def _launcher_function(start_marker: str, end_marker: str) -> str:
+    source = LAUNCHER.read_text()
+    start = source.index(start_marker)
+    end = source.index(end_marker, start) + 2
+    return source[start:end]
+
+
+def _api_function() -> str:
+    return _launcher_function(
+        "api() { # method path [json]", "\n}\n\n# Check immediately"
+    )
+
+
+def _once_function() -> str:
+    return _launcher_function("once() {", "\n}\n\ntest_run()")
+
+
+def _dispatch_arm(start_marker: str, end_marker: str) -> str:
+    source = LAUNCHER.read_text()
+    start = source.index(start_marker)
+    end = source.index(end_marker, start)
+    return source[start:end]
+
+
 def _check_group(
     tmp_path: Path,
     jq_environment: dict[str, str],
     bash_executable: str,
     group: object,
     repositories: object,
+    runners: object | None = None,
 ) -> subprocess.CompletedProcess[str]:
     group_file = tmp_path / "group.json"
     repositories_file = tmp_path / "repositories.json"
+    runners_file = tmp_path / "runners.json"
     group_file.write_text(json.dumps(group))
     repositories_file.write_text(json.dumps(repositories))
+    runners_file.write_text(
+        json.dumps(
+            runners if runners is not None else {"total_count": 0, "runners": []}
+        )
+    )
     script = f"""\
 set -euo pipefail
 OWNER=ray-manaloto
@@ -120,11 +151,13 @@ GROUP_ID=42
 TOOLCHAINS_WORKFLOW={json.dumps(TOOLCHAINS_WORKFLOW)}
 GROUP_FILE={json.dumps(str(group_file))}
 REPOSITORIES_FILE={json.dumps(str(repositories_file))}
+RUNNERS_FILE={json.dumps(str(runners_file))}
 die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
 api() {{
   case "$2" in
     /orgs/ray-manaloto/actions/runner-groups/42) cat "$GROUP_FILE" ;;
     /orgs/ray-manaloto/actions/runner-groups/42/repositories) cat "$REPOSITORIES_FILE" ;;
+    /orgs/ray-manaloto/actions/runner-groups/42/runners?per_page=100) cat "$RUNNERS_FILE" ;;
     *) return 1 ;;
   esac
 }}
@@ -219,6 +252,153 @@ def test_toolchains_group_rejects_other_or_inconsistent_repository_selection(
     )
 
     assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "runners",
+    [
+        {"total_count": 1, "runners": [{"id": 12, "name": "unmanaged"}]},
+        {"total_count": 0, "runners": [{"id": 12, "name": "inconsistent"}]},
+        {"total_count": 1, "runners": []},
+    ],
+)
+def test_toolchains_group_requires_no_existing_runners(
+    tmp_path: Path,
+    jq_environment: dict[str, str],
+    bash_executable: str,
+    runners: dict,
+) -> None:
+    result = _check_group(
+        tmp_path,
+        jq_environment,
+        bash_executable,
+        _group_payload(),
+        _repository_payload(),
+        runners,
+    )
+
+    assert result.returncode != 0
+    assert "must be empty" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("cleanup_failure", "expected_status"),
+    [("none", 0), ("container", 1), ("runner", 1)],
+)
+def test_once_posts_jit_config_to_org_endpoint_with_dedicated_group(
+    tmp_path: Path,
+    jq_environment: dict[str, str],
+    bash_executable: str,
+    cleanup_failure: str,
+    expected_status: int,
+) -> None:
+    capture = tmp_path / "request.txt"
+    script = f"""\
+set -euo pipefail
+CAPTURE={json.dumps(str(capture))}
+OWNER=ray-manaloto REPO=toolchains SCOPE=org RUNNERS=/orgs/ray-manaloto/actions/runners
+SLOT=toolchains GROUP_ID=42 LABELS=self-hosted,linux,x64,toolchains-build-v1
+TOOLCHAINS_HOOK={json.dumps(str(ROOT / "unix/home/.config/mise/assets/pc/toolchains-admit.sh"))}
+MAXMIN=25 TOKEN=fixture IMAGE=fixture
+SEED='true'
+CLEANUP_FAILURE={json.dumps(cleanup_failure)}
+die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
+load_slot() {{ :; }}
+slot_runtime_lock() {{ :; }}
+qualification_lock() {{ :; }}
+check_toolchains_memory_budget() {{ :; }}
+check_service_fence() {{ :; }}
+require_toolchains_service_disabled() {{ :; }}
+maybe_wipe() {{ :; }}
+ensure_volumes() {{ :; }}
+check_toolchains_group() {{ :; }}
+app_token() {{ printf 'fixture-token'; }}
+cfg() {{ printf 'https://api.example.test'; }}
+stat() {{ printf '0:555'; }}
+flock() {{ :; }}
+wait_for_runner() {{ :; }}
+mapfile() {{ local line; args=(); while IFS= read -r line; do args[${{#args[@]}}]=$line; done; }}
+job_args() {{ printf '%s\\n' run -d --name "$1"; }}
+docker() {{ case "$1" in run) printf 'cid-123\\n' ;; rm) [[ "$CLEANUP_FAILURE" == container ]] && return 1 || return 0 ;; inspect) printf 'unused\\n' ;; *) return 2 ;; esac; }}
+curl() {{
+  local method= url= body= previous=
+  for arg do
+    [[ "$previous" == -X ]] && method=$arg
+    [[ "$previous" == -d ]] && body=$arg
+    previous=$arg
+    url=$arg
+  done
+  if [[ "$method" == POST ]]; then
+    printf '%s\\n%s\\n%s\\n' "$method" "$url" "$body" > "$CAPTURE"
+    printf '%s\\n' '{{"runner":{{"id":321}},"encoded_jit_config":"opaque"}}'
+  else
+    [[ "$CLEANUP_FAILURE" == runner ]] && printf '500' || printf '204'
+  fi
+}}
+{_api_function()}
+{_once_function()}
+once toolchains manual
+"""
+    result = subprocess.run(
+        [bash_executable, "-c", script],
+        env=jq_environment,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+
+    assert result.returncode == expected_status, result.stderr
+    if cleanup_failure != "none":
+        assert "cleanup" in result.stderr or "could not delete runner" in result.stderr
+    method, endpoint, raw_body = capture.read_text().splitlines()
+    assert method == "POST"
+    assert (
+        endpoint
+        == "https://api.example.test/orgs/ray-manaloto/actions/runners/generate-jitconfig"
+    )
+    body = json.loads(raw_body)
+    assert body["name"].startswith("pc-x86-toolchains-")
+    assert body["runner_group_id"] == 42
+    assert body["labels"] == ["self-hosted", "linux", "x64", "toolchains-build-v1"]
+    assert body["work_folder"] == "_work"
+
+
+def test_once_and_run_dispatch_preserve_service_mode(
+    tmp_path: Path, bash_executable: str
+) -> None:
+    child = tmp_path / "launcher-child"
+    calls = tmp_path / "calls.txt"
+    child.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$CALLS"\nexit 7\n')
+    child.chmod(0o755)
+    once_arm = _dispatch_arm("  once)", "  run)")
+    run_arm = _dispatch_arm("  run)", "  *) sed")
+    script = f"""\
+set -euo pipefail
+CALLS={json.dumps(str(calls))}
+SELF={json.dumps(str(child))}
+export CALLS
+once() {{ printf '%s\\n' "$*"; }}
+set -- once toolchains service
+case once in
+{once_arm}
+esac
+sleep() {{ exit 0; }}
+die() {{ exit 1; }}
+set -- run toolchains
+case run in
+{run_arm}
+esac
+"""
+    result = subprocess.run(
+        [bash_executable, "-c", script],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "toolchains service"
+    assert calls.read_text().strip() == "once toolchains service"
 
 
 def test_toolchains_dry_run_uses_dedicated_group_label_and_read_only_hook(
@@ -320,6 +500,7 @@ def test_slot_add_verifies_and_persists_the_dedicated_group(
         "  */app/installations/*/access_tokens) printf '%s\\n' '{\"token\":\"fixture\"}' ;;\n"
         '  */runner-groups/42) cat "$RUNNER_GROUP_JSON" ;;\n'
         '  */runner-groups/42/repositories) cat "$RUNNER_REPOSITORIES_JSON" ;;\n'
+        "  */runner-groups/42/runners*) printf '%s\\n' '{\"total_count\":0,\"runners\":[]}' ;;\n"
         "  *) exit 22 ;;\n"
         "esac\n"
     )
