@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+# MISE description="Generate a local OCI signing pair and send its private PEM to secret:set"
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+os.umask(0o077)
+state = Path.home() / ".local/state/dotfiles-v2/offload/oci"
+state.mkdir(mode=0o700, parents=True, exist_ok=True)
+public = state / "offload_public.pem"
+with tempfile.TemporaryDirectory(dir=state) as work:
+    subprocess.run(
+        ["oci", "setup", "keys", "--output-dir", work, "--key-name", "offload"],
+        input=b"N/A\nN/A\n",
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+    # Exclusive link prevents a second invocation from replacing the public half.
+    os.link(Path(work, public.name), public)
+    try:
+        with Path(work, "offload.pem").open("rb") as private:
+            subprocess.run(
+                ["mise", "run", "secret:set", "OCI_CLI_KEY_CONTENT"],
+                stdin=private,
+                check=True,
+            )
+    except OSError, subprocess.CalledProcessError:
+        recovery = (
+            Path(tempfile.mkdtemp(prefix="unconfirmed-", dir=state)) / public.name
+        )
+        public.rename(recovery)
+        sys.stderr.write(
+            f"Secret storage was not confirmed. Compare this public PEM with the stored signing key before upload: {recovery}\n"
+        )
+        raise
+sys.stdout.write(str(public) + "\n")
