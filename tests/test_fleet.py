@@ -422,7 +422,9 @@ def test_plan_never_prunes_vms_mise_installs_or_forces_uv(
     (tart,) = by_source(actions, ReclaimSource.TART_CACHES)
     assert tart.argv == ["tart", "prune", "--entries", "caches", "--older-than", "14"]
     (uv,) = by_source(actions, ReclaimSource.UV_CACHE)
-    assert uv.argv == ["env", "UV_LOCK_TIMEOUT=60", "uv", "cache", "prune"]
+    assert uv.argv == ["env", "UV_LOCK_TIMEOUT=300", "uv", "cache", "prune"]
+    (mc,) = by_source(actions, ReclaimSource.MISE_CACHE)
+    assert mc.argv == ["mise", "cache", "prune", "-v"]
 
 
 def test_plan_skips_missing_tools(registry, monkeypatch) -> None:
@@ -1240,3 +1242,113 @@ def test_lead_confirmed_pc_workloads_are_shielded(registry) -> None:
         ),
     ):
         assert core.shields(core.declared(registry, FleetHost.PC, kind, name)), name
+
+
+# ------------------------------------------------------------------ reclaim diagnostics (2026-12-02)
+
+
+def _planned(source: ReclaimSource, argv: list[str]):
+    from dotfiles_py.generated.host_reclaim_schema import ReclaimAction
+
+    return ReclaimAction(
+        source=source, argv=argv, items=[], status=ReclaimStatus.PLANNED
+    )
+
+
+MISE_FAIL = (
+    "INFO  pruning ~/.cache/mise/node/x\n"
+    "mise ERROR failed to remove ~/.cache/mise/node: Directory not empty (os error 66)\n"
+    "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
+)
+
+
+def test_failure_keeps_the_real_error_and_the_tail_not_the_footer() -> None:
+    slept: list[float] = []
+    runner = FakeRunner({"mise cache prune": (1, "", MISE_FAIL)})
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
+        runner,
+        sleep=slept.append,
+    )
+    assert done.status is ReclaimStatus.FAILED
+    assert "Directory not empty" in (done.note or "")
+    assert "Run with --verbose" not in (done.note or "")
+    assert done.output_tail[-1].endswith("for more information")
+    assert len(done.output_tail) == 3
+    # mise gets exactly one retry after the delay.
+    assert slept == [reclaim.MISE_RETRY_DELAY_S] and len(runner.calls) == 2
+    assert (done.note or "").startswith("failed twice")
+
+
+def test_mise_retry_success_is_applied_with_the_first_error_noted() -> None:
+    results = iter([(1, "", MISE_FAIL), (0, "", "INFO cache pruned 3 files, 1 KiB\n")])
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
+        lambda argv, timeout: next(results),
+        sleep=lambda s: None,
+    )
+    assert done.status is ReclaimStatus.APPLIED
+    assert "Directory not empty" in (done.note or "")
+
+
+def test_other_tools_are_not_retried_and_tail_is_bounded() -> None:
+    noisy = "\n".join(f"line {i}" for i in range(50)) + "\nerror: boom\n"
+    runner = FakeRunner({"npm": (1, "", noisy)})
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.NPM_CACHE, ["npm", "cache", "verify"])],
+        runner,
+        sleep=lambda s: pytest.fail("npm must not be retried"),
+    )
+    assert len(runner.calls) == 1
+    assert len(done.output_tail) == reclaim.TAIL_LINES
+    assert done.note == "error: boom"
+
+
+def test_freed_bytes_per_action_and_per_report() -> None:
+    frees = iter([100, 160, 160, 150])
+    actions = reclaim.apply_actions(
+        [
+            _planned(ReclaimSource.NPM_CACHE, ["npm", "cache", "verify"]),
+            _planned(ReclaimSource.UV_CACHE, ["uv", "cache", "prune"]),
+        ],
+        FakeRunner({"npm": (0, "", ""), "uv": (0, "", "")}),
+        free=lambda: next(frees),
+    )
+    assert [a.freed_bytes for a in actions] == [60, -10]
+    target = core.Target(FleetHost.MAC, [], local=True)
+    reading = core._reading
+    r = core.load_registry().retention
+    before = reading("/x", 1000, 900, 100, r)
+    after = reading("/x", 1000, 850, 150, r)
+    rep = reclaim.report(
+        target, actions, apply=True, disk_before=before, disk_after=after
+    )
+    assert rep.freed_bytes == 50
+    dry = reclaim.report(
+        target, actions, apply=False, disk_before=before, disk_after=after
+    )
+    assert dry.freed_bytes is None
+    lines, _ = cli.render_reclaim(
+        HostReclaimResponse.model_validate(
+            {
+                "reports": [rep.model_dump(mode="json")],
+                "timestamp": "20261202T120000.000000000+0000",
+                "timestamp_unix_ns": 1,
+                "errors": [],
+                "returns": [],
+            }
+        )
+    )
+    assert any(ln.strip().startswith("freed:") for ln in lines)
+
+
+def test_unmeasurable_free_space_leaves_freed_bytes_null() -> None:
+    def broken() -> int:
+        raise RuntimeError("df failed")
+
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.NPM_CACHE, ["npm", "cache", "verify"])],
+        FakeRunner({"npm": (0, "", "")}),
+        free=broken,
+    )
+    assert done.status is ReclaimStatus.APPLIED and done.freed_bytes is None

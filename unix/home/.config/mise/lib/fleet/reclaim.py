@@ -14,7 +14,10 @@ Policy (from the registry `retention` block):
   decisions, 2026-12-01);
 - unused undeclared volumes: reported, removed only with `--include-volumes` (never scheduled);
 - Tart OCI/IPSW caches: `tart prune --entries caches` (never `--entries vms`, so no local VM is pruned);
-- `mise cache prune`, `uv cache prune` (lock wait capped, never `--force`), `npm cache verify`.
+- `mise cache prune -v` (one retry after `MISE_RETRY_DELAY_S`), `uv cache prune` (`UV_LOCK_TIMEOUT=300`,
+  uv's own default, never `--force`), `npm cache verify`.
+Applied runs record each action's change in free space (`freed_bytes`) and, for a failure, the last lines of
+its output (`output_tail`) with the first real error line as the note, not the tool's closing footer.
 `mise prune` is deliberately absent: `host:prune` owns it.
 """
 
@@ -22,7 +25,8 @@ from __future__ import annotations
 
 import re
 import shutil
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 
 import orjson
@@ -57,7 +61,15 @@ from fleet.core import (
 )
 
 BUILD_CACHE_KEEP_TYPE = "type!=exec.cachemount"
-UV_LOCK_TIMEOUT_S = "60"
+# uv's own default lock wait (5 minutes). 60 s skipped the 2026-12-02 run while an agent held the cache.
+UV_LOCK_TIMEOUT_S = "300"
+# One retry for `mise cache prune`: a concurrent mise process can write into a directory the prune is
+# evicting whole, which mise does not excuse (it only forgives entries that are already gone).
+MISE_RETRY_DELAY_S = 30.0
+TAIL_LINES = 20
+TAIL_WIDTH = 300
+# mise always closes an error with this hint; it says nothing about the cause.
+MISE_FOOTER = re.compile(r"Run with --verbose|MISE_VERBOSE=1")
 APPLY_TIMEOUT_S = 1800.0
 SCHEDULED_NOTE = (
     "report only on scheduled runs; remove with an interactive `host:reclaim --apply`"
@@ -392,7 +404,7 @@ def _tool_actions(registry: FleetRegistry, target: Target) -> list[ReclaimAction
                 )
             )
     for source, tool, argv in (
-        (ReclaimSource.MISE_CACHE, "mise", ["mise", "cache", "prune"]),
+        (ReclaimSource.MISE_CACHE, "mise", ["mise", "cache", "prune", "-v"]),
         (
             ReclaimSource.UV_CACHE,
             "uv",
@@ -609,10 +621,46 @@ def _recheck(action: ReclaimAction, runner: Runner, now: datetime) -> ReclaimAct
     )
 
 
+def _tail(err: str, out: str) -> list[str]:
+    """The last TAIL_LINES non-empty lines of stderr then stdout, each cut to TAIL_WIDTH."""
+    lines = [
+        ln.rstrip()[:TAIL_WIDTH] for ln in f"{err}\n{out}".splitlines() if ln.strip()
+    ]
+    return lines[-TAIL_LINES:]
+
+
+def _failure_note(lines: Sequence[str], rc: int) -> str:
+    """The first line that names an error and is not mise's closing hint, else the last line."""
+    for line in lines:
+        if re.search(r"\berror\b", line, re.IGNORECASE) and not MISE_FOOTER.search(
+            line
+        ):
+            return line[:TAIL_WIDTH]
+    return lines[-1][:TAIL_WIDTH] if lines else f"exit {rc}"
+
+
+def _measure(free: Callable[[], int | None] | None) -> int | None:
+    if free is None:
+        return None
+    try:
+        return free()
+    except OSError, RuntimeError:
+        return None
+
+
 def apply_actions(
-    actions: Sequence[ReclaimAction], runner: Runner, now: datetime | None = None
+    actions: Sequence[ReclaimAction],
+    runner: Runner,
+    now: datetime | None = None,
+    *,
+    free: Callable[[], int | None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> list[ReclaimAction]:
-    """Run every planned action in order; a failure is recorded and the rest still run."""
+    """Run every planned action in order; a failure is recorded and the rest still run.
+
+    *free* returns the data volume's free bytes; when given, each action that runs records the change
+    across it as `freed_bytes`.
+    """
     now = now or datetime.now(UTC)
     done: list[ReclaimAction] = []
     for action in actions:
@@ -621,30 +669,55 @@ def apply_actions(
         if action.status is not ReclaimStatus.PLANNED:
             done.append(action)
             continue
+        before = _measure(free)
         rc, out, err = runner(action.argv, APPLY_TIMEOUT_S)
+        retried = False
+        if rc != 0 and action.source is ReclaimSource.MISE_CACHE:
+            first = _failure_note(_tail(err, out), rc)
+            sleep(MISE_RETRY_DELAY_S)
+            rc, out, err = runner(action.argv, APPLY_TIMEOUT_S)
+            retried = True
+        after = _measure(free)
+        freed = after - before if before is not None and after is not None else None
         if rc == 0:
             done.append(
-                action.model_copy(update={"status": ReclaimStatus.APPLIED, "rc": rc})
+                action.model_copy(
+                    update={
+                        "status": ReclaimStatus.APPLIED,
+                        "rc": rc,
+                        "freed_bytes": freed,
+                        "note": f"applied on retry; first attempt: {first}"[:TAIL_WIDTH]
+                        if retried
+                        else action.note,
+                    }
+                )
             )
             continue
-        text = (err or out).strip()
+        tail = _tail(err, out)
+        text = "\n".join(tail)
         if action.source is ReclaimSource.UV_CACHE and UV_BUSY.search(text):
             done.append(
                 action.model_copy(
                     update={
                         "status": ReclaimStatus.SKIPPED,
                         "rc": rc,
+                        "freed_bytes": freed,
                         "note": "uv cache in use (lock timeout); retried on the next run",
                     }
                 )
             )
             continue
+        note = _failure_note(tail, rc)
+        if retried:
+            note = f"failed twice ({MISE_RETRY_DELAY_S:g}s apart): {note}"[:TAIL_WIDTH]
         done.append(
             action.model_copy(
                 update={
                     "status": ReclaimStatus.FAILED,
                     "rc": rc,
-                    "note": text.splitlines()[-1][:300] if text else f"exit {rc}",
+                    "note": note,
+                    "output_tail": tail,
+                    "freed_bytes": freed,
                 }
             )
         )
@@ -659,10 +732,16 @@ def report(
     disk_before=None,
     disk_after=None,
 ) -> HostReclaimTargetReport:
+    freed = (
+        disk_after.free_bytes - disk_before.free_bytes
+        if apply and disk_before is not None and disk_after is not None
+        else None
+    )
     return HostReclaimTargetReport(
         target=target.host,
         apply=apply,
         actions=list(actions),
         disk_before=disk_before,
         disk_after=disk_after,
+        freed_bytes=freed,
     )
