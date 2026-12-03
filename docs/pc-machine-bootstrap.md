@@ -160,7 +160,19 @@ Owner rollout sequence:
    and again before enabling. Its projection includes the stopped `toolchains`
    slot as well as other active or enabled slots.
 
-4. Add the disabled slot with the verified group ID. Run as the pc operator;
+   The production slot table is `unix/home/.config/mise/assets/pc/runner.json`.
+   Edit it alongside the enabled services in `config.pc.toml`. Run
+   `hk check --step pc-runner-config --all` before shipping and `mise run pc:doctor`
+   after applying to see each slot's memory, CPU count and service state.
+   The GitHub App private key stays on pc in `/etc/gha-runner/app.pem`.
+
+4. Reserve room for the candidate first. The four production slots currently use
+   all 32 GiB. Qualification requires a reviewed capacity change before adding
+   the disabled slot. Its temporary live configuration will show as drift in
+   `pc:doctor`. Keep the candidate installed while fixing a failed probe or
+   re-qualifying a disabled slot. Applying the production table removes the
+   temporary slot.
+   Add the disabled slot with the verified group ID. Run as the pc operator;
    the command contacts GitHub to reject a wrong group before atomically
    changing `/etc/gha-runner/runner.json`. It also dry-runs the candidate
    config. Inspect the resulting config and run the read-only dry-run:
