@@ -96,7 +96,7 @@ if [[ ${is_container} == "true" ]]; then
 	fi
 else
 	if [[ -n ${cmd} ]]; then
-		# The agent-secrets gh wrapper stays first when the VM has a guest token (docs/secrets.md).
+		# The agent-secrets gh wrapper stays first even before a guest token arrives.
 		inner_script="$(printf 'export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"; [ -x "${HOME}/.config/agent-secrets/bin/gh" ] && PATH="${HOME}/.config/agent-secrets/bin:${PATH}"; %s && %s' "${proj_cd}" "${cmd}")"
 	else
 		inner_script="$(printf 'export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"; %s && exec zsh -il' "${proj_cd}")"

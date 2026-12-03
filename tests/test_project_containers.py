@@ -366,6 +366,13 @@ def _wrapper_env(tmp_path: Path, secrets: Path | None) -> tuple[dict[str, str], 
 {{ printf 'token=%s\\n' "${{GH_TOKEN:-<unset>}}"; printf 'github=%s\\n' "${{GITHUB_TOKEN:-<unset>}}"; printf 'argv=%s\\n' "$*"; }} >"{out}"
 """,
     )
+    _write_executable(
+        real / "mise",
+        f'''#!/bin/sh
+[ "$*" = "-C $HOME which --tool github-cli gh" ] || exit 1
+printf '%s\\n' "{real}/gh"
+''',
+    )
     wrapper_dir = tmp_path / "wrap"
     wrapper_dir.mkdir()
     (wrapper_dir / "gh").write_bytes(GH_WRAPPER.read_bytes())
@@ -427,6 +434,57 @@ def test_gh_wrapper_without_a_token_file_is_plain_gh(tmp_path: Path) -> None:
     assert seen["token"] == "<unset>"
     assert seen["github"] == "stale-value"
     assert seen["argv"] == "--version"
+
+
+@pytest.mark.parametrize("has_token", [False, True])
+def test_gh_wrapper_before_managed_cli_install(tmp_path: Path, has_token: bool) -> None:
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    if has_token:
+        (secrets / "gh-token").write_text(FAKE_TOKEN)
+    elif any(
+        (p / "gh-token").exists()
+        for p in (
+            Path("/run/agent-secrets"),
+            Path("/Volumes/My Shared Files/agent-secrets"),
+        )
+    ):
+        pytest.skip("the guest has an actual token mount")
+    env, out = _wrapper_env(tmp_path, secrets if has_token else None)
+    mise = tmp_path / "real/mise"
+    _write_executable(mise, "#!/bin/sh\nexit 1\n")
+    dispatch = tmp_path / ".local/share/mise/command-wrappers/bin"
+    dispatch.mkdir(parents=True)
+    (dispatch / "gh").symlink_to(mise)
+    first = tmp_path / "first"
+    first.mkdir()
+    (first / "gh").write_text("unavailable: no executable permission\n")
+    env["PATH"] = (
+        f"{tmp_path}/wrap:{tmp_path}/wrap/.:{dispatch}:{first}:{tmp_path}/real"
+    )
+    res = subprocess.run(["gh", "--version"], env=env, timeout=5, check=False)
+    if has_token:
+        assert res.returncode == 127
+        assert not out.exists()
+    else:
+        assert res.returncode == 0
+        assert _seen(out) == {
+            "token": "<unset>",
+            "github": "stale-value",
+            "argv": "--version",
+        }
+
+
+@pytest.mark.parametrize("content", ["", "\n"])
+def test_gh_wrapper_rejects_empty_mounted_token(tmp_path: Path, content: str) -> None:
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "gh-token").write_text(content)
+    env, out = _wrapper_env(tmp_path, secrets)
+    res = subprocess.run(["gh", "--version"], env=env, capture_output=True, check=False)
+    assert res.returncode == 1
+    assert b"mounted gh-token" in res.stderr
+    assert not out.exists()
 
 
 def test_gh_wrapper_fails_cleanly_when_no_real_gh(tmp_path: Path) -> None:
