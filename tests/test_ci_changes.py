@@ -93,6 +93,14 @@ def test_every_dockerfile_copy_source_is_an_image_trigger():
     assert ci.is_image_trigger("docker/ubuntu/Dockerfile")
 
 
+def test_lockstep_covers_each_source_in_the_build_recipe():
+    recipe = "docker/ubuntu/Dockerfile"
+    lockstep = load_module("lockstep_sync")
+    inputs = lockstep.image_inputs((ROOT / recipe).read_text(), recipe)
+    assert inputs and set(_dockerfile_sources()) <= set(inputs)
+    assert recipe in inputs and ".dockerignore" in inputs
+
+
 def test_every_dockerignore_allowlist_entry_is_an_image_trigger():
     entries = [
         ln[1:].strip()

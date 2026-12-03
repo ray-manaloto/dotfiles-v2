@@ -138,6 +138,29 @@ def test_failed_record_write_leaves_no_temporary(tmp_path: Path) -> None:
 # ------------------------------------------------------------------ disk:log
 
 
+def test_reboot_invalidates_writer_counters(tmp_path, monkeypatch):
+    epochs = iter([10, 20])
+    monkeypatch.setattr(watch.psutil, "boot_time", lambda: next(epochs))
+    for _ in range(2):
+        record, error = watch.sample(
+            tmp_path,
+            "/x",
+            usage=lambda _: (100, 50),
+            counters=lambda: ({"1:1": (1, 100, "writer")}, 0),
+            clock=lambda: 10,
+        )
+        assert not error and not record.writers_measured
+
+
+def test_log_reports_full_disk(monkeypatch, capsys):
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(watch, "sample", full)
+    assert cli.log_cmd() == 1
+    assert "disk:log: [Errno 28]" in capsys.readouterr().err
+
+
 def test_sample_names_the_writers_and_triggers_a_snapshot_on_a_big_drop(
     tmp_path: Path,
 ) -> None:

@@ -183,3 +183,14 @@ allow	bash -c 'doppler secrets --only-names'
 allow	cat docs/secret/set-up.md
 allow	rg usage_owner
 deny	env -C unix/home/.config/mise/tasks/secret bash ./s''et FOO
+# A shell's -c selects inline commands. Other invocations still run the script.
+allow	bash -c 'set -euo pipefail; pwd'
+allow	sh -c 'set -eu; pwd'
+allow	zsh -c "set -eu; pwd"
+allow	bash -euc 'set -o pipefail; pwd'
+allow	bash -e -ec 'set -u; pwd'
+deny	bash set	secret-set-bare
+deny	bash -e set	secret-set-bare
+deny	bash --norc set	secret-set-bare
+deny	bash -c ./set	secret-set-bare
+deny	bash -euc './set'	secret-set-bare
