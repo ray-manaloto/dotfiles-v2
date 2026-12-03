@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+#MISE description="Plan dependency upgrades or apply selected upgrades in a fresh worktree"
+#USAGE flag "--dry-run" help="Print the plan and write a JSON summary (default)"
+#USAGE flag "--apply" help="Apply selected updates in a fresh date-named worktree"
+#USAGE flag "--ship" help="Attempt pr:ship after apply; exact-head Stage 1 and Stage 2 receipts are still required"
+#USAGE flag "--include-majors" help="Allow major version changes"
+#USAGE flag "--include-held" help="Allow held packages"
+#USAGE flag "--only <names>" help="Comma-separated package names to select"
+#USAGE flag "--exclude <names>" help="Comma-separated package names to omit"
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+floor_python=/usr/bin/python3 # local-python-ok: the host mise floor must be checked before mise can be trusted
+if [[ ! -x ${floor_python} ]]; then
+	floor_python="$(command -v python3 || true)"
+fi
+if [[ -z ${floor_python} ]]; then
+	echo "deps:bulk: Python 3 is required for the host mise floor check" >&2
+	exit 2
+fi
+mise_path="$("${floor_python}" -I -B "${root}/tasks/py/deps_bulk_floor.py" "${root}")" || exit $?
+mise_dir="$(cd "${mise_path%/*}" && pwd -P)"
+export PATH="${mise_dir}:${PATH}"
+venv_py="${root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	echo "deps:bulk: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+args=()
+
+if (($# > 0)); then
+	args=("$@")
+else
+	[[ ${usage_apply:-false} == true ]] && args+=(--apply)
+	[[ ${usage_dry_run:-false} == true ]] && args+=(--dry-run)
+	[[ ${usage_ship:-false} == true ]] && args+=(--ship)
+	[[ ${usage_include_majors:-false} == true ]] && args+=(--include-majors)
+	[[ ${usage_include_held:-false} == true ]] && args+=(--include-held)
+	[[ ${usage_only+x} ]] && args+=(--only "${usage_only}")
+	[[ ${usage_exclude+x} ]] && args+=(--exclude "${usage_exclude}")
+fi
+exec "${venv_py}" -I -B "${root}/tasks/py/deps_bulk.py" ${args[@]+"${args[@]}"}
