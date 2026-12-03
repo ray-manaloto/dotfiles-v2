@@ -1,5 +1,5 @@
 #:schema https://mise.jdx.dev/schema/mise.json
-# Ubuntu 26.10 non-privileged container environment (`MISE_ENV=container`).
+# Ubuntu 26.10 development container environment (`MISE_ENV=container`).
 
 [tool_alias]
 tailscale = "http:tailscale"

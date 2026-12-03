@@ -23,8 +23,10 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 | GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
 | Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
 
-The same container rules apply: `-e container=docker`, never `--privileged`, the non-root `dev`
-user, the debugger seccomp profile, and `--restart unless-stopped`. `/project` is cloned only when the
+Project and dotfiles-v2 guests share the same runtime requirements. D46 calls for the privileges a
+developer has on the corresponding native host, including those needed for low-level C++ work.
+The normal login is `dev`. Docker launches use `-e container=docker` for guest detection and
+`--restart unless-stopped` for restart behavior. `/project` is cloned only when the
 volume is empty; an existing checkout is never reset, because agents' work lives there. `container:up`
 stops with "/project is not a checkout of <https://github.com/><repo>" when that checkout's top level
 is not `/project` or its `origin` is another repository, and `container:shell` enters only such a

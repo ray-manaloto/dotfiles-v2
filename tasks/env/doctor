@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Verify live state, checkout drift from origin/main, isolation, symlinks, tools, Claude Code, OpenCode, ZCode, Tailscale SSH, and project doctor across pc, mac, and vm"
+#MISE description="Verify live state, checkout drift from origin/main, runtime settings, symlinks, tools, Claude Code, OpenCode, ZCode, Tailscale SSH, and project doctor across pc, mac, and vm"
 #USAGE flag "--target <target>" default="all" help="Environment to check: mac-host, pc-host, mac-ctr, pc-ctr, vm, or all (pc and mac alias the containers)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
 #USAGE flag "--smoke" help="Run live Claude Code, OpenCode, and ZCode prompt tests across requested targets plus the host quota-gated 6-harness smoke (`mise run env:smoke`)"

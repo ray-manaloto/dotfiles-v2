@@ -38,4 +38,4 @@ Follow the 3-tier CLI pipeline (CLI/SDK preferred over the MCP):
    ```
 
 3. **Tier 2 (Interactive browser automation / multi-step UI): `agent-browser`**
-   Use `agent-browser` (`0.44.0`) only when CLI scraping cannot handle interactive login/DOM state (`--cdp` or headless Chrome where supported; not inside seccomp-blocked Linux containers).
+   Use `agent-browser` (`0.44.0`) only when CLI scraping cannot handle interactive login/DOM state. Use `--cdp` or headless Chrome where the browser can launch successfully.

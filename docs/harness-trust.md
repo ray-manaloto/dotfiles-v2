@@ -60,14 +60,12 @@ restarts. Answer that session's prompt once; new sessions do not ask.
 
 ## Sandboxed Codex reviews of container work
 
-Run `codex --profile review review --base origin/main` from the task worktree on
-the host. The pc and Mac Linux development containers use a filtered Docker
-seccomp profile. It allows the operations LLDB and perf need, but blocks the
-namespace creation that Codex's read-only Linux sandbox needs. Inside either
-guest, Codex can start and then report a bubblewrap permission error on its
-first sandboxed command.
+From the task worktree, run `codex --profile review review --base origin/main`.
+On a guest provisioned with the earlier debugger profile, the first sandboxed
+command can fail because bubblewrap cannot create its namespace. Use the host
+worktree for that review and record the guest limitation against D46.
 
-To check the host review sandbox without starting a model session, run
+To check the review sandbox without starting a model session, run
 `codex sandbox --profile review -- /usr/bin/true`. A zero exit status confirms
 that the sandbox can launch a command.
 

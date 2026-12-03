@@ -48,7 +48,7 @@ skips the lookup.
 ## Containers
 
 After the host pass, a `--scheduled` run execs `MISE_YES=1 mise run bootstrap:upgrade` inside each running `dotfiles-v2` container
-(`docker exec -i -e container=docker -u dev -w /workspace`, no `--privileged`). It never recreates a container, skips one that is
+(`docker exec -i -e container=docker -u dev -w /workspace`). It never recreates a container, skips one that is
 not running or whose docker is unreachable, and a failure in one container never blocks the other or the host (the task exits 1
 at the end). In-container runs are not `--scheduled`, so they never emit release events; only the Mac host does.
 `mise run bootstrap:upgrade --containers <local|mac|pc|all>` adds that step by hand (the host pass still runs first; add `--no-upgrade` to skip host upgrades).

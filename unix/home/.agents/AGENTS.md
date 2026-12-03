@@ -16,7 +16,9 @@ hosts, Linux containers, and macOS VMs.
   reporting peer messages to the owner, name the target as `tab-name (id)`, state
   the channel (`native send_message`, plus `hc send` idle doorbell if sent), and
   distinguish **dispatched (receipt pending)** from **receipt confirmed**.
-- **Containers:** Always pass `-e container=docker`; never pass `--privileged`.
+- **Development guests (D46):** Provide reproducible containers and VMs with the
+  privileges available to the developer on the corresponding native host. Keep
+  `-e container=docker` so guest diagnostics identify Docker consistently.
   Every project other than dotfiles-v2 runs its agents in its own dotfiles-v2 container on `pc`
   (`mise run container:up --project ray-manaloto/<repo>`) or the VM, never on a bare host (D39).
   Every new project is C++26; its guest is ready only after the C++26 readiness
