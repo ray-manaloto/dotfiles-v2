@@ -74,12 +74,7 @@ pc mise configuration installs the rr 5.9.0 helper as a root-owned file. The
 A systemd sleep hook restarts the unit after resume. The pc doctor checks the
 unit's last result and whether the hook is executable.
 
-To install only these files before rollout, run this line on pc from the
-reviewed checkout root:
-
-```sh
-asset=unix/home/.config/mise/assets/pc && sudo install -D -o root -g root -m 0644 "$asset/rr-5.9.0/zen_workaround.upstream" /usr/local/lib/rr/zen_workaround.py && sudo install -o root -g root -m 0644 "$asset/rr-zen.service" /etc/systemd/system/rr-zen.service && sudo install -o root -g root -m 0755 "$asset/rr-zen-resume" /usr/lib/systemd/system-sleep/rr-zen && sudo systemctl daemon-reload && sudo systemctl enable rr-zen.service && sudo systemctl restart rr-zen.service
-```
+After merge, `pc:apply-system` installs the files and enables the service through the pc mise configuration. Preview the system plan before applying it.
 
 ## GitHub and Claude logins inside a guest
 
