@@ -13,9 +13,8 @@
   platformAutomerge: false,
   automerge: true,
   automergeType: "pr",
-  // Any time: the old "before 6am" window was UTC (no timezone), so PRs sat in Awaiting Schedule for hours (#376).
-  // minimumReleaseAge ("1 hour", from the preset) is the settling guard instead of a time window.
-  schedule: ["at any time"],
+  timezone: "America/Chicago",
+  schedule: ["* 0-5 * * *"],
   // Rebase a Renovate branch only when it conflicts. The default ("auto") force-pushes every time main moves (about
   // 15 pushes per PR in 6h), and each push cancels the in-flight CI run (`cancel-in-progress` in ci.yml).
   rebaseWhen: "conflicted",

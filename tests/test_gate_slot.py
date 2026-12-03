@@ -35,6 +35,7 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         if not k.startswith(("usage_", "DOTFILES_GATE", "PLAN_ID"))
     }
     env.update(
+        PLAN_ID="test-plan",
         DOTFILES_GATE_SLOTS_DIR=str(slots),
         DOTFILES_GATE_LOAD=str(load),
         DOTFILES_GATE_POLL="0.1",
@@ -152,16 +153,17 @@ def test_hardware_worker_budget(
     slots = tmp_path / "slots"
     env = {"DOTFILES_GATE_NCPU": cores, "PYTEST_XDIST_AUTO_NUM_WORKERS": "100"}
     ran = gate(slots, 130, "--", "printenv", "PYTEST_XDIST_AUTO_NUM_WORKERS", **env)
-    assert ran.returncode == 0 and ran.stdout.strip() == str(workers)
+    expected = min(6, int(cores)) if sys.platform == "darwin" else workers
+    assert ran.returncode == 0 and ran.stdout.strip() == str(expected)
     assert gate(slots, 130, "--status", **env).stdout.count(": free") == available_lanes
 
 
 @pytest.mark.parametrize(
     ("gated", "ncpus", "inherited", "expected"),
     [
-        (False, "", None, "4"),
-        (True, "12", None, "4"),
-        (True, "8", None, "2"),
+        (False, "", None, "6"),
+        (True, "12", None, "6" if sys.platform == "darwin" else "4"),
+        (True, "8", None, "6" if sys.platform == "darwin" else "2"),
         (True, "12", "2", "2"),
     ],
 )
@@ -244,6 +246,10 @@ def test_ship_release_capability_is_minted_only_for_direct_ship_task(
         slots, 5, "--", str(mise), "run", "pr:ship", "--title", "review", **env
     )
     assert direct.returncode == 0 and direct.stdout.strip() == "1"
+    with_directory = gate(
+        slots, 5, "--", str(mise), "-C", str(tmp_path), "run", "pr:ship", **env
+    )
+    assert with_directory.returncode == 0 and with_directory.stdout.strip() == "1"
 
     multi = gate(
         slots,
@@ -401,7 +407,16 @@ def test_cpu_sample_waits_for_kernel_tick_refresh(
 def grant_args(
     reason: str = "lead grant: clang build holds the load",
 ) -> tuple[str, ...]:
-    return ("--grant", reason)
+    return (
+        "--grant",
+        reason,
+        "--label",
+        "test-plan",
+        "--max-uses",
+        "1",
+        "--ttl",
+        "900",
+    )
 
 
 def test_grant_keeps_lane_and_memory_limits_and_preserves_its_audit_log(
@@ -412,14 +427,17 @@ def test_grant_keeps_lane_and_memory_limits_and_preserves_its_audit_log(
     pressure = {"DOTFILES_GATE_PSI_CPU": "99"}
     assert gate(slots, 5, *args, **pressure).returncode == 75
     res = gate(slots, 5, *grant_args())
-    assert res.returncode == 0 and "4h" in res.stdout
+    assert res.returncode == 0 and "15m" in res.stdout
     ledger = slots / "bypass-grants.jsonl"
     rec = json.loads(ledger.read_text())
-    assert 3.9 * 3600 < rec["expires_epoch"] - time.time() <= 4 * 3600
+    assert 895 < rec["expires_epoch"] - time.time() <= 900
+    assert gate(slots, 5, "--label", "other", *args, **pressure).returncode == 75
     res = gate(slots, 5, *args, **pressure)
     assert res.returncode == 0 and "s1" in res.stderr
     assert "reason=lead grant" in (slots / "bypass.log").read_text()
-    assert "BYPASS GRANT" in gate(slots, 5, "--status").stdout
+    assert "BYPASS GRANT" not in gate(slots, 5, "--status").stdout
+    assert gate(slots, 5, *args, **pressure).returncode == 75
+    assert gate(slots, 5, *grant_args()).returncode == 0
     for mem in ({"DOTFILES_GATE_PSI_MEM": "30"}, {"DOTFILES_GATE_MEMPRESSURE": "4"}):
         assert gate(slots, 5, *args, **pressure, **mem).returncode == 75
     fds = [hold_lane(slots, lane) for lane in ("s1", "s2", "s3")]
@@ -429,11 +447,47 @@ def test_grant_keeps_lane_and_memory_limits_and_preserves_its_audit_log(
         for fd in fds:
             os.close(fd)
     assert gate(slots, 5, "--revoke").returncode == 0
-    assert len(ledger.read_text().splitlines()) == 2
+    assert len(ledger.read_text().splitlines()) == 4
     assert gate(slots, 5, *args, **pressure).returncode == 75
     rec["expires_epoch"] = time.time() - 1
     ledger.write_text(json.dumps(rec) + "\n")
     assert gate(slots, 5, *args, **pressure).returncode == 75
+
+
+def test_only_one_concurrent_waiter_can_consume_a_grant(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    contenders = [
+        spawn(slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_PSI_CPU="99")
+        for _ in range(3)
+    ]
+    for process in contenders:
+        process.communicate(timeout=10)
+    assert sorted(process.returncode for process in contenders) == [0, 75, 75]
+
+
+@pytest.mark.parametrize(("siblings", "workers"), [(0, 6), (1, 4), (2, 2)])
+@pytest.mark.skipif(sys.platform != "darwin", reason="Mac capacity policy")
+def test_mac_sizes_new_suite_by_busy_siblings(
+    tmp_path: Path, siblings: int, workers: int
+) -> None:
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    held = [hold_lane(slots, lane) for lane in ("s2", "s3")[:siblings]]
+    try:
+        result = gate(
+            slots,
+            5,
+            "--",
+            "printenv",
+            "PYTEST_XDIST_AUTO_NUM_WORKERS",
+            DOTFILES_GATE_NCPU="8",
+            PYTEST_XDIST_AUTO_NUM_WORKERS="6",
+        )
+        assert result.returncode == 0 and result.stdout.strip() == str(workers)
+    finally:
+        for fd in held:
+            os.close(fd)
 
 
 def test_grant_needs_a_real_reason(tmp_path: Path) -> None:
@@ -1304,7 +1358,9 @@ def test_oversized_worker_override_does_not_crash_the_gate(tmp_path: Path) -> No
         "PYTEST_XDIST_AUTO_NUM_WORKERS",
         **env,
     )
-    assert ran.returncode == 0 and ran.stdout.strip() == "2"
+    assert ran.returncode == 0 and ran.stdout.strip() == (
+        "6" if sys.platform == "darwin" else "2"
+    )
 
 
 def heavy_run(
@@ -1542,7 +1598,7 @@ def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
     ticks = iter([0.0, 10.0, 10.0, 10.0])
     monkeypatch.setattr(mod, "disk_full_reason", disk)
     monkeypatch.setattr(mod, "signals", lambda: {})
-    monkeypatch.setattr(mod, "admission", lambda base, sig: (None, None))
+    monkeypatch.setattr(mod, "admission", lambda base, sig, label: (None, None))
     monkeypatch.setattr(mod, "lanes", lambda: ["s1"])
     monkeypatch.setattr(mod, "try_lock", lambda path: os.open(os.devnull, os.O_RDONLY))
     monkeypatch.setattr(mod.time, "monotonic", lambda: next(ticks))

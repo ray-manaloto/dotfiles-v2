@@ -17,7 +17,7 @@ Run long compiler builds through `mise run bg:heavy -- <cmd>` so they are deprio
   `DOTFILES_GATE_STATUS_EVERY` seconds (default 60) it says why it waits: signal values, each lane holder and its age.
   The wait is bounded: `--timeout N`, else `DOTFILES_GATE_MAX_WAIT` (default 1800 s). Timeout exits 75 with remediation and never
   runs the command.
-* Lead grant (`--grant REASON`, `--revoke`): appends a record to `<dir>/bypass-grants.jsonl` valid for 4 hours. While one is
+* Lead grant (`--grant REASON --label PLAN --max-uses 1 --ttl 900`, `--revoke`): a single use for the named plan within 15 minutes. While one is
   unexpired it may waive CPU pressure only. A use holds a lane and is logged to `<dir>/bypass.log` and stderr.
 * Disk guard (exit 73): a gate never starts while the data volume (`/System/Volumes/Data` on macOS, `/` elsewhere) is
   at or above the fleet registry's `disk_fail_percent` (95%; `unix/home/.config/mise/assets/fleet-registry.json`, the
@@ -65,7 +65,7 @@ from typing import NoReturn
 LANES = ("s1", "s2", "s3")
 GRANT_FILE = "bypass-grants.jsonl"
 BYPASS_LOG = "bypass.log"
-GRANT_TTL = 4 * 3600
+GRANT_TTL = 900
 MIN_REASON = 20
 DEFAULT_MAX_WAIT = 1800.0
 PSI_CPU_MAX = 90.0
@@ -92,6 +92,8 @@ CONSUMED_ENV = (
     "usage_label",
     "usage_cmd",
     "usage_grant",
+    "usage_max_uses",
+    "usage_ttl",
     "usage_revoke",
 )
 
@@ -374,6 +376,10 @@ def active_grant(base: Path) -> dict | None:
             and issued <= time.time() < exp
             and int(exp) - issued <= GRANT_TTL
             and int(exp) == expires
+            and type(rec["max_uses"]) is int
+            and rec["max_uses"] == 1
+            and isinstance(rec["label"], str)
+            and rec["label"].strip()
             and isinstance(rec["reason"], str)
             and len(rec["reason"].strip()) >= MIN_REASON
         ):
@@ -387,7 +393,13 @@ def stamp(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(epoch))
 
 
-def append_line(path: Path, text: str, *, deadline: float | None = None) -> None:
+def append_line(
+    path: Path,
+    text: str,
+    *,
+    deadline: float | None = None,
+    expected_grant: dict | None = None,
+) -> None:
     try:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
         try:
@@ -407,6 +419,14 @@ def append_line(path: Path, text: str, *, deadline: float | None = None) -> None
                                 "Remediation: retry with a longer `--timeout` or inspect the audit writer.",
                             )
                         time.sleep(min(0.05, remaining))
+            if (
+                expected_grant is not None
+                and active_grant(path.parent) != expected_grant
+            ):
+                die(
+                    EX_TIMEOUT,
+                    "the lead CPU grant expired or changed; the command was not run",
+                )
             size = os.fstat(fd).st_size
             if size and os.pread(fd, 1, size - 1) != b"\n":
                 # Keep an unterminated, otherwise-valid grant invalid even if this
@@ -431,10 +451,21 @@ def append_line(path: Path, text: str, *, deadline: float | None = None) -> None
         die(EX_FAIL_CLOSED, f"cannot write {path}: {exc}")
 
 
-def grant(base: Path, reason: str) -> int:
+def grant(
+    base: Path, reason: str, label: str, max_uses: int | None, ttl: int | None
+) -> int:
     reason = clean(reason, 300)
     if len(reason.strip()) < MIN_REASON:
         die(EX_GRANT, f"--grant needs a reason of at least {MIN_REASON} characters")
+    if (
+        not label.strip()
+        or label != clean(label, 80)
+        or max_uses != 1
+        or ttl != GRANT_TTL
+    ):
+        die(
+            EX_GRANT, "--grant requires an explicit --label, --max-uses 1 and --ttl 900"
+        )
     now = time.time()
     rec = {
         "granted_at": stamp(now),
@@ -442,10 +473,12 @@ def grant(base: Path, reason: str) -> int:
         "expires_epoch": now + GRANT_TTL,
         "granted_by": os.environ.get("USER", "unknown"),
         "reason": reason,
+        "label": label,
+        "max_uses": max_uses,
     }
     append_line(base / GRANT_FILE, json.dumps(rec))
     out(
-        f"gate:slot: bypass granted until {rec['expires_at']} (4h, logged in {base / GRANT_FILE}); report it to the owner"
+        f"gate:slot: bypass granted to {label} until {rec['expires_at']} (15m, one use, logged in {base / GRANT_FILE}); report it to the owner"
     )
     return 0
 
@@ -552,12 +585,16 @@ def holders_summary(base: Path) -> str:
 
 
 def admission(
-    base: Path, sig: dict[str, float | None]
+    base: Path, sig: dict[str, float | None], label: str
 ) -> tuple[str | None, dict | None]:
     reason = blocked_reason(sig)
     if reason:
         grant = active_grant(base)
-        if grant and blocked_reason(sig, waive_cpu=True) is None:
+        if (
+            grant
+            and grant["label"] == label
+            and blocked_reason(sig, waive_cpu=True) is None
+        ):
             return None, grant
     return reason, None
 
@@ -567,6 +604,7 @@ def acquire(
     deadline: float,
     poll: float,
     *,
+    label: str = "",
     allow_zero_timeout_attempt: bool = False,
 ) -> tuple[str, int, dict | None]:
     waited_at = time.monotonic()
@@ -578,14 +616,14 @@ def acquire(
         if full is not None:
             die(EX_DISK_FULL, full)
         sig = signals()
-        reason, used_grant = admission(base, sig)
+        reason, used_grant = admission(base, sig, label)
         if reason is None:
             for lane in lanes():
                 fd = try_lock(lane_path(base, lane))
                 if fd is None:
                     continue
                 sig = signals()
-                reason, used_grant = admission(base, sig)
+                reason, used_grant = admission(base, sig, label)
                 if reason is None:
                     now = time.monotonic()
                     if not allow_zero_timeout_attempt and now >= deadline:
@@ -709,16 +747,16 @@ def lane_state(path: Path) -> tuple[bool, str]:
 def status(base: Path) -> int:
     sig = signals()
     gnt = active_grant(base)
-    reason = blocked_reason(sig, waive_cpu=bool(gnt))
+    reason = blocked_reason(sig)
     reading, limit = disk_reading(), disk_fail_percent()
     full = disk_full_reason(reading, limit)
     path, percent, _ = reading
     out(
         f"slots dir: {base} ({describe(sig)}; disk {path} {percent}% used (fail at {limit}%)"
         f"; admission: {('DISK FULL' if full else None) or reason or 'open'}"
-        f"; {len(lanes())} lanes, at most {cpu_budget() // lane_limit()} xdist workers per lane"
+        f"; {len(lanes())} lanes"
         + (
-            f"; BYPASS GRANT until {clean(gnt['expires_at'], 40)}: {clean(gnt['reason'], 120)}"
+            f"; BYPASS GRANT for {clean(gnt['label'], 80)} until {clean(gnt['expires_at'], 40)}: {clean(gnt['reason'], 120)}"
             if gnt
             else ""
         )
@@ -754,12 +792,16 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser = UsageParser(prog="gate_slot.py", add_help=True)
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--grant", default=None, metavar="REASON")
+    parser.add_argument("--max-uses", type=int)
+    parser.add_argument("--ttl", type=int)
     parser.add_argument("--revoke", action="store_true")
     parser.add_argument("--timeout", type=float, default=None)
     parser.add_argument("--label", default="")
     parser.add_argument("--cmd-string", default="")
     parser.add_argument("cmd", nargs="*")
     args = parser.parse_args(argv)
+    if args.grant is None and (args.max_uses is not None or args.ttl is not None):
+        parser.error("--max-uses and --ttl require --grant")
     if args.timeout is not None and not (
         math.isfinite(args.timeout) and args.timeout >= 0
     ):
@@ -772,15 +814,20 @@ def parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def exec_gate(cmd: list[str], lane: str, fd: int, *, ship_held: bool = False) -> None:
+def exec_gate(
+    cmd: list[str], lane: str, fd: int, *, base: Path, ship_held: bool = False
+) -> None:
     env = {k: v for k, v in os.environ.items() if k not in CONSUMED_ENV}
     # This capability is minted only by a fresh acquisition for the direct ship task.
     # Never trust an inherited value, including through a valid nested holder.
     env.pop(SHIP_HELD_ENV, None)
-    # Budget for simultaneous starters, including those that have not acquired their lock yet.
-    # A per-process lane-count override can narrow admission but cannot enlarge a worker budget.
     budget = cpu_budget()
     workers = budget // lane_limit()
+    if sys.platform == "darwin":
+        siblings = sum(
+            lane_state(lane_path(base, other))[0] for other in LANES if other != lane
+        )
+        workers = min(6 - 2 * siblings, max(1, budget // (siblings + 1)))
     requested = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
     if requested.isdecimal():
         # An oversized digit string exceeds the interpreter's int limit and keeps the computed cap.
@@ -806,6 +853,13 @@ def exec_gate(cmd: list[str], lane: str, fd: int, *, ship_held: bool = False) ->
 
 def direct_ship_invocation(cmd: list[str]) -> bool:
     """Only the isolated shipping task can receive the post-push release capability."""
+    if (
+        len(cmd) >= 3
+        and cmd[1] in ("-C", "--cd")
+        and cmd[2]
+        and not cmd[2].startswith("-")
+    ):
+        cmd = [cmd[0], *cmd[3:]]
     return (
         len(cmd) >= 3
         and Path(cmd[0]).name == "mise"
@@ -834,7 +888,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.grant is not None or args.revoke:
         if args.cmd or (args.grant is not None and args.revoke):
             die(EX_USAGE, "--grant and --revoke take no command and exclude each other")
-        return grant(base, args.grant) if args.grant is not None else revoke(base)
+        return (
+            grant(base, args.grant, args.label, args.max_uses, args.ttl)
+            if args.grant is not None
+            else revoke(base)
+        )
     if not args.cmd:
         die(
             EX_USAGE,
@@ -842,7 +900,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     held = nested_fd(base)
     if held is not None:
-        exec_gate(args.cmd, *held)
+        exec_gate(args.cmd, *held, base=base)
     if os.environ.get(HELD_ENV):
         sys.stderr.write(
             "gate:slot: ignoring a stale DOTFILES_GATE_HELD marker (no matching open lock); acquiring\n"
@@ -859,17 +917,17 @@ def main(argv: list[str] | None = None) -> int:
         poll = -1.0
     if not (math.isfinite(poll) and poll > 0):
         die(EX_USAGE, "DOTFILES_GATE_POLL must be a finite number > 0")
-    try:
-        lane, fd, gnt = acquire(
-            base, deadline, poll, allow_zero_timeout_attempt=max_wait == 0
-        )
-    except KeyboardInterrupt:
-        return 130
     label = (
         args.label
         or os.environ.get("PLAN_ID")
         or f"{os.environ.get('USER', 'agent')}@{Path.cwd().name}"
     )
+    try:
+        lane, fd, gnt = acquire(
+            base, deadline, poll, label=label, allow_zero_timeout_attempt=max_wait == 0
+        )
+    except KeyboardInterrupt:
+        return 130
     if gnt is not None:
         try:
             append_line(
@@ -881,13 +939,16 @@ def main(argv: list[str] | None = None) -> int:
         except BaseException:
             os.close(fd)
             raise
-        if active_grant(base) != gnt:
-            os.close(fd)
-            die(
-                EX_TIMEOUT,
-                "the lead CPU grant expired or changed while recording its audit entry; "
-                "the command was not run. Remediation: request a current logged `--grant`.",
+        try:
+            append_line(
+                base / GRANT_FILE,
+                json.dumps({"consumed_at": stamp(time.time()), "label": label}),
+                deadline=deadline,
+                expected_grant=gnt,
             )
+        except BaseException:
+            os.close(fd)
+            raise
         if blocked_reason(signals(), waive_cpu=True) is not None:
             os.close(fd)
             die(
@@ -920,7 +981,7 @@ def main(argv: list[str] | None = None) -> int:
         fd = high
     except OSError:
         pass
-    exec_gate(args.cmd, lane, fd, ship_held=direct_ship_invocation(args.cmd))
+    exec_gate(args.cmd, lane, fd, base=base, ship_held=direct_ship_invocation(args.cmd))
     return 0  # unreachable: exec replaced the process
 
 

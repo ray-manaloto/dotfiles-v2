@@ -114,10 +114,6 @@ enabled = true
 state = "running"
 enabled = true
 
-[bootstrap.services."gha-slot@dotfiles"]
-state = "running"
-enabled = true
-
 [bootstrap.services."gha-slot@hft-challenges-prototype"]
 state = "running"
 enabled = true
