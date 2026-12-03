@@ -2484,27 +2484,31 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     partial_contents = {}
     for key, file, _fill, _n in spec:
         path = partial / file
-        original = names[key] if file == "grafana_viewer_password" else "o" * 32
+        original = (
+            names[key]
+            if file in {"otel_ingest_token", "grafana_viewer_password"}
+            else "o" * 32
+        )
         path.write_text(original, encoding="utf-8")
         path.chmod(
             0o440 if file in {"otel_ingest_token", "grafana_viewer_password"} else 0o400
         )
         partial_inodes[file] = path.stat().st_ino
         partial_contents[file] = original
-    marker = tmp_path / "chmod-failed-once"
+    marker = tmp_path / "write-failed"
     shim_dir = tmp_path / "shim"
     shim_dir.mkdir()
-    chmod_shim = shim_dir / "chmod"
-    chmod_shim.write_text(
+    cat_shim = shim_dir / "cat"
+    cat_shim.write_text(
         "#!/bin/sh\n"
         f"marker={marker}\n"
-        'case "$1:$2" in\n'
-        '  0600:*otel_hop_token) if [ ! -e "$marker" ]; then : >"$marker"; exit 1; fi ;;\n'
+        'case "$1" in\n'
+        '  */new.grafana_admin_password) printf partial; : >"$marker"; exit 1 ;;\n'
         "esac\n"
-        'exec /bin/chmod "$@"\n',
+        'exec /bin/cat "$@"\n',
         encoding="utf-8",
     )
-    chmod_shim.chmod(0o755)
+    cat_shim.chmod(0o755)
     res = subprocess.run(
         ["/bin/bash", "-euo", "pipefail", "-c", script],
         env={"SECRETS_DIR": str(partial), "PATH": f"{shim_dir}:/usr/bin:/bin", **names},
@@ -2513,6 +2517,7 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         check=False,
     )
     assert res.returncode == 1
+    assert marker.exists()
     for _key, file, _fill, _n in spec:
         path = partial / file
         assert path.read_text(encoding="utf-8") == partial_contents[file]

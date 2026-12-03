@@ -1140,8 +1140,10 @@ def activate_release(
                     )
                     if rollback.rc != 0:
                         rollback_notes.append("previous release re-apply failed")
-                except LifecycleError, OSError:
-                    rollback_notes.append("previous release restore failed")
+                except (LifecycleError, OSError) as restore_error:
+                    rollback_notes.append(
+                        f"previous release restore failed ({type(restore_error).__name__})"
+                    )
             else:
                 stack = state_dir / "stack"
                 if stack.is_symlink() and os.readlink(stack) == f"releases/{rid}":

@@ -6,6 +6,7 @@ Docker or a pc host.
 
 from __future__ import annotations
 
+import ast
 import fcntl
 import json
 import os
@@ -21,6 +22,10 @@ from pc_hub.config import check_telemetry_mode
 B2_CADDY = "# Telemetry B2 OTLP/HTTP ingest\nhandle /otel/* {}\n"
 B1_CADDY = "# front door only\n"
 IMAGES = {"caddy": "caddy:test", "otelcol": "otelcol:test"}
+
+
+def test_remote_lifecycle_parses_with_system_python_39() -> None:
+    ast.parse(Path(lc.__file__).read_text(), feature_version=(3, 9))
 
 
 @pytest.fixture(autouse=True)
