@@ -60,6 +60,8 @@ import os
 import re
 import stat
 import subprocess
+import tarfile
+from io import BytesIO
 import urllib.error
 import urllib.request
 
@@ -199,26 +201,22 @@ for name in sorted(allowed):
     }
 
 if "pc-hub-lgtm" in running:
-    # Compare the actual read-only producer and hop bind mounts. Only read the expected regular files
-    # under the stack secret directory, and report credential names without returning their values.
-    def read_bound_secret(container, target, filename, label):
+    # Check the credential binds and their live contents. Reading the source path alone is insufficient:
+    # an atomic host-file replacement can leave a running container attached to the old inode.
+    def read_bound_secret(container, target, filename, label, *, live_mount=True):
         container_facts = facts["containers"].get(container)
         mounts = (container_facts or {}).get("mounts") or []
-        source = next(
-            (
-                mount.get("source")
-                for mount in mounts
-                if mount.get("type") == "bind"
-                and mount.get("target") == target
-                and not mount.get("rw")
-            ),
-            None,
-        )
-        if not source:
+        matched = [mount for mount in mounts if mount.get("target") == target]
+        expected_source = os.path.join(state_dir, "telemetry-secrets", filename)
+        if len(matched) != 1:
             errs.append(f"{label} credential mount is missing or unreadable")
             return None
-        expected_source = os.path.join(state_dir, "telemetry-secrets", filename)
-        if os.path.abspath(source) != os.path.abspath(expected_source):
+        mount = matched[0]
+        if (
+            mount.get("type") != "bind"
+            or mount.get("rw")
+            or os.path.abspath(mount.get("source", "")) != os.path.abspath(expected_source)
+        ):
             errs.append(f"{label} credential mount source is unexpected")
             return None
         try:
@@ -238,16 +236,155 @@ if "pc-hub-lgtm" in running:
         if not value:
             errs.append(f"{label} credential file is empty")
             return None
-        return value
+        if not live_mount:
+            return value
+        try:
+            copied = subprocess.run(
+                ["docker", "cp", f"{container}:{target}", "-"],
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            errs.append(f"{label} mounted credential is missing or unreadable")
+            return None
+        if copied.returncode != 0 or not copied.stdout or len(copied.stdout) > 16 * 1024:
+            errs.append(f"{label} mounted credential is missing or unreadable")
+            return None
+        if (
+            len(copied.stdout) < 1024
+            or len(copied.stdout) % 512 != 0
+            or copied.stdout[-1024:] != b"\0" * 1024
+        ):
+            errs.append(f"{label} mounted credential archive is invalid")
+            return None
+        try:
+            with tarfile.open(fileobj=BytesIO(copied.stdout), mode="r:") as archive:
+                members = archive.getmembers()
+                if len(members) != 1:
+                    raise ValueError("expected one archive member")
+                member = members[0]
+                if (
+                    member.name != os.path.basename(target)
+                    or not member.isfile()
+                    or member.size <= 0
+                    or member.size > 4096
+                ):
+                    raise ValueError("unexpected archive member")
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise ValueError("archive member is unreadable")
+                mounted_bytes = stream.read(4097)
+                if len(mounted_bytes) != member.size:
+                    raise ValueError("truncated archive member")
+                mounted_value = mounted_bytes.rstrip(b"\r\n")
+        except (tarfile.TarError, EOFError, OSError, ValueError):
+            errs.append(f"{label} mounted credential archive is invalid")
+            return None
+        if not mounted_value:
+            errs.append(f"{label} mounted credential is empty")
+            return None
+        if mounted_value != value:
+            errs.append(f"{label} mounted credential differs from its source file")
+            return None
+        return mounted_value
 
+    guard_paths = (
+        ("otel_ingest_token", "producer"),
+        ("otel_hop_token", "LGTM hop"),
+        ("grafana_admin_password", "Grafana admin"),
+        ("grafana_viewer_password", "Grafana viewer"),
+    )
+    expected_credential_mounts = {
+        "pc-hub-telemetry-guard": {
+            (os.path.join(state_dir, "telemetry-secrets", filename), f"/run/pc-hub-secrets/{filename}")
+            for filename, _ in guard_paths
+        },
+        "pc-hub-otelcol": {
+            (os.path.join(state_dir, "telemetry-secrets", "otel_ingest_token"), "/run/secrets/otel_ingest_token"),
+            (os.path.join(state_dir, "telemetry-secrets", "otel_hop_token"), "/run/secrets/otel_hop_token"),
+        },
+        "pc-hub-lgtm": {
+            (os.path.join(state_dir, "telemetry-secrets", "otel_hop_token"), "/run/pc-hub-secrets/otel_hop_token"),
+        },
+    }
+    credential_names = {filename for filename, _ in guard_paths}
+    for container, expected in expected_credential_mounts.items():
+        container_facts = facts["containers"].get(container) or {}
+        observed = set()
+        for mount in container_facts.get("mounts") or []:
+            source = os.path.abspath(mount.get("source", ""))
+            target = mount.get("target", "")
+            if os.path.basename(source) in credential_names or any(target == t for _, t in expected):
+                observed.add((source, target))
+                if mount.get("type") != "bind" or mount.get("rw"):
+                    errs.append(f"{container} credential mounts must be read-only bind mounts")
+        normalized_expected = {(os.path.abspath(source), target) for source, target in expected}
+        if observed != normalized_expected:
+            errs.append(f"{container} credential mount set is unexpected")
+    guard_values = [
+        read_bound_secret(
+            "pc-hub-telemetry-guard",
+            f"/run/pc-hub-secrets/{filename}",
+            filename,
+            f"guard {label}",
+            live_mount=False,
+        )
+        for filename, label in guard_paths
+    ]
     producer_token = read_bound_secret(
         "pc-hub-otelcol", "/run/secrets/otel_ingest_token", "otel_ingest_token", "producer"
+    )
+    front_hop_token = read_bound_secret(
+        "pc-hub-otelcol", "/run/secrets/otel_hop_token", "otel_hop_token", "front collector hop"
     )
     hop_token = read_bound_secret(
         "pc-hub-lgtm", "/run/pc-hub-secrets/otel_hop_token", "otel_hop_token", "LGTM hop"
     )
+    if len(guard_values) == 4 and all(value is not None for value in guard_values):
+        if len(set(guard_values)) != 4:
+            errs.append("telemetry guard credentials must be distinct")
     if producer_token is not None and hop_token is not None and producer_token == hop_token:
         errs.append("LGTM hop credential must differ from the producer credential")
+    if front_hop_token is not None and hop_token is not None and front_hop_token != hop_token:
+        errs.append("front collector and LGTM hop credentials differ")
+
+    # Exercise the protected LGTM OTLP listener itself. This proves both that the producer token is
+    # rejected and that the dedicated hop token is accepted by the receiver currently running.
+    lgtm_networks = (facts["containers"].get("pc-hub-lgtm") or {}).get("networks") or {}
+    lgtm_ip = (lgtm_networks.get("pc-hub_telemetry") or {}).get("ip")
+    if lgtm_ip != "172.29.77.10":
+        errs.append("LGTM telemetry network address is missing or unreadable")
+    elif producer_token is not None and hop_token is not None:
+        hop_url = f"http://{lgtm_ip}:4318/v1/logs"
+        body = b'{"resourceLogs":[]}'
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        def auth_status(token):
+            # Ignore proxy environment variables and redirects so the bearer value is sent only to this
+            # fixed in-network listener. Never include exception details, which may contain bad header data.
+            try:
+                headers = {
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer " + token.decode("ascii", "strict"),
+                }
+                request = urllib.request.Request(hop_url, data=body, headers=headers, method="POST")
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+                with opener.open(request, timeout=3) as response:
+                    return response.status
+            except urllib.error.HTTPError as exc:
+                return exc.code
+            except Exception as exc:
+                return f"probe failed ({type(exc).__name__})"
+
+        producer_status = auth_status(producer_token)
+        if producer_status != 401:
+            errs.append(f"LGTM OTLP receiver with producer credential expected 401, got {producer_status}")
+        hop_status = auth_status(hop_token)
+        if hop_status != 200:
+            errs.append(f"LGTM OTLP receiver with hop credential expected 200, got {hop_status}")
 
 for ref in sorted(set(allowed.values())):
     doc = docker_json("image", "inspect", ref)

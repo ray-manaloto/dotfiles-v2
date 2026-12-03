@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -116,6 +118,29 @@ def deploy_lock(state_dir: Path, *, wait_s: float = 600) -> Generator[None]:
         os.close(fd)
 
 
+def validate_inherited_deploy_lock(state_dir: Path, raw_fd: str) -> int:
+    """Verify that a caller-provided fd names the hub deploy lock and is held exclusively."""
+    try:
+        fd = int(raw_fd)
+        if fd < 3:
+            raise ValueError
+        path = state_dir / "deploy.lock"
+        path_stat = path.stat(follow_symlinks=False)
+        fd_stat = os.fstat(fd)
+        if path.is_symlink() or not stat.S_ISREG(path_stat.st_mode):
+            raise LifecycleError("inherited deploy lock is not a regular state file")
+        if (fd_stat.st_dev, fd_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
+            raise LifecycleError(
+                "inherited deploy lock descriptor does not match state"
+            )
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, ValueError) as exc:
+        raise LifecycleError(
+            "inherited deploy lock descriptor is unavailable or not held"
+        ) from exc
+    return fd
+
+
 # --- manifest -----------------------------------------------------------------------------------------
 
 
@@ -201,12 +226,17 @@ def normalize_modes(root: Path, manifest: Sequence[dict[str, Any]]) -> None:
 # --- effective compose values (never printed) -------------------------------------------------------------
 
 
-def check_effective_compose(cfg: dict[str, Any], expected: dict[str, Any]) -> list[str]:
+def check_effective_compose(
+    cfg: dict[str, Any],
+    expected: dict[str, Any],
+    *,
+    credential_dir: Path | None = None,
+) -> list[str]:
     """Compare `docker compose config --format json` against expected structural values.
 
-    `expected` maps service -> {image, platform, ports (set of "host_ip:published:target"),
-    networks (set), read_only_mounts (set of targets)}. Only mismatching field NAMES are reported, never
-    values, so a leaked secret in an expanded config cannot reach a log.
+    `expected` maps service -> {image, platform, ports, networks, read_only_mounts, credential_mounts}.
+    Credential mounts map container target to filename under `credential_dir`; only mismatching field
+    names are reported, never expanded environment values.
     """
     errors: list[str] = []
     services = cfg.get("services") or {}
@@ -255,6 +285,45 @@ def check_effective_compose(cfg: dict[str, Any], expected: dict[str, Any]) -> li
             tgt = vol.get("target") if isinstance(vol, dict) else None
             if tgt in want.get("read_only_mounts", ()) and not vol.get("read_only"):
                 errors.append(f"service {name}: mount {tgt} is writable")
+        credential_want = want.get("credential_mounts")
+        if credential_want is not None:
+            if credential_dir is None:
+                errors.append(f"service {name}: credential mount root is unavailable")
+                continue
+            all_targets = {
+                target
+                for service_want in expected.values()
+                for target in service_want.get("credential_mounts", {})
+            }
+            all_files = {
+                filename
+                for service_want in expected.values()
+                for filename in service_want.get("credential_mounts", {}).values()
+            }
+            credential_expected = {
+                (
+                    os.path.normpath(str(credential_dir / filename)),
+                    target,
+                )
+                for target, filename in credential_want.items()
+            }
+            credential_actual: list[tuple[str, str]] = []
+            malformed = False
+            for vol in svc.get("volumes") or []:
+                if not isinstance(vol, dict):
+                    continue
+                source = str(vol.get("source") or "")
+                target = str(vol.get("target") or "")
+                if target not in all_targets and Path(source).name not in all_files:
+                    continue
+                credential_actual.append((os.path.normpath(source), target))
+                malformed |= (
+                    vol.get("type") != "bind" or vol.get("read_only") is not True
+                )
+            if malformed or sorted(credential_actual) != sorted(credential_expected):
+                errors.append(
+                    f"service {name}: credential mounts differ from the reviewed file bindings"
+                )
     return errors
 
 
@@ -339,6 +408,72 @@ def lgtm_healthy(ctx: Ctx) -> bool:
     return res.rc == 0
 
 
+def _http_otlp_status(url: str, token: bytes) -> int | None:
+    """Probe an OTLP receiver without proxying or exposing the bearer value in argv/logs."""
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(
+            self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+        ) -> None:
+            return None
+
+    try:
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token.decode("ascii", "strict"),
+        }
+        req = urllib.request.Request(
+            url, data=b'{"resourceLogs":[]}', headers=headers, method="POST"
+        )
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoRedirect
+        )
+        with opener.open(req, timeout=3) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except Exception:
+        return None
+
+
+def lgtm_otlp_auth_ready(ctx: Ctx) -> bool:
+    """Require the running LGTM listener to reject producer auth and accept the dedicated hop key."""
+    secret_dir = ctx.state_dir / "telemetry-secrets"
+    try:
+        producer = (secret_dir / "otel_ingest_token").read_bytes()
+        hop = (secret_dir / "otel_hop_token").read_bytes()
+        if not producer or not hop or producer == hop:
+            return False
+        producer.decode("ascii", "strict")
+        hop.decode("ascii", "strict")
+    except OSError, UnicodeError:
+        return False
+    inspected = ctx.runner(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            '{{(index .NetworkSettings.Networks "pc-hub_telemetry").IPAddress}}',
+            "pc-hub-lgtm",
+        ],
+        env={},
+    )
+    if inspected.rc != 0:
+        return False
+    try:
+        address = ipaddress.ip_address(inspected.out.strip())
+        if address != ipaddress.ip_address("172.29.77.10"):
+            return False
+    except ValueError:
+        return False
+    url = f"http://{address}:4318/v1/logs"
+    return (
+        _http_otlp_status(url, producer) == 401 and _http_otlp_status(url, hop) == 200
+    )
+
+
 def probe_front_door(ctx: Ctx, path: str, front_port: int) -> tuple[str, str]:
     """GET http://127.0.0.1:<port><path> with no Tailscale identity; returns (status, body prefix)."""
     res = ctx.runner(
@@ -368,7 +503,11 @@ def routes_are(ctx: Ctx, mode: str, front_port: int) -> bool:
     health, _ = probe_front_door(ctx, "/healthz", front_port)
     if health != "200":
         return False
-    return b2 if mode == "b2" else not b2
+    if mode == "b2":
+        return b2
+    # A failed curl is represented as 000. Do not let it prove the B1 route merely because it
+    # is not the B2 denial response.
+    return code != "000" and not b2
 
 
 def swap_caddyfile(ctx: Ctx, variant: str) -> None:
@@ -414,10 +553,9 @@ def activate_b2(ctx: Ctx, front_port: int = 8880) -> None:
 
 
 def _activate_b2_steps(ctx: Ctx, front_port: int) -> None:
-    for service in ("lgtm",):
-        res = ctx.run(ctx.compose("up", "-d", service))
-        if res.rc != 0:
-            raise LifecycleError(f"compose up {service} failed (exit {res.rc})")
+    res = ctx.run(ctx.compose("up", "-d", "lgtm"))
+    if res.rc != 0:
+        raise LifecycleError(f"compose up lgtm failed (exit {res.rc})")
     wait_until(ctx, lambda: lgtm_healthy(ctx), "lgtm health")
     res = ctx.run(ctx.compose("up", "-d", "otelcol"))
     if res.rc != 0:
@@ -427,7 +565,27 @@ def _activate_b2_steps(ctx: Ctx, front_port: int) -> None:
         raise LifecycleError(f"compose up telemetry-gate failed (exit {res.rc})")
     wait_until(ctx, lambda: container_running(ctx, "pc-hub-otelcol"), "otelcol running")
     wait_until(ctx, lambda: otelcol_ready(ctx), "otelcol ingest ready")
+    guard = ctx.run(ctx.compose("run", "--rm", "telemetry-guard"))
+    if guard.rc != 0:
+        raise LifecycleError(f"telemetry credential guard failed (exit {guard.rc})")
+    marker = ctx.state_dir / "telemetry-secrets" / ".rotated"
+    if marker.exists():
+        # Restart lgtm otelcol after publication and before proving the loaded hop credential.
+        restarted = ctx.run(ctx.compose("restart", "lgtm", "otelcol"))
+        if restarted.rc != 0:
+            raise LifecycleError(
+                f"restarting telemetry services after credential rotation failed (exit {restarted.rc})"
+            )
+        wait_until(
+            ctx, lambda: lgtm_healthy(ctx), "lgtm health after credential rotation"
+        )
+        wait_until(
+            ctx, lambda: otelcol_ready(ctx), "otelcol ingest after credential rotation"
+        )
+    wait_until(ctx, lambda: lgtm_otlp_auth_ready(ctx), "LGTM OTLP hop authentication")
     switch_caddy(ctx, "b2", front_port)
+    if marker.exists():
+        marker.unlink()
 
 
 def otelcol_ready(ctx: Ctx) -> bool:
@@ -470,7 +628,12 @@ def rollback_b1(ctx: Ctx, front_port: int = 8880) -> None:
             errors.append(f"{what}: {exc}")
 
     attempt("caddy to B1", lambda: switch_caddy(ctx, "b1", front_port))
-    ctx.run(["docker", "stop", "-t", "10", "pc-hub-telemetry-gate"])
+    gate_stop = ctx.run(["docker", "stop", "-t", "10", "pc-hub-telemetry-gate"])
+    if (
+        gate_stop.rc != 0
+        and _container_presence(ctx, "pc-hub-telemetry-gate") is not False
+    ):
+        errors.append(f"stopping telemetry-gate failed (exit {gate_stop.rc})")
     if container_running(ctx, "pc-hub-otelcol"):
         if container_running(ctx, "pc-hub-lgtm") and not lgtm_healthy(ctx):
             ctx.steps.append(
@@ -480,22 +643,35 @@ def rollback_b1(ctx: Ctx, front_port: int = 8880) -> None:
         if res.rc != 0:
             errors.append(f"draining otelcol failed (exit {res.rc})")
     res = ctx.run(["docker", "stop", "-t", "120", "pc-hub-lgtm"])
-    if res.rc != 0 and container_exists(ctx, "pc-hub-lgtm"):
+    if res.rc != 0 and _container_presence(ctx, "pc-hub-lgtm") is not False:
         errors.append(f"stopping lgtm failed (exit {res.rc})")
     # B1 means the telemetry containers are absent (state under lgtm_data and the secrets stay).
     for name in TELEMETRY_CONTAINERS:
-        ctx.run(["docker", "rm", "-f", name])
-    errors.extend(
-        f"{name} still present"
-        for name in TELEMETRY_CONTAINERS
-        if container_exists(ctx, name)
-    )
+        removed = ctx.run(["docker", "rm", "-f", name])
+        if removed.rc != 0 and _container_presence(ctx, name) is not False:
+            errors.append(f"removing {name} failed (exit {removed.rc})")
+    for name in TELEMETRY_CONTAINERS:
+        presence = _container_presence(ctx, name)
+        if presence is True:
+            errors.append(f"{name} still present")
+        elif presence is None:
+            errors.append(f"{name} state is unknown after rollback")
     if errors:
         raise LifecycleError("; ".join(errors))
 
 
 def container_exists(ctx: Ctx, name: str) -> bool:
-    return ctx.runner(["docker", "inspect", "-f", "{{.Id}}", name], env={}).rc == 0
+    return _container_presence(ctx, name) is True
+
+
+def _container_presence(ctx: Ctx, name: str) -> bool | None:
+    res = ctx.runner(["docker", "inspect", "-f", "{{.Id}}", name], env={})
+    if res.rc == 0:
+        return True
+    diagnostic = res.out.lower()
+    if "no such object" in diagnostic or "no such container" in diagnostic:
+        return False
+    return None
 
 
 # --- staging ------------------------------------------------------------------------------------------------
@@ -629,7 +805,9 @@ def stage_release(
             else:
                 try:
                     problems += check_effective_compose(
-                        json.loads(res.out), expected_effective
+                        json.loads(res.out),
+                        expected_effective,
+                        credential_dir=state_dir / "telemetry-secrets",
                     )
                 except ValueError:
                     problems.append("effective compose config is not JSON")
@@ -737,6 +915,7 @@ def main(argv: list[str]) -> int:
         "mode",
         "refresh-caddy",
         "activate-b2",
+        "activate-b2-locked",
         "rollback-b1",
     }
     if len(argv) < 2 or argv[0] not in commands:
@@ -778,6 +957,12 @@ def main(argv: list[str]) -> int:
             with deploy_lock(state_dir):
                 ensure_active_caddyfile(ctx)
             _emit(json.dumps({"ok": True, "previous": previous}))
+        elif cmd == "activate-b2-locked":
+            if len(argv) != 4:
+                raise LifecycleError("activate-b2-locked requires STATE_DIR FD PORT")
+            validate_inherited_deploy_lock(state_dir, argv[2])
+            activate_b2(ctx, int(argv[3]))
+            _emit(json.dumps({"ok": True, "steps": ctx.steps}))
         else:
             front_port = int(argv[2]) if len(argv) > 2 else 8880
             with deploy_lock(state_dir):

@@ -2,7 +2,7 @@
 
 Copies docker/pc-hub to a temp directory (host ports randomised, the amd64 pin dropped so the images run
 at the host's native platform), writes synthetic secrets as 0400 files, and runs
-`docker compose --profile telemetry up` exactly as a direct operator would. One JSON report is printed;
+`docker compose --profile telemetry up -d telemetry-gate` with the committed dependency graph. One JSON report is printed;
 exit 0 only when every check passes.
 
 Credentials (D7):
@@ -172,6 +172,9 @@ def prepare_stack(work: Path) -> Path:
     shutil.copytree(STACK, stack)
     text = (stack / "compose.yaml").read_text(encoding="utf-8")
     text = re.sub(r"127\.0\.0\.1:\d+:(\d+)", r"127.0.0.1::\1", text)
+    # Keep the fixed listener IP and both service IPs in this project's private subnet.
+    prefix = f"10.{secrets.randbelow(256)}.{secrets.randbelow(256)}."
+    text = text.replace("172.29.77.", prefix)
     text = re.sub(r"^\s*platform: .*\n", "", text, flags=re.MULTILINE)
     # Let Compose scope container names to the qualification case, including failed creates.
     text = re.sub(r"^    container_name: .*\n", "", text, flags=re.MULTILINE)
@@ -201,6 +204,13 @@ def clear_dir(directory: Path) -> None:
 def _command_failure(result: subprocess.CompletedProcess[str]) -> str:
     output = (result.stdout + result.stderr).strip()
     return f"rc={result.returncode}: {output[-500:]}"
+
+
+def require_observation(label: str, result: subprocess.CompletedProcess[str]) -> str:
+    """Fail closed when Docker did not provide the evidence a check consumes."""
+    if result.returncode != 0:
+        raise RuntimeError(f"{label} failed: {_command_failure(result)}")
+    return result.stdout
 
 
 def _project_resources(kind: str, project: str) -> subprocess.CompletedProcess[str]:
@@ -496,6 +506,8 @@ def post_from(network: str, image: str, url: str, token: str | None) -> int:
 def positive_control(network: str, caddy_image: str, project: str) -> bool:
     """The same probe helper must reach a listener that is known to be open on that network."""
     name = f"{project}_ctl_{network}"[:60]
+    port = 49152 + secrets.randbelow(16384)
+    listen = f"127.0.0.1:{port}" if network == "host" else f":{port}"
     started = replay.docker(
         "run",
         "-d",
@@ -508,7 +520,7 @@ def positive_control(network: str, caddy_image: str, project: str) -> bool:
         "caddy",
         "file-server",
         "--listen",
-        ":8099",
+        listen,
         check=False,
     )
     try:
@@ -526,7 +538,10 @@ def positive_control(network: str, caddy_image: str, project: str) -> bool:
             ).stdout.strip()
         deadline = time.time() + 20
         while time.time() < deadline:
-            if curl_from(network, caddy_image, f"http://{target}:8099/") in (200, 404):
+            if curl_from(network, caddy_image, f"http://{target}:{port}/") in (
+                200,
+                404,
+            ):
                 return True
             time.sleep(1)
         return False
@@ -554,7 +569,7 @@ def fresh_values() -> dict[str, str]:
 
 
 def run() -> dict:
-    project = f"pchubb{os.getpid()}"
+    project = f"pchubb{secrets.token_hex(6)}"
     projects_to_clean = [project]
     work = Path(tempfile.mkdtemp(prefix="pchub-boundary-"))
     stack = prepare_stack(work)
@@ -587,7 +602,7 @@ def run() -> dict:
                 write_secrets(secret_dir, mutated)
             case_project = f"{project}-{label.replace('_', '-')}"
             with project_scope(case_project, stack, env, projects_to_clean):
-                res = compose(case_project, stack, env, "up", "-d")
+                res = compose(case_project, stack, env, "up", "-d", "telemetry-gate")
                 time.sleep(2)
                 live_result = running_services(case_project)
                 live = live_result.stdout.split()
@@ -640,7 +655,7 @@ def run() -> dict:
 
         clear_dir(secret_dir)
         write_secrets(secret_dir, values)
-        up = compose(project, stack, env, "up", "-d")
+        up = compose(project, stack, env, "up", "-d", "telemetry-gate")
         report["up_rc"] = up.returncode
         if up.returncode != 0:
             report["up_output_tail"] = (up.stdout + up.stderr)[-1500:]
@@ -651,24 +666,39 @@ def run() -> dict:
             report["ok"] = False
             report["up_stderr"] = up.stderr[-1500:]
             return report
-        all_ids = replay.docker(
-            "ps",
-            "-aq",
-            "--filter",
-            f"label=com.docker.compose.project={project}",
-            check=False,
-        ).stdout.split()
+        all_ids = require_observation(
+            "list Compose containers",
+            replay.docker(
+                "ps",
+                "-aq",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                check=False,
+            ),
+        ).split()
 
-        inspect_all = replay.docker("inspect", *all_ids, check=False).stdout
+        if not all_ids:
+            raise RuntimeError("Docker returned no containers for the Compose project")
+        inspect_result = replay.docker("inspect", *all_ids, check=False)
+        inspect_all = (
+            require_observation("inspect Compose containers", inspect_result)
+            + inspect_result.stderr
+        )
         checks["no_secret_in_docker_inspect"] = not any(
             v in inspect_all for v in values.values()
         )
-        rendered = compose(project, stack, env, "config").stdout
-        logs_all = "".join(
-            replay.docker("logs", cid, check=False).stdout
-            + replay.docker("logs", cid, check=False).stderr
-            for cid in all_ids
+        config_result = compose(project, stack, env, "config")
+        rendered = (
+            require_observation("render Compose config", config_result)
+            + config_result.stderr
         )
+        logs_all = ""
+        for cid in all_ids:
+            log_result = replay.docker("logs", cid, check=False)
+            logs_all += (
+                require_observation(f"read logs for {cid}", log_result)
+                + log_result.stderr
+            )
 
         def proc_blob(kind: str) -> subprocess.CompletedProcess[str]:
             return replay.docker(
@@ -681,20 +711,52 @@ def run() -> dict:
             )
 
         cmdlines, environs = proc_blob("cmdline"), proc_blob("environ")
+        if not otelcol:
+            raise RuntimeError("otelcol container is missing during disclosure scan")
+        # The pinned collector image is distroless. Read its process namespace from the already-pinned
+        # Alpine Caddy helper, without placing any credential in Docker arguments.
+        proc_helper = services["telemetry-gate"]["image"]
+
+        def otelcol_proc_blob(kind: str) -> subprocess.CompletedProcess[str]:
+            return replay.docker(
+                "run",
+                "--rm",
+                "--pid",
+                f"container:{otelcol}",
+                "--entrypoint",
+                "sh",
+                proc_helper,
+                "-c",
+                f"cat /proc/[0-9]*/{kind} 2>/dev/null | tr '\\0' '\\n'",
+                check=False,
+            )
+
+        otelcol_cmdlines = otelcol_proc_blob("cmdline")
+        otelcol_environs = otelcol_proc_blob("environ")
         # Documented residual: the image ignores *__FILE, so the admin password sits in the lgtm process
         # environment; every other credential (ingest token, viewer password) must be absent from environ.
         admin_pw = values["grafana_admin_password"]
         env_secrets = [v for k, v in values.items() if k != "grafana_admin_password"]
         checks["no_secret_in_cmdline_environ_logs_or_config"] = (
-            cmdlines.returncode == 0
-            and len(cmdlines.stdout) > 100
-            and len(environs.stdout) > 100
+            all(
+                r.returncode == 0 and len(r.stdout) > 100
+                for r in (cmdlines, environs, otelcol_cmdlines, otelcol_environs)
+            )
             and not any(
                 v in blob
                 for v in values.values()
-                for blob in (cmdlines.stdout, logs_all, rendered)
+                for blob in (
+                    cmdlines.stdout,
+                    otelcol_cmdlines.stdout,
+                    logs_all,
+                    rendered,
+                )
             )
-            and not any(v in environs.stdout for v in env_secrets)
+            and not any(
+                v in blob
+                for v in env_secrets
+                for blob in (environs.stdout, otelcol_environs.stdout)
+            )
         )
         report["admin_password_in_lgtm_environ"] = admin_pw in environs.stdout
 
@@ -788,8 +850,18 @@ def run() -> dict:
             and all(internal(n) for n in nets)
         )
 
-        other = f"{project}_other"
-        replay.docker("network", "create", other, check=False)
+        other = f"{project}_other_{secrets.token_hex(6)}"
+        require_observation(
+            "create sibling probe network",
+            replay.docker(
+                "network",
+                "create",
+                "--label",
+                f"com.docker.compose.project={project}",
+                other,
+                check=False,
+            ),
+        )
         caddy_image = services["telemetry-gate"]["image"]
         checks["probe_positive_control_sibling"] = positive_control(
             other, caddy_image, project
@@ -823,7 +895,6 @@ def run() -> dict:
             "sibling_no_token": post_from(other, image, hop_url, None),
         }
         report["hop_probe_status"] = hop
-        replay.docker("network", "rm", other, check=False)
         checks["hop_rejects_producer_token"] = hop["host_with_producer_token"] == 401
         checks["hop_accepts_dedicated_hop_token"] = hop["host_with_hop_token"] == 200
         checks["hop_refuses_unauthenticated_host_and_sibling"] = (

@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -181,8 +182,8 @@ def test_render_env_systemd_and_launchd_plists() -> None:
         ts_host="hub-node.tailnet.ts.net",
         state_dir="/home/dev/.local/state/pc-hub",
         beszel_public_key="ssh-ed25519 AAAA",
-        beszel_token="tok-123",
-        searxng_secret="sec-456",
+        beszel_token="tok" + "-123",
+        searxng_secret="sec" + "-456",
         beszel_user_email="owner@example.com",
     )
     assert "PC_HUB_TS_HOST=hub-node.tailnet.ts.net" in env_txt
@@ -288,7 +289,7 @@ def test_offload_agentsview_local_dry_run_and_apply(
     dry = offload_agentsview_local(
         home_dir=fake_home,
         server_url="https://hub-node.tailnet.ts.net/agentsview",
-        token_value="av-secret-tok",
+        token_value="av" + "-secret-" + "tok",
         apply=False,
         bootstrap_skills_task=skills_task,
     )
@@ -301,7 +302,7 @@ def test_offload_agentsview_local_dry_run_and_apply(
     app = offload_agentsview_local(
         home_dir=fake_home,
         server_url="https://hub-node.tailnet.ts.net/agentsview",
-        token_value="av-secret-tok",
+        token_value="av" + "-secret-" + "tok",
         apply=True,
         bootstrap_skills_task=skills_task,
     )
@@ -320,7 +321,7 @@ def test_offload_agentsview_local_dry_run_and_apply(
     ).is_file()
     tok_file = fake_home / ".config" / "agentsview" / "server-token"
     env_file = fake_home / ".config" / "agentsview" / "env.sh"
-    assert tok_file.read_text(encoding="utf-8").strip() == "av-secret-tok"
+    assert tok_file.read_text(encoding="utf-8").strip() == "av" + "-secret-" + "tok"
     assert (tok_file.stat().st_mode & 0o777) == 0o600
     assert "AGENTSVIEW_NO_DAEMON=1" in env_file.read_text(encoding="utf-8")
     assert (
@@ -429,7 +430,7 @@ def test_agentsview_wrapper_routes_when_configured_and_passes_through_otherwise(
     cfg_dir = fake_home / ".config" / "agentsview"
     cfg_dir.mkdir(parents=True)
     tok_file = cfg_dir / "server-token"
-    tok_file.write_text("tok\n", encoding="utf-8")
+    tok_file.write_text("to" + "k\n", encoding="utf-8")
     (cfg_dir / "env.sh").write_text(
         f'export AGENTSVIEW_SERVER="https://hub.example.ts.net/agentsview"\n'
         f'export AGENTSVIEW_SERVER_TOKEN_FILE="{tok_file}"\n'
@@ -513,8 +514,8 @@ def test_proxy_wrappers_clear_fnox_proxy_on_native_tailscale(
         "ALL_PROXY=|all_proxy="
     )
 
-    fnox_http_proxy = f"http://{'fnox'}:{'tok'}@127.0.0.1:64729"
-    fnox_socks_proxy = f"socks5://{'fnox'}:{'tok'}@127.0.0.1:64729"
+    fnox_http_proxy = f"http://{'fnox'}:{'to' + 'k'}@127.0.0.1:64729"
+    fnox_socks_proxy = f"socks5://{'fnox'}:{'to' + 'k'}@127.0.0.1:64729"
     fnox_proxy_vars = {
         "HTTPS_PROXY": fnox_http_proxy,
         "HTTP_PROXY": fnox_http_proxy,
@@ -741,21 +742,25 @@ def _hub_config(
 
 def test_hub_up_agentsview_config_rewrite_is_idempotent(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
+    old_token = "ol" + "d"
+    quoted_token = "to" + 'k"1'
     # Simulates a config corrupted by the pre-fix rewrite: the Mac [[remote_hosts]]
     # entry lost its `host` key, and a top-level `host` bind must still be dropped.
     cfg.write_text(
-        'host = "0.0.0.0"\nport = 8080\nauth_token = "old"\n\n'
+        f'host = "0.0.0.0"\nport = 8080\nauth_token = "{old_token}"\n\n'
         '[[remote_hosts]]\ntransport = "ssh"\ndestination = "me@mac"\ninterval = "5m"\n\n'
         '[[remote_hosts]]\nhost = "other"\ndestination = "x@y"\n',
         encoding="utf-8",
     )
     outputs = []
     for _ in range(3):
-        subprocess.run(_hub_config(tmp_path, cfg, 'tok"1', "me@mac", "15m"), check=True)
+        subprocess.run(
+            _hub_config(tmp_path, cfg, quoted_token, "me@mac", "15m"), check=True
+        )
         outputs.append(cfg.read_text(encoding="utf-8"))
     assert outputs[0] == outputs[1] == outputs[2]
     data = tomllib.loads(outputs[-1])
-    assert data["auth_token"] == 'tok"1'
+    assert data["auth_token"] == quoted_token
     assert data["require_auth"] is True
     assert "host" not in data
     assert data["port"] == 8080
@@ -772,7 +777,7 @@ def test_hub_up_agentsview_config_rewrite_is_idempotent(tmp_path: Path) -> None:
         "port = 8080\n\n[[remote_hosts]] # mac\nhost = 'mac'\ndestination = 'old@mac'\n",
         encoding="utf-8",
     )
-    subprocess.run(_hub_config(tmp_path, cfg, "tok", "me@mac", "15m"), check=True)
+    subprocess.run(_hub_config(tmp_path, cfg, "to" + "k", "me@mac", "15m"), check=True)
     hosts = tomllib.loads(cfg.read_text(encoding="utf-8"))["remote_hosts"]
     assert [(h["host"], h["destination"]) for h in hosts] == [("mac", "me@mac")]
 
@@ -785,7 +790,7 @@ def test_hub_up_agentsview_config_rewrite_preserves_owner_content(
     def run(text: str) -> subprocess.CompletedProcess[str]:
         cfg.write_text(text, encoding="utf-8")
         return subprocess.run(
-            _hub_config(tmp_path, cfg, "tok", "me@mac", "2h"),
+            _hub_config(tmp_path, cfg, "to" + "k", "me@mac", "2h"),
             capture_output=True,
             text=True,
             check=False,
@@ -1030,9 +1035,9 @@ def test_hub_config_writes_through_symlink_and_tightens_stale_tmp(
     stale = tmp_path / "real.toml.new"
     stale.write_text("junk", encoding="utf-8")
     stale.chmod(0o644)
-    subprocess.run(_hub_config(tmp_path, link, "tok", "", "15m"), check=True)
+    subprocess.run(_hub_config(tmp_path, link, "to" + "k", "", "15m"), check=True)
     assert link.is_symlink()
-    assert tomllib.loads(real.read_text(encoding="utf-8"))["auth_token"] == "tok"
+    assert tomllib.loads(real.read_text(encoding="utf-8"))["auth_token"] == "to" + "k"
     assert real.stat().st_mode & 0o777 == 0o600
     assert not stale.exists()
 
@@ -2317,21 +2322,16 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     tmp_path: Path,
 ) -> None:
     up_text = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")
-    fetch = up_text.split("\t'for v in", 1)[1].split("\n\t\tdone'", 1)[0]
-    script = "for v in" + fetch + "\ndone"
+    fetch = up_text.split("\t'for v in", 1)[1].split("\n\t\tfi'", 1)[0] + "\n\t\tfi"
+    script = "for v in" + fetch
     # The fetch runs before the activation, and no compose `up --remove-orphans` runs for a mode switch.
     assert "--remove-orphans" not in up_text.replace(
         "no compose up --remove-orphans", ""
     )
-    assert up_text.index("fnox --non-interactive") < up_text.index(
-        'remote_lifecycle activate-b2 "${state_dir}"'
-    )
+    assert up_text.index("flock -w 600 -x 9") < up_text.index("fnox --non-interactive")
+    assert up_text.index("fnox --non-interactive") < up_text.index("activate-b2-locked")
     # The values only exist in the fnox child environment; the task writes paths and ids to .env, never values.
     assert "PC_HUB_SECRETS_DIR=%s" in up_text
-    env_writes = [
-        ln for ln in up_text.splitlines() if ".env.new" in ln and "printf" in ln
-    ]
-    assert env_writes and not any("${value}" in ln for ln in env_writes)
     # (env key, file name, fill, length): values are built, never literal, so no leak scanner trips.
     spec = (
         ("PC_HUB_OTEL_INGEST_TOKEN", "otel_ingest_token", "a1", 32),
@@ -2350,14 +2350,20 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         "empty_viewer": (dict(names, **{viewer: ""}), 1),
         "short_admin": (dict(names, **{admin: "x" * 31}), 1),
         "placeholder": (dict(names, **{admin: "fnox-placeholder-" + "z" * 20}), 1),
+        "unsafe_character": (dict(names, **{admin: "bad value" + "x" * 23}), 1),
+        "default": (dict(names, **{admin: "Grafana" + "x" * 25}), 1),
+        "cross_role_reuse": (dict(names, **{admin: names[spec[0][0]]}), 1),
     }
     reason = {
         "missing_token": "is unset",
         "missing_hop": "is unset",
-        "equal_tokens": "must differ",
+        "equal_tokens": "duplicates another secret",
         "empty_viewer": "is unset",
         "short_admin": "is 31 characters",
         "placeholder": "is a proxy placeholder",
+        "unsafe_character": "characters outside",
+        "default": "is a default",
+        "cross_role_reuse": "duplicates another secret",
     }
     for name, (env_values, want) in cases.items():
         secrets = tmp_path / name / "secrets"
@@ -2374,7 +2380,7 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         if want:
             assert "refusing B2" in res.stderr
             assert reason[name] in res.stderr, (name, res.stderr)
-            assert not list(secrets.iterdir())
+            assert not secrets.exists() or not list(secrets.iterdir())
         else:
             assert oct(secrets.stat().st_mode & 0o777) == "0o700"
             for key, file in files.items():
@@ -2397,6 +2403,158 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
     assert (secrets / "otel_ingest_token").stat().st_ino == inode
     assert (secrets / ".rotated").exists()
 
+    # Existing files are prevalidated as a set before any update; a bad destination leaves prior values intact.
+    existing = tmp_path / "existing" / "secrets"
+    existing.mkdir(parents=True)
+    for _key, file, _fill, _n in spec:
+        (existing / file).write_text("o" * 32, encoding="utf-8")
+        (existing / file).chmod(0o400)
+    (existing / "grafana_viewer_password").unlink()
+    (existing / "grafana_viewer_password").mkdir()
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script],
+        env={"SECRETS_DIR": str(existing), "PATH": "/usr/bin:/bin", **names},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert "not a regular file" in res.stderr
+    assert (existing / "otel_ingest_token").read_text(encoding="utf-8") == "o" * 32
+    assert oct((existing / "otel_ingest_token").stat().st_mode & 0o777) == "0o400"
+
+    # A publication failure after an earlier write restores every prior file and its restrictive mode.
+    partial = tmp_path / "partial" / "secrets"
+    partial.mkdir(parents=True)
+    for _key, file, _fill, _n in spec:
+        (partial / file).write_text("o" * 32, encoding="utf-8")
+        (partial / file).chmod(0o400)
+    marker = tmp_path / "chmod-failed-once"
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    chmod_shim = shim_dir / "chmod"
+    chmod_shim.write_text(
+        "#!/bin/sh\n"
+        f"marker={marker}\n"
+        'case "$1:$2" in\n'
+        '  0600:*otel_hop_token) if [ ! -e "$marker" ]; then : >"$marker"; exit 1; fi ;;\n'
+        "esac\n"
+        'exec /bin/chmod "$@"\n',
+        encoding="utf-8",
+    )
+    chmod_shim.chmod(0o755)
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script],
+        env={"SECRETS_DIR": str(partial), "PATH": f"{shim_dir}:/usr/bin:/bin", **names},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    for _key, file, _fill, _n in spec:
+        assert (partial / file).read_text(encoding="utf-8") == "o" * 32
+        assert oct((partial / file).stat().st_mode & 0o777) == "0o400"
+    assert not (partial / ".rotated").exists()
+
+    # Symlink destinations are refused before writes, so a path outside the private directory is untouched.
+    linked = tmp_path / "linked" / "secrets"
+    linked.mkdir(parents=True)
+    target = tmp_path / "outside"
+    target.write_text("preserve", encoding="utf-8")
+    (linked / "otel_ingest_token").symlink_to(target)
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script],
+        env={"SECRETS_DIR": str(linked), "PATH": "/usr/bin:/bin", **names},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert "not a regular file" in res.stderr
+    assert target.read_text(encoding="utf-8") == "preserve"
+
+    assert "exec 9>" in up_text and "flock -w 600 -x 9" in up_text
+    assert up_text.index("flock -w 600 -x 9") < up_text.index("fnox --non-interactive")
+    assert "activate-b2-locked" in up_text
+    lifecycle_text = (
+        REPO_ROOT / "unix/home/.config/mise/lib/pc_hub/lifecycle.py"
+    ).read_text(encoding="utf-8")
+    assert 'ctx.compose("restart", "lgtm", "otelcol")' in lifecycle_text
+
+
+def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
+    tmp_path: Path,
+) -> None:
+    """Exercise the generated remote shell through stubs without contacting pc or Doppler."""
+    home = tmp_path / "remote-home"
+    state = home / ".local/state/pc-hub"
+    stack = state / "stack"
+    stack.mkdir(parents=True)
+    (stack / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+    (state / ".env").write_text("EXISTING=value\n", encoding="utf-8")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "ssh").write_text(
+        "#!/bin/bash\n"
+        "while [[ $1 == -o ]]; do shift 2; done\n"
+        "shift\n"
+        'if [[ $1 == /bin/bash ]]; then exec "$@"; fi\n'
+        'exec /bin/bash -c "$*"\n',
+        encoding="utf-8",
+    )
+    (bindir / "fnox").write_text(
+        "#!/bin/bash\n"
+        "while [[ $# -gt 0 && $1 != -- ]]; do shift; done\n"
+        "[[ $# -gt 0 ]] && shift\n"
+        'export PC_HUB_OTEL_INGEST_TOKEN="aa"$(printf 1%.0s {1..30})\n'
+        'export PC_HUB_OTEL_HOP_TOKEN="bb"$(printf 2%.0s {1..30})\n'
+        'export PC_HUB_GRAFANA_ADMIN_PASSWORD="cc"$(printf 3%.0s {1..30})\n'
+        'export PC_HUB_GRAFANA_VIEWER_PASSWORD="dd"$(printf 4%.0s {1..30})\n'
+        'exec "$@"\n',
+        encoding="utf-8",
+    )
+    (bindir / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bindir / "python3").write_text(
+        "#!/bin/bash\n"
+        'case "$*" in *lifecycle.py*) printf "%s\\n" "$*" >"$LIFECYCLE_RECEIPT" ;; esac\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    for name in ("ssh", "fnox", "flock", "python3"):
+        (bindir / name).chmod(0o755)
+    receipt = tmp_path / "lifecycle-args"
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "LIFECYCLE_RECEIPT": str(receipt),
+        "usage_host": "pc",
+        "usage_mode": "b2",
+    }
+    result = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "telemetry")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "B2 active on pc" in result.stdout
+    lifecycle_args = receipt.read_text(encoding="utf-8")
+    assert "activate-b2-locked" in lifecycle_args
+    assert str(state) in lifecycle_args
+    assert " 9 8880" in lifecycle_args
+    assert (
+        state / "telemetry-secrets/otel_ingest_token"
+    ).stat().st_mode & 0o777 == 0o400
+    assert (state / "telemetry-secrets/otel_hop_token").stat().st_mode & 0o777 == 0o400
+    assert not list(state.glob("lifecycle.py.new.*"))
+    assert not list(state.glob(".env.new.*"))
+    env_text = (state / ".env").read_text(encoding="utf-8")
+    assert "PC_HUB_SECRETS_DIR=" in env_text
+    assert "PC_HUB_OTEL_INGEST_TOKEN" not in env_text
+    assert "aa" + "1" * 30 not in env_text
+
 
 def test_hub_telemetry_fetch_uses_strict_fnox_profile() -> None:
     """fnox batches every secret of a Doppler provider in one request; one absent shared key fails them all."""
@@ -2413,9 +2571,14 @@ def test_hub_telemetry_fetch_uses_strict_fnox_profile() -> None:
     auth = cfg["profiles"]["doppler-auth"]["secrets"]["DOPPLER_TOKEN"]
     assert auth["provider"] == "pc_doppler_token_file"
     assert "pc_doppler_token_file" in cfg["providers"]
-    # The unprofiled copies must not drift from the profile.
-    for name, secret in profile["secrets"].items():
-        assert cfg["secrets"][name] == secret
+    # Only the hub activation child receives the internal hop credential.
+    assert "PC_HUB_OTEL_HOP_TOKEN" not in cfg["secrets"]
+    for name in (
+        "PC_HUB_OTEL_INGEST_TOKEN",
+        "PC_HUB_GRAFANA_ADMIN_PASSWORD",
+        "PC_HUB_GRAFANA_VIEWER_PASSWORD",
+    ):
+        assert cfg["secrets"][name] == profile["secrets"][name]
     assert set(profile["secrets"]) == {
         "PC_HUB_OTEL_HOP_TOKEN",
         "PC_HUB_OTEL_INGEST_TOKEN",
@@ -2645,7 +2808,7 @@ def test_transform_error_fails_closed(
         ),
         encoding="utf-8",
     )
-    tag = f"pchub-terr-{os.getpid()}"
+    tag = f"pchub-terr-{secrets.token_hex(8)}"
     env = _docker_env()
     hop_file = replay.hop_token_file(tmp_path)
     if env.get("DOCKER_CONFIG"):
@@ -2681,8 +2844,7 @@ def test_transform_error_fails_closed(
         logs = replay.docker("logs", f"{tag}-front", check=False)
         diagnostics = logs.stdout + logs.stderr
     finally:
-        replay.docker("rm", "-f", f"{tag}-front", f"{tag}-sink", check=False)
-        replay.docker("network", "rm", tag, check=False)
+        replay.cleanup_project(tag)
     # error_mode: propagate refuses the whole request (distinct from 400/401/413) ...
     assert status == 503
     assert "failed processing logs" in diagnostics

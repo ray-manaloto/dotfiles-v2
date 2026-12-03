@@ -183,9 +183,9 @@ beszel_pub="$(ssh -o BatchMode=yes "${host}" "awk '{print \$1\" \"\$2}' '${state
 
 # Preserve the active mode: the Caddyfile that is live decides it, so a plain hub:up never flips B1 <-> B2.
 mode="$(remote_lifecycle mode "${state_dir}" | jq -er '.mode')"
-if [[ ${mode} == "b2" ]]; then
-	ssh -o BatchMode=yes "${host}" "printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${state_dir}/telemetry-secrets' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env.new.${run_id}'"
-fi
+# Keep Compose interpolation complete in B1 too. These names contain no secret material; the
+# credential files remain absent or inactive until the explicit B2 fetch.
+ssh -o BatchMode=yes "${host}" "printf 'PC_HUB_SECRETS_DIR=%s\nPC_HUB_UID=%s\nPC_HUB_GID=%s\n' '${state_dir}/telemetry-secrets' \"\$(id -u)\" \"\$(id -g)\" >>'${state_dir}/.env.new.${run_id}'"
 
 # Stage the candidate release: exact manifest (path, bytes, mode, sha256; dashboards included), extracted into an
 # incoming directory, verified, and validated with the pinned compose/caddy/otelcol binaries under deploy.lock.
@@ -204,7 +204,7 @@ if ((stage_rc != 0)); then
 fi
 release_id="$(printf '%s' "${stage_out}" | jq -er '.release')"
 
-# Only now (candidate accepted, mode known, B2 lines present) does the rendered file replace the live one.
+# Only now (candidate accepted and mode known) does the rendered file replace the live one.
 ssh -o BatchMode=yes "${host}" "mv -f '${state_dir}/.env.new.${run_id}' '${state_dir}/.env'"
 # Install (mise, copied) the CLI-only codebase-memory-mcp 0.12.1 (zero HTTP exposure) + @tobilu/qmd 2.9.0 + agentsview on pc.
 hub_remote_b64="$(base64 <"${lib_dir}/pc_hub/remote.py" | tr -d '\n')"

@@ -6,6 +6,8 @@ Docker or a pc host.
 
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,19 @@ from pc_hub.config import check_telemetry_mode
 B2_CADDY = "# Telemetry B2 OTLP/HTTP ingest\nhandle /otel/* {}\n"
 B1_CADDY = "# front door only\n"
 IMAGES = {"caddy": "caddy:test", "otelcol": "otelcol:test"}
+
+
+@pytest.fixture(autouse=True)
+def _stub_lgtm_auth_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    producer = "fixture" + "-producer-" + "a1" * 20
+    hop = "fixture" + "-hop-" + "b2" * 20
+    monkeypatch.setattr(
+        lc,
+        "_http_otlp_status",
+        lambda _url, token: (
+            401 if token == producer.encode() else 200 if token == hop.encode() else 401
+        ),
+    )
 
 
 def _release_tree(root: Path) -> list[dict[str, Any]]:
@@ -64,6 +79,7 @@ def test_verify_tree_rejects_extra_override_changed_and_linked_files(
 
 
 def test_effective_compose_check_reports_field_names_never_values() -> None:
+    admin_password = "fixture" + "-grafana-admin-" + "2" * 24
     cfg = {
         "services": {
             "lgtm": {
@@ -71,7 +87,7 @@ def test_effective_compose_check_reports_field_names_never_values() -> None:
                 "platform": "linux/amd64",
                 "ports": [{"host_ip": "0.0.0.0", "published": "3000", "target": 3000}],
                 "networks": {"telemetry": {}},
-                "environment": {"GF_SECURITY_ADMIN_PASSWORD": "hunter" + "2" * 24},
+                "environment": {"GF_SECURITY_ADMIN_PASSWORD": admin_password},
                 "privileged": True,
             }
         }
@@ -91,7 +107,119 @@ def test_effective_compose_check_reports_field_names_never_values() -> None:
         and "published ports differ" in joined
         and "privileged" in joined
     )
-    assert "hunter2" not in joined and "evil" not in joined
+    assert admin_password not in joined and "evil" not in joined
+
+
+def test_effective_compose_requires_exact_read_only_credential_file_bindings(
+    tmp_path: Path,
+) -> None:
+    credential_dir = tmp_path / "telemetry-secrets"
+
+    def mount_targets(root: str, filenames: tuple[str, ...]) -> dict[str, str]:
+        return {f"{root}/{filename}": filename for filename in filenames}
+
+    expected = {
+        "otelcol": {
+            "image": "otelcol:test",
+            "platform": "linux/amd64",
+            "ports": [],
+            "networks": ["telemetry"],
+            "credential_mounts": mount_targets(
+                "/run/secrets", ("otel_ingest_token", "otel_hop_token")
+            ),
+        },
+        "lgtm": {
+            "image": "lgtm:test",
+            "platform": "linux/amd64",
+            "ports": [],
+            "networks": ["telemetry"],
+            "credential_mounts": mount_targets(
+                "/run/pc-hub-secrets",
+                (
+                    "otel_hop_token",
+                    "grafana_admin_password",
+                    "grafana_viewer_password",
+                ),
+            ),
+        },
+    }
+
+    def volume(filename: str, mount_root: str) -> dict[str, object]:
+        return {
+            "type": "bind",
+            "source": str(credential_dir / filename),
+            "target": f"{mount_root}/{filename}",
+            "read_only": True,
+        }
+
+    good = {
+        "services": {
+            "otelcol": {
+                "image": "otelcol:test",
+                "platform": "linux/amd64",
+                "ports": [],
+                "networks": {"telemetry": {}},
+                "volumes": [
+                    volume("otel_ingest_token", "/run/secrets"),
+                    volume("otel_hop_token", "/run/secrets"),
+                ],
+            },
+            "lgtm": {
+                "image": "lgtm:test",
+                "platform": "linux/amd64",
+                "ports": [],
+                "networks": {"telemetry": {}},
+                "volumes": [
+                    volume("otel_hop_token", "/run/pc-hub-secrets"),
+                    volume(
+                        "grafana_admin_password",
+                        "/run/pc-hub-secrets",
+                    ),
+                    volume(
+                        "grafana_viewer_password",
+                        "/run/pc-hub-secrets",
+                    ),
+                ],
+            },
+        }
+    }
+    assert (
+        lc.check_effective_compose(good, expected, credential_dir=credential_dir) == []
+    )
+
+    drift = json.loads(json.dumps(good))
+    drift["services"]["lgtm"]["volumes"].append(
+        volume("otel_ingest_token", "/run/pc-hub-secrets")
+    )
+    drift["services"]["otelcol"]["volumes"][1]["source"] = str(
+        tmp_path / "override" / "otel_hop_token"
+    )
+    errors = " ".join(
+        lc.check_effective_compose(drift, expected, credential_dir=credential_dir)
+    )
+    assert "credential mounts differ" in errors
+    assert str(tmp_path) not in errors
+
+
+def test_locked_activation_requires_the_inherited_deploy_lock_descriptor(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    lock_path = state / "deploy.lock"
+    lock_path.touch()
+    lock_fd = os.open(lock_path, os.O_RDWR)
+    wrong_path = tmp_path / "wrong.lock"
+    wrong_path.touch()
+    wrong_fd = os.open(wrong_path, os.O_RDWR)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert lc.validate_inherited_deploy_lock(state, str(lock_fd)) == lock_fd
+        with pytest.raises(lc.LifecycleError, match="does not match state"):
+            lc.validate_inherited_deploy_lock(state, str(wrong_fd))
+    finally:
+        os.close(lock_fd)
+        os.close(wrong_fd)
 
 
 class FakeHost:
@@ -122,8 +250,10 @@ class FakeHost:
         if "up -d" in line:
             self.removed.discard("pc-hub-" + argv[-1])
         if argv[:2] == ["docker", "inspect"]:
+            if any("NetworkSettings" in arg for arg in argv):
+                return lc.Result(0, "172.29.77.10")
             if argv[-1] in self.removed:
-                return lc.Result(1, "")
+                return lc.Result(1, f"Error: No such object: {argv[-1]}")
             return lc.Result(0, "true false")
         if "api/health" in line:
             return lc.Result(0, "ok")
@@ -140,6 +270,14 @@ class FakeHost:
 
 def _ctx(tmp_path: Path, fail: set[str] | None = None) -> tuple[lc.Ctx, FakeHost]:
     state = tmp_path / "state"
+    secrets = state / "telemetry-secrets"
+    secrets.mkdir(parents=True)
+    (secrets / "otel_ingest_token").write_text(
+        "fixture" + "-producer-" + "a1" * 20, encoding="ascii"
+    )
+    (secrets / "otel_hop_token").write_text(
+        "fixture" + "-hop-" + "b2" * 20, encoding="ascii"
+    )
     release = state / "releases" / "r1"
     release.mkdir(parents=True)
     (release / "Caddyfile").write_text(B2_CADDY)
@@ -201,6 +339,44 @@ def test_activate_b2_failure_restores_b1_automatically(tmp_path: Path) -> None:
         "docker stop -t 120 pc-hub-lgtm" in joined
         and "docker rm -f pc-hub-otelcol" in joined
     )
+
+
+def test_activate_b2_requires_live_lgtm_to_reject_producer_and_accept_hop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def auth(_url: str, token: bytes) -> int:
+        if token.endswith(bytes.fromhex("a1" * 20)):
+            return 200  # Stale receiver still accepts the producer credential.
+        return 401  # Dedicated hop credential rejected as well.
+
+    monkeypatch.setattr(lc, "_http_otlp_status", auth)
+    ctx, host = _ctx(tmp_path)
+    with pytest.raises(lc.LifecycleError, match="B1 restored"):
+        lc.activate_b2(ctx)
+    assert lc.current_mode(ctx.state_dir) == "b1"
+    assert any("up -d otelcol" in call for call in host.calls)
+    assert not any(
+        "docker restart pc-hub-caddy" in call
+        for call in host.calls[
+            : host.calls.index(
+                next(call for call in host.calls if "NetworkSettings" in call)
+            )
+        ]
+    )
+
+
+def test_rotated_credentials_are_restarted_before_the_lgtm_auth_probe(
+    tmp_path: Path,
+) -> None:
+    ctx, host = _ctx(tmp_path)
+    (ctx.state_dir / "telemetry-secrets" / ".rotated").touch()
+    lc.activate_b2(ctx)
+    calls = host.calls
+    restart = _index(calls, "restart lgtm otelcol")
+    auth_probe = _index(calls, "NetworkSettings", restart)
+    caddy = _index(calls, "docker restart pc-hub-caddy", auth_probe)
+    assert restart < auth_probe < caddy
+    assert not (ctx.state_dir / "telemetry-secrets" / ".rotated").exists()
 
 
 def test_rollback_orders_caddy_then_gate_then_collector_drain_then_lgtm(
@@ -377,6 +553,27 @@ def test_rollback_reports_a_telemetry_container_that_would_not_stop(
     assert any("rm -f pc-hub-otelcol" in c for c in host.calls)
 
 
+def test_rollback_fails_closed_when_inspect_cannot_establish_absence(
+    tmp_path: Path,
+) -> None:
+    ctx, _host = _ctx(tmp_path, fail={"docker inspect"})
+    with pytest.raises(lc.LifecycleError, match="state is unknown after rollback"):
+        lc.rollback_b1(ctx)
+
+
+def test_b1_route_check_rejects_a_failed_grafana_probe(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(
+        lc,
+        "probe_front_door",
+        lambda _ctx, path, _port: ("200", "ok") if path == "/healthz" else ("000", ""),
+    )
+    ctx, _host = _ctx(tmp_path)
+    assert not lc.routes_are(ctx, "b1", 8880)
+
+
 def test_activate_failure_in_caddy_restart_still_stops_telemetry(
     tmp_path: Path,
 ) -> None:
@@ -418,6 +615,7 @@ def _healthy_b2_facts() -> dict[str, Any]:
         LIVE_TELEMETRY_CONTAINERS,
         TELEMETRY_ATTACHMENTS,
         TELEMETRY_COMPOSE_PROJECT,
+        TELEMETRY_CREDENTIAL_MOUNTS,
         TELEMETRY_GATE_BINDINGS,
         TELEMETRY_NETWORK,
         TELEMETRY_SERVICES,
@@ -453,7 +651,15 @@ def _healthy_b2_facts() -> dict[str, Any]:
             "image_id": "sha256:" + ref[-8:],
             "privileged": False,
             "network_mode": "none" if one_shot else "default",
-            "mounts": [],
+            "mounts": [
+                {
+                    "source": f"{state}/telemetry-secrets/{filename}",
+                    "target": target,
+                    "type": "bind",
+                    "rw": False,
+                }
+                for target, filename in TELEMETRY_CREDENTIAL_MOUNTS[name].items()
+            ],
             "networks": {
                 n: {"ip": ip} for n, ip in TELEMETRY_ATTACHMENTS[name].items()
             },

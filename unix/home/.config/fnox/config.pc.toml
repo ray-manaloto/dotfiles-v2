@@ -38,7 +38,6 @@ PC_LAN_HOST = { provider = "doppler_dotfiles_dev_personal", value = "PC_LAN_HOST
 # instead of starting a hub without them. hub:up writes them to 0400 files on pc; they are never exported
 # beyond the `fnox exec` child.
 PC_HUB_OTEL_INGEST_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_OTEL_INGEST_TOKEN", env = "exec" }
-PC_HUB_OTEL_HOP_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_OTEL_HOP_TOKEN", env = "exec" }
 PC_HUB_GRAFANA_ADMIN_PASSWORD = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_GRAFANA_ADMIN_PASSWORD", env = "exec" }
 PC_HUB_GRAFANA_VIEWER_PASSWORD = { provider = "doppler_dotfiles_dev_personal", value = "PC_HUB_GRAFANA_VIEWER_PASSWORD", env = "exec" }
 

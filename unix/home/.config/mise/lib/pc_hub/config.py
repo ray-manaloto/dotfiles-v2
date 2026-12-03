@@ -1557,6 +1557,26 @@ TELEMETRY_ATTACHMENTS: dict[str, dict[str, str | None]] = {
     "pc-hub-telemetry-gate": {TELEMETRY_NETWORK: None, TELEMETRY_EDGE_NETWORK: None},
     "pc-hub-telemetry-guard": {},
 }
+# Exact file-to-target bindings for credential-bearing telemetry services. In particular, LGTM may
+# receive the hop credential only; a stale producer-token bind would preserve the bypass under old config.
+_GRAFANA_CREDENTIAL_FILES = ("grafana_admin_password", "grafana_viewer_password")
+_OTEL_CREDENTIAL_FILES = ("otel_ingest_token", "otel_hop_token")
+
+
+def _credential_mounts(directory: str, filenames: Sequence[str]) -> dict[str, str]:
+    return {f"{directory}/{name}": name for name in filenames}
+
+
+TELEMETRY_CREDENTIAL_MOUNTS = {
+    "pc-hub-telemetry-guard": _credential_mounts(
+        "/run/pc-hub-secrets", (*_OTEL_CREDENTIAL_FILES, *_GRAFANA_CREDENTIAL_FILES)
+    ),
+    "pc-hub-otelcol": _credential_mounts("/run/secrets", _OTEL_CREDENTIAL_FILES),
+    "pc-hub-lgtm": _credential_mounts(
+        "/run/pc-hub-secrets", ("otel_hop_token", *_GRAFANA_CREDENTIAL_FILES)
+    ),
+    "pc-hub-telemetry-gate": {},
+}
 # Exact loopback publishing of the gate; a binding on any other address (either family) fails.
 TELEMETRY_GATE_BINDINGS = frozenset({("127.0.0.1", "14318"), ("127.0.0.1", "13000")})
 TELEMETRY_LOOPBACK_PORTS = ("14318", "13000")
@@ -1577,6 +1597,7 @@ def stage_payload(repo_root: Path, stack_files: Sequence[str]) -> dict[str, Any]
             "ports": [],
             "networks": [],
             "network_mode": "none",
+            "credential_mounts": TELEMETRY_CREDENTIAL_MOUNTS["pc-hub-telemetry-guard"],
         },
         "otelcol": {
             "image": OTELCOL_IMAGE,
@@ -1584,6 +1605,7 @@ def stage_payload(repo_root: Path, stack_files: Sequence[str]) -> dict[str, Any]
             "ports": [],
             "networks": ["telemetry"],
             "read_only_mounts": ["/etc/otelcol/config.yaml"],
+            "credential_mounts": TELEMETRY_CREDENTIAL_MOUNTS["pc-hub-otelcol"],
         },
         "lgtm": {
             "image": LGTM_IMAGE,
@@ -1596,6 +1618,7 @@ def stage_payload(repo_root: Path, stack_files: Sequence[str]) -> dict[str, Any]
                 "/otel-lgtm/tempo-config.yaml",
                 "/otel-lgtm/pyroscope-config.yaml",
             ],
+            "credential_mounts": TELEMETRY_CREDENTIAL_MOUNTS["pc-hub-lgtm"],
         },
         "telemetry-gate": {
             "image": CADDY_IMAGE,
@@ -1637,6 +1660,52 @@ def _is_tailnet_addr(host: str) -> bool:
 def _split_listener(entry: str) -> tuple[str, str]:
     host, _, port = entry.rpartition(":")
     return host, port
+
+
+def _credential_mount_errors(name: str, mounts: Any, state_dir: str) -> list[str]:
+    """Require exact read-only bind identities for the known telemetry credentials."""
+    wanted = TELEMETRY_CREDENTIAL_MOUNTS.get(name)
+    if wanted is None:
+        return []
+    all_targets = {
+        target
+        for service_mounts in TELEMETRY_CREDENTIAL_MOUNTS.values()
+        for target in service_mounts
+    }
+    known_files = {
+        filename
+        for service_mounts in TELEMETRY_CREDENTIAL_MOUNTS.values()
+        for filename in service_mounts.values()
+    }
+    expected = {
+        (
+            os.path.normpath(os.path.join(state_dir, "telemetry-secrets", filename)),
+            target,
+        )
+        for target, filename in wanted.items()
+    }
+    actual: list[tuple[str, str]] = []
+    errors: list[str] = []
+    if not isinstance(mounts, list):
+        errors.append(f"{name}: credential mounts are missing or malformed")
+        mounts = []
+    for mount in mounts:
+        if not isinstance(mount, Mapping):
+            continue
+        source = str(mount.get("source") or "")
+        target = str(mount.get("target") or "")
+        if target not in all_targets and Path(source).name not in known_files:
+            continue
+        actual.append((os.path.normpath(source), target))
+        if mount.get("type") != "bind" or mount.get("rw") is not False:
+            errors.append(
+                f"{name}: credential mount {target or '<unknown>'} is not a read-only bind"
+            )
+    if sorted(actual) != sorted(expected):
+        errors.append(
+            f"{name}: credential mount identities differ from the reviewed bindings"
+        )
+    return errors
 
 
 def check_telemetry_mode(
@@ -1787,6 +1856,7 @@ def _judge_b2_container(
                 errs.append(
                     f"{name}: mount {tgt} is writable (only lgtm's /data may be)"
                 )
+    errs.extend(_credential_mount_errors(name, c.get("mounts"), state_dir))
     want_nets = TELEMETRY_ATTACHMENTS[name]
     nets = c.get("networks") or {}
     if one_shot:

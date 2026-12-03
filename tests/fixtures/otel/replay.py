@@ -24,7 +24,7 @@ Secrets are assembled from pieces so secret scanners do not flag this file.
 from __future__ import annotations
 
 import json
-import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -411,7 +411,7 @@ def start_collector(tag: str, role: str, config: Path, *extra: str) -> None:
 
 
 def run(config: Path = CONFIG) -> dict:
-    tag = f"pchub-replay-{os.getpid()}"
+    tag = f"pchub-replay-{secrets.token_hex(8)}"
     work = Path(tempfile.mkdtemp(prefix="pchub-replay-"))
     out_dir = work / "out"
     out_dir.mkdir()
@@ -567,12 +567,18 @@ def run(config: Path = CONFIG) -> dict:
 
         # Backend rejection: with the sink gone the front still accepts (the sending queue retries).
         # Nothing the front logs (including transform/limiter errors) may carry payload values.
-        docker("rm", "-f", f"{tag}-sink", check=False)
+        removed = docker("rm", "-f", f"{tag}-sink", check=False)
+        if removed.returncode != 0:
+            raise RuntimeError(f"remove backend sink failed: {removed.stderr[-500:]}")
         backend_sx = surfaces("b")
         down_body = json.dumps(logs_payload(backend_sx, time.time_ns())).encode()
         rejections["backend_down"] = post(port, "/v1/logs", down_body)
         time.sleep(8)
         logs = docker("logs", f"{tag}-front", check=False)
+        if logs.returncode != 0:
+            raise RuntimeError(
+                f"read front collector logs failed: {logs.stderr[-500:]}"
+            )
         diagnostics = logs.stdout + logs.stderr
         checks["backend_down_accepted_and_queued"] = rejections["backend_down"] == 200
         all_raws = [raw for v in VARIANTS for raw in per_variant[v][2].raws()] + list(
@@ -610,10 +616,32 @@ def run(config: Path = CONFIG) -> dict:
         )
         return report
     finally:
-        for role in ("client", "front", "sink"):
-            docker("rm", "-f", f"{tag}-{role}", check=False)
-        docker("network", "rm", tag, check=False)
-        shutil.rmtree(work, ignore_errors=True)
+        try:
+            cleanup_project(tag)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def cleanup_project(tag: str) -> None:
+    resources = [
+        (["ps", "-aq", "--filter", f"name=^/{tag}-{role}$"], ["rm", "-f"])
+        for role in ("client", "front", "sink")
+    ]
+    resources.append(
+        (["network", "ls", "-q", "--filter", f"name=^{tag}$"], ["network", "rm"])
+    )
+    errors = []
+    for lookup, remove in resources:
+        try:
+            ids = docker(*lookup).stdout.split()
+            if ids:
+                docker(*remove, *ids)
+                if docker(*lookup).stdout.split():
+                    raise RuntimeError("resource still present")
+        except (subprocess.CalledProcessError, RuntimeError) as exc:
+            errors.append(str(exc))
+    if errors:
+        raise RuntimeError("replay cleanup failed: " + "; ".join(errors))
 
 
 def main() -> int:
