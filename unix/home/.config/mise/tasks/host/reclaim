@@ -25,7 +25,7 @@ fi
 if [[ ! -x ${venv_py} ]]; then
 	if [[ ${usage_scheduled:-false} == "true" ]]; then
 		# Same identity rule as fleet.core.detect_local_host: only a provable fleet host must have
-		# the venv; anywhere else (a dev container, cs-guest, an unmanaged box) the schedule skips.
+		# the venv; anywhere else (a dev container, another macOS guest, an unmanaged box) the schedule skips.
 		fleet_host=false
 		case "$(uname -s)" in
 		Darwin)

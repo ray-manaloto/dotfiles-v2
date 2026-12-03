@@ -145,7 +145,7 @@ def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str,
         ),
         "tart list --source local --format json": (
             0,
-            json.dumps([{"Name": "cs-guest", "State": "stopped"}]),
+            json.dumps([{"Name": "owner-guest", "State": "stopped"}]),
             "",
         ),
     }
@@ -171,15 +171,32 @@ def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str,
 # ------------------------------------------------------------------ registry
 
 
-def test_shipped_registry_validates_and_protects_cs_guest(registry) -> None:
-    vm = [
-        w
-        for w in registry.workloads
-        if w.kind is FleetKind.TART_VM and w.name == "cs-guest"
-    ]
-    assert vm and vm[0].lifecycle is FleetLifecycle.PROTECTED
+def protected_vm(registry, name: str = "owner-guest"):
+    """The registry plus one protected Tart VM, the way an owner VM outside dotfiles-v2 is declared."""
+    vm = registry.workloads[0].model_copy(
+        update={
+            "host": FleetHost.MAC,
+            "kind": FleetKind.TART_VM,
+            "name": name,
+            "lifecycle": FleetLifecycle.PROTECTED,
+            "source": None,
+        }
+    )
+    return registry.model_copy(update={"workloads": [*registry.workloads, vm]})
+
+
+def test_shipped_registry_validates_with_thresholds(registry) -> None:
+    # The cs-guest VM was deleted (owner, 2026-12-02), so no protected workload ships today.
+    assert not any(w.name == "cs-guest" for w in registry.workloads)
     r = registry.retention
     assert (r.disk_warn_percent, r.disk_fail_percent) == (85, 95)
+
+
+def test_protected_vm_shields_and_counts_as_present(registry) -> None:
+    reg = protected_vm(registry)
+    found = core.declared(reg, FleetHost.MAC, FleetKind.TART_VM, "owner-guest")
+    assert found is not None and found.lifecycle is FleetLifecycle.PROTECTED
+    assert core.shields(found)
 
 
 def test_registry_rejects_warn_not_below_fail(tmp_path: Path) -> None:
@@ -222,13 +239,13 @@ def test_observe_reports_undeclared_stopped_and_missing(registry, monkeypatch) -
     monkeypatch.setattr(core.shutil, "which", lambda t: f"/bin/{t}")
     target = core.Target(FleetHost.MAC, [], local=True)
     obs = core.observe(
-        registry, target, FakeRunner(mac_docker_table()), with_docker=True
+        protected_vm(registry), target, FakeRunner(mac_docker_table()), with_docker=True
     )
     by = {(o.kind, o.name): o.drift for o in obs}
     assert by[(FleetKind.CONTAINER, "dotfiles-v2")] is FleetDrift.OK
     assert by[(FleetKind.CONTAINER, "rogue")] is FleetDrift.UNDECLARED
     assert by[(FleetKind.CONTAINER, "old-probe")] is FleetDrift.STOPPED_UNDECLARED
-    assert by[(FleetKind.TART_VM, "cs-guest")] is FleetDrift.OK
+    assert by[(FleetKind.TART_VM, "owner-guest")] is FleetDrift.OK
     # Declared persistent but absent: the VM and the socket proxy.
     assert by[(FleetKind.TART_VM, "dotfiles-v2-macos")] is FleetDrift.MISSING
     assert (
@@ -718,7 +735,7 @@ def test_docker_endpoint_and_builder_are_pinned(registry, monkeypatch) -> None:
 
 def test_detect_local_host_requires_provisioned_markers(tmp_path: Path) -> None:
     vm_sysctl = FakeRunner({"kern.hv_vmm_present": (0, "1\n", "")})
-    # A macOS guest without the provisioned vm-env.sh (e.g. cs-guest) is never the managed VM.
+    # A macOS guest without the provisioned vm-env.sh (any other guest) is never the managed VM.
     assert core.detect_local_host(vm_sysctl, "darwin", home=tmp_path) is None
     assert (
         core.detect_local_host(FakeRunner({}), "linux", home=tmp_path, root=tmp_path)

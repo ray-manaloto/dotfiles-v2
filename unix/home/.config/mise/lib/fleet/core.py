@@ -151,7 +151,7 @@ def detect_local_host(
     """Return the fleet host this machine provably is, else None (never guess).
 
     The Mac is bare metal (`kern.hv_vmm_present` 0). The VM and pc must also carry the marker
-    their bootstrap provisions, so another macOS guest (cs-guest) or Linux box never qualifies.
+    their bootstrap provisions, so any other macOS guest or Linux box never qualifies.
     """
     plat = platform or sys.platform
     base = home if home is not None else Path.home()

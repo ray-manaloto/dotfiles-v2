@@ -13,7 +13,7 @@ Policy (from the registry `retention` block):
   is report-only there, and BuildKit keeps the age bound but skips the size cap (owner
   decisions, 2026-12-01);
 - unused undeclared volumes: reported, removed only with `--include-volumes` (never scheduled);
-- Tart OCI/IPSW caches: `tart prune --entries caches` (never `--entries vms`, so cs-guest is safe);
+- Tart OCI/IPSW caches: `tart prune --entries caches` (never `--entries vms`, so no local VM is pruned);
 - `mise cache prune`, `uv cache prune` (lock wait capped, never `--force`), `npm cache verify`.
 `mise prune` is deliberately absent: `host:prune` owns it.
 """

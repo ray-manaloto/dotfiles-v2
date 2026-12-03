@@ -15,7 +15,7 @@ enforced by an `hk` step or a `mise` doctor check.
   absent from `mise registry` uses an explicit backend and never blocks adoption.
 - **Day-1 3 environments:** `pc` (`ssh://pc`, `ubuntu:26.10` `amd64`), `mac`
   (`docker --context desktop-linux`, `ubuntu:26.10` `arm64`), and `vm` (Tart
-  `dotfiles-v2-macos` `arm64`). Never touch `cs-guest`. Multi-target builds and
+  `dotfiles-v2-macos` `arm64`). Multi-target builds and
   diagnostics (`mise run container:up --target all`,
   `mise run env:doctor --target all`, `mise run env:inventory --target all`)
   must run `mac` and `pc` (and `vm` where applicable) concurrently whenever

@@ -13,7 +13,7 @@ fnmatch glob (`pc-x86-*`). For an image, the name is a repository, optionally wi
 |---|---|
 | `persistent` | Should exist. Its absence is drift. |
 | `ephemeral` | Comes and goes, such as CI runners, throwaway builds and base images. Never drift. Old, unused copies are still reclaimed. |
-| `protected` | Never touched by any automation. Its absence is drift. `cs-guest` is the only one. |
+| `protected` | Never touched by any automation. Its absence is drift. None is declared today (the owner deleted the last one, the `cs-guest` VM, on 2026-12-02). |
 
 Anything the registry does not declare is drift. An interactive `host:reclaim --apply` may remove it,
 or an ephemeral object, when the per-type rule below allows it. Persistent and protected
@@ -35,7 +35,7 @@ are covered by their own doctor checks (`docs/mise-services.md`), not by this re
 fleet host: the Mac is bare metal (`kern.hv_vmm_present` is 0); the VM is a macOS guest that also
 has `~/.config/dotfiles-v2/vm-env.sh`; pc is a non-container Linux host that also has
 `~/.config/dotfiles-v2/pc-env.sh`. Both markers are written by their bootstraps. Any other machine,
-including another macOS guest such as `cs-guest`, is not a fleet host, and a scheduled run there
+including any other macOS guest, is not a fleet host, and a scheduled run there
 skips.
 
 ## Commands
