@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -796,6 +797,67 @@ def test_publish_lock_changes_rolls_back_on_sigterm(
         )
 
     assert {path: (config_dir / path).read_bytes() for path in before} == before
+    assert signal.getsignal(signal.SIGTERM) != signal.SIG_IGN
+
+
+def test_publish_sigterm_survives_sidecar_discard_identity_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_dir = tmp_path / "target"
+    scratch_dir = tmp_path / "scratch"
+    config_dir.mkdir()
+    scratch_dir.mkdir()
+    config = Path("config.toml")
+    lock = Path("mise.lock")
+    before = {
+        config: b'[tools]\npython = "3.14.0"\n',
+        lock: b'lockfile_version = 5\n[tools.python]\nversion = "3.14.0"\n',
+    }
+    after = {
+        config: b'[tools]\npython = "3.14.2"\n',
+        lock: b'lockfile_version = 5\n[tools.python]\nversion = "3.14.2"\n',
+    }
+    for relative, content in before.items():
+        (config_dir / relative).write_bytes(content)
+    for relative, content in after.items():
+        (scratch_dir / relative).write_bytes(content)
+
+    class SidecarPublisher:
+        @staticmethod
+        def publish_sidecars(*_args, **_kwargs):
+            return [], []
+
+        @staticmethod
+        def discard_staged_sidecars(*_args, **_kwargs):
+            raise ValueError("staged sidecar identity changed")
+
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", SidecarPublisher)
+    original_write = deps_bulk_mise._atomic_write
+    interrupted = False
+
+    def write_then_sigterm(path: Path, content: bytes) -> None:
+        nonlocal interrupted
+        original_write(path, content)
+        if not interrupted:
+            interrupted = True
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(deps_bulk_mise, "_atomic_write", write_then_sigterm)
+    with pytest.raises(InterruptedError, match="SIGTERM") as captured:
+        deps_bulk_mise._publish_lock_changes(
+            config_dir,
+            scratch_dir,
+            before,
+            after,
+            {"python": "3.14.2"},
+        )
+
+    assert interrupted
+    assert {path: (config_dir / path).read_bytes() for path in before} == before
+    assert any(
+        "staged sidecar identity changed" in note
+        for note in getattr(captured.value, "__notes__", ())
+    )
     assert signal.getsignal(signal.SIGTERM) != signal.SIG_IGN
 
     changed_unselected = {

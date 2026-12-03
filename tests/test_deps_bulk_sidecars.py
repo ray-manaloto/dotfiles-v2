@@ -903,7 +903,7 @@ def test_sidecar_lock_must_bind_selected_package_as_root_dependency(
     digest = "sha256:" + hashlib.sha256(graph.read_bytes()).hexdigest()
     _locks(config, _entry(tool, "1.0.0", kind, relative, digest))
 
-    with pytest.raises(ValueError, match="root dependency does not match"):
+    with pytest.raises(ValueError, match="root dependency"):
         sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])
 
 
@@ -968,7 +968,7 @@ def test_aube_root_edge_must_resolve_to_package_and_snapshot_records(
         (
             "1.2.0",
             '{ registry = "https://invalid.example/simple/" }',
-            "source does not match",
+            "edge does not uniquely resolve",
         ),
     ],
 )
@@ -992,6 +992,8 @@ def test_uv_root_edge_must_match_resolved_version_and_source(
         "\n[package.metadata]\n"
         'requires-dist = [{ name = "tool", specifier = "==1.2.0" }]\n'
         '\n[[package]]\nname = "tool"\nversion = "1.2.0"\n'
+        'source = { registry = "https://pypi.org/simple/" }\n'
+        '\n[[package]]\nname = "tool"\nversion = "0.9.0"\n'
         'source = { registry = "https://pypi.org/simple/" }\n',
         encoding="utf-8",
     )
@@ -1000,4 +1002,47 @@ def test_uv_root_edge_must_match_resolved_version_and_source(
     _locks(config, _entry("pypi:tool", "1.2.0", "uv", relative, digest))
 
     with pytest.raises(ValueError, match=message):
+        sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])
+
+
+@pytest.mark.parametrize(
+    ("edge", "expect_ambiguous"),
+    [
+        ('{ name = "tool" }', True),
+        (
+            '{ name = "tool", version = "1.2.0", '
+            'source = { registry = "https://pypi.org/simple/" } }',
+            False,
+        ),
+    ],
+)
+def test_uv_sidecar_resolves_edge_identity_before_selected_version(
+    tmp_path: Path, edge: str, expect_ambiguous: bool
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    relative = "locks/pypi-tool/1.2.0"
+    _sidecar(config, "uv", relative, "")
+    directory = config / relative
+    (directory / "uv.lock").write_text(
+        "version = 1\nrevision = 5\n"
+        '\n[[package]]\nname = "mise-pypi-tool-environment"\n'
+        'version = "0.0.0"\nsource = { virtual = "." }\n'
+        f"dependencies = [{edge}]\n"
+        "\n[package.metadata]\n"
+        'requires-dist = [{ name = "tool", specifier = "==1.2.0" }]\n'
+        '\n[[package]]\nname = "tool"\nversion = "0.9.0"\n'
+        'source = { registry = "https://pypi.org/simple/" }\n'
+        '\n[[package]]\nname = "tool"\nversion = "1.2.0"\n'
+        'source = { registry = "https://pypi.org/simple/" }\n',
+        encoding="utf-8",
+    )
+    graph = directory / "uv.lock"
+    digest = "sha256:" + hashlib.sha256(graph.read_bytes()).hexdigest()
+    _locks(config, _entry("pypi:tool", "1.2.0", "uv", relative, digest))
+
+    if expect_ambiguous:
+        with pytest.raises(ValueError, match="edge does not uniquely resolve"):
+            sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])
+    else:
         sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])

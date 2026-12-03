@@ -384,43 +384,44 @@ def _verify_pypi_identity(
         if isinstance(required, list)
         else []
     )
+
+    if len(root_edges) != 1 or len(metadata_edges) != 1:
+        raise ValueError(
+            f"uv sidecar root dependency edge is ambiguous for {package}: {relative}"
+        )
+    edge, requirement = root_edges[0], metadata_edges[0]
     if (
-        len(root_edges) != 1
-        or len(metadata_edges) != 1
-        or metadata_edges[0].get("specifier") != f"=={version}"
+        requirement.get("specifier") != f"=={version}"
+        or edge.get("marker") != requirement.get("marker")
+        or edge.get("extra", edge.get("extras"))
+        != requirement.get("extras", requirement.get("extra"))
     ):
         raise ValueError(
             f"uv sidecar root dependency does not match {package}=={version}: {relative}"
-        )
-    edge = root_edges[0]
-    edge_version = edge.get("version")
-    if edge_version is not None and edge_version != version:
-        raise ValueError(
-            f"uv sidecar root edge resolves to {package}=={edge_version}, "
-            f"expected {version}: {relative}"
         )
     matching_records = [
         item
         for item in packages
         if isinstance(item, dict)
         and _normalized_distribution(str(item.get("name", ""))) == normalized
-        and item.get("version") == version
+        and ("version" not in edge or item.get("version") == edge["version"])
+        and ("source" not in edge or item.get("source") == edge["source"])
     ]
     if len(matching_records) != 1:
         raise ValueError(
-            f"uv sidecar lock does not uniquely resolve {package}=={version}: {relative}"
+            f"uv sidecar root dependency edge does not uniquely resolve {package}: {relative}"
         )
-    source = matching_records[0].get("source")
+    record = matching_records[0]
+    if record.get("version") != version:
+        raise ValueError(
+            f"uv sidecar root edge resolves to {package}=={record.get('version')}, "
+            f"expected {version}: {relative}"
+        )
+    source = record.get("source")
     if not isinstance(source, dict) or source.get("virtual") == ".":
         raise ValueError(
             f"uv sidecar resolved package has invalid source for {package}=={version}: "
             f"{relative}"
-        )
-    edge_source = edge.get("source")
-    if edge_source is not None and edge_source != source:
-        raise ValueError(
-            f"uv sidecar root edge source does not match resolved package for "
-            f"{package}=={version}: {relative}"
         )
 
 

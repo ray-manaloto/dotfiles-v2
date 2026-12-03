@@ -1308,6 +1308,41 @@ def test_uv_apply_classifies_command_launch_failure_as_infrastructure(
         deps_bulk_sources._run_update(tmp_path, ["uv", "lock"])
 
 
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "No solution found because networkx==9.9 was unavailable",
+        "failed to resolve networkx package metadata",
+        "HTTP 404 from https://networkx.org/simple/networkx/",
+        "HTTP 403 from https://pypi.org/simple/networkx/",
+        "networkx-HTTP 503 package metadata unavailable",
+    ],
+)
+def test_resolver_classifier_does_not_treat_package_or_http_client_errors_as_outage(
+    stderr: str,
+) -> None:
+    assert not deps_bulk_sources._resolver_infrastructure_failure(1, stderr)
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "temporary failure resolving pypi.org",
+        "TLS connection timed out to pypi.org",
+        "certificate verify failed",
+        "invalid peer certificate: UnknownIssuer",
+        "dns error: failed to lookup address information",
+        "client error (Connect)",
+        "HTTP 429 Too Many Requests",
+        "status code: 503 from package index",
+    ],
+)
+def test_resolver_classifier_recognizes_transport_and_retryable_http_failures(
+    stderr: str,
+) -> None:
+    assert deps_bulk_sources._resolver_infrastructure_failure(1, stderr)
+
+
 def test_apt_apply_classifies_transient_resolver_failure_as_infrastructure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

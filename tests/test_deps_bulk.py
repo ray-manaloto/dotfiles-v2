@@ -1110,7 +1110,7 @@ def test_worktree_post_hook_preserves_uv_environment_for_ordinary_worktrees(tmp_
     [
         ("resolution failed: no matching distribution", subprocess.CalledProcessError),
         (
-            "temporary failure resolving package index",
+            "temporary failure resolving pypi.org",
             bulk.other_sources.ResolverInfrastructureError,
         ),
     ],
@@ -1140,7 +1140,7 @@ def test_gates_classifies_private_sync_stderr_from_real_command_wrapper(
     fake_mise.write_text(
         "#!" + sys.executable + "\n"
         "import sys\n"
-        "print('temporary failure resolving package index "
+        "print('temporary failure resolving pypi.org "
         + marker
         + "', file=sys.stderr)\n"
         "raise SystemExit(1)\n",
@@ -1211,6 +1211,84 @@ def test_candidate_uv_sync_failure_or_gate_slot_refusal(
         assert len(sync_calls) >= 2
         assert row["status"] == "dropped"
     assert (root / "version.txt").read_text() == "1.0\n"
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "infrastructure"),
+    [
+        ("No solution found because networkx==9.9 was unavailable", False),
+        ("TLS connection timed out to pypi.org", True),
+    ],
+)
+def test_real_sync_wrapper_distinguishes_candidate_conflict_from_outage(
+    tmp_path, monkeypatch, capsys, diagnostic, infrastructure
+):
+    root = tmp_path / "repo"
+    _git_repo(root, {"first.txt": "1\n", "second.txt": "1\n", "uv.lock": "base\n"})
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    counter = tmp_path / "sync-count"
+    fake_mise = bin_dir / "mise"
+    fake_mise.write_text(
+        "#!" + sys.executable + "\n"
+        "from pathlib import Path\n"
+        "import os, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[-3:] == ['mise', 'deps', 'uv']:\n"
+        " count_path = Path(os.environ['SYNC_COUNTER'])\n"
+        " count = int(count_path.read_text() or '0') if count_path.exists() else 0\n"
+        " count_path.write_text(str(count + 1))\n"
+        " if count == 0:\n"
+        "  print(os.environ['SYNC_DIAGNOSTIC'], file=sys.stderr)\n"
+        "  raise SystemExit(1)\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    fake_mise.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("SYNC_COUNTER", str(counter))
+    monkeypatch.setenv("SYNC_DIAGNOSTIC", diagnostic)
+    monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", lambda _root: None)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    rows = [
+        {
+            "name": name,
+            "source": "test-adapter",
+            "status": "candidate",
+            "location": f"{name}.txt",
+            "old": "1",
+            "new": "2",
+        }
+        for name in ("first", "second")
+    ]
+
+    def apply(repo, row):
+        (repo / row["location"]).write_text("2\n", encoding="utf-8")
+        bulk.command(repo, "git", "add", "--", row["location"])
+
+    if infrastructure:
+        with pytest.raises(bulk.other_sources.ResolverInfrastructureError):
+            bulk.apply_group(
+                root,
+                rows,
+                {"test-adapter": SimpleNamespace(apply=apply)},
+                lambda: None,
+            )
+        assert [row["status"] for row in rows] == ["candidate", "candidate"]
+        assert counter.read_text() == "1"
+    else:
+        bulk.apply_group(
+            root,
+            rows,
+            {"test-adapter": SimpleNamespace(apply=apply)},
+            lambda: None,
+        )
+        assert [row["status"] for row in rows] == ["applied", "applied"]
+        assert counter.read_text() == "3"
+    out, err = capsys.readouterr()
+    assert diagnostic not in out + err
+    assert out + err == ""
 
 
 def test_row_owned_paths_survives_malformed_trial_lock_and_registry(tmp_path):

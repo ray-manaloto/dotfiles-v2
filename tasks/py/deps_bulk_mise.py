@@ -1448,7 +1448,7 @@ def _publish_lock_changes(
                     )
                 _atomic_write(destination, content)
     except BaseException as publish_error:
-        restore_errors: list[OSError] = []
+        restore_errors: list[OSError | ValueError] = []
         with cancellation.rollback_boundary():
             for relative in reversed(list(changed)):
                 destination = config_dir / relative
@@ -1476,7 +1476,7 @@ def _publish_lock_changes(
                     sidecar_publisher.discard_staged_sidecars(
                         config_dir, owned_sidecars
                     )
-                except OSError as cleanup_error:
+                except (OSError, ValueError) as cleanup_error:
                     restore_errors.append(cleanup_error)
         if restore_errors:
             publish_error.add_note(

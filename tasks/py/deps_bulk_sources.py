@@ -29,6 +29,34 @@ _LIB = (
 )
 _COMMAND_TIMEOUT_SECONDS = 180
 _UBUNTU_HOST_KEYRING = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
+_RESOLVER_TRANSPORT_FAILURE = re.compile(
+    r"(?ix)\b(?:"
+    r"temporary\s+failure\s+resolving\s+[\w.-]+"
+    r"|temporary\s+failure\s+in\s+name\s+resolution"
+    r"|(?:could\s+not|failed\s+to)\s+resolve\s+(?:host|hostname|name)"
+    r"|name\s+or\s+service\s+not\s+known"
+    r"|dns\s+(?:lookup|resolution)\s+(?:failed|error)"
+    r"|network\s+is\s+unreachable"
+    r"|no\s+route\s+to\s+host"
+    r"|(?:connect|connection)\s+(?:refused|reset|aborted|failed|timed?\s*out|timeout)"
+    r"|(?:tls|ssl)\s+(?:handshake|connection)\s+(?:failed|error|timed?\s*out|timeout)"
+    r"|certificate\s+verify\s+failed"
+    r"|invalid\s+peer\s+certificate:\s*unknownissuer"
+    r"|unable\s+to\s+get\s+local\s+issuer\s+certificate"
+    r"|dns\s+error:\s*failed\s+to\s+lookup\s+address\s+information"
+    r"|client\s+error\s*\(connect\)"
+    r"|proxy\s+(?:error|connect\s+failed|connection\s+failed|unreachable|timed?\s*out)"
+    r"|request\s+timed?\s*out"
+    r"|timed?\s*out\s+(?:while|after)\s+(?:connecting|waiting|reading)"
+    r"|too\s+many\s+requests"
+    r"|rate\s+limit\s+exceeded"
+    r")"
+)
+_TRANSIENT_HTTP_STATUS = re.compile(
+    r"(?im)(?:^\s*|[:(]\s*)HTTP(?:/\d(?:\.\d)?)?\s+"
+    r"(?:408|425|429|5\d\d)\b|"
+    r"\bstatus(?:\s+code)?\s*[:=]\s*(?:408|425|429|5\d\d)\b"
+)
 
 
 class ResolverInfrastructureError(RuntimeError):
@@ -2476,8 +2504,6 @@ def _resolver_infrastructure_failure(returncode: int, stderr: str) -> bool:
     return bool(
         returncode in {70, 75, 126, 127}
         or returncode < 0
-        or re.search(
-            r"(?i)(proxy|certificate|tls|timed?\s*out|connection|network|dns|name resolution|temporary failure|could not resolve|rate limit)",
-            stderr,
-        )
+        or _RESOLVER_TRANSPORT_FAILURE.search(stderr)
+        or _TRANSIENT_HTTP_STATUS.search(stderr)
     )
