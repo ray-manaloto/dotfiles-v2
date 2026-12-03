@@ -1204,10 +1204,19 @@ class ReviewTests(unittest.TestCase):
 
         # The scanner sees whole patches up to the run budget before any split.
         limit = review.MAX_PATCH_BYTES * review.MAX_REVIEW_CHUNKS
-        line = "@@ -1 +1 @@\n-old\n+" + "a" * (limit - 40)
-        start = time.monotonic()
-        self.assertIsNone(review.SENSITIVE_TEXT.search(line))
-        self.assertLess(time.monotonic() - start, 1.0)
+
+        def scan(size):
+            line = "@@ -1 +1 @@\n-old\n+" + "a" * size
+            start = time.thread_time_ns()
+            self.assertIsNone(review.SENSITIVE_TEXT.search(line))
+            return time.thread_time_ns() - start
+
+        n = (limit - 40) // 4
+        # Exclude scheduling delays. Quadrupling input costs about 4x for a
+        # linear scan and 16x for a quadratic scan.
+        small = min(scan(n) for _ in range(3))
+        large = min(scan(4 * n) for _ in range(3))
+        self.assertLess(large, 9 * small)
 
     def test_oversized_patch_is_rejected_before_content_scan(self):
         big = item(patch="@@ -1 +1 @@\n-old\n+" + "a" * (review.MAX_PATCH_BYTES + 1))
