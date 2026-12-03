@@ -9,8 +9,18 @@ import pytest
 GATE = Path(__file__).resolve().parents[1] / "tasks/gate/pc"
 
 
-@pytest.mark.parametrize("transfer", ["range", "full", "cached"])
-def test_bundle_transfer(tmp_path: Path, transfer: str) -> None:
+@pytest.mark.parametrize(
+    ("scenario", "transfer"),
+    [
+        ("branch", "range"),
+        ("missing-guest-main", "full"),
+        ("main", "cached"),
+        ("missing-local-main", "full"),
+        ("cached-without-local-main", "cached"),
+        ("older-than-shallow-guest", "full"),
+    ],
+)
+def test_bundle_transfer(tmp_path: Path, scenario: str, transfer: str) -> None:
     source = tmp_path / "source"
     source.mkdir()
     guest = tmp_path / "guest"
@@ -36,10 +46,18 @@ def test_bundle_transfer(tmp_path: Path, transfer: str) -> None:
     git("config", "user.email", "gate@example.invalid")
     git("commit", "-q", "--allow-empty", "-m", "basis")
     basis = git("rev-parse", "HEAD")
-    git("update-ref", "refs/remotes/origin/main", basis)
+    if scenario not in {"missing-local-main", "cached-without-local-main"}:
+        git("update-ref", "refs/remotes/origin/main", basis)
     upstream = tmp_path / "upstream"
     git("init", "-q", "--bare", str(upstream))
-    if transfer != "full":
+    if scenario == "older-than-shallow-guest":
+        git("commit", "-q", "--allow-empty", "-m", "newer main")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        seed = guest / ".config/mise"
+        seed.parent.mkdir(parents=True)
+        git("clone", "-q", "--depth=1", source.as_uri(), str(seed))
+        git("checkout", "-q", "--detach", basis)
+    elif scenario != "missing-guest-main":
         git("push", "-q", str(upstream), "HEAD:refs/heads/main")
     git(
         "config",
@@ -47,7 +65,7 @@ def test_bundle_transfer(tmp_path: Path, transfer: str) -> None:
         f"url.{upstream}.insteadOf",
         "https://github.com/ray-manaloto/dotfiles-v2.git",
     )
-    if transfer != "cached":
+    if scenario in {"branch", "missing-guest-main", "missing-local-main"}:
         git("commit", "-q", "--allow-empty", "-m", "branch")
     head = git("rev-parse", "HEAD")
 
@@ -77,7 +95,7 @@ fi
         binary.write_text("#!/usr/bin/env bash\nset -eu\n" + script)
         binary.chmod(0o755)
     output = subprocess.check_output([GATE], cwd=source, env=env, text=True)
-    assert f"transfer={transfer} basis={basis}" in output
+    assert f"transfer={transfer} " in output
     (scratch,) = (guest / ".cache").iterdir()
     assert (scratch / "junit.xml").read_text().strip() == head
     bundle = scratch / "head.bundle"

@@ -31,7 +31,14 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-basis=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
+# A detached older HEAD can itself be the common ancestor. A fresh checkout
+# can also lack the tracking ref. In both cases the guest still checks its cache.
+basis=none
+if main=$(git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}'); then
+	if common=$(git merge-base "$main" "$head"); then
+		basis=$common
+	fi
+fi
 scratch=$(ssh "${ssh_opts[@]}" "$guest" 'test "$(uname -s)" = Linux && test -f /.dockerenv && test "$(id -un)" = dev && mkdir -p .cache && mktemp -d .cache/gate-pc.XXXXXXXX')
 [[ $scratch =~ ^\.cache/gate-pc\.[a-zA-Z0-9]{8}$ ]]
 remote=$scratch
@@ -49,7 +56,7 @@ if ! GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags https://github.com/ray-manalot
 fi
 if git cat-file -e "$2^{commit}" 2>/dev/null; then
 	echo cached
-elif git cat-file -e "$3^{commit}" 2>/dev/null; then
+elif [[ $3 != none ]] && git cat-file -e "$3^{commit}" 2>/dev/null; then
 	git update-ref refs/gate/basis "$3"
 	echo range
 else
