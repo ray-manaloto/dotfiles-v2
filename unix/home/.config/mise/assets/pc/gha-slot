@@ -864,7 +864,7 @@ slot_add() {
     '(.slots | type == "object") and .slots[$n].repo == $r and .slots[$n].scope == $s' "$name" \
     --arg n "$name" --arg r "$repo" --arg c "$cpus" --arg m "$mem" --arg s "$scope" --arg g "$group_id" --argjson l "$extra"
   if [[ "$repo" == toolchains ]]; then
-    echo "gha-slot: next, run the qualification (mise run pc:qualify-once toolchains) before systemctl enable --now gha-slot@$name.service"
+    echo "gha-slot: next, warm the cache (gha-slot warm toolchains), then run mise run pc:qualify-once toolchains for the warm- and cold-cache qualification steps in docs/pc-machine-bootstrap.md before enabling gha-slot@$name.service"
   else
     echo "gha-slot: next, run the repo's CI test commands in it (gha-slot exec $name '...'), then warm, then systemctl enable --now gha-slot@$name.service"
   fi

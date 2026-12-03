@@ -288,6 +288,7 @@ def run_apply(
     list_units_rc: int = 0,
     first_enable: bool = False,
     unexpected_slot_start: bool = False,
+    move_restarted_slots: bool = False,
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -322,7 +323,7 @@ def run_apply(
 "bootstrap --only linux-systemd-units --yes") touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
 *--dry-run*) echo "would write file /etc/smartd.conf";;
 *"--only files"*) {"echo failing >&2; exit 1" if fail_files else ":"}; echo "mise $*" >> "{calls}";;
-*"--only services"*) {'echo 200 > "' + str(tmp_path) + '/stamp"' if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
+*"--only services"*) {"touch '" + str(tmp_path) + "/slot-changed'" if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
 *) echo "mise $*" >> "{calls}";;
 esac""",
     )
@@ -333,7 +334,8 @@ esac""",
 is-active) case "$3" in gha-slot@toolchains.service) [ -f "{tmp_path}/toolchains-active" ]; exit $?;; gha-slot@unexpected.service) [ -f "{tmp_path}/unexpected-active" ]; exit $?;; esac; case " {active} " in *" $3 "*) exit 0;; *) exit 3;; esac;;
 is-enabled) [[ "$3" == gha-slot@toolchains.service ]] && [ -f "{tmp_path}/toolchains-active" ]; exit $?;;
 list-units) [ {list_units_rc} -eq 0 ] || exit {list_units_rc}; echo "gha-slot@glaze.service loaded active running x"; echo "gha-slot@dotfiles.service loaded active running x"; echo "gha-slot@unused.service loaded inactive dead x"; if [ -f "{tmp_path}/toolchains-active" ]; then echo "gha-slot@toolchains.service loaded active running x"; elif [ {1 if first_enable else 0} -eq 1 ]; then echo "gha-slot@toolchains.service loaded inactive dead x"; fi; if [ -f "{tmp_path}/unexpected-active" ]; then echo "gha-slot@unexpected.service loaded active running x"; else echo "gha-slot@unexpected.service loaded inactive dead x"; fi;;
-show) case "$2" in gha-slot@toolchains.service) cat "{tmp_path}/toolchains-stamp" 2>/dev/null || echo 100;; gha-slot@unexpected.service) cat "{tmp_path}/unexpected-stamp" 2>/dev/null || echo 100;; gha-slot@unused.service) {"echo 200" if move_slots else "echo 100"};; *) cat "{tmp_path}/stamp";; esac;;
+start) if [ {1 if move_restarted_slots else 0} -eq 1 ]; then case "$2" in gha-slot@glaze.service) echo 200 > "{tmp_path}/glaze-stamp";; esac; fi; echo "systemctl $*" >> "{calls}";;
+show) case "$2" in gha-slot@glaze.service) cat "{tmp_path}/glaze-stamp" 2>/dev/null || echo 100;; gha-slot@dotfiles.service) cat "{tmp_path}/dotfiles-stamp" 2>/dev/null || echo 100;; gha-slot@toolchains.service) cat "{tmp_path}/toolchains-stamp" 2>/dev/null || echo 100;; gha-slot@unexpected.service) cat "{tmp_path}/unexpected-stamp" 2>/dev/null || echo 100;; gha-slot@unused.service) if [ -f "{tmp_path}/slot-changed" ]; then echo 200; else echo 100; fi;; *) cat "{tmp_path}/stamp";; esac;;
 reload-or-restart) echo "systemctl $*" >> "{calls}"; exit {1 if fail_restart else 0};;
 *) echo "systemctl $*" >> "{calls}";;
 esac""",
@@ -456,6 +458,7 @@ def test_first_enable_of_planned_runner_allows_its_activation_timestamp(
         allow="true",
         plans=(FIRST_ENABLE_PLAN, CLEAN_PLAN),
         first_enable=True,
+        move_restarted_slots=True,
     )
     assert result.returncode == 0, result.stderr
 

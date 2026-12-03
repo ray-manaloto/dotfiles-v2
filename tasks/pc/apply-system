@@ -332,7 +332,9 @@ if ((files_ok)); then
 	done
 fi
 
+drained_before_restore=()
 if ((${#drained[@]})); then
+	drained_before_restore=("${drained[@]}")
 	if ! restore_slots; then
 		echo "pc:apply-system: a drained gha-slot unit did not start again" >&2
 		exit 7
@@ -341,17 +343,17 @@ fi
 slots_after=$(slot_stamps)
 slot_stamps_match() {
 	local before=$1 after=$2 u a allowed= filtered_before filtered_after
-	for u in ${drained[@]+"${drained[@]}"}; do
-		allowed+="${allowed:+$'\n'}$u"
+	for u in ${drained_before_restore[@]+"${drained_before_restore[@]}"}; do
+		allowed+="${allowed:+,}$u"
 	done
 	for u in ${slot_first_enable_units[@]+"${slot_first_enable_units[@]}"}; do
 		a=$(awk -v unit="$u" '$1 == unit {print $2; exit}' <<<"$after")
 		if [[ -n $a ]] && systemctl is-active --quiet "$u" </dev/null && systemctl is-enabled --quiet "$u" </dev/null; then
-			allowed+="${allowed:+$'\n'}$u"
+			allowed+="${allowed:+,}$u"
 		fi
 	done
-	filtered_before=$(awk -v allowed="$allowed" 'BEGIN {n=split(allowed, units, "\n"); for (i=1; i<=n; i++) if (units[i] != "") permitted[units[i]]=1} !($1 in permitted)' <<<"$before")
-	filtered_after=$(awk -v allowed="$allowed" 'BEGIN {n=split(allowed, units, "\n"); for (i=1; i<=n; i++) if (units[i] != "") permitted[units[i]]=1} !($1 in permitted)' <<<"$after")
+	filtered_before=$(awk -v allowed="$allowed" 'BEGIN {n=split(allowed, units, ","); for (i=1; i<=n; i++) if (units[i] != "") permitted[units[i]]=1} !($1 in permitted)' <<<"$before")
+	filtered_after=$(awk -v allowed="$allowed" 'BEGIN {n=split(allowed, units, ","); for (i=1; i<=n; i++) if (units[i] != "") permitted[units[i]]=1} !($1 in permitted)' <<<"$after")
 	[[ $filtered_before == "$filtered_after" ]]
 }
 if ! slot_stamps_match "$slots_before" "$slots_after"; then

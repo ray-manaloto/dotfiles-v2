@@ -316,8 +316,14 @@ Owner rollout sequence:
    event to a production runner.
 
 7. Keep normal workflow dispatches hosted until the owner accepts both canary
-   records and confirms the group is empty after one-shot cleanup. To promote,
-   first merge a reviewed change setting the managed toolchains service in
+   records and confirms the group is empty after one-shot cleanup.
+   The persistent toolchains service recreates empty volumes at cache expiry
+   and starts its next round without warming them. With the service disabled
+   and the group empty, run `sudo /usr/local/sbin/gha-slot wipe toolchains`
+   and repeat step 5 without warming. Require this cold build to pass and
+   verify that the group is empty again after cleanup.
+
+   To promote, first merge a reviewed change setting the managed toolchains service in
    `config.pc.toml` to `state = "running"` and `enabled = true`. Apply it
    through the guarded path above while ordinary builds still use hosted CI.
    Verify that `gha-slot@toolchains.service` is enabled and active. Match the
@@ -325,6 +331,10 @@ Owner rollout sequence:
    confirm it is online, idle, and carries `toolchains-build-v1`. Only then
    merge the separate workflow change routing ordinary builds to this group
    and label. Keep ordinary builds hosted if any readiness check fails.
+
+   If a later toolchain change requires a cache refresh, follow step 8 to drain and
+   disable the service before wiping or warming its volumes, then requalify
+   before promotion.
 
 8. To roll back, first restore the full previously reviewed hosted `runs-on`
    selector in every build routing path, removing both the dedicated runner

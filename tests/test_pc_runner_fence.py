@@ -210,17 +210,40 @@ TOKEN=fixture IMAGE=fixture SEED=true MAXMIN=25
 exec 7<>/dev/null
 die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
 record() {{ printf '%s\\n' "$*" >> "$EVENTS"; }}
-systemctl() {{ record systemctl; [[ "$FAILURE" != service ]]; }}
+SERVICE_CALLS=0 IPV4_INPUT_CALLS=0 IPV4_TAILNET_CALLS=0 IPV6_INPUT_CALLS=0
+check_result() {{
+  local check=$1 count
+  case "$check" in
+    service) SERVICE_CALLS=$((SERVICE_CALLS + 1)); count=$SERVICE_CALLS ;;
+    ipv4-input) IPV4_INPUT_CALLS=$((IPV4_INPUT_CALLS + 1)); count=$IPV4_INPUT_CALLS ;;
+    ipv4-tailnet) IPV4_TAILNET_CALLS=$((IPV4_TAILNET_CALLS + 1)); count=$IPV4_TAILNET_CALLS ;;
+    ipv6-input) IPV6_INPUT_CALLS=$((IPV6_INPUT_CALLS + 1)); count=$IPV6_INPUT_CALLS ;;
+    *) return 2 ;;
+  esac
+  record "$check-$count"
+  [[ "$FAILURE" != "$check-$count" ]]
+}}
+systemctl() {{
+  [[ "$*" == 'is-active --quiet gha-fence.service' ]] || return 2
+  check_result service
+}}
 iptables() {{
   case "$*" in
     '-t mangle -C INPUT -i br-gha -m conntrack --ctstate NEW -j DROP')
-      record ipv4-input; [[ "$FAILURE" != ipv4-input ]] ;;
+      check_result ipv4-input ;;
     '-t mangle -C FORWARD -i br-gha -o tailscale0 -j DROP')
-      record ipv4-tailnet; [[ "$FAILURE" != ipv4-tailnet ]] ;;
+      check_result ipv4-tailnet ;;
     *) return 2 ;;
   esac
 }}
-ip6tables() {{ record ipv6-input; [[ "$FAILURE" != ipv6-input ]]; }}
+ip6tables() {{
+  [[ "$#" -eq 15 && "$1" == -t && "$2" == mangle && "$3" == -C &&
+     "$4" == INPUT && "$5" == -i && "$6" == br-gha && "$7" == '!' &&
+     "$8" == -p && "$9" == ipv6-icmp && "${{10}}" == -m &&
+     "${{11}}" == conntrack && "${{12}}" == --ctstate && "${{13}}" == NEW &&
+     "${{14}}" == -j && "${{15}}" == DROP ]] || return 2
+  check_result ipv6-input
+}}
 load_slot() {{ SLOT=$1; }}
 slot_runtime_lock() {{ :; }}
 qualification_lock() {{ :; }}
@@ -264,12 +287,61 @@ once toolchains manual
 @pytest.mark.parametrize(
     ("failure", "expected_checks"),
     [
-        ("service", ["systemctl"]),
-        ("ipv4-input", ["systemctl", "ipv4-input"]),
-        ("ipv4-tailnet", ["systemctl", "ipv4-input", "ipv4-tailnet"]),
+        ("service-1", ["service-1"]),
+        ("ipv4-input-1", ["service-1", "ipv4-input-1"]),
         (
-            "ipv6-input",
-            ["systemctl", "ipv4-input", "ipv4-tailnet", "ipv6-input"],
+            "ipv4-tailnet-1",
+            ["service-1", "ipv4-input-1", "ipv4-tailnet-1"],
+        ),
+        (
+            "ipv6-input-1",
+            ["service-1", "ipv4-input-1", "ipv4-tailnet-1", "ipv6-input-1"],
+        ),
+        (
+            "service-2",
+            [
+                "service-1",
+                "ipv4-input-1",
+                "ipv4-tailnet-1",
+                "ipv6-input-1",
+                "service-2",
+            ],
+        ),
+        (
+            "ipv4-input-2",
+            [
+                "service-1",
+                "ipv4-input-1",
+                "ipv4-tailnet-1",
+                "ipv6-input-1",
+                "service-2",
+                "ipv4-input-2",
+            ],
+        ),
+        (
+            "ipv4-tailnet-2",
+            [
+                "service-1",
+                "ipv4-input-1",
+                "ipv4-tailnet-1",
+                "ipv6-input-1",
+                "service-2",
+                "ipv4-input-2",
+                "ipv4-tailnet-2",
+            ],
+        ),
+        (
+            "ipv6-input-2",
+            [
+                "service-1",
+                "ipv4-input-1",
+                "ipv4-tailnet-1",
+                "ipv6-input-1",
+                "service-2",
+                "ipv4-input-2",
+                "ipv4-tailnet-2",
+                "ipv6-input-2",
+            ],
         ),
     ],
 )
@@ -290,11 +362,11 @@ def test_once_checks_all_service_fences_before_jit_post(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     calls = events.read_text().splitlines()
     prerequisites = [
-        "systemctl",
+        "service",
         "ipv4-input",
         "ipv4-tailnet",
         "ipv6-input",
     ]
-    assert calls[:4] == prerequisites
-    assert calls[4:8] == prerequisites
+    assert calls[:4] == [f"{check}-1" for check in prerequisites]
+    assert calls[4:8] == [f"{check}-2" for check in prerequisites]
     assert calls[8] == "POST"
