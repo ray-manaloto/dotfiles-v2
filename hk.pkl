@@ -28,6 +28,9 @@ local const lockfileExcludes =
 // Clear git's repository-local hook variables before running scratch git fixtures/tests.
 local const cleanGitEnv = #"unset $(git rev-parse --local-env-vars);"#
 
+// rr 5.9.0 SHA-256 99e062372a7aa00237495a6c8b53c1c5ac2badd5bb31ad9aca1a12e13b0c2727.
+local const rrUpstream = List("unix/home/.config/mise/assets/pc/rr-5.9.0/zen_workaround.upstream")
+
 // Mise owns formatting for every mise config; tombi lint still validates schemas.
 local const miseConfigGlobs =
   List(
@@ -36,8 +39,10 @@ local const miseConfigGlobs =
     "mise.*.toml",
     "mise/**/mise.toml",
     "mise/**/mise.*.toml",
+    "mise/conf.d/*.toml",
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.*.toml",
+    "unix/home/.config/mise/conf.d/*.toml",
     "unix/home/.config/mise/conf.d/**/*.toml",
   )
 
@@ -95,7 +100,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     exclude = List(hadolintStep.exclude as String, "docs/**/*.md")
   }
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
-    exclude = lockfileExcludes
+    exclude = lockfileExcludes + rrUpstream
   }
   ["lychee"] = (Builtins.lychee) {
     glob = List("**/*.md", "**/*.markdown")
@@ -113,6 +118,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
               + (
                 if (name == "check-symlinks")
                   List("unix/home/.config/mise/apple-bin/**")
+                else if (name == "trailing-whitespace" || name == "newlines")
+                  rrUpstream
                 else
                   List()
               )
@@ -169,9 +176,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
             "docker/ubuntu/cuda/mise.toml",
             "unix/home/.config/mise/config.toml",
             "unix/home/.config/mise/config.*.toml",
+            "unix/home/.config/mise/conf.d/*.toml",
             "unix/home/.config/mise/conf.d/**/*.toml",
             "mise/**/mise.toml",
             "mise/**/mise.*.toml",
+            "mise/conf.d/*.toml",
           )
         exclude = List()
       }
@@ -189,8 +198,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       }
     }
   }
-  ["ruff"] = Builtins.ruff
-  ["ruff-format"] = Builtins.ruff_format
+  ["ruff"] = (Builtins.ruff) {
+    exclude = (Builtins.ruff.exclude ?? List()) + rrUpstream
+  }
+  ["ruff-format"] = (Builtins.ruff_format) {
+    exclude = (Builtins.ruff_format.exclude ?? List()) + rrUpstream
+  }
   ["ryl"] = (Builtins.ryl) {
     exclude = (Builtins.ryl.exclude ?? List()) + lockfileExcludes
   }
@@ -244,6 +257,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         ".mise.toml",
         ".mise.*.toml",
         "mise/**/mise*.toml",
+        "mise/conf.d/*.toml",
         ".tool-versions",
         "package.json",
         "mise.lock",
@@ -255,6 +269,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "unix/home/.config/mise/config*.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/lib/mise_config_files.py",
         "unix/home/.config/mise/mise.lock",
         "unix/home/.config/mise/mise.*.lock",
         "unix/home/.config/mise/locks/**",
@@ -285,6 +302,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
   }
+  ["pc-runner-config"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.pc.toml",
+        "unix/home/.config/mise/assets/pc/{runner.json,ghajobs.slice}",
+        "tasks/py/pc_runner_config.py",
+        "hk.pkl",
+      )
+    check = "python3 -I -B tasks/py/pc_runner_config.py"
+  }
   ["pitchfork-config"] = new Step {
     glob = List("pitchfork.toml", "unix/home/.config/pitchfork/config.toml")
     check = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
@@ -314,6 +341,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "unix/home/.config/mise/config*.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/lib/mise_config_files.py",
+        "mise/conf.d/*.toml",
         "unix/home/.config/herdr-app/programs.json",
         "unix/home/.config/fnox/*.toml",
         "unix/home/.gemini/config/hooks.json",
@@ -325,6 +356,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       List(
         "unix/home/.config/mise/config.container*.toml",
         "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/lib/mise_config_files.py",
         "tasks/py/doctor_checks.py",
       )
     check = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
@@ -424,6 +458,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "mise.toml",
+        "mise/**",
         "hk.pkl",
         "tasks/**",
         "docs/**",
@@ -489,6 +524,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/assets/codex/**",
         "unix/home/.config/mise/assets/claude/**",
         "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
         "unix/home/.config/mise/mise.lock",
         "unix/home/.codex/**",
         "unix/home/.claude/**",
@@ -758,6 +795,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["usage-lint"] = fastSteps["usage-lint"]
   ["jouet-rules"] = fastSteps["jouet-rules"]
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
+  ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]

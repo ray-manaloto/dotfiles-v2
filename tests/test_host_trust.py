@@ -174,7 +174,7 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
     """A fresh container:up guest used to skip host:trust (only container:sync ran it)."""
     func = _function_body(
         CONTAINER_UP.read_text(encoding="utf-8"), "run_phase2_bootstrap"
-    )
+    ).replace("/workspace/unix/", f"{CONTAINER_UP.parents[2]}/unix/")
     tools = tmp_path / "bin"
     tools.mkdir()
     calls = tmp_path / "calls.log"

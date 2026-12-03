@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply and verify the rr Zen workaround on the development workstation
+ConditionArchitecture=x86-64
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/grep -Eq "^model name[[:space:]]*: AMD Ryzen 9 5900X " /proc/cpuinfo
+ExecStartPre=/usr/bin/modprobe msr
+ExecStartPre=/usr/bin/test -c /dev/cpu/0/msr
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/rr/zen_workaround.py
+ExecStartPost=/bin/sh -ec 'test "$$(/usr/bin/python3 -IB /usr/local/lib/rr/zen_workaround.py --check)" = "Zen workaround in place"'
+
+[Install]
+WantedBy=multi-user.target

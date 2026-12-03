@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -20,6 +21,22 @@ GH_WRAPPER = REPO_ROOT / "unix/home/.config/agent-secrets/bin/gh"
 CONTAINER_DOWN = REPO_ROOT / "tasks/container/down"
 # Split so secret scanners never see a token-shaped literal.
 FAKE_TOKEN = "ghs" + "_" + "not-a-real-one"
+
+
+@pytest.mark.parametrize("field", ["guest", "udp", "proxy"])
+def test_guest_port_doctor_rejects_collisions(field: str) -> None:
+    assets = REPO_ROOT / "docker/ubuntu"
+    ledger = json.loads((assets / "guest-ports.json").read_text())
+    ledger[1][field] = ledger[0][field]
+    result = subprocess.run(
+        ["jq", "-e", "--arg", "guest", "", "-f", str(assets / "guest-ports.jq")],
+        input=json.dumps(ledger),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "conflicting Tailscale guest port reservations" in result.stderr
 
 
 @pytest.mark.parametrize("start", ["absent", "existing", "same", "detached", "moved"])
@@ -157,7 +174,19 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert f"--name {name} " in launch
     assert f"--hostname {name}-pc " in launch
     assert "-e container=docker" in launch
-    assert "--privileged" not in launch
+    assert "-e DOTFILES_TS_UDP_PORT=41702" in launch
+    assert "-e DOTFILES_TS_PROXY_PORT=10552" in launch
+    # D46: project guests get the same host-equivalent flags as dotfiles-v2 on pc.
+    assert launch.startswith(
+        "create --init -e container=docker --privileged"
+        " --security-opt seccomp=unconfined --security-opt apparmor=unconfined"
+        " --pid host --ipc host --network host --cgroupns host"
+        " --ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99"
+        " --mount type=bind,src=/sys/kernel/tracing,dst=/sys/kernel/tracing"
+        " --mount type=bind,src=/sys/kernel/debug,dst=/sys/kernel/debug"
+        " --mount type=bind,src=/sys/fs/bpf,dst=/sys/fs/bpf"
+        " --mount type=bind,src=/sys/kernel/btf,dst=/sys/kernel/btf,readonly "
+    ), launch
 
     def mount(suffix: str, destination: str) -> str:
         return (
@@ -822,6 +851,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             pc_docker=(docker_stub) build_args=(docker buildx build) project_mount_options=fixture
             ssh() { echo /fixture; }
             snapshot_container() { echo "guest-id|false|$WAS_RUNNING"; }
+            guest_run_flags() { guest_flags=(); }
             take_project_lock() { :; }
             release_project_lock() { :; }
             require_project_owner() { :; }

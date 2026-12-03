@@ -33,6 +33,7 @@ from dotfiles_py.generated.deps_audit_schema import (
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
+from mise_config_files import global_config, global_config_paths
 
 logger = get_logger("deps_audit")
 
@@ -355,13 +356,18 @@ def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     return items
 
 
-def _infer_cfg_os_scope(cfg_name: str, spec: Any) -> list[str]:
+def _infer_cfg_os_scope(cfg_path: Path, spec: Any) -> list[str]:
     if isinstance(spec, dict):
         os_val = spec.get("os")
         if isinstance(os_val, list):
             return [str(x) for x in os_val]
         if isinstance(os_val, str) and os_val.strip():
             return [os_val.strip()]
+    # Every conf.d fragment is shared across environments; names such as
+    # conf.d/container-tools.toml do not make its declarations container-only.
+    if "conf.d" in cfg_path.parts:
+        return ["macos", "linux", "container", "vm"]
+    cfg_name = cfg_path.name
     if "container" in cfg_name:
         return ["linux", "container"]
     if "linux" in cfg_name:
@@ -371,6 +377,24 @@ def _infer_cfg_os_scope(cfg_name: str, spec: Any) -> list[str]:
     if "macos" in cfg_name:
         return ["macos"]
     return ["macos", "linux", "container", "vm"]
+
+
+def _config_dict_section(
+    data: dict[str, Any], section: str, path: str
+) -> dict[str, Any]:
+    value = data.get(section)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(
+            f"invalid mise configuration {path}: [{section}] must be a table"
+        )
+    return value
+
+
+def _require_base_mise_config(mise_dir: Path) -> None:
+    if not (mise_dir / "config.toml").is_file():
+        raise ValueError("missing required unix/home/.config/mise/config.toml")
 
 
 def _probe_mise_tool_remote(
@@ -430,6 +454,8 @@ def _load_locked_entries(
 
 
 def _lock_name_for_config(config_relpath: str) -> str:
+    if "conf.d" in Path(config_relpath).parts:
+        return "mise.lock"
     config_name = Path(config_relpath).name
     suffix = config_name.removeprefix("config").removesuffix(".toml").lstrip(".")
     return f"mise.{suffix}.lock" if suffix else "mise.lock"
@@ -525,30 +551,60 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
     if not mise_dir.is_dir():
         return []
+    _require_base_mise_config(mise_dir)
     raw_entries: list[
         tuple[str, str, str, list[str], str, bool, dict[str, str], str | None]
     ] = []
+    shared_entries: dict[
+        str,
+        list[tuple[str, str, str, list[str], str, bool, dict[str, str], str | None]],
+    ] = {}
     tailscale_channels: dict[str, str | None] = {}
-    for cfg_path in sorted(mise_dir.glob("config*.toml")):
+    try:
+        shared_config = global_config(mise_dir)
+        shared_tool_aliases = _config_dict_section(
+            shared_config, "tool_alias", "shared mise configuration"
+        )
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as exc:
+        raise ValueError(f"could not read shared mise configuration: {exc}") from exc
+    shared_paths = global_config_paths(mise_dir)
+    shared_path_set = set(shared_paths)
+    for cfg_path in global_config_paths(mise_dir, environments=True):
         rel = cfg_path.relative_to(repo_root).as_posix()
         try:
             data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError:
-            continue
-        tools = data.get("tools")
-        if isinstance(tools, dict):
-            for name, spec in tools.items():
-                resolver_key = str(name)
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise ValueError(
+                f"could not read or parse mise configuration {rel}: {exc}"
+            ) from exc
+        tools = _config_dict_section(data, "tools", rel)
+        local_tool_aliases = _config_dict_section(data, "tool_alias", rel)
+        is_shared = cfg_path in shared_path_set
+        target_entries = shared_entries if is_shared else None
+        for name, configured_spec in tools.items():
+            resolver_key = str(name)
+            specs = (
+                configured_spec
+                if isinstance(configured_spec, list)
+                else [configured_spec]
+            )
+            tool_entries: list[
+                tuple[str, str, str, list[str], str, bool, dict[str, str], str | None]
+            ] = []
+            for spec in specs:
+                # mise accepts one version or an array of version strings/tables.
+                if not isinstance(spec, (str, dict)):
+                    raise ValueError(
+                        f"invalid mise configuration {rel}: tool {resolver_key!r} entries must be strings or tables"
+                    )
                 # mise may serialize this backend literally in `[tools]` to
                 # avoid an alias/lock-key mismatch. Keep the stable user-facing
                 # identity while looking up its backend-specific pin.
                 key = "tailscale" if resolver_key == "http:tailscale" else resolver_key
-                tool_aliases = data.get("tool_alias")
-                configured_backend = (
-                    str(tool_aliases.get(resolver_key) or resolver_key)
-                    if isinstance(tool_aliases, dict)
-                    else resolver_key
-                )
+                tool_aliases = dict(shared_tool_aliases)
+                if not is_shared:
+                    tool_aliases.update(local_tool_aliases)
+                configured_backend = str(tool_aliases.get(resolver_key) or resolver_key)
                 required_platform_urls = {
                     str(platform_name): str(platform_spec["url"])
                     for platform_name, platform_spec in (
@@ -562,47 +618,60 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                 }
                 if key == "tailscale":
                     tailscale_channels[rel] = _tailscale_channel(spec)
+                if (
+                    isinstance(spec, dict)
+                    and "os" in spec
+                    and not isinstance(spec["os"], (list, str))
+                ):
+                    raise ValueError(
+                        f"invalid mise configuration {rel}: tool {resolver_key!r} os must be a list or string"
+                    )
                 if isinstance(spec, str):
                     ver = spec
                     prerelease = False
-                elif isinstance(spec, dict):
+                else:
                     ver = str(spec.get("version") or "")
                     prerelease = bool(spec.get("prerelease"))
+                entry = (
+                    key,
+                    resolver_key,
+                    ver,
+                    _infer_cfg_os_scope(cfg_path, spec),
+                    rel,
+                    prerelease,
+                    required_platform_urls,
+                    configured_backend if key == "tailscale" else None,
+                )
+                if target_entries is not None:
+                    tool_entries.append(entry)
                 else:
-                    ver = ""
-                    prerelease = False
-                raw_entries.append(
-                    (
-                        key,
-                        resolver_key,
-                        ver,
-                        _infer_cfg_os_scope(cfg_path.name, spec),
-                        rel,
-                        prerelease,
-                        required_platform_urls,
-                        configured_backend if key == "tailscale" else None,
-                    )
+                    raw_entries.append(entry)
+            if target_entries is not None:
+                target_entries[resolver_key] = tool_entries
+        bootstrap = _config_dict_section(data, "bootstrap", rel)
+        packages = _config_dict_section(bootstrap, "packages", rel)
+        for pkg_name, pkg_ver in packages.items():
+            ver_str = (
+                str(pkg_ver.get("version") or "")
+                if isinstance(pkg_ver, dict)
+                else str(pkg_ver)
+            )
+            raw_entries.append(
+                (
+                    str(pkg_name),
+                    str(pkg_name),
+                    ver_str,
+                    _infer_cfg_os_scope(cfg_path, pkg_ver),
+                    rel,
+                    False,
+                    {},
+                    None,
                 )
-        bootstrap = data.get("bootstrap")
-        if isinstance(bootstrap, dict) and isinstance(bootstrap.get("packages"), dict):
-            for pkg_name, pkg_ver in bootstrap["packages"].items():
-                ver_str = (
-                    str(pkg_ver.get("version") or "")
-                    if isinstance(pkg_ver, dict)
-                    else str(pkg_ver)
-                )
-                raw_entries.append(
-                    (
-                        str(pkg_name),
-                        str(pkg_name),
-                        ver_str,
-                        _infer_cfg_os_scope(cfg_path.name, pkg_ver),
-                        rel,
-                        False,
-                        {},
-                        None,
-                    )
-                )
+            )
+
+    raw_entries.extend(
+        entry for entries in shared_entries.values() for entry in entries
+    )
 
     locked_entries = _load_locked_entries(mise_dir)
     remote_results: dict[str, tuple[str | None, str | None]] = {}
@@ -1047,17 +1116,24 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         all_hk = sorted({v for pair in hk_matches for v in pair})
         cur_hk = all_hk[0]
         cfg_hk: str | None = None
-        global_toml = repo_root / "unix" / "home" / ".config" / "mise" / "config.toml"
-        if global_toml.is_file():
-            try:
-                cdata = tomllib.loads(global_toml.read_text(encoding="utf-8"))
-                hk_spec = (cdata.get("tools") or {}).get("hk")
-                if isinstance(hk_spec, dict):
-                    cfg_hk = str(hk_spec.get("version") or "")
-                elif isinstance(hk_spec, str):
-                    cfg_hk = hk_spec
-            except OSError, tomllib.TOMLDecodeError:
-                pass
+        global_mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+        _require_base_mise_config(global_mise_dir)
+        try:
+            cdata = global_config(global_mise_dir)
+            tools = _config_dict_section(cdata, "tools", "shared mise configuration")
+            hk_spec = tools.get("hk")
+            if isinstance(hk_spec, dict):
+                cfg_hk = str(hk_spec.get("version") or "")
+            elif isinstance(hk_spec, str):
+                cfg_hk = hk_spec
+            elif hk_spec is not None:
+                raise ValueError(
+                    "invalid shared mise configuration: tool 'hk' must be a string or table"
+                )
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as exc:
+            raise ValueError(
+                f"could not read shared mise configuration: {exc}"
+            ) from exc
         lat_tag, rel_url = (None, "https://github.com/jdx/hk/releases")
         if not offline:
             lat_tag, rel_url = _gh_latest_tag("jdx/hk")
@@ -1066,7 +1142,7 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         if len(all_hk) > 1:
             skew_notes.append(f"hk.pkl mixed versions: {', '.join(all_hk)}")
         if cfg_hk and cfg_hk != cur_hk:
-            skew_notes.append(f"hk.pkl={cur_hk} != config.toml hk={cfg_hk}")
+            skew_notes.append(f"hk.pkl={cur_hk} != shared mise config hk={cfg_hk}")
         skew_note = "; ".join(skew_notes) if skew_notes else None
         if skew_note or (lat_hk and lat_hk != cur_hk):
             st_hk = DepsAuditStatus.OUTDATED

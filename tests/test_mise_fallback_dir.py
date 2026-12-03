@@ -5,16 +5,15 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import tomllib
 from pathlib import Path
 
 import pytest
 
+from mise_config_files import global_config
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "unix/home/.config/mise/config.toml"
-RUN = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["doctor"]["checks"][
-    "mise-fallback-dir"
-]["run"]
+RUN = global_config(CONFIG.parent)["doctor"]["checks"]["mise-fallback-dir"]["run"]
 TABLE = '[plugins."codex@repowise".mcp_servers.repowise]\n'
 
 GNU_STAT = (
