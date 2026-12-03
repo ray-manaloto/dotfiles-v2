@@ -52,12 +52,17 @@ shims.exclude = [
   "clang-format",
   "clang-tidy",
   "clangd",
+  "gh",
   "lldb",
   "lldb-dap",
   "llvm-bolt",
   "opt",
   "vb",
 ]
+
+# Guest gh reads the rotating installation token on each call, including under mise exec.
+[wrappers.gh]
+command = "{{env.HOME}}/.config/agent-secrets/bin/gh"
 
 [bootstrap.packages]
 "apt:ca-certificates" = "20261130ubuntu0.26.10.1"

@@ -1348,6 +1348,78 @@ def _load_doctor_checks():
     return repo_root, mod
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
+    import tomllib
+
+    mise_dir = Path(__file__).resolve().parents[1] / "unix/home/.config/mise"
+    assets = mise_dir / "assets/codex"
+    profile_file = assets / "profiles/egm-deep.config.toml"
+    profile = tomllib.loads(profile_file.read_text())
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    shutil.copy(profile_file, home)
+    shutil.copytree(assets / "egm-deep", home / "egm-deep")
+    (tmp_path / "managed").symlink_to(mise_dir, target_is_directory=True)
+    stub = tmp_path / "codex"
+    stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "for installed in (Path(os.environ['CODEX_HOME']) / 'egm-deep').glob('*.toml'):\n"
+        "    installed.write_text('# synced after launch')\n"
+        "roles = {key: Path(json.loads(value)).read_text() for arg in args "
+        "if '.config_file=' in arg for key, value in [arg.split('=', 1)]}\n"
+        "print(json.dumps([args, roles]))\n"
+    )
+    stub.chmod(0o755)
+    run = subprocess.run(
+        ["managed/tasks/codex/egm-deep"],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "CODEX_HOME": home.name,
+            "CDPATH": str(tmp_path),
+            "usage_prompt": "review",
+            "usage_batch": str(batch).lower(),
+        },
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    args, roles = json.loads(run.stdout)
+    expected = [
+        "--no-daemon",
+        "--profile",
+        "egm-deep",
+        "-s",
+        profile["sandbox_mode"],
+        "-c",
+        "approval_policy=" + profile["approval_policy"],
+        "-m",
+        profile["model"],
+        "-c",
+        "model_reasoning_effort=" + profile["model_reasoning_effort"],
+    ]
+    for name, value in profile["features"]["multi_agent_v2"].items():
+        expected.extend(["-c", f"features.multi_agent_v2.{name}={json.dumps(value)}"])
+    for name, value in profile["agents"].items():
+        if isinstance(value, str):
+            expected.extend(["-c", f"agents.{name}={value}"])
+        else:
+            key = f"agents.{name}.config_file"
+            (arg,) = (arg for arg in args if arg.startswith(key + "="))
+            snapshot = Path(json.loads(arg.split("=", 1)[1]))
+            assert not snapshot.exists()
+            expected.extend(["-c", arg])
+            assert roles[key] == (assets / value["config_file"]).read_text()
+    if batch:
+        expected.append("exec")
+    assert args == [*expected, "--", "review"]
+
+
 def test_codex_managed_config_not_verified_without_codex(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1565,6 +1637,7 @@ def test_strip_git_core_from_path_preserves_real_ordering(monkeypatch) -> None:
 
 def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
     monkeypatch,
+    tmp_path,
 ) -> None:
     import tomllib
 
@@ -1593,13 +1666,23 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         in (c_env)
     )
 
-    vm_env = (
-        repo_root / "unix" / "home" / ".config" / "mise" / "assets" / "vm" / "vm-env.sh"
-    ).read_text(encoding="utf-8")
-    assert (
-        'for _df_p in /opt/homebrew/sbin /opt/homebrew/bin /usr/local/bin "${HOME}/.local/bin" "${HOME}/.opencode/bin" "${HOME}/.local/share/mise/shims";'
-        in vm_env
+    vm_env = repo_root / "unix/home/.config/mise/assets/vm/vm-env.sh"
+    path = subprocess.check_output(
+        ["/bin/sh", "-c", '. "$1" && printf %s "$PATH"', "sh", str(vm_env)],
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        text=True,
     )
+    assert path.split(":") == [
+        str(tmp_path / ".config/agent-secrets/bin"),
+        str(tmp_path / ".local/share/mise/shims"),
+        str(tmp_path / ".opencode/bin"),
+        str(tmp_path / ".local/bin"),
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/bin",
+        "/bin",
+    ]
 
     env_doctor = (repo_root / "tasks" / "env" / "doctor").read_text(encoding="utf-8")
     assert (

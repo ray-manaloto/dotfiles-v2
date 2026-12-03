@@ -33,10 +33,13 @@ FENCE = {
         "-A INPUT -i br-gha ! -p ipv6-icmp -m conntrack --ctstate NEW -j DROP",
     ),
 }
+RUNNER_BUDGET_CHECKER = "/usr/local/sbin/gha-slot"
 # Match the names in config.pc.toml. Keep an independent baseline so removing
 # a declaration itself still fails the doctor.
 PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/systemd/system/gha-slot@.service",
+    "file:/etc/systemd/system/ghajobs.slice",
+    "file:/etc/gha-runner/toolchains-admit.sh",
     "file:/etc/systemd/system/gha-fence.service",
     "file:/etc/gha-runner/fence.rules",
     "file:/etc/gha-runner/fence6.rules",
@@ -70,6 +73,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:gha-slot@dotfiles",
     "service:gha-slot@hft-challenges-prototype",
     "service:gha-slot@knowledge-base-v2",
+    "service:gha-slot@toolchains",
     "service:acu-trial.service",
     "service:h1-pump-full.service",
     "service:h1-radfan-curve.service",
@@ -463,6 +467,13 @@ def fence_drops() -> str:
     return "each of the 3 fence drops is present once"
 
 
+def runner_memory_budget() -> str:
+    report = run("sudo", "-n", RUNNER_BUDGET_CHECKER, "budget-check").stdout.strip()
+    if not report:
+        raise ValueError("gha-slot budget check returned no report")
+    return report
+
+
 def apt_cache_route() -> str:
     destination = run(
         "docker",
@@ -529,6 +540,7 @@ def main() -> int:
         ("nvme-media-errors", nvme_media_errors),
         ("pending-updates", pending_updates),
         ("fence-drops", fence_drops),
+        ("runner-memory-budget", runner_memory_budget),
         ("apt-cache-route", apt_cache_route),
     )
     ok = True
