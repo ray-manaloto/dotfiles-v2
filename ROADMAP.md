@@ -346,9 +346,15 @@
     and `vm:sync`, so no ad-hoc `dcg allow-once` is needed. The project
     containers (`proj-*`) are included.
 
-  - [ ] `proj-gh-shim-shadow`: the project containers on `pc` warn that the
-    `gh` shim is shadowed by `~/.config/agent-secrets/bin/gh`. Verify that it
-    clears after `#469` and the next project sync.
+  - [x] `proj-gh-shim-shadow`: the project containers on `pc` warn that the
+    `gh` shim is shadowed by `~/.config/agent-secrets/bin/gh`. Cleared by
+    `#469`: the lockstep sync after it reported all 5 targets ok.
+
+  - [ ] `deps-bulk-resolver-timeout` (follow-up from `#479`, advisory F2,
+    lead-accepted): bound the `deps:bulk` resolver timeout when a detached
+    descendant holds stdout. A 0.5 s timeout returned only after 5.03 s.
+    Terminate the managed process group, bound the final pipe drain, and close
+    the local captured pipes.
 
   - [ ] `sec-runner-fixture-quoting` (follow-up from `#473`, advisory
     `7383761537`, owner-accepted). Two problems in the budget test fixture,
