@@ -2154,10 +2154,11 @@ def test_gates_check_post_pin_floor_before_gate_command(tmp_path, monkeypatch, s
         bulk, "command", lambda root, *args, **kwargs: events.append((args, kwargs))
     )
     bulk.gates(tmp_path)
-    floor_checks = [event for event in events if event[0] == "floor"]
-    calls = [event for event in events if event[0] != "floor"]
-    assert floor_checks == [("floor", tmp_path.resolve())] * (5 if sync_uv else 4)
-    assert len(calls) == (4 if sync_uv else 3)
+    floor = ("floor", tmp_path.resolve())
+    assert events[0] == floor
+    calls = events[2::2]
+    assert len(calls) == (3 if sync_uv else 2)
+    assert events[1::2] == [floor] * len(calls)
     for args, kwargs in calls:
         assert args[:3] == ("mise", "run", "gate:slot")
         assert kwargs["environment"] == bulk._gate_environment(tmp_path)
