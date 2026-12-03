@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from mise_config_files import global_config
+
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "unix/home/.agents/skills/agy-history-fallback"
 SCRIPT = SKILL / "scripts/agy-history.py"
@@ -338,8 +340,8 @@ def test_skill_documents_fallback_and_is_registered() -> None:
         "scripts/agy-history.py",
     ):
         assert needle in text
-    config = (ROOT / "unix/home/.config/mise/config.toml").read_text(encoding="utf-8")
-    assert (
-        '"~/.agents/skills/agy-history-fallback" = { source = "agy-history-fallback"'
-        in config
-    )
+    config = global_config(ROOT / "unix/home/.config/mise")
+    entry = config["dotfile_groups"]["agents-skills"]["entries"][
+        "~/.agents/skills/agy-history-fallback"
+    ]
+    assert entry["source"] == "agy-history-fallback"

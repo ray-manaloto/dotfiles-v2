@@ -177,6 +177,49 @@ def test_validate_pc_hub_repo_rejects_security_and_b1_violations(
     assert "beszel, macmon" in joined3
 
 
+@pytest.mark.parametrize(
+    ("relative", "payload", "message"),
+    [
+        ("conf.d/check.toml", b'[tools]\njq = "1.8.1"\n', None),
+        ("conf.d/check/mise.toml", b'[tools]\njq = "1.8.1"\n', None),
+        (
+            "conf.d/check.toml",
+            b'[tools]\nalloy = "1"\n',
+            "forbidden tools in [tools]: alloy",
+        ),
+        (
+            "conf.d/check/mise.toml",
+            b'[tools]\ngrafana = "1"\n',
+            "forbidden tools in [tools]: grafana",
+        ),
+        (
+            "config.pc.toml",
+            b'[tools]\notelcol = "1"\n',
+            "forbidden tools in [tools]: otelcol",
+        ),
+        ("conf.d/check.toml", b"[tools\n", "cannot read managed mise configuration"),
+        ("conf.d/check.toml", b"\xff", "cannot read managed mise configuration"),
+        ("config.toml", None, "missing required unix/home/.config/mise/config.toml"),
+    ],
+)
+def test_validate_pc_hub_reports_managed_config_source(
+    tmp_path: Path, relative: str, payload: bytes | None, message: str | None
+) -> None:
+    _seed_minimal_hub_repo(tmp_path)
+    path = tmp_path / "unix/home/.config/mise" / relative
+    if payload is None:
+        path.unlink()
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    outcome = validate_pc_hub_repo(tmp_path)
+    if message is None:
+        assert outcome.ok, outcome.violations
+        return
+    assert not outcome.ok
+    assert any(message in issue and relative in issue for issue in outcome.violations)
+
+
 def test_render_env_systemd_and_launchd_plists() -> None:
     env_txt = render_pc_hub_env_file(
         ts_host="hub-node.tailnet.ts.net",

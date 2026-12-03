@@ -25,6 +25,7 @@ _TASKS_PY = Path(__file__).resolve().parent
 if str(_TASKS_PY) not in sys.path:
     sys.path.insert(0, str(_TASKS_PY))
 import deps_bulk_cancel as cancellation  # noqa: E402
+from deps_bulk_mise import _validated_global_config_paths  # noqa: E402
 
 _GENERATED_LIB = _IMPLEMENTATION_ROOT / "unix/home/.config/mise/lib"
 if str(_GENERATED_LIB) not in sys.path:
@@ -50,13 +51,18 @@ def _json_toml(path: Path) -> dict[str, Any]:
 def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
     """Read every configured request and committed lock without host filtering."""
     records: dict[str, dict[str, Any]] = {}
-    for config in sorted(config_dir.glob("config*.toml")):
-        match = _CONFIG_FILE.fullmatch(config.name)
-        if match is None:
-            continue
+    for config in _validated_global_config_paths(config_dir, environments=True):
+        relative_config = config.relative_to(config_dir)
+        match = (
+            _CONFIG_FILE.fullmatch(config.name)
+            if relative_config.parent == Path(".")
+            else None
+        )
         if config.is_symlink() or not config.is_file():
-            raise ValueError(f"refusing linked or non-file mise config: {config.name}")
-        env_name = match[1] or ""
+            raise ValueError(
+                f"refusing linked or non-file mise config: {relative_config}"
+            )
+        env_name = match[1] or "" if match else ""
         document = _json_toml(config)
         tools = document.get("tools", {})
         if not isinstance(tools, dict):
@@ -97,35 +103,32 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
                 raise ValueError(
                     f"invalid arch restriction for {name} in {config.name}"
                 )
-            records.setdefault(
-                f"{env_name}\0{name}",
-                {
-                    "name": name,
-                    "environment": env_name,
-                    "request": request,
-                    "location": str(CONFIG_RELATIVE / config.name),
-                    "os": [str(value) for value in os_scope],
-                    "arch": [str(value) for value in arch_scope],
-                    "platform_sources": {
-                        str(platform): {
-                            key: str(platform_spec[key])
-                            for key in ("url", "checksum_url")
-                            if isinstance(platform_spec, dict)
-                            and isinstance(platform_spec.get(key), str)
-                        }
-                        for platform, platform_spec in (
-                            spec.get("platforms", {}).items()
-                            if isinstance(spec, dict)
-                            and isinstance(spec.get("platforms"), dict)
-                            else []
-                        )
-                    },
-                    "config_file": config.name,
-                    "lock_version": "",
-                    "backend": "",
-                    "lock_location": "",
+            records[f"{env_name}\0{name}"] = {
+                "name": name,
+                "environment": env_name,
+                "request": request,
+                "location": str(CONFIG_RELATIVE / relative_config),
+                "os": [str(value) for value in os_scope],
+                "arch": [str(value) for value in arch_scope],
+                "platform_sources": {
+                    str(platform): {
+                        key: str(platform_spec[key])
+                        for key in ("url", "checksum_url")
+                        if isinstance(platform_spec, dict)
+                        and isinstance(platform_spec.get(key), str)
+                    }
+                    for platform, platform_spec in (
+                        spec.get("platforms", {}).items()
+                        if isinstance(spec, dict)
+                        and isinstance(spec.get("platforms"), dict)
+                        else []
+                    )
                 },
-            )
+                "config_file": relative_config.as_posix(),
+                "lock_version": "",
+                "backend": "",
+                "lock_location": "",
+            }
 
     for lock in sorted(config_dir.glob("mise*.lock")):
         match = _LOCK_FILE.fullmatch(lock.name)
@@ -616,7 +619,10 @@ def _query_environment(
 def _immutable_observation(record: dict[str, Any]) -> dict[str, Any] | None:
     if record["name"] != _IMMUTABLE_CPP_STANDARD:
         return None
-    if record.get("config_file") == "config.toml" and record["environment"]:
+    if (
+        _is_shared_config_file(str(record.get("config_file") or ""))
+        and record["environment"]
+    ):
         return None
     version = str(record["request"] or record["lock_version"])
     if not _SHA.fullmatch(version):
@@ -633,6 +639,12 @@ def _immutable_observation(record: dict[str, Any]) -> dict[str, Any] | None:
         "source_status": "observed",
         "reason": "immutable git revision retained; do not replace with a mutable tag",
     }
+
+
+def _is_shared_config_file(config_file: str) -> bool:
+    """Whether a config declaration applies to every mise environment."""
+    path = Path(config_file)
+    return config_file == "config.toml" or path.parts[:1] == ("conf.d",)
 
 
 def reconcile(
@@ -799,7 +811,7 @@ def reconcile(
                 existing.add(identity)
             continue
         env_name = str(record["environment"])
-        if env_name and record.get("config_file") == "config.toml":
+        if env_name and _is_shared_config_file(str(record.get("config_file") or "")):
             # Only supplement an inherited request when the owner-level scan did
             # not produce it; the row remains attached to the base config owner.
             pass
@@ -841,7 +853,8 @@ def reconcile(
                 (record["name"], owner_env, kind) not in existing
                 for owner_env in (
                     {"", env_name}
-                    if record.get("config_file") == "config.toml" and env_name
+                    if _is_shared_config_file(str(record.get("config_file") or ""))
+                    and env_name
                     else {env_name}
                 )
                 for kind in ("", "in-range", "bump")
@@ -873,7 +886,7 @@ def reconcile(
             record = by_name.get(str(row["name"]))
             if record is None:
                 continue
-            if record.get("config_file") == "config.toml":
+            if _is_shared_config_file(str(record.get("config_file") or "")):
                 # The base file owns this inherited request. relock() expands
                 # the owner to all lock scopes that inherit it.
                 row["environment"] = ""

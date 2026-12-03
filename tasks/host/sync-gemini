@@ -20,9 +20,7 @@ def git_path(*args: str) -> Path:
     out = subprocess.check_output(["git", *args], text=True).strip()
     return Path(out)
 
-try:
-    import tomllib
-except ImportError:
+if sys.version_info < (3, 11):
     print("host:sync-gemini requires Python >= 3.11 (tomllib)", file=sys.stderr)
     sys.exit(1)
 
@@ -41,7 +39,12 @@ main_src_skills = main_root / "unix" / "home" / ".agents" / "skills"
 
 mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
 mise_cfg_path = mise_dir / "config.toml"
-parsed = tomllib.loads(mise_cfg_path.read_text(encoding="utf-8"))
+if not mise_cfg_path.is_file():
+    raise FileNotFoundError(mise_cfg_path)
+sys.path.insert(0, str(mise_dir / "lib"))
+from mise_config_files import global_config
+
+parsed = global_config(mise_dir)
 dotfiles_tbl = parsed.get("dotfiles", {})
 groups_tbl = parsed.get("dotfile_groups", {})
 
