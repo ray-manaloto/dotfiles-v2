@@ -11,7 +11,7 @@ group) are legacy: do not extend them. This repository is the source of
 truth for the runner launcher (guest secrets: `docs/secrets.md`).
 
 Run `mise run pc:doctor` to check bootstrap drift, live kernel settings,
-the Docker `--privileged` flag, CDI, pending updates, and runner firewall. The
+the Docker `--privileged` flag (only the D46 development guests may use it), CDI, pending updates, and runner firewall. The
 apt-cache exception is a UFW forward rule under `ufw-user-forward`.
 The pinned mise firewall backend supports host input and output rules.
 Keep the existing forward exception in UFW and use the doctor to verify it.
@@ -474,6 +474,10 @@ and desktop alerts and the weekly heartbeat are unavailable.
 Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 `linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
 `mise run pc:doctor` reports it as `pc resources differ` with the command to run.
+
+After syncing the merged D46 change, the owner can install and load the pc development
+sysctls with `mise run pc:apply-system --apply --allow-runner-change && ssh -t pc sudo sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf`.
+The pc doctor checks both the mise-managed fragment and the four effective kernel values.
 
 `mise run pc:apply-system` is the guarded path (`--host` selects another alias):
 

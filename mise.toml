@@ -711,7 +711,7 @@ hint = "See docs/pr-shipping-protocol.md (Enforcement). Restore the hk.pkl revie
 description = "Warn-only, always passes (env:doctor shows it as a WARN row per guest): no `codex app-server` daemon in a container or the VM, since it re-syncs plugins and can silently invalidate Codex /hooks trust"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
-hint = "Stop it with `codex app-server daemon stop` and `pkill -f 'app-server daemon pid-update-loop'`, then start guest Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
+hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start guest Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
 [doctor.checks.agents-config-links]
 description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
@@ -765,6 +765,11 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "mise run -q ports:check --warn-only"
 timeout = "60s"
 hint = "Fix docs/port-ledger.json (ported entries must point at live paths; check the ledger before building). Details: `mise run doctor:explain port-ledger`."
+
+[doctor.checks.guest-tailscale-ports]
+description = "Check development guest names and UDP and loopback proxy port reservations for collisions"
+run = "jq -e --arg guest '' -f docker/ubuntu/guest-ports.jq docker/ubuntu/guest-ports.json"
+timeout = "30s"
 
 # Warn-only: a snapshot pin freezes Ubuntu security fixes until the date moves (the daily apt-bump
 # workflow fails its --check after 14 days; this warns after 7).

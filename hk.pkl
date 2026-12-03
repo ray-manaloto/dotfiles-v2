@@ -28,6 +28,9 @@ local const lockfileExcludes =
 // Clear git's repository-local hook variables before running scratch git fixtures/tests.
 local const cleanGitEnv = #"unset $(git rev-parse --local-env-vars);"#
 
+// rr 5.9.0 SHA-256 99e062372a7aa00237495a6c8b53c1c5ac2badd5bb31ad9aca1a12e13b0c2727.
+local const rrUpstream = List("unix/home/.config/mise/assets/pc/rr-5.9.0/zen_workaround.upstream")
+
 // Mise owns formatting for every mise config; tombi lint still validates schemas.
 local const miseConfigGlobs =
   List(
@@ -97,7 +100,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     exclude = List(hadolintStep.exclude as String, "docs/**/*.md")
   }
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
-    exclude = lockfileExcludes
+    exclude = lockfileExcludes + rrUpstream
   }
   ["lychee"] = (Builtins.lychee) {
     glob = List("**/*.md", "**/*.markdown")
@@ -115,6 +118,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
               + (
                 if (name == "check-symlinks")
                   List("unix/home/.config/mise/apple-bin/**")
+                else if (name == "trailing-whitespace" || name == "newlines")
+                  rrUpstream
                 else
                   List()
               )
@@ -193,8 +198,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       }
     }
   }
-  ["ruff"] = Builtins.ruff
-  ["ruff-format"] = Builtins.ruff_format
+  ["ruff"] = (Builtins.ruff) {
+    exclude = (Builtins.ruff.exclude ?? List()) + rrUpstream
+  }
+  ["ruff-format"] = (Builtins.ruff_format) {
+    exclude = (Builtins.ruff_format.exclude ?? List()) + rrUpstream
+  }
   ["ryl"] = (Builtins.ryl) {
     exclude = (Builtins.ryl.exclude ?? List()) + lockfileExcludes
   }

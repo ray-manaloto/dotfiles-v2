@@ -16,6 +16,20 @@ PC_IMAGE_ID = "sha256:" + "a" * 64
 MAC_IMAGE_ID = "sha256:" + "b" * 64
 OLD_IMAGE_ID = "sha256:" + "c" * 64
 PC_STANDARD_IMAGE_ID = "sha256:" + "d" * 64
+# D46 host-equivalent guest flags, in launch order (tasks/lib/guest-run-flags.sh).
+MAC_GUEST_FLAGS = (
+    "--init -e container=docker --privileged"
+    " --security-opt seccomp=unconfined --security-opt apparmor=unconfined"
+    " --pid host --ipc host --network host --cgroupns host"
+    " --ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99"
+)
+PC_GUEST_FLAGS = (
+    MAC_GUEST_FLAGS
+    + " --mount type=bind,src=/sys/kernel/tracing,dst=/sys/kernel/tracing"
+    " --mount type=bind,src=/sys/kernel/debug,dst=/sys/kernel/debug"
+    " --mount type=bind,src=/sys/fs/bpf,dst=/sys/fs/bpf"
+    " --mount type=bind,src=/sys/kernel/btf,dst=/sys/kernel/btf,readonly"
+)
 
 
 def _write_executable(path: Path, content: str) -> None:
@@ -309,8 +323,9 @@ def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) 
     git("config", "user.name", "Fixture")
     git("config", "user.email", "fixture@example.invalid")
     for path in (
-        "docker/ubuntu/seccomp.json",
-        "tasks/py/debugger_profile.py",
+        "docker/ubuntu/guest-ports.jq",
+        "docker/ubuntu/guest-ports.json",
+        "tasks/lib/guest-run-flags.sh",
         "tasks/lib/pc-docker.sh",
         "tasks/lib/project-lock.sh",
     ):
@@ -357,27 +372,27 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     mac_preflight = next(args for args in mac if "run --rm" in args)
     pc_launch = next(args for args in pc if "run -d" in args)
     mac_launch = next(args for args in mac if "run -d" in args)
-    # One private validated copy, never the editable working-tree file.
-    profiles = {
-        command.split("--security-opt seccomp=", 1)[1].split()[0]
-        for command in (pc_preflight, pc_launch, mac_preflight, mac_launch)
-    }
-    assert len(profiles) == 1
-    private_profile = profiles.pop()
-    assert private_profile.endswith("/seccomp.json")
-    assert private_profile != f"{REPO_ROOT}/docker/ubuntu/seccomp.json"
-    expected_profile = f"seccomp={private_profile}"
-    for command, image_id in (
-        (pc_preflight, PC_IMAGE_ID),
-        (pc_launch, PC_IMAGE_ID),
-        (mac_preflight, MAC_IMAGE_ID),
-        (mac_launch, MAC_IMAGE_ID),
+    # D46: the exact host-equivalent flag block, kernel-fs binds on pc only.
+    for command, image_id, flags in (
+        (pc_preflight, PC_IMAGE_ID, PC_GUEST_FLAGS),
+        (pc_launch, PC_IMAGE_ID, PC_GUEST_FLAGS),
+        (mac_preflight, MAC_IMAGE_ID, MAC_GUEST_FLAGS),
+        (mac_launch, MAC_IMAGE_ID, MAC_GUEST_FLAGS),
     ):
         assert image_id in command
-        assert "--ipc private" in command
-        assert f"--security-opt {expected_profile}" in command
-        assert "--cap-add SYS_PTRACE" in command
-        assert "--cap-add PERFMON" in command
+        assert f" {flags} " in command, command
+        assert command.count("--privileged") == 1
+        assert "--cap-add" not in command
+        assert "seccomp=/" not in command
+    assert "/sys/kernel" not in mac_preflight + mac_launch
+    # Launched guests resolve their own name; the preflight sets no hostname.
+    for command, host in (
+        (pc_launch, "dotfiles-v2-pc"),
+        (mac_launch, "dotfiles-v2-mac"),
+    ):
+        assert f" --hostname {host} --add-host {host}:127.0.1.1 " in command, command
+    for command in (pc_preflight, mac_preflight):
+        assert "--hostname" not in command and "--add-host" not in command
     assert '--gpus device=0,"capabilities=compute,utility"' in pc_preflight
     assert "nvidia-smi -L" in pc_preflight
     assert "--gpus" not in mac_preflight
