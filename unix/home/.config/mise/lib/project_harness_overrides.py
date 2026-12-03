@@ -161,6 +161,7 @@ def _scan_outside_strings(text: str, keep) -> str:
             continue
         skip = keep(text, i)
         if skip:
+            out.append(re.sub(r"[^\r\n]", " ", text[i : i + skip]))
             i += skip
             continue
         out.append(c)
@@ -174,7 +175,9 @@ def _comment_len(text: str, i: int) -> int:
         return (len(text) if end < 0 else end) - i
     if text.startswith("/*", i):
         end = text.find("*/", i + 2)
-        return (len(text) if end < 0 else end + 2) - i
+        if end < 0:
+            raise ValueError("unterminated block comment")
+        return end + 2 - i
     return 0
 
 
@@ -256,8 +259,14 @@ def walk_strings(node: Any, path: str = "", key: str = ""):
     """Yield (path, nearest-dict-key, value) for every string leaf."""
     if isinstance(node, dict):
         for name, value in node.items():
+            segment = (
+                name
+                if name
+                in {"mcpServers", "mcp_servers", "env", "headers", "args", "url"}
+                else "<key>"
+            )
             yield from walk_strings(
-                value, f"{path}.{name}" if path else str(name), str(name)
+                value, f"{path}.{segment}" if path else segment, str(name)
             )
     elif isinstance(node, list):
         flag = ""
@@ -393,6 +402,52 @@ def _norm_rule(rule: str) -> str:
     return " ".join(rule.replace(":*", " *").split())
 
 
+def _bash_patterns(rule: str) -> tuple[str, ...]:
+    if rule == "Bash":
+        return ("*",)
+    if not (rule.startswith("Bash(") and rule.endswith(")")):
+        return ()
+    body = " ".join(rule[5:-1].split())
+    if body.endswith(":*"):
+        # Claude's legacy prefix form takes the prefix literally.
+        prefix = body[:-2]
+        if "*" not in prefix:
+            return prefix, prefix + " *"
+    if body.endswith(" *") and "*" not in body[:-2]:
+        return body[:-2], body
+    return (body,)
+
+
+def _star_patterns_overlap(left: str, right: str) -> bool:
+    """Walk both patterns together. A star can end or consume the other's next literal."""
+    pending = [(0, 0)]
+    seen = set()
+    while pending:
+        i, j = pending.pop()
+        if (i, j) in seen:
+            continue
+        seen.add((i, j))
+        a, b = left[i : i + 1], right[j : j + 1]
+        if not a and not b:
+            return True
+        if a == "*":
+            pending.append((i + 1, j))
+        if b == "*":
+            pending.append((i, j + 1))
+        if a and b and (a == b or "*" in (a, b)) and (a, b) != ("*", "*"):
+            pending.append((i + int(a != "*"), j + int(b != "*")))
+    return False
+
+
+def _rules_overlap(allow: str, gated: str) -> bool:
+    left, right = _bash_patterns(allow), _bash_patterns(gated)
+    if left or right:
+        return any(_star_patterns_overlap(a, b) for a in left for b in right)
+    return fnmatch.fnmatchcase(gated, _norm_rule(allow)) or fnmatch.fnmatchcase(
+        _norm_rule(allow), gated
+    )
+
+
 def check_claude_settings(
     out: Findings,
     rel: str,
@@ -473,11 +528,7 @@ def check_claude_settings(
             for rule in allow:
                 if isinstance(rule, str) and (
                     rule in {"*", "Bash", "Bash(*)", "Bash(**)"}
-                    or any(
-                        fnmatch.fnmatchcase(g, _norm_rule(rule))
-                        or fnmatch.fnmatchcase(_norm_rule(rule), g)
-                        for g in gated_raw
-                    )
+                    or any(_rules_overlap(rule, g) for g in gated_raw)
                 ):
                     out.add(
                         rel,

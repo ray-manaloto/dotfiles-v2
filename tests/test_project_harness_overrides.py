@@ -59,7 +59,7 @@ def test_clean_project_passes_and_empty_project_is_a_noop(tmp_path: Path) -> Non
         tmp_path,
         {
             ".claude/settings.json": {
-                "permissions": {"allow": ["Bash(ls *)"], "deny": ["Bash(rm -rf *)"]},
+                "permissions": {"allow": ["Bash(ls -l)"], "deny": ["Bash(rm -rf *)"]},
                 "enabledPlugins": {"skills@ray-manaloto-skills": True},
             },
             ".mcp.json": {"mcpServers": {"disabled-one": {"disabled": True}}},
@@ -272,6 +272,7 @@ def test_main_exit_codes_and_report_has_no_trace(tmp_path: Path) -> None:
 def test_global_doctor_check_and_hk_step_are_wired() -> None:
     config = tomllib.loads((ROOT / "unix/home/.config/mise/config.toml").read_text())
     check = config["doctor"]["checks"]["project-harness-overrides"]
+    assert 'mise -C "$HOME" which python' in check["run"]
     assert "project_harness_overrides.py" in check["run"]
     assert int(check["timeout"].rstrip("s")) >= 30
     pkl = (ROOT / "hk.pkl").read_text()
@@ -292,6 +293,12 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
     """End to end: the global config (not the project's mise.toml) supplies the check."""
     home = tmp_path / "home"
     home.mkdir()
+    managed_version = tomllib.loads(
+        (ROOT / "unix/home/.config/mise/config.toml").read_text()
+    )["tools"]["python"]
+    managed_bin = tmp_path / "data/installs/python" / managed_version / "bin"
+    managed_bin.mkdir(parents=True)
+    (managed_bin / "python").symlink_to(sys.executable)
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(home),
@@ -327,7 +334,7 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
     assert (
         verdict("bad", {".claude/settings.json": {"disableAllHooks": True}}) == "fail"
     )
-    assert verdict("good", {".claude/settings.json": {"model": "opus"}}) == "pass"
+    assert verdict("good", {".codex/config.toml": "[plugins]\n"}) == "pass"
     unlisted = {".mcp.json": {"mcpServers": {"brand-new": {}}}}
     assert verdict("owned", unlisted) == "fail"
     assert verdict("clone", unlisted, "https://github.com/someone-else/repo") == "pass"
@@ -352,11 +359,11 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
                     }
                 }
             },
-            ("secret", "mcpServers.x.url"),
+            ("secret", "mcpServers.<key>.url"),
         ),
         (
             {".mcp.json": {"mcpServers": {"x": {"env": {"PASSWORD": "hunt" + "er2"}}}}},
-            ("secret", "PASSWORD"),
+            ("secret", "env.<key>"),
         ),
         (
             {
@@ -445,6 +452,7 @@ def test_secret_key_rule_matches_credential_names_not_words_containing_them(
         "Bash(claude plugin *)",
         "Bash(claude  mcp add *)",
         "Bash(claude mcp add *)",
+        "Bash(gh api repos/* --verbose)",
     ],
 )
 def test_allow_rules_that_cover_a_gated_rule_fail(tmp_path: Path, rule: str) -> None:
@@ -496,16 +504,14 @@ def test_narrow_allow_under_a_gated_glob_fails(tmp_path: Path) -> None:
     assert _has(_run(root), "safety", "loosens")
 
 
-def test_ordinary_push_allow_and_env_substitution_are_not_findings(
+def test_read_only_allow_and_env_substitution_are_not_findings(
     tmp_path: Path,
 ) -> None:
     root = _project(
         tmp_path,
         {
             ".claude/settings.json": {
-                "permissions": {
-                    "allow": ["Bash(git push -u origin HEAD)", "Bash(ls *)"]
-                }
+                "permissions": {"allow": ["Bash(git status)", "Bash(ls -l)"]}
             },
             "opencode.json": {
                 "provider": {
@@ -606,6 +612,25 @@ def test_round6_names_paths_and_header_args_never_leak(tmp_path: Path) -> None:
     assert token not in joined
     assert key not in joined
     assert any("secret" in f and "args" in f for f in findings)
+
+
+def test_secret_diagnostic_withholds_opaque_key(tmp_path: Path) -> None:
+    opaque = "opaque-" + "identifier"
+    findings = _run(
+        _project(
+            tmp_path,
+            {".claude/settings.json": {opaque: {"password": "test" + "value"}}},
+        )
+    )
+    assert _has(findings, "secret", "<key>")
+    assert all(opaque not in finding for finding in findings)
+
+
+@pytest.mark.parametrize("source", ['{"n":1/* gap */2}', "{} /* unfinished"])
+def test_invalid_jsonc_is_reported(tmp_path: Path, source: str) -> None:
+    assert _has(
+        _run(_project(tmp_path, {"opencode.jsonc": source})), "parse", "opencode.jsonc"
+    )
 
 
 # ------------------------------------------------------------------ owner scope

@@ -515,7 +515,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/assets/reviewer-plugins.json",
         "unix/home/.config/mise/assets/claude/settings-common.json",
       )
-    check = "python3 -I -B unix/home/.config/mise/lib/project_harness_overrides.py --root ."
+    check =
+      #""$(mise -C "$HOME" which python)" -I -B unix/home/.config/mise/lib/project_harness_overrides.py --root ."#
   }
   ["private-paths"] = new Step {
     check = "mise run privacy:scan -- {{ files }}"
