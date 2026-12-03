@@ -239,7 +239,9 @@ exec {real_git} "$@"
     return env, log
 
 
-def _run(target: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run(
+    target: str, env: dict[str, str], cwd: Path = REPO_ROOT
+) -> subprocess.CompletedProcess[str]:
     if target == "mac":
         env = {
             **env,
@@ -249,7 +251,7 @@ def _run(target: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         }
     return subprocess.run(
         ["/bin/bash", str(CONTAINER_UP)],
-        cwd=REPO_ROOT,
+        cwd=cwd,
         env={**env, "usage_target": target},
         text=True,
         capture_output=True,
@@ -263,6 +265,85 @@ def _records(log: Path) -> list[tuple[str, str]]:
         daemon, command = line.split("\t", 1)
         records.append((daemon, command))
     return records
+
+
+@pytest.mark.parametrize(
+    ("target", "drift", "build"),
+    [
+        ("mac", "", True),
+        ("pc", "", False),
+        ("mac", "source", False),
+        ("mac", "mode", False),
+        ("mac", "volume", False),
+        ("mac", "extra", False),
+    ],
+)
+def test_desktop_inspect_mounts_before_build(tmp_path, target, drift, build):
+    env, log = _harness(tmp_path)
+    # Captured from desktop-linux inspect; only the private host home was replaced.
+    mounts = json.loads((REPO_ROOT / "tests/fixtures/desktop-mounts.json").read_text())
+    for mount in mounts:
+        if mount["Destination"] == "/workspace":
+            workspace = (
+                tmp_path / "dev/containers/dotfiles-v2"
+                if target == "mac"
+                else Path("/tmp/pc-home/dev/containers/dotfiles-v2")
+            )
+            mount["Source"] = "/host_mnt" + str(workspace)
+            if drift == "source":
+                mount["Source"] += "-other"
+        if mount["Destination"] == "/run/agent-secrets":
+            mount["Source"] = "/host_mnt" + env["KEYS"]
+            mount["RW"] = drift == "mode"
+        if drift == "volume" and mount["Type"] == "volume":
+            mount["Name"] += "-other"
+    if drift == "extra":
+        mounts.append(mounts[0])
+    env.update(SIMULATE_EXISTING="true", FIXTURE_MOUNTS=json.dumps(mounts))
+    proc = _run(target, env)
+    commands = [command for _, command in _records(log)]
+    assert any("buildx build" in c for c in commands) is build
+    if not build:
+        assert proc.returncode and "unexpected persistent mounts" in proc.stderr
+        assert not any("rm -f" in c for c in commands)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) -> None:
+    env, log = _harness(tmp_path)
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", *args], cwd=repo, env=env, text=True
+        ).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    for path in (
+        "docker/ubuntu/guest-ports.jq",
+        "docker/ubuntu/guest-ports.json",
+        "tasks/lib/guest-run-flags.sh",
+        "tasks/lib/pc-docker.sh",
+        "tasks/lib/project-lock.sh",
+    ):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_bytes((REPO_ROOT / path).read_bytes())
+        git("add", path)
+    git("commit", "-qm", "selected")
+    env["DOTFILES_LOCKSTEP_EXPECTED_SHA"] = git("rev-parse", "HEAD")
+    git("remote", "add", "origin", str(repo))
+    if moved:
+        git("commit", "-qm", "next", "--allow-empty")
+    env["usage_allow_drift"] = "false"
+    log.touch()
+    result = _run("mac", env, repo)
+    assert ("checkout moved after lockstep selected" in result.stderr) is moved
+    assert any("buildx build" in cmd for _, cmd in _records(log)) is not moved
+    if moved:
+        assert result.returncode != 0
 
 
 def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(

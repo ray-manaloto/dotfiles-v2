@@ -12,6 +12,9 @@ Use `curl` against `https://api.exa.ai/search` and `https://api.exa.ai/contents`
 
 ## Authentication & Transport
 
+When Exa supplements a degraded last30days run, also run `last30days-browser-fallback`
+in the owner's Chrome profile and record the visits in Stage 1.
+
 - **macOS host (`fnox` Arch B strict research profile):**
   `fnox` automatically injects `EXA_API_KEY` into `x-api-key` when `fnox-placeholder-exa-mcp` is sent to `api.exa.ai`. Never print or run `fnox get`/`exec`/`export`.
 

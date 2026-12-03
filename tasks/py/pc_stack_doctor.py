@@ -78,7 +78,6 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:ufw",
     "service:gha-slot@glaze",
     "service:gha-slot@cpp-utilities",
-    "service:gha-slot@dotfiles",
     "service:gha-slot@hft-challenges-prototype",
     "service:gha-slot@knowledge-base-v2",
     "service:gha-slot@toolchains",

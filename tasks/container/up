@@ -488,19 +488,24 @@ ensure_project_volumes() {
 	done
 }
 
-needs_recreate() {
-	local want_image="$1" keys="$2" hostname="$3" cuda="$4" is_pc="$5"
-	shift 5
-	local image config runtime matches mounts
+require_persistent_mounts() {
+	local keys="$1" workspace="$2" desktop="$3" mounts
+	shift 3
 	[[ ${guest_id} != none ]] || return 0
-	image="$("$@" container inspect --format '{{.Image}}' "${guest_id}")" || exit 1
 	mounts="$("$@" container inspect --format '{{json .Mounts}}' "${guest_id}" |
-		jq -r --arg name "${name}" --arg keys "${keys}" --arg workspace "${remote_dir:-${local_dir:-}}" \
+		jq -r --arg name "${name}" --arg keys "${keys}" --arg workspace "${workspace}" --argjson desktop "${desktop}" \
 			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" -f "${root}/docker/ubuntu/persistent-mounts.jq")" || exit 1
 	if [[ ${mounts} != true ]]; then
 		echo "container:up: unexpected persistent mounts on ${guest_id}; preserve its data and migrate it before replacement" >&2
 		exit 1
 	fi
+}
+
+needs_recreate() {
+	local want_image="$1" hostname="$2" cuda="$3" is_pc="$4" image config runtime matches
+	shift 4
+	[[ ${guest_id} != none ]] || return 0
+	image="$("$@" container inspect --format '{{.Image}}' "${guest_id}")" || exit 1
 	[[ ${image} == "${want_image}" ]] || return 0
 	runtime="$("$@" container inspect --format '{{json .HostConfig}}' "${guest_id}" |
 		jq -L "${root}/docker/ubuntu" -r --argjson cuda "${cuda}" --argjson is_pc "${is_pc}" \
@@ -710,6 +715,16 @@ up_pc() {
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 	remote_dir="${remote_home}/dev/containers/${name}"
 
+	keys="$(ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:register '${name}' '${slug_repo}'")" || {
+		echo "agents:register failed on ${host} for ${name}" >&2
+		exit 1
+	}
+	if ! ssh -o BatchMode=yes "${host}" "test -s '${keys}/claude-oauth-token'"; then
+		echo "missing non-empty claude-oauth-token on ${host} at ${keys}" >&2
+		exit 1
+	fi
+	require_persistent_mounts "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
+
 	mkdir -p "${inventory_state_dir}"
 	# A project guest keeps its own build record so env:inventory still describes the dotfiles-v2 build.
 	meta_file="${inventory_state_dir}/buildx-pc.metadata.json"
@@ -735,16 +750,7 @@ up_pc() {
 		project_args+=(-v "${remote_dir}:/workspace")
 	fi
 
-	keys="$(ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:register '${name}' '${slug_repo}'")" || {
-		echo "agents:register failed on ${host} for ${name}" >&2
-		exit 1
-	}
-	if ! ssh -o BatchMode=yes "${host}" "test -s '${keys}/claude-oauth-token'"; then
-		echo "missing non-empty claude-oauth-token on ${host} at ${keys}" >&2
-		exit 1
-	fi
-
-	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
+	if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" pc "${pc_docker[@]}" || return 1
 		if [[ -n ${project_repo} ]]; then
@@ -785,7 +791,8 @@ up_pc() {
 			for v in "${project_volumes[@]}"; do
 				require_project_volume "${name}-${v}" "${pc_docker[@]}" || return 1
 			done
-			if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
+			require_persistent_mounts "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
+			if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
 				echo "container:up: candidate configuration mismatch" >&2
 				return 1
 			fi
@@ -837,6 +844,16 @@ up_pc() {
 	fi
 }
 
+# The ref and checkout can advance together while a lockstep run waits for its slot.
+require_lockstep_checkout() {
+	local expected="${DOTFILES_LOCKSTEP_EXPECTED_SHA:-}"
+	[[ -n ${expected} ]] || return 0
+	if [[ $(git -C "${root}" rev-parse HEAD) != "${expected}" || ${workspace_sha} != "${expected}" ]]; then
+		echo "container:up: checkout moved after lockstep selected ${expected}; refusing Mac deployment" >&2
+		return 1
+	fi
+}
+
 up_mac() {
 	local guest_id local_dir keys want_image ts_hostname="${name}-mac" meta_file iid_tmp existing_snapshot
 	local -a guest_flags=()
@@ -845,6 +862,7 @@ up_mac() {
 		echo "mac Docker Desktop target must run on macOS" >&2
 		exit 1
 	fi
+	require_lockstep_checkout || return 1
 
 	keys="$(cd && MISE_YES=1 mise run -q agents:register "${name}" "${slug_repo}")" || {
 		echo "agents:register failed for ${name}" >&2
@@ -858,6 +876,7 @@ up_mac() {
 	local_dir="${HOME}/dev/containers/${name}"
 	existing_snapshot="$(snapshot_container env -u DOCKER_HOST docker --context desktop-linux)" || return 1
 	guest_id="${existing_snapshot%%|*}"
+	require_persistent_mounts "${keys}" "${local_dir}" true env -u DOCKER_HOST docker --context desktop-linux || return 1
 	mkdir -p "${HOME}/dev/containers"
 	if [[ -d "${local_dir}/.git" ]]; then
 		git -C "${local_dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}"
@@ -872,20 +891,30 @@ up_mac() {
 
 	mkdir -p "${inventory_state_dir}"
 	meta_file="${inventory_state_dir}/buildx-mac.metadata.json"
+	require_lockstep_checkout || return 1
 	meta_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.metadata.XXXXXX")"
-	iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.iid.XXXXXX")"
-	if ! DOCKER_BUILDKIT=1 env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}"; then
-		rm -f "${iid_tmp}"
-		exit 1
+	want_image=""
+	if [[ -n ${DOTFILES_LOCKSTEP_BUILD_METADATA:-} && ${ref} == main && ${tag} == dotfiles-v2:dev && ${usage_allow_drift:-false} == false ]]; then
+		want_image="$(python3 -I -B "${root}/tasks/py/lockstep_sync.py" retry-image --root "${root}" --metadata "${meta_tmp}")" || return 1
 	fi
-	want_image="$(read_build_image_id "${iid_tmp}")" || {
+	if [[ -z ${want_image} ]]; then
+		iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.iid.XXXXXX")"
+		if ! DOCKER_BUILDKIT=1 env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}"; then
+			rm -f "${iid_tmp}"
+			exit 1
+		fi
+		want_image="$(read_build_image_id "${iid_tmp}")" || {
+			rm -f "${iid_tmp}"
+			exit 1
+		}
 		rm -f "${iid_tmp}"
-		exit 1
-	}
+	fi
 	chmod 0644 "${meta_tmp}"
-	rm -f "${iid_tmp}"
+	if [[ -n ${DOTFILES_LOCKSTEP_BUILD_METADATA:-} ]]; then
+		cp "${meta_tmp}" "${DOTFILES_LOCKSTEP_BUILD_METADATA}" || return 1
+	fi
 
-	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" false false env -u DOCKER_HOST docker --context desktop-linux; then
+	if needs_recreate "${want_image}" "${ts_hostname}" false false env -u DOCKER_HOST docker --context desktop-linux; then
 		preflight_image "${want_image}" false mac env -u DOCKER_HOST docker --context desktop-linux || return 1
 		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 		guest_id="$(env -u DOCKER_HOST docker --context desktop-linux run -d \

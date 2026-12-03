@@ -5267,7 +5267,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
 
 
 _MCP_POLICY_PATH = "unix/home/.config/mise/assets/mcp-policy.json"
-_MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "opencode", "zcode"}
+_MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "hermes", "opencode", "zcode"}
 
 
 def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:

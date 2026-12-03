@@ -534,6 +534,25 @@ def run_targets_pr(run: dict, pr: int) -> bool:
     return not prs or any(p.get("number") == pr for p in prs)
 
 
+def partial_review(body: str) -> bool:
+    if "**Not reviewed:" in body:
+        return True
+    if "Skipped files (" not in body:
+        return False
+    sections = re.findall(
+        r"^### Skipped files \(([0-9]+)\)\n\n<pre>\n([^<]*)</pre>$", body, re.M
+    )
+    if len(sections) != 1 or body.count("Skipped files (") != 1:
+        return True
+    count, entries = sections[0]
+    rows = entries.splitlines()
+    return (
+        str(len(rows)) != count
+        or not rows
+        or any(not row.endswith(" (generated-or-lockfile)") for row in rows)
+    )
+
+
 def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     """Classify the OpenAI review of the exact --sha.
 
@@ -613,7 +632,7 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
                 "kind": "untriaged",
                 "detail": "the advisory comment is truncated; findings.json holds more",
             }
-        if "**Not reviewed:" in body or "Skipped files (" in body:
+        if partial_review(body):
             return {
                 "kind": "untriaged",
                 "detail": "the review skipped some changed files (partial review)",

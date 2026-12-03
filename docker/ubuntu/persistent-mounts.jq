@@ -17,5 +17,8 @@ def bind($src; $dst; $rw): ["bind", $src, $dst, $rw];
 # per target. Any other bind under /sys is still unexpected.
 | map(select(.Type != "bind" or .Source != .Destination
     or (.Destination | IN("/sys/fs/bpf", "/sys/kernel/btf", "/sys/kernel/debug", "/sys/kernel/tracing") | not)))
-| map([.Type, (if .Type == "volume" then .Name else .Source end), .Destination, .RW])
+| map([.Type, (if .Type == "volume" then .Name
+               elif .Type == "bind" and $ARGS.named.desktop == true and (.Source | startswith("/host_mnt/"))
+               then (.Source | ltrimstr("/host_mnt"))
+               else .Source end), .Destination, .RW])
 | sort == ($expected | sort)

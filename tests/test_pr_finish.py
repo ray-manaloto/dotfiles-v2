@@ -985,14 +985,35 @@ def test_script_no_longer_names_the_system_python():
     assert "DEFAULT_REPO" not in SCRIPT.read_text()
 
 
-def test_openai_partial_review_is_untriaged(tmp_path):
+@pytest.mark.parametrize(
+    ("section", "clean"),
+    [
+        ("**Not reviewed: 2 changed file(s) were skipped**", False),
+        (
+            "### Skipped files (1)\n\n<pre>\nuv.lock (generated-or-lockfile)\n</pre>",
+            True,
+        ),
+        (
+            "### Skipped files (2)\n\n<pre>\nuv.lock (generated-or-lockfile)\nsource.py (missing-patch)\n</pre>",
+            False,
+        ),
+        (
+            "### Skipped files (2)\n\n<pre>\nuv.lock (generated-or-lockfile)\n</pre>",
+            False,
+        ),
+    ],
+)
+def test_openai_partial_review_is_untriaged(tmp_path, section, clean):
     f = make_fx(tmp_path)
     f.put(
         "issues.json",
-        [advisory(f.sha, [], "\n**Not reviewed: 2 changed file(s) were skipped**")],
+        [advisory(f.sha, [], "\n" + section)],
     )
     r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "partial review" in r.stderr and not merged(f)
+    if clean:
+        assert r.returncode == 0 and merged(f), r.stderr
+    else:
+        assert r.returncode == 1 and "partial review" in r.stderr and not merged(f)
 
 
 def test_openai_ready_artifact_without_shown_findings_is_untriaged(tmp_path):

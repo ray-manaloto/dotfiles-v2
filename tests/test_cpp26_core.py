@@ -298,6 +298,7 @@ case "$1 $2" in
       *'{{.Id}}'*) printf 'abc123\\n' ;;
       *io.dotfiles-v2.cuda*) [ "$SELECTED_CONTAINER" = empty ] || printf '%s\\n' "$SELECTED_CONTAINER" ;;
       *State.Running*) printf 'true\\n' ;;
+      *'{{json .Mounts}}'*) printf '%s\\n' "$FIXTURE_MOUNTS" ;;
     esac ;;
   'buildx build') exit 1 ;;
   *) exit 2 ;;
@@ -309,6 +310,12 @@ esac
     docker.chmod(0o755)
     ssh.chmod(0o755)
     log = tmp_path / "docker.log"
+    mounts = json.loads((REPO_ROOT / "tests/fixtures/desktop-mounts.json").read_text())
+    for mount in mounts:
+        if mount["Destination"] == "/workspace":
+            mount["Source"] = "/tmp/dev/dev/containers/dotfiles-v2"
+        elif mount["Destination"] == "/run/agent-secrets":
+            mount["Source"] = "/tmp/dev"
     result = subprocess.run(
         ["/bin/bash", str(CONTAINER_UP)],
         cwd=REPO_ROOT,
@@ -317,6 +324,7 @@ esac
             "HOME": str(tmp_path),
             "XDG_STATE_HOME": str(tmp_path),
             "DOCKER_LOG": str(log),
+            "FIXTURE_MOUNTS": json.dumps(mounts),
             "SELECTED_CONTAINER": existing,
             "usage_allow_drift": "true",
             **flags,
