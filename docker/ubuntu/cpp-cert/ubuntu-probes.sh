@@ -822,9 +822,10 @@ if want R2 && [[ ${CERT_TARGET:-} == mac ]]; then
 elif want R2 && [[ -z ${PMU// /} ]]; then
 	res R2 FAIL "no hardware PMU cpu-cycles event (${PMU_ALL% }) ${HK}"
 elif want R2; then
-	o="$(perf stat -x, -e cycles,instructions,cache-misses,branch-misses -- "${PROBE}/rp" 2>&1 >/dev/null || true)"
+	perf_rc=0
+	o="$(perf stat -x, -e cycles,instructions,cache-misses,branch-misses -- "${PROBE}/rp" 2>&1 >/dev/null)" || perf_rc=$?
 	n="$(grep -cE '^[0-9]+,' <<<"${o}" || true)"
-	[[ ${n} == "4" ]] &&
+	[[ ${perf_rc} == 0 && ${n} == "4" ]] &&
 		res R2 PASS "4 PMU counters counted (CAP_PERFMON) ${HK}" ||
 		res R2 FAIL "${n} of 4 counters: $(head -1 <<<"${o}") ${HK}"
 fi
@@ -887,6 +888,8 @@ fi
 if want R9; then
 	if [[ ${CERT_TARGET:-} == mac ]]; then
 		res R9 N/A "unsupported-on-target: eBPF on Docker Desktop"
+	elif [[ ! -r /sys/kernel/btf/vmlinux ]]; then
+		res R9 FAIL "kernel BTF unavailable at /sys/kernel/btf/vmlinux"
 	elif o="$(timeout 30 bpftrace -q -e 'BEGIN { printf("cert-bpf-ok\n"); exit(); }' 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
 		res R9 PASS "bpftrace BEGIN probe executed"
 	else
