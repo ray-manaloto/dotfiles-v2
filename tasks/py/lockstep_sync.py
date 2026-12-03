@@ -602,6 +602,8 @@ def cmd_target(args: argparse.Namespace) -> int:
             argv = plan["up"]
             if engine:
                 argv = ["env", "BUILDX_GIT_CHECK_DIRTY=1", *argv]
+            if args.name == "ctr-mac" and args.sha:
+                argv.insert(1, f"DOTFILES_LOCKSTEP_EXPECTED_SHA={args.sha}")
             attempt_meta = run_dir / "mac-build.metadata.json"
             if clean_main and args.name == "ctr-mac":
                 argv = [

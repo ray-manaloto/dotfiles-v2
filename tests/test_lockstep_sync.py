@@ -683,6 +683,10 @@ def test_the_sync_runs_under_gate_slot_with_argv_elements(lk: Env) -> None:
         "--",
     ]  # task args reach gate:slot as separate elements
     assert argv[-6:-1] == ["container:up", "--target", "mac", "--ref", "main"]
+    assert (
+        f"DOTFILES_LOCKSTEP_EXPECTED_SHA={git(lk.root, 'rev-parse', 'origin/main')}"
+        in argv
+    )
     assert sum("run gate:slot" in call for call in lk.calls()) == 1
 
 

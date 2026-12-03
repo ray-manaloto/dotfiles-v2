@@ -836,12 +836,23 @@ up_pc() {
 	fi
 }
 
+# The ref and checkout can advance together while a lockstep run waits for its slot.
+require_lockstep_checkout() {
+	local expected="${DOTFILES_LOCKSTEP_EXPECTED_SHA:-}"
+	[[ -n ${expected} ]] || return 0
+	if [[ $(git -C "${root}" rev-parse HEAD) != "${expected}" || ${workspace_sha} != "${expected}" ]]; then
+		echo "container:up: checkout moved after lockstep selected ${expected}; refusing Mac deployment" >&2
+		return 1
+	fi
+}
+
 up_mac() {
 	local guest_id local_dir keys want_image ts_hostname="${name}-mac" meta_file iid_tmp existing_snapshot
 	if [[ "$(uname -s)" != "Darwin" ]]; then
 		echo "mac Docker Desktop target must run on macOS" >&2
 		exit 1
 	fi
+	require_lockstep_checkout || return 1
 
 	keys="$(cd && MISE_YES=1 mise run -q agents:register "${name}" "${slug_repo}")" || {
 		echo "agents:register failed for ${name}" >&2
@@ -870,6 +881,7 @@ up_mac() {
 
 	mkdir -p "${inventory_state_dir}"
 	meta_file="${inventory_state_dir}/buildx-mac.metadata.json"
+	require_lockstep_checkout || return 1
 	meta_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.metadata.XXXXXX")"
 	want_image=""
 	if [[ -n ${DOTFILES_LOCKSTEP_BUILD_METADATA:-} && ${ref} == main && ${tag} == dotfiles-v2:dev && ${usage_allow_drift:-false} == false ]]; then
