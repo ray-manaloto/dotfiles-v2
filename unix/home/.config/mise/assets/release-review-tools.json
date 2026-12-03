@@ -76,7 +76,7 @@
         "pattern": "^\"github:ray-manaloto/shipkit\" = \\{ version = \"([^\"]+)\""
       },
       "keywords": ["pr land", "pr ship", "worktree", "receipt", "shipkit"],
-      "grep_paths": ["mise.toml", "tasks", "docs/pr-shipping-protocol.md"]
+      "grep_paths": ["mise.toml", "tasks", "docs/pr-shipping-protocol.md", "docs/shipping"]
     },
     {
       "id": "claude-code",

@@ -647,7 +647,7 @@ hint = "Inspect docker/pc-hub/{compose.yaml,Caddyfile,searxng/settings.yml} and 
 description = "Managed and live Claude settings never disable feature-flag fetching, /ship or /steward, and keep claude.ai connectors off (env, skillOverrides, disableBundledSkills, disableClaudeAiConnectors, shell env, active checkout venv)"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-ship-env"
-hint = "Remove the flagged env var / override; keep disableClaudeAiConnectors=true unless a connector is really needed; scope telemetry opt-outs to a single command. See docs/pr-shipping-protocol.md. Details: `mise run doctor:explain claude-ship-env`."
+hint = "Remove the flagged env var / override; keep disableClaudeAiConnectors=true unless a connector is really needed; scope telemetry opt-outs to a single command. See docs/shipping/review-and-receipts.md (Preconditions kept by guards). Details: `mise run doctor:explain claude-ship-env`."
 
 [doctor.checks.claude-model-routing]
 description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Sonnet (env CLAUDE_CODE_SUBAGENT_MODEL)"
@@ -665,7 +665,7 @@ hint = "Stop the Mac board (`pitchfork stop vercel-board`, `tailscale serve --ht
 description = "The shipping protocol is enforced: hk pre-push review-receipts gate (pr:ship-only wt/* pushes with an independent review report and Stage 2 receipt), pr:ship marks its push, and the dcg custom.ship_protocol pack is present and linked"
 run = "python3 -I -B tasks/py/doctor_checks.py ship-protocol"
 timeout = "30s"
-hint = "See docs/pr-shipping-protocol.md (Enforcement). Restore the hk.pkl review-receipts step, the DOTFILES_PR_SHIP marker in tasks/pr/ship, or the dcg pack, then `mise dot apply`. Details: `mise run doctor:explain ship-protocol`."
+hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.pkl review-receipts step, the DOTFILES_PR_SHIP marker in tasks/pr/ship, or the dcg pack, then `mise dot apply`. Details: `mise run doctor:explain ship-protocol`."
 
 [doctor.checks.codex-daemon-guest]
 description = "Warn-only, always passes (env:doctor shows it as a WARN row per guest): no `codex app-server` daemon in a container or the VM, since it re-syncs plugins and can silently invalidate Codex /hooks trust"

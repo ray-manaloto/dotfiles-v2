@@ -1,0 +1,55 @@
+# Lock-step sync
+
+Decision D20: every merged change reaches every target (the Mac host, `pc`, the `mac` and `pc` containers and the `vm`) and
+is verified, with no manual step. `pr:land` triggers it as its last step (`tasks/py/lockstep_sync.py trigger`); it never
+blocks and never fails the land. `mise run sync:all` runs the same sync by hand and is idempotent.
+
+- **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
+  `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
+  `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
+  (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
+  Container sync also checks the live debugger seccomp profile and capabilities. Drift triggers one guarded
+  `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
+  for a container with active work before landing a policy change that requires recreation.
+  Exit is fail-closed: a target that left no result counts as failed.
+- **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
+  `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
+  syncs (the running one plus one against the latest `main`). When the checkout has `gate:slot`, only
+  the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
+  if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
+  and retries setup with the same immutable image while its inputs still match.
+- **Main CI gate:** only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
+  `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
+  the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.
+  `DOTFILES_LOCKSTEP_REQUIRE_CI=0` bypasses the gate and the receipt records `ci_gate: bypassed`. The runner passes the
+  verified sha as `run --sha`; `run` exits 76 without syncing when `origin/main` has moved since.
+- **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`): `last.json`, `last-success.json`
+  (a full `ok` sync of all five targets on `main` only), `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`)
+  and per-run logs. `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
+  each: the leaf checks out exactly that commit (it must be an ancestor of `origin/<ref>`, else the leaf fails closed; a checkout already past it, e.g. after `*:up`, stays put), even
+  when `origin` has moved on; without `--sha` they track the branch tip as before. Status `synced-unverified` is the
+  defensive path: the main checkout the `mac` target syncs from is not at the verified sha (`synced_sha` names it; receipt
+  note only). A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
+  `mise run sync:all --status`.
+- **Pause switch:** `mise run sync:hold --on [--targets pc,ctr-pc] [--reason ...]` (default `pc` and `ctr-pc`, which drives
+  docker on the `pc` host) holds those targets while the rest proceeds; the receipt is `partial` and `HELD` is reported.
+  `--off` clears it. A bare `touch <state>/hold` or `DOTFILES_LOCKSTEP_HOLD=1` does the same.
+- **Doctor:** the warn-only `lockstep-sync` check warns when the last all-target sync is more than
+  `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main`, when a target
+  failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
+  stays silent on a host that never ran `sync:all`.
+- **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every
+  5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
+  when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,
+  unless that sha is already the last all-target success, calls `sync:all --trigger` (coalesced, CI-gated). The
+  `sync-watch-fallback` cron (every 2 hours) also retriggers when the last success still differs from `main`, which retries a failed
+  run. `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
+  resources, so it cannot see a push to `main`; a GitHub webhook needs a public ingress and a secret (owner step, not done).
+  Subscribe without touching the producer: `tail -F ~/.local/state/dotfiles-v2/events/events.jsonl`, or drop an executable in
+  `~/.config/dotfiles-v2/hooks/dev.dotfiles-v2.main.changed.d/` (or `all.d/`); it gets the event JSON on stdin, a 30 s limit, and
+  a failing hook never blocks the sync (`tasks/py/event_source.py`; the harness release watcher reuses `emit()`).
+
+## Known limits (follow-up)
+
+Remote target HEADs are not probed (the pinned leaf is trusted, `synced_sha` is run-level); a manual
+`sync:all` pins nothing and takes neither the runner lock nor a gate slot.
