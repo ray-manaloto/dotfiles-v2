@@ -8,6 +8,8 @@ on:
     branches:
       - main
       - wt/**
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -324,7 +326,8 @@ jobs:
           push: false
           tags: dotfiles-v2:ci
           cache-from: type=gha,scope=${{ matrix.scope }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
+          # PR-ref exports compete with main's indexes for the repository cache quota.
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}
 
       - name: Stop sampling
         cancel: sampler

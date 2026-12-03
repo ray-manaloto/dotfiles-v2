@@ -18,7 +18,8 @@ listed at the end of this page.
 
 - **pc** applies services only through `mise run pc:apply-system --apply` (`pc:sync` runs just `dotfiles,tools,task`, and `pc:up` only installs mise then runs `pc:sync`). **The VM** applies them as part of its full bootstrap, `vm:up`.
 - **Mac host:** nothing there runs a full bootstrap, so run `mise run host:services`. It applies
-  `[bootstrap.services]` and the launchd agents, then prints their status.
+  `[bootstrap.services]` and the launchd agents, then prints their status. It previews `[bootstrap.files]` and
+  `[bootstrap.packages]`; `--apply-files` applies them too.
 - **Drift check:** `mise run host:services --check` changes nothing and exits 1 when a declared
   service is missing or differs from its declaration.
 - **Idempotent:** a second apply of an unchanged declaration restarts nothing. Checked live on
@@ -79,6 +80,12 @@ Two details matter:
 | `com.google.antigravity-cli-daemon` on the Mac | `agy remote-control start` creates it; `host:agy-rc-guard` heals it. |
 | The lock-step sync runner (`sync:all --trigger`, started by `pr:land`) | A transient child of one land, not a service or timer: it holds a kernel `flock` for its life, exits when nothing is dirty, and a missed run is re-triggered by the next land. Nothing is written to launchd, systemd or crontab. State and hold switch: `~/.local/state/dotfiles-v2/lockstep/` (`mise run sync:hold`). |
 | Claude session crons and cloud scheduled tasks | They run a model, so they live in Claude, not on a host. |
+
+## monit disk watch (Mac host)
+
+`dev.mise.monit` is declared in `config.macos.toml` with its 0600 monitrc (`[bootstrap.files]`) and `brew:monit`
+(`[bootstrap.packages]`); `host:services --apply-files` applies all three on the Mac host. In the Tart VM the agent exits 0. See
+`docs/disk-watch.md`.
 
 ## beszel-agent (Mac host and VM)
 
