@@ -3156,7 +3156,7 @@ def test_qualify_workflow_is_separate_pinned_and_runs_the_boot_fixture() -> None
     assert uses, "the workflow must use actions"
     assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses), uses
     assert "tests/fixtures/otel/lgtm_boot.py" in workflow
-    assert "runs-on: ubuntu-24.04" in workflow  # GitHub-hosted, native amd64
+    assert "runs-on: ubuntu-26.04" in workflow  # GitHub-hosted, native amd64
     parsed = yaml.safe_load(workflow)
     assert parsed["permissions"] == {}  # the top level denies everything
     assert [job.get("permissions") for job in parsed["jobs"].values()] == [
