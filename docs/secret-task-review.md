@@ -18,6 +18,10 @@ Reviewed on 2026-12-03 against Doppler CLI 3.77.1, fnox 1.51.0, mise 2026.12.2 a
 | Inject and redact task secrets | mise integrates with fnox for task execution. Its set command writes mise configuration and supports stdin and optional age encryption. Redaction controls display. [mise secrets], [mise set] | Use mise for dispatch and injection. Retain Doppler as the write destination. |
 | Block agent use of the owner's login | hk runs repository hooks. It cannot mediate a shell command before the agent runs it. [hk hooks] | Keep the dcg command guard and the managed agent rule. |
 
+fnox merged opt-in `read_only` protection on December 3, after the latest release, v1.51.0. `fnox set` checks the local configuration for a protected entry. The secret task writes through Doppler, where create and replace depend on remote key existence and replace also depends on the current raw value. The fnox flag checks neither remote condition. [fnox read_only change], [fnox release]
+
+[fnox read_only change]: https://github.com/jdx/fnox/pull/1310
+[fnox release]: https://github.com/jdx/fnox/releases/tag/v1.51.0
 [Doppler set source]: https://github.com/DopplerHQ/cli/blob/3.77.1/pkg/cmd/secrets.go
 [Doppler names printer]: https://github.com/DopplerHQ/cli/blob/3.77.1/pkg/printer/enclave.go
 [Doppler references]: https://docs.doppler.com/docs/secrets
