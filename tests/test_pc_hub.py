@@ -691,12 +691,17 @@ def test_hub_up_script_invariants() -> None:
     )
     assert up_text.index("# mise-floor-guard:end") < up_text.index('cbm_ver="')
     assert 'cbm_ver="' + CODEBASE_MEMORY_MCP_VERSION + '"' in up_text
+    config = REPO_ROOT / "unix/home/.config/mise/config.toml"
+    board_version = tomllib.loads(config.read_text())["tools"]["npm:@vercel/board"][
+        "version"
+    ]
+    assert f"""grep -Fq '"version": "{board_version}"' "${{board_pkg}}" """ in up_text
     assert (
-        'npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.57.0"'
-        in up_text
+        'npm install --no-audit --no-fund --prefix "${board_prefix}" '
+        f'"@vercel/board@{board_version}"' in up_text
     )
     assert 'ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"' in up_text
-    assert 'mise -C "${REMOTE_HOME}" where "npm:@vercel/board@0.57.0"' not in up_text
+    assert 'mise -C "${REMOTE_HOME}" where "npm:@vercel/board@' not in up_text
     assert (
         'if [[ -x "$HOME/.local/bin/agentsview" ]]; then printf "%s/.local/bin/agentsview" "$HOME";'
         in up_text

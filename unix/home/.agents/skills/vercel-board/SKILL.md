@@ -8,7 +8,7 @@ description: >-
 
 # Collaborating via `@vercel/board` (`vb`)
 
-`dotfiles-v2` hosts its only `@vercel/board` (`0.57.0`) on `pc`, as the
+`dotfiles-v2` pins its only `@vercel/board` server to `0.58.1` on `pc`, as the
 `dev.mise.vercel-board` user unit behind Caddy on pc's tailnet name
 (`https://<pc-tailnet-host>/api/board`). No board runs on the Mac host, `mac`, or `vm`;
 `vb` / `board` are installed globally there and talk to pc.
