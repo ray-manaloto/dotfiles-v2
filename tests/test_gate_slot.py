@@ -35,6 +35,7 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         if not k.startswith(("usage_", "DOTFILES_GATE", "PLAN_ID"))
     }
     env.update(
+        PLAN_ID="test-plan",
         DOTFILES_GATE_SLOTS_DIR=str(slots),
         DOTFILES_GATE_LOAD=str(load),
         DOTFILES_GATE_POLL="0.1",
@@ -152,16 +153,17 @@ def test_hardware_worker_budget(
     slots = tmp_path / "slots"
     env = {"DOTFILES_GATE_NCPU": cores, "PYTEST_XDIST_AUTO_NUM_WORKERS": "100"}
     ran = gate(slots, 130, "--", "printenv", "PYTEST_XDIST_AUTO_NUM_WORKERS", **env)
-    assert ran.returncode == 0 and ran.stdout.strip() == str(workers)
+    expected = min(6, int(cores)) if sys.platform == "darwin" else workers
+    assert ran.returncode == 0 and ran.stdout.strip() == str(expected)
     assert gate(slots, 130, "--status", **env).stdout.count(": free") == available_lanes
 
 
 @pytest.mark.parametrize(
     ("gated", "ncpus", "inherited", "expected"),
     [
-        (False, "", None, "4"),
-        (True, "12", None, "4"),
-        (True, "8", None, "2"),
+        (False, "", None, "6"),
+        (True, "12", None, "6" if sys.platform == "darwin" else "4"),
+        (True, "8", None, "6" if sys.platform == "darwin" else "2"),
         (True, "12", "2", "2"),
     ],
 )
@@ -244,6 +246,10 @@ def test_ship_release_capability_is_minted_only_for_direct_ship_task(
         slots, 5, "--", str(mise), "run", "pr:ship", "--title", "review", **env
     )
     assert direct.returncode == 0 and direct.stdout.strip() == "1"
+    with_directory = gate(
+        slots, 5, "--", str(mise), "-C", str(tmp_path), "run", "pr:ship", **env
+    )
+    assert with_directory.returncode == 0 and with_directory.stdout.strip() == "1"
 
     multi = gate(
         slots,
@@ -401,7 +407,16 @@ def test_cpu_sample_waits_for_kernel_tick_refresh(
 def grant_args(
     reason: str = "lead grant: clang build holds the load",
 ) -> tuple[str, ...]:
-    return ("--grant", reason)
+    return (
+        "--grant",
+        reason,
+        "--label",
+        "test-plan",
+        "--max-uses",
+        "1",
+        "--ttl",
+        "900",
+    )
 
 
 def test_grant_keeps_lane_and_memory_limits_and_preserves_its_audit_log(
@@ -412,14 +427,20 @@ def test_grant_keeps_lane_and_memory_limits_and_preserves_its_audit_log(
     pressure = {"DOTFILES_GATE_PSI_CPU": "99"}
     assert gate(slots, 5, *args, **pressure).returncode == 75
     res = gate(slots, 5, *grant_args())
-    assert res.returncode == 0 and "4h" in res.stdout
+    assert res.returncode == 0 and "15m" in res.stdout
     ledger = slots / "bypass-grants.jsonl"
     rec = json.loads(ledger.read_text())
-    assert 3.9 * 3600 < rec["expires_epoch"] - time.time() <= 4 * 3600
+    assert 895 < rec["expires_epoch"] - time.time() <= 900
+    assert gate(slots, 5, "--label", "other", *args, **pressure).returncode == 75
     res = gate(slots, 5, *args, **pressure)
     assert res.returncode == 0 and "s1" in res.stderr
-    assert "reason=lead grant" in (slots / "bypass.log").read_text()
-    assert "BYPASS GRANT" in gate(slots, 5, "--status").stdout
+    use = json.loads(ledger.read_text().splitlines()[-1])
+    assert use["reason"] == rec["reason"] and use["grant_expires"] == rec["expires_at"]
+    assert (use["label"], use["lane"], use["cmd"]) == ("test-plan", "s1", "true")
+    assert use["consumed_at"] and use["pid"] > 0
+    assert "BYPASS GRANT" not in gate(slots, 5, "--status").stdout
+    assert gate(slots, 5, *args, **pressure).returncode == 75
+    assert gate(slots, 5, *grant_args()).returncode == 0
     for mem in ({"DOTFILES_GATE_PSI_MEM": "30"}, {"DOTFILES_GATE_MEMPRESSURE": "4"}):
         assert gate(slots, 5, *args, **pressure, **mem).returncode == 75
     fds = [hold_lane(slots, lane) for lane in ("s1", "s2", "s3")]
@@ -429,11 +450,49 @@ def test_grant_keeps_lane_and_memory_limits_and_preserves_its_audit_log(
         for fd in fds:
             os.close(fd)
     assert gate(slots, 5, "--revoke").returncode == 0
-    assert len(ledger.read_text().splitlines()) == 2
+    assert len(ledger.read_text().splitlines()) == 4
     assert gate(slots, 5, *args, **pressure).returncode == 75
     rec["expires_epoch"] = time.time() - 1
     ledger.write_text(json.dumps(rec) + "\n")
     assert gate(slots, 5, *args, **pressure).returncode == 75
+
+
+def test_only_one_concurrent_waiter_can_consume_a_grant(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    contenders = [
+        spawn(slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_PSI_CPU="99")
+        for _ in range(3)
+    ]
+    for process in contenders:
+        process.communicate(timeout=10)
+    assert sorted(process.returncode for process in contenders) == [0, 75, 75]
+    records = (slots / "bypass-grants.jsonl").read_text().splitlines()
+    assert len(records) == 2 and "consumed_at" in json.loads(records[-1])
+
+
+@pytest.mark.parametrize(("siblings", "workers"), [(0, 6), (1, 4), (2, 2)])
+@pytest.mark.skipif(sys.platform != "darwin", reason="Mac capacity policy")
+def test_mac_sizes_new_suite_by_busy_siblings(
+    tmp_path: Path, siblings: int, workers: int
+) -> None:
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    held = [hold_lane(slots, lane) for lane in ("s2", "s3")[:siblings]]
+    try:
+        result = gate(
+            slots,
+            5,
+            "--",
+            "printenv",
+            "PYTEST_XDIST_AUTO_NUM_WORKERS",
+            DOTFILES_GATE_NCPU="8",
+            PYTEST_XDIST_AUTO_NUM_WORKERS="6",
+        )
+        assert result.returncode == 0 and result.stdout.strip() == str(workers)
+    finally:
+        for fd in held:
+            os.close(fd)
 
 
 def test_grant_needs_a_real_reason(tmp_path: Path) -> None:
@@ -466,7 +525,7 @@ def test_explicit_empty_grant_conflicts_with_status_and_command(tmp_path: Path) 
 def test_blocked_grant_audit_append_times_out_and_releases_lane(tmp_path: Path) -> None:
     slots = tmp_path / "slots"
     assert gate(slots, 5, *grant_args()).returncode == 0
-    audit_path = slots / "bypass.log"
+    audit_path = slots / "bypass-grants.jsonl"
     with audit_path.open("a+b") as audit:
         fcntl.flock(audit.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         proc = spawn(
@@ -482,7 +541,7 @@ def test_blocked_grant_audit_append_times_out_and_releases_lane(tmp_path: Path) 
         stdout, stderr = proc.communicate(timeout=4)
 
     assert proc.returncode == 75, (stdout, stderr)
-    assert "timed out waiting to append bypass.log" in stderr
+    assert "timed out waiting to append bypass-grants.jsonl" in stderr
     assert not busy(slots / "s1.lock")
 
 
@@ -498,8 +557,7 @@ def test_grant_expiry_while_audit_append_waits_prevents_command(tmp_path: Path) 
     ledger.write_text(json.dumps(record) + "\n")
 
     marker = tmp_path / "command-ran"
-    audit_path = slots / "bypass.log"
-    with audit_path.open("a+b") as audit:
+    with ledger.open("a+b") as audit:
         fcntl.flock(audit.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         proc = spawn(
             slots,
@@ -531,7 +589,8 @@ def test_damaged_latest_record_cancels_older_grant(tmp_path: Path) -> None:
     with (slots / "bypass-grants.jsonl").open("a") as ledger:
         ledger.write('{"revoked_at":')
     result = gate(slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_PSI_CPU="99")
-    assert result.returncode == 75 and not (slots / "bypass.log").exists()
+    assert result.returncode == 75
+    assert (slots / "bypass-grants.jsonl").read_bytes().endswith(b'{"revoked_at":')
 
 
 def test_new_grant_delimits_a_damaged_trailing_record(tmp_path: Path) -> None:
@@ -574,7 +633,7 @@ def test_repairing_unterminated_grant_never_reauthorizes_it(
 
     monkeypatch.setattr(mod.os, "write", interrupt_after_repair)
     with pytest.raises(SystemExit) as exc:
-        mod.append_line(ledger, json.dumps({"reason": "successor grant"}))
+        mod.append_line(ledger, {"reason": "successor grant"})
     assert exc.value.code == 70
     assert ledger.read_bytes().endswith(b"#\n")
     assert mod.active_grant(slots) is None
@@ -1250,25 +1309,51 @@ def test_released_but_open_lane_descriptor_never_skips_admission(
         os.close(fd)
 
 
-def test_memory_pressure_is_rechecked_after_the_grant_audit_append(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("failure", ["pressure", "audit-write", "partial-audit-write"])
+def test_refused_grant_remains_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     slots = tmp_path / "slots"
     assert gate(slots, 5, *grant_args()).returncode == 0
+    ledger = slots / "bypass-grants.jsonl"
+    original = ledger.read_bytes()
     mod = load_module("gate_slot")
     for key, value in env_for(slots, 5, DOTFILES_GATE_PSI_CPU="99").items():
         monkeypatch.setenv(key, value)
-    real_append = mod.append_line
+    if failure == "pressure":
+        acquire = mod.acquire
 
-    def append_then_pressure(*args: object, **kwargs: object) -> None:
-        real_append(*args, **kwargs)
-        monkeypatch.setenv("DOTFILES_GATE_MEMPRESSURE", "4")
+        def acquire_then_pressure(*args, **kwargs):
+            result = acquire(*args, **kwargs)
+            monkeypatch.setenv("DOTFILES_GATE_MEMPRESSURE", "4")
+            return result
 
-    monkeypatch.setattr(mod, "append_line", append_then_pressure)
+        monkeypatch.setattr(mod, "acquire", acquire_then_pressure)
+    else:
+        write = os.write
+
+        def partial_write(fd, data):
+            if b"cmd" in bytes(data):
+                if failure == "audit-write":
+                    raise OSError("audit storage full")
+                return write(fd, data[:8])
+            return write(fd, data)
+
+        monkeypatch.setattr(mod.os, "write", partial_write)
+    monkeypatch.setattr(
+        mod, "exec_gate", lambda *a, **kw: pytest.fail("command executed")
+    )
     with pytest.raises(SystemExit) as exc:
         mod.main(["--timeout", "5", "--", "true"])
-    assert exc.value.code == 75
+    assert exc.value.code == (75 if failure == "pressure" else 70)
     assert not busy(slots / "s1.lock")
+    assert ledger.read_bytes() == original
+    assert (
+        gate(
+            slots, 5, "--timeout", "0", "--", "true", DOTFILES_GATE_PSI_CPU="99"
+        ).returncode
+        == 0
+    )
 
 
 def test_linux_cpu_budget_ignores_openmp_limits(
@@ -1304,7 +1389,9 @@ def test_oversized_worker_override_does_not_crash_the_gate(tmp_path: Path) -> No
         "PYTEST_XDIST_AUTO_NUM_WORKERS",
         **env,
     )
-    assert ran.returncode == 0 and ran.stdout.strip() == "2"
+    assert ran.returncode == 0 and ran.stdout.strip() == (
+        "6" if sys.platform == "darwin" else "2"
+    )
 
 
 def heavy_run(
@@ -1542,7 +1629,7 @@ def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
     ticks = iter([0.0, 10.0, 10.0, 10.0])
     monkeypatch.setattr(mod, "disk_full_reason", disk)
     monkeypatch.setattr(mod, "signals", lambda: {})
-    monkeypatch.setattr(mod, "admission", lambda base, sig: (None, None))
+    monkeypatch.setattr(mod, "admission", lambda base, sig, label: (None, None))
     monkeypatch.setattr(mod, "lanes", lambda: ["s1"])
     monkeypatch.setattr(mod, "try_lock", lambda path: os.open(os.devnull, os.O_RDONLY))
     monkeypatch.setattr(mod.time, "monotonic", lambda: next(ticks))
