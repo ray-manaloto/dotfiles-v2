@@ -5,7 +5,9 @@
 take_project_lock() {
 	local daemon
 	: "${host:?}" "${name:?}"
-	daemon="$(DOCKER_HOST="ssh://${host}" docker info --format '{{.ID}}')" || {
+	# pc-docker.sh supplies the same command array used by the lock's caller.
+	# shellcheck disable=SC2154
+	daemon="$("${pc_docker[@]}" info --format '{{.ID}}')" || {
 		echo "could not inspect daemon; nothing changed" >&2; return 1
 	}
 	[[ ${daemon} =~ ^[a-zA-Z0-9:-]+$ ]] || return 1

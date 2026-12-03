@@ -15,7 +15,9 @@ name="dotfiles-v2"
 
 case "${target}" in
 pc)
-	dcmd=(env "DOCKER_HOST=ssh://${host}" docker)
+	# shellcheck source=tasks/lib/pc-docker.sh
+	source "$(dirname "${BASH_SOURCE[0]}")/../lib/pc-docker.sh"
+	dcmd=("${pc_docker[@]}")
 	;;
 mac)
 	if [[ "$(uname -s)" != "Darwin" ]]; then

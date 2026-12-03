@@ -349,6 +349,12 @@ def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
 
     explicit = "explicit" + "-fixture"
     subprocess.run(["gh", "api", "user"], env={**env, "GH_TOKEN": explicit}, check=True)
+    assert _seen(out)["token"] == FAKE_TOKEN + "-rotated"
+    subprocess.run(
+        ["gh", "api", "user"],
+        env={**env, "GH_TOKEN": explicit, "DOTFILES_GH_TOKEN_OVERRIDE": "1"},
+        check=True,
+    )
     assert _seen(out)["token"] == explicit
     assert _seen(out)["github"] == "<unset>"
 
@@ -430,10 +436,15 @@ def test_env_sh_moves_the_wrapper_ahead_of_shims_again(tmp_path: Path) -> None:
     copy.write_text(text, encoding="utf-8")
     shims = "/opt/mise/shims"
     res = subprocess.run(
-        ["/bin/sh", "-c", f'. "{copy}"; printf %s "$PATH"'],
+        [
+            "/bin/sh",
+            "-ec",
+            f'. "{copy}"; test -z "${{CLAUDE_CODE_OAUTH_TOKEN:-}}"; printf %s "$PATH"',
+        ],
         env={
             "HOME": str(tmp_path),
             "PATH": f"{shims}:{wrapper}:/usr/bin:/bin:{wrapper}",
+            "CLAUDE_CODE_OAUTH_TOKEN": "stale" + "-fixture",
         },
         text=True,
         capture_output=True,
@@ -443,6 +454,44 @@ def test_env_sh_moves_the_wrapper_ahead_of_shims_again(tmp_path: Path) -> None:
     assert parts[0] == str(wrapper)
     assert parts.count(str(wrapper)) == 1
     assert parts[1:] == [shims, "/usr/bin", "/bin"]
+
+
+@pytest.mark.parametrize("login", [None, "", "mounted-fixture"])
+def test_claude_launch_requires_the_current_guest_login(
+    tmp_path: Path, login: str | None
+) -> None:
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    if login is not None:
+        (secrets / "claude-oauth-token").write_text(login)
+    launcher = tmp_path / "claude"
+    _write_executable(
+        launcher,
+        GH_WRAPPER.with_name("claude")
+        .read_text()
+        .replace("/run/agent-secrets", str(secrets)),
+    )
+    native = tmp_path / ".local/bin/claude"
+    native.parent.mkdir(parents=True)
+    _write_executable(
+        native,
+        '#!/bin/sh\ntest "$CLAUDE_CODE_OAUTH_TOKEN" = mounted-fixture && test "$1" = probe\n',
+    )
+    proc = subprocess.run(
+        [launcher, "probe"],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": os.defpath,
+            "container": "docker",
+            "CLAUDE_CODE_OAUTH_TOKEN": "stale-fixture",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == (0 if login else 1)
+    if not login:
+        assert "guest Claude login unavailable" in proc.stderr
 
 
 def test_project_up_never_touches_a_foreign_container_or_volume(tmp_path: Path) -> None:
@@ -606,6 +655,7 @@ printf '%s\\n' "$*" >>"$CALLS"
         [
             "set -euo pipefail",
             'name=proj-cpp-core; host=pc; export PATH="$TOOLS:$PATH"',
+            (REPO_ROOT / "tasks/lib/pc-docker.sh").read_text(),
             _function_source("restart_stopped_guest"),
             'stopped_guest_id=""',
             "trap restart_stopped_guest EXIT",
@@ -635,7 +685,7 @@ printf '%s\\n' "$*" >>"$CALLS"
     up = CONTAINER_UP.read_text(encoding="utf-8")
     assert "trap finish_project EXIT" in up
     assert up.index('stopped_guest_id="${old_id}"') < up.index(
-        'docker stop "${old_id}"'
+        '"${pc_docker[@]}" stop "${old_id}"'
     )
-    removal = up.index('docker rm "${old_id}"')
-    assert up.index("ensure_project_checkout env") < removal
+    removal = up.index('"${pc_docker[@]}" rm "${old_id}"')
+    assert up.index('ensure_project_checkout "${pc_docker[@]}"') < removal

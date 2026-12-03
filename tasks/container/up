@@ -293,8 +293,8 @@ require_project_owner() {
 	fi
 }
 
-# One container:up or container:down per project at a time: an atomic mkdir on pc, removed on exit. A
-# lock left by a killed run names itself in the error.
+# shellcheck source=tasks/lib/pc-docker.sh
+source "${root}/tasks/lib/pc-docker.sh"
 # shellcheck source=tasks/lib/project-lock.sh
 source "${root}/tasks/lib/project-lock.sh"
 stopped_guest_id=""
@@ -307,7 +307,7 @@ rollback_image=""
 # fails closed. A plain --mount creates an unlabelled volume on a miss.
 project_mount_options="volume-driver=local,volume-opt=dotfiles-v2.require-existing=true"
 project_workspace_git() {
-	DOCKER_HOST="ssh://${host}" docker run --rm --init -e container=docker --ipc private \
+	"${pc_docker[@]}" run --rm --init -e container=docker --ipc private \
 		--security-opt "seccomp=${seccomp_profile}" --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
 		"${rollback_image}" git -c core.hooksPath=/dev/null "$@" </dev/null
 }
@@ -334,7 +334,7 @@ restore_workspace() {
 
 restart_stopped_guest() {
 	[[ -n ${stopped_guest_id} ]] || return 0
-	DOCKER_HOST="ssh://${host}" docker start "${stopped_guest_id}" >/dev/null </dev/null || {
+	"${pc_docker[@]}" start "${stopped_guest_id}" >/dev/null </dev/null || {
 		echo "could not restart ${name}; start it with: docker start ${stopped_guest_id}" >&2
 		return 1
 	}
@@ -344,15 +344,15 @@ finish_project() {
 	local rc=$? recovered=true
 	if [[ -n ${candidate_id} ]]; then
 		# Retain the failed candidate for recovery, including its writable layer.
-		if DOCKER_HOST="ssh://${host}" docker stop "${candidate_id}" >/dev/null; then
-			DOCKER_HOST="ssh://${host}" docker rename "${candidate_id}" "${name}-failed-${candidate_id:0:12}" || recovered=false
+		if "${pc_docker[@]}" stop "${candidate_id}" >/dev/null; then
+			"${pc_docker[@]}" rename "${candidate_id}" "${name}-failed-${candidate_id:0:12}" || recovered=false
 		else
 			recovered=false
 		fi
 		echo "container:up: retained failed candidate ${candidate_id}" >&2
 	fi
 	if [[ -n ${previous_id} ]]; then
-		DOCKER_HOST="ssh://${host}" docker rename "${previous_id}" "${name}" || recovered=false
+		"${pc_docker[@]}" rename "${previous_id}" "${name}" || recovered=false
 	fi
 	if [[ -n ${workspace_before} && ${recovered} == true ]]; then
 		restore_workspace || {
@@ -581,7 +581,7 @@ require_build_context_matches_ref() {
 	# Each invocation gets its own FETCH_HEAD, including concurrent builds of tags.
 	local ref_dir="${profile_tmp_dir}/ref.git"
 	git init -q --bare "${ref_dir}"
-	if ! git --git-dir="${ref_dir}" -c core.hooksPath=/dev/null fetch --depth=1 -q "$(git -C "${root}" remote get-url origin)" "${ref}"; then
+	if ! git -C "${root}" --git-dir="${ref_dir}" -c core.hooksPath=/dev/null fetch --depth=1 -q "$(git -C "${root}" remote get-url origin)" "${ref}"; then
 		echo "container:up: origin/${ref} is not fetchable; push '${ref}' before building" >&2
 		exit 1
 	fi
@@ -620,7 +620,7 @@ fi
 up_pc() {
 	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file meta_tmp iid_tmp build_succeeded existing_snapshot existing_cuda
 	local old_id=none launch_name="${name}" launch=(run -d)
-	local -a pc_build=("${build_args[@]}" --builder default) gpu_flags=() project_args=()
+	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=()
 	if [[ -n ${project_repo} ]]; then
 		project_args=(--label "io.dotfiles-v2.project=${project_repo}" -e DOTFILES_AGY_GUEST_LOGIN=1)
 		local spec suffix destination
@@ -644,10 +644,10 @@ up_pc() {
 		take_project_lock || return 1
 		trap finish_project EXIT
 	fi
-	existing_snapshot="$(snapshot_container env "DOCKER_HOST=ssh://${host}" docker)" || return 1
+	existing_snapshot="$(snapshot_container "${pc_docker[@]}")" || return 1
 	IFS='|' read -r guest_id existing_cuda _ <<<"${existing_snapshot}"
-	require_project_owner "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
-	ensure_project_volumes env "DOCKER_HOST=ssh://${host}" docker || return 1
+	require_project_owner "${existing_snapshot}" "${pc_docker[@]}" || return 1
+	ensure_project_volumes "${pc_docker[@]}" || return 1
 	if [[ ${cuda} == false && ${usage_no_cuda:-false} == false ]]; then
 		# Preserve the operator's selection when lockstep invokes container:up without flags.
 		[[ ${existing_cuda} != true ]] || cuda=true
@@ -666,7 +666,7 @@ up_pc() {
 	meta_tmp="$(mktemp "${inventory_state_dir}/.buildx-pc.metadata.XXXXXX")"
 	iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-pc.iid.XXXXXX")"
 	build_succeeded=0
-	DOCKER_BUILDKIT=1 DOCKER_HOST="ssh://${host}" "${pc_build[@]}" --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_succeeded=$?
+	DOCKER_BUILDKIT=1 "${pc_build[@]}" --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_succeeded=$?
 	if [[ ${build_succeeded} -ne 0 ]]; then
 		rm -f "${meta_tmp}"
 		rm -f "${iid_tmp}"
@@ -694,9 +694,9 @@ up_pc() {
 		exit 1
 	fi
 
-	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker; then
+	if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" "${pc_docker[@]}"; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
-		preflight_image "${want_image}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		preflight_image "${want_image}" "${cuda}" "${pc_docker[@]}" || return 1
 		if [[ -n ${project_repo} ]]; then
 			# Stop the old guest so nothing writes /workspace between this check and the switch below. Until
 			# it is removed, every failure starts it again (restart_stopped_guest in the EXIT trap), so the
@@ -704,9 +704,9 @@ up_pc() {
 			local old_cuda old_running
 			IFS='|' read -r old_id old_cuda old_running <<<"${existing_snapshot}"
 			if [[ ${old_id} != none && ${old_running} == true ]]; then
-				require_unchanged_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+				require_unchanged_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
 				stopped_guest_id="${old_id}"
-				DOCKER_HOST="ssh://${host}" docker stop "${old_id}" >/dev/null || return 1
+				"${pc_docker[@]}" stop "${old_id}" >/dev/null || return 1
 				existing_snapshot="${old_id}|${old_cuda}|false"
 			fi
 			launch=(create)
@@ -714,9 +714,9 @@ up_pc() {
 				launch_name="${name}-candidate-${profile_tmp_dir##*.}"
 			fi
 		else
-			remove_container_for_recreate "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+			remove_container_for_recreate "${existing_snapshot}" "${pc_docker[@]}" || return 1
 		fi
-		guest_id="$(DOCKER_HOST="ssh://${host}" docker "${launch[@]}" \
+		guest_id="$("${pc_docker[@]}" "${launch[@]}" \
 			--init \
 			--ipc private \
 			--security-opt "seccomp=${seccomp_profile}" \
@@ -737,53 +737,53 @@ up_pc() {
 			# The created container pins its volumes. Check their labels again
 			# before either the workspace helper or the guest consumes them.
 			for v in "${project_volumes[@]}"; do
-				require_project_volume "${name}-${v}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+				require_project_volume "${name}-${v}" "${pc_docker[@]}" || return 1
 			done
-			if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker; then
+			if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" "${pc_docker[@]}"; then
 				echo "container:up: candidate configuration mismatch" >&2
 				return 1
 			fi
 			if [[ ${old_id} != none ]]; then remember_workspace "${want_image}" || return 1; fi
-			sync_project_workspace apply "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
-			DOCKER_HOST="ssh://${host}" docker start "${guest_id}" >/dev/null || return 1
+			sync_project_workspace apply "${want_image}" "${pc_docker[@]}" || return 1
+			"${pc_docker[@]}" start "${guest_id}" >/dev/null || return 1
 		fi
 	else
 		if [[ -n ${project_repo} ]]; then
 			local previous_cuda previous_running
 			IFS='|' read -r guest_id previous_cuda previous_running <<<"${existing_snapshot}"
-			require_unchanged_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+			require_unchanged_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
 			if [[ ${previous_running} == true ]]; then
 				stopped_guest_id="${guest_id}"
-				DOCKER_HOST="ssh://${host}" docker stop "${guest_id}" >/dev/null || return 1
+				"${pc_docker[@]}" stop "${guest_id}" >/dev/null || return 1
 				existing_snapshot="${guest_id}|${previous_cuda}|false"
 			fi
 			remember_workspace "${want_image}" || return 1
-			sync_project_workspace apply "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+			sync_project_workspace apply "${want_image}" "${pc_docker[@]}" || return 1
 		fi
-		start_existing_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		start_existing_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
 		workspace_before=""
 		stopped_guest_id=""
 	fi
 
 	if [[ -n ${project_repo} ]]; then
-		DOCKER_HOST="ssh://${host}" docker exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${guest_id}" \
+		"${pc_docker[@]}" exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${guest_id}" \
 			/bin/sh -ec 'chown dev:dev /home/dev/.gemini/antigravity-cli && chmod 700 /home/dev/.gemini/antigravity-cli' || return 1
 	fi
-	ensure_tailscale_container "${ts_hostname}" env "DOCKER_HOST=ssh://${host}" docker
-	run_phase2_bootstrap env "DOCKER_HOST=ssh://${host}" docker
-	ensure_project_checkout env "DOCKER_HOST=ssh://${host}" docker
-	[[ "$(DOCKER_HOST="ssh://${host}" docker inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
+	ensure_tailscale_container "${ts_hostname}" "${pc_docker[@]}"
+	run_phase2_bootstrap "${pc_docker[@]}"
+	ensure_project_checkout "${pc_docker[@]}"
+	[[ "$("${pc_docker[@]}" inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	if [[ ${old_id} != none ]]; then
-		DOCKER_HOST="ssh://${host}" docker rename "${old_id}" "${launch_name}-previous" || return 1
+		"${pc_docker[@]}" rename "${old_id}" "${launch_name}-previous" || return 1
 		previous_id="${old_id}"
-		DOCKER_HOST="ssh://${host}" docker rename "${guest_id}" "${name}" || return 1
+		"${pc_docker[@]}" rename "${guest_id}" "${name}" || return 1
 	fi
 	workspace_before=""
 	candidate_id=""
 	previous_id=""
 	stopped_guest_id=""
 	if [[ ${old_id} != none ]]; then
-		DOCKER_HOST="ssh://${host}" docker rm "${old_id}" >/dev/null || return 1
+		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	if [[ -n ${project_repo} ]]; then

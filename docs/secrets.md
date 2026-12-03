@@ -35,8 +35,11 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   long-running agent. The guest `gh` is a wrapper, `~/.config/agent-secrets/bin/gh`, put first on `PATH`
   (the image `PATH`, `/etc/profile.d/dotfiles-v2-env.sh`, and `env.sh` in the VM). It reads the file at
   each call and hands the token to the real gh in its environment only, never in argv. git reaches it
-  through the managed `credential.https://github.com.helper = !gh auth git-credential`. Without the
-  file the wrapper is plain gh. Per-project guests: [project-containers.md](project-containers.md).
+  through the managed `credential.https://github.com.helper = !gh auth git-credential`. A configured
+  guest requires its lease. To intentionally use a different token for one invocation, set both
+  `DOTFILES_GH_TOKEN_OVERRIDE=1` and `GH_TOKEN` for that command. The guest Claude launcher requires
+  the current mounted Claude login. Other commands can run while that login is unavailable.
+  Per-project guests: [project-containers.md](project-containers.md).
 - `agy-oauth-token` is a seed. It is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
   (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
   its own copy. The VM sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy does not move it into the

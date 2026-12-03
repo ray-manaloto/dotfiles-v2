@@ -29,10 +29,11 @@ if [[ ${usage_yes:-false} != true ]]; then
 	echo "container:down: would remove ${name} on ${host}; pass --yes" >&2
 	exit 1
 fi
-dcmd=(env "DOCKER_HOST=ssh://${host}" docker)
 
 # The same per-project lock as container:up, so teardown never races a bring-up of this guest.
 root="$(git rev-parse --show-toplevel)"
+# shellcheck source=tasks/lib/pc-docker.sh
+source "${root}/tasks/lib/pc-docker.sh"
 # shellcheck source=tasks/lib/project-lock.sh
 source "${root}/tasks/lib/project-lock.sh"
 take_project_lock
@@ -45,7 +46,7 @@ trap finish_teardown EXIT
 
 # A Docker error must never read as "no container": `ls` fails when the daemon is unreachable and prints
 # nothing only when the container is really absent.
-if ! ids="$("${dcmd[@]}" container ls --all --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')"; then
+if ! ids="$("${pc_docker[@]}" container ls --all --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')"; then
 	echo "container:down: could not list containers on ${host}; nothing changed" >&2
 	exit 1
 fi
@@ -56,7 +57,7 @@ fi
 if [[ -n ${ids} ]]; then
 	# Only a container this task's counterpart made: the label names the same repository. Inspect and
 	# remove by the listed ID, so a container replaced in between is never the one removed.
-	label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${ids}")" || {
+	label="$("${pc_docker[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${ids}")" || {
 		echo "container:down: could not inspect ${name}; nothing changed" >&2
 		exit 1
 	}
@@ -69,7 +70,7 @@ if [[ -n ${ids} ]]; then
 		exit 1
 	fi
 	keys="$(ssh -o BatchMode=yes "${host}" 'printf "%s/.local/state/agent-secrets" "$HOME"')" || exit 1
-	"${dcmd[@]}" container inspect --format '{{json .Mounts}}' "${ids}" |
+	"${pc_docker[@]}" container inspect --format '{{json .Mounts}}' "${ids}" |
 		jq -e --arg name "${name}" --arg keys "${keys}/${name}" --arg workspace "" --argjson project true \
 			-f "${root}/docker/ubuntu/persistent-mounts.jq" >/dev/null || {
 			echo "unexpected persistent mounts; guest retained" >&2; exit 1
@@ -95,9 +96,9 @@ if [[ ${reg} == "${project}" ]]; then
 fi
 if [[ -n ${ids} ]]; then
 	for v in workspace build board claude codex opencode zcode tailscale project agy; do
-		[[ "$("${dcmd[@]}" volume inspect --format '{{index .Labels "io.dotfiles-v2.project"}}' "${name}-${v}")" == "${project}" ]] || exit 1
+		[[ "$("${pc_docker[@]}" volume inspect --format '{{index .Labels "io.dotfiles-v2.project"}}' "${name}-${v}")" == "${project}" ]] || exit 1
 	done
-	"${dcmd[@]}" rm -f "${ids}" >/dev/null
+	"${pc_docker[@]}" rm -f "${ids}" >/dev/null
 	echo "container:down: removed container ${name}"
 fi
 if [[ ${reg} == "${project}" ]]; then

@@ -339,7 +339,7 @@ check_container() {
 test -s /run/agent-secrets/claude-oauth-token
 test -n "${CLAUDE_CODE_OAUTH_TOKEN:-}"
 cpath="$(command -v claude)"
-test "${cpath}" = "/home/dev/.local/bin/claude"
+test "${cpath}" = "/home/dev/.config/agent-secrets/bin/claude"
 cver="$(claude --version </dev/null | awk '{print $1}')"
 claude doctor </dev/null 2>&1 | grep -Fq "Running: native"
 test -w /home/dev/.local/share/opencode
@@ -536,7 +536,7 @@ fi
 hv="$(hk --version)"
 test -s "/Volumes/My Shared Files/agent-secrets/claude-oauth-token"
 cpath="$(/bin/bash -lc 'command -v claude')"
-test "${cpath}" = "${HOME}/.local/bin/claude"
+test "${cpath}" = "${HOME}/.config/agent-secrets/bin/claude"
 cver="$(/bin/bash -lc 'claude --version </dev/null' | awk '{print $1}')"
 /bin/bash -lc 'claude doctor </dev/null' 2>&1 | grep -Fq 'Running: native'
 /bin/bash -lc 'test -n "${CLAUDE_CODE_OAUTH_TOKEN:-}"'

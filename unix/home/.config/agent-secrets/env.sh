@@ -52,7 +52,6 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 		esac
 	fi
 	unset _as_dir _as_agy _as_sum _as_bin _as_rest
-	[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || return 1
 	return 0
 done
 unset _as_dir _as_agy _as_sum _as_bin _as_rest
