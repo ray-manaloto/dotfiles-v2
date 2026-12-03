@@ -94,9 +94,9 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
    `mise run container:shell --project ray-manaloto/agent-pipelines 'hk check --all && mise doctor project'`.
 
 4. **An agent builds and tests it.** A headless Claude on subscription auth (never `--bare`) in a git
-   throwaway git worktree of `/project` (a fresh path each attempt, removed afterwards). The step passes
-   only when ctest's JUnit report exists with at least one test and no failures or errors, whatever the
-   agent says:
+   throwaway worktree of `/project`. The task independently builds the same commit in a second clean
+   worktree. Both CTest reports must record the same executed tests, with at least one pass and no
+   failures or errors. Both worktrees are removed afterwards.
 
    ```sh
    # Replace project-preset with a configure preset from /project/CMakePresets.json.
@@ -131,6 +131,9 @@ mise run container:down --project ray-manaloto/agent-pipelines --yes            
 
 Named volumes survive teardown. Passing `--volumes` stops before changing the guest or its registration.
 Docker deletes local volumes by name and provides no way to require a matching ownership label at deletion time.
+
+Older project guests may keep agy data in the container's writable layer. A mount-layout mismatch
+stops bring-up and teardown. Preserve that guest and migrate its state before replacing it.
 
 `container:up` labels the container and each volume it creates `io.dotfiles-v2.project=<owner/repo>`
 (lowercased). It refuses to start, replace or attach a same-named container or volume that carries another

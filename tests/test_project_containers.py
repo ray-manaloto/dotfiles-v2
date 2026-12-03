@@ -348,6 +348,11 @@ def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     subprocess.run(["gh", "auth", "git-credential", "get"], env=env, check=True)
     assert _seen(out)["token"] == FAKE_TOKEN + "-rotated"
 
+    explicit = "explicit" + "-fixture"
+    subprocess.run(["gh", "api", "user"], env={**env, "GH_TOKEN": explicit}, check=True)
+    assert _seen(out)["token"] == explicit
+    assert _seen(out)["github"] == "<unset>"
+
 
 @pytest.mark.skipif(
     Path("/run/agent-secrets/gh-token").exists(),

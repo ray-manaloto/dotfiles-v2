@@ -30,7 +30,10 @@ if [ -z "${_as_real}" ]; then
 fi
 # A caller may explicitly select a token for this invocation. Otherwise a
 # configured guest must use its lease, even when refreshing the lease failed.
-[ -z "${GH_TOKEN:-}" ] || exec "${_as_real}" "$@"
+if [ -n "${GH_TOKEN:-}" ]; then
+	unset GITHUB_TOKEN
+	exec "${_as_real}" "$@"
+fi
 for _as_dir in ${AGENT_SECRETS_DIR:+"${AGENT_SECRETS_DIR}"} /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 	if [ "${_as_dir}" != "${AGENT_SECRETS_DIR:-}" ] && [ ! -e "${_as_dir}" ] && [ ! -L "${_as_dir}" ]; then
 		[ "${container:-}" = docker ] && [ "${_as_dir}" = /run/agent-secrets ] || continue

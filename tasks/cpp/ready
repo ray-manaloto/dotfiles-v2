@@ -40,7 +40,9 @@ ctest --test-dir "${verify_build}" --no-tests=error --output-on-failure --output
 python3 -I -B - "${READY_REPORT}" "${scratch}/verified.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 
+executed = []
 for report in sys.argv[1:]:
     root = ET.parse(report).getroot()
     cases = root.findall(".//testcase")
@@ -48,6 +50,10 @@ for report in sys.argv[1:]:
         sys.exit(f"{report}: CTest did not report test cases")
     if any(case.find(tag) is not None for case in cases for tag in ("failure", "error")):
         sys.exit(f"{report}: CTest reported a failed test")
-    if not any(case.get("status") == "run" and case.find("skipped") is None for case in cases):
+    passing = Counter(case.get("name") for case in cases if case.get("status") == "run" and case.find("skipped") is None)
+    if not passing or None in passing:
         sys.exit(f"{report}: CTest reported no executed passing test")
+    executed.append(passing)
+if executed[0] != executed[1]:
+    sys.exit("agent and independent CTest runs executed different tests")
 PY

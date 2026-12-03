@@ -757,9 +757,11 @@ up_pc() {
 				DOCKER_HOST="ssh://${host}" docker stop "${guest_id}" >/dev/null || return 1
 				existing_snapshot="${guest_id}|${previous_cuda}|false"
 			fi
+			remember_workspace "${want_image}" || return 1
 			sync_project_workspace apply "${want_image}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 		fi
 		start_existing_container "${existing_snapshot}" env "DOCKER_HOST=ssh://${host}" docker || return 1
+		workspace_before=""
 		stopped_guest_id=""
 	fi
 

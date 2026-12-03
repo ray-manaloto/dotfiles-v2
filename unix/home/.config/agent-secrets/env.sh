@@ -26,11 +26,11 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 		! _as_claude="$(cat "${_as_dir}/claude-oauth-token")" || [ -z "${_as_claude}" ]; then
 		unset CLAUDE_CODE_OAUTH_TOKEN _as_claude
 		echo "agent-secrets: missing, empty or unreadable Claude login" >&2
-		return 1
+	else
+		CLAUDE_CODE_OAUTH_TOKEN="${_as_claude}"
+		unset _as_claude
+		export CLAUDE_CODE_OAUTH_TOKEN
 	fi
-	CLAUDE_CODE_OAUTH_TOKEN="${_as_claude}"
-	unset _as_claude
-	export CLAUDE_CODE_OAUTH_TOKEN
 	# agy keeps a writable copy of its login and refreshes it there, so the delivered file is only a seed:
 	# copy it when the guest has none, or when the seed changed (re-login), never on every shell.
 	if [ "${DOTFILES_AGY_GUEST_LOGIN:-}" != 1 ] && [ -s "${_as_dir}/agy-oauth-token" ] && [ -n "${HOME:-}" ] && [ -w "${HOME}" ]; then
@@ -51,6 +51,8 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 			;;
 		esac
 	fi
-	break
+	unset _as_dir _as_agy _as_sum _as_bin _as_rest
+	[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || return 1
+	return 0
 done
 unset _as_dir _as_agy _as_sum _as_bin _as_rest
