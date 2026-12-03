@@ -92,7 +92,7 @@ bootstrap_phase2() {
 		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml container:up
 		# mise-floor-guard:end
 		bootstrap_rc=0
-		MISE_LOCKED=1 /bin/bash -c "$3" bash mise -E container,linux bootstrap \
+		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \

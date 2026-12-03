@@ -233,7 +233,7 @@ run_phase2_bootstrap() {
 	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${guest_id:?}" /bin/bash -euo pipefail -c '
-		MISE_LOCKED=1 /bin/bash -c "$2" bash mise -E container,linux bootstrap \
+		MISE_LOCKED=1 /bin/bash -c "$2" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \

@@ -30,6 +30,13 @@ Reserve a UDP port and a loopback TCP proxy port for each project name in
 volume and its control socket in its own filesystem. Login shells expose the proxy port as
 `DOTFILES_TS_PROXY_PORT`.
 
+Container builds and guest bootstrap install the locked Tailscale release candidate.
+If the archive returns HTTP 404 or 410, bootstrap retries the same version and
+architecture from the stable directory and verifies the lockfile checksum.
+On the Mac host, the owner installs the standalone macOS package from the
+[Tailscale release-candidate channel](https://pkgs.tailscale.com/release-candidate/),
+approves the system extension if prompted, and checks the result with `tailscale version`.
+
 Project and dotfiles-v2 guests share the same runtime requirements. D46 calls for the privileges a
 developer has on the corresponding native host, including those needed for low-level C++ work.
 The normal login is `dev`. Docker launches use `-e container=docker` for guest detection and

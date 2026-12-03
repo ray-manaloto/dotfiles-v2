@@ -118,6 +118,18 @@ def test_invalid_retry_settings_fail_closed(tmp_path: Path) -> None:
         assert res.returncode == 2
 
 
+@pytest.mark.parametrize(
+    ("status", "fail_times", "expected_rc", "calls"),
+    [(404, 1, 0, 2), (410, 1, 0, 2), (404, 2, 7, 2), (403, 1, 7, 1)],
+)
+def test_tailscale_rc_promotion(
+    tmp_path: Path, status: int, fail_times: int, expected_rc: int, calls: int
+) -> None:
+    url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
+    result, count = _run(tmp_path, fail_times, f"HTTP {status} for url ({url})")
+    assert (result.returncode, count) == (expected_rc, calls)
+
+
 def test_leading_zero_delay_is_decimal_not_octal(tmp_path: Path) -> None:
     marker = tmp_path / "seen"
     stub = tmp_path / "stub.sh"
