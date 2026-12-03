@@ -40,8 +40,9 @@ def log_cmd() -> int:
     record, problem = watch.sample(watch.state_dir())
     sys.stdout.write(record.model_dump_json() + "\n")
     if problem:
-        # monit's disk-log rule alerts on a non-zero exit: a baseline that cannot be written usually means a full disk.
-        sys.stderr.write(f"disk:log: counter baseline not saved ({problem})\n")
+        # monit's disk-log rule alerts on a non-zero exit (a failed scan, snapshot or baseline write; usually a full
+        # disk). The sample line above was still written when possible.
+        sys.stderr.write(f"disk:log: {problem}\n")
         return 1
     return 0
 

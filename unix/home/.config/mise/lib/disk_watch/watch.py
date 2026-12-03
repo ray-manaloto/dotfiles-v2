@@ -235,17 +235,26 @@ def writers(
 
 def spawn_snapshot() -> str | None:
     """Start disk:snapshot in its own session and don't wait: it takes minutes, and monit times a program out.
-    Its stderr goes to snapshot.err in the state folder, so a snapshot that failed to start leaves its reason."""
+    Its stderr goes to snapshot.err in the state folder, so a snapshot that failed to start leaves its reason.
+    Never raises: every failure comes back as a problem, so the sample and its baseline are still saved."""
     quiet = subprocess.DEVNULL
+    problems: list[str] = []
     try:
         errors = (state_dir() / "snapshot.err").open("a")
     except OSError as failed:
         # Without its log the child inherits this process's stderr (monit's capture), and disk:log reports why.
-        _start_snapshot(quiet, None)
-        return f"snapshot.err cannot be opened ({failed.strerror or failed}); snapshot errors go to disk:log's stderr"
-    with errors:
-        _start_snapshot(quiet, errors)
-    return None
+        errors = None
+        problems.append(
+            f"snapshot.err cannot be opened ({failed.strerror or failed}); snapshot errors go to disk:log's stderr"
+        )
+    try:
+        with contextlib.ExitStack() as stack:
+            if errors is not None:
+                stack.enter_context(errors)
+            _start_snapshot(quiet, errors)
+    except OSError as failed:
+        problems.append(f"disk:snapshot could not start ({failed.strerror or failed})")
+    return "; ".join(problems) or None
 
 
 def _start_snapshot(quiet: int, errors) -> None:

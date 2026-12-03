@@ -714,3 +714,40 @@ def test_a_snapshot_log_failure_still_saves_the_baseline(tmp_path: Path) -> None
     assert third.writers_measured and [
         (w.pid, w.written_mib) for w in third.writers
     ] == [(1, 2048)]
+
+
+def test_a_snapshot_that_cannot_start_is_reported_not_raised(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(watch, "state_dir", lambda: tmp_path / "missing" / "dir")
+
+    def no_fork(quiet, errors):
+        raise OSError(35, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(watch, "_start_snapshot", no_fork)
+    problem = watch.spawn_snapshot()
+    assert (
+        problem
+        and "snapshot.err cannot be opened" in problem
+        and "could not start" in problem
+    )
+
+
+def test_log_prints_the_problem_and_exits_1(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(watch, "state_dir", lambda: tmp_path)
+    record, _ = watch.sample(
+        tmp_path / "real",
+        "/x",
+        usage=lambda p: (GIB, 99),
+        counters=lambda: ({}, 0),
+        snap=lambda: None,
+        clock=lambda: 1,
+    )
+    monkeypatch.setattr(
+        watch, "sample", lambda folder: (record, "disk:snapshot could not start (x)")
+    )
+    assert cli.main(["log"]) == 1
+    err = capsys.readouterr().err
+    assert "disk:snapshot could not start" in err and "baseline not saved" not in err
