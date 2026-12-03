@@ -38,4 +38,6 @@ Follow the 3-tier CLI pipeline (CLI/SDK preferred over the MCP):
    ```
 
 3. **Tier 2 (Interactive browser automation / multi-step UI): `agent-browser`**
-   Use `agent-browser` (`0.44.0`) only when CLI scraping cannot handle interactive login/DOM state (`--cdp` or headless Chrome where supported; not inside seccomp-blocked Linux containers).
+   For interactive pages, use the mise-pinned `agent-browser`. If a last30days source
+   degrades, follow `last30days-browser-fallback` in the owner's signed-in Chrome profile
+   and record the sites visited in Stage 1.

@@ -87,7 +87,14 @@ hosts, Linux containers, and macOS VMs.
   (`agentsview-finding-history` skill), `openwiki` (`openwiki_search` MCP),
   `ctx7` (`find-docs` skill), `exa` (`exa-search` skill), `firecrawl`
   (`firecrawl` skill), `last30days` (the `last30days:last30days` skill; `exa` and
-  `last30days` are skills, not PATH binaries), `github` (`gh`).
+  `last30days` are skills, not PATH binaries), `github` (`gh`). If any last30days
+  source degrades (including credit exhaustion, 403 or rate limits), continue research in
+  the owner's signed-in Chrome profile. Use the paired Browse MCP first in every harness,
+  Claude in Chrome second where available, then mise-managed `agent-browser --cdp`. Visit X/Twitter, Hacker News, Reddit, Discord
+  and GitHub issues, PRs and discussions for the topic. Record the tool, visits and
+  outcomes, including inaccessible sites. Hand off only the step that needs the owner
+  (login, browser consent or CAPTCHA) and continue the other sources. The
+  `last30days-browser-fallback` skill lists the harness routes and Stage 1 receipt form.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
   (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
   backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.

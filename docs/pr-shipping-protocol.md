@@ -102,6 +102,17 @@ ambiguous and has produced live settings without owner approval.
         (issues/PRs/discussions/code). Extra routes you ran may be added (`^[a-z0-9][a-z0-9_-]{0,39}$`).
       - `result`: `used` (informed the work), `no-hit` (ran, nothing relevant), `failed` (errored), or
         `not-applicable` (cannot bear on this change).
+      - If any last30days source degrades, keep its actual result and start its note with
+        `Degraded:` and the source error. A failed run or a note marked degraded requires a
+        `browser-browse` entry before every other browser route. If the harness cannot load Browse, record why with
+        `not-applicable` and a `Load blocker: <reason>` note on that entry, then add the browser route actually attempted. In the owner's Chrome profile, use Browse MCP first, Claude in Chrome second where available,
+        then `agent-browser --cdp`. Visit X/Twitter, Hacker News,
+        Reddit, Discord and GitHub issues, PRs and discussions. Record the query, sites or
+        public permalinks visited and outcomes. Keep private channel names and links out of
+        public reports. Use `failed` with the actual blocker for an unsuccessful browser
+        attempt. Only hand login, consent or CAPTCHA steps to the owner. For example:
+        `Research checked: … last30days used (Degraded: Reddit HTTP 402), browser-browse used
+        (visited Reddit search and GitHub issues; …), …`. See the `last30days-browser-fallback` skill.
       - Rules: at least one of the eight canonical routes is `used` (reading the files you changed counts: `local`); `used`/`no-hit`/`failed`
         need a `query`; `failed` and `not-applicable` need a `note` (the error and what you did instead, or why the
         route cannot bear on this change). So a docs-only or tiny change is `local` used plus seven one-line
@@ -286,10 +297,11 @@ gate still runs after their launcher dies).
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
 - **Capacity:** the gate measures Mac performance cores (physical cores on Intel) or reserves half of Linux
   `nproc` for gates, leaving room for the hub, embedding and runners. Allow one lane per two budgeted CPUs,
-  at least one and at most three. Each suite gets the integer share of the budget divided by the host lane limit
-  through `PYTEST_XDIST_AUTO_NUM_WORKERS`. Nested mise tasks preserve that share. Outside a gate the project defaults
-  to four workers. On the 8P+4E Mac this gives three lanes with two workers each.
-  On the 24-thread remote host it gives three with four workers each. The five runner containers in the organization's
+  at least one and at most three. Linux divides the budget by the host lane limit. On the 8P+4E Mac a new suite
+  starts with six, four or two workers when zero, one or two sibling lanes are occupied. Running suites retain
+  their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps either calculation.
+  Outside a gate the project defaults to six workers.
+  On the 24-thread remote host it gives three with four workers each. The runner containers in the organization's
   shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers
   coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
 - **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
@@ -312,10 +324,11 @@ gate still runs after their launcher dies).
   Without a user systemd scope it uses nice 19 and adds `ionice -c3` when available.
   Measured on the Mac host at load 117: `taskpolicy -b` (strict background QoS) did not run even `echo` within 100 s, so the
   lead can select `DOTFILES_BG_QOS=utility` for a build that needs to make progress during sustained foreground work.
-- **Lead grant:** `mise run gate:slot --grant "<reason, 20+ chars>"` records a four-hour grant in
+- **Lead grant:** `mise run gate:slot --grant "<reason, 20+ chars>" --label "$PLAN_ID" --max-uses 1 --ttl 900` records a single-use, 15-minute grant for the matching label in
   `<slots dir>/bypass-grants.jsonl`. A grant may waive the CPU threshold. Each use still acquires a lane and obeys
-  memory pressure limits and the worker budget. The gate records the lane, label, command, reason and expiry in
-  `<slots dir>/bypass.log` and prints the use on stderr. Agents share a local OS account. Only the lead is authorized
+  memory pressure limits and the worker budget. After admission checks pass, one ledger entry consumes the grant
+  and records the lane, label, command, reason and expiry. A refused admission or failed append leaves the grant
+  available until expiry. The gate prints successful use on stderr. Agents share a local OS account. Only the lead is authorized
   to issue a grant, and the lead reports each grant to the owner. The ledger records the OS account and reason.
   `--status` shows the active grant. `--revoke` appends a revocation and preserves history. The detached lock-step
   sync runner records failed admission in its normal receipt.

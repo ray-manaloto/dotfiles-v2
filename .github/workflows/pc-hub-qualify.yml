@@ -14,8 +14,6 @@ on:
       - tests/fixtures/otel/**
       - tasks/hub/backup
       - unix/home/.config/mise/lib/pc_hub/**
-      - unix/home/.config/mise/config.toml
-      - unix/home/.config/mise/mise.lock
       - unix/home/.config/mise/lib/retry-on-download-mismatch.sh
       - .github/workflows/pc-hub-qualify.yml
   workflow_dispatch:
