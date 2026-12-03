@@ -51,7 +51,8 @@ For those writers, run `sudo powermetrics --samplers tasks --show-process-io` by
 - `docker_raw`: Docker.raw allocated vs logical size, the same numbers as `ls -ls`. The file is sparse and only grows.
 - `monit`: warns when monit is not answering, or answers without the `data` and `disk-log` services monitored.
 
-It skips in the Tart VM and in dev containers. It needs no root.
+The global doctor's `disk-host` skips the Tart VM and dev containers. Run directly in the VM, `disk:check`
+reports only `disk_pressure` and skips the Mac-host checks. It needs no root.
 
 ## Applying it on the Mac host
 

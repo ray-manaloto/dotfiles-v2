@@ -27,9 +27,9 @@ disk_watch_exec() {
 	fi
 	# Prove the interpreter runs before exec: macOS /bin/bash 3.2 under set -e ends the script on a failed exec even
 	# with execfail, which would skip monit:alert's fallback notification.
-	if ! "${venv_py}" -I -B -c 'pass' >/dev/null 2>&1; then
+	if ! "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import disk_watch.cli' "${lib_dir}" >/dev/null 2>&1; then
 		# shellcheck disable=SC2034 # read by the sourcing task for its error message
-		DISK_WATCH_NO_VENV="${venv_py} (does not run)"
+		DISK_WATCH_NO_VENV="${venv_py} cannot import disk_watch.cli"
 		return 126
 	fi
 	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from disk_watch.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "$@"

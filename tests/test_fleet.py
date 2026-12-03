@@ -1439,3 +1439,67 @@ def test_disk_full_refusal_rejects_a_zero_capacity_reading(registry) -> None:
     zero = Usage(total=0, used=0, free=0)
     with pytest.raises(RuntimeError, match="no capacity"):
         core.disk_full_refusal(registry, usage=lambda p: zero, platform="darwin")
+
+
+def test_tail_keeps_stderr_ahead_of_verbose_stdout() -> None:
+    progress = "\n".join(f"INFO pruning {i}" for i in range(25))
+    tail = reclaim._tail("mise ERROR Permission denied (os error 13)\n", progress)
+    assert len(tail) == reclaim.TAIL_LINES
+    assert tail[0].startswith("mise ERROR Permission denied")
+    assert tail[-1] == "INFO pruning 24"
+
+
+def test_a_progress_only_retry_keeps_the_first_error() -> None:
+    results = iter(
+        [
+            (1, "", "mise ERROR Permission denied (os error 13)\n"),
+            (1, "INFO pruning 1\n", ""),
+        ]
+    )
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
+        lambda argv, timeout: next(results),
+        sleep=lambda s: None,
+    )
+    assert "Permission denied" in (done.note or "")
+
+
+def test_mise_retry_is_skipped_when_it_would_miss_the_leaf_deadline() -> None:
+    ticks = iter([0.0, reclaim.LEAF_BUDGET_S - 30.0])
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
+        lambda argv, timeout: (1, "", MISE_FAIL),
+        sleep=lambda s: pytest.fail("no retry past the leaf budget"),
+        clock=lambda: next(ticks),
+    )
+    assert done.status is ReclaimStatus.FAILED and "failed twice" not in (
+        done.note or ""
+    )
+    seen: list[float] = []
+    ticks = iter([0.0, reclaim.LEAF_BUDGET_S - 400.0])
+    results = iter([(1, "", MISE_FAIL), (0, "", "")])
+    reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
+        lambda argv, timeout: seen.append(timeout) or next(results),
+        sleep=lambda s: None,
+        clock=lambda: next(ticks),
+    )
+    assert seen[1] == 400.0 - reclaim.MISE_RETRY_DELAY_S
+
+
+def test_default_runner_keeps_output_printed_before_a_timeout() -> None:
+    rc, out, err = core.default_runner(
+        ["sh", "-c", "echo progress; echo 'real error' >&2; sleep 5"], 0.5
+    )
+    assert rc == 124 and "progress" in out
+    assert (
+        err.splitlines()[0] == "real error"
+        and "timed out after" in err.splitlines()[-1]
+    )
+
+
+def test_disk_full_refusal_rejects_zero_usable_capacity(registry) -> None:
+    # Blocks exist, but none is used or available: no denominator, so no verdict.
+    reserved = Usage(total=100 * 1024**3, used=0, free=0)
+    with pytest.raises(RuntimeError, match="no capacity"):
+        core.disk_full_refusal(registry, usage=lambda p: reserved, platform="darwin")

@@ -69,6 +69,9 @@ MISE_RETRY_DELAY_S = 30.0
 # The retry is skipped after a timeout and gets a shorter limit, so both attempts plus the delay fit inside the
 # remote leaf's 3600 s deadline (fleet/cli.py) with APPLY_TIMEOUT_S for the first attempt.
 MISE_RETRY_TIMEOUT_S = 600.0
+MISE_RETRY_MIN_S = 60.0
+# fleet/cli.py REMOTE_RECLAIM_TIMEOUT_S (3600 s) less a reserve for planning, measuring and the report.
+LEAF_BUDGET_S = 3300.0
 TIMEOUT_RC = 124
 TAIL_LINES = 20
 TAIL_WIDTH = 300
@@ -631,21 +634,37 @@ def _lines(err: str, out: str) -> list[str]:
 
 
 def _tail(err: str, out: str) -> list[str]:
-    """The last TAIL_LINES non-empty lines of stderr then stdout, each cut to TAIL_WIDTH."""
-    return [ln[:TAIL_WIDTH] for ln in _lines(err, out)[-TAIL_LINES:]]
+    """At most TAIL_LINES lines, each cut to TAIL_WIDTH: the last stderr lines first (diagnostics), then the last
+    stdout lines in what room is left, so verbose progress on stdout never pushes the error out."""
+    errs = _lines(err, "")[-TAIL_LINES:]
+    outs = (
+        _lines("", out)[-(TAIL_LINES - len(errs)) :] if len(errs) < TAIL_LINES else []
+    )
+    return [ln[:TAIL_WIDTH] for ln in errs + outs]
 
 
-def _failure_note(err: str, out: str, rc: int) -> str:
-    """From the whole output: the first stderr line that names an error, else the first stdout one, else the last
-    line that is not mise's closing hint. The hint never becomes the note."""
+def _error_line(err: str, out: str) -> str | None:
+    """The first stderr line that names an error, else the first stdout one; mise's closing hint never counts."""
     for stream in (err, out):
         for line in stream.splitlines():
             if re.search(r"\berror\b", line, re.IGNORECASE) and not MISE_FOOTER.search(
                 line
             ):
                 return line.strip()[:TAIL_WIDTH]
-    rest = [ln for ln in _lines(err, out) if not MISE_FOOTER.search(ln)]
-    return rest[-1][:TAIL_WIDTH] if rest else f"exit {rc}"
+    return None
+
+
+def _failure_note(err: str, out: str, rc: int) -> str:
+    """From the whole output: the error line, else the last stderr line, else the last stdout line, never mise's
+    closing hint; `exit N` when there is nothing else."""
+    found = _error_line(err, out)
+    if found:
+        return found
+    for stream in (err, out):
+        rest = [ln for ln in _lines(stream, "") if not MISE_FOOTER.search(ln)]
+        if rest:
+            return rest[-1].strip()[:TAIL_WIDTH]
+    return f"exit {rc}"
 
 
 def _measure(free: Callable[[], int | None] | None) -> int | None:
@@ -664,13 +683,17 @@ def apply_actions(
     *,
     free: Callable[[], int | None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> list[ReclaimAction]:
     """Run every planned action in order; a failure is recorded and the rest still run.
 
     *free* returns the data volume's free bytes; when given, each action that runs records the change
-    across it as `freed_bytes`.
+    across it as `freed_bytes`. The one mise retry runs only when it fits, with its delay, inside
+    LEAF_BUDGET_S from the start of this call, so a remote leaf still returns its report before the
+    caller's deadline.
     """
     now = now or datetime.now(UTC)
+    started = clock()
     done: list[ReclaimAction] = []
     for action in actions:
         if action.status is ReclaimStatus.PLANNED:
@@ -682,10 +705,15 @@ def apply_actions(
         rc, out, err = runner(action.argv, APPLY_TIMEOUT_S)
         retried = False
         first = ""
-        if rc not in (0, TIMEOUT_RC) and action.source is ReclaimSource.MISE_CACHE:
-            first = _failure_note(err, out, rc)
+        room = LEAF_BUDGET_S - (clock() - started) - MISE_RETRY_DELAY_S
+        if (
+            rc not in (0, TIMEOUT_RC)
+            and action.source is ReclaimSource.MISE_CACHE
+            and room >= MISE_RETRY_MIN_S
+        ):
+            first = _error_line(err, out) or _failure_note(err, out, rc)
             sleep(MISE_RETRY_DELAY_S)
-            rc, out, err = runner(action.argv, MISE_RETRY_TIMEOUT_S)
+            rc, out, err = runner(action.argv, min(MISE_RETRY_TIMEOUT_S, room))
             retried = True
         after = _measure(free)
         freed = after - before if before is not None and after is not None else None
@@ -718,7 +746,8 @@ def apply_actions(
             continue
         note = _failure_note(err, out, rc)
         if retried:
-            if note.startswith("exit ") and first:
+            # A retry that printed no error line keeps the first attempt's cause.
+            if _error_line(err, out) is None and first:
                 note = first
             note = f"failed twice ({MISE_RETRY_DELAY_S:g}s apart): {note}"[:TAIL_WIDTH]
         done.append(

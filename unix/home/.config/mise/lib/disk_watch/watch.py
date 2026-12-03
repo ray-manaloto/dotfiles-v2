@@ -59,6 +59,7 @@ NOTIFY = [
     "end run",
 ]
 LIBPROC = "/usr/lib/libproc.dylib"
+LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
 RUSAGE_INFO_V2 = 2
 PATH_BYTES = 4096
 RUSAGE_FIELDS = (
@@ -187,17 +188,38 @@ def written(
     return found, refused
 
 
+def mach_now(lib_path: str = LIBSYSTEM) -> int:
+    """mach_absolute_time(): the clock proc_start_abstime (the second half of each process key) is in."""
+    clock = ctypes.CDLL(lib_path).mach_absolute_time
+    clock.restype = ctypes.c_uint64
+    return int(clock())
+
+
+def _started(key: str) -> int | None:
+    try:
+        return int(key.partition(":")[2])
+    except ValueError:
+        return None
+
+
 def writers(
-    before: dict[str, int], now: dict[str, tuple[int, int, str]]
+    before: dict[str, int],
+    now: dict[str, tuple[int, int, str]],
+    since: int | None = None,
 ) -> list[DiskWriter]:
     """The WRITERS processes that wrote the most since *before*, at least 1 MiB each; most first.
 
-    *before* must be the complete baseline taken at the previous sample: a process missing from it started since
-    then, so its whole counter belongs to this interval."""
-    grown = [
-        (total - before.get(key, 0), pid, path)
-        for key, (pid, total, path) in now.items()
-    ]
+    A process missing from *before* counts with its whole counter only when its start time (key `pid:start`, mach
+    absolute time) is at or after *since*, the previous scan's clock: one that was running but unreadable then would
+    otherwise be credited with its lifetime writes."""
+    grown = []
+    for key, (pid, total, path) in now.items():
+        if key in before:
+            grown.append((total - before[key], pid, path))
+            continue
+        start = _started(key)
+        if since is not None and start is not None and start >= since:
+            grown.append((total, pid, path))
     top = sorted(
         (item for item in grown if item[0] >= MIB), key=lambda item: (-item[0], item[1])
     )[:WRITERS]
@@ -227,22 +249,49 @@ def spawn_snapshot() -> None:
     )
 
 
+def last_record(log: Path) -> DiskSample | None:
+    """The newest complete, valid sample (a torn last line, as after ENOSPC, is skipped)."""
+    try:
+        lines = log.read_bytes().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines[-50:]):
+        try:
+            return DiskSample.model_validate_json(line)
+        except ValueError:
+            continue
+    return None
+
+
+def repair_tail(log: Path) -> None:
+    """Cut a partial last line (an append that hit ENOSPC) so the next record starts on a line of its own."""
+    with contextlib.suppress(OSError):
+        data = log.read_bytes()
+        if data and not data.endswith(b"\n"):
+            os.truncate(log, data.rfind(b"\n") + 1)
+
+
 def sample(
     folder: Path,
     path: str | None = None,
     *,
-    usage: Callable[[str], tuple[int, int]] = disk_usage,
-    counters: Callable[[], tuple[dict[str, tuple[int, int, str]], int]] = written,
-    snap: Callable[[], None] = spawn_snapshot,
+    usage: Callable[[str], tuple[int, int]] | None = None,
+    counters: Callable[[], tuple[dict[str, tuple[int, int, str]], int]] | None = None,
+    snap: Callable[[], None] | None = None,
+    clock: Callable[[], int] | None = None,
 ) -> tuple[DiskSample, str | None]:
     """Append one DiskSample to folder/samples.jsonl and keep each process's counter in folder/written.json.
     The log moves to samples.jsonl.1 past LOG_BYTES (about two weeks of lines)."""
+    # Defaults resolve at call time, so tests (and Linux CI) can replace the module's functions.
+    usage = usage or disk_usage
+    counters = counters or written
+    snap = snap or spawn_snapshot
+    clock = clock or mach_now
     path = path or data_path()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     log, kept = folder / "samples.jsonl", folder / "written.json"
-    previous = None
-    with contextlib.suppress(OSError, IndexError, ValueError):
-        previous = DiskSample.model_validate_json(log.read_bytes().splitlines()[-1])
+    previous = last_record(log)
+    since: int | None = None
     # The baseline names the sample it was taken with; any other baseline (missing, from an older sample because
     # its write failed, unreadable) would credit several intervals' writes to this one, so it is not used.
     before: dict[str, int] | None = None
@@ -250,6 +299,8 @@ def sample(
         saved = json.loads(kept.read_text())
         if previous is not None and saved["at_ns"] == previous.timestamp_unix_ns:
             before = {str(key): int(value) for key, value in saved["counters"].items()}
+            since = int(saved["at_abs"])
+    at_abs = clock()
     now, refused = counters()
     free, percent = usage(path)
     drop = None if previous is None else previous.free_bytes - free
@@ -261,7 +312,7 @@ def sample(
         free_bytes=free,
         used_percent=percent,
         drop_bytes=drop,
-        writers=writers(before, now) if before is not None else [],
+        writers=writers(before, now, since) if before is not None else [],
         writers_measured=before is not None,
         unreadable_pids=refused,
         snapshot=drop is not None and drop >= DROP_BYTES,
@@ -270,6 +321,7 @@ def sample(
         snap()
     if log.exists() and log.stat().st_size > LOG_BYTES:
         log.replace(folder / "samples.jsonl.1")
+    repair_tail(log)
     with log.open("a") as out:
         out.write(record.model_dump_json() + "\n")
     problem = write_atomic(
@@ -277,6 +329,7 @@ def sample(
         json.dumps(
             {
                 "at_ns": ns,
+                "at_abs": at_abs,
                 "counters": {key: total for key, (_, total, _) in now.items()},
             }
         ),

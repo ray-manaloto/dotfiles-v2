@@ -573,6 +573,10 @@ def acquire(
     announced: float | None = None
     every = env_float("DOTFILES_GATE_STATUS_EVERY", 60.0) or 60.0
     while True:
+        # A job running in another lane can fill the disk while this gate waits: refuse now (exit 73), not at timeout.
+        full = disk_full_reason()
+        if full is not None:
+            die(EX_DISK_FULL, full)
         sig = signals()
         reason, used_grant = admission(base, sig)
         if reason is None:

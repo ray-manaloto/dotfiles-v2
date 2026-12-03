@@ -145,18 +145,20 @@ def test_sample_names_the_writers_and_triggers_a_snapshot_on_a_big_drop(
     frees = iter([300 * GIB, 270 * GIB, 265 * GIB])
     totals = iter(
         [
-            ({"1:a": (1, 10 << 20, "/bin/a"), "2:b": (2, 0, "/bin/b")}, 5),
+            ({"1:10": (1, 10 << 20, "/bin/a"), "2:20": (2, 0, "/bin/b")}, 5),
             (
                 {
-                    "1:a": (1, 50 << 20, "/bin/a"),
-                    "2:b": (2, 3 << 30, "/bin/b"),
-                    "3:c": (3, 512, "/bin/c"),
+                    "1:10": (1, 50 << 20, "/bin/a"),
+                    "2:20": (2, 3 << 30, "/bin/b"),
+                    "3:150": (3, 512, "/bin/c"),
                 },
                 6,
             ),
-            ({"2:b": (2, 3 << 30, "/bin/b")}, 6),
+            ({"2:20": (2, 3 << 30, "/bin/b")}, 6),
         ]
     )
+
+    ticks = iter([100, 200, 300])
 
     def take() -> DiskSample:
         record, problem = watch.sample(
@@ -165,6 +167,7 @@ def test_sample_names_the_writers_and_triggers_a_snapshot_on_a_big_drop(
             usage=lambda p: (next(frees), 80),
             counters=lambda: next(totals),
             snap=lambda: calls.__setitem__("snap", calls["snap"] + 1),
+            clock=lambda: next(ticks),
         )
         assert problem is None
         return record
@@ -194,17 +197,18 @@ def test_a_stale_baseline_is_not_used(tmp_path: Path) -> None:
             usage=lambda p: (free, 80),
             counters=lambda: (totals, 0),
             snap=lambda: None,
+            clock=lambda: 1000,
         )
         return record
 
-    take(300 * GIB, {"1:a": (1, 0, "/bin/a")})
+    take(300 * GIB, {"1:10": (1, 0, "/bin/a")})
     # The baseline write fails (as on a full disk): the next sample must not use the older one.
     kept = tmp_path / "written.json"
     saved = kept.read_text()
-    second = take(299 * GIB, {"1:a": (1, 5 << 30, "/bin/a")})
+    second = take(299 * GIB, {"1:10": (1, 5 << 30, "/bin/a")})
     assert second.writers_measured
     kept.write_text(saved)  # an older baseline left behind
-    third = take(298 * GIB, {"1:a": (1, 9 << 30, "/bin/a")})
+    third = take(298 * GIB, {"1:10": (1, 9 << 30, "/bin/a")})
     assert third.writers == [] and not third.writers_measured
 
 
@@ -216,6 +220,8 @@ def test_a_failed_baseline_write_is_reported(
     )
     monkeypatch.setattr(watch, "state_dir", lambda: tmp_path)
     monkeypatch.setattr(watch, "written", lambda: ({}, 0))
+    monkeypatch.setattr(watch, "mach_now", lambda: 1)
+    monkeypatch.setattr(watch, "disk_usage", lambda p: (100 * GIB, 50))
     assert cli.main(["log"]) == 1
     assert "No space left" in capsys.readouterr().err
 
@@ -284,6 +290,7 @@ def test_content_cache_unlimited_warns_and_capped_passes(tmp_path: Path) -> None
     assert check.content_cache_limit(off, str(util)).message == "Content Caching is off"
     # A failed or unreadable probe is never read as "off".
     for broken in (
+        (77, '{"name":"isActivated","result":false}', "probe failed"),
         (127, "", "AssetCacheManagerUtil: TimeoutExpired"),
         (1, "garbage", ""),
     ):
@@ -338,7 +345,19 @@ def test_monit_not_running_warns(tmp_path: Path) -> None:
         }
     )
     f = check.monit(idle, str(exe), tmp_path)
-    assert f.level is DiskCheckLevel.WARN and "not monitored: data" in f.message
+    assert f.level is DiskCheckLevel.WARN and "not healthy: data" in f.message
+    failed = runner_for(
+        {
+            "summary": (
+                0,
+                header
+                + " data  Resource limit matched  Filesystem\n disk-log  Status failed  Program\n",
+                "",
+            )
+        }
+    )
+    f = check.monit(failed, str(exe), tmp_path)
+    assert f.level is DiskCheckLevel.WARN and "not healthy: disk-log" in f.message
 
 
 def test_disk_pressure_fails_only_at_the_fail_threshold() -> None:
@@ -456,3 +475,75 @@ def test_alert_falls_back_to_osascript_when_the_venv_cannot_exec(
     assert res.returncode == 1
     sent = log.read_text().splitlines()
     assert sent[-2] == "data" and sent[-1].startswith("space usage 96% (monit:alert:")
+
+
+def test_an_unreadable_process_is_not_credited_with_lifetime_writes() -> None:
+    # 5 was running (started at 50) but unreadable at the previous scan (clock 100); 6 started after it.
+    now = {"5:50": (5, 40 << 30, "/bin/old"), "6:120": (6, 2 << 30, "/bin/new")}
+    top = watch.writers({}, now, since=100)
+    assert [(w.pid, w.written_mib) for w in top] == [(6, 2048)]
+    assert watch.writers({}, now, since=None) == []
+
+
+def test_a_torn_last_line_is_skipped_and_repaired(tmp_path: Path) -> None:
+    def take(free: int) -> DiskSample:
+        record, _ = watch.sample(
+            tmp_path,
+            "/x",
+            usage=lambda p: (free, 80),
+            counters=lambda: ({}, 0),
+            snap=lambda: None,
+            clock=lambda: 1,
+        )
+        return record
+
+    first = take(300 * GIB)
+    log = tmp_path / "samples.jsonl"
+    with log.open("a") as out:
+        out.write('{"timestamp": "torn')  # an append that hit ENOSPC
+    assert watch.last_record(log) == first
+    second = take(290 * GIB)
+    assert second.drop_bytes == 10 * GIB and second.writers_measured
+    lines = log.read_text().splitlines()
+    assert len(lines) == 2 and all(DiskSample.model_validate_json(ln) for ln in lines)
+
+
+def test_alert_falls_back_when_the_venv_cannot_import_disk_watch(
+    tmp_path: Path,
+) -> None:
+    """A runnable interpreter without the disk_watch dependencies must still reach the fallback notification."""
+    repo = tmp_path / "repo"
+    tasks = repo / "unix/home/.config/mise/tasks/monit"
+    lib = repo / "unix/home/.config/mise/lib/disk_watch"
+    tasks.mkdir(parents=True)
+    lib.mkdir(parents=True)
+    (lib / "launch.sh").write_text((MISE / "lib/disk_watch/launch.sh").read_text())
+    (lib / "__init__.py").write_text("")
+    (lib / "cli.py").write_text("import no_such_dependency_here\n")
+    venv = repo / ".venv/bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (venv / "python").chmod(0o755)
+    log = tmp_path / "osa.log"
+    fake = tmp_path / "osascript"
+    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{log}"\n')
+    fake.chmod(0o755)
+    (tasks / "alert").write_text(
+        (MISE / "tasks/monit/alert")
+        .read_text()
+        .replace("/usr/bin/osascript", str(fake))
+    )
+    res = subprocess.run(
+        ["bash", str(tasks / "alert")],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "MONIT_SERVICE": "data",
+            "MONIT_DESCRIPTION": "space usage 96%",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert res.returncode == 1, res.stderr
+    assert "cannot import disk_watch.cli" in log.read_text().splitlines()[-1]

@@ -48,8 +48,19 @@ if [[ ${count} != "1" ]]; then
 fi
 system_id="$(jq -r --arg s "${system}" '[.items[] | select(.name == $s)][0].id' <<<"${systems}")"
 
-current="$(get --get "${api}/collections/alerts/records" --data-urlencode "filter=system=\"${system_id}\" && name=\"Disk\"" --data-urlencode "fields=value,min")"
-have="$(jq -r 'if (.items | length) == 0 then "none" else "\(.items[0].value)% for \(.items[0].min) min" end' <<<"${current}")"
+# One parser for the preview and the post-write check: an unreadable answer aborts instead of reading as "none".
+disk_alert() {
+	get --get "${api}/collections/alerts/records" --data-urlencode "filter=system=\"${system_id}\" && name=\"Disk\"" --data-urlencode "fields=value,min" |
+		jq -er 'if (.items | type) != "array" then error("no items array")
+			elif (.items | length) == 0 then "none"
+			elif (.items | length) == 1 and (.items[0].value | type) == "number" and (.items[0].min | type) == "number"
+			then "\(.items[0].value)% for \(.items[0].min) min"
+			else error("unexpected alert records") end'
+}
+if ! have="$(disk_alert)"; then
+	echo "hub:alerts: cannot read the current Disk alert for ${system}; nothing was changed" >&2
+	exit 1
+fi
 channels="$(get --get "${api}/collections/user_settings/records" | jq -r '[.items[] | ((.settings.webhooks // []) | length)] | add // 0')"
 
 printf 'hub:alerts: system %s (%s), Disk alert now: %s, wanted: %s%% for %s min\n' "${system}" "${system_id}" "${have}" "${value}" "${minutes}"
@@ -68,8 +79,7 @@ fi
 body="$(jq -nc --arg sys "${system_id}" --argjson value "${value}" --argjson min "${minutes}" \
 	'{name: "Disk", value: $value, min: $min, systems: [$sys], overwrite: true}')"
 get -X POST -H 'Content-Type: application/json' --data "${body}" "${api}/beszel/user-alerts" >/dev/null
-after="$(get --get "${api}/collections/alerts/records" --data-urlencode "filter=system=\"${system_id}\" && name=\"Disk\"" --data-urlencode "fields=value,min" |
-	jq -r 'if (.items | length) == 0 then "none" else "\(.items[0].value)% for \(.items[0].min) min" end')"
+after="$(disk_alert)" || after="unreadable"
 if [[ ${after} != "${value}% for ${minutes} min" ]]; then
 	echo "hub:alerts: upsert did not take: Disk alert is ${after}" >&2
 	exit 1

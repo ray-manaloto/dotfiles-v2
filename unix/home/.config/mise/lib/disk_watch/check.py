@@ -34,6 +34,7 @@ DOCKER_RAW = "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
 MONIT = "/opt/homebrew/bin/monit"
 # The monitrc services that make up the disk watch (config.macos.toml).
 WATCHED = ("data", "disk-log")
+BAD_STATUS = re.compile(r"not monitored|failed|does not exist|timeout", re.IGNORECASE)
 CACHE_LIMIT = re.compile(r"^\s*CacheLimit:\s*(.+?)\s*$", re.MULTILINE)
 Run = Callable[[list[str], float], tuple[int, str, str]]
 
@@ -94,9 +95,9 @@ def content_cache_limit(
         active = json.loads(out)["result"]
     except ValueError, KeyError, TypeError:
         active = None
-    if active is False:
+    if active is False and rc == 0:
         return _finding(name, DiskCheckLevel.OK, "Content Caching is off")
-    if active is not True:
+    if active is not True or rc != 0:
         return _finding(
             name,
             DiskCheckLevel.WARN,
@@ -163,11 +164,13 @@ def monit(
     # A daemon that answers is not enough: both disk services must be listed and monitored.
     rows = {line.split()[0]: line for line in out.splitlines() if line.strip()}
     missing = [s for s in WATCHED if s not in rows]
-    idle = [s for s in WATCHED if s in rows and "not monitored" in rows[s].lower()]
+    # Any failing status (a logger that keeps exiting non-zero, a missing filesystem) counts as not watching;
+    # "Resource limit matched" on data is the watch working, so it passes.
+    idle = [s for s in WATCHED if s in rows and BAD_STATUS.search(rows[s])]
     if missing or idle:
         what = "; ".join(
             ([f"missing {', '.join(missing)}"] if missing else [])
-            + ([f"not monitored: {', '.join(idle)}"] if idle else [])
+            + ([f"not healthy: {', '.join(idle)}"] if idle else [])
         )
         return _finding(
             name,

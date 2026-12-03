@@ -1486,3 +1486,45 @@ def test_zero_capacity_reading_fails_closed(monkeypatch) -> None:
     with pytest.raises(SystemExit) as exc:
         mod.disk_reading()
     assert exc.value.code == 70
+
+
+def test_a_waiting_gate_is_refused_when_the_disk_fills(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    flag = tmp_path / "done"
+    reg = tmp_path / "reg.json"
+    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 95}}))
+    holder = spawn(
+        slots,
+        5,
+        "--",
+        "sh",
+        "-c",
+        f"while [ ! -e {flag} ]; do sleep 0.1; done",
+        DOTFILES_GATE_LANE_COUNT="1",
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not any(slots.glob("s1.lock")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        waiter = spawn(
+            slots,
+            5,
+            "--",
+            "touch",
+            str(tmp_path / "late"),
+            DOTFILES_GATE_LANE_COUNT="1",
+            DOTFILES_GATE_REGISTRY=str(reg),
+            DOTFILES_GATE_STATUS_EVERY="0.2",
+            DOTFILES_GATE_MAX_WAIT="60",
+        )
+        # Wait until the waiter is queued (it announces it is waiting), then fill the disk; the lane stays busy.
+        assert waiter.stderr is not None
+        line = waiter.stderr.readline()
+        assert "waiting" in line, line
+        reg.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
+        _, err = waiter.communicate(timeout=30)
+        assert waiter.returncode == 73, err
+        assert not (tmp_path / "late").exists()
+    finally:
+        flag.touch()
+        holder.wait(timeout=30)

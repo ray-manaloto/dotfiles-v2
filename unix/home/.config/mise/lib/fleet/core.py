@@ -87,8 +87,20 @@ def default_runner(argv: Sequence[str], timeout: float) -> tuple[int, str, str]:
         )
     except FileNotFoundError:
         return 127, "", f"command not found: {argv[0]}"
-    except subprocess.TimeoutExpired:
-        return 124, "", f"timed out after {timeout:.0f}s: {shlex.join(argv)}"
+    except subprocess.TimeoutExpired as expired:
+        # Keep what the command printed before it stalled; the timeout line goes last on stderr.
+        def text(raw: str | bytes | None) -> str:
+            return (
+                raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw or ""
+            )
+
+        err = text(expired.stderr)
+        note = f"timed out after {timeout:.0f}s: {shlex.join(argv)}"
+        return (
+            124,
+            text(expired.stdout),
+            f"{err.rstrip()}\n{note}" if err.strip() else note,
+        )
     except OSError as exc:
         return 1, "", str(exc)
     return proc.returncode, proc.stdout or "", proc.stderr or ""
@@ -344,10 +356,19 @@ def disk_full_refusal(
     registry = registry or load_registry()
     plat = platform or sys.platform
     host = FleetHost.MAC if plat == "darwin" else FleetHost.PC
+    seen: list[Any] = []
+
+    def measured(path: str) -> Any:
+        seen.append(usage(path))
+        return seen[-1]
+
     reading = read_disk(
-        Target(host, [], local=True), _no_runner, registry.retention, usage
+        Target(host, [], local=True), _no_runner, registry.retention, measured
     )
-    if reading.total_bytes <= 0:
+    # used + available is the df denominator; zero means no usable capacity, never 0% used.
+    if reading.total_bytes <= 0 or (
+        seen and max(int(seen[-1].used), 0) + int(seen[-1].free) <= 0
+    ):
         raise RuntimeError(
             f"{reading.path} reports no capacity; cannot judge free space"
         )
