@@ -3,8 +3,11 @@
 set -euo pipefail
 project=${OFFLOAD_GCE_PROJECT:?}
 account="offload-burst@${project}.iam.gserviceaccount.com"
-owner=$(gcloud config get account)
-test -n "$owner" && test "$owner" != '(unset)'
+owner=$(gcloud config get account 2>/dev/null || true)
+if [[ -z $owner || $owner == "(unset)" ]]; then
+	echo "offload:gcp:identity: no active gcloud account configured; run mise run offload:gcp:auth first" >&2
+	exit 1
+fi
 gcloud services enable \
 	billingbudgets.googleapis.com \
 	cloudbilling.googleapis.com \

@@ -11,7 +11,7 @@
 | `cloud-sql-proxy` | `cloud-sql-proxy` (`aqua:GoogleCloudPlatform/cloud-sql-proxy`) | macOS arm64, Linux x64/arm64 | IAM-authenticated Cloud SQL tunnels |
 | `colab` | `pypi:google-colab-cli` (Python 3.13) | macOS arm64, Linux x64/arm64 | Non-interactive `--auth adc` offload and session management |
 | `kaggle` | `pypi:kaggle` + `six` (Python 3.13) | macOS arm64, Linux x64/arm64 | Private kernels/benchmarks via `[profiles.offload-kaggle]` |
-| `gwscli` | Native `bootstrap:gwscli` (`dl.google.com/workspace-cli/install.sh`) | macOS arm64, Linux x64/arm64 | Official Google Workspace CLI (`~/.local/bin/gwscli`) |
+| `gwscli` | Explicit `mise run bootstrap:gwscli` (`dl.google.com/workspace-cli/<plat>/gwscli`, SHA-256 verified) | macOS arm64, Linux x64/arm64 | Official Google Workspace CLI (`~/.local/bin/gwscli`, pinned `1.0.6.1026726559`, opt-in outside `[tasks.bootstrap]`) |
 
 ## Harness Plugins & Canonical Skills
 

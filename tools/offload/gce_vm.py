@@ -46,9 +46,15 @@ def _service_account(project: str) -> str:
 
 
 def _region_from_env() -> str:
-    if region := os.environ.get("OFFLOAD_GCE_REGION", "").strip():
+    region = os.environ.get("OFFLOAD_GCE_REGION", "").strip()
+    zone = os.environ.get("OFFLOAD_GCE_ZONE", "").strip()
+    if region and zone and region != zone.rsplit("-", 1)[0]:
+        raise ValueError(
+            f"OFFLOAD_GCE_REGION={region!r} disagrees with OFFLOAD_GCE_ZONE={zone!r}"
+        )
+    if region:
         return region
-    if zone := os.environ.get("OFFLOAD_GCE_ZONE", "").strip():
+    if zone:
         return zone.rsplit("-", 1)[0]
     return "us-central1"
 
@@ -344,9 +350,22 @@ def launch_gce(startup: Path) -> None:
     account = os.environ["OFFLOAD_BILLING_ACCOUNT"]
     budget_id = os.environ["OFFLOAD_BUDGET_ID"]
     zone = os.environ["OFFLOAD_GCE_ZONE"]
+    explicit_region = os.environ.get("OFFLOAD_GCE_REGION", "").strip()
+    if explicit_region and explicit_region != zone.rsplit("-", 1)[0]:
+        raise ValueError(
+            f"OFFLOAD_GCE_REGION={explicit_region!r} disagrees with OFFLOAD_GCE_ZONE={zone!r}"
+        )
     network = os.environ.get("OFFLOAD_GCE_NETWORK", DEFAULT_NETWORK)
     subnet = os.environ.get("OFFLOAD_GCE_SUBNET", DEFAULT_SUBNET)
     image = os.environ.get("OFFLOAD_GCE_IMAGE", "").strip()
+    image_project = os.environ.get("OFFLOAD_GCE_IMAGE_PROJECT", "").strip()
+    image_args = (
+        ["--image", image] if image else ["--image-family", DEFAULT_IMAGE_FAMILY]
+    )
+    if image_project:
+        image_args.append(f"--image-project={image_project}")
+    elif not image.startswith("projects/"):
+        image_args.append(f"--image-project={DEFAULT_IMAGE_PROJECT}")
 
     verify_budget(project, account, budget_id)
 
@@ -373,8 +392,7 @@ def launch_gce(startup: Path) -> None:
         "--subnet",
         subnet,
         f"--tags={NETWORK_TAG}",
-        *(["--image", image] if image else ["--image-family", DEFAULT_IMAGE_FAMILY]),
-        f"--image-project={DEFAULT_IMAGE_PROJECT}",
+        *image_args,
         "--boot-disk-type=hyperdisk-balanced",
         "--boot-disk-auto-delete",
         "--metadata-from-file",

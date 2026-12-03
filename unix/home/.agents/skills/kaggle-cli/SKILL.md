@@ -13,7 +13,7 @@ Use the `mise`-pinned `kaggle` CLI (`pypi:kaggle`, bundled with `six`) through t
 ## Authentication & Secret Hygiene
 
 - Store `KAGGLE_API_TOKEN` in Doppler/fnox under `[profiles.offload-kaggle]` in the shared fnox configuration. Never write raw tokens into `~/.kaggle/access_token`, `~/.kaggle/kaggle.json`, or MCP configs.
-- Run Kaggle offload commands via the mise task (`mise run offload:kaggle:smoke`) or scoped execution wrapper (`fnox --non-interactive -c ~/.config/fnox/config.toml -P offload-kaggle --no-defaults exec -- kaggle ...`).
+- Run Kaggle offload commands via the mise task (`mise run offload:kaggle:smoke`). Keep direct `fnox ... exec` out of interactive agent shells (`dcg` and Codex guards deny `fnox exec` outside approved task or daemon boundaries).
 - **Token preference (`Kaggle/kaggle-cli#1217`):** Prefer `KAGGLE_API_TOKEN` over `kaggle auth login` OAuth for automated workflows; short-lived OAuth access tokens expire quickly (~30 min) and fail unattended polling.
 - **Account gate:** Kaggle accounts require one-time phone verification (`kaggle.com/settings` -> Account -> Phone verify) before GPU accelerators or `enable_internet: true` kernels are allowed. CPU private offline kernels work before verification.
 

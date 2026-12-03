@@ -1,23 +1,90 @@
 #!/usr/bin/env bash
-#MISE description="Install or optionally upgrade the official Google Workspace CLI (gwscli) idempotently"
-#USAGE flag "--upgrade" help="Re-run the official installer to upgrade gwscli when already installed"
-#USAGE flag "--dry-run" help="Report whether gwscli would be installed or upgraded without making changes"
+#MISE description="Install or verify the pinned official Google Workspace CLI (gwscli) idempotently"
+#USAGE flag "--upgrade" help="Re-verify and replace gwscli from the pinned release when the local binary mismatches"
+#USAGE flag "--dry-run" help="Report whether gwscli would be installed, verified/upgraded, or kept without making changes"
 set -euo pipefail
 
-# Official installer (https://dl.google.com/workspace-cli/install.sh) places the static binary
-# in GWSCLI_INSTALL_DIR (~/.local/bin/gwscli) and writes README/notices under ~/.gwscli.
+# Static binaries published at https://dl.google.com/workspace-cli/<platform>/gwscli.
+# Keep this task opt-in (outside default [tasks.bootstrap]) and fail closed on SHA-256 mismatch.
+readonly GWSCLI_VERSION="1.0.6.1026726559"
+readonly BASE_URL="https://dl.google.com/workspace-cli"
 bin_dir="${HOME}/.local/bin"
 gwscli="${bin_dir}/gwscli"
+
+detect_platform() {
+	local os arch
+	os="$(uname -s)"
+	arch="$(uname -m)"
+	case "${os}" in
+	Linux)
+		case "${arch}" in
+		x86_64 | amd64) echo "linux" ;;
+		aarch64 | arm64) echo "linux_arm64" ;;
+		*)
+			echo "bootstrap:gwscli: unsupported Linux architecture: ${arch}" >&2
+			exit 1
+			;;
+		esac
+		;;
+	Darwin)
+		if [[ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" == "1" ]]; then
+			arch="arm64"
+		fi
+		case "${arch}" in
+		arm64) echo "macos_silicon" ;;
+		x86_64) echo "macos_intel" ;;
+		*)
+			echo "bootstrap:gwscli: unsupported macOS architecture: ${arch}" >&2
+			exit 1
+			;;
+		esac
+		;;
+	*)
+		echo "bootstrap:gwscli: unsupported OS: ${os}" >&2
+		exit 1
+		;;
+	esac
+}
+
+pinned_sha256() {
+	case "$1" in
+	linux) echo "443a4905c521df18484805fe6e789c02abf79435b4ac8fea3219eb3a3115b1d5" ;;
+	linux_arm64) echo "bcd704210130a2696549a66c8df8799b37ce2ea8b968d5d639ce81339c542985" ;;
+	macos_silicon) echo "0a9c6eea783a2c911a576772c02248848a5f446bfc773b68b9a52822495f8c41" ;;
+	macos_intel) echo "a27da1a2ed8643f3f3e695fa71cf65c8c8bbe9d5552ca9ed0b0c7eab1d6f8bbe" ;;
+	*)
+		echo "bootstrap:gwscli: no pinned sha256 for platform $1" >&2
+		exit 1
+		;;
+	esac
+}
+
+file_sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | awk '{print $1}'
+	else
+		python3 -I -B -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
+	fi
+}
+
+platform="$(detect_platform)"
+expected_sha="$(pinned_sha256 "${platform}")"
+current_sha=""
+if [[ -x ${gwscli} ]]; then
+	current_sha="$(file_sha256 "${gwscli}")"
+fi
 
 action="keep"
 if [[ ! -x ${gwscli} ]]; then
 	action="install"
-elif [[ ${usage_upgrade:-false} == "true" ]]; then
+elif [[ ${usage_upgrade:-false} == "true" && ${current_sha} != "${expected_sha}" ]]; then
 	action="upgrade"
 fi
 
 if [[ ${usage_dry_run:-false} == "true" ]]; then
-	printf 'bootstrap:gwscli: would %s %s\n' "${action}" "${gwscli}"
+	printf 'bootstrap:gwscli: would %s %s (pinned %s %s)\n' "${action}" "${gwscli}" "${GWSCLI_VERSION}" "${platform}"
 	exit 0
 fi
 
@@ -30,9 +97,19 @@ fi
 
 if [[ ${action} != "keep" ]]; then
 	mkdir -p "${bin_dir}"
-	script="$(mktemp)"
-	trap 'rm -f "${script}"' EXIT
-	curl -fsSLo "${script}" https://dl.google.com/workspace-cli/install.sh
-	GWSCLI_INSTALL_DIR="${bin_dir}" PATH="${bin_dir}:${PATH}" bash "${script}" </dev/null
+	tmp_file="$(mktemp "${bin_dir}/.gwscli.XXXXXX")"
+	trap 'rm -f "${tmp_file:-}"' EXIT
+	curl -fsSLo "${tmp_file}" "${BASE_URL}/${platform}/gwscli"
+	actual_sha="$(file_sha256 "${tmp_file}")"
+	if [[ ${actual_sha} != "${expected_sha}" ]]; then
+		echo "bootstrap:gwscli: checksum mismatch for ${platform} (expected ${expected_sha}, got ${actual_sha}; refresh pin if upstream released newer than ${GWSCLI_VERSION})" >&2
+		exit 1
+	fi
+	chmod 755 "${tmp_file}"
+	if [[ "$(uname -s)" == "Darwin" ]]; then
+		xattr -d com.apple.quarantine "${tmp_file}" 2>/dev/null || true
+	fi
+	"${tmp_file}" version </dev/null >/dev/null
+	mv "${tmp_file}" "${gwscli}"
 fi
 "${gwscli}" version </dev/null

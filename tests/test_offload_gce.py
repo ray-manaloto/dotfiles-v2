@@ -23,6 +23,8 @@ def _set_gce_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OFFLOAD_BUDGET_ID", "budget_id")
     monkeypatch.setenv("OFFLOAD_GCE_ZONE", "us-central1-a")
     monkeypatch.delenv("OFFLOAD_GCE_IMAGE", raising=False)
+    monkeypatch.delenv("OFFLOAD_GCE_IMAGE_PROJECT", raising=False)
+    monkeypatch.delenv("OFFLOAD_GCE_REGION", raising=False)
     monkeypatch.delenv("OFFLOAD_GCE_NETWORK", raising=False)
     monkeypatch.delenv("OFFLOAD_GCE_SUBNET", raising=False)
 
@@ -200,3 +202,33 @@ def test_create_and_join_passes_iap_command_prefix(
         "--impersonate-service-account=offload-burst@gce_project.iam.gserviceaccount.com"
         in remote
     )
+
+
+def test_gce_region_mismatch_and_custom_image_project(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = runpy.run_path(str(GCE_MODULE))
+    _set_gce_env(monkeypatch)
+    monkeypatch.setenv("OFFLOAD_GCE_REGION", "us-east1")
+    with pytest.raises(ValueError, match="disagrees"):
+        module["launch_gce"](tmp_path / "bootstrap")
+
+    monkeypatch.delenv("OFFLOAD_GCE_REGION")
+    monkeypatch.setenv("OFFLOAD_GCE_IMAGE", "projects/custom-proj/global/images/img-1")
+    sub = module["subprocess"]
+    launch = Mock()
+    monkeypatch.setitem(
+        module["launch_gce"].__globals__,
+        "verify_budget",
+        Mock(),
+    )
+    monkeypatch.setattr(sub, "run", launch)
+    module["launch_gce"](tmp_path / "bootstrap")
+    argv = launch.call_args.args[0]
+    assert argv[argv.index("--image") + 1] == "projects/custom-proj/global/images/img-1"
+    assert not any(a.startswith("--image-project=") for a in argv)
+
+    monkeypatch.setenv("OFFLOAD_GCE_IMAGE_PROJECT", "explicit-proj")
+    module["launch_gce"](tmp_path / "bootstrap")
+    argv = launch.call_args.args[0]
+    assert "--image-project=explicit-proj" in argv

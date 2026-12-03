@@ -528,7 +528,6 @@ depends = [
   "bootstrap:herdr-app",
   "bootstrap:herdr-core",
   "bootstrap:herdr-mods",
-  "bootstrap:gwscli",
   "bootstrap:opencode",
   "bootstrap:zcode",
   "bootstrap:skills",

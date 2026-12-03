@@ -13,7 +13,7 @@ The burst network uses dedicated private infrastructure rather than exposing ins
 
 ## Commands
 
-Set `OFFLOAD_GCE_PROJECT`, `OFFLOAD_BILLING_ACCOUNT`, `OFFLOAD_BUDGET_ID`, and `OFFLOAD_GCE_ZONE` (optional overrides: `OFFLOAD_GCE_IMAGE`, `OFFLOAD_GCE_NETWORK`, `OFFLOAD_GCE_SUBNET`, `OFFLOAD_GCE_ROUTER`, `OFFLOAD_GCE_NAT`, `OFFLOAD_GCE_FIREWALL`, `OFFLOAD_GCE_SUBNET_RANGE`). Select a C4A-capable zone (e.g., `us-central1-a`).
+Set `OFFLOAD_GCE_PROJECT`, `OFFLOAD_BILLING_ACCOUNT`, `OFFLOAD_BUDGET_ID`, and `OFFLOAD_GCE_ZONE` (optional overrides: `OFFLOAD_GCE_REGION`, `OFFLOAD_GCE_IMAGE`, `OFFLOAD_GCE_IMAGE_PROJECT`, `OFFLOAD_GCE_NETWORK`, `OFFLOAD_GCE_SUBNET`, `OFFLOAD_GCE_ROUTER`, `OFFLOAD_GCE_NAT`, `OFFLOAD_GCE_FIREWALL`, `OFFLOAD_GCE_SUBNET_RANGE`; when `OFFLOAD_GCE_REGION` is set alongside `OFFLOAD_GCE_ZONE`, both must belong to the same region). Select a C4A-capable zone (e.g., `us-central1-a`).
 
 ```sh
 mise run offload:gcp:auth

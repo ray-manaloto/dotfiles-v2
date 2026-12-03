@@ -24,5 +24,5 @@ Cross-harness guide for the `mise`-pinned Google infrastructure CLIs (`http:gclo
 ## Companion Tools
 
 - **`cloud-sql-proxy`:** Connect locally over IAM-authenticated tunnels (`cloud-sql-proxy INSTANCE_CONNECTION_NAME`) without opening Cloud SQL public authorized networks.
-- **`firebase`:** Available natively on `macos` and `linux/x64` (`os = ["macos", "linux/x64"]`); pair inside Antigravity with the `firebase` skills plugin (`reviewer-plugins.json`).
+- **`firebase`:** Aliased to `npm:firebase-tools` under `[tool_alias]` so all three platforms (`macos-arm64`, `linux-x64`, `linux-arm64`) run natively via locked Node; pair inside Antigravity with the `firebase` skills plugin (`reviewer-plugins.json`).
 - **Antigravity IDE note:** In `agy`, the `google-cloud-developer` plugin provides Google's dynamic skill discovery (`finding-google-skills`) and `developer-knowledge` MCP (`google_credentials` auth).
