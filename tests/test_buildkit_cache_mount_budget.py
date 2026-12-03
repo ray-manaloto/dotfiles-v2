@@ -28,7 +28,9 @@ def test_mise_empty_blob_store_drops_stale_indexes(tmp_path: Path):
     (cas / "pins.lock").touch()
     (cas / "pins/sha256/abc.json").write_text("{}", encoding="utf-8")
     (cas / "urls/request.json").write_text("{}", encoding="utf-8")
-    (cas / "blobs/.building-interrupted").touch()
+    interrupted = cas / "blobs/.building-interrupted"
+    interrupted.mkdir(parents=True)
+    (interrupted / "partial").write_text("part", encoding="utf-8")
 
     result = subprocess.run(
         ["bash", str(SCRIPT), "mise", str(root), "1048576"],
@@ -37,12 +39,43 @@ def test_mise_empty_blob_store_drops_stale_indexes(tmp_path: Path):
         text=True,
     )
 
-    assert "before_bytes=4 after_bytes=0" in result.stdout
+    assert "before_bytes=8 after_bytes=0" in result.stdout
     assert not list((cas / "blobs").iterdir())
     assert not list((cas / "pins").rglob("*.json"))
     assert not list((cas / "urls").rglob("*.json"))
     # The root lock file is not part of the paths actions/cache archives.
     assert (cas / "pins.lock").exists()
+
+
+def test_mise_hash_directory_blob_keeps_indexes_and_discards_staging(tmp_path: Path):
+    _require_gnu_find()
+    root = tmp_path / "root"
+    cas = root / "opt/mise/cache/downloads-cas"
+    pins = cas / "pins/sha256"
+    urls = cas / "urls"
+    blob = cas / "blobs" / ("a" * 64)
+    staging = cas / "blobs/.building-interrupted"
+    pins.mkdir(parents=True)
+    urls.mkdir()
+    blob.mkdir(parents=True)
+    staging.mkdir()
+    (pins / "abc.json").write_text("{}", encoding="utf-8")
+    (urls / "request.json").write_text("{}", encoding="utf-8")
+    (blob / "tool.tar").write_text("blob", encoding="utf-8")
+    (staging / "tool.tar").write_text("stage", encoding="utf-8")
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "mise", str(root), "1048576"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "before_bytes=13 after_bytes=8" in result.stdout
+    assert (blob / "tool.tar").exists()
+    assert (pins / "abc.json").exists()
+    assert (urls / "request.json").exists()
+    assert not staging.exists()
 
 
 def test_uv_empty_archive_bucket_ignores_cache_metadata(tmp_path: Path):

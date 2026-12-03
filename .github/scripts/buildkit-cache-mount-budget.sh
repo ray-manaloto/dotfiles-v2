@@ -65,18 +65,22 @@ fi
 
 if [[ $store == mise ]]; then
 	# Indexes do not identify reusable downloads without their content blobs.
-	# Discard unfinished staging files: only 64-character BLAKE3 names are blobs.
-	find "$directory/blobs" -maxdepth 1 -regextype posix-extended -type f ! -regex '.*/[0-9a-f]{64}' -delete
+	# Completed CAS blobs live at blobs/<blake3>/<filename>; `.building-*`
+	# directories are interrupted staging entries and must not be exported.
+	find "$directory/blobs" -mindepth 1 -maxdepth 1 -regextype posix-extended -type d ! -regex '.*/[0-9a-f]{64}' -exec find {} -depth -delete \;
+	find "$directory/blobs" -mindepth 1 -maxdepth 1 -regextype posix-extended -type d -regex '.*/[0-9a-f]{64}' -empty -delete
 	mkdir -p "$directory/blobs" "$directory/pins" "$directory/urls"
-	if ! find "$directory/blobs" -maxdepth 1 -regextype posix-extended -type f -regex '.*/[0-9a-f]{64}' -print -quit | grep -q .; then
+	valid_blob="$(find "$directory/blobs" -mindepth 2 -maxdepth 2 -regextype posix-extended -type f -regex '.*/[0-9a-f]{64}/[^/]+' -print -quit)"
+	if [[ -z $valid_blob ]]; then
 		find "$directory/pins" "$directory/urls" -mindepth 1 -type f -delete
 	fi
 elif [[ $store == uv ]]; then
 	mkdir -p "$directory/archive-v0"
 	# uv needs both an archive payload and a .http/.rev wheel record to reuse a download.
 	# Remove both sides when either is absent so an incomplete exact hit cannot persist.
-	if ! find "$directory/archive-v0" -type f -print -quit | grep -q . ||
-		! find "$directory" -type f -path "$directory/wheels-v*/*" \( -name '*.http' -o -name '*.rev' \) -print -quit | grep -q .; then
+	archive_file="$(find "$directory/archive-v0" -type f -print -quit)"
+	wheel_record="$(find "$directory" -type f -path "$directory/wheels-v*/*" \( -name '*.http' -o -name '*.rev' \) -print -quit)"
+	if [[ -z $archive_file || -z $wheel_record ]]; then
 		find "$directory/archive-v0" -mindepth 1 -delete
 		find "$directory" -mindepth 1 -maxdepth 1 -type d -name 'wheels-v*' -exec find {} -mindepth 1 -delete \;
 	fi

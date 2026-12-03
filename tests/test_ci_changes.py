@@ -72,8 +72,14 @@ def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits()
 
 def test_cache_writes_are_limited_to_main_pushes():
     cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
-    assert WORKFLOW.count("key: buildkit-cache-v4-") == 8
-    assert "buildkit-cache-v3-" not in WORKFLOW
+    assert WORKFLOW.count("key: buildkit-cache-v5-") == 8
+    assert "buildkit-cache-v4-" not in WORKFLOW
+    assert (
+        WORKFLOW.count(
+            "hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh',"
+        )
+        == 8
+    )
     assert WORKFLOW.count(f"uses: actions/cache@{cache_sha}") == 4
     assert WORKFLOW.count(f"uses: actions/cache/restore@{cache_sha}") == 4
     assert (
@@ -91,6 +97,16 @@ def test_cache_writes_are_limited_to_main_pushes():
         "format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"
     )
     assert "merge_group:\n    types:\n      - checks_requested" in WORKFLOW
+
+
+def test_empty_mount_misses_do_not_force_a_cold_image_build():
+    assert "Mount archives are opportunistic." in WORKFLOW
+    assert (
+        "Do not disable layer reuse only to force an expensive cache warm-up."
+        in WORKFLOW
+    )
+    assert "no-cache: true" not in WORKFLOW
+    assert "no-cache-filters:" not in WORKFLOW
 
 
 def test_python_only_change_skips_image_but_runs_gates():
