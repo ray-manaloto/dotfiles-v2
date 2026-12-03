@@ -4648,7 +4648,7 @@ def _pinned_hk_version(repo_root: Path) -> str | None:
         if not (mise_dir / "config.toml").is_file():
             return None
         cfg = _mise_config_files().global_config(mise_dir)
-    except (OSError, tomllib.TOMLDecodeError):  # fmt: skip
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):  # fmt: skip
         return None
     tool = cfg.get("tools", {}).get("hk")
     version = tool.get("version") if isinstance(tool, dict) else tool

@@ -23,6 +23,15 @@ HEADERS = {
 }
 
 
+def test_unreadable_fragment_has_no_pinned_hk_version(tmp_path: Path) -> None:
+    config_dir = tmp_path / "unix/home/.config/mise"
+    fragments = config_dir / "conf.d"
+    fragments.mkdir(parents=True)
+    (config_dir / "config.toml").write_text('[tools]\nhk = "2.15.0"\n')
+    (fragments / "tools.toml").write_bytes(b"\xff")
+    assert load_module("doctor_checks")._pinned_hk_version(tmp_path) is None
+
+
 def _run(tmp_path: Path, hk_text: str) -> list[str]:
     if shutil.which("pkl") is None:
         pytest.skip("pkl is not installed")

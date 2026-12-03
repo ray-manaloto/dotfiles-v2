@@ -699,6 +699,36 @@ def test_selected_lock_record_only_uses_legacy_fallback_when_selector_is_absent(
             )
 
 
+@pytest.mark.parametrize(
+    ("fragment", "diagnostic"),
+    [
+        ('settings = "malformed"', r"settings table is malformed in mise\.toml"),
+        (
+            '[settings]\nlockfile_platforms = "bad"',
+            "must be an array of platform names",
+        ),
+    ],
+)
+def test_expected_platforms_rejects_malformed_settings_before_later_files(
+    tmp_path: Path,
+    fragment: str,
+    diagnostic: str,
+) -> None:
+    config_dir = tmp_path / "mise"
+    fragment_dir = config_dir / "conf.d" / "10-runtime"
+    fragment_dir.mkdir(parents=True)
+    (fragment_dir / "mise.toml").write_text(fragment)
+    (config_dir / "config.toml").write_text(
+        '[settings]\nlockfile_platforms = ["linux-x64"]\n'
+    )
+    (config_dir / "config.pc.toml").write_text(
+        '[settings]\nlockfile_platforms = ["macos-arm64"]\n'
+    )
+
+    with pytest.raises(RuntimeError, match=diagnostic):
+        deps_bulk_mise._expected_platforms(config_dir, "pc", "python")
+
+
 def test_assert_locked_version_accepts_platform_partitioned_records(
     tmp_path: Path,
 ) -> None:

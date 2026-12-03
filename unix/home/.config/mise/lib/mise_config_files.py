@@ -30,18 +30,33 @@ def project_config_paths(root: Path) -> list[Path]:
     return [path for path in paths if path.is_file()]
 
 
+def _merge_settings(target: dict[str, Any], source: dict[str, Any]) -> None:
+    for name, value in source.items():
+        existing = target.get(name)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            _merge_settings(existing, value)
+        else:
+            target[name] = value
+
+
 def merged_config(paths: Iterable[Path]) -> dict[str, Any]:
     """Collect named declarations for repository checks, replacing each entry as a unit.
 
-    Doctor entries are named under doctor.checks. Callers that need individual
-    sources or nested bootstrap declarations should inspect the ordered files.
+    Nested settings merge by key. Doctor entries are named under doctor.checks.
+    Inspect the ordered files for individual sources or nested bootstrap declarations.
     """
     result: dict[str, Any] = {}
     for path in paths:
         with path.open("rb") as stream:
             config = tomllib.load(stream)
         for section, value in config.items():
-            if section == "doctor" and isinstance(value, dict):
+            if section == "settings":
+                previous = result.get(section)
+                if isinstance(previous, dict) and isinstance(value, dict):
+                    _merge_settings(previous, value)
+                else:
+                    result[section] = value
+            elif section == "doctor" and isinstance(value, dict):
                 doctor = result.setdefault("doctor", {})
                 doctor.setdefault("checks", {}).update(value.get("checks", {}))
                 doctor.update({k: v for k, v in value.items() if k != "checks"})

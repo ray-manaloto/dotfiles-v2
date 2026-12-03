@@ -30,6 +30,7 @@ def test_global_config_reader_merges_flat_folder_base_and_role_files(
         config_dir / "conf.d" / "90-flat.toml",
         '[env]\nPRECEDENCE = "flat"\n'
         '[tools]\nshared = "flat"\n'
+        "[settings.python]\nuv_venv_auto = false\ncompile = false\n"
         '[doctor.checks.shared]\nrun = "flat"\nhint = "stale"\ndepends = "stale"\n',
     )
     folder = _write(
@@ -42,6 +43,7 @@ def test_global_config_reader_merges_flat_folder_base_and_role_files(
         config_dir / "config.toml",
         '[env]\nPRECEDENCE = "base"\n'
         '[tools]\nshared = "base"\n'
+        "[settings.python]\ncompile = true\n"
         '[doctor.checks.shared]\nrun = "base"\nhint = "base"\n',
     )
     role = _write(
@@ -70,6 +72,7 @@ def test_global_config_reader_merges_flat_folder_base_and_role_files(
     assert hidden_folder not in paths
     assert merged["env"]["FOLDER_DECLARATION"] == "loaded"
     assert merged["env"]["PRECEDENCE"] == expected_precedence
+    assert merged["settings"]["python"] == {"uv_venv_auto": False, "compile": True}
     assert merged["tools"] == {"shared": expected_precedence, "nested": "folder"}
     assert merged["doctor"]["checks"]["shared"] == {
         "run": expected_precedence,

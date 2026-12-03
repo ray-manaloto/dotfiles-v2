@@ -27,7 +27,7 @@ _GENERATED_LIB = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/l
 if str(_GENERATED_LIB) not in sys.path:
     sys.path.insert(0, str(_GENERATED_LIB))
 
-from mise_config_files import global_config_paths, merged_config  # noqa: E402
+from mise_config_files import global_config_paths  # noqa: E402
 
 
 class MiseInfrastructureError(RuntimeError):
@@ -1142,26 +1142,29 @@ def _expected_platforms(config_dir: Path, env_name: str, tool: str) -> set[str] 
     env_config = config_dir / f"config.{env_name}.toml" if env_name else None
     if env_config and env_config.is_file():
         config_paths.append(env_config)
-    try:
-        config_data = merged_config(config_paths)
-    except OSError as exc:
-        raise MiseFilesystemError(
-            f"cannot inspect global mise configs ({type(exc).__name__})"
-        ) from exc
-    except tomllib.TOMLDecodeError as exc:
-        raise RuntimeError("cannot parse global mise config") from exc
-    settings = config_data.get("settings", {})
-    if settings is not None and not isinstance(settings, dict):
-        raise RuntimeError("settings table is malformed in global mise configs")
-    platform_value = (
-        settings.get("lockfile_platforms") if isinstance(settings, dict) else None
-    )
+    platform_value: Any = None
+    for path in config_paths:
+        try:
+            config_data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise MiseFilesystemError(
+                f"cannot inspect {path.name} ({type(exc).__name__})"
+            ) from exc
+        except tomllib.TOMLDecodeError as exc:
+            raise RuntimeError(f"cannot parse {path.name}") from exc
+        settings = config_data.get("settings", {})
+        if settings is not None and not isinstance(settings, dict):
+            raise RuntimeError(f"settings table is malformed in {path.name}")
+        if isinstance(settings, dict) and "lockfile_platforms" in settings:
+            platform_value = settings["lockfile_platforms"]
+            if not isinstance(platform_value, list) or any(
+                not isinstance(value, str) for value in platform_value
+            ):
+                raise RuntimeError(
+                    f"lockfile_platforms must be an array of platform names in {path.name}"
+                )
     if platform_value is None:
         return None
-    if not isinstance(platform_value, list) or any(
-        not isinstance(value, str) for value in platform_value
-    ):
-        raise RuntimeError("lockfile_platforms must be an array of platform names")
     requested_platforms = {_normalize_platform(value) for value in platform_value}
     config_path = _effective_config_path(config_dir, env_name, tool)
     try:
