@@ -444,11 +444,22 @@ def depletion_reviewer(record: dict[str, Any], head: str) -> str | None:
     }.get(frozenset(depleted))
 
 
-def draft_receipt_error(root: Path, common: Path, head: str) -> str:
-    """Verify exact-head Stage 1 and the authorized review route for promotion."""
+def draft_receipt_error(
+    root: Path, common: Path, head: str, *, merge: bool = False
+) -> str:
+    """Verify Stage 1 at promotion and recheck pool PASS provenance at merge."""
     entry = load_receipts(common).get(head, {})
     report = entry.get("review_report") or {}
     path = root / (report.get("path") or "")
+    queue = Path.home() / "dev/tmp/agy-review-queue"
+    results = [
+        json.loads(result.read_bytes())
+        for result in queue.glob(f"*-{head[:8]}.result.json")
+    ]
+    pool = path.name.startswith("agy-stage1-")
+    passes = [result for result in results if result.get("verdict") == "PASS"]
+    if merge and not (pool or passes):
+        return ""
     if (
         entry.get("commit_sha") != head
         or entry.get("tree_sha") != _git(root, "rev-parse", "HEAD^{tree}")[1]
@@ -456,20 +467,23 @@ def draft_receipt_error(root: Path, common: Path, head: str) -> str:
         or hashlib.sha256(path.read_bytes()).hexdigest() != report.get("sha256")
     ):
         return f"record Stage 1 for {head} before marking the draft ready"
-    if not any(os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")):
-        return ""
-    pool = re.fullmatch(r"agy-stage1-([0-9a-f]{8})\.md", path.name)
-    queue = Path.home() / "dev/tmp/agy-review-queue"
-    for result in queue.glob(f"*-{head[:8]}.result.json"):
-        verdict = json.loads(result.read_bytes())
+    if pool or passes:
+        expected = f"agy-stage1-{head}.md"
         if (
-            pool
-            and pool[1] == head[:8]
-            and verdict.get("verdict") == "PASS"
-            and verdict.get("sha", head) == head
-            and (root / (verdict.get("report") or "")).resolve() == path.resolve()
+            path.name == expected
+            and path.resolve().name == expected
+            and any(
+                result.get("sha") == head
+                and Path(result.get("report") or "").name == expected
+                and (root / (result.get("report") or "")).resolve() == path.resolve()
+                for result in passes
+            )
         ):
             return ""
+        return "agy PASS requires the full commit SHA and its matching full-SHA report path"
+    if not any(os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")):
+        return ""
+    for verdict in results:
         fallback = depletion_reviewer(verdict, head)
         if fallback and report.get("engine") == fallback:
             return ""
@@ -485,7 +499,9 @@ def draft_receipt_error(root: Path, common: Path, head: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
-    parser.add_argument("--draft-receipt", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--draft-receipt", action="store_true")
+    modes.add_argument("--merge-receipt", metavar="SHA")
     parser.add_argument(
         "--base",
         help="Target branch on origin (default: main, or master for legacy repos)",
@@ -493,7 +509,7 @@ def main() -> int:
     args = parser.parse_args()
     rc, top = _git(Path(args.repo), "rev-parse", "--show-toplevel")
     if rc != 0:
-        if args.draft_receipt:
+        if args.draft_receipt or args.merge_receipt:
             return 4
         return 0
     root = Path(top)
@@ -501,7 +517,7 @@ def main() -> int:
     _, branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
     _, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not head or not branch.startswith("wt/") or not common:
-        if args.draft_receipt:
+        if args.draft_receipt or args.merge_receipt:
             return 4
         return 0
     bases = [args.base] if args.base is not None else ["main", "master"]
@@ -519,9 +535,16 @@ def main() -> int:
                 "expected an existing remote-tracking base distinct from the current branch"
             )
         base = None
-    if args.draft_receipt:
+    if args.draft_receipt or args.merge_receipt:
+        if args.merge_receipt and args.merge_receipt != head:
+            sys.stderr.write(
+                "pr:finish: local HEAD differs from the requested merge SHA\n"
+            )
+            return 4
         try:
-            error = draft_receipt_error(root, Path(common), head)
+            error = draft_receipt_error(
+                root, Path(common), head, merge=bool(args.merge_receipt)
+            )
         except (OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
             error = f"unreadable draft promotion receipt: {exc}"
         if error:

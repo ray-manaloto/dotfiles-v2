@@ -219,6 +219,35 @@ def finish(f: Fx, *extra: str, sha: str = "", env: dict | None = None):
 NO_NEW = ("--no-new-proposals", "--reason", REASON)
 
 
+@pytest.mark.parametrize("binding", ["missing-sha", "short-sha", "short-path", "exact"])
+def test_merge_rechecks_pool_pass(tmp_path, binding):
+    f = make_fx(tmp_path)
+    home = tmp_path / "home"
+    queue = home / "dev/tmp/agy-review-queue"
+    queue.mkdir(parents=True)
+    suffix = f.sha[:8] if binding == "short-path" else f.sha
+    path = f.wt / f".planning/PID/reviews/agy-stage1-{suffix}.md"
+    path.parent.mkdir()
+    path.write_text("reviewed")
+    record = {"verdict": "PASS", "report": str(path)}
+    if binding != "missing-sha":
+        record["sha"] = f.sha[:8] if binding == "short-sha" else f.sha
+    (queue / f"fixture-{f.sha[:8]}.result.json").write_text(json.dumps(record))
+    receipt = {
+        "commit_sha": f.sha,
+        "tree_sha": git(f.wt, "rev-parse", "HEAD^{tree}"),
+        "review_report": {
+            "path": str(path.relative_to(f.wt)),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        },
+    }
+    (f.main / ".git/agy-code-review-receipt.json").write_text(
+        json.dumps({"receipts": {f.sha: receipt}})
+    )
+    result = finish(f, *NO_NEW, env=env_for(f, HOME=str(home)))
+    assert merged(f) == (binding == "exact"), result.stderr
+
+
 def merged(f: Fx) -> bool:
     return "pr merge" in f.log()
 

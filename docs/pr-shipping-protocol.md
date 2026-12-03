@@ -157,8 +157,9 @@ ambiguous and has produced live settings without owner approval.
      reviews go to the two standing agy tabs. Each handles up to three requests concurrently. Discover
      the live tabs and ring an available reviewer's one-line doorbell. Before starting, the reviewer
      atomically renames the request to `<slug>-<sha8>.claimed-<tab>.json`, checks HEAD, writes
-     `.planning/<plan_id>/reviews/agy-stage1-<sha8>.md` and returns a sibling `<slug>-<sha8>.result.json`
-     with the verdict, report path and severity counts. A stale request or fixes need a new request at the new SHA.
+     `.planning/<plan_id>/reviews/agy-stage1-<full-sha>.md` and returns a sibling `<slug>-<sha8>.result.json`
+     with the verdict, full 40-character `sha`, report path and severity counts. Promotion and merge both
+     check the full SHA, the recorded report digest and its full-SHA path. A legacy PASS requires a fresh review.
      Record the passing pool report with its original filename. Promotion requires a review of the current head,
      including after a clean merge. If the request remains unclaimed for **over 30 minutes**, the shepherd may
      route it to `mise run review:stage1`. Record that report with

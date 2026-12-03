@@ -1039,6 +1039,18 @@ def finish(args) -> int:
             raise Fail(msg)
         say("WARNING (a real run would refuse): " + msg)
     if not merged:
+        run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(Path(__file__).with_name("pr_ship_receipts.py")),
+                "--repo",
+                root,
+                "--merge-receipt",
+                args.sha,
+            ]
+        )
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
         bot_comment_gate(args, issue_comments, review_comments)

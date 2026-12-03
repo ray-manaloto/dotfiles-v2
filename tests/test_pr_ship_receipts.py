@@ -166,6 +166,10 @@ def repo(tmp_path: Path) -> Repo:
     [
         ("missing", None, False),
         ("agy", None, True),
+        ("agy-no-sha", None, False),
+        ("agy-short-sha", None, False),
+        ("agy-short-path", None, False),
+        ("agy-legacy", None, False),
         ("agy-pending", None, False),
         ("agy-merge", None, False),
         ("agy-unreviewed", None, False),
@@ -184,7 +188,8 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
     if source != "missing":
         report = Path(repo.report(head, None))
         if source.startswith("agy"):
-            pool_report = report.with_name(f"agy-stage1-{head[:8]}.md")
+            suffix = head[:8] if source in {"agy-short-path", "agy-legacy"} else head
+            pool_report = report.with_name(f"agy-stage1-{suffix}.md")
             (repo.work / report).rename(repo.work / pool_report)
             report = pool_report
             if source != "agy-pending":
@@ -194,7 +199,15 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
                     json.dumps(
                         {
                             "verdict": "PASS",
-                            "sha": head,
+                            **(
+                                {}
+                                if source in {"agy-no-sha", "agy-legacy"}
+                                else {
+                                    "sha": head[:8]
+                                    if source == "agy-short-sha"
+                                    else head
+                                }
+                            ),
                             "report": str(repo.work / report),
                         }
                     )
