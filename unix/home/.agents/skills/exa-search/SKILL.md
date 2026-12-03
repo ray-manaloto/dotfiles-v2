@@ -15,8 +15,8 @@ Use `curl` against `https://api.exa.ai/search` and `https://api.exa.ai/contents`
 - **macOS host (`fnox` Arch B strict research profile):**
   `fnox` automatically injects `EXA_API_KEY` into `x-api-key` when `fnox-placeholder-exa-mcp` is sent to `api.exa.ai`. Never print or run `fnox get`/`exec`/`export`.
 
-- **Guests / VM (`2–4`) over `pc` gateway / Tailscale `:1055`:**
-  Use `EXA_BASE_URL` pointing to the `pc` Search/Exa gateway when available, or route via `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:1055`.
+- **Guests / VM (`2–4`) over `pc` gateway / the guest Tailscale proxy:**
+  Use `EXA_BASE_URL` pointing to the `pc` Search/Exa gateway when available, or route via `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055}`.
 
 ## Search (`POST /search`)
 

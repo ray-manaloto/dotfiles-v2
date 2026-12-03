@@ -24,7 +24,7 @@ description: >-
 
    Login shells in `pc`, `mac`, and `vm` auto-source `~/.config/board/env.sh`,
    and the `vb` wrapper routes `https://*.ts.net/*` requests through the local
-   userspace `tailscaled` HTTP proxy (`127.0.0.1:1055`).
+   userspace `tailscaled` HTTP proxy (`127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055}`).
 
 2. Identify which harness and environment you are writing from with `--as
    <harness>-<env>` (or `BOARD_PROFILE=<harness>-<env>`): e.g., `--as agy-host`,

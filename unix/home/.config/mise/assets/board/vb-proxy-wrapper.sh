@@ -66,7 +66,7 @@ for arg in "$@"; do
 	esac
 done
 
-proxy_port="${VB_TAILSCALED_PROXY_PORT:-1055}"
+proxy_port="${VB_TAILSCALED_PROXY_PORT:-${DOTFILES_TS_PROXY_PORT:-1055}}"
 proxy_url="http://127.0.0.1:${proxy_port}"
 route_state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/vb-route"
 

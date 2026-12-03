@@ -23,6 +23,13 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 | GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
 | Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
 
+Reserve a UDP port and a loopback TCP proxy port for each project name in
+`docker/ubuntu/guest-ports.json`. The same TCP listener serves SOCKS5 and HTTP.
+`container:up` validates reservations before building. Check the ledger independently with
+`mise run doctor:explain guest-tailscale-ports`. The guest keeps its Tailscale state in its own
+volume and its control socket in its own filesystem. Login shells expose the proxy port as
+`DOTFILES_TS_PROXY_PORT`.
+
 Project and dotfiles-v2 guests share the same runtime requirements. D46 calls for the privileges a
 developer has on the corresponding native host, including those needed for low-level C++ work.
 The normal login is `dev`. Docker launches use `-e container=docker` for guest detection and

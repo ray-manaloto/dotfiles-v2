@@ -64,6 +64,9 @@ elif [[ -n ${project_repo} && ${tag} != "dotfiles-v2:${name}" && ${tag} != "dotf
 	exit 1
 fi
 root="$(git rev-parse --show-toplevel)"
+guest_ports="$(jq -ce --arg guest "${name}" -f "${root}/docker/ubuntu/guest-ports.jq" "${root}/docker/ubuntu/guest-ports.json")"
+ts_udp_port="$(jq -r .udp <<<"${guest_ports}")"
+ts_proxy_port="$(jq -r .proxy <<<"${guest_ports}")"
 seccomp_profile="${root}/docker/ubuntu/seccomp.json"
 if [[ ${usage_cuda:-false} == true && ${usage_no_cuda:-false} == true ]]; then
 	echo "container:up: choose only one of --cuda and --no-cuda" >&2
@@ -764,6 +767,8 @@ up_pc() {
 			--name "${launch_name}" \
 			--hostname "${ts_hostname}" \
 			-e container=docker \
+			-e "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
+			-e "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" \
 			-e MISE_ENV=container \
 			--restart unless-stopped \
 			${project_args[@]+"${project_args[@]}"} \
@@ -887,6 +892,8 @@ up_mac() {
 			--name "${name}" \
 			--hostname "${ts_hostname}" \
 			-e container=docker \
+			-e "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
+			-e "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" \
 			-e MISE_ENV=container \
 			--restart unless-stopped \
 			-v "${local_dir}:/workspace" \

@@ -179,7 +179,9 @@ RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,ui
     && rm -rf /tmp/phase1b
 
 WORKDIR /workspace
-CMD ["tailscaled", "--tun=userspace-networking", "--statedir=/home/dev/.local/state/tailscale", "--socket=/var/run/tailscale/tailscaled.sock", "--socks5-server=localhost:1055", "--outbound-http-proxy-listen=localhost:1055"]
+ENV DOTFILES_TS_UDP_PORT=0 DOTFILES_TS_PROXY_PORT=1055
+COPY --chmod=0755 docker/ubuntu/start-tailscaled /usr/local/bin/start-tailscaled
+CMD ["/usr/local/bin/start-tailscaled"]
 
 # Only --target pc-cuda resolves these linux-x64 archives. Copy out the tools
 # clang invokes and their inputs so the final image does not carry two SDKs.
@@ -252,7 +254,11 @@ COPY --from=offload-runtimes --chown=0:0 /offload-out/ /
 USER 0:0
 RUN ldconfig \
     && d=/usr/lib/llvm-23 \
-    && for f in "${d}/bin/clang-linker-wrapper" "${d}/bin/clang-nvlink-wrapper" "${d}"/lib/x86_64-unknown-linux-gnu/{libomp.so,libomptarget.so.23.1,libLLVMOffload.so.23.1,libompd.so,libarcher.so}; do \
+    && for f in "${d}/bin/clang-linker-wrapper" "${d}/bin/clang-nvlink-wrapper" "${d}/lib/x86_64-unknown-linux-gnu/libomp.so" \
+        "${d}/lib/x86_64-unknown-linux-gnu/libomptarget.so.23.1" \
+        "${d}/lib/x86_64-unknown-linux-gnu/libLLVMOffload.so.23.1" \
+        "${d}/lib/x86_64-unknown-linux-gnu/libompd.so" \
+        "${d}/lib/x86_64-unknown-linux-gnu/libarcher.so"; do \
         out="$(ldd "${f}" 2>&1)" || { echo "ldd failed on ${f}: ${out}" >&2; exit 1; }; \
         case "${out}" in *'not found'*) echo "unresolved shared libraries in the offload runtimes:" >&2; echo "${f}: ${out}" >&2; exit 1 ;; esac; \
     done

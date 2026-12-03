@@ -1,5 +1,8 @@
 # shellcheck shell=sh
 export container=docker
+if [ -r /run/tailscale/proxy-port ]; then
+	IFS= read -r DOTFILES_TS_PROXY_PORT </run/tailscale/proxy-port && export DOTFILES_TS_PROXY_PORT
+fi
 export CLAUDE_CONFIG_DIR=/home/dev/.claude
 export ZCODE_CREDENTIAL_SECRET_FILE=/home/dev/.zcode/v2/credential-secret
 export MISE_DATA_DIR=/opt/mise

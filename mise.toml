@@ -726,6 +726,10 @@ run = "mise run -q ports:check --warn-only"
 timeout = "60s"
 hint = "Fix docs/port-ledger.json (ported entries must point at live paths; check the ledger before building). Details: `mise run doctor:explain port-ledger`."
 
+[doctor.checks.guest-tailscale-ports]
+description = "Check development guest names and UDP and loopback proxy port reservations for collisions"
+run = "jq -e --arg guest '' -f docker/ubuntu/guest-ports.jq docker/ubuntu/guest-ports.json"
+
 # Warn-only: a snapshot pin freezes Ubuntu security fixes until the date moves (the daily apt-bump
 # workflow fails its --check after 14 days; this warns after 7).
 [doctor.checks.apt-snapshot-age]
