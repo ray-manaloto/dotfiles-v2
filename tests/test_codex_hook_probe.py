@@ -470,24 +470,14 @@ def test_probe_requested_codex_harness_missing_fails_closed(tmp_path: Path) -> N
     assert resp.rc == 1
 
 
-def test_probe_timeout_cap_fits_doctor_budget() -> None:
-    import re
-
-    from codex_trust.probe import MAX_TIMEOUT_CAP_SEC
-
-    src = (
-        Path(__file__).resolve().parents[1] / "tasks/py/doctor_checks.py"
-    ).read_text()
-    m = re.search(r"_run_codex_trust_cli\(repo_root, venv_py, probe_args, (\d+)\)", src)
-    assert m
-    budget = int(m.group(1))
-    assert budget >= MAX_TIMEOUT_CAP_SEC + 30
-
-
-def test_hk_pkl_pins_codex_hooks_live_step() -> None:
-    text = (Path(__file__).resolve().parents[1] / "hk.pkl").read_text()
-    assert text.count("codex-hooks-live") >= 2  # fastSteps entry + prePushExcluded
-    assert "codex-hook-probe" in text  # post-merge step
+def test_automatic_hook_checks_only_inspect_trust():
+    hk = (REPO_ROOT / "hk.pkl").read_text()
+    mise = (REPO_ROOT / "mise.toml").read_text()
+    assert "codex-hooks-live" in hk
+    assert "codex-hook-guard" in hk
+    assert "codex-hook-trust" in mise
+    assert "codex-hook-probe" not in hk + mise
+    assert "codex:restart-stale" not in hk
 
 
 def test_record_trust_change_never_moves_cutoff_backwards(
@@ -798,47 +788,11 @@ def test_doctor_fails_for_explicit_invalid_codex_home(
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing-home"))
     errs, _ = doctor.check_codex_hook_trust(REPO_ROOT)
     assert errs and "CODEX_HOME" in errs[0]
-    errs, _ = doctor.check_codex_hook_probe(REPO_ROOT)
-    assert errs and "CODEX_HOME" in errs[0]
     # an unset CODEX_HOME on a host without a Codex home still skips
     monkeypatch.delenv("CODEX_HOME")
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     errs, _ = doctor.check_codex_hook_trust(REPO_ROOT)
     assert errs == []
-
-
-def test_guard_only_probes_claude_without_codex_config(tmp_path, monkeypatch):
-    import subprocess
-
-    doctor = _doctor_module()
-    monkeypatch.setenv("HOME", str(tmp_path))
-    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CI", "DOTFILES_DOCTOR_SCOPE"):
-        monkeypatch.delenv(key, raising=False)
-    (tmp_path / ".codex").mkdir()
-    (tmp_path / ".claude").mkdir()
-    (tmp_path / ".claude/settings.json").write_text("{}")
-    monkeypatch.setattr(doctor.shutil, "which", lambda binary: binary)
-    monkeypatch.setattr(doctor, "_codex_trust_python", lambda _: sys.executable)
-    calls = []
-
-    def run(root, python, args, timeout):
-        calls.append(args)
-        return subprocess.CompletedProcess(args, 0, '{"harnesses":["claude"]}', "")
-
-    monkeypatch.setattr(doctor, "_run_codex_trust_cli", run)
-    errors, _ = doctor.check_codex_hook_guard(REPO_ROOT)
-    assert not errors
-    assert calls == [["hook-probe", "--json", "--harness", "claude"]]
-
-
-def test_restart_reports_applied_changes_when_mise_missing(monkeypatch, capfd):
-    from codex_trust.cli import _restart_stale
-
-    monkeypatch.setenv("PATH", "")
-    assert _restart_stale("sample home") == 1
-    error = capfd.readouterr().err
-    assert "changes were applied" in error
-    assert "CODEX_HOME='sample home' mise run codex:restart-stale" in error
 
 
 def test_trust_repair_never_prunes_on_incomplete_hooks_list(tmp_path: Path) -> None:
@@ -895,3 +849,106 @@ def test_probe_pool_never_exceeds_requested_workers(
     hooks = {"Stop": [{"hooks": [{"type": "command", "command": "true"}] * 8}]}
     resp = _probe_claude(tmp_path, hooks, workers=2)
     assert resp.hooks_probed == 8 and peak <= 2
+
+
+@pytest.mark.parametrize("payload", ["null", "[]", "1"])
+def test_doctor_rejects_non_object_trust_json(tmp_path, monkeypatch, payload):
+    import subprocess
+
+    doctor = _doctor_module()
+    (tmp_path / "config.toml").touch()
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(doctor, "_live_host_skipped", lambda: False)
+    monkeypatch.setattr(doctor.shutil, "which", lambda binary: binary)
+    monkeypatch.setattr(doctor, "_codex_trust_python", lambda _: sys.executable)
+    monkeypatch.setattr(
+        doctor,
+        "_run_codex_trust_cli",
+        lambda *args: subprocess.CompletedProcess([], 0, payload, ""),
+    )
+    errors, _ = doctor.check_codex_hook_trust(REPO_ROOT)
+    assert errors and "expected a JSON object" in errors[0]
+
+
+def test_replay_requires_live(tmp_path, monkeypatch):
+    from codex_trust import cli
+
+    monkeypatch.setattr(
+        cli, "probe_hooks", lambda **kwargs: pytest.fail("unexpected replay")
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["hook-probe", "--json"])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("command", ["hook-trust", "plugin-update"])
+@pytest.mark.parametrize(
+    ("child_rc", "output", "expected_rc"),
+    [
+        (0, "[]", 0),
+        (
+            7,
+            '[{"address":"t1","name":"fixture","status":"failed","reason":"timeout","replacement":null}]',
+            7,
+        ),
+        (0, "{}", 1),
+        (127, "", 127),
+        (None, "", 1),
+    ],
+)
+def test_mutation_json_includes_final_restart_outcome(
+    monkeypatch, capsys, command, child_rc, output, expected_rc
+):
+    import subprocess
+
+    from codex_trust import cli
+
+    response = cli.CodexTrustResponse.model_validate(
+        {
+            "command": command,
+            "applied": True,
+            "repaired_keys": ["test"],
+            "rc": 0,
+            "cwd": ".",
+            "codex_home": "sample home",
+            "timestamp": "20261203T010101.000000000Z",
+            "timestamp_unix_ns": 0,
+            "errors": [],
+            "returns": [],
+        }
+    )
+    monkeypatch.setattr(cli, "_configure_logging", lambda **kwargs: None)
+
+    def mutate(*args, **kwargs):
+        return response
+
+    monkeypatch.setattr(cli, "repair_hook_trust", mutate)
+    monkeypatch.setattr(cli, "update_plugin", mutate)
+
+    def run(argv, **kwargs):
+        assert argv[-2:] == ["codex:restart-stale", "--json"]
+        assert kwargs["env"]["CODEX_HOME"] == "sample home"
+        assert not capsys.readouterr().out
+        if child_rc is None:
+            raise FileNotFoundError("mise")
+        return subprocess.CompletedProcess(argv, child_rc, output.encode())
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    argv = (
+        ["hook-trust", "--repair"]
+        if command == "hook-trust"
+        else ["plugin-update", "example", "--apply"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main([*argv, "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["rc"] == exc.value.code == expected_rc
+    assert report["applied"] and report["repaired_keys"] == ["test"]
+    assert report["restart_tabs"] == (
+        json.loads(output) if output.startswith("[") else None
+    )
+    assert [e["code"] for e in report["errors"]] == (
+        ["ERR_RESTART_FAILED"] if expected_rc else []
+    )
+    if child_rc is None:
+        assert "CODEX_HOME='sample home'" in report["errors"][0]["message"]

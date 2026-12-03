@@ -50,7 +50,8 @@
         "ERR_UNMIGRATED_STATE",
         "ERR_ORPHANED_STATE",
         "ERR_LEGACY_BASELINE_DRIFT",
-        "ERR_IO_FAILURE"
+        "ERR_IO_FAILURE",
+        "ERR_RESTART_FAILED"
       ]
     },
     "CodexTrustReturnCode": {
@@ -334,6 +335,12 @@
             "$ref": "#/$defs/CodexStaleSession"
           },
           "default": []
+        },
+        "restart_tabs": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/RestartTab" },
+          "description": "Tab outcomes from automatic restart, null when unavailable or not requested.",
+          "default": null
         },
         "trust_changed_at": {
           "type": ["string", "null"],

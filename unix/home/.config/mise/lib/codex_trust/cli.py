@@ -14,7 +14,7 @@ from typing import Annotated
 import cyclopts
 import orjson
 from cyclopts.exceptions import CycloptsError
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from codex_trust.probe import probe_hooks
 from codex_trust.trust import (
@@ -22,6 +22,12 @@ from codex_trust.trust import (
     list_stale_sessions,
     repair_hook_trust,
     update_plugin,
+)
+from dotfiles_py.generated.codex_trust_schema import (
+    CodexTrustErrorCode,
+    CodexTrustErrorEntry,
+    CodexTrustResponse,
+    RestartTab,
 )
 from dotfiles_py.logging import configure_logging
 
@@ -32,20 +38,32 @@ def _emit_json(model_obj: BaseModel) -> None:
     )
 
 
-def _restart_stale(home: str) -> int:
+def _restart_stale(resp: CodexTrustResponse) -> CodexTrustResponse:
+    rc = 1
+    tabs = None
     try:
-        return subprocess.run(
-            ["mise", "run", "-q", "codex:restart-stale"],
-            env={**os.environ, "CODEX_HOME": home},
-            stdout=sys.stderr,
+        proc = subprocess.run(
+            ["mise", "run", "-q", "codex:restart-stale", "--json"],
+            env={**os.environ, "CODEX_HOME": resp.codex_home},
+            stdout=subprocess.PIPE,
             check=False,
-        ).returncode
-    except OSError as exc:
-        sys.stderr.write(
-            f"Codex changes were applied, but restart could not start: {exc}. "
-            f"Restore mise and run: CODEX_HOME={shlex.quote(home)} mise run codex:restart-stale\n"
         )
-        return 1
+        rc = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+        tabs = TypeAdapter(list[RestartTab]).validate_json(proc.stdout)
+        if rc == 0:
+            return resp.model_copy(update={"restart_tabs": tabs})
+        detail = f"restart exited {rc}"
+    except OSError as exc:
+        detail = f"restart could not start: {exc}"
+    except ValueError:
+        detail = "restart did not return a valid list of tab outcomes"
+    error = CodexTrustErrorEntry(
+        code=CodexTrustErrorCode.ERR_RESTART_FAILED,
+        message=f"Codex changes were applied, but {detail}. Retry with CODEX_HOME={shlex.quote(resp.codex_home)} mise run codex:restart-stale",
+    )
+    return resp.model_copy(
+        update={"rc": rc or 1, "restart_tabs": tabs, "errors": [*resp.errors, error]}
+    )
 
 
 def _default_log_path() -> Path:
@@ -69,9 +87,15 @@ def _configure_logging(*, json_mode: bool, mutating: bool = False) -> None:
     )
 
 
-def _write_restart_list(resp: BaseModel) -> None:
-    """Print the stale Codex sessions that must be restarted, one per line."""
-    stale = getattr(resp, "stale_sessions", None) or []
+def _write_restart_list(resp: CodexTrustResponse) -> None:
+    """Print restart outcomes, or the detected stale sessions before a restart."""
+    if resp.restart_tabs is not None:
+        for tab in resp.restart_tabs:
+            sys.stdout.write(
+                f"  - {tab.name} ({tab.address}): {tab.status.value}, {tab.reason}\n"
+            )
+        return
+    stale = resp.stale_sessions
     if not stale:
         return
     sys.stdout.write(
@@ -123,6 +147,16 @@ def _build_app() -> cyclopts.App:
             resp = repair_hook_trust(cwd=cwd, codex_home=codex_home)
         else:
             resp = inspect_hook_trust(cwd=cwd, codex_home=codex_home)
+        if (
+            repair
+            and resp.rc == 0
+            and (
+                resp.repaired_keys
+                or resp.pruned_orphans
+                or resp.legacy_baselines_pruned
+            )
+        ):
+            resp = _restart_stale(resp)
         if json_out:
             _emit_json(resp)
         else:
@@ -140,21 +174,12 @@ def _build_app() -> cyclopts.App:
             for err in resp.errors:
                 sys.stderr.write(f"ERROR {err.code.value}: {err.message or ''}\n")
             _write_restart_list(resp)
-        if (
-            repair
-            and resp.rc == 0
-            and (
-                resp.repaired_keys
-                or resp.pruned_orphans
-                or resp.legacy_baselines_pruned
-            )
-        ):
-            return _restart_stale(resp.codex_home)
         return resp.rc
 
     @app.command(name="hook-probe")
     def hook_probe_cmd(
         *,
+        live: Annotated[bool, cyclopts.Parameter(name="--live", negative="")] = False,
         harness: Annotated[
             list[str] | None, cyclopts.Parameter(name="--harness")
         ] = None,
@@ -175,6 +200,9 @@ def _build_app() -> cyclopts.App:
             sys.stderr.write(
                 f"codex-trust: unknown harness {bad}; use codex or claude\n"
             )
+            return 2
+        if not live:
+            sys.stderr.write("Hook replay requires explicit opt-in with --live.\n")
             return 2
         resp = probe_hooks(
             harnesses=tuple(harness) if harness else ("codex", "claude"),
@@ -221,6 +249,8 @@ def _build_app() -> cyclopts.App:
             cwd=cwd,
             codex_home=codex_home,
         )
+        if apply and resp.rc == 0 and resp.applied:
+            resp = _restart_stale(resp)
         if json_out:
             _emit_json(resp)
         else:
@@ -235,8 +265,6 @@ def _build_app() -> cyclopts.App:
             for err in resp.errors:
                 sys.stderr.write(f"ERROR {err.code.value}: {err.message or ''}\n")
             _write_restart_list(resp)
-        if apply and resp.rc == 0 and resp.applied:
-            return _restart_stale(resp.codex_home)
         return resp.rc
 
     return app

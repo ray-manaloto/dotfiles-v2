@@ -6,7 +6,7 @@ doctor, `hk` and the git hooks all run the same code as the mise tasks.
 | Failure | Check | Task |
 | --- | --- | --- |
 | Trust hash drift (modified, untrusted, unmigrated hooks) | doctor `codex-hook-trust` | `mise run codex:hook-trust --check` |
-| A hook no longer runs (missing binary, exit 1, non-JSON, timeout) | doctor `codex-hook-probe` | `mise run codex:hook-probe` |
+| A hook no longer runs (missing binary, exit 1, non-JSON, timeout) | explicit live probe | `mise run codex:hook-probe --live` |
 | A running session still holds the old trust | WARN in `codex-hook-trust` | `mise run codex:hook-trust --stale-sessions` |
 
 ## Trust model
@@ -47,7 +47,7 @@ started earlier fail their hooks until restarted.
 
 ## Live probe
 
-`codex:hook-probe` covers every Codex hook (from the `hooks/list` RPC, including
+`mise run codex:hook-probe --live` runs every Codex hook (from the `hooks/list` RPC, including
 plugin hooks) and every hook in `~/.claude/settings.json`. For each hook it sends
 a sample event payload from an empty scratch cwd and checks:
 
@@ -75,8 +75,7 @@ resolved Codex home path). `codex:hook-trust --stale-sessions` (read-only) compa
 with `ps` start times of running Codex TUI, `exec` and `app-server` processes and
 prints `restart these Codex sessions: <pids>`. The doctor shows the same list as
 a WARN. On the Mac host, a successful repair that changed trust, an applied plugin
-update, a reviewer-plugin sync that changed a Codex plugin or marketplace, and the
-post-merge check run `mise run codex:restart-stale`. CI and guest runs use dry-run
+update, and a reviewer-plugin sync that changed a Codex plugin or marketplace run `mise run codex:restart-stale`. CI and guest runs use dry-run
 behavior. To preview the decisions on the host, run
 `mise run codex:restart-stale --dry-run --json`.
 
@@ -98,13 +97,10 @@ terminal to verify the continuation prompt and check for a plugin-hook failure.
 
 ## Wiring
 
-- doctor: `codex-hook-trust`, `codex-hook-probe` (both skipped under CI or
-  `DOTFILES_DOCTOR_SCOPE=repo`).
-- hk: step `codex-hooks-live` (pre-commit, runs `codex-hook-guard` when reviewer
-  plugins, plugin pins, hook fragments, harness configs or mise tool pins
-  change); `post-merge` runs `codex-hook-trust` and `codex-hook-probe`. The step
-  is excluded from pre-push because it reads the live host.
-- `codex-hook-guard` runs trust plus probe and prints the restart list.
+Doctor, the hk pre-commit step `codex-hooks-live`, and post-merge check hook trust.
+Run `mise run codex:hook-probe --live` explicitly to replay configured hooks.
+
+Repair and plugin-update JSON include `restart_tabs` when the restart task reports its results. An empty array means it found no candidates. A restart failure preserves the original mutation details, adds `ERR_RESTART_FAILED`, and sets `rc` to the command exit status.
 
 ## Known blocker: hk 2.15.0
 
@@ -116,7 +112,7 @@ needs a new `hk-config` release and SHA pin first.
 
 1. `mise run codex:hook-trust --repair`
 2. `mise run codex:hook-trust --stale-sessions`, then restart the listed sessions.
-3. `mise doctor project` and confirm `codex-hook-trust` and `codex-hook-probe` pass.
+3. `mise doctor project` and confirm `codex-hook-trust` passes.
 
 ## Upgrade and probe notes
 

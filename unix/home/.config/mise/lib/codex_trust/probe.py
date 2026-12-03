@@ -490,7 +490,7 @@ def _run_guarded(spec: _Spec, scratch: Path, **kwargs: Any) -> HookProbeResult:
                 spec,
                 ProbeErrorCode.ERR_UNKNOWN,
                 f"probe crashed ({type(exc).__name__})",
-                "rerun `mise run codex:hook-probe --json` and report the hook",
+                "rerun `mise run codex:hook-probe --live --json` and report the hook",
             ),
         )
 

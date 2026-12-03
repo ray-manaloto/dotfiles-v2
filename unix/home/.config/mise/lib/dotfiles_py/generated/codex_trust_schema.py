@@ -81,6 +81,7 @@ class CodexTrustErrorCode(StrEnum):
     ERR_ORPHANED_STATE = "ERR_ORPHANED_STATE"
     ERR_LEGACY_BASELINE_DRIFT = "ERR_LEGACY_BASELINE_DRIFT"
     ERR_IO_FAILURE = "ERR_IO_FAILURE"
+    ERR_RESTART_FAILED = "ERR_RESTART_FAILED"
 
 
 class CodexTrustReturnCode(StrEnum):
@@ -232,6 +233,10 @@ class CodexTrustResponse(BaseModel):
     ] = []
     """
     Running Codex processes that started before trust_changed_at and must be restarted.
+    """
+    restart_tabs: list[RestartTab] | None = None
+    """
+    Tab outcomes from automatic restart, null when unavailable or not requested.
     """
     trust_changed_at: StrictStr | None = None
     """
