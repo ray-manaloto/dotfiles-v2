@@ -53,7 +53,7 @@ class DiskSnapshot(BaseModel):
 
 class DiskCheckName(StrEnum):
     """
-    One host disk check run by disk:check (the global mise doctor).
+    One host disk check run by disk:check (the global `mise -C ~ doctor project`).
     """
 
     DISK_PRESSURE = "disk_pressure"
@@ -118,6 +118,10 @@ class DiskSample(BaseModel):
     Free space lost since the previous sample (negative when space came back); null for the first sample.
     """
     writers: Annotated[list[DiskWriter], Field(max_length=10)]
+    writers_measured: StrictBool = True
+    """
+    False when there was no counter baseline taken at the previous sample (first run, or the baseline write failed), so writers is empty rather than crediting lifetime totals to this minute.
+    """
     unreadable_pids: Annotated[StrictInt, Field(ge=0)] = 0
     """
     Processes whose counters macOS refused to a normal user (root daemons, kernel swap): their writes are not in writers.

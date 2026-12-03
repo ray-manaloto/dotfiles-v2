@@ -37,7 +37,12 @@ def alert_cmd() -> int:
 @app.command(name="log")
 def log_cmd() -> int:
     """Append one sample of free space and the biggest writers to samples.jsonl."""
-    sys.stdout.write(watch.sample(watch.state_dir()).model_dump_json() + "\n")
+    record, problem = watch.sample(watch.state_dir())
+    sys.stdout.write(record.model_dump_json() + "\n")
+    if problem:
+        # monit's disk-log rule alerts on a non-zero exit: a baseline that cannot be written usually means a full disk.
+        sys.stderr.write(f"disk:log: counter baseline not saved ({problem})\n")
+        return 1
     return 0
 
 

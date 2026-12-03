@@ -554,8 +554,8 @@ timeout = "15s"
 [doctor.checks.disk-host]
 description = "This Mac's data volume is under the fleet fail threshold; Content Caching is capped and monit is watching"
 os = "macos"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || mise -C ~ run disk:check'
-hint = "Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services` (docs/disk-watch.md)."
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || mise -C ~ run --skip-tools disk:check'
+hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
 timeout = "60s"
 
 [doctor.checks.mise-fallback-dir]

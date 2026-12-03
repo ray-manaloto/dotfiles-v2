@@ -47,6 +47,11 @@
           "items": { "$ref": "#/$defs/DiskWriter" },
           "maxItems": 10
         },
+        "writers_measured": {
+          "type": "boolean",
+          "default": true,
+          "description": "False when there was no counter baseline taken at the previous sample (first run, or the baseline write failed), so writers is empty rather than crediting lifetime totals to this minute."
+        },
         "unreadable_pids": {
           "type": "integer",
           "minimum": 0,
@@ -95,7 +100,7 @@
     },
     "DiskCheckName": {
       "type": "string",
-      "description": "One host disk check run by disk:check (the global mise doctor).",
+      "description": "One host disk check run by disk:check (the global `mise -C ~ doctor project`).",
       "enum": ["disk_pressure", "content_cache_limit", "docker_raw", "monit"]
     },
     "DiskCheckLevel": {

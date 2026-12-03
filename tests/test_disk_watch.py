@@ -6,6 +6,8 @@ import json
 import os
 import re
 import stat
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -47,11 +49,13 @@ def test_monitrc_thresholds_match_the_fleet_registry(macos_cfg) -> None:
     assert {int(n) for n in re.findall(r"if space free < (\d+) GB", rc)} == {150, 100}
     assert "check filesystem data with path /System/Volumes/Data" in rc
     assert (
-        'check program disk-log with path "{{ env.HOME }}/.local/bin/mise run disk:log"'
+        'check program disk-log with path "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:log"'
         in rc
     )
     # Every exec runs a task that exists in the global task dir.
-    for task in set(re.findall(r"mise run ([a-z:-]+)", rc)):
+    # Every exec skips tool installs, so a missing tool never blocks an alert on a full disk.
+    assert not re.search(r"mise run (?!--skip-tools )", rc)
+    for task in set(re.findall(r"mise run --skip-tools ([a-z:-]+)", rc)):
         group, name = task.split(":")
         assert (MISE / "tasks" / group / name).is_file(), task
     # The sunset checks whose tasks were never ported must not come back (they would alert forever).
@@ -78,7 +82,10 @@ def test_disk_tasks_are_executable() -> None:
 def test_global_doctor_runs_disk_check() -> None:
     cfg = tomllib.loads((MISE / "config.toml").read_text())
     entry = cfg["doctor"]["checks"]["disk-host"]
-    assert entry["os"] == "macos" and "mise -C ~ run disk:check" in entry["run"]
+    assert (
+        entry["os"] == "macos"
+        and "mise -C ~ run --skip-tools disk:check" in entry["run"]
+    )
 
 
 # ------------------------------------------------------------------ monit:alert
@@ -152,21 +159,26 @@ def test_sample_names_the_writers_and_triggers_a_snapshot_on_a_big_drop(
     )
 
     def take() -> DiskSample:
-        return watch.sample(
+        record, problem = watch.sample(
             tmp_path,
             "/x",
             usage=lambda p: (next(frees), 80),
             counters=lambda: next(totals),
             snap=lambda: calls.__setitem__("snap", calls["snap"] + 1),
         )
+        assert problem is None
+        return record
 
     first = take()
     assert (
         first.drop_bytes is None and not first.snapshot and first.unreadable_pids == 5
     )
+    # No baseline yet: lifetime totals are never credited to the first minute.
+    assert first.writers == [] and not first.writers_measured
     second = take()
     assert second.drop_bytes == 30 * GIB and second.snapshot and calls["snap"] == 1
     # Most first, under 1 MiB left out, measured since the previous sample.
+    assert second.writers_measured
     assert [(w.pid, w.written_mib) for w in second.writers] == [(2, 3072), (1, 40)]
     third = take()
     assert third.drop_bytes == 5 * GIB and not third.snapshot and third.writers == []
@@ -174,6 +186,41 @@ def test_sample_names_the_writers_and_triggers_a_snapshot_on_a_big_drop(
     assert len(lines) == 3 and all(DiskSample.model_validate_json(ln) for ln in lines)
 
 
+def test_a_stale_baseline_is_not_used(tmp_path: Path) -> None:
+    def take(free: int, totals: dict) -> DiskSample:
+        record, _ = watch.sample(
+            tmp_path,
+            "/x",
+            usage=lambda p: (free, 80),
+            counters=lambda: (totals, 0),
+            snap=lambda: None,
+        )
+        return record
+
+    take(300 * GIB, {"1:a": (1, 0, "/bin/a")})
+    # The baseline write fails (as on a full disk): the next sample must not use the older one.
+    kept = tmp_path / "written.json"
+    saved = kept.read_text()
+    second = take(299 * GIB, {"1:a": (1, 5 << 30, "/bin/a")})
+    assert second.writers_measured
+    kept.write_text(saved)  # an older baseline left behind
+    third = take(298 * GIB, {"1:a": (1, 9 << 30, "/bin/a")})
+    assert third.writers == [] and not third.writers_measured
+
+
+def test_a_failed_baseline_write_is_reported(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(
+        watch, "write_atomic", lambda path, text: f"{path}: No space left on device"
+    )
+    monkeypatch.setattr(watch, "state_dir", lambda: tmp_path)
+    monkeypatch.setattr(watch, "written", lambda: ({}, 0))
+    assert cli.main(["log"]) == 1
+    assert "No space left" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS only")
 def test_real_counters_read_this_process() -> None:
     found, _refused = watch.written()
     assert any(pid == os.getpid() for pid, _, _ in found.values())
@@ -223,17 +270,25 @@ def runner_for(table: dict[str, tuple[int, str, str]]):
 def test_content_cache_unlimited_warns_and_capped_passes(tmp_path: Path) -> None:
     util = tmp_path / "AssetCacheManagerUtil"
     util.write_text("")
+    on = (0, '{"name":"isActivated","result":true}', "")
     unlimited = runner_for(
-        {"isActivated": (0, "", ""), "settings": (0, "    CacheLimit: 0\n", "")}
+        {"isActivated": on, "settings": (0, "    CacheLimit: 0\n", "")}
     )
     f = check.content_cache_limit(unlimited, str(util))
     assert f.level is DiskCheckLevel.WARN and "no CacheLimit" in f.message
     capped = runner_for(
-        {"isActivated": (0, "", ""), "settings": (0, "    CacheLimit: 30 GB\n", "")}
+        {"isActivated": on, "settings": (0, "    CacheLimit: 30 GB\n", "")}
     )
     assert check.content_cache_limit(capped, str(util)).level is DiskCheckLevel.OK
-    off = runner_for({"isActivated": (1, "", "not activated")})
+    off = runner_for({"isActivated": (0, '{"name":"isActivated","result":false}', "")})
     assert check.content_cache_limit(off, str(util)).message == "Content Caching is off"
+    # A failed or unreadable probe is never read as "off".
+    for broken in (
+        (127, "", "AssetCacheManagerUtil: TimeoutExpired"),
+        (1, "garbage", ""),
+    ):
+        f = check.content_cache_limit(runner_for({"isActivated": broken}), str(util))
+        assert f.level is DiskCheckLevel.WARN and "cannot tell" in f.message
     assert (
         check.content_cache_limit(capped, str(tmp_path / "none")).level
         is DiskCheckLevel.SKIP
@@ -256,8 +311,34 @@ def test_monit_not_running_warns(tmp_path: Path) -> None:
     down = runner_for({"summary": (1, "", "Monit: the monit daemon is not running")})
     f = check.monit(down, str(exe), tmp_path)
     assert f.level is DiskCheckLevel.WARN and "not answering" in f.message
-    up = runner_for({"summary": (0, "System 'mac' OK\n", "")})
+    header = " Service Name                     Status                      Type\n"
+    up = runner_for(
+        {
+            "summary": (
+                0,
+                header
+                + " mac                              OK                          System\n"
+                + " data                             OK                          Filesystem\n"
+                + " disk-log                         Status ok                   Program\n",
+                "",
+            )
+        }
+    )
     assert check.monit(up, str(exe), tmp_path).level is DiskCheckLevel.OK
+    system_only = runner_for({"summary": (0, header + " mac   OK   System\n", "")})
+    f = check.monit(system_only, str(exe), tmp_path)
+    assert f.level is DiskCheckLevel.WARN and "missing data, disk-log" in f.message
+    idle = runner_for(
+        {
+            "summary": (
+                0,
+                header + " data  Not monitored  Filesystem\n disk-log  OK  Program\n",
+                "",
+            )
+        }
+    )
+    f = check.monit(idle, str(exe), tmp_path)
+    assert f.level is DiskCheckLevel.WARN and "not monitored: data" in f.message
 
 
 def test_disk_pressure_fails_only_at_the_fail_threshold() -> None:
@@ -308,3 +389,70 @@ def test_check_cli_skips_off_the_fleet_and_fails_on_fail(monkeypatch, capsys) ->
     )
     assert cli.main(["check"]) == 1
     assert "FAIL  disk_pressure: 96% used" in capsys.readouterr().out
+
+
+def test_snapshot_probes_report_failures_and_ps_has_no_arguments(
+    tmp_path: Path, monkeypatch
+) -> None:
+    out, stopped, problem = watch.bounded(["no-such-command-here"], 5)
+    assert out == "" and not stopped and problem and "no-such-command-here" in problem
+    out, stopped, problem = watch.bounded(
+        ["sh", "-c", "echo 1; echo denied >&2; exit 1"], 5
+    )
+    assert out == "1\n" and problem == "sh exited 1: denied"
+    assert watch.quiet_lsof("lsof exited 1: ") is None
+    assert (
+        watch.section("x", "du exited 1: Operation not permitted")
+        == "== x (partial: du exit" + "ed 1: Operation not permitted)\n"
+    )
+    seen: list[list[str]] = []
+    real = watch.bounded
+
+    def spy(argv, seconds):
+        seen.append(list(argv))
+        return real(argv, seconds)
+
+    monkeypatch.setattr(watch, "bounded", spy)
+    watch.snapshot(tmp_path / "s", [], seconds=10, data=str(tmp_path))
+    ps = next(a for a in seen if a[0] == "ps")
+    assert "comm" in ps[2] and "command" not in ps[2]
+
+
+def test_alert_falls_back_to_osascript_when_the_venv_cannot_exec(
+    tmp_path: Path,
+) -> None:
+    """A venv python that exists but cannot exec must still reach the fallback notification."""
+    repo = tmp_path / "repo"
+    tasks = repo / "unix/home/.config/mise/tasks/monit"
+    lib = repo / "unix/home/.config/mise/lib/disk_watch"
+    tasks.mkdir(parents=True)
+    lib.mkdir(parents=True)
+    (tasks / "alert").write_text((MISE / "tasks/monit/alert").read_text())
+    (lib / "launch.sh").write_text((MISE / "lib/disk_watch/launch.sh").read_text())
+    venv = repo / ".venv/bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text("not a program\x00\x01")
+    (venv / "python").chmod(0o755)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "osa.log"
+    fake = bindir / "osascript"
+    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{log}"\n')
+    fake.chmod(0o755)
+    script = (tasks / "alert").read_text().replace("/usr/bin/osascript", str(fake))
+    (tasks / "alert").write_text(script)
+    res = subprocess.run(
+        ["bash", str(tasks / "alert")],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "MONIT_SERVICE": "data",
+            "MONIT_DESCRIPTION": "space usage 96%",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert res.returncode == 1
+    sent = log.read_text().splitlines()
+    assert sent[-2] == "data" and sent[-1].startswith("space usage 96% (monit:alert:")

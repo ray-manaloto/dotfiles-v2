@@ -190,7 +190,10 @@ def written(
 def writers(
     before: dict[str, int], now: dict[str, tuple[int, int, str]]
 ) -> list[DiskWriter]:
-    """The WRITERS processes that wrote the most since *before*, at least 1 MiB each; most first."""
+    """The WRITERS processes that wrote the most since *before*, at least 1 MiB each; most first.
+
+    *before* must be the complete baseline taken at the previous sample: a process missing from it started since
+    then, so its whole counter belongs to this interval."""
     grown = [
         (total - before.get(key, 0), pid, path)
         for key, (pid, total, path) in now.items()
@@ -231,7 +234,7 @@ def sample(
     usage: Callable[[str], tuple[int, int]] = disk_usage,
     counters: Callable[[], tuple[dict[str, tuple[int, int, str]], int]] = written,
     snap: Callable[[], None] = spawn_snapshot,
-) -> DiskSample:
+) -> tuple[DiskSample, str | None]:
     """Append one DiskSample to folder/samples.jsonl and keep each process's counter in folder/written.json.
     The log moves to samples.jsonl.1 past LOG_BYTES (about two weeks of lines)."""
     path = path or data_path()
@@ -240,11 +243,13 @@ def sample(
     previous = None
     with contextlib.suppress(OSError, IndexError, ValueError):
         previous = DiskSample.model_validate_json(log.read_bytes().splitlines()[-1])
-    before: dict[str, int] = {}
-    with contextlib.suppress(OSError, ValueError, AttributeError):
-        before = {
-            str(key): int(value) for key, value in json.loads(kept.read_text()).items()
-        }
+    # The baseline names the sample it was taken with; any other baseline (missing, from an older sample because
+    # its write failed, unreadable) would credit several intervals' writes to this one, so it is not used.
+    before: dict[str, int] | None = None
+    with contextlib.suppress(OSError, ValueError, AttributeError, KeyError, TypeError):
+        saved = json.loads(kept.read_text())
+        if previous is not None and saved["at_ns"] == previous.timestamp_unix_ns:
+            before = {str(key): int(value) for key, value in saved["counters"].items()}
     now, refused = counters()
     free, percent = usage(path)
     drop = None if previous is None else previous.free_bytes - free
@@ -256,7 +261,8 @@ def sample(
         free_bytes=free,
         used_percent=percent,
         drop_bytes=drop,
-        writers=writers(before, now),
+        writers=writers(before, now) if before is not None else [],
+        writers_measured=before is not None,
         unreadable_pids=refused,
         snapshot=drop is not None and drop >= DROP_BYTES,
     )
@@ -266,8 +272,16 @@ def sample(
         log.replace(folder / "samples.jsonl.1")
     with log.open("a") as out:
         out.write(record.model_dump_json() + "\n")
-    write_atomic(kept, json.dumps({key: total for key, (_, total, _) in now.items()}))
-    return record
+    problem = write_atomic(
+        kept,
+        json.dumps(
+            {
+                "at_ns": ns,
+                "counters": {key: total for key, (_, total, _) in now.items()},
+            }
+        ),
+    )
+    return record, problem
 
 
 # ------------------------------------------------------------------ disk:snapshot
@@ -291,22 +305,40 @@ def roots(home: Path | None = None) -> list[Path]:
     return [temporary, Path("/private/tmp")] + [home / name for name in mine]
 
 
-def bounded(argv: Sequence[str], seconds: float) -> tuple[str, bool]:
-    """argv's stdout, or what it printed before its time limit, and whether the limit stopped it."""
-    with subprocess.Popen(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        errors="replace",
-    ) as proc:
+def bounded(argv: Sequence[str], seconds: float) -> tuple[str, bool, str | None]:
+    """argv's stdout (or what it printed before its time limit), whether the limit stopped it, and a short
+    problem when it could not start or exited non-zero (first stderr line), so a partial result is never shown
+    as a complete one."""
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+        )
+    except OSError as failed:
+        return "", False, f"{argv[0]}: {failed.strerror or type(failed).__name__}"
+    with proc:
         try:
-            out, _ = proc.communicate(timeout=seconds)
+            out, err = proc.communicate(timeout=seconds)
         except subprocess.TimeoutExpired:
             proc.kill()
-            out, _ = proc.communicate()
-            return out, True
-    return out, False
+            out, err = proc.communicate()
+            return out, True, f"{argv[0]} stopped at its {seconds:g} s limit"
+    if proc.returncode:
+        first = next((ln.strip() for ln in err.splitlines() if ln.strip()), "")
+        return out, False, f"{argv[0]} exited {proc.returncode}: {first[:200]}"
+    return out, False, None
+
+
+def quiet_lsof(problem: str | None) -> str | None:
+    """lsof exits 1 with nothing on stderr when a selection matched no file; that is an empty result, not a failure."""
+    return None if problem == "lsof exited 1: " else problem
+
+
+def section(title: str, problem: str | None) -> str:
+    return f"== {title}" + (f" (partial: {problem})" if problem else "") + "\n"
 
 
 def inert(name: str) -> str:
@@ -332,15 +364,10 @@ def biggest(root: Path, seconds: float) -> tuple[str, bool]:
     Docker.raw and Tart disks show their real use)."""
     if not root.is_dir():
         return f"== {root}: not a folder\n", False
-    try:
-        out, stopped = bounded(["du", "-x", "-k", "-d", "2", str(root)], seconds)
-    except OSError as failed:
-        return f"== {root}: du failed ({type(failed).__name__})\n", False
-    if stopped:
-        return f"== {root} (stopped at its time limit: partial)\n" + "".join(
-            f"{line}\n" for line in ranked_du(out)
-        ), True
-    return f"== {root}\n" + "".join(f"{line}\n" for line in ranked_du(out)), False
+    out, stopped, problem = bounded(["du", "-x", "-k", "-d", "2", str(root)], seconds)
+    return section(str(root), problem) + "".join(
+        f"{line}\n" for line in ranked_du(out)
+    ), stopped
 
 
 def big_open(lsof: str) -> list[str]:
@@ -409,21 +436,34 @@ def snapshot(
         with ThreadPoolExecutor(max_workers=4) as pool:
             sizes = pool.submit(lambda: [biggest(root, seconds) for root in where])
             ps = pool.submit(
-                bounded, ["ps", "-Ao", "pid,ppid,etime,%cpu,rss,command", "-r"], seconds
+                # comm (the executable), never command: arguments can carry tokens and would persist here.
+                bounded,
+                ["ps", "-Ao", "pid,ppid,etime,%cpu,rss,comm", "-r"],
+                seconds,
             )
             files = pool.submit(bounded, ["lsof", "-nP", "-F", "pcnst", data], seconds)
             unlinked = pool.submit(bounded, ["lsof", "-nP", "+L1"], seconds)
             measured = sizes.result()
             (folder / "folders.txt").write_text("".join(text for text, _ in measured))
+            ps_out, _, ps_problem = ps.result()
             (folder / "ps.txt").write_text(
-                "".join(f"{ln}\n" for ln in ps.result()[0].splitlines()[:PS_LINES])
+                section("processes, highest CPU first", ps_problem)
+                + "".join(f"{ln}\n" for ln in ps_out.splitlines()[:PS_LINES])
             )
-            big = big_open(files.result()[0])[:LSOF_LINES]
-            gone = unlinked.result()[0].splitlines()[:LSOF_LINES]
+            files_out, _, files_problem = files.result()
+            # lsof exits 1 when one of its selections matched nothing; that is not a failure here.
+            gone_out, _, gone_problem = unlinked.result()
+            big = big_open(files_out)[:LSOF_LINES]
+            gone = gone_out.splitlines()[:LSOF_LINES]
             (folder / "lsof.txt").write_text(
-                f"== open regular files of {BIG // GIB} GiB or more\n"
+                section(
+                    f"open regular files of {BIG // GIB} GiB or more",
+                    quiet_lsof(files_problem),
+                )
                 + "".join(f"{ln}\n" for ln in big)
-                + "== deleted while still open (lsof +L1)\n"
+                + section(
+                    "deleted while still open (lsof +L1)", quiet_lsof(gone_problem)
+                )
                 + "".join(f"{ln}\n" for ln in gone)
             )
         late = [

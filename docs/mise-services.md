@@ -18,7 +18,8 @@ listed at the end of this page.
 
 - **pc** applies services only through `mise run pc:apply-system --apply` (`pc:sync` runs just `dotfiles,tools,task`, and `pc:up` only installs mise then runs `pc:sync`). **The VM** applies them as part of its full bootstrap, `vm:up`.
 - **Mac host:** nothing there runs a full bootstrap, so run `mise run host:services`. It applies
-  `[bootstrap.services]` and the launchd agents, then prints their status.
+  `[bootstrap.services]` and the launchd agents, then prints their status. It previews `[bootstrap.files]` and
+  `[bootstrap.packages]`; `--apply-files` applies them too.
 - **Drift check:** `mise run host:services --check` changes nothing and exits 1 when a declared
   service is missing or differs from its declaration.
 - **Idempotent:** a second apply of an unchanged declaration restarts nothing. Checked live on
@@ -83,7 +84,7 @@ Two details matter:
 ## monit disk watch (Mac host)
 
 `dev.mise.monit` is declared in `config.macos.toml` with its 0600 monitrc (`[bootstrap.files]`) and `brew:monit`
-(`[bootstrap.packages]`); `host:services` applies all three on the Mac host. In the Tart VM the agent exits 0. See
+(`[bootstrap.packages]`); `host:services --apply-files` applies all three on the Mac host. In the Tart VM the agent exits 0. See
 `docs/disk-watch.md`.
 
 ## beszel-agent (Mac host and VM)

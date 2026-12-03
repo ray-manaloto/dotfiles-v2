@@ -8,5 +8,5 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 disk_watch_exec "${here}" alert || true
 # No venv: still tell the owner. The text goes in as argv, never into the script.
 /usr/bin/osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title ("monit: " & item 1 of argv)' -e 'end run' \
-	"${MONIT_SERVICE:-monit}" "${MONIT_DESCRIPTION:-an alert with no description} (monit:alert: no venv, not recorded)"
+	"${MONIT_SERVICE:-monit}" "${MONIT_DESCRIPTION:-an alert with no description} (monit:alert: ${DISK_WATCH_NO_VENV:-no venv}, not recorded)"
 exit 1

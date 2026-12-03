@@ -38,13 +38,15 @@ api="${hub_url%/}/api"
 
 get() { curl -fsS --max-time 20 "$@"; }
 
-systems="$(get --get "${api}/collections/systems/records" --data-urlencode "filter=name=\"${system}\"" --data-urlencode "fields=id,name")"
-count="$(jq -r '.items | length' <<<"${systems}")"
+# PocketBase string literal: escape backslashes and double quotes, then demand an exact name match in the result.
+literal="$(jq -rn --arg s "${system}" '$s | gsub("\\\\"; "\\\\") | gsub("\""; "\\\"")')"
+systems="$(get --get "${api}/collections/systems/records" --data-urlencode "filter=name=\"${literal}\"" --data-urlencode "fields=id,name")"
+count="$(jq -r --arg s "${system}" '[.items[] | select(.name == $s and (.id | test("^[a-z0-9]{15}$")))] | length' <<<"${systems}")"
 if [[ ${count} != "1" ]]; then
 	echo "hub:alerts: expected exactly one Beszel system named '${system}', found ${count}" >&2
 	exit 1
 fi
-system_id="$(jq -r '.items[0].id' <<<"${systems}")"
+system_id="$(jq -r --arg s "${system}" '[.items[] | select(.name == $s)][0].id' <<<"${systems}")"
 
 current="$(get --get "${api}/collections/alerts/records" --data-urlencode "filter=system=\"${system_id}\" && name=\"Disk\"" --data-urlencode "fields=value,min")"
 have="$(jq -r 'if (.items | length) == 0 then "none" else "\(.items[0].value)% for \(.items[0].min) min" end' <<<"${current}")"

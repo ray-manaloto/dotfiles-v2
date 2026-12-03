@@ -104,7 +104,9 @@ stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 # monit refuses a control file that is a symlink, owned by another user or wider than 0700, so monitrc is a managed
 # file with mode 0600 (it replaces the stale generated monitrc of the sunset repo). monit's GB is 1024^3 and its
 # `space free` is f_bavail (src/device/sysdep_DARWIN.c). Host only: the agent exits 0 in the Tart VM.
-# Apply on the Mac host: mise run host:services. Check: mise run disk:check (also in the global mise doctor).
+# Every exec uses `mise run --skip-tools` so a missing tool is never installed before logging or alerting.
+# Apply on the Mac host: mise run host:services --apply-files. Check: mise run disk:check (and the global
+# `mise -C ~ doctor project`).
 [bootstrap.packages]
 "brew:monit" = "latest"
 
@@ -131,28 +133,28 @@ set httpd unixsocket {{ env.HOME }}/.local/state/monit/monit.sock permission 060
     allow localhost
 
 check filesystem data with path /System/Volumes/Data
-    if space usage >= 85 % then exec "{{ env.HOME }}/.local/bin/mise run monit:alert"
+    if space usage >= 85 % then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
         repeat every 240 cycles
-    if space usage >= 95 % then exec "{{ env.HOME }}/.local/bin/mise run monit:alert"
+    if space usage >= 95 % then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
         repeat every 60 cycles
-    if space usage >= 95 % then exec "{{ env.HOME }}/.local/bin/mise run disk:snapshot"
+    if space usage >= 95 % then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:snapshot"
         repeat every 30 cycles
-    if space free < 150 GB then exec "{{ env.HOME }}/.local/bin/mise run monit:alert"
+    if space free < 150 GB then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
         repeat every 240 cycles
-    if space free < 100 GB then exec "{{ env.HOME }}/.local/bin/mise run monit:alert"
+    if space free < 100 GB then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
         repeat every 240 cycles
-    if space free < 100 GB then exec "{{ env.HOME }}/.local/bin/mise run disk:snapshot"
+    if space free < 100 GB then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:snapshot"
         repeat every 30 cycles
 
 # One line a minute of free space and the processes that wrote most; a 20 GiB drop since the last line starts
 # disk:snapshot, so a write-then-delete that is back within minutes still gets named.
-check program disk-log with path "{{ env.HOME }}/.local/bin/mise run disk:log" with timeout 50 seconds
-    if status != 0 then exec "{{ env.HOME }}/.local/bin/mise run monit:alert"
+check program disk-log with path "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:log" with timeout 50 seconds
+    if status != 0 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
         repeat every 240 cycles
 
 # Swap lives on the data volume: on 2026-12-02 it held 40 GB while the disk was full.
 check system $HOST
-    if swap usage > 25% for 5 cycles then exec "{{ env.HOME }}/.local/bin/mise run monit:alert"
+    if swap usage > 25% for 5 cycles then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
         repeat every 240 cycles
 """
 

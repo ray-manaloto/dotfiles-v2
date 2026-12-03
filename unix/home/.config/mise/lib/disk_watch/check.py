@@ -12,6 +12,7 @@ Four findings, each from a read that needs no root:
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -31,6 +32,8 @@ GIB = 1 << 30
 ASSET_CACHE_UTIL = "/usr/bin/AssetCacheManagerUtil"
 DOCKER_RAW = "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
 MONIT = "/opt/homebrew/bin/monit"
+# The monitrc services that make up the disk watch (config.macos.toml).
+WATCHED = ("data", "disk-log")
 CACHE_LIMIT = re.compile(r"^\s*CacheLimit:\s*(.+?)\s*$", re.MULTILINE)
 Run = Callable[[list[str], float], tuple[int, str, str]]
 
@@ -85,9 +88,20 @@ def content_cache_limit(
     name = DiskCheckName.CONTENT_CACHE_LIMIT
     if not Path(util).exists():
         return _finding(name, DiskCheckLevel.SKIP, "AssetCacheManagerUtil not present")
-    rc, _, _ = runner([util, "isActivated"], 15.0)
-    if rc != 0:
+    # Only a readable answer of "not activated" means off; a failed or odd probe is a warning, never OK.
+    rc, out, err = runner([util, "-j", "isActivated"], 15.0)
+    try:
+        active = json.loads(out)["result"]
+    except ValueError, KeyError, TypeError:
+        active = None
+    if active is False:
         return _finding(name, DiskCheckLevel.OK, "Content Caching is off")
+    if active is not True:
+        return _finding(
+            name,
+            DiskCheckLevel.WARN,
+            f"cannot tell whether Content Caching is on (rc={rc}): {(err or out).strip()[:160]}",
+        )
     rc, out, err = runner([util, "settings"], 15.0)
     found = CACHE_LIMIT.search(out)
     if rc != 0 or not found:
@@ -137,16 +151,31 @@ def monit(
         return _finding(
             name,
             DiskCheckLevel.WARN,
-            "monit is not installed; run `mise run host:services` (docs/disk-watch.md)",
+            "monit is not installed; run `mise run host:services --apply-files` (docs/disk-watch.md)",
         )
     rc, out, err = runner([exe, "-c", str(rc_file), "summary"], 15.0)
     if rc != 0:
         return _finding(
             name,
             DiskCheckLevel.WARN,
-            f"monit is not answering ({(err or out).strip()[:160]}); run `mise run host:services`",
+            f"monit is not answering ({(err or out).strip()[:160]}); run `mise run host:services --apply-files`",
         )
-    return _finding(name, DiskCheckLevel.OK, "monit disk watch is running")
+    # A daemon that answers is not enough: both disk services must be listed and monitored.
+    rows = {line.split()[0]: line for line in out.splitlines() if line.strip()}
+    missing = [s for s in WATCHED if s not in rows]
+    idle = [s for s in WATCHED if s in rows and "not monitored" in rows[s].lower()]
+    if missing or idle:
+        what = "; ".join(
+            ([f"missing {', '.join(missing)}"] if missing else [])
+            + ([f"not monitored: {', '.join(idle)}"] if idle else [])
+        )
+        return _finding(
+            name,
+            DiskCheckLevel.WARN,
+            f"monit runs but is not watching the disk ({what}); check ~/.config/monit/monitrc and "
+            "`monit -c ~/.config/monit/monitrc monitor all`",
+        )
+    return _finding(name, DiskCheckLevel.OK, "monit is watching data and disk-log")
 
 
 def is_vm(home: Path | None = None) -> bool:

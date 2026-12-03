@@ -13,7 +13,7 @@ monitoring; do not build a new cron or alerting script.
 | Writer record | `disk:log` appends free space and the processes that wrote most since the previous minute | `~/.local/state/dotfiles-v2/disk-watch/samples.jsonl` |
 | Snapshot | `disk:snapshot` records the biggest folders (`du -k`, allocated blocks), `ps` and big or deleted-but-open files | `~/.local/state/dotfiles-v2/disk-watch/snapshots/<time>/` |
 | Off-host alarm | Beszel hub Disk alert for the `Mac` system at 85% for 10 minutes | `mise run hub:alerts` (repo task) |
-| Doctor | `disk-host` in the global `mise doctor` runs `disk:check` | `config.toml` |
+| Doctor | `disk-host` in the global `mise -C ~ doctor project` runs `disk:check` (pass or fail only; `mise run disk:check` prints the details) | `config.toml` |
 | Guards | `gate:slot` (exit 73) and `roll:start --apply` refuse to start at the fail threshold | `docs/pr-shipping-protocol.md`, Shared gate slots |
 
 ## Thresholds
@@ -43,19 +43,21 @@ For those writers, run `sudo powermetrics --samplers tasks --show-process-io` by
 
 ## Doctor: disk:check
 
-`mise run disk:check` (and `mise doctor`'s `disk-host`) on the Mac host reports:
+`mise run disk:check` on the Mac host reports the findings below. `mise -C ~ doctor project` runs it as the
+`disk-host` check, which shows only pass or fail (plain `mise doctor` does not run `[doctor.checks]`).
 
 - `disk_pressure`: fails at the registry's fail percent and warns at the warn percent.
 - `content_cache_limit`: warns when Content Caching is on with no `CacheLimit`. On 2026-12-02 it held 156 GB.
 - `docker_raw`: Docker.raw allocated vs logical size, the same numbers as `ls -ls`. The file is sparse and only grows.
-- `monit`: warns when the disk watch is not answering.
+- `monit`: warns when monit is not answering, or answers without the `data` and `disk-log` services monitored.
 
 It skips in the Tart VM and in dev containers. It needs no root.
 
 ## Applying it on the Mac host
 
-`mise run host:services` applies `[bootstrap.files]`, `[bootstrap.packages]`, the services and the launchd agents.
-That writes the 0600 monitrc, replacing the stale one the sunset repo generated, installs `brew:monit`, and starts
+`mise run host:services --apply-files` applies `[bootstrap.files]`, `[bootstrap.packages]`, the services and the
+launchd agents (without `--apply-files` the files and packages parts are only previewed, because they act on every
+declaration in the home config). That writes the 0600 monitrc, replacing the stale one the sunset repo generated, installs `brew:monit`, and starts
 `dev.mise.monit`. The files part also enforces every declared directory mode in `config.toml`. On first apply it
 tightens `~/.claude`, `~/.codex`, `~/.codex/agents` and `~/.codex/rules` from 0755 to the declared 0700. Check
 with `mise run host:services --check` and `mise run disk:check`. After a monitrc change, restart monit with
