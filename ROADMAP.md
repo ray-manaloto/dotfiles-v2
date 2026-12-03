@@ -321,18 +321,16 @@
     `custom.doppler_owner:secret-set-obfuscated`. The rule should match only
     the repo's own `tasks/secret/` path, not any `*secret/*` glob.
 
-  - [ ] `pr-ship-docs-only-flaky`: `pr:ship`'s verdict on docs-only PRs
+  - [x] `pr-ship-docs-only-flaky`: `pr:ship`'s verdict on docs-only PRs
     depends on timing. Its required-check verdict comes from shipkit 0.1.2,
     which reads `skipped` required jobs inconsistently:
     - `#471` and `#475` went RED (`required … failed: Lint, Gates, and Tests;
       Bootstrap Convergence`) while GitHub reported them `MERGEABLE CLEAN`.
     - `#476` went READY.
 
-    Fix it upstream with an exact-run docs-only verdict: a skipped required
-    check passes only if the same run's `Changes` job succeeded with
-    `docs_only=true`, and everything else fails closed. Then shipkit `v0.1.3`,
-    the pin bump and a `pr:ship` test table (owner request; shipkit-guest and
-    pr-ship-skips tabs).
+    Shipkit `v0.1.3` verifies that the same run's `Changes` job succeeded
+    with `docs_only=true` before accepting a skipped job on the allowlist.
+    - [ ] shipkit: print skipped (docs-only) per accepted job (pr_ship.cpp:357)
 
   - [ ] `codex-brief-plan-format`: new Codex tabs repeatedly fail the
     `pwf-worktree-plan` pre-commit right after `worktree:new` (3 times). State
@@ -346,9 +344,15 @@
     and `vm:sync`, so no ad-hoc `dcg allow-once` is needed. The project
     containers (`proj-*`) are included.
 
-  - [ ] `proj-gh-shim-shadow`: the project containers on `pc` warn that the
-    `gh` shim is shadowed by `~/.config/agent-secrets/bin/gh`. Verify that it
-    clears after `#469` and the next project sync.
+  - [x] `proj-gh-shim-shadow`: the project containers on `pc` warn that the
+    `gh` shim is shadowed by `~/.config/agent-secrets/bin/gh`. Cleared by
+    `#469`: the lockstep sync after it reported all 5 targets ok.
+
+  - [ ] `deps-bulk-resolver-timeout` (follow-up from `#479`, advisory F2,
+    lead-accepted): bound the `deps:bulk` resolver timeout when a detached
+    descendant holds stdout. A 0.5 s timeout returned only after 5.03 s.
+    Terminate the managed process group, bound the final pipe drain, and close
+    the local captured pipes.
 
   - [ ] `sec-runner-fixture-quoting` (follow-up from `#473`, advisory
     `7383761537`, owner-accepted). Two problems in the budget test fixture,

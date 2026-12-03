@@ -592,3 +592,27 @@ def test_kb_outdated_probe_uses_scaled_timeout(
     monkeypatch.setattr(auditor.subprocess, "run", fake_run)
     auditor._audit_kb_workspace(kb_dir, offline=False)
     assert seen and seen[0] > 30
+
+
+def test_uv_package_filter_is_applied_before_registry_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["first-pkg==1.0", "excluded-pkg==2.0"]\n',
+        encoding="utf-8",
+    )
+    requested: list[str] = []
+
+    def http_json(url: str) -> dict[str, object]:
+        requested.append(url)
+        return {"info": {"version": "1.1"}}
+
+    monkeypatch.setattr(auditor, "_http_json", http_json)
+    response = audit_dependencies(
+        tmp_path,
+        sources={DepsAuditSourceKind.UV_PACKAGE},
+        uv_package_names={"first_pkg"},
+    )
+
+    assert requested == ["https://pypi.org/pypi/first-pkg/json"]
+    assert [item.name for item in response.items] == ["first-pkg"]
