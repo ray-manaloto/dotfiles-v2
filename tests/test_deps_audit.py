@@ -180,7 +180,7 @@ def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
     assert kb_names["tailscale-tailscale"].status == DepsAuditStatus.PINNED_HELD
     assert kb_names["mise-mise"].status == DepsAuditStatus.CURRENT
 
-    # Mocked online probes: failed upstream -> UNKNOWN + RET_PARTIAL; 3.16.0a2 skipped; 0.11.0 == 0.11; tailscale 404 -> PINNED_HELD
+    # Mocked online probes: failed upstream -> UNKNOWN + RET_PARTIAL; 3.16.0a2 skipped; 0.11.0 == 0.11.
     monkeypatch.setattr(
         auditor, "_gh_latest_tag", lambda _repo: (None, "https://github.com/x/y")
     )
@@ -203,6 +203,16 @@ def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
         lambda url: {"info": {"version": "0.11"}} if "dirty-equals" in url else None,
     )
     monkeypatch.setattr(auditor, "_http_head_exists", lambda _url: False)
+    monkeypatch.setattr(
+        auditor,
+        "_http_text",
+        lambda url: (
+            '<a href="tailscale_1.106.0_amd64.tgz">amd64</a>'
+            '<a href="tailscale_1.106.0_arm64.tgz">arm64</a>'
+            if "/stable/" in url
+            else None
+        ),
+    )
 
     online = audit_dependencies(
         tmp_path,
@@ -224,8 +234,282 @@ def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
     assert by_name["ghcr.io/jdx/mise:2026.11.14"].status == DepsAuditStatus.UNKNOWN
     assert by_name["python"].status == DepsAuditStatus.CURRENT
     assert by_name["dirty-equals"].status == DepsAuditStatus.CURRENT
-    assert by_name["tailscale"].status == DepsAuditStatus.PINNED_HELD
+    assert by_name["tailscale"].status == DepsAuditStatus.UNKNOWN
     assert online.summary.returns[0].code == DepsAuditReturnCode.RET_PARTIAL
+
+
+def test_deps_audit_tailscale_uses_configured_release_channel(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_tailscale_config(tmp_path)
+    seen_urls: list[str] = []
+
+    def http_text(url: str) -> str:
+        seen_urls.append(url)
+        assert "/release-candidate/" in url
+        return (
+            '<a href="tailscale_1.106.4_amd64.tgz">amd64</a>'
+            '<a href="tailscale_1.106.4_arm64.tgz">arm64</a>'
+        )
+
+    def head_exists(url: str) -> bool:
+        seen_urls.append(url)
+        return "/release-candidate/tailscale_1.106.4_" in url
+
+    monkeypatch.setattr(auditor, "_http_text", http_text)
+    monkeypatch.setattr(auditor, "_http_head_exists", head_exists)
+
+    items = auditor._audit_mise_tools(tmp_path, offline=False)
+
+    tailscale = next(item for item in items if item.name == "tailscale")
+    assert tailscale.current_version == "1.106.3"
+    assert tailscale.latest_version == "1.106.4"
+    assert tailscale.status == DepsAuditStatus.OUTDATED
+    assert any(url.endswith("/release-candidate/") for url in seen_urls)
+    assert all("/release-candidate/" in url for url in seen_urls)
+    assert {url.rsplit("/", 1)[-1] for url in seen_urls if url.endswith(".tgz")} == {
+        "tailscale_1.106.4_amd64.tgz",
+        "tailscale_1.106.4_arm64.tgz",
+    }
+
+
+def _write_tailscale_config(tmp_path: Path, *, arm_url: str | None = None) -> None:
+    arm_url = arm_url or (
+        "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
+    )
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True, exist_ok=True)
+    (mise_dir / "config.container.toml").write_text(
+        '[tools."http:tailscale"]\nversion = "1.106.3"\n'
+        '[tools."http:tailscale".platforms.linux-x64]\n'
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"\n'
+        '[tools."http:tailscale".platforms.linux-arm64]\n'
+        f'url = "{arm_url}"\n',
+        encoding="utf-8",
+    )
+
+
+def test_tailscale_audit_ignores_checksum_links_and_does_not_claim_current(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_tailscale_config(tmp_path)
+    head_calls: list[str] = []
+    monkeypatch.setattr(
+        auditor,
+        "_http_text",
+        lambda _url: (
+            '<a href="tailscale_1.106.3_amd64.tgz.sha256">amd64 checksum</a>'
+            '<a href="tailscale_1.106.3_arm64.tgz.sha256">arm64 checksum</a>'
+        ),
+    )
+    monkeypatch.setattr(
+        auditor, "_http_head_exists", lambda url: head_calls.append(url) or True
+    )
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=False)
+        if item.name == "tailscale"
+    )
+
+    assert item.status == DepsAuditStatus.UNKNOWN
+    assert item.latest_version is None
+    assert head_calls == []
+
+
+def test_tailscale_audit_transport_failure_is_unknown(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_tailscale_config(tmp_path)
+    monkeypatch.setattr(
+        auditor,
+        "_http_text",
+        lambda _url: (
+            '<a href="tailscale_1.106.4_amd64.tgz">amd64</a>'
+            '<a href="tailscale_1.106.4_arm64.tgz">arm64</a>'
+        ),
+    )
+
+    def head_exists(url: str) -> bool | None:
+        return None if url.endswith("arm64.tgz") else True
+
+    monkeypatch.setattr(auditor, "_http_head_exists", head_exists)
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=False)
+        if item.name == "tailscale"
+    )
+
+    assert item.status == DepsAuditStatus.UNKNOWN
+    assert item.latest_version == "1.106.4"
+
+
+@pytest.mark.parametrize(
+    "arm_url",
+    [
+        "https://pkgs.tailscale.com/stable/tailscale_1.106.3_arm64.tgz",
+        "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz",
+        "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz?mirror=1",
+    ],
+)
+def test_tailscale_audit_rejects_mixed_or_unrecognized_platform_channels(
+    tmp_path: Path, monkeypatch, arm_url: str
+) -> None:
+    _write_tailscale_config(tmp_path, arm_url=arm_url)
+    listing_calls: list[str] = []
+    monkeypatch.setattr(
+        auditor, "_http_text", lambda url: listing_calls.append(url) or ""
+    )
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=False)
+        if item.name == "tailscale"
+    )
+
+    assert item.status == DepsAuditStatus.UNKNOWN
+    assert listing_calls == []
+
+
+def test_tailscale_malformed_listing_link_does_not_drop_other_mise_results(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_tailscale_config(tmp_path)
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "config.toml").write_text(
+        '[tools]\npython = "3.15.2"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        auditor,
+        "_http_text",
+        lambda _url: '<a href="https://[malformed">bad</a>',
+    )
+    monkeypatch.setattr(
+        auditor,
+        "_probe_mise_tool_remote",
+        lambda *_args, **_kwargs: ("3.15.3", None),
+    )
+
+    items = auditor._audit_mise_tools(tmp_path, offline=False)
+    by_name = {item.name: item for item in items}
+
+    assert by_name["tailscale"].status == DepsAuditStatus.UNKNOWN
+    assert by_name["python"].status == DepsAuditStatus.OUTDATED
+
+
+def test_tailscale_audit_does_not_treat_older_release_as_an_update(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_tailscale_config(tmp_path)
+    monkeypatch.setattr(
+        auditor,
+        "_http_text",
+        lambda _url: (
+            '<a href="tailscale_1.106.2_amd64.tgz">amd64</a>'
+            '<a href="tailscale_1.106.2_arm64.tgz">arm64</a>'
+        ),
+    )
+    monkeypatch.setattr(auditor, "_http_head_exists", lambda _url: True)
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=False)
+        if item.name == "tailscale"
+    )
+
+    assert item.current_version == "1.106.3"
+    assert item.latest_version == "1.106.2"
+    assert item.status == DepsAuditStatus.CURRENT
+
+
+def test_tailscale_literal_backend_uses_display_identity_and_lock_key(
+    tmp_path: Path,
+) -> None:
+    _write_tailscale_config(tmp_path)
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.container.lock").write_text(
+        '[[tools."http:tailscale"]]\n'
+        'version = "1.106.3"\nbackend = "http:tailscale"\n'
+        '[tools."http:tailscale"."platforms.linux-arm64"]\n'
+        'checksum = "sha256:' + "a" * 64 + '"\n'
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"\n'
+        '[tools."http:tailscale"."platforms.linux-x64"]\n'
+        'checksum = "sha256:' + "b" * 64 + '"\n'
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"\n',
+        encoding="utf-8",
+    )
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=True)
+        if item.name == "tailscale"
+    )
+
+    assert item.current_version == "1.106.3"
+    assert item.status == DepsAuditStatus.CURRENT
+
+
+@pytest.mark.parametrize(
+    "checksum",
+    ["sha256:", "sha256:" + "a" * 63, "sha256:" + "g" * 64, "sha256:" + "a" * 65],
+)
+def test_tailscale_offline_audit_rejects_malformed_checksum(
+    tmp_path: Path, checksum: str
+) -> None:
+    _write_tailscale_config(tmp_path)
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.container.lock").write_text(
+        '[[tools."http:tailscale"]]\n'
+        'version = "1.106.3"\nbackend = "http:tailscale"\n'
+        '[tools."http:tailscale"."platforms.linux-arm64"]\n'
+        f'checksum = "{checksum}"\n'
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"\n'
+        '[tools."http:tailscale"."platforms.linux-x64"]\n'
+        'checksum = "sha256:' + "b" * 64 + '"\n'
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"\n',
+        encoding="utf-8",
+    )
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=True)
+        if item.name == "tailscale"
+    )
+
+    assert item.current_version == "1.106.3"
+    assert item.status == DepsAuditStatus.OUTDATED
+
+
+@pytest.mark.parametrize(
+    ("lock_name", "lock_key", "backend"),
+    [
+        ("mise.container.lock", "tailscale", "http:tailscale"),
+        ("mise.lock", "http:tailscale", "http:tailscale"),
+        ("mise.container.lock", "http:tailscale", "http:tailscale"),
+    ],
+)
+def test_tailscale_offline_audit_rejects_backend_or_environment_drift(
+    tmp_path: Path, lock_name: str, lock_key: str, backend: str
+) -> None:
+    _write_tailscale_config(tmp_path)
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / lock_name).write_text(
+        f'[[tools."{lock_key}"]]\nversion = "1.106.3"\nbackend = "{backend}"\n',
+        encoding="utf-8",
+    )
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=True)
+        if item.name == "tailscale"
+    )
+
+    assert item.status == DepsAuditStatus.OUTDATED
+    assert "mise.container.lock" in (item.note or "")
 
 
 def test_deps_audit_cli_help_and_repo_offline_json(tmp_path: Path) -> None:
