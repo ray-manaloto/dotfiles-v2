@@ -536,8 +536,11 @@ def test_glob_discovery_picks_up_extra_configs_and_locks(tmp_path: Path) -> None
     _wrappers, used = doc._collect_host_tools_and_wrappers(mise_dir, tmp_path / "state")
     assert "customtool" in used
 
-    locked = auditor._load_locked_versions(mise_dir)
-    assert locked == {"basetool": {"1.0.0"}, "customtool": {"2.0.0"}}
+    locked = auditor._load_locked_entries(mise_dir)
+    assert locked == {
+        "mise.lock": {"basetool": [{"version": "1.0.0"}]},
+        "mise.custom.lock": {"customtool": [{"version": "2.0.0"}]},
+    }
 
 
 def test_check_cpp26_core_detects_final_stage_digest_mismatch(tmp_path: Path) -> None:

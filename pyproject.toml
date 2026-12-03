@@ -23,7 +23,7 @@ dev = [
 lint = [
   "datamodel-code-generator[ruff]==0.107.0",
   "ruff==0.17.6",
-  "ty==0.0.115",
+  "ty==1.0.0",
 ]
 test = [
   "dirty-equals==0.11.0",

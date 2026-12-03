@@ -21,23 +21,99 @@ BETTERLEAKS = ["betterleaks", "git", "--redact", "--verbose", "--no-banner"]
 MAX_LOG_OPTS_BYTES = 120 * 1024  # Leave room below Linux's 128 KiB per-argument limit.
 
 
+def git_env() -> dict[str, str]:
+    """Run scans against the original objects Git will publish, ignoring replace refs."""
+    env = os.environ.copy()
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
+
+
+def run_git(
+    args: list[str],
+    *,
+    input: bytes | None = None,
+    capture_output: bool = False,
+    check: bool = False,
+) -> subprocess.CompletedProcess[bytes]:
+    """Invoke local Git with replacement objects disabled."""
+    return subprocess.run(
+        ["git", *args],
+        env=git_env(),
+        input=input,
+        capture_output=capture_output,
+        check=check,
+    )
+
+
 def is_zero(oid: str) -> bool:
     """True for git's all-zero object id (a deleted or new ref), any hash length."""
     return bool(oid) and set(oid) == {"0"}
+
+
+def parse_hook_args(hook_args: str) -> tuple[str, str]:
+    """Split flattened Git hook arguments without truncating direct destinations.
+
+    Git passes the destination as both arguments when invoked directly by path or
+    URL. If that destination contains spaces, hk's single string argument contains
+    the same field twice; detect that exact form before splitting a named remote.
+    """
+    midpoint = len(hook_args) // 2
+    if (
+        len(hook_args) % 2 == 1
+        and hook_args[midpoint] == " "
+        and hook_args[:midpoint] == hook_args[midpoint + 1 :]
+        and hook_args[:midpoint]
+    ):
+        destination = hook_args[:midpoint]
+        return destination, destination
+    remote_name, separator, destination = hook_args.partition(" ")
+    if not separator or not remote_name or not destination:
+        raise ValueError("missing pre-push remote name and destination")
+    return remote_name, destination
+
+
+def parse_push_records(
+    hook_stdin: bytes,
+) -> list[tuple[bytes, bytes, bytes, bytes]]:
+    """Parse Git pre-push records without decoding ref names.
+
+    Git separates records with LF and the four fields with ASCII spaces. Ref names
+    may contain non-ASCII bytes (including bytes that are not valid UTF-8), so only
+    the object ID fields are decoded after validating their byte representation.
+    """
+    records: list[tuple[bytes, bytes, bytes, bytes]] = []
+    if not hook_stdin:
+        return records
+    lines = hook_stdin.split(b"\n")
+    # Git terminates its last record with LF. Accept that one terminator, while
+    # refusing blank records inside a non-empty stream (including b"\n").
+    if lines[-1] == b"":
+        lines.pop()
+    for raw in lines:
+        fields = raw.split(b" ")
+        if len(fields) != 4 or any(not field for field in fields):
+            raise ValueError(f"unexpected pre-push line: {raw!r}")
+        local_ref, local_oid, remote_ref, remote_oid = fields
+        if not all(
+            re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", oid)
+            for oid in (local_oid, remote_oid)
+        ):
+            raise ValueError(f"unexpected object ID in pre-push line: {raw!r}")
+        records.append((local_ref, local_oid, remote_ref, remote_oid))
+    return records
 
 
 def known_commits(oids: list[str]) -> set[str]:
     """The subset of ``oids`` that name commits in the local object store (one git call)."""
     if not oids:
         return set()
-    result = subprocess.run(
-        ["git", "cat-file", "--batch-check=%(objecttype)"],
-        input="".join(f"{oid}^{{commit}}\n" for oid in oids),
+    result = run_git(
+        ["cat-file", "--batch-check=%(objecttype)"],
+        input="".join(f"{oid}^{{commit}}\n" for oid in oids).encode("ascii"),
         capture_output=True,
-        text=True,
         check=False,
     )
-    answers = result.stdout.splitlines()
+    answers = result.stdout.decode("ascii", errors="replace").splitlines()
     if result.returncode != 0 or len(answers) != len(oids):
         return set()
     return {oids[i] for i, kind in enumerate(answers) if kind == "commit"}
@@ -50,25 +126,25 @@ def server_oids(remote: str) -> list[str]:
     so they must not decide what counts as already published. Raises if the server
     cannot be listed, which blocks the push rather than scanning too little.
     """
-    result = subprocess.run(
-        ["git", "ls-remote", "--heads", "--tags", "--", remote],
+    result = run_git(
+        ["ls-remote", "--heads", "--tags", "--", remote],
         capture_output=True,
-        text=True,
         check=False,
     )
     if result.returncode != 0:
-        # The push URL (and git's stderr) may embed credentials; never echo them.
-        detail = re.sub(r"://[^/@\s]*@", "://", result.stderr.strip())
-        raise ValueError(f"git ls-remote of the push target failed: {detail}")
+        # Transport and credential-helper diagnostics can contain arbitrary secrets.
+        raise ValueError(
+            f"git ls-remote of the push target failed (exit {result.returncode})"
+        )
     oids: list[str] = []
-    for row in result.stdout.splitlines():
-        oid = row.split("\t", 1)[0].strip()
+    for row in result.stdout.split(b"\n"):
+        oid = row.split(b"\t", 1)[0].strip().decode("ascii", errors="replace")
         if oid and oid not in oids:
             oids.append(oid)
     return oids
 
 
-def push_log_opts(hook_stdin: str, remote: str) -> list[str] | None:
+def push_log_opts(hook_stdin: bytes, remote: str) -> list[str] | None:
     """git-log arguments covering every commit the push publishes, or None if it publishes none.
 
     Each hook line is ``<local ref> <local oid> <remote ref> <remote oid>``. Deletes
@@ -79,18 +155,14 @@ def push_log_opts(hook_stdin: str, remote: str) -> list[str] | None:
     tips: dict[str, None] = {}
     replaced: dict[str, None] = {}
     new_refs = 0
-    for raw in hook_stdin.splitlines():
-        if not raw.strip():
-            continue
-        fields = raw.split()
-        if len(fields) != 4:
-            raise ValueError(f"unexpected pre-push line: {raw!r}")
-        _local_ref, local_oid, _remote_ref, remote_oid = fields
-        if not all(
-            re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid)
-            for oid in (local_oid, remote_oid)
-        ):
-            raise ValueError(f"unexpected object ID in pre-push line: {raw!r}")
+    for (
+        _local_ref,
+        local_oid_bytes,
+        _remote_ref,
+        remote_oid_bytes,
+    ) in parse_push_records(hook_stdin):
+        local_oid = local_oid_bytes.decode("ascii")
+        remote_oid = remote_oid_bytes.decode("ascii")
         if is_zero(local_oid):
             continue
         tips[local_oid] = None
@@ -115,6 +187,20 @@ def push_log_opts(hook_stdin: str, remote: str) -> list[str] | None:
     return [*tips, "--not", *bases]
 
 
+def pushed_commits(hook_stdin: bytes, remote: str) -> set[str] | None:
+    """Resolve the same exact-target range used by the push leak gate to commit IDs."""
+    opts = push_log_opts(hook_stdin, remote)
+    if opts is None:
+        return None
+    result = run_git(
+        ["rev-list", "--stdin"],
+        input=("\n".join(opts) + "\n").encode("ascii"),
+        capture_output=True,
+        check=True,
+    )
+    return set(result.stdout.decode("ascii").splitlines())
+
+
 def range_log_opts(from_ref: str, to_ref: str) -> list[str]:
     """Fallback for runs without hook input: the hk range.
 
@@ -134,22 +220,25 @@ def scan_with_betterleaks(opts: list[str]) -> int:
     log_opts = " ".join(opts)
     if len(log_opts.encode()) <= MAX_LOG_OPTS_BYTES:
         return subprocess.run(
-            [*BETTERLEAKS, "--log-opts=" + log_opts], check=False
+            [*BETTERLEAKS, "--log-opts=" + log_opts], env=git_env(), check=False
         ).returncode
 
     # Resolve the same revision set through Git's stdin, then scan bounded batches.
     # Betterleaks' custom git log command does not forward stdin to Git.
-    commits = subprocess.run(
-        ["git", "rev-list", "--stdin"],
-        input="\n".join(opts) + "\n",
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
+    commits = (
+        run_git(
+            ["rev-list", "--stdin"],
+            input=("\n".join(opts) + "\n").encode("ascii"),
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode("ascii")
+        .splitlines()
+    )
     for start in range(0, len(commits), 1000):
         batch = " ".join(commits[start : start + 1000])
         result = subprocess.run(
-            [*BETTERLEAKS, "--log-opts=--no-walk " + batch], check=False
+            [*BETTERLEAKS, "--log-opts=--no-walk " + batch], env=git_env(), check=False
         )
         if result.returncode:
             return result.returncode
@@ -162,17 +251,20 @@ def main(argv: list[str]) -> int:
             "usage: push_leak_scan.py <hook_args> (ref updates on stdin)\n"
         )
         return 2
-    # git passes `<remote name> <push url>`; the URL is where this push actually goes.
-    words = argv[0].split()
-    remote = words[-1] if words else ""
     try:
-        hook_stdin = sys.stdin.read()
-        if hook_stdin.strip():
-            opts = push_log_opts(hook_stdin, remote)
-        else:
+        hook_stdin = sys.stdin.buffer.read()
+        if hook_stdin:
+            _remote_name, destination = parse_hook_args(argv[0])
+            opts = push_log_opts(hook_stdin, destination)
+        elif argv[0] in {"", " "}:
+            # With no Git remote, hk renders its two empty arguments as one space.
             opts = range_log_opts(
                 os.environ.get("HK_FROM_REF", ""), os.environ.get("HK_TO_REF", "")
             )
+        else:
+            parse_hook_args(argv[0])
+            # An up-to-date Git push supplies a remote but no ref records.
+            opts = None
     except (OSError, ValueError) as exc:
         sys.stderr.write(f"push-leak-scan: {exc}\n")
         return 2
