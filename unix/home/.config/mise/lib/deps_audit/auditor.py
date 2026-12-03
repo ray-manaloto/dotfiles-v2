@@ -534,14 +534,16 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     tailscale_channels: dict[str, str | None] = {}
     try:
         shared_tool_aliases = global_config(mise_dir).get("tool_alias")
-    except OSError, tomllib.TOMLDecodeError:
-        shared_tool_aliases = {}
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"could not read shared mise configuration: {exc}") from exc
     for cfg_path in global_config_paths(mise_dir, environments=True):
         rel = cfg_path.relative_to(repo_root).as_posix()
         try:
             data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError:
-            continue
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise ValueError(
+                f"could not read or parse mise configuration {rel}: {exc}"
+            ) from exc
         tools = data.get("tools")
         if isinstance(tools, dict):
             for name, spec in tools.items():
@@ -1069,8 +1071,10 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                 cfg_hk = str(hk_spec.get("version") or "")
             elif isinstance(hk_spec, str):
                 cfg_hk = hk_spec
-        except OSError, tomllib.TOMLDecodeError:
-            pass
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise ValueError(
+                f"could not read shared mise configuration: {exc}"
+            ) from exc
         lat_tag, rel_url = (None, "https://github.com/jdx/hk/releases")
         if not offline:
             lat_tag, rel_url = _gh_latest_tag("jdx/hk")

@@ -88,6 +88,66 @@ def test_deps_audit_offline_covers_cross_os_configs_and_detects_skew(
     assert "scratch" not in by_name
 
 
+def test_deps_audit_reports_malformed_environment_fragment_as_mise_tool_error(
+    tmp_path: Path,
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[tools]\npython = "3.15.2"\n', encoding="utf-8"
+    )
+    (mise_dir / "config.container.toml").write_text(
+        '[tools\npython = "3.15.3"\n', encoding="utf-8"
+    )
+
+    response = audit_dependencies(
+        tmp_path,
+        offline=True,
+        sources={DepsAuditSourceKind.MISE_TOOL},
+    )
+
+    assert response.rc == 1
+    assert response.summary.error == 1
+    assert len(response.items) == 1
+    assert response.items[0].source_kind == DepsAuditSourceKind.MISE_TOOL
+    assert response.items[0].status == DepsAuditStatus.ERROR
+    item_note = response.items[0].note or ""
+    error_message = response.summary.errors[0].message or ""
+    assert "config.container.toml" in item_note
+    assert "config.container.toml" in error_message
+
+
+def test_deps_audit_reports_malformed_shared_fragment_as_hk_preset_error(
+    tmp_path: Path,
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    fragments = mise_dir / "conf.d"
+    fragments.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text('[tools]\nhk = "2.14.0"\n', encoding="utf-8")
+    (fragments / "broken.toml").write_text('[tools\nhk = "2.15.0"\n', encoding="utf-8")
+    (tmp_path / "hk.pkl").write_text(
+        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
+        encoding="utf-8",
+    )
+
+    response = audit_dependencies(
+        tmp_path,
+        offline=True,
+        sources={DepsAuditSourceKind.HK_PRESET},
+    )
+
+    assert response.rc == 1
+    assert response.summary.error == 1
+    assert len(response.items) == 1
+    assert response.items[0].source_kind == DepsAuditSourceKind.HK_PRESET
+    assert response.items[0].status == DepsAuditStatus.ERROR
+    item_note = response.items[0].note or ""
+    error_message = response.summary.errors[0].message or ""
+    assert "shared mise configuration" in item_note
+    assert "Expected ']'" in item_note
+    assert "Expected ']'" in error_message
+
+
 def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
     tmp_path: Path, monkeypatch
 ) -> None:

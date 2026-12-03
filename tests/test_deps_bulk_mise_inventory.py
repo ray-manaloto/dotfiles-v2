@@ -220,6 +220,19 @@ def test_inventory_reads_ordered_global_fragment_owners(tmp_path: Path) -> None:
     )
 
 
+def test_inventory_ignores_unsupported_top_level_config_names(tmp_path: Path) -> None:
+    config = tmp_path / inventory.CONFIG_RELATIVE
+    config.mkdir(parents=True)
+    (config / "config.toml").write_text('[tools]\npython = "3.13"\n')
+    (config / "config.pc.toml").write_text('[tools]\npython = "3.14"\n')
+    (config / "config.pc.other.toml").write_text('[tools]\npython = "9.99"\n')
+
+    records = inventory._inventory(config)
+
+    assert records["\0python"]["request"] == "3.13"
+    assert records["pc\0python"]["request"] == "3.14"
+
+
 def test_immutable_inherited_pin_uses_config_sha_not_environment_lock_tag() -> None:
     inherited = {
         "name": CPP_TOOL,

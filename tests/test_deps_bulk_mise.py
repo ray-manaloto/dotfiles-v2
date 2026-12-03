@@ -131,6 +131,21 @@ def test_global_config_path_guard_rejects_hidden_and_linked_fragments(
         )
 
 
+def test_bootstrap_inventory_ignores_unsupported_config_names(tmp_path: Path) -> None:
+    config_dir = tmp_path / deps_bulk_mise.CONFIG_RELATIVE
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_text(
+        '[bootstrap.packages]\n"brew:tailscale" = "1.104.7"\n'
+    )
+    (config_dir / "config.pc.other.toml").write_text(
+        '[bootstrap.packages]\n"brew:unsupported" = "9.99"\n'
+    )
+
+    rows = deps_bulk_mise._bootstrap_observations(config_dir)
+
+    assert [row["name"] for row in rows] == ["brew:tailscale"]
+
+
 def _write_pypi_sidecar(config: Path, relative: str, payload: str) -> str:
     directory = config / relative
     directory.mkdir(parents=True)

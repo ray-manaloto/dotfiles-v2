@@ -567,7 +567,11 @@ def _validated_global_config_paths(
             continue
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"mise config must be a regular file: {path.name}")
-    return global_config_paths(config_dir, environments=environments)
+    return [
+        path
+        for path in global_config_paths(config_dir, environments=environments)
+        if path.parent != config_dir or _CONFIG_FILE.fullmatch(path.name)
+    ]
 
 
 def _managed_config_files(config_dir: Path) -> dict[Path, bytes]:
