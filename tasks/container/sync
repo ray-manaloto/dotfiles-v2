@@ -32,6 +32,10 @@ profile_dir="${root}/docker/ubuntu"
 
 resolve_ref() {
 	local r="${usage_ref:-}"
+	# A pinned --sha without --ref resyncs to main only, never to the caller's current branch.
+	if [[ -z ${r} && -n ${usage_sha:-} ]]; then
+		r="main"
+	fi
 	if [[ -z ${r} ]]; then
 		r="$(git -C "${root}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
 		if [[ ${r} == "HEAD" || -z ${r} ]]; then
