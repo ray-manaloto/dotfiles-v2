@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -45,6 +46,30 @@ def promote(gh, number, repo, view):
         raise SystemExit(
             f"pr:ship: record Stage 1 for {head} before marking the draft ready"
         )
+    if path.name == f"agy-stage1-{head[:8]}.md":
+        queue = Path.home() / "dev/tmp/agy-review-queue"
+        for result in queue.glob(f"*-{head[:8]}.result.json"):
+            verdict = json.loads(result.read_bytes())
+            if (
+                verdict.get("verdict") == "PASS"
+                and verdict.get("sha", head) == head
+                and Path(verdict.get("report") or "").resolve() == path.resolve()
+            ):
+                break
+        else:
+            raise SystemExit(
+                "pr:ship: no passing agy pool result for the recorded report"
+            )
+    else:
+        timeout = re.fullmatch(
+            r"review:stage1 fallback: agy request unclaimed for ([0-9]{1,12}) seconds",
+            entry.get("summary", ""),
+        )
+        if not timeout or int(timeout[1]) <= 1800:
+            raise SystemExit(
+                "pr:ship: an agy pool receipt or a recorded unclaimed timeout "
+                "over 1800 seconds is required before draft promotion"
+            )
     subprocess.run(
         [gh, "pr", "ready", number, "-R", repo], check=True, stdout=sys.stderr
     )

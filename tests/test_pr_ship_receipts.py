@@ -161,12 +161,46 @@ def repo(tmp_path: Path) -> Repo:
     return Repo(tmp_path)
 
 
-@pytest.mark.parametrize("recorded", [False, True])
-def test_ship_creates_draft_and_promotes_only_reviewed_head(repo, tmp_path, recorded):
+@pytest.mark.parametrize(
+    ("source", "elapsed", "ready"),
+    [
+        ("missing", None, False),
+        ("agy", None, True),
+        ("agy-pending", None, False),
+        ("stage1", None, False),
+        ("stage1", 1800, False),
+        ("stage1", 1801, True),
+    ],
+)
+def test_ship_creates_draft_and_promotes_only_reviewed_head(
+    repo, tmp_path, source, elapsed, ready
+):
     head = repo.commit("f.txt", "reviewed content")
     repo.plan(EMPTY_TABLE)
-    if recorded:
-        repo.record(head, None)
+    if source != "missing":
+        report = Path(repo.report(head, None))
+        if source.startswith("agy"):
+            pool_report = report.with_name(f"agy-stage1-{head[:8]}.md")
+            (repo.work / report).rename(repo.work / pool_report)
+            report = pool_report
+            if source == "agy":
+                queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
+                queue.mkdir(parents=True)
+                (queue / f"demo-{head[:8]}.result.json").write_text(
+                    json.dumps(
+                        {
+                            "verdict": "PASS",
+                            "sha": head,
+                            "report": str(repo.work / report),
+                        }
+                    )
+                )
+        summary = (
+            "round 1 clean"
+            if elapsed is None
+            else f"review:stage1 fallback: agy request unclaimed for {elapsed} seconds"
+        )
+        repo.guard("--record", "--review-report", str(report), "--summary", summary)
     calls = tmp_path / "gh.log"
     gh = tmp_path / "gh"
     view = {
@@ -207,8 +241,8 @@ echo READY
     commands = calls.read_text().splitlines()
     assert commands[0].startswith("pr create ") and "--draft" in commands[0].split()
     assert commands[1].startswith("pr view ")
-    assert commands[2:] == (["pr ready 9 -R org/repo"] if recorded else [])
-    assert (result.returncode == 0) == recorded, result.stderr
+    assert commands[2:] == (["pr ready 9 -R org/repo"] if ready else [])
+    assert (result.returncode == 0) == ready, result.stderr
 
 
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(

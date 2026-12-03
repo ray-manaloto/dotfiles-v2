@@ -48,8 +48,10 @@ reviewer; either way the reviewer is read-only and not the implementer. The brie
 - a request for findings as JSON with severity critical, high, medium, low or nit;
 - `~/.agents/review-standards.md` as the rule set to apply.
 
-Batch review fixes into one push. The standing agy reviewer can supply Stage 1 via the
-queue protocol in `docs/pr-shipping-protocol.md` step 3.
+Batch review fixes into one push. For Codex, submit every pre-push review to the two-tab
+agy pool (three parallel requests per tab). Follow the atomic claim and receipt protocol in
+`docs/pr-shipping-protocol.md`. Use `review:stage1` only after the shepherd confirms the
+request stayed unclaimed for over 30 minutes and record the timeout in the receipt summary.
 Loop: commit, review that exact sha, fix every critical, high and medium finding,
 commit the fixes, review again. For a diff over ~1,000 lines, fan out across read-only reviewers per the
 global "Large reviews fan out" rule. Done when a round reports zero open critical, high or medium.
