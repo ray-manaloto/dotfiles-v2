@@ -292,6 +292,8 @@
     decision first).
   - [ ] `pr:ship` shows only the first line of a failed push; name the failing
     hk step.
+  - [ ] `pr-ship-docs-only-skips`: count required jobs skipped by CI's
+    confirmed docs-only paths filter as passing in `pr:ship`.
   - [ ] Codex re-review backfill after the reset for PRs merged on Stage 1
     review only.
   - [ ] Lift the lockstep sync hold after the wave (pc stays held while the
