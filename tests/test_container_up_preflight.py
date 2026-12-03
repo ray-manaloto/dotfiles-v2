@@ -294,7 +294,9 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
         (mac_launch, MAC_IMAGE_ID),
     ):
         assert image_id in command
-        assert "--ipc private" in command
+        assert "--ipc host --network host --cgroupns host" in command
+        for limit in ("memlock=-1", "nofile=1048576", "core=-1", "rtprio=99"):
+            assert f"--ulimit {limit}" in command
         assert f"--security-opt {expected_profile}" in command
         assert "--cap-add SYS_PTRACE" in command
         assert "--cap-add PERFMON" in command

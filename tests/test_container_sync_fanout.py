@@ -138,7 +138,18 @@ class Rig:
                         "Privileged": False,
                         "CapAdd": ["CAP_PERFMON", "CAP_SYS_PTRACE"],
                         "CapDrop": None,
-                        "IpcMode": "private",
+                        "IpcMode": "host",
+                        "NetworkMode": "host",
+                        "CgroupnsMode": "host",
+                        "Ulimits": [
+                            {"Name": name, "Soft": limit, "Hard": limit}
+                            for name, limit in (
+                                ("core", -1),
+                                ("memlock", -1),
+                                ("nofile", 1048576),
+                                ("rtprio", 99),
+                            )
+                        ],
                         "SecurityOpt": [
                             "seccomp=" + (policy_dir / "seccomp.json").read_text()
                         ],
@@ -272,7 +283,7 @@ def test_policy_drift_requests_recreation_only_after_inspect_succeeds(
 def test_sync_detects_namespace_drift_and_rejects_a_bad_reference(rig: Rig) -> None:
     inspect_path = rig.dir / "hostconfig.json"
     container = json.loads(inspect_path.read_text())
-    container["HostConfig"]["IpcMode"] = "host"
+    container["HostConfig"]["IpcMode"] = "private"
     inspect_path.write_text(json.dumps(container))
     drift = rig.run(target="pc")
     assert drift.returncode == 5 and "container:up --target pc" in drift.stderr

@@ -894,6 +894,23 @@ if want R9; then
 	fi
 fi
 
+if want R10; then
+	if [[ ${CERT_TARGET:-} == mac ]]; then
+		res R10 N/A "unsupported-on-target: system-wide perf on Docker Desktop"
+	else
+		# Exercise all CPUs with an event filter specific to this run's executable.
+		if ln -s /bin/true "${PROBE}/perf-child" &&
+			o="$(timeout 20 perf record -a -o "${PROBE}/all.data" -e sched:sched_process_exec \
+				--filter "filename == \"${PROBE}/perf-child\"" -- "${PROBE}/perf-child" 2>&1)" &&
+			o="$(timeout 15 perf script -i "${PROBE}/all.data" -F event,trace 2>&1)" &&
+			grep -Fq "filename=${PROBE}/perf-child" <<<"${o}"; then
+			res R10 PASS "perf record -a captured the probe exec"
+		else
+			res R10 FAIL "system-wide perf exec probe: ${o:-no sample}"
+		fi
+	fi
+fi
+
 # --- U. CPU target & PGO/LTO --------------------------------------------------
 if [[ ${ARCH} == "aarch64" ]]; then
 	targets="armv8-a armv8.2-a armv8.6-a apple-m2"

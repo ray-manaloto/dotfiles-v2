@@ -245,7 +245,8 @@ def test_container_up_flags_and_recreate_without_privileged() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
     assert "--privileged" not in up_txt
     # Preflight, pc and mac launch, workspace initialization, and rollback.
-    assert up_txt.count("--ipc private") == 5
+    assert up_txt.count("--ipc private") == 2
+    assert up_txt.count("--ipc host --network host --cgroupns host") == 3
     assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 5
     assert (
         'run --rm --init -e container=docker --ipc private --security-opt "seccomp=${seccomp_profile}"'
@@ -336,6 +337,18 @@ def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
         "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
         "SecurityOpt": ["seccomp=" + profile.read_text(encoding="utf-8")],
         "DeviceRequests": [gpu],
+        "IpcMode": "host",
+        "NetworkMode": "host",
+        "CgroupnsMode": "host",
+        "Ulimits": [
+            {"Name": name, "Soft": limit, "Hard": limit}
+            for name, limit in (
+                ("core", -1),
+                ("memlock", -1),
+                ("nofile", 1048576),
+                ("rtprio", 99),
+            )
+        ],
     }
     for cuda, override, matches in (
         (True, {}, True),
@@ -354,7 +367,10 @@ def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
         (True, {"CapDrop": ["MKNOD"]}, False),
         (True, {"Privileged": True}, False),
         (True, {"PidMode": "host"}, False),
-        (True, {"IpcMode": "host"}, False),
+        (True, {"IpcMode": "private"}, False),
+        (True, {"NetworkMode": "bridge"}, False),
+        (True, {"CgroupnsMode": "private"}, False),
+        (True, {"Ulimits": []}, False),
         (True, {"UsernsMode": "host"}, False),
     ):
         proc = subprocess.run(
@@ -2008,7 +2024,7 @@ def test_mac_hardware_probes_report_unsupported(tmp_path: Path) -> None:
             "--probes",
             str(cert / "probes"),
             "--only",
-            "R2,R8,R9",
+            "R2,R8,R9,R10",
             "--json-out",
             str(report),
         ],
@@ -2018,7 +2034,7 @@ def test_mac_hardware_probes_report_unsupported(tmp_path: Path) -> None:
         timeout=30,
     )
     checks = json.loads(report.read_text())["checks"]
-    assert [row["id"] for row in checks] == ["R2", "R8", "R9"]
+    assert [row["id"] for row in checks] == ["R2", "R8", "R9", "R10"]
     assert all(
         row["status"] == "N/A" and row["evidence"].startswith("unsupported-on-target")
         for row in checks

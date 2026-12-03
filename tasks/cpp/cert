@@ -278,7 +278,8 @@ run_one_target() (
 		"${dcmd[@]}" volume create "${build_vol}" >/dev/null
 		cname="dotfiles-v2-cpp-cert-${run_id}"
 		"${dcmd[@]}" run -d --rm \
-			--init \
+			--init --ipc host --network host --cgroupns host \
+			--ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99 \
 			--security-opt "seccomp=${seccomp_profile}" \
 			--cap-add SYS_PTRACE \
 			--cap-add PERFMON \

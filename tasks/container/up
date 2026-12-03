@@ -199,7 +199,7 @@ ensure_tailscale_container() {
 		run_ssh="$("${dcmd[@]}" exec "${guest_id:?}" tailscale debug prefs | jq -r '.RunSSH | select(type == "boolean")')" || return 1
 		[[ ${run_ssh} == true || ${run_ssh} == false ]] || return 1
 		if [[ ${cur_hostname} != "${ts_hostname}" || ${run_ssh} != "true" ]]; then
-			"${dcmd[@]}" exec "${guest_id:?}" tailscale set --ssh --hostname="${ts_hostname}" --accept-dns=false
+			"${dcmd[@]}" exec "${guest_id:?}" tailscale set --ssh --hostname="${ts_hostname}" --accept-dns=false --accept-routes=false
 		fi
 	else
 		key="$(mint_tailscale_authkey "${ts_hostname}")"
@@ -209,7 +209,7 @@ ensure_tailscale_container() {
 			trap "rm -f \"\${keyfile}\"" EXIT
 			chmod 0600 "${keyfile}"
 			cat >"${keyfile}"
-			tailscale up --auth-key="file:${keyfile}" --ssh --hostname="${TS_HOSTNAME}" --accept-dns=false --timeout=30s
+			tailscale up --auth-key="file:${keyfile}" --ssh --hostname="${TS_HOSTNAME}" --accept-dns=false --accept-routes=false --timeout=30s
 		'
 		unset key
 	fi
@@ -570,7 +570,8 @@ preflight_image() {
 	fi
 	"${dcmd[@]}" run --rm --init \
 		-e container=docker \
-		--ipc private \
+		--ipc host --network host --cgroupns host \
+		--ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99 \
 		--security-opt "seccomp=${seccomp_profile}" \
 		--cap-add SYS_PTRACE \
 		--cap-add PERFMON \
@@ -763,7 +764,8 @@ up_pc() {
 		fi
 		guest_id="$("${pc_docker[@]}" "${launch[@]}" \
 			--init \
-			--ipc private \
+			--ipc host --network host --cgroupns host \
+			--ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99 \
 			--security-opt "seccomp=${seccomp_profile}" \
 			${gpu_flags[@]+"${gpu_flags[@]}"} \
 			--cap-add SYS_PTRACE \
@@ -889,7 +891,8 @@ up_mac() {
 		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 		guest_id="$(env -u DOCKER_HOST docker --context desktop-linux run -d \
 			--init \
-			--ipc private \
+			--ipc host --network host --cgroupns host \
+			--ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99 \
 			--security-opt "seccomp=${seccomp_profile}" \
 			--cap-add SYS_PTRACE \
 			--cap-add PERFMON \

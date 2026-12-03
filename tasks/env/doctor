@@ -454,6 +454,8 @@ check_vm() {
 		return
 	fi
 
+	printf 'N/A   %-6s  unsupported-on-target: Linux hardware perf, rr and eBPF on macOS Tart\n' vm
+
 	# shellcheck disable=SC2016
 	check_drift "vm" "mise run vm:sync --ref main" \
 		"$(tart exec "${vm_name}" /bin/bash -c 'd="${HOME}/dev/dotfiles-v2"; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)"

@@ -32,7 +32,10 @@ def matches_debugger_runtime($profile):
 # Shared by container:up (HostConfig input), container:sync and the live doctor.
 def matches_development_hostconfig($profile; $cuda):
   matches_debugger_runtime($profile)
-  and ((.PidMode // "") == "" and (.UsernsMode // "") == "" and ((.IpcMode // "") | . == "" or . == "private"))
+  and ((.PidMode // "") == "" and (.UsernsMode // "") == "" and .IpcMode == "host" and .NetworkMode == "host" and .CgroupnsMode == "host")
+  and ((.Ulimits // [] | map({key: .Name, value: [.Soft, .Hard]}) | from_entries) as $limits
+    | $limits.memlock == [-1, -1] and $limits.nofile == [1048576, 1048576]
+    and $limits.core == [-1, -1] and $limits.rtprio == [99, 99])
   and ((.Devices // []) == [] and (.DeviceCgroupRules // []) == [])
   and ((.DeviceRequests // []) |
     if $cuda then
