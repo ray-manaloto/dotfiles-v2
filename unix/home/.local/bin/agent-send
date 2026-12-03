@@ -7,8 +7,8 @@ import os
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
+from time import gmtime, strftime
 
 HC = Path.home() / ".local/bin/hc"
 AGENTS = {"codex", "claude-code", "antigravity"}
@@ -81,7 +81,7 @@ def main() -> int:
     ) as stream:
         subprocess.run([HC, "send", "--if", expected, tab, message], check=True)
         record = dict(
-            time=datetime.now(UTC).isoformat(),
+            time=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime()),
             sender=os.environ.get("HC_TERMINAL_ID") or "local",
             target=tab,
             agent=agent,
