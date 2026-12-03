@@ -550,6 +550,10 @@ def test_image_cache_only_exports_on_push_to_main():
     ]
     inputs = [line.strip() for line in build.splitlines()]
     assert "cache-from: type=gha,scope=${{ matrix.scope }}" in inputs
+    assert (
+        sum(line.lstrip().startswith("cache-to:") for line in workflow.splitlines())
+        == 1
+    )
     assert [line for line in inputs if line.startswith("cache-to:")] == [
         "cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
         "&& format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"

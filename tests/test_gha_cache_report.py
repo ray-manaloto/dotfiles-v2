@@ -87,11 +87,25 @@ def test_report_displays_exact_churn_measurements() -> None:
         entries,
         NOW,
     )
-    assert "listed bytes 8000000001; oldest entry 10764.0s old" in lines[0]
+    assert "listed bytes 8000000001; oldest entry 10764.000000s old" in lines[0]
     assert (
         "listed inventory meets the churn thresholds (listed 8000000001 bytes; "
-        "oldest 10764.0s; thresholds >8000000000 bytes and <10800s)" in problems
+        "oldest 10764.000000s; thresholds >8000000000 bytes and <10800s)" in problems
     )
+
+
+def test_age_display_distinguishes_value_just_below_churn_cutoff() -> None:
+    entry = cache("index-image-amd64-1-d9561723#1", size=8_000_000_001, age_hours=0)
+    other = cache("index-image-arm64-1-d9561723#1", size=0, age_hours=0)
+    entry["created_at"] = (NOW - timedelta(seconds=10_799.999)).isoformat()
+    other["created_at"] = entry["created_at"]
+    lines, problems = report.build_report(
+        {"active_caches_count": 1, "active_caches_size_in_bytes": 1},
+        [entry, other],
+        NOW,
+    )
+    assert "oldest entry 10799.999000s old" in lines[0]
+    assert "oldest 10799.999000s" in problems[-1]
 
 
 def test_empty_cache_list_skips_age_check_but_reports_missing_indexes() -> None:
@@ -228,8 +242,72 @@ def test_api_failure_is_fail_closed() -> None:
     def runner(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(command, 1, "", "HTTP 403")
 
-    with pytest.raises(report.CacheReportError, match="HTTP 403"):
+    with pytest.raises(
+        report.CacheReportError, match=r"cache usage request failed \(exit 1\)"
+    ):
         report.fetch_snapshot("o/r", runner)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("ref", " "),
+        ("ref", "refs/heads/bad..branch"),
+        ("created_at", "2026-12-02x14:00:00Z"),
+        ("created_at", "2026-12-02T14:00:00"),
+        ("created_at", "2026-12-02T14:00:00+00:99"),
+    ],
+)
+def test_malformed_verdict_fields_fail_closed(field: str, value: str) -> None:
+    entry = cache("blob")
+    entry[field] = value
+    with pytest.raises(report.CacheReportError, match="cache page 1 entry 0 field"):
+        report._cache_page({"total_count": 1, "actions_caches": [entry]}, 1)
+
+
+def test_github_pull_and_merge_queue_refs_are_valid() -> None:
+    for ref in (
+        "refs/pull/12/merge",
+        "refs/pull/12/head",
+        "refs/heads/gh-readonly-queue/main/pr-12",
+    ):
+        report._cache_page(
+            {"total_count": 1, "actions_caches": [cache("blob", ref=ref)]}, 1
+        )
+
+
+def test_repository_argument_is_validated_before_request() -> None:
+    with pytest.raises(report.CacheReportError, match="owner/repository"):
+        report.fetch_snapshot("owner/repo/extra")
+    assert report.GITHUB_REPOSITORY.fullmatch("_managed_user/.github")
+
+
+def test_api_errors_do_not_include_runner_diagnostics() -> None:
+    def runner(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 1, "", "secret header")
+
+    with pytest.raises(report.CacheReportError, match="exit 1") as error:
+        report._gh_json("repos/o/r/actions/cache/usage", runner)
+    assert "secret header" not in str(error.value)
+
+
+def test_timeout_error_does_not_include_command_arguments() -> None:
+    def runner(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(command, 60)
+
+    with pytest.raises(report.CacheReportError, match="request timed out") as error:
+        report._gh_json("repos/o/r/actions/cache/usage", runner)
+    assert "repos/o/r" not in str(error.value)
+
+
+def test_oversized_api_integer_fails_closed() -> None:
+    with pytest.raises(report.CacheReportError, match="64-bit integer"):
+        report._usage(
+            {
+                "active_caches_count": 1,
+                "active_caches_size_in_bytes": 10**400,
+            }
+        )
 
 
 def test_zero_page_envelope_fails_closed() -> None:
@@ -301,7 +379,7 @@ def test_paginated_api_failure_fails_closed() -> None:
             )
         return subprocess.CompletedProcess(command, 1, "", "page 2 failed")
 
-    with pytest.raises(report.CacheReportError, match="page 2 failed"):
+    with pytest.raises(report.CacheReportError, match="cache listing request failed"):
         report.fetch_snapshot("o/r", runner)
 
 

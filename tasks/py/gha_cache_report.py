@@ -18,6 +18,12 @@ CHURN_MINIMUM_BYTES = 8 * GIGABYTE
 CHURN_MAXIMUM_OLDEST_AGE_HOURS = 3
 IMAGE_ARCHITECTURES = ("amd64", "arm64")
 MAX_CLOCK_SKEW_SECONDS = 5 * 60
+MAX_API_INTEGER = (1 << 63) - 1
+RFC3339_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+    r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)"
+)
+GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
 
 class CacheReportError(RuntimeError):
@@ -29,27 +35,62 @@ def _gh_json(path: str, runner: Any = subprocess.run, *, paginate: bool = False)
     if paginate:
         command.extend(["--paginate", "--slurp"])
     command.append(path)
-    result = runner(
-        command,
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-        check=False,
-    )
+    operation = "cache usage" if path.endswith("/usage") else "cache listing"
+    try:
+        result = runner(
+            command,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CacheReportError(f"GitHub Actions {operation} request timed out") from exc
+    except UnicodeError as exc:
+        raise CacheReportError(
+            f"GitHub Actions {operation} response was not valid UTF-8"
+        ) from exc
+    except OSError as exc:
+        raise CacheReportError(
+            f"GitHub Actions {operation} request failed to start"
+        ) from exc
     if result.returncode != 0:
-        detail = result.stderr.strip() or f"exit {result.returncode}"
-        raise CacheReportError(f"gh api {path} failed: {detail}")
+        raise CacheReportError(
+            f"GitHub Actions {operation} request failed (exit {result.returncode})"
+        )
     try:
         return json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise CacheReportError(f"gh api {path} returned invalid JSON: {exc}") from exc
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise CacheReportError(
+            f"GitHub Actions {operation} response contained invalid JSON"
+        ) from exc
 
 
 def _nonnegative_integer(value: Any, label: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise CacheReportError(f"{label} must be a nonnegative integer")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < 0
+        or value > MAX_API_INTEGER
+    ):
+        raise CacheReportError(f"{label} must be a nonnegative 64-bit integer")
     return value
+
+
+def _valid_git_ref(ref: str) -> bool:
+    if not ref.startswith("refs/") or ref.endswith(("/", ".")) or ref == "refs/@":
+        return False
+    if any(ord(character) < 32 or ord(character) == 127 for character in ref):
+        return False
+    if any(character in ref for character in " ~^:?*[\\") or "\\" in ref:
+        return False
+    if "//" in ref or ".." in ref or "@{" in ref:
+        return False
+    return all(
+        component and not component.startswith(".") and not component.endswith(".lock")
+        for component in ref.split("/")
+    )
 
 
 def _cache_page(payload: Any, page: int) -> list[dict[str, Any]]:
@@ -67,24 +108,25 @@ def _cache_page(payload: Any, page: int) -> list[dict[str, Any]]:
         label = f"cache page {page} entry {index}"
         if not isinstance(cache.get("key"), str) or not cache["key"]:
             raise CacheReportError(f"{label} has no cache key")
-        if not isinstance(cache.get("ref"), str) or not cache["ref"]:
-            raise CacheReportError(f"{label} has no ref")
+        if not isinstance(cache.get("ref"), str) or not _valid_git_ref(cache["ref"]):
+            raise CacheReportError(f"{label} field ref is invalid")
         _nonnegative_integer(cache.get("id"), f"{label} id")
         _nonnegative_integer(cache.get("size_in_bytes"), f"{label} size")
-        if not isinstance(cache.get("created_at"), str):
+        timestamp = cache.get("created_at")
+        if not isinstance(timestamp, str):
             raise CacheReportError(f"{label} has no creation timestamp")
+        if not RFC3339_TIMESTAMP.fullmatch(timestamp):
+            raise CacheReportError(
+                f"{label} field created_at must include a timezone and use RFC 3339"
+            )
         try:
             created_at = datetime.fromisoformat(
                 cache["created_at"].replace("Z", "+00:00")
             )
-        except ValueError as exc:
-            raise CacheReportError(
-                f"{label} has an invalid creation timestamp"
-            ) from exc
+        except (ValueError, OverflowError) as exc:
+            raise CacheReportError(f"{label} field created_at is invalid") from exc
         if created_at.tzinfo is None or created_at.utcoffset() is None:
-            raise CacheReportError(
-                f"{label} creation timestamp must include a timezone"
-            )
+            raise CacheReportError(f"{label} field created_at must include a timezone")
     return caches
 
 
@@ -105,6 +147,14 @@ def _usage(payload: Any) -> dict[str, int]:
 def fetch_snapshot(
     repo: str, runner: Any = subprocess.run
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    if (
+        not isinstance(repo, str)
+        or not GITHUB_REPOSITORY.fullmatch(repo)
+        or any(part in {".", ".."} for part in repo.split("/"))
+        or any(ord(character) < 33 or ord(character) == 127 for character in repo)
+        or any(character in repo for character in "?#%\\")
+    ):
+        raise CacheReportError("--repo must be a GitHub owner/repository")
     usage = _usage(_gh_json(f"repos/{repo}/actions/cache/usage", runner))
     path = (
         f"repos/{repo}/actions/caches?per_page={PAGE_SIZE}"
@@ -199,7 +249,7 @@ def build_report(
     listed_bytes = sum(sizes_by_ref.values())
     if ages_seconds:
         oldest_age_seconds = max(ages_seconds)
-        oldest_entry = f"{oldest_age_seconds:.1f}s old"
+        oldest_entry = f"{oldest_age_seconds:.6f}s old"
     else:
         oldest_age_seconds = None
         oldest_entry = "n/a (no listed cache entries)"
@@ -231,7 +281,7 @@ def build_report(
     ):
         problems.append(
             "listed inventory meets the churn thresholds "
-            f"(listed {listed_bytes} bytes; oldest {oldest_age_seconds:.1f}s; "
+            f"(listed {listed_bytes} bytes; oldest {oldest_age_seconds:.6f}s; "
             f"thresholds >{CHURN_MINIMUM_BYTES} bytes and "
             f"<{CHURN_MAXIMUM_OLDEST_AGE_HOURS * 3600}s)"
         )
@@ -245,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         usage, caches = fetch_snapshot(args.repo)
-    except (CacheReportError, OSError, subprocess.TimeoutExpired) as exc:
+    except CacheReportError as exc:
         sys.stderr.write(f"FAIL GitHub Actions cache report: {exc}\n")
         return 2
 
