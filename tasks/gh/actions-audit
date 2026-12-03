@@ -3,7 +3,8 @@
 #USAGE flag "--json" help="Print the schema-first snapshot as JSON"
 #USAGE flag "--check" help="Report findings from the last weekly snapshot (advisory)"
 #USAGE flag "--weekly" help="Refresh the local weekly snapshot for doctor"
-#USAGE flag "--prune-closed-pr-caches" help="Recheck closed PRs and delete their listed cache IDs"
+#USAGE flag "--prune-closed-pr-caches" help="Recheck each PR and delete merged PR cache IDs"
+#USAGE flag "--include-closed-unmerged" help="With prune, include closed-unmerged PRs after interactive confirmation"
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 args=()
@@ -11,4 +12,5 @@ args=()
 [[ ${usage_check:-false} == true ]] && args+=(--check)
 [[ ${usage_weekly:-false} == true ]] && args+=(--weekly)
 [[ ${usage_prune_closed_pr_caches:-false} == true ]] && args+=(--prune-closed-pr-caches)
+[[ ${usage_include_closed_unmerged:-false} == true ]] && args+=(--include-closed-unmerged)
 exec uv run --offline --locked --project "${root}" python -B "${root}/unix/home/.config/mise/lib/actions_audit.py" "${args[@]}"

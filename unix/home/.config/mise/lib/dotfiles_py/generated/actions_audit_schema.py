@@ -6,6 +6,25 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 
+class Outcome(StrEnum):
+    DELETED = "deleted"
+    SKIPPED_OPEN = "skipped-open"
+    SKIPPED_UNMERGED = "skipped-unmerged"
+    FAILED = "failed"
+    NOT_ATTEMPTED = "not-attempted"
+
+
+class PruneResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    repository: StrictStr
+    cache_id: StrictInt
+    outcome: Outcome
+
+
 class AuditRunner(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -23,6 +42,7 @@ class AuditCache(BaseModel):
         populate_by_name=True,
         frozen=True,
     )
+    merged: StrictBool | None = None
     id: Annotated[StrictInt, Field(ge=0)]
     ref: StrictStr
     pull_request: Annotated[StrictInt, Field(ge=0)]
@@ -132,6 +152,7 @@ class ActionsAuditSnapshot(BaseModel):
     total_cache_bytes: Annotated[StrictInt, Field(ge=0)]
     runners: list[AuditRunner]
     repositories: list[AuditRepository]
+    prune_results: Annotated[list[PruneResult], Field(validate_default=True)] = []
     errors: list[AuditError]
     returns: list[AuditReturn]
     timestamp_unix_ns: Annotated[StrictInt, Field(ge=0)]

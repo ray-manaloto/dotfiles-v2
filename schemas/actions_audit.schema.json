@@ -27,6 +27,11 @@
         "$ref": "#/$defs/AuditRepository"
       }
     },
+    "prune_results": {
+      "type": "array",
+      "default": [],
+      "items": { "$ref": "#/$defs/PruneResult" }
+    },
     "errors": {
       "type": "array",
       "items": {
@@ -54,6 +59,19 @@
     "timestamp_unix_ns"
   ],
   "$defs": {
+    "PruneResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string" },
+        "cache_id": { "type": "integer" },
+        "outcome": {
+          "type": "string",
+          "enum": ["deleted", "skipped-open", "skipped-unmerged", "failed", "not-attempted"]
+        }
+      },
+      "required": ["repository", "cache_id", "outcome"]
+    },
     "AuditRunner": {
       "type": "object",
       "additionalProperties": false,
@@ -74,6 +92,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "merged": { "type": ["boolean", "null"], "default": null },
         "id": {
           "type": "integer",
           "minimum": 0

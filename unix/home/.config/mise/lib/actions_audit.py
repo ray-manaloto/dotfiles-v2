@@ -23,6 +23,8 @@ from dotfiles_py.generated.actions_audit_schema import (
     AuditReturn,
     Code,
     Code1,
+    Outcome,
+    PruneResult,
 )
 from dotfiles_py.logging import configure_logging, get_logger
 from dotfiles_py.time_ns import now_ns_pair
@@ -54,13 +56,50 @@ def api(path, *, pages=False, delete=False):
         message = result.stderr.decode(errors="replace").strip()
         match = re.search(r"\(HTTP (\d{3})\)", message)
         raise ApiError(path, int(match[1]) if match else None, message)
-    return None if delete else orjson.loads(result.stdout)
+    if delete:
+        return None
+    payload = orjson.loads(result.stdout)
+    if not pages and not isinstance(payload, dict):
+        raise ValueError(f"{path}: expected an object response")
+    return payload
+
+
+def object_list(value, path):
+    if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
+        raise ValueError(f"{path}: expected an array of objects")
+    return value
 
 
 def rows(path, field=None):
     sep = "&" if "?" in path else "?"
     pages = api(f"{path}{sep}per_page=100", pages=True)
-    return [row for page in pages for row in (page[field] if field else page)]
+    if not isinstance(pages, list) or not pages:
+        raise ValueError(f"{path}: missing paginated response")
+    result = []
+    total = None
+    for page in pages:
+        if field:
+            if not isinstance(page, dict) or field not in page:
+                raise ValueError(f"{path}: missing {field}")
+            count = page.get("total_count")
+            if count is not None:
+                if type(count) is not int or count < 0:
+                    raise ValueError(f"{path}: invalid total_count")
+                total = count if total is None else max(total, count)
+            page = page[field]
+        result.extend(object_list(page, path))
+    if total is not None and len(result) < total:
+        raise ValueError(f"{path}: received {len(result)} of {total} records")
+    return result
+
+
+def pull_state(path):
+    pull = api(path)
+    if not isinstance(pull, dict) or pull.get("state") not in ("open", "closed"):
+        raise ValueError(f"{path}: missing or invalid pull request state")
+    if type(pull.get("merged")) is not bool:
+        raise ValueError(f"{path}: missing or invalid merge status")
+    return pull["state"], pull["merged"]
 
 
 def sunset_names():
@@ -110,7 +149,11 @@ def recent_runs(base, now):
     seen = set()
     page = 1
     while True:
-        batch = api(f"{base}/actions/runs?per_page=100&page={page}")["workflow_runs"]
+        path = f"{base}/actions/runs?per_page=100&page={page}"
+        response = api(path)
+        if not isinstance(response, dict):
+            raise ValueError(f"{path}: expected workflow runs response")
+        batch = object_list(response.get("workflow_runs"), path)
         for run in batch:
             created = datetime.fromisoformat(run["created_at"])
             if created < cutoff:
@@ -146,13 +189,15 @@ def inspect_repo(repo, sunsets, now):
         if match:
             number = int(match[1])
             if number not in states:
-                states[number] = api(f"{base}/pulls/{number}")["state"]
-            if states[number] == "closed":
+                states[number] = pull_state(f"{base}/pulls/{number}")
+            state, merged = states[number]
+            if state == "closed":
                 closed.append(
                     dict(
                         id=cache["id"],
                         ref=cache["ref"],
                         pull_request=number,
+                        merged=merged,
                         size_bytes=cache["size_in_bytes"],
                     )
                 )
@@ -222,6 +267,8 @@ def collect():
             except (
                 RuntimeError,
                 ValueError,
+                TypeError,
+                AttributeError,
                 KeyError,
                 OSError,
                 subprocess.SubprocessError,
@@ -245,21 +292,31 @@ def collect():
     )
 
 
-def prune(snapshot):
-    if snapshot.errors:
-        return snapshot
+def prune(snapshot, *, include_unmerged=False):
+    results = []
+    errors = list(snapshot.errors)
+    repositories = []
     for repo in snapshot.repositories:
+        remaining = []
         for cache in repo.closed_pr_caches:
             base = f"repos/{OWNER}/{repo.name}"
+            outcome = Outcome.NOT_ATTEMPTED
             match = PR_REF.fullmatch(cache.ref)
             try:
-                if not match or int(match[1]) != cache.pull_request:
-                    raise ValueError(f"Unexpected cache ref {cache.ref}")
-                if api(f"{base}/pulls/{cache.pull_request}")["state"] == "closed":
-                    sys.stderr.write(
-                        f"Deleting {repo.name} cache {cache.id} ({cache.ref})\n"
-                    )
-                    api(f"{base}/actions/caches/{cache.id}", delete=True)
+                if not errors:
+                    if not match or int(match[1]) != cache.pull_request:
+                        raise ValueError(f"Unexpected cache ref {cache.ref}")
+                    state, merged = pull_state(f"{base}/pulls/{cache.pull_request}")
+                    if state == "open":
+                        outcome = Outcome.SKIPPED_OPEN
+                    elif not merged and not include_unmerged:
+                        outcome = Outcome.SKIPPED_UNMERGED
+                    else:
+                        sys.stderr.write(
+                            f"Deleting {repo.name} cache {cache.id} ({cache.ref})\n"
+                        )
+                        api(f"{base}/actions/caches/{cache.id}", delete=True)
+                        outcome = Outcome.DELETED
             except (
                 RuntimeError,
                 ValueError,
@@ -272,13 +329,29 @@ def prune(snapshot):
                     scope=f"{repo.name}/cache/{cache.id}",
                     message=str(exc),
                 )
-                return snapshot.model_copy(
-                    update={
-                        "errors": [error],
-                        "returns": [AuditReturn(code=Code1.PARTIAL)],
-                    }
-                )
-    return snapshot
+                errors.append(error)
+                outcome = Outcome.FAILED
+            results.append(
+                PruneResult(repository=repo.name, cache_id=cache.id, outcome=outcome)
+            )
+            if outcome not in (Outcome.DELETED, Outcome.SKIPPED_OPEN):
+                remaining.append(cache)
+        findings = [f for f in repo.findings if remaining or f != "closed-pr-caches"]
+        repositories.append(
+            repo.model_copy(
+                update={"closed_pr_caches": remaining, "findings": findings}
+            )
+        )
+    return snapshot.model_copy(
+        update={
+            "prune_results": results,
+            "errors": errors,
+            "repositories": repositories,
+            "returns": [AuditReturn(code=Code1.PARTIAL)]
+            if errors
+            else snapshot.returns,
+        }
+    )
 
 
 def render(snapshot, check):
@@ -304,8 +377,11 @@ def render(snapshot, check):
                     f"  runs over 7 days: {r.event} by {r.actor}: {r.count}\n"
                 )
             for c in repo.closed_pr_caches:
+                if snapshot.prune_results:
+                    continue
+                action = "would delete" if c.merged else "report only"
                 sys.stdout.write(
-                    f"  would delete cache {c.id} ({c.ref}, {c.size_bytes} bytes)\n"
+                    f"  {action}: cache {c.id} ({c.ref}, {c.size_bytes} bytes)\n"
                 )
         for finding in repo.findings:
             sys.stdout.write(
@@ -317,6 +393,10 @@ def render(snapshot, check):
                 )
                 + "\n"
             )
+    for result in snapshot.prune_results:
+        sys.stdout.write(
+            f"{result.repository} cache {result.cache_id}: {result.outcome.value}\n"
+        )
     for err in snapshot.errors:
         sys.stdout.write(f"WARN {err.scope}: {err.message}\n")
 
@@ -324,10 +404,26 @@ def render(snapshot, check):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--include-closed-unmerged", action="store_true")
     modes = parser.add_mutually_exclusive_group()
     for flag in ("--check", "--weekly", "--prune-closed-pr-caches"):
         modes.add_argument(flag, action="store_true")
     args = parser.parse_args()
+    if args.include_closed_unmerged:
+        if (
+            not args.prune_closed_pr_caches
+            or not sys.stdin.isatty()
+            or not sys.stderr.isatty()
+        ):
+            parser.error(
+                "--include-closed-unmerged requires --prune-closed-pr-caches and an interactive terminal"
+            )
+        sys.stderr.write(
+            "Include closed-unmerged PR caches? A PR could reopen after the final check. Type yes: "
+        )
+        sys.stderr.flush()
+        if sys.stdin.readline().strip() != "yes":
+            parser.error("closed-unmerged deletion was not confirmed")
     snapshot_path = STATE / "weekly.json"
     try:
         if args.check:
@@ -355,7 +451,7 @@ def main():
                 stream.write(snapshot.model_dump_json().encode())
             os.replace(stream.name, snapshot_path)
         if args.prune_closed_pr_caches:
-            snapshot = prune(snapshot)
+            snapshot = prune(snapshot, include_unmerged=args.include_closed_unmerged)
         if args.json:
             sys.stdout.write(snapshot.model_dump_json() + "\n")
         else:
@@ -364,6 +460,8 @@ def main():
     except (
         RuntimeError,
         ValueError,
+        TypeError,
+        AttributeError,
         OSError,
         KeyError,
         subprocess.SubprocessError,
