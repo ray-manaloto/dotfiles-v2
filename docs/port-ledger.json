@@ -195,7 +195,7 @@
       "status": "pending",
       "location": null,
       "slug": "renovate-validate-step",
-      "notes": "Wave 1. Command only in docs/dependency-updates.md:165.",
+      "notes": "Wave 1. Command only in docs/deps/renovate.md#verify-locally.",
       "verified": "2026-11-30"
     },
     {
