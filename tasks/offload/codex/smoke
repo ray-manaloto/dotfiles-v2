@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
 #MISE description="Submit one supervised subscription task to the leaf environment"
 set -euo pipefail
-: "${OFFLOAD_CODEX_ENV_ID:?set the leaf environment ID}"
 exec python3 "${MISE_PROJECT_ROOT:?}/tools/offload/codex_smoke.py"
