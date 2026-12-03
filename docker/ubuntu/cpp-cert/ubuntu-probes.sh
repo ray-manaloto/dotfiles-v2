@@ -580,6 +580,34 @@ if want DB3; then
 		res DB3 FAIL "${s} ${HK}"
 fi
 
+attach_probe() (
+	local debugger="$1" child
+	sleep 45 &
+	child=$!
+	trap 'kill "${child}" 2>/dev/null || true; wait "${child}" 2>/dev/null || true' EXIT
+	if [[ ${debugger} == gdb ]]; then
+		timeout 20 gdb -nx -batch -p "${child}" -ex 'info threads' -ex detach
+	else
+		timeout 20 lldb-23 --no-lldbinit --batch -p "${child}" -o 'thread list' -o 'process detach'
+	fi
+)
+
+if want DB4; then
+	if o="$(attach_probe gdb 2>&1)" && grep -Fq 'detached' <<<"${o}"; then
+		res DB4 PASS "gdb attached to and detached from the probe child"
+	else
+		res DB4 FAIL "gdb attach: ${o}"
+	fi
+fi
+
+if want DB5; then
+	if o="$(attach_probe lldb 2>&1)" && grep -Fq 'detached' <<<"${o}"; then
+		res DB5 PASS "lldb attached to and detached from the probe child"
+	else
+		res DB5 FAIL "lldb attach: ${o}"
+	fi
+fi
+
 # --- L / H / K. Library, Hardening & vcpkg -----------------------------------
 cxx_of() {
 	case "$1" in
@@ -789,8 +817,8 @@ if want R1; then
 		res R1 FAIL "${v:-perf not found} ${HK}"
 fi
 
-if want R2 && [[ -z ${PMU// /} && ${ARCH} == "aarch64" ]]; then
-	res R2 N/A "no hardware PMU on Docker Desktop VM (${PMU_ALL% }) ${HK}"
+if want R2 && [[ ${CERT_TARGET:-} == mac ]]; then
+	res R2 N/A "unsupported-on-target: hardware perf on Docker Desktop ${HK}"
 elif want R2 && [[ -z ${PMU// /} ]]; then
 	res R2 FAIL "no hardware PMU cpu-cycles event (${PMU_ALL% }) ${HK}"
 elif want R2; then
@@ -844,6 +872,26 @@ if want R7; then
 	[[ -n ${a} && ${a} == "${b}" ]] &&
 		res R7 PASS "callgrind Ir=${a} deterministic across 2 runs" ||
 		res R7 FAIL "callgrind runs: '${a}' '${b}'"
+fi
+
+if want R8; then
+	if [[ ${CERT_TARGET:-local} != pc ]]; then
+		res R8 N/A "unsupported-on-target: rr certification runs on pc"
+	elif o="$(timeout 30 rr record -o "${PROBE}/rr-trace" /bin/true 2>&1)" && [[ -d ${PROBE}/rr-trace ]]; then
+		res R8 PASS "rr recorded /bin/true"
+	else
+		res R8 FAIL "rr record: ${o}"
+	fi
+fi
+
+if want R9; then
+	if [[ ${CERT_TARGET:-} == mac ]]; then
+		res R9 N/A "unsupported-on-target: eBPF on Docker Desktop"
+	elif o="$(timeout 30 bpftrace -q -e 'BEGIN { printf("cert-bpf-ok\n"); exit(); }' 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
+		res R9 PASS "bpftrace BEGIN probe executed"
+	else
+		res R9 FAIL "bpftrace: ${o}"
+	fi
 fi
 
 # --- U. CPU target & PGO/LTO --------------------------------------------------
@@ -978,6 +1026,14 @@ if want V6; then
 		res V6 PASS "child ran under SCHED_FIFO at priority 1"
 	else
 		res V6 FAIL "SCHED_FIFO probe: ${o}"
+	fi
+fi
+
+if want V7; then
+	if o="$("${G}" "${PROBE}/uring.cpp" -luring -o "${PROBE}/uring" 2>&1 && timeout 10 "${PROBE}/uring" 2>&1)"; then
+		res V7 PASS "io_uring completed one NOP"
+	else
+		res V7 FAIL "io_uring: ${o}"
 	fi
 fi
 

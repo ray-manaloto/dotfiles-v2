@@ -304,6 +304,7 @@ run_one_target() (
 		-e "EXPECT_DIGEST=${expect_digest}"
 		-e "IMAGE_BASE=${img_base}"
 		-e "HOST_THREADS=${host_threads}"
+		-e "CERT_TARGET=${label}"
 		-e "HOST_ARCH=${host_arch}"
 		-e "HOST_BINFMT_X86=${host_binfmt}"
 	)

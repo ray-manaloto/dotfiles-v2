@@ -1998,6 +1998,33 @@ def test_runtime_probe_reports_child_result(
     assert (failure if probe_rc else success) in result.stdout
 
 
+def test_mac_hardware_probes_report_unsupported(tmp_path: Path) -> None:
+    cert = REPO_ROOT / "docker/ubuntu/cpp-cert"
+    report = tmp_path / "results.json"
+    subprocess.run(
+        [
+            "bash",
+            str(cert / "ubuntu-probes.sh"),
+            "--probes",
+            str(cert / "probes"),
+            "--only",
+            "R2,R8,R9",
+            "--json-out",
+            str(report),
+        ],
+        env={**os.environ, "CERT_TARGET": "mac"},
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    checks = json.loads(report.read_text())["checks"]
+    assert [row["id"] for row in checks] == ["R2", "R8", "R9"]
+    assert all(
+        row["status"] == "N/A" and row["evidence"].startswith("unsupported-on-target")
+        for row in checks
+    )
+
+
 def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
     probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
     probes_dir = tmp_path / "probes"
