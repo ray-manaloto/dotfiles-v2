@@ -3178,6 +3178,15 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     """Validate the managed config and rule files using the installed CLI."""
     assets = repo_root / "unix/home/.config/mise/assets/codex"
     try:
+        mise_dir = assets.parents[1]
+        dotfiles = tomllib.loads((mise_dir / "config.toml").read_text())["dotfiles"]
+        for target, source in (
+            ("egm-deep.config.toml", "profiles/egm-deep.config.toml"),
+            ("egm-deep", "egm-deep"),
+        ):
+            entry = dotfiles[f"~/.codex/{target}"]
+            if entry["source"] != f"assets/codex/{source}" or entry["mode"] != "copy":
+                return [f"egm-deep: restore the managed copy of {target}"], ""
         profile = tomllib.loads((assets / "profiles/egm-deep.config.toml").read_text())
         agents = profile["agents"]
         if not isinstance(agents, dict):
@@ -3185,12 +3194,14 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
         if (
             profile.get("sandbox_mode") != "read-only"
             or profile.get("approval_policy") != "never"
+            or profile.get("model") != "gpt-6.2-sol"
+            or profile.get("model_reasoning_effort") != "medium"
             or agents.get("default_subagent_model") != "gpt-6.2-astra"
             or agents.get("default_subagent_reasoning_effort") != "xhigh"
-            or agents.get("max_concurrent_threads_per_session", 0) < 9
+            or agents.get("max_concurrent_threads_per_session") != 9
         ):
             return [
-                "egm-deep requires read-only Astra/xhigh reviews and nine slots"
+                "egm-deep requires a read-only Sol/medium lead, Astra/xhigh reviewers and nine slots"
             ], ""
         defaults = sorted((assets / "agents").glob("egm-*.toml"))
         if len(defaults) != 8:

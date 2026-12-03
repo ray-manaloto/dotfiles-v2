@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#MISE description="Launch an eight-role, read-only Codex EGM deep review"
+#USAGE arg "[prompt]" help="Review request; include the artifact path and ask for all eight deep roles"
+#USAGE flag "--batch" help="Run codex exec instead of the interactive reviewer"
+set -euo pipefail
+
+assets="$(cd "$(dirname "$0")/../../assets/codex" && pwd -P)"
+codex_dir="$(cd "${CODEX_HOME:-${HOME}/.codex}" && pwd -P)"
+require_synced() {
+	if ! cmp -s "$1" "$2"; then
+		echo "Missing or stale $2; sync the managed Codex dotfiles before launching." >&2
+		exit 1
+	fi
+}
+require_synced "${assets}/profiles/egm-deep.config.toml" "${codex_dir}/egm-deep.config.toml"
+
+# Session flags take precedence over a trusted project's .codex/config.toml.
+args=(--no-daemon --profile egm-deep -s read-only -a never -m gpt-6.2-sol
+	-c model_reasoning_effort=medium --enable multi_agent_v2
+	-c agents.max_concurrent_threads_per_session=9
+	-c agents.default_subagent_model=gpt-6.2-astra
+	-c agents.default_subagent_reasoning_effort=xhigh)
+for suffix in codebase-details comprehension design implementation-readiness inventive-catalyst structural style zoom-out; do
+	file="egm-deep/egm-${suffix}.toml"
+	require_synced "${assets}/${file}" "${codex_dir}/${file}"
+	quoted_path="$(jq -Rn --arg path "${codex_dir}/${file}" '$path')"
+	args+=(-c "agents.egm-deep-${suffix}.config_file=${quoted_path}")
+done
+cd "${MISE_ORIGINAL_CWD:-$PWD}"
+if [[ ${usage_batch:-false} == true ]]; then
+	args+=(exec)
+fi
+if [[ -n ${usage_prompt:-} ]]; then
+	args+=(-- "${usage_prompt}")
+fi
+exec codex "${args[@]}"

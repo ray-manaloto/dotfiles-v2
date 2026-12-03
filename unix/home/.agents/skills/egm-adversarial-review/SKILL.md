@@ -42,7 +42,7 @@ Codex installs EGM natively (`codex plugin marketplace add google/elephant-goldf
 
 #### Deep Codex review (0.173.0+)
 
-Launch `codex --no-daemon --profile egm-deep` when the owner requests an all-Astra review, for example before accepting a high-impact design. Ask the lead to spawn each of the eight roles in the table above with the prefix `egm-deep-` in place of `egm-`, using `fork_turns: "none"` and omitting model and effort overrides. Give each child the artifact path and its own review question. The profile supplies Astra/xhigh for the eight fresh children and nine thread slots including the Sol/medium lead. Eight independent flagship reviews at xhigh consume more quota and can take longer. Use `--profile review` for routine reviews.
+After syncing the managed dotfiles, launch `mise run codex:egm-deep` when the owner requests an all-Astra review, for example before accepting a high-impact design. Ask the lead to spawn each of the eight roles in the table above with the prefix `egm-deep-` in place of `egm-`, using `fork_turns: "none"` and omitting model and effort overrides. Give each child the artifact path and its own review question. The task checks the installed profile and rubrics before starting Codex and pins read-only access and routing above project settings. It supplies Astra/xhigh for the eight fresh children and nine thread slots including the Sol/medium lead. Eight independent flagship reviews at xhigh consume more quota and can take longer. Use `--profile review` for routine reviews.
 
 ### Antigravity CLI (`1.5.17+`)
 
