@@ -2,7 +2,7 @@ name: OpenAI PR review
 
 on:
   pull_request_target:  # zizmor: ignore[dangerous-triggers] Loads trusted main; PR patches are data only.
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     # paths-ignore cannot negate; a later positive pattern re-includes agent-instruction markdown.
     # pr:finish mirrors this filter (REVIEWED_MARKDOWN in tasks/py/pr_finish.py): keep them in step.
@@ -40,6 +40,7 @@ jobs:
     name: Advisory OpenAI review of one PR's patches
     if: >-
       ${{ (github.event_name == 'pull_request_target' &&
+      !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.repository.private) ||
       (github.event_name == 'workflow_dispatch' &&
