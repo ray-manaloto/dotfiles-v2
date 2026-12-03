@@ -879,6 +879,10 @@ hooks {
   }
   ["post-merge"] {
     steps {
+      ["sync-skills"] {
+        glob = List("unix/home/.agents/skills/**")
+        check = "mise run bootstrap:skills"
+      }
       ["host-option-a"] {
         check = "python3 -I -B tasks/py/doctor_checks.py host-option-a --strict-host"
       }
