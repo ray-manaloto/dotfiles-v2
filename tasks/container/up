@@ -501,7 +501,11 @@ needs_recreate() {
 	runtime="$("$@" container inspect --format '{{json .HostConfig}}' "${guest_id}" |
 		jq -L "${root}/docker/ubuntu" -r --argjson cuda "${cuda}" --slurpfile profile "${seccomp_profile}" -f "${root}/docker/ubuntu/matches-runtime.jq")" || exit 1
 	config="$("$@" container inspect --format '{{json .Config}}' "${guest_id}")" || exit 1
-	matches="$(jq -r --arg hostname "${hostname}" '.Hostname == $hostname and (.Env | index("MISE_ENV=container") != null)' <<<"${config}")" || exit 1
+	matches="$(jq -r --arg hostname "${hostname}" --arg udp "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
+		--arg proxy "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" '
+		.Hostname == $hostname and
+		(.Env | index("MISE_ENV=container") != null and index($udp) != null and index($proxy) != null)
+	' <<<"${config}")" || exit 1
 	[[ ${runtime} != true || ${matches} != true ]]
 }
 
