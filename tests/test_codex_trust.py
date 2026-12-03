@@ -26,6 +26,11 @@ from dotfiles_py.generated import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+
+
 def _write_fake_plugin(
     root: Path,
     *,
@@ -33,6 +38,7 @@ def _write_fake_plugin(
     stop_cmd: str = "echo ok",
     hook_note: str = "same",
 ) -> Path:
+
     (root / ".codex-plugin").mkdir(parents=True, exist_ok=True)
     (root / "hooks").mkdir(parents=True, exist_ok=True)
     (root / "scripts").mkdir(parents=True, exist_ok=True)

@@ -955,6 +955,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "sync":
         log = sync(manifest, home, plugins_only=args.plugins_only)
         _emit(log, "reviewer-plugins: up to date")
+        changed = any(
+            line.startswith(("codex marketplace ", "codex plugin add "))
+            and line.endswith(": rc=0")
+            for line in log
+        )
+        host = _platform(home)
+        if changed and host["os"] == "macos" and host["env"] == "host":
+            restart = subprocess.run(
+                ["mise", "run", "-q", "codex:restart-stale", "--plugin-changed"],
+                check=False,
+            )
+            if restart.returncode:
+                return restart.returncode
         return 1 if sync_failed(log) else 0
     errs = check(manifest, home, plugins_only=args.plugins_only)
     _emit(errs, "reviewer-plugins: applicable checks passed")
