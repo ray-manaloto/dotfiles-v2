@@ -236,7 +236,10 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
 
     if not cfg_path.is_file():
         return ["mise.lock missing required unix/home/.config/mise/config.toml"]
-    cfg = _mise_config_files().global_config(cfg_path.parent)
+    try:
+        cfg = _mise_config_files().global_config(cfg_path.parent)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:  # fmt: skip
+        return [f"mise.lock cannot read global mise config: {exc}"]
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     platforms = [str(p) for p in cfg.get("settings", {}).get("lockfile_platforms", [])]
     tools_cfg = cfg.get("tools", {})
@@ -4903,6 +4906,11 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
         if pack_text and f"name: {rule}" not in pack_text
     )
     mise_dir = repo_root / "unix/home/.config/mise"
+    base_config = mise_dir / "config.toml"
+    if not base_config.is_file():
+        errors.append(
+            "ship-protocol: missing required unix/home/.config/mise/config.toml"
+        )
     cfg = _mise_config_files().global_config(mise_dir)
     if "~/.config/dcg/packs/ship-protocol.yaml" not in cfg.get("dotfiles", {}):
         errors.append(

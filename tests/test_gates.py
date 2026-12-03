@@ -218,6 +218,31 @@ def test_no_project_tools_checks_mise_conf_d_fragments(
     assert any(fragment in error and expected in error for error in errors), errors
 
 
+@pytest.mark.parametrize(
+    ("content", "diagnostic"),
+    [
+        (b'[tools\nhk = "2.15.0"\n', "line"),
+        (b'[tools]\nhk = "2.15.0"\n\xff', "decode"),
+    ],
+)
+def test_mise_lock_integrity_reports_bad_global_fragment(
+    tmp_path: Path, content: bytes, diagnostic: str
+) -> None:
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    fragment = mise_dir / "conf.d/runtime/mise.toml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_bytes(content)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+
+    errors = _load_task_module("doctor_checks").check_mise_lock_integrity(tmp_path)
+
+    assert len(errors) == 1
+    assert "mise.lock cannot read global mise config" in errors[0]
+    assert str(fragment) in errors[0]
+    assert diagnostic.lower() in errors[0].lower()
+
+
 def test_schema_contract_check_nested_composites_and_doctor_multi_lock_entries(
     monkeypatch,
 ) -> None:

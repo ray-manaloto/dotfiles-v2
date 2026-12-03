@@ -417,6 +417,32 @@ def test_clean_hermetic_environment_passes(tmp_path: Path, hermetic: Path) -> No
     assert not [e for e in errors if "pre-push" in e or "hk" in e.lower()], errors
 
 
+def test_ship_protocol_requires_base_mise_config_with_pack_fragment(
+    tmp_path: Path, hermetic: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    monkeypatch.setenv("CI", "1")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    repo = _linked_repo(tmp_path)
+    (repo / "unix").unlink()
+    home = repo / "unix/home"
+    (home / ".config/mise/conf.d").mkdir(parents=True)
+    (home / ".gemini").symlink_to(ROOT / "unix/home/.gemini")
+    (home / ".config/dcg").symlink_to(ROOT / "unix/home/.config/dcg")
+    (home / ".config/mise/conf.d/ship-protocol.toml").write_text(
+        '[dotfiles]\n"~/.config/dcg/packs/ship-protocol.yaml" = { main_checkout = true }\n',
+        encoding="utf-8",
+    )
+
+    errors, _ = load_module("doctor_checks").check_ship_protocol(repo)
+
+    assert any(
+        "missing required unix/home/.config/mise/config.toml" in error
+        for error in errors
+    ), errors
+
+
 @pytest.mark.parametrize(
     ("body", "needle"),
     [

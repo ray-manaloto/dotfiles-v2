@@ -552,11 +552,11 @@ def _validated_global_config_paths(
             if child.name.startswith("."):
                 continue
             if child.is_symlink():
-                raise ValueError(
-                    f"mise conf.d entry must not be a symlink: {child.name}"
-                )
-            if child.suffix == ".toml" and not child.is_file():
-                raise ValueError(f"mise flat fragment must be a regular file: {child}")
+                if child.suffix == ".toml" or child.is_dir() or not child.is_file():
+                    raise ValueError(
+                        f"mise conf.d entry must not be a symlink: {child.name}"
+                    )
+                continue
             if child.is_dir():
                 fragment = child / "mise.toml"
                 if fragment.is_symlink() or (
@@ -565,6 +565,8 @@ def _validated_global_config_paths(
                     raise ValueError(
                         f"mise config fragment must be a regular file: {fragment}"
                     )
+            elif child.suffix == ".toml" and not child.is_file():
+                raise ValueError(f"mise flat fragment must be a regular file: {child}")
     for path in config_dir.glob("config*.toml"):
         if not _CONFIG_FILE.fullmatch(path.name):
             continue

@@ -132,6 +132,52 @@ def test_global_config_path_guard_rejects_hidden_and_linked_fragments(
         )
 
 
+def test_discover_and_snapshot_accept_toml_named_folder_fragment(
+    tmp_path: Path,
+) -> None:
+    root = _fixture_root(tmp_path)
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
+    (config_dir / "config.toml").write_text('[tools]\nruff = "0.14.0"\n')
+    fragment = Path("conf.d/sdk.toml/mise.toml")
+    fragment_path = config_dir / fragment
+    fragment_path.parent.mkdir(parents=True)
+    fragment_path.write_text('[tools]\npython = "3.14.0"\n')
+
+    managed = deps_bulk_mise._managed_config_files(config_dir)
+    rows = deps_bulk_mise.discover(root, str(_fake_mise(tmp_path)))
+
+    assert fragment in managed
+    assert (
+        deps_bulk_mise._config_relative_for_row(
+            {"location": str(deps_bulk_mise.CONFIG_RELATIVE / fragment)}
+        )
+        == fragment
+    )
+    assert any(
+        row.get("name") == "python"
+        and row.get("status") == "candidate"
+        and row.get("location", "").endswith("conf.d/sdk.toml/mise.toml")
+        for row in rows
+    )
+
+
+def test_managed_snapshot_ignores_unrelated_symlink_but_isolation_fails_closed(
+    tmp_path: Path,
+) -> None:
+    config_dir = tmp_path / "mise"
+    (config_dir / "conf.d").mkdir(parents=True)
+    (config_dir / "config.toml").write_text('[tools]\npython = "3.14.0"\n')
+    target = tmp_path / "README-target.md"
+    target.write_text("unrelated documentation\n")
+    (config_dir / "conf.d" / "README.md").symlink_to(target)
+
+    managed = deps_bulk_mise._managed_config_files(config_dir)
+
+    assert Path("config.toml") in managed
+    with pytest.raises(ValueError, match="mise config contains symlinks"):
+        deps_bulk_mise._isolated_environment(config_dir, "")
+
+
 def test_bootstrap_inventory_ignores_unsupported_config_names(tmp_path: Path) -> None:
     config_dir = tmp_path / deps_bulk_mise.CONFIG_RELATIVE
     config_dir.mkdir(parents=True)

@@ -47,13 +47,17 @@ def merged_config(paths: Iterable[Path]) -> dict[str, Any]:
     """
     result: dict[str, Any] = {}
     for path in paths:
-        with path.open("rb") as stream:
-            try:
+        try:
+            with path.open("rb") as stream:
                 config = tomllib.load(stream)
-            except tomllib.TOMLDecodeError as exc:
-                raise tomllib.TOMLDecodeError(
-                    f"{path}: {exc.msg}", exc.doc, exc.pos
-                ) from exc
+        except tomllib.TOMLDecodeError as exc:
+            raise tomllib.TOMLDecodeError(
+                f"{path}: {exc.msg}", exc.doc, exc.pos
+            ) from exc
+        except UnicodeDecodeError as exc:
+            raise UnicodeDecodeError(
+                exc.encoding, exc.object, exc.start, exc.end, f"{path}: {exc.reason}"
+            ) from exc
         for section, value in config.items():
             if section == "settings":
                 previous = result.get(section)
