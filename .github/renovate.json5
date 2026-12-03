@@ -7,7 +7,7 @@
   // marketplaces), held deps ("Keep held deps out" rule), agentsview, ollama and mise `pypi:` tools (own PRs,
   // see the rules below), which would otherwise gate the whole group.
   extends: ["group:allNonMajor", "github>ray-manaloto/renovate-config#v1.2.1"],
-  // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
+  // Daily, zero-touch updates (docs/deps/renovate.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
   // the branch is green (`ignoreTests` stays unset).
   platformAutomerge: false,
@@ -262,7 +262,7 @@
       automerge: false,
     },
     {
-      description: "All mise pypi: tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/dependency-updates.md). Remove once #47884 ships in Mend-hosted Renovate.",
+      description: "All mise pypi: tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/deps/lockfiles.md). Remove once #47884 ships in Mend-hosted Renovate.",
       matchManagers: ["mise"],
       matchDepNames: ["/^pypi:/"],
       groupName: null,
