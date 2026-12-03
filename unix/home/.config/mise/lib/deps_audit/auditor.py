@@ -793,7 +793,12 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     return items
 
 
-def _audit_uv_packages(repo_root: Path, *, offline: bool) -> list[AuditItem]:
+def _audit_uv_packages(
+    repo_root: Path,
+    *,
+    offline: bool,
+    package_names: set[str] | None = None,
+) -> list[AuditItem]:
     pyproject = repo_root / "pyproject.toml"
     if not pyproject.is_file():
         return []
@@ -820,6 +825,13 @@ def _audit_uv_packages(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         if m:
             pkg_name = m.group(1).split("[", 1)[0]
             parsed.append((pkg_name, m.group(2)))
+    if package_names is not None:
+        selected = {re.sub(r"[-_.]+", "-", name).casefold() for name in package_names}
+        parsed = [
+            (name, version)
+            for name, version in parsed
+            if re.sub(r"[-_.]+", "-", name).casefold() in selected
+        ]
 
     latest_map: dict[str, str | None] = {}
     if not offline and parsed:
@@ -1343,6 +1355,7 @@ def audit_dependencies(
     sources: set[DepsAuditSourceKind] | None = None,
     fail_on_outdated: bool = False,
     kb_root: Path | None = None,
+    uv_package_names: set[str] | None = None,
 ) -> DepsAuditResponse:
     """Run a schema-first cross-OS audit across tools, OCI images, Python deps, hk, harnesses, and kb."""
     resolved_root = repo_root.resolve()
@@ -1361,7 +1374,9 @@ def audit_dependencies(
         ),
         (
             DepsAuditSourceKind.UV_PACKAGE,
-            lambda: _audit_uv_packages(resolved_root, offline=offline),
+            lambda: _audit_uv_packages(
+                resolved_root, offline=offline, package_names=uv_package_names
+            ),
         ),
         (
             DepsAuditSourceKind.OCI_IMAGE,
