@@ -62,7 +62,7 @@ POLICY_PATH = ASSETS / "mcp-policy.json"
 SETTINGS_COMMON = ASSETS / "claude/settings-common.json"
 MANIFEST_PATH = ASSETS / "reviewer-plugins.json"
 
-POLICY_HARNESSES = {"agy", "claude", "codex", "opencode", "zcode"}
+POLICY_HARNESSES = {"agy", "claude", "codex", "hermes", "opencode", "zcode"}
 
 _TOKEN_SHAPES = (
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
