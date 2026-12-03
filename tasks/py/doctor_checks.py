@@ -5352,11 +5352,28 @@ def _bash_rule_names_git_push(rule: str) -> bool:
     if not (rule.startswith("Bash(") and rule.endswith(")")):
         return False
     try:
-        tokens = shlex.split(rule[5:-1].removesuffix(":*"))
-        arguments = iter(tokens[tokens.index("git") + 1 :])
+        arguments = iter(shlex.split(rule[5:-1].removesuffix(":*")))
     except ValueError:
         return False
+    command = next(arguments, "")
+    while command in {"command", "env", "exec", "nice"}:
+        wrapper = command
+        command = next(arguments, "")
+        if wrapper == "nice" and command == "-n":
+            next(arguments, None)
+            command = next(arguments, "")
+        if command == "--":
+            command = next(arguments, "")
+        if wrapper == "env":
+            while re.match(r"^[A-Za-z_]\w*=", command):
+                command = next(arguments, "")
+    if not _bash_rule_matches(f"Bash({command})", "git"):
+        return False
     for token in arguments:
+        if command == "*" and token == "git":
+            # The leading wildcard can supply a command wrapper.
+            command = token
+            continue
         if token in {
             "-C",
             "-c",
