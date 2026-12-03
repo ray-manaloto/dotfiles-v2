@@ -1279,7 +1279,7 @@ def _fixed_finding_problems(
 
 def _check_findings_block(
     rel: str, block: str, commit_sha: str, repo_root: Path | None = None
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Validate the JSON block, compute the open count from it, and raise unless nothing important is open.
 
     Returns {rounds, findings, open}. Closed means `fixed` (sha must be a commit that is an ancestor of the
@@ -1381,7 +1381,10 @@ def _check_findings_block(
             "reason; deferred does not close a critical/high/medium finding"
         )
         raise RuntimeError(msg)
-    return {"rounds": len(data["rounds"]), "findings": total, "open": 0}
+    metadata = {"rounds": len(data["rounds"]), "findings": total, "open": 0}
+    if data["reviewer"] in ("agy", "codex", "claude"):
+        metadata["engine"] = data["reviewer"]
+    return metadata
 
 
 def _resolve_report_path(repo_root: Path, report: str) -> tuple[Path, Path, str]:
@@ -1472,12 +1475,12 @@ def _validate_review_report(
     text = path.read_text(encoding="utf-8", errors="replace")
     sibling = rel.with_name(f"{rel.stem}.json{rel.suffix or '.md'}")
     block = _extract_findings_block(str(rel), text, commit_sha, str(sibling))
-    counts = _check_findings_block(str(rel), block, commit_sha, repo_root.resolve())
+    metadata = _check_findings_block(str(rel), block, commit_sha, repo_root.resolve())
     return {
         "path": str(rel),
         "sha256": _sha256_file(path),
         "plan_id": plan_id,
-        **counts,
+        **metadata,
     }
 
 

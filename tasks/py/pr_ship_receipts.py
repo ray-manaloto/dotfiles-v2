@@ -25,6 +25,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -421,8 +422,30 @@ def check_errors_table(
     ]
 
 
-def draft_receipt_error(root: Path, common: Path, head: str, base: str) -> str:
-    """Check the exact report for promotion, including a re-recorded clean base merge."""
+def depletion_reviewer(record: dict[str, Any], head: str) -> str | None:
+    if (
+        record.get("verdict") != "REROUTED"
+        or record.get("reason") != "quota-depleted"
+        or record.get("sha") != head
+    ):
+        return None
+    depleted = record.get("depleted")
+    if not isinstance(depleted, dict):
+        return None
+    for reset in depleted.values():
+        if reset is not None and (
+            not isinstance(reset, str) or datetime.fromisoformat(reset).tzinfo is None
+        ):
+            return None
+    return {
+        frozenset({"agy"}): "codex",
+        frozenset({"codex"}): "agy",
+        frozenset({"agy", "codex"}): "claude",
+    }.get(frozenset(depleted))
+
+
+def draft_receipt_error(root: Path, common: Path, head: str) -> str:
+    """Verify exact-head Stage 1 and the authorized review route for promotion."""
     entry = load_receipts(common).get(head, {})
     report = entry.get("review_report") or {}
     path = root / (report.get("path") or "")
@@ -436,27 +459,27 @@ def draft_receipt_error(root: Path, common: Path, head: str, base: str) -> str:
     if not any(os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")):
         return ""
     pool = re.fullmatch(r"agy-stage1-([0-9a-f]{8})\.md", path.name)
-    if pool:
-        reviewed = _git(root, "rev-parse", "--verify", f"{pool[1]}^{{commit}}")[1]
-        if reviewed != head and unreviewed_commits(root, reviewed, head, base):
-            return "the pool verdict predates unreviewed changes"
-        queue = Path.home() / "dev/tmp/agy-review-queue"
-        for result in queue.glob(f"*-{pool[1]}.result.json"):
-            verdict = json.loads(result.read_bytes())
-            if (
-                verdict.get("verdict") == "PASS"
-                and verdict.get("sha", reviewed) == reviewed
-                and (root / (verdict.get("report") or "")).resolve() == path.resolve()
-            ):
-                return ""
-        return "no passing agy pool result for the recorded report"
+    queue = Path.home() / "dev/tmp/agy-review-queue"
+    for result in queue.glob(f"*-{head[:8]}.result.json"):
+        verdict = json.loads(result.read_bytes())
+        if (
+            pool
+            and pool[1] == head[:8]
+            and verdict.get("verdict") == "PASS"
+            and verdict.get("sha", head) == head
+            and (root / (verdict.get("report") or "")).resolve() == path.resolve()
+        ):
+            return ""
+        fallback = depletion_reviewer(verdict, head)
+        if fallback and report.get("engine") == fallback:
+            return ""
     timeout = re.fullmatch(
         r"review:stage1 fallback: agy request unclaimed for ([0-9]{1,12}) seconds",
         entry.get("summary", ""),
     )
     if timeout and int(timeout[1]) > 1800:
         return ""
-    return "an agy pool receipt or a recorded unclaimed timeout over 1800 seconds is required"
+    return "draft promotion requires an exact-head agy PASS, an unclaimed timeout, or the recorded quota fallback engine"
 
 
 def main() -> int:
@@ -498,7 +521,7 @@ def main() -> int:
         base = None
     if args.draft_receipt:
         try:
-            error = draft_receipt_error(root, Path(common), head, base or "origin/main")
+            error = draft_receipt_error(root, Path(common), head)
         except (OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
             error = f"unreadable draft promotion receipt: {exc}"
         if error:

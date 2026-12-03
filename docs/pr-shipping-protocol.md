@@ -159,10 +159,18 @@ ambiguous and has produced live settings without owner approval.
      atomically renames the request to `<slug>-<sha8>.claimed-<tab>.json`, checks HEAD, writes
      `.planning/<plan_id>/reviews/agy-stage1-<sha8>.md` and returns a sibling `<slug>-<sha8>.result.json`
      with the verdict, report path and severity counts. A stale request or fixes need a new request at the new SHA.
-     Record the passing pool report with its original filename. Only if the request remains unclaimed
-     for **over 30 minutes** may the shepherd route it to `mise run review:stage1`. Record that report with
+     Record the passing pool report with its original filename. Promotion requires a review of the current head,
+     including after a clean merge. If the request remains unclaimed for **over 30 minutes**, the shepherd may
+     route it to `mise run review:stage1`. Record that report with
      `--summary 'review:stage1 fallback: agy request unclaimed for N seconds'`, replacing N with the
-     observed elapsed seconds. A claimed review continues in the pool regardless of its runtime.
+     observed elapsed seconds. A claimed review continues in the pool unless its engine is depleted.
+     Under the D24 amendment, quota or subscription depletion has its own route. The lead or shepherd records
+     `verdict: REROUTED`, `reason: quota-depleted`, the full `sha` and a `depleted` object in the sibling result
+     file. Each depleted engine maps to its known reset time (ISO 8601 with a time zone), or JSON `null` if unknown.
+     For example, `{"agy":null}` selects Codex, `{"codex":null}` selects agy, and both keys select Claude.
+     The independent fallback reviewer sets the findings block's `reviewer` to exactly `codex`, `agy`, or
+     `claude`. Recording the passing report stores that engine in the receipt. Promotion checks the selected
+     engine and full SHA against the reroute. A reroute alone does not authorize promotion.
    - *Stale receipt after a merge*: when HEAD has no Stage 1 (or no Stage 2) receipt but an ancestor does, which is normal right after `git merge origin/main`, `pr:ship` refuses up front. When every commit after the receipt's head is a clean merge of `origin/main` (no merge-only conflict resolution), it prints the exact commands: bump the report's `head` (`perl -pi -e 's/<old>/<new>/g' <report>`), `--record --review-report <path> --summary '<recorded summary>'`, and `--verify --run '<recorded run>' [--red-run ...] --proof ...`, reusing what the receipt stored. When this branch has any non-merge commit (or a merge with its own changes) after the receipt's head, it prints no bump command and says a fresh review round is required, because a bumped `head` would attach the old verdict to unreviewed code. A docs-only branch the pre-push step passes is not refused.
    - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
    - *PR head lag after a push* (fixed; learn proposal `prop-1ee41ada06cc`): GitHub can still report the old PR head right after a push, which used to refuse with `#N head is X, expected Y`. `shipkit` 0.1.2 converges the head event-driven (`--head-wait`, accepts 1-600 s, default 60 s) and logs the wait; `tasks/pr/ship` passes `--head-wait 300` (override with `--head-wait <seconds>`) and refuses a `shipkit` that lacks the flag. A genuinely moved head (someone else pushed) still exits 3 after the wait. `pr:finish` and `pr:land` do not call `shipkit pr ship` and need no wait.

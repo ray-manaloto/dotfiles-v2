@@ -52,6 +52,9 @@ Batch review fixes into one push. For Codex, submit every pre-push review to the
 agy pool (three parallel requests per tab). Follow the atomic claim and receipt protocol in
 `docs/pr-shipping-protocol.md`. Use `review:stage1` only after the shepherd confirms the
 request stayed unclaimed for over 30 minutes and record the timeout in the receipt summary.
+Quota or subscription depletion follows the documented reroute instead: use Codex when agy is depleted,
+agy when Codex is depleted, and Claude when both are depleted. Record the exact-head reroute and the
+fallback reviewer's engine as described in the protocol before promoting the draft.
 Loop: commit, review that exact sha, fix every critical, high and medium finding,
 commit the fixes, review again. For a diff over ~1,000 lines, fan out across read-only reviewers per the
 global "Large reviews fan out" rule. Done when a round reports zero open critical, high or medium.

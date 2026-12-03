@@ -167,7 +167,7 @@ def repo(tmp_path: Path) -> Repo:
         ("missing", None, False),
         ("agy", None, True),
         ("agy-pending", None, False),
-        ("agy-merge", None, True),
+        ("agy-merge", None, False),
         ("agy-unreviewed", None, False),
         ("claude", None, True),
         ("shell", None, True),
@@ -263,6 +263,48 @@ echo READY
     assert commands[1].startswith("pr view ")
     assert commands[2:] == (["pr ready 9 -R org/repo"] if ready else [])
     assert result.returncode == (0 if ready else 4), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("depleted", "engine", "record_head", "accepted"),
+    [
+        ({"agy": "2026-12-03T22:50:00Z"}, "codex", "current", True),
+        ({"codex": None}, "agy", "current", True),
+        ({"agy": None, "codex": None}, "claude", "current", True),
+        ({"agy": None}, "claude", "current", False),
+        ({"codex": None}, "codex", "current", False),
+        ({"agy": None}, "codex", "stale", False),
+        ({"agy": None}, "unspecified", "current", False),
+        ({"agy": "unknown"}, "codex", "current", False),
+        ({}, "claude", "current", False),
+    ],
+)
+def test_promotion_checks_depletion_record_and_review_engine(
+    repo, depleted, engine, record_head, accepted
+):
+    head = repo.commit("README.md", "reviewed")
+    repo.plan(EMPTY_TABLE)
+    report = repo.report(head, None)
+    path = repo.work / report
+    path.write_text(
+        path.read_text().replace('"reviewer": "test"', f'"reviewer": "{engine}"')
+    )
+    repo.guard("--record", "--review-report", report, "--summary", "quota reroute")
+    queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
+    queue.mkdir(parents=True)
+    (queue / f"demo-{head[:8]}.result.json").write_text(
+        json.dumps(
+            {
+                "sha": head if record_head == "current" else "0" * 40,
+                "verdict": "REROUTED",
+                "reason": "quota-depleted",
+                "depleted": depleted,
+            }
+        )
+    )
+    repo.env["CODEX_THREAD_ID"] = "test-codex"
+    result = repo.gate("--draft-receipt")
+    assert result.returncode == (0 if accepted else 4), result.stderr
 
 
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
