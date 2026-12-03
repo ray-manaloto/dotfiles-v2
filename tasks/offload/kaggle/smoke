@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 #MISE description="Push a private CPU kernel and verify its downloaded result"
 set -euo pipefail
-exec fnox --non-interactive -c "$HOME/.config/fnox/config.toml" -P offload-kaggle --no-defaults exec -- python3 -I -B "${MISE_PROJECT_ROOT:?}/tools/offload/kaggle_smoke.py"
+exec fnox --non-interactive -c "${FNOX_CONFIG_FILE:-$HOME/.config/fnox/config.toml}" -P offload-kaggle --no-defaults exec -- python3 -I -B "${MISE_PROJECT_ROOT:?}/tools/offload/kaggle_smoke.py"

@@ -232,3 +232,14 @@ def test_gce_region_mismatch_and_custom_image_project(
     module["launch_gce"](tmp_path / "bootstrap")
     argv = launch.call_args.args[0]
     assert "--image-project=explicit-proj" in argv
+
+
+def test_google_smoke_task_hardening() -> None:
+    root = Path(__file__).parents[1]
+    gcp_smoke = (root / "tasks/offload/gcp/smoke").read_text(encoding="utf-8")
+    assert "-o StrictHostKeyChecking=yes" in gcp_smoke
+    assert "-o BatchMode=yes" in gcp_smoke
+
+    kaggle_smoke = (root / "tasks/offload/kaggle/smoke").read_text(encoding="utf-8")
+    assert "${FNOX_CONFIG_FILE:-$HOME/.config/fnox/config.toml}" in kaggle_smoke
+    assert "-P offload-kaggle" in kaggle_smoke
