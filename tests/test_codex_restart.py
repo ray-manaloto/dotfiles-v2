@@ -25,7 +25,12 @@ def write(value): print(json.dumps(value))
 if cmd == "mise":
     write({"codex_home": str(root), "stale_sessions": [{"pid": 100, "kind": "tui"}]})
 elif cmd == "lsof":
-    pass
+    if case != "no-id":
+        folder = root / ("other-home" if case == "wrong-home" else "") / "sessions"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / ("rollout-" + os.environ["RESTART_UUID"] + ".jsonl")
+        path.write_text(json.dumps({"type":"session_meta", "payload":{"cwd":str(root), "id":os.environ["RESTART_UUID"]}}))
+        print("n" + str(path))
 elif args[0] == "ls" and cmd == "herdr-app":
     write({"spaces": [{"id":"space","tabs":[{"id":"old","name":"task","terminals":[{"terminal":"t1"}]},
                                              {"id":"lead","name":"dotfiles-v2-lead-claude","terminals":[{"terminal":"t45n"}]}]}]})
@@ -53,6 +58,8 @@ elif args[:2] == ["do", "tab.close"]:
 elif args[:2] == ["do","tab.new"]:
     assert has("closed")
     resume=json.loads(args[args.index("--argv")+1])
+    assert resume[:2] == ["/usr/bin/env","CODEX_HOME="+str(root)]
+    resume=resume[2:]
     assert resume[:-1]==["codex","resume",os.environ["RESTART_UUID"],"--no-daemon","-m","model","-c","a=b","-C",str(root)]
     (root / "prompt").write_text(resume[-1])
     write({"terminal":"t2"})
@@ -71,6 +78,7 @@ else: raise AssertionError((cmd,args))
         ("working-race", "pending"),
         ("exit-timeout", "pending"),
         ("no-id", "skipped"),
+        ("wrong-home", "skipped"),
         ("other", "skipped"),
         ("fresh", "skipped"),
         ("dry", "skipped"),

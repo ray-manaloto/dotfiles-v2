@@ -396,13 +396,17 @@ def _is_plugin_state_key(key: str) -> tuple[bool, str | None]:
     return False, None
 
 
-def _hooks_list_discovery_error(rpc_res: Any, cwd: Path) -> str | None:
-    """Return a message when `hooks/list` discovery was incomplete for *cwd*."""
+def hooks_list_discovery_error(rpc_res: Any) -> str | None:
+    """Check the scope and hook arrays before treating discovery as authoritative."""
     data = rpc_res.get("data") if isinstance(rpc_res, dict) else None
     if not isinstance(data, list) or not data:
         return "hooks/list returned no scope entries"
     for scope in data:
-        if isinstance(scope, dict) and scope.get("errors"):
+        if not isinstance(scope, dict) or not isinstance(scope.get("hooks"), list):
+            return "hooks/list returned a scope without a hook array"
+        if any(not isinstance(hook, dict) for hook in scope["hooks"]):
+            return "hooks/list returned a malformed hook entry"
+        if scope.get("errors"):
             return "hooks/list reported discovery errors for the scope"
     return None
 
@@ -629,7 +633,7 @@ def _run_hook_trust(
             ],
         )
 
-    discovery_error = _hooks_list_discovery_error(rpc_res, resolved_cwd)
+    discovery_error = hooks_list_discovery_error(rpc_res)
     if discovery_error:
         return CodexTrustResponse(
             command=CodexTrustCommand.HOOK_TRUST,
@@ -913,7 +917,9 @@ def _run_hook_trust(
         ]
 
     rc = int(bool(errors) and not applied)
-    trust_changed = applied and bool(repaired_keys or pruned_orphans)
+    trust_changed = applied and bool(
+        repaired_keys or pruned_orphans or legacy_baselines_pruned
+    )
     resp = CodexTrustResponse(
         command=CodexTrustCommand.HOOK_TRUST,
         rc=rc,

@@ -960,11 +960,13 @@ def main(argv: list[str] | None = None) -> int:
             and line.endswith(": rc=0")
             for line in log
         )
-        if changed and not sync_failed(log):
-            return subprocess.run(
+        if changed:
+            restart = subprocess.run(
                 ["mise", "run", "-q", "codex:restart-stale", "--plugin-changed"],
                 check=False,
-            ).returncode
+            )
+            if restart.returncode:
+                return restart.returncode
         return 1 if sync_failed(log) else 0
     errs = check(manifest, home, plugins_only=args.plugins_only)
     _emit(errs, "reviewer-plugins: applicable checks passed")

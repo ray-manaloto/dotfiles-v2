@@ -26,6 +26,28 @@ def _lib():
     return mod
 
 
+def test_partial_plugin_sync_runs_restart_and_preserves_failure(monkeypatch) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "load_manifest", lambda: {})
+    monkeypatch.setattr(
+        lib,
+        "sync",
+        lambda *args, **kwargs: [
+            "codex plugin add sample: rc=0",
+            f"{lib.FAIL}unrelated harness failed",
+        ],
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return lib.subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    assert lib.main(["sync"]) == 1
+    assert calls == [["mise", "run", "-q", "codex:restart-stale", "--plugin-changed"]]
+
+
 def _zip(path: Path, members: dict[str, str]) -> str:
     with zipfile.ZipFile(path, "w") as zf:
         for name, body in members.items():

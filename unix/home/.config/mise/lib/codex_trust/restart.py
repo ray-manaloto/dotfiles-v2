@@ -67,16 +67,18 @@ def _uuid(value: str) -> str | None:
         return None
 
 
-def _rollout(pid: int, home: Path, folder: Path) -> str | None:
+def _rollout(pid: int, home: Path, folder: Path, session: str | None) -> str | None:
     # Several sessions may share a worktree. Only consider this process's open rollout.
     files = subprocess.run(
-        ["lsof", "-a", "-p", str(pid), "-Fn"],
+        ["lsof", "-nP", "-a", "-p", str(pid), "-Fn"],
         capture_output=True,
         stdin=subprocess.DEVNULL,
         timeout=5,
         text=True,
         check=False,
     )
+    if files.returncode:
+        return None
     ids = set()
     for line in files.stdout.splitlines():
         path = Path(line[1:])
@@ -92,6 +94,8 @@ def _rollout(pid: int, home: Path, folder: Path) -> str | None:
         meta = row.get("payload", {})
         if row.get("type") == "session_meta" and meta.get("cwd") == str(folder):
             ids.add(_uuid(meta.get("id", "")))
+    if session:
+        return session if session in ids else None
     return ids.pop() if len(ids) == 1 else None
 
 
@@ -117,7 +121,7 @@ def _resume(fg: dict, home: Path, folder: Path) -> list[str] | None:
             return None
         else:
             break  # An original prompt is data, never parse it as configuration.
-    session = session or _rollout(fg["pid"], home, folder)
+    session = _rollout(fg["pid"], home, folder, session)
     return (
         ["codex", "resume", session, "--no-daemon", *flags, PROMPT] if session else None
     )
@@ -216,7 +220,11 @@ def _tab(row: dict, stale: set[int], home: Path, dry: bool, wait: float) -> Rest
             "--folder",
             str(folder),
             "--argv",
-            json.dumps(args),
+            json.dumps(
+                args
+                if home == (Path.home() / ".codex").resolve()
+                else ["/usr/bin/env", f"CODEX_HOME={home}", *args]
+            ),
         )["terminal"]
         deadline = time.monotonic() + wait
         while True:

@@ -81,7 +81,9 @@ behavior. To preview the decisions on the host, run
 `mise run codex:restart-stale --dry-run --json`.
 
 The task matches stale TUI PIDs to local Herdr foreground processes. It takes the
-resume ID from the launch arguments or the process's open rollout for that cwd.
+resume ID from the process's open rollout in the affected Codex home for that
+cwd. When the launch arguments include a resume ID, the open rollout must match.
+The replacement inherits the selected Codex home.
 It waits for a working turn using `hc wait` and submits `/quit` with
 `hc send --if idle`. A refused send, including a turn starting during the wait,
 leaves the tab pending. A tab must reach `finished` before it can be closed.

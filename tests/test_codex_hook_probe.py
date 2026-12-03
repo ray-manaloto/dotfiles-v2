@@ -568,9 +568,12 @@ def test_probe_rejects_malformed_claude_settings(tmp_path: Path, settings: Any) 
     assert resp.errors[0].code is ProbeErrorCode.ERR_CONFIG_UNREADABLE
 
 
-@pytest.mark.parametrize("empty_scope", [False, True])
+@pytest.mark.parametrize(
+    "scopes",
+    [[], [{}], [{"hooks": [None]}], [{"hooks": [], "errors": [{"message": "boom"}]}]],
+)
 def test_probe_codex_discovery_errors_fail_closed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty_scope: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scopes: list
 ) -> None:
     from codex_trust import probe as probe_mod
 
@@ -578,13 +581,7 @@ def test_probe_codex_discovery_errors_fail_closed(
         def __init__(self, codex_home: Path) -> None: ...
 
         def hooks_list(self, cwd: Path) -> dict[str, Any]:
-            if empty_scope:
-                return {"data": []}
-            return {
-                "data": [
-                    {"cwd": str(cwd), "hooks": [], "errors": [{"message": "boom"}]}
-                ]
-            }
+            return {"data": scopes}
 
     monkeypatch.setattr(probe_mod, "CodexAppServerClient", _Client)
     codex_home = tmp_path / "codex"
@@ -814,6 +811,7 @@ def test_trust_repair_never_prunes_on_incomplete_hooks_list(tmp_path: Path) -> N
     codex_home, _leg, client, key = _trust_fixture(tmp_path, with_content_hash=True)
     for payload in (
         {"data": []},
+        {"data": [{}]},
         {"data": [{"hooks": [], "errors": [{"message": "scope failed"}]}]},
     ):
         client.hooks_list = lambda _cwd, _p=payload: _p  # type: ignore[method-assign]
