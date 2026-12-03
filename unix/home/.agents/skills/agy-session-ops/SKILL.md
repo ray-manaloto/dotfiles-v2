@@ -72,6 +72,15 @@ description: >-
    sent), and distinguish **dispatched (receipt pending)** from **receipt
    confirmed**.
 
+### Lead and shepherd file delivery
+
+Use `agent-send <tab-id> --file <path>`. All three agent types refuse delivery
+while done because Herdr lacks a done condition. The owner can return the tab
+to idle, or the lead can add `--interrupt` to interrupt a working or done agent
+and wait for idle. Exit 75 leaves delivery pending with the caller. Herdr checks
+the send condition, but the foreground program can change between the app check
+and the paste. [Herdr issue 526](https://github.com/herdrdev/herdr-core/issues/526).
+
 ## 3. Hook Self-Checks Before Shipping Changes
 
 - Run `mise doctor project` (`agy-hc-send-guard`, `agy-pwf-guard`,
