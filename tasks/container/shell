@@ -2,7 +2,7 @@
 #MISE description="Open an interactive shell (or run a command) inside pc or mac container"
 #USAGE flag "--target <target>" default="pc" help="Target container: pc or mac"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
-#USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace: dotfiles-v2, kb-v2, or cpp-core"
+#USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace in the dotfiles-v2 container (dotfiles-v2, kb-v2, cpp-core), or owner/repo for its project guest proj-<repo> (pc)"
 #USAGE arg "[cmd]" help="Optional command to execute inside the container"
 set -euo pipefail
 
@@ -40,8 +40,36 @@ kb-v2 | knowledge-base-v2)
 cpp-core)
 	proj_cd='proj_dir="$(for d in /workspace-cpp "$HOME/dev/cpp-core"; do [ -d "$d" ] && { printf %s "$d"; break; }; done)"; [ -n "${proj_dir}" ] && [ -d "${proj_dir}" ] || { printf "%s\n" "tasks/container/shell: missing cpp-core workspace" >&2; exit 1; }; cd "${proj_dir}"'
 	;;
+*/*)
+	# A project guest from `container:up --project owner/repo` (docs/project-containers.md): its own
+	# container, with the project checkout at /project.
+	# Same rule as container:up: proj-<lowercase repo> is one-to-one with ray-manaloto/<repo>.
+	project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
+	if [[ ${target} != pc || ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
+		echo "project guests run on pc and take ray-manaloto/<repo> (not dotfiles-v2: use -p dotfiles-v2), got '${project}' (--target ${target})" >&2
+		exit 1
+	fi
+	name="proj-${project#*/}"
+	# Enter only a checkout of this repository (its token is leased for no other).
+	proj_cd="$(printf 'proj_dir=/project; u="$(git -C "${proj_dir}" remote get-url origin 2>/dev/null | tr "[:upper:]" "[:lower:]")"; [ "$(git -C "${proj_dir}" rev-parse --show-toplevel 2>/dev/null)" = /project ] && [ "${u%%.git}" = https://github.com/%s ] || { printf "%%s\\n" "tasks/container/shell: /project is not a checkout of https://github.com/%s" >&2; exit 1; }; cd "${proj_dir}"' "${project}" "${project}")"
+	# Enter only the guest container:up made for this project, by the ID whose label was checked.
+	ids="$("${dcmd[@]}" container ls --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')" || {
+		echo "could not list containers for ${name}" >&2
+		exit 1
+	}
+	if [[ -z ${ids} || ${ids} == *$'\n'* ]]; then
+		echo "no single running ${name} container; start it with: mise run container:up --project ${project}" >&2
+		exit 1
+	fi
+	label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${ids}")" || exit 1
+	if [[ ${label} != "${project}" ]]; then
+		echo "${name} is not labelled io.dotfiles-v2.project=${project} (has '${label}'); refusing to enter it" >&2
+		exit 1
+	fi
+	name="${ids}"
+	;;
 *)
-	echo "unknown project '${project}' (expected dotfiles-v2, kb-v2, or cpp-core)" >&2
+	echo "unknown project '${project}' (expected dotfiles-v2, kb-v2, cpp-core, or owner/repo)" >&2
 	exit 1
 	;;
 esac

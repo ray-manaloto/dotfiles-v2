@@ -44,6 +44,7 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
         "unix/home/.config/mise/config.container.toml",
         "unix/home/.config/mise/config.ubuntu-cache.toml",
         "docker/ubuntu/Dockerfile",
+        "docker/ubuntu/seccomp.json",
         "tasks/container/up",
     ):
         dst = tmp_path / rel
@@ -68,15 +69,63 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "unix/home/.config/mise/config.container-cpp.toml",
-            '"apt:clang-23" = "',
-            '"apt:clang-23" = "latest" # was "',
-            "'apt:clang-23' must use plain exact string version pin",
+            '"apt:make" = "',
+            '"apt:clang-23" = "1:23.1.7-1"\n"apt:make" = "',
+            "must not install apt LLVM package 'apt:clang-23'",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            '"apt:make" = "',
+            '"apt:make:amd64" = { os = "linux/x64" }\n"apt:make" = "',
+            "'apt:make:amd64' must use plain exact string version pin (got None)",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            '"apt:make" = "',
+            '"apt:libc++-dev" = "1:23.1.7-1"\n"apt:make" = "',
+            "must not install apt LLVM package 'apt:libc++-dev'",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            '"apt:make" = "',
+            '"apt:python3-lldb" = "1:23.1.7-1"\n"apt:make" = "',
+            "must not install apt LLVM package 'apt:python3-lldb'",
+        ),
+        (
+            "unix/home/.config/mise/config.container-cpp.toml",
+            "[bootstrap.packages]\n",
+            '[bootstrap.apt.sources.llvm]\nuris = "https://apt.llvm.org/resolute/"\n\n[bootstrap.packages]\n',
+            "must not add an apt.llvm.org source",
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "sed -i 's|http://HTTPS///|https://|g' /etc/apt/sources.list.d/mise-llvm.sources",
+            "AS llvm-tarball",
+            "AS llvm-other",
+            "Dockerfile missing 'AS llvm-tarball'",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            "RUN ldconfig",
+            "RUN true",
+            "Dockerfile missing 'RUN ldconfig'",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            "unresolved shared libraries in the LLVM tarball:",
+            "resolved-ok",
+            "Dockerfile missing 'unresolved shared libraries in the LLVM tarball:'",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            "sha256sum -c -",
             "true",
-            "Dockerfile missing",
+            "Dockerfile missing 'sha256sum -c -'",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            "ARG LLVM_SHA256_ARM64=c857d14fc85529a275f37299592886b6e15054200c33694527a07f34fc216260",
+            "ARG LLVM_SHA256_ARM64=deadbeef",
+            "LLVM_SHA256_ARM64 must be a 64-hex sha256",
         ),
         (
             "docker/ubuntu/Dockerfile",
@@ -89,6 +138,12 @@ def test_check_cpp26_core_passes_on_repo() -> None:
             "--cap-add PERFMON",
             "--privileged",
             "must never use --privileged",
+        ),
+        (
+            "docker/ubuntu/seccomp.json",
+            '"value": 262144',
+            '"value": 262145',
+            "review changes to the pinned debugger seccomp profile",
         ),
         (
             "unix/home/.config/mise/config.container.toml",
@@ -127,6 +182,29 @@ def test_check_cpp26_core_fails_closed_on_regressions(
     assert any(expected_fragment in err for err in errs), errs
 
 
+def test_check_cpp26_core_accepts_arch_table_pin_and_rejects_bad_table(
+    tmp_path: Path,
+) -> None:
+    doc = _load_doctor_checks()
+    root = _seed_cpp26_tree(tmp_path)
+    target = root / "unix/home/.config/mise/config.container-cpp.toml"
+    txt = target.read_text(encoding="utf-8")
+    good = '"apt:make" = "4.4.1-3"\n"apt:make:amd64" = { version = "4.4.1-3", os = "linux/x64" }'
+    assert '"apt:make" = "4.4.1-3"' in txt
+    target.write_text(txt.replace('"apt:make" = "4.4.1-3"', good), encoding="utf-8")
+    assert not [e for e in doc.check_cpp26_core(root) if "apt:make" in e]
+    for bad in ('{ version = "1.0-", os = "linux/x64" }', "{}"):
+        target.write_text(
+            txt.replace(
+                '"apt:make" = "4.4.1-3"',
+                '"apt:make" = "4.4.1-3"\n"apt:make:amd64" = ' + bad,
+            ),
+            encoding="utf-8",
+        )
+        errs = doc.check_cpp26_core(root)
+        assert any("'apt:make:amd64' must use plain exact" in e for e in errs), errs
+
+
 def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) -> None:
     env_copy = tmp_path / "env.sh"
     env_copy.write_text(
@@ -152,7 +230,9 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
     )
     parts = out.split(":")
     assert len(parts) == len(set(parts)), f"duplicate PATH entries: {parts}"
-    assert parts[:5] == [
+    assert parts[:6] == [
+        # The agent-secrets gh wrapper (rotating guest GitHub token) precedes the shims.
+        "/home/dev/.config/agent-secrets/bin",
         "/opt/mise/shims",
         "/home/dev/.opencode/bin",
         "/home/dev/.local/bin",
@@ -164,16 +244,231 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
 def test_container_up_flags_and_recreate_without_privileged() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
     assert "--privileged" not in up_txt
+    # Preflight, pc launch, mac launch, and the project guests' throwaway workspace container.
+    assert up_txt.count("--ipc private") == 4
+    assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 4
+    assert (
+        'run --rm --init -e container=docker --ipc private --security-opt "seccomp=${seccomp_profile}"'
+        in up_txt
+    )
     for needle in (
-        "--security-opt seccomp=unconfined",
         "--cap-add SYS_PTRACE",
         "--cap-add PERFMON",
         '-v "${name}-build:/build"',
         "have_build_volume",
-        "have_sec_opts",
-        "have_caps",
+        "runtime_matches",
     ):
         assert needle in up_txt, f"missing {needle!r} in tasks/container/up"
+
+
+@pytest.mark.parametrize(
+    ("existing", "flags", "cuda"),
+    [
+        ("", {}, False),
+        ("true", {}, True),
+        ("false", {}, False),
+        ("empty", {}, False),
+        ("", {"usage_cuda": "true"}, True),
+        ("true", {"usage_no_cuda": "true"}, False),
+    ],
+)
+def test_pc_build_preserves_cuda_selection(
+    tmp_path: Path, existing: str, flags: dict[str, str], cuda: bool
+) -> None:
+    # Stop at the build boundary, before any container or image is changed.
+    docker = tmp_path / "docker"
+    docker.write_text(
+        """#!/bin/sh
+printf '%s\\n' "$*" >>"$DOCKER_LOG"
+case "$1 $2" in
+  'container ls') if [ -n "$SELECTED_CONTAINER" ]; then printf 'abc123\\n'; fi ;;
+  'container inspect')
+    case "$*" in
+      *'{{.Id}}'*) printf 'abc123\\n' ;;
+      *io.dotfiles-v2.cuda*) [ "$SELECTED_CONTAINER" = empty ] || printf '%s\\n' "$SELECTED_CONTAINER" ;;
+      *State.Running*) printf 'true\\n' ;;
+    esac ;;
+  'buildx build') exit 1 ;;
+  *) exit 2 ;;
+esac
+"""
+    )
+    ssh = tmp_path / "ssh"
+    ssh.write_text('#!/bin/sh\nprintf "/tmp/dev\\n"\n')
+    docker.chmod(0o755)
+    ssh.chmod(0o755)
+    log = tmp_path / "docker.log"
+    result = subprocess.run(
+        ["/bin/bash", str(CONTAINER_UP)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path),
+            "DOCKER_LOG": str(log),
+            "SELECTED_CONTAINER": existing,
+            "usage_allow_drift": "true",
+            **flags,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stderr
+    commands = log.read_text().splitlines()
+    assert commands[-1].startswith("buildx build ")
+    assert ("--target pc-cuda" in commands[-1]) is cuda
+    assert "--filter name=^/dotfiles-v2$" in commands[0]
+    assert not any(c.startswith(("rm ", "container rm", "run ")) for c in commands)
+
+
+def test_container_runtime_matches_expected_gpu_and_seccomp() -> None:
+    profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
+    gpu = {
+        "Driver": "",
+        "Count": 0,
+        "DeviceIDs": ["0"],
+        "Capabilities": [["compute", "utility", "gpu"]],
+        "Options": {},
+    }
+    expected = {
+        "Privileged": False,
+        "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
+        "SecurityOpt": ["seccomp=" + profile.read_text(encoding="utf-8")],
+        "DeviceRequests": [gpu],
+    }
+    for cuda, override, matches in (
+        (True, {}, True),
+        (False, {}, False),
+        (False, {"DeviceRequests": None}, True),
+        (True, {"DeviceRequests": None}, False),
+        (True, {"DeviceRequests": [gpu | {"DeviceIDs": ["1"]}]}, False),
+        (True, {"SecurityOpt": ["seccomp=unconfined"]}, False),
+        (
+            True,
+            {"SecurityOpt": [*expected["SecurityOpt"], "apparmor=unconfined"]},
+            False,
+        ),
+        (True, {"SecurityOpt": ['seccomp={"defaultAction":"SCMP_ACT_ALLOW"}']}, False),
+        (True, {"CapAdd": ["SYS_ADMIN", "SYS_PTRACE", "PERFMON"]}, False),
+        (True, {"CapDrop": ["MKNOD"]}, False),
+        (True, {"Privileged": True}, False),
+        (True, {"PidMode": "host"}, False),
+        (True, {"IpcMode": "host"}, False),
+        (True, {"UsernsMode": "host"}, False),
+    ):
+        proc = subprocess.run(
+            [
+                "jq",
+                "-L",
+                str(profile.parent),
+                "-e",
+                "--argjson",
+                "cuda",
+                json.dumps(cuda),
+                "--slurpfile",
+                "profile",
+                str(profile),
+                "-f",
+                str(profile.with_name("matches-runtime.jq")),
+            ],
+            input=json.dumps(expected | override),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == (0 if matches else 1), (cuda, override, proc.stderr)
+
+
+def test_debugger_runtime_predicate_rejects_absent_or_invalid_profile_reference(
+    tmp_path: Path,
+) -> None:
+    profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
+    host_config = {
+        "Privileged": False,
+        "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
+        "CapDrop": [],
+        "SecurityOpt": ["seccomp=" + profile.read_text(encoding="utf-8")],
+    }
+
+    def run_predicate(reference_path: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "jq",
+                "-L",
+                str(profile.parent),
+                "-e",
+                "--slurpfile",
+                "profile",
+                str(reference_path),
+                'include "debugger-profile"; matches_debugger_runtime($profile)',
+            ],
+            input=json.dumps(host_config),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    # Control: the pinned profile as the reference passes, so each rejection
+    # below is caused by the reference alone.
+    control = run_predicate(profile)
+    assert control.returncode == 0, (control.stdout, control.stderr)
+    for reference in (
+        b"",
+        b"null\n",
+        b"[]\n",
+        b"false\n",
+        b"{}\n",
+        b'{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}\n',
+        b"{invalid\n",
+    ):
+        reference_path = tmp_path / "reference.json"
+        reference_path.write_bytes(reference)
+        proc = run_predicate(reference_path)
+        assert proc.returncode != 0, (reference, proc.stdout, proc.stderr)
+
+
+def test_debugger_runtime_predicate_requires_exact_hostconfig_policy() -> None:
+    profile = REPO_ROOT / "docker/ubuntu/seccomp.json"
+    profile_json = profile.read_text(encoding="utf-8")
+    expected = {
+        "Privileged": False,
+        "CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON"],
+        "CapDrop": [],
+        "SecurityOpt": ["seccomp=" + profile_json],
+    }
+    cases = (
+        ({}, True),
+        ({"CapAdd": ["CAP_SYS_PTRACE", "CAP_PERFMON", "CAP_SYS_ADMIN"]}, False),
+        ({"CapAdd": ["CAP_SYS_PTRACE"]}, False),
+        ({"CapDrop": ["MKNOD"]}, False),
+        ({"Privileged": True}, False),
+        ({"SecurityOpt": ["apparmor=unconfined"]}, False),
+        ({"SecurityOpt": ["seccomp=" + profile_json, "apparmor=unconfined"]}, False),
+        ({"SecurityOpt": ["seccomp={invalid"]}, False),
+    )
+    for override, matches in cases:
+        proc = subprocess.run(
+            [
+                "jq",
+                "-L",
+                str(profile.parent),
+                "-e",
+                "--slurpfile",
+                "profile",
+                str(profile),
+                'include "debugger-profile"; matches_debugger_runtime($profile)',
+            ],
+            input=json.dumps(expected | override),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == (0 if matches else 1), (
+            override,
+            proc.stdout,
+            proc.stderr,
+        )
 
 
 @pytest.mark.parametrize(
@@ -241,8 +536,11 @@ def test_glob_discovery_picks_up_extra_configs_and_locks(tmp_path: Path) -> None
     _wrappers, used = doc._collect_host_tools_and_wrappers(mise_dir, tmp_path / "state")
     assert "customtool" in used
 
-    locked = auditor._load_locked_versions(mise_dir)
-    assert locked == {"basetool": {"1.0.0"}, "customtool": {"2.0.0"}}
+    locked = auditor._load_locked_entries(mise_dir)
+    assert locked == {
+        "mise.lock": {"basetool": [{"version": "1.0.0"}]},
+        "mise.custom.lock": {"customtool": [{"version": "2.0.0"}]},
+    }
 
 
 def test_check_cpp26_core_detects_final_stage_digest_mismatch(tmp_path: Path) -> None:
@@ -312,25 +610,16 @@ def test_cpp_cert_cleans_up_container_and_volume_on_set_e_failure(
     ), lines
 
 
-def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
+def test_renovate_deb_manager_covers_all_container_cpp_pins() -> None:
     renovate_txt = (REPO_ROOT / ".github" / "renovate.json5").read_text(
         encoding="utf-8"
     )
     cpp_toml = (
         REPO_ROOT / "unix" / "home" / ".config" / "mise" / "config.container-cpp.toml"
     ).read_text(encoding="utf-8")
-    assert (
-        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=amd64"
-        in renovate_txt
-    )
-    assert (
-        "https://apt.llvm.org/resolute?suite=llvm-toolchain-resolute-23&components=main&binaryArch=arm64"
-        in renovate_txt
-    )
-    assert 'groupName: "llvm-23"' in renovate_txt
-    assert 'matchRegistryUrls: ["https://apt.llvm.org/**"]' in renovate_txt
-    assert "groupSingleUpdates: true" in renovate_txt
-    assert "separateMajorMinor: false" in renovate_txt
+    # LLVM 23 now comes from the checksum-pinned release tarball: no apt.llvm.org manager remains.
+    assert "apt.llvm.org" not in renovate_txt
+    assert "llvm-23" not in renovate_txt
 
     assert r'(?:^|\\n)[ \\t]*"apt:(?<depName>[^"]+)"' in renovate_txt
     assert (
@@ -358,37 +647,7 @@ def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
     assert extracted == expected
     assert all(ver != "latest" for ver in extracted.values()), extracted
 
-    llvm_pkg_re = re.compile(
-        r"^(clang|clangd|clang-format|clang-tidy|libclang|libc\+\+|libc\+\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)"
-    )
-    assert (
-        renovate_txt.count(
-            r"/^(clang|clangd|clang-format|clang-tidy|libclang|libc\\+\\+|libc\\+\\+abi|libfuzzer|libunwind|lld|lldb|llvm|libllvm|libomp|mlir|flang|bolt|polly|python3-lldb)(-|$)/"
-        )
-        >= 2
-    )
-    assert "llvm-toolchain-resolute-23" in renovate_txt
-
-    llvm_pins = [
-        k.removeprefix("apt:").split(":", 1)[0]
-        for k in extracted
-        if "-23" in k
-        or k.removeprefix("apt:").startswith(
-            (
-                "clang",
-                "llvm",
-                "lld",
-                "lldb",
-                "bolt",
-                "libc++",
-                "libfuzzer",
-                "libomp",
-                "python3-lldb",
-            )
-        )
-    ]
-    assert llvm_pins
-    assert all(llvm_pkg_re.match(name) for name in llvm_pins), llvm_pins
+    assert not [k for k in extracted if "-23" in k], extracted
 
 
 @pytest.mark.parametrize(
@@ -397,11 +656,7 @@ def test_renovate_deb_manager_covers_all_container_cpp_llvm_pins() -> None:
         ('bootstrap = "invalid"\n', "missing or invalid [bootstrap] table"),
         (
             "[bootstrap]\napt = []\npackages = []\n",
-            "missing [bootstrap.apt.sources.llvm]",
-        ),
-        (
-            '[bootstrap.apt.sources]\nllvm = "bad"\n[bootstrap.packages]\nclang-23 = "1:23.1.7~1"\n',
-            "missing [bootstrap.apt.sources.llvm]",
+            "missing [bootstrap.packages]",
         ),
     ],
 )
@@ -427,7 +682,7 @@ def test_check_cpp26_core_handles_malformed_bootstrap_shape(
         "1:23.1.7-",
     ],
 )
-def test_check_cpp26_core_rejects_non_exact_llvm_pin(
+def test_check_cpp26_core_rejects_non_exact_pin(
     tmp_path: Path,
     bad_pin: str,
 ) -> None:
@@ -435,17 +690,15 @@ def test_check_cpp26_core_rejects_non_exact_llvm_pin(
     root = _seed_cpp26_tree(tmp_path)
     cpp_toml = root / "unix" / "home" / ".config" / "mise" / "config.container-cpp.toml"
     txt = cpp_toml.read_text(encoding="utf-8")
-    m = re.search(r'"apt:clang-23"\s*=\s*"([^"]+)"', txt)
+    m = re.search(r'"apt:make"\s*=\s*"([^"]+)"', txt)
     assert m is not None
     cpp_toml.write_text(
-        txt.replace(
-            f'"apt:clang-23" = "{m.group(1)}"', f'"apt:clang-23" = "{bad_pin}"'
-        ),
+        txt.replace(f'"apt:make" = "{m.group(1)}"', f'"apt:make" = "{bad_pin}"'),
         encoding="utf-8",
     )
     errs = doc.check_cpp26_core(root)
     assert any(
-        "'apt:clang-23' must use plain exact string version pin" in err for err in errs
+        "'apt:make' must use plain exact string version pin" in err for err in errs
     ), errs
 
 
@@ -464,7 +717,7 @@ def test_ubuntu_probes_missing_flag_value_fails_fast(flag: str) -> None:
     assert "requires a value" in proc.stderr
 
 
-def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
+def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_provenance(
     tmp_path: Path,
 ) -> None:
     probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
@@ -484,30 +737,15 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
         p = fake_bin / name
         p.write_text(body, encoding="utf-8")
         p.chmod(0o755)
-    bad_llvm_src = tmp_path / "mise-llvm-bad.sources"
+    sha = "a" * 64
+    bad_llvm_src = tmp_path / "llvm-bad.provenance"
     bad_llvm_src.write_text(
-        "\n".join(
-            [
-                "URIs: https://apt.llvm.org/resolute/",
-                "Suites: llvm-toolchain-stonking-23",
-                "Components: main",
-                "Signed-By: invalid",
-                "",
-            ]
-        ),
+        f"version=23.1.7\nasset=LLVM-23.1.7-Linux-ARM64.tar.zst\nsha256={sha}\n",
         encoding="utf-8",
-    )
-    good_llvm_src = tmp_path / "mise-llvm-good.sources"
+    )  # ARM64 asset on an x86_64 container
+    good_llvm_src = tmp_path / "llvm-good.provenance"
     good_llvm_src.write_text(
-        "\n".join(
-            [
-                "URIs: https://apt.llvm.org/resolute/",
-                "Suites: llvm-toolchain-resolute-23",
-                "Components: main",
-                "Signed-By: invalid",
-                "",
-            ]
-        ),
+        f"version=23.1.7\nasset=LLVM-23.1.7-Linux-X64.tar.zst\nsha256={sha}\n",
         encoding="utf-8",
     )
     base_env = {
@@ -529,7 +767,7 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
         env={
             **base_env,
             "HOST_ARCH": "aarch64",
-            "LLVM_SOURCES_FILE": str(bad_llvm_src),
+            "LLVM_PROVENANCE_FILE": str(bad_llvm_src),
         },
         capture_output=True,
         text=True,
@@ -539,7 +777,7 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
     assert proc_bad.returncode == 1
     assert proc_bad.stderr == "", proc_bad.stderr
     assert "A3    FAIL" in proc_bad.stdout, proc_bad.stdout
-    assert "A7    FAIL mise-llvm.sources (no)" in proc_bad.stdout, proc_bad.stdout
+    assert "A7    FAIL llvm tarball provenance" in proc_bad.stdout, proc_bad.stdout
 
     proc_good = subprocess.run(
         [
@@ -554,7 +792,7 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
         env={
             **base_env,
             "HOST_ARCH": "x86_64",
-            "LLVM_SOURCES_FILE": str(good_llvm_src),
+            "LLVM_PROVENANCE_FILE": str(good_llvm_src),
         },
         capture_output=True,
         text=True,
@@ -567,7 +805,131 @@ def test_ubuntu_probes_a3_and_a7_reject_emulated_amd64_and_mismatched_suite(
         in proc_good.stdout
     ), proc_good.stdout
     assert "(non-privileged)" not in probes_sh.read_text(encoding="utf-8")
-    assert "A7    FAIL mise-llvm.sources (yes)" in proc_good.stdout, proc_good.stdout
+    assert (
+        f"A7    PASS LLVM 23.1.7 release tarball LLVM-23.1.7-Linux-X64.tar.zst sha256 {sha}"
+        in proc_good.stdout
+    ), proc_good.stdout
+
+
+def test_ubuntu_probes_a8_offload_skips_without_gpu_and_requires_device_run(
+    tmp_path: Path,
+) -> None:
+    probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    (probes_dir / "omp_offload.c").write_text("int main(void){return 0;}\n")
+    bin_dir = tmp_path / "llvm-bin"
+    bin_dir.mkdir()
+    cuda = tmp_path / "cuda"
+    cuda.mkdir()
+    fake_clang = bin_dir / "clang"
+    # The "compiled" program is a script that prints FAKE_RUN's value, captured at compile time.
+    fake_clang.write_text(
+        "#!/bin/sh\n"
+        'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; fi; shift; done\n'
+        'printf \'#!/bin/sh\\n%s\\n\' "$FAKE_RUN" > "$out"\n'
+        'chmod +x "$out"\n',
+        encoding="utf-8",
+    )
+    fake_clang.chmod(0o755)
+    arch = bin_dir / "nvptx-arch"
+
+    smi = bin_dir / "nvidia-smi"
+
+    def set_smi(works: bool) -> None:
+        body = "echo GPU 0: fake" if works else "exit 1"
+        smi.write_text("#!/bin/sh\n" + body + "\n")
+        smi.chmod(0o755)
+
+    set_smi(False)
+    nv_none = tmp_path / "dev-none"
+    nv_none.mkdir()
+    nv_present = tmp_path / "dev-nvidia"
+    nv_present.mkdir()
+    (nv_present / "nvidiactl").write_text("")
+
+    def run(
+        *, gpu: bool, run_line: str, cuda_dir: Path, nv_dir: Path = nv_none
+    ) -> subprocess.CompletedProcess[str]:
+        arch.write_text(
+            "#!/bin/sh\n"
+            + (
+                "echo sm_75"
+                if gpu
+                else "echo 'nvptx-arch: CUDA error: no CUDA-capable device' >&2; exit 1"
+            )
+            + "\n"
+        )
+        arch.chmod(0o755)
+        return subprocess.run(
+            ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "A8"],
+            cwd=tmp_path,
+            env={
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "CUDA_PATH": str(cuda_dir),
+                "OMP_CLANG": str(fake_clang),
+                "FAKE_RUN": run_line,
+                "LD_LIBRARY_PATH": "/poisoned",
+                "NVIDIA_DEV_DIR": str(nv_dir),
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    no_toolkit = run(gpu=True, run_line="exit 0", cuda_dir=tmp_path / "absent")
+    assert no_toolkit.returncode == 0, no_toolkit.stdout + no_toolkit.stderr
+    assert re.search(r"A8\s+N/A\s+no .*absent", no_toolkit.stdout), no_toolkit.stdout
+    arch.unlink(missing_ok=True)
+    no_arch = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "A8"],
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "CUDA_PATH": str(cuda),
+            "OMP_CLANG": str(fake_clang),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert no_arch.returncode == 1, no_arch.stdout + no_arch.stderr
+    assert re.search(r"A8\s+FAIL .*nvptx-arch missing", no_arch.stdout), no_arch.stdout
+    no_gpu = run(gpu=False, run_line="exit 0", cuda_dir=cuda)
+    assert no_gpu.returncode == 0, no_gpu.stdout + no_gpu.stderr
+    assert re.search(r"A8\s+N/A\s+no NVIDIA GPU", no_gpu.stdout), no_gpu.stdout
+    set_smi(True)
+    smi_only = run(gpu=False, run_line="exit 0", cuda_dir=cuda)
+    set_smi(False)
+    assert smi_only.returncode == 1, smi_only.stdout + smi_only.stderr
+    assert re.search(r"A8\s+FAIL NVIDIA device present", smi_only.stdout), (
+        smi_only.stdout
+    )
+    broken_gpu = run(gpu=False, run_line="exit 0", cuda_dir=cuda, nv_dir=nv_present)
+    assert broken_gpu.returncode == 1, broken_gpu.stdout + broken_gpu.stderr
+    assert re.search(
+        r"A8\s+FAIL NVIDIA device present.*no CUDA-capable device", broken_gpu.stdout
+    ), broken_gpu.stdout
+    ok = run(
+        gpu=True,
+        run_line="echo devices=1 initial_device=0 ran_on_host=0 value=42 ld=${LD_LIBRARY_PATH:-unset}",
+        cuda_dir=cuda,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert re.search(r"A8\s+PASS .*sm_75.*ran_on_host=0.*ld=unset", ok.stdout), (
+        ok.stdout
+    )
+    host = run(
+        gpu=True,
+        run_line="echo devices=0 initial_device=1 ran_on_host=1 value=42",
+        cuda_dir=cuda,
+    )
+    assert host.returncode == 1, host.stdout + host.stderr
+    assert re.search(r"A8\s+FAIL offload run rc=0", host.stdout), host.stdout
 
 
 def _write_cert_docker_stub(
@@ -580,6 +942,7 @@ def _write_cert_docker_stub(
     capture_shipkit_tar: Path | None = None,
     context_name: str = "default",
     context_endpoint: str = "unix:///var/run/docker.sock",
+    container_id: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     argv_jsonl: Path | None = None,
     log_buildx_builder: bool = False,
 ) -> tuple[Path, Path]:
@@ -615,7 +978,15 @@ def _write_cert_docker_stub(
                 f'    elif [ "$2" = "inspect" ]; then echo "{context_endpoint}"; fi',
                 "    exit 0",
                 "    ;;",
-                "  buildx|image|container|volume|inspect|run) exit 0 ;;",
+                "  buildx|image|volume|inspect|run) exit 0 ;;",
+                "  container)",
+                '    if [ "$2" = "inspect" ]; then',
+                '      case "$*" in',
+                f'        *"{{{{.Id}}}}"*) echo "{container_id}" ;;',
+                '        *"{{{{json .HostConfig}}}}"*) echo "{}" ;;',
+                "      esac",
+                "    fi",
+                "    exit 0 ;;",
                 "  exec)",
                 '    for arg in "$@"; do :; done',
                 '    case "$*" in',
@@ -640,6 +1011,40 @@ def _write_cert_docker_stub(
     )
     docker_stub.chmod(0o755)
     return fake_bin, log
+
+
+def test_cpp_cert_pins_named_container_to_immutable_id(tmp_path: Path) -> None:
+    container_id = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    fake_bin, log = _write_cert_docker_stub(tmp_path, container_id=container_id)
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+            "HOME": str(tmp_path),
+            "usage_target": "local",
+            "usage_container": "mutable-name",
+            "usage_only": "V2",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    commands = log.read_text(encoding="utf-8").splitlines()
+    resolve = "container inspect --format {{.Id}} mutable-name"
+    assert resolve in commands
+    assert sum("mutable-name" in command for command in commands) == 1, commands
+    assert any(
+        command == f"container inspect --format {{{{json .HostConfig}}}} {container_id}"
+        for command in commands
+    ), commands
+    assert any(
+        command.startswith(f"exec -i {container_id} mktemp -d /tmp/cpp-cert.")
+        for command in commands
+    ), commands
+    assert f"exec {container_id} rm -rf /tmp/cpp-cert.stub12" in commands, commands
+    assert not any(command.startswith("rm -f mutable-name") for command in commands)
 
 
 def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> None:
@@ -1302,87 +1707,15 @@ def test_dap_probe_reports_launch_rejection_immediately(tmp_path: Path) -> None:
     assert "FAIL: RuntimeError: launch: launch denied" in proc.stdout
 
 
-def test_ubuntu_probes_a7_rejects_extra_pgp_primary_key_and_json_lf_only(
+def test_ubuntu_probes_json_out_is_lf_only(
     tmp_path: Path,
 ) -> None:
-    import base64
-    import hashlib
-
     probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
     probes_txt = probes_sh.read_text(encoding="utf-8")
     assert 'json.dumps([{"directory": sys.argv[1]' in probes_txt
     assert 'newline="\\n"' in probes_txt
     assert ".splitlines()" not in probes_txt
-
-    # Extract the inline OpenPGP fingerprint parser from A7 so both positive and
-    # multi-key negative cases exercise the exact production logic.
-    match = re.search(
-        r'python3 -I -B - "\$\{f\}" <<\'PY\' 2>/dev/null\n(.*?)\nPY\n',
-        probes_txt,
-        flags=re.DOTALL,
-    )
-    assert match is not None
-    parser_py = match.group(1)
-
-    def _pkt(ptag: int, body: bytes) -> bytes:
-        hdr = bytes([0xC0 | ptag, len(body)])
-        return hdr + body
-
-    k1_body = b"\x04\x00\x00\x00\x01\x01" + b"\xaa" * 16
-    k2_body = b"\x04\x00\x00\x00\x02\x01" + b"\xbb" * 16
-    subkey_body = b"\x04\x00\x00\x00\x03\x01" + b"\xcc" * 16
-    expected_fingerprint = (
-        hashlib.sha1(b"\x99" + len(k1_body).to_bytes(2, "big") + k1_body)
-        .hexdigest()
-        .upper()
-    )
-
-    def _write_sources(path: Path, armors: list[bytes]) -> None:
-        blocks: list[str] = []
-        for raw in armors:
-            b64 = base64.b64encode(raw).decode("ascii")
-            blocks.append("-----BEGIN PGP PUBLIC KEY BLOCK-----")
-            blocks.append(".")
-            blocks.append(b64)
-            blocks.append("-----END PGP PUBLIC KEY BLOCK-----")
-        indented = "\n ".join(blocks)
-        path.write_text(
-            f"Types: deb\nURIs: https://apt.llvm.org/resolute/\nSuites: llvm-toolchain-resolute-23\nComponents: main\nSigned-By: {indented}\n",
-            encoding="utf-8",
-        )
-
-    src_one = tmp_path / "one.sources"
-    _write_sources(src_one, [_pkt(6, k1_body) + _pkt(14, subkey_body)])
-    res_one = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", parser_py, str(src_one)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res_one.returncode == 0, res_one.stderr
-    assert res_one.stdout.strip() == expected_fingerprint
-
-    src_two_pkts = tmp_path / "two-pkts.sources"
-    _write_sources(src_two_pkts, [_pkt(6, k1_body) + _pkt(6, k2_body)])
-    res_two_pkts = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", parser_py, str(src_two_pkts)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res_two_pkts.returncode != 0
-    assert res_two_pkts.stdout.strip() == ""
-
-    src_two_blocks = tmp_path / "two-blocks.sources"
-    _write_sources(src_two_blocks, [_pkt(6, k1_body), _pkt(6, k2_body)])
-    res_two_blocks = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", parser_py, str(src_two_blocks)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res_two_blocks.returncode != 0
-    assert res_two_blocks.stdout.strip() == ""
+    assert "apt.llvm.org" not in probes_txt
 
     # U+2028 inside check evidence must not be split into a partial record by --json-out.
     probes_dir = tmp_path / "probes"
@@ -2256,3 +2589,116 @@ def test_apt_snapshot_age_warns_only_past_seven_days(tmp_path: Path) -> None:
     )
     path.write_text('APT::Snapshot "20261125T000000Z";\n', encoding="utf-8")
     assert "in the future" in doc.check_apt_snapshot_age(tmp_path, now=base)[0][0]
+
+
+def _llvm_ldd_guard_script(root: Path) -> str:
+    """Return the Dockerfile's LLVM ldd guard RUN body, retargeted at a scratch root."""
+    text = (REPO_ROOT / "docker" / "ubuntu" / "Dockerfile").read_text(encoding="utf-8")
+    marker = "# Verify every dynamic ELF binary and shared library"
+    start = text.index(marker)
+    run = text.index("RUN ", start)
+    end = text.index("\n\n", run)
+    body = text[run + len("RUN ") : end].replace("\\\n", " ")
+    # Retarget /tmp/ first: the scratch root itself may live under /tmp/.
+    return body.replace("/tmp/", f"{root}/").replace("/usr/lib/llvm-23", f"{root}/llvm")
+
+
+def _run_llvm_ldd_guard(
+    tmp_path: Path, *, elfs: dict[str, bytes], ldd_out: str
+) -> subprocess.CompletedProcess[str]:
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    for name, script in {
+        "ldconfig": "exit 0",
+        "readelf": "echo '  DYNAMIC        0x0000'",
+        "ldd": f"printf '%s\\n' {json.dumps(ldd_out)}",
+    }.items():
+        stub = stubs / name
+        stub.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    for rel, data in elfs.items():
+        path = tmp_path / "llvm" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (tmp_path / "llvm" / "bin").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "llvm" / "lib").mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"}
+    return subprocess.run(
+        ["bash", "-o", "pipefail", "-c", _llvm_ldd_guard_script(tmp_path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+_ELF = b"\x7fELF" + b"\0" * 16
+
+
+def test_llvm_ldd_guard_passes_when_all_libraries_resolve(tmp_path: Path) -> None:
+    proc = _run_llvm_ldd_guard(
+        tmp_path,
+        elfs={"bin/clang": _ELF, "lib/libLLVM.so.23": _ELF},
+        ldd_out="\tlibc.so.6 => /lib/libc.so.6",
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_llvm_ldd_guard_fails_on_unresolved_library(tmp_path: Path) -> None:
+    proc = _run_llvm_ldd_guard(
+        tmp_path, elfs={"bin/lldb": _ELF}, ldd_out="\tlibncurses.so.6 => not found"
+    )
+    assert proc.returncode != 0
+    assert "unresolved shared libraries in the LLVM tarball" in proc.stderr
+    assert "libncurses.so.6" in proc.stderr
+
+
+def test_llvm_ldd_guard_fails_when_no_dynamic_elf_found(tmp_path: Path) -> None:
+    proc = _run_llvm_ldd_guard(
+        tmp_path,
+        elfs={"bin/notes.txt": b"text"},
+        ldd_out="\tlibc.so.6 => /lib/libc.so.6",
+    )
+    assert proc.returncode != 0
+    assert "no dynamic ELF files found" in proc.stderr
+
+
+def test_cpp_cert_refuses_an_unpinned_debugger_profile(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "tasks/cpp").mkdir(parents=True)
+    (repo / "tasks/py").mkdir(parents=True)
+    (repo / "docker/ubuntu").mkdir(parents=True)
+    shutil.copy(CPP_CERT, repo / "tasks/cpp/cert")
+    shutil.copy(
+        REPO_ROOT / "tasks/py/debugger_profile.py",
+        repo / "tasks/py/debugger_profile.py",
+    )
+    profile = json.loads((REPO_ROOT / "docker/ubuntu/seccomp.json").read_text())
+    profile["syscalls"].append(
+        {"names": ["reboot"], "action": "SCMP_ACT_ALLOW", "args": []}
+    )
+    (repo / "docker/ubuntu/seccomp.json").write_text(json.dumps(profile))
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    proc = subprocess.run(
+        ["/bin/bash", str(repo / "tasks/cpp/cert")],
+        cwd=repo,
+        env={**os.environ, "usage_target": "local"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "refusing to build or launch" in proc.stderr
+
+
+def test_cpp_cert_bad_target_exits_2_before_profile_validation() -> None:
+    proc = subprocess.run(
+        ["/bin/bash", str(CPP_CERT)],
+        cwd=REPO_ROOT,
+        env={**os.environ, "usage_target": "bogus"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "invalid --target" in proc.stderr

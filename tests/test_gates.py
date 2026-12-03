@@ -1573,8 +1573,9 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
     dockerfile = (repo_root / "docker" / "ubuntu" / "Dockerfile").read_text(
         encoding="utf-8"
     )
-    assert "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:" in (
-        dockerfile
+    assert (
+        "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:"
+        in (dockerfile)
     )
 
     c_env = (
@@ -1588,7 +1589,7 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         / "dotfiles-v2-env.sh"
     ).read_text(encoding="utf-8")
     assert (
-        "for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims;"
+        "for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims /home/dev/.config/agent-secrets/bin;"
         in (c_env)
     )
 
@@ -2273,6 +2274,109 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     assert len(errors) == 2
     assert "missing Claude deny for 'github'" in errors[0]
     assert "use OpenCode v2 mcp.servers for MCP declarations" in errors[1]
+
+
+def test_real_claude_settings_deny_every_direct_push() -> None:
+    """The managed fragment denies pushes with and without arguments and allows none (owner ruling, #443)."""
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    assert {"Bash(* push *)", "Bash(* push)"} <= set(data["permissions"]["deny"])
+    assert doc_mod._claude_push_policy_errors("c", data) == []
+    assert doc_mod._claude_permission_rule_errors("c", data) == []
+
+
+def test_claude_push_policy_requires_both_denies() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    for missing in ("Bash(* push *)", "Bash(* push)"):
+        deny = [r for r in ("Bash(* push *)", "Bash(* push)") if r != missing]
+        errors = doc_mod._claude_push_policy_errors(
+            "c", {"permissions": {"deny": deny}}
+        )
+        assert len(errors) == 1 and repr(missing) in errors[0]
+    assert len(doc_mod._claude_push_policy_errors("c", {})) == 2
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash",
+        "Bash(*)",
+        "Bash(git:*)",
+        "Bash(git *)",
+        "Bash(git push)",
+        "Bash(git push:*)",
+        "Bash(git push -u origin *)",
+        "Bash(* push *)",
+        "Bash(git p*sh *)",
+        "Bash(command git push)",
+        "Bash(env A=1 git push upstream topic)",
+        "Bash(env -u GH_TOKEN git -c credential.https://github.com.helper= -c credential.https://github.com.helper='!mise run -q agent:token' push -u origin *)",
+        "Bash(env --unset=NAME A=1 git push upstream topic)",
+        "Bash(exec git push upstream topic)",
+        "Bash(nice -n 5 git push upstream topic)",
+        "Bash(* push)",
+        "Bash(git push --porcelain *)",
+        "Bash(git push origin release-1 *)",
+        "Bash(git -C /repo push upstream topic)",
+        "Bash(git -C x push)",
+        "Bash(git * push)",
+        "Bash(git -c color.ui=false --bare p*sh origin topic)",
+        'Bash(git -C "working tree" --git-dir=repo push origin topic)',
+    ],
+)
+def test_claude_permission_check_rejects_push_allows(rule: str) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    errors = doc_mod._claude_permission_rule_errors(
+        "c", {"permissions": {"allow": [rule]}}
+    )
+    assert any("allows a direct git push" in e for e in errors)
+    assert all(rule not in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash(mise run pr:ship)",
+        "Bash(pushd *)",
+        "Bash(git stash push)",
+        "Bash(git log --grep push)",
+        "Bash(echo git push)",
+        "Bash(grep git push)",
+        "Bash(env A=1 echo git push)",
+        "Bash(env -u git echo push)",
+        "Bash(git -C push log)",
+        "Bash(git --namespace push log)",
+        "Bash(git diff --stat)",
+        "Read(/tmp/push)",
+        "Read(**/*.env:*)",
+    ],
+)
+def test_claude_permission_check_keeps_unrelated_allows(rule: str) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    assert (
+        doc_mod._claude_permission_rule_errors("c", {"permissions": {"allow": [rule]}})
+        == []
+    )
+
+
+def test_claude_permission_check_rejects_mixed_wildcard_and_bad_shapes() -> None:
+    """A `*` mixed with the trailing `:*` form is matched literally by Claude Code, so it blocks nothing (#442)."""
+    doc_mod = _load_task_module("doctor_checks")
+    check = doc_mod._claude_permission_rule_errors
+    errors = check("c", {"permissions": {"deny": ["Bash(* push * :*)"]}})
+    assert len(errors) == 1 and "permissions.deny[0] mixes" in errors[0]
+    assert "push" not in errors[0].split("mixes")[0]
+    assert check("c", {"permissions": {"deny": ["Bash(git push:*)"]}}) == []
+    assert check("c", {"permissions": {"deny": "Bash(* push *)"}}) == [
+        "mcp-policy: c: permissions.deny is not a list; fix with `${EDITOR:-vi} c`"
+    ]
+    assert (
+        "permissions.ask[1] is not a string"
+        in check("c", {"permissions": {"ask": ["Read", 3]}})[0]
+    )
+    assert "not an object" in check("c", {"permissions": []})[0]
 
 
 @pytest.mark.parametrize(
@@ -4980,7 +5084,9 @@ def test_mise_lock_fresh_isolates_env_and_fails_closed(tmp_path, monkeypatch) ->
 test -z "${MISE_FOO+x}"
 test -z "${MISE_OFFLINE+x}"
 test "$MISE_GITHUB_TOKEN" = test-sentinel
-for dir in "$HOME" "$MISE_DATA_DIR" "$MISE_CONFIG_DIR" "$MISE_GLOBAL_CONFIG_FILE"; do
+test -z "${MISE_CONFIG_DIR+x}"
+test -z "${MISE_GLOBAL_CONFIG_FILE+x}"
+for dir in "$HOME" "$MISE_DATA_DIR" "$PWD"; do
     case "$dir" in */mise-lock-fresh-*/*) ;; *) exit 1 ;; esac
 done
 """,
@@ -5001,6 +5107,108 @@ done
         "mise-lock-fresh: symlink in scratch config: mise.lock"
     ]
     assert external.read_text() == _PY_3_13
+
+
+_ENV_FAKE_MISE = """set -eu
+case "$PWD" in */home/.config/mise) ;; *) exit 1 ;; esac
+test -z "${MISE_CONFIG_DIR+x}"
+test -z "${MISE_GLOBAL_CONFIG_FILE+x}"
+echo 'version = 1' > mise.lock
+case "${MISE_ENV:-}" in
+    container) echo 'tailscale = "1.104.7"' > mise.container.lock ;;
+esac
+"""
+
+
+def _env_fresh_repo(tmp_path, container_lock: str):
+    repo = _fresh_repo(tmp_path, "version = 1\n")
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "config.container.toml").write_text(
+        '[tools]\ntailscale = { version = "1.104.7", os = ["linux"] }\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "config.linux.toml").write_text("[settings]\n", encoding="utf-8")
+    (mise_dir / "mise.container.lock").write_text(container_lock, encoding="utf-8")
+    return repo
+
+
+def test_mise_lock_fresh_detects_a_stale_env_lock(tmp_path) -> None:
+    """A Renovate bump of a container-only pin leaves mise.container.lock stale; mise.lock alone cannot show it."""
+    doc_mod = _load_task_module("doctor_checks")
+    fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
+    repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.6"\n')
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "mise.container.lock differs" in error
+    assert "MISE_ENV=container mise lock --global" in error
+    fresh = _env_fresh_repo(tmp_path / "fresh", 'tailscale = "1.104.7"\n')
+    assert doc_mod.check_mise_lock_fresh(fresh, fake) == []
+
+
+def test_mise_lock_fresh_flags_an_uncommitted_env_lock(tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
+    repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.7"\n')
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.container.lock").unlink()
+    (error,) = doc_mod.check_mise_lock_fresh(repo, fake)
+    assert "writes mise.container.lock, which is not committed" in error
+
+
+def test_mise_lock_envs_come_from_the_config_files(tmp_path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo = _env_fresh_repo(tmp_path, "")
+    mise_dir = repo / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.pc.lock").write_text("", encoding="utf-8")
+    # container declares tools, pc has only a committed lock, linux declares neither.
+    assert doc_mod.mise_lock_envs(mise_dir) == ["container", "pc"]
+
+
+def test_relock_covers_every_committed_env_lock() -> None:
+    """The relock loop must cover each committed mise.<env>.lock, and publish must allow committing it."""
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    mise_dir = root / "unix" / "home" / ".config" / "mise"
+    locks = sorted(
+        p.name[len("mise.") : -len(".lock")] for p in mise_dir.glob("mise.*.lock")
+    )
+    assert locks, "expected committed env locks (container, pc)"
+    assert set(locks) <= set(doc_mod.mise_lock_envs(mise_dir))
+    relock = (root / ".github/workflows/renovate-relock.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "doctor_checks.py mise-lock-envs" in relock
+    assert 'MISE_ENV="${env}"' in relock
+    # doctor_checks.py needs the repo's Python (>= 3.15 syntax); the runner's system python3 cannot parse it, and a
+    # process substitution would swallow that failure, so the helper runs through uv into a variable that must be non-empty.
+    assert (
+        "uv run --no-project --python '>=3.15' python -I -B tasks/py/doctor_checks.py mise-lock-envs"
+        in relock
+    )
+    assert 'envs="$(' in relock
+    assert '[[ -z "${envs}" ]]' in relock
+    assert "< <(" not in relock
+    assert (
+        "MISE_GLOBAL_CONFIG_FILE=" not in relock.split("Run the isolated relock", 1)[1]
+    )
+    publish = (root / ".github/workflows/renovate-relock-publish.yml").read_text(
+        encoding="utf-8"
+    )
+    pattern = re.search(r"grep -Evq '([^']+)'", publish)
+    assert pattern
+    allow = re.compile(pattern.group(1))
+    prefix = "unix/home/.config/mise/"
+    for name in ["mise.lock", *(f"mise.{e}.lock" for e in locks)]:
+        assert allow.search(prefix + name), name
+    for bad in (
+        ".github/workflows/ci.yml",
+        prefix + "config.container.toml",
+        prefix + "mise.container.toml",
+        prefix + "mise..lock",
+        prefix + "mise.a/b.lock",
+        prefix + "sub/mise.container.lock",
+        prefix + "mise.container.lock.bak",
+    ):
+        assert not allow.search(bad), bad
 
 
 def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:
@@ -5050,3 +5258,23 @@ def test_shipkit_resolves_via_mise_and_validates_override(
     assert proc.returncode == rc, proc.stdout + proc.stderr
     assert expected in proc.stdout + proc.stderr
     assert "STALE" not in proc.stdout
+
+
+def test_check_mise_lock_integrity_honors_os_arch_scopes(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[tools]\n"github:o/r" = { version = "1", os = ["macos/arm64"] }\n\n'
+        '[settings]\nlockfile_platforms = ["macos-arm64", "linux-x64"]\n',
+        encoding="utf-8",
+    )
+    tool = '[[tools."github:o/r"]]\nversion = "1"\n'
+    mac = '[tools."github:o/r"."platforms.macos-arm64"]\nurl = "https://example.com/mac"\n'
+    (mise_dir / "mise.lock").write_text(tool + mac, encoding="utf-8")
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+    (mise_dir / "mise.lock").write_text(tool, encoding="utf-8")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("platforms.macos-arm64" in e for e in errs)
+    assert not any("platforms.linux-x64" in e for e in errs)

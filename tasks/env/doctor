@@ -21,7 +21,7 @@ fail_row() {
 	fail_count=$((fail_count + 1))
 }
 
-# Advisory until the signed clang-p2996 release is available on all three platforms.
+# Advisory until every environment has installed the promoted clang-p2996 pin.
 # Pass this checkout's strict probe to the target shell as a single argument.
 # Target timeout is 55s plus 5s to SIGKILL. Keep transport at 65s plus 5s so the
 # target deadline expires first and an unresponsive local client is also bounded.
@@ -217,7 +217,7 @@ check_container() {
 	shift 2
 	local -a dcmd=("$@")
 
-	local running privileged init_enabled secrets_rw env_c arch mise_ver link_target ts_bin tsd_bin missing_cnt hk_ver claude_out
+	local running init_enabled secrets_rw env_c arch mise_ver link_target ts_bin tsd_bin missing_cnt hk_ver claude_out
 	local want_ts_host="${name}-${label}" ts_json ts_state ts_host ts_ssh ts_dest ssh_out
 	running="$("${dcmd[@]}" container inspect --format '{{.State.Running}}' "${name}" 2>/dev/null || echo false)"
 	if [[ ${running} != "true" ]]; then
@@ -229,11 +229,18 @@ check_container() {
 	check_drift "${label}" "mise run container:sync --target ${label} --ref main" \
 		"$("${dcmd[@]}" exec "${name}" sh -c 'd=/workspace; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)"
 
-	privileged="$("${dcmd[@]}" container inspect --format '{{.HostConfig.Privileged}}' "${name}")"
-	if [[ ${privileged} != "false" ]]; then
-		fail_row "${label}" "Privileged=${privileged} (expected false)"
+	local profile_dir
+	profile_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docker/ubuntu" && pwd)"
+	if ! python3 -I -B "${profile_dir}/../../tasks/py/debugger_profile.py" --validate "${profile_dir}/seccomp.json"; then
+		fail_row "${label}" "cannot verify the reference debugger policy in this checkout"
 		return
 	fi
+	if ! "${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}}}}' "${name}" |
+		jq -L "${profile_dir}" -e --arg target "${label}" --slurpfile profile "${profile_dir}/seccomp.json" 'include "debugger-profile"; matches_development_container($profile; $target == "pc")' >/dev/null; then
+		fail_row "${label}" "cannot verify debugger, namespace or device settings; coordinate recreation with mise run container:up --target ${label}"
+		return
+	fi
+	pass_row "${label}" "pinned debugger profile, SYS_PTRACE, PERFMON, namespaces and device settings verified"
 
 	init_enabled="$("${dcmd[@]}" container inspect --format '{{.HostConfig.Init}}' "${name}")"
 	if [[ ${init_enabled} != "true" ]]; then
@@ -291,8 +298,8 @@ check_container() {
 	fi
 
 	mise_ver="$("${dcmd[@]}" exec "${name}" mise --version | awk '{print $1}')"
-	if ! version_ge "${mise_ver}" "2026.12.0"; then
-		fail_row "${label}" "mise=${mise_ver} (< 2026.12.0)"
+	if ! version_ge "${mise_ver}" "2026.12.2"; then
+		fail_row "${label}" "mise=${mise_ver} (< 2026.12.1)"
 		return
 	fi
 
@@ -507,7 +514,7 @@ if [[ -e /opt/homebrew/bin/codex || -L /opt/homebrew/bin/codex ]]; then
   exit 1
 fi
 mv="$(/usr/local/bin/mise --version | awk '{print $1}')"
-test "$(printf '%s\n%s\n' "2026.12.0" "${mv}" | sort -V | head -n 1)" = "2026.12.0"
+test "$(printf '%s\n%s\n' "2026.12.2" "${mv}" | sort -V | head -n 1)" = "2026.12.2"
 test -L "${HOME}/.config/mise"
 link="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/mise")"
 want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/mise")"

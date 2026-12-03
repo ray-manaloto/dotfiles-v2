@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Report GitHub Actions cache usage and detect main image-index eviction churn"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+exec python3 -I -B "${repo_root}/tasks/py/gha_cache_report.py" "$@"

@@ -31,6 +31,7 @@ from pc_hub.config import (
     CODEBASE_MEMORY_MCP_VERSION,
     LGTM_IMAGE,
     LIVE_TELEMETRY_CONTAINERS,
+    OLLAMA_VERSION,
     OTELCOL_CONFIG_SHA256,
     OTELCOL_IMAGE,
     PC_HUB_STACK_FILES,
@@ -202,6 +203,10 @@ def test_render_env_systemd_and_launchd_plists() -> None:
     assert "Environment=OLLAMA_HOST=127.0.0.1:11434" in ollama_unit
     assert "Environment=OLLAMA_NO_CLOUD=1" in ollama_unit
     assert "ExecStart=/home/dev/.local/bin/ollama serve" in ollama_unit
+    assert (
+        f"Description=dotfiles-v2 Ollama v{OLLAMA_VERSION} local embeddings server"
+        in ollama_unit
+    )
     board_unit = units["dev.mise.vercel-board.service"]
     assert "BOARD_PORT=4100" in board_unit
     # The hub board runs the vb that hub:up installs, not whatever pc's mise config pins.
@@ -387,7 +392,7 @@ def test_agentsview_wrapper_routes_when_configured_and_passes_through_otherwise(
 ) -> None:
     fake_home = tmp_path / "home"
     data_dir = fake_home / ".local" / "share" / "mise"
-    install_dir = data_dir / "installs" / "github-kenn-io-agentsview" / "0.48.0"
+    install_dir = data_dir / "installs" / "github-kenn-io-agentsview" / "0.49.1"
     install_dir.mkdir(parents=True)
     bin_stub = tmp_path / "bin"
     bin_stub.mkdir()
@@ -478,7 +483,7 @@ def test_proxy_wrappers_clear_fnox_proxy_on_native_tailscale(
 ) -> None:
     fake_home = tmp_path / "home"
     data_dir = fake_home / ".local" / "share" / "mise"
-    av_install_dir = data_dir / "installs" / "github-kenn-io-agentsview" / "0.48.0"
+    av_install_dir = data_dir / "installs" / "github-kenn-io-agentsview" / "0.49.1"
     av_install_dir.mkdir(parents=True)
     vb_bin_dir = (
         data_dir / "installs" / "npm-vercel-board" / "latest" / "node_modules" / ".bin"
@@ -646,12 +651,25 @@ def test_hub_up_script_invariants() -> None:
     assert 'mv -f "${key_priv}.pub" "${key_pub}"' in up_text
     assert 'rm -f "${key_priv}" "${key_priv}.pub" "${key_pub}"' in up_text
 
-    # pc host lacks ~/.config/mise/config.toml so agentsview is symlinked via mise where and vb is installed via npm --prefix.
+    # pc host lacks ~/.config/mise/config.toml, so hub:up owns the AgentsView pin/link.
+    # It identifies a stale AgentsView executable by its version, rejects an unrelated executable,
+    # and verifies the service path resolves to the pinned mise install before service restart.
+    assert 'av_ver="0.49.1"' in up_text
+    assert "if [[ -e ${av_bin} ]]; then" in up_text
+    assert "refusing to replace non-executable entry at ${av_bin}" in up_text
+    assert '"${av_bin}" version </dev/null' in up_text
+    assert "refusing to replace unrecognized executable at ${av_bin}" in up_text
     assert (
-        'mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@0.48.0"' in up_text
+        "if [[ ${av_current_ver} != ${av_ver} || ${av_current} != ${av_expected} ]]; then"
+        in up_text
+    )
+    assert 'ln -sfn "${av_dir}/agentsview" "${av_bin}"' in up_text
+    assert "if [[ ${av_actual} != ${av_expected} ]] ||" in up_text
+    assert up_text.index("if [[ ${av_actual} != ${av_expected} ]] ||") < up_text.index(
+        "systemctl --user restart dev.mise.vercel-board.service dev.mise.agentsview-hub.service"
     )
     assert (
-        'ln -sfn "${av_dir}/agentsview" "${REMOTE_HOME}/.local/bin/agentsview"'
+        'mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@${av_ver}"'
         in up_text
     )
     assert (
@@ -1856,8 +1874,9 @@ B2_DRIFT_CASES = {
     "otel_in_other_service": (
         (
             PC_COMPOSE_REL,
-            "    image: valkey/valkey:8.1.4-alpine",
-            "    labels: [grafana/alloy]\n    image: valkey/valkey:8.1.4-alpine",
+            # Anchor on the container name, not the image tag, so a Renovate valkey bump keeps the fixture.
+            "    container_name: pc-hub-valkey\n",
+            "    labels: [grafana/alloy]\n    container_name: pc-hub-valkey\n",
         ),
         "service `valkey`",
     ),

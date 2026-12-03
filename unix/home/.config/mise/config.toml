@@ -1,20 +1,20 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.0"
+min_version = "2026.12.2"
 
 [tool_config]
 locked = true
 
 [tools]
-"aqua:anthropics/anthropic-cli" = "2.14.1"
+"aqua:anthropics/anthropic-cli" = "2.15.0"
 "aqua:docker/buildx" = { version = "0.39.1", os = [
   "macos",
 ], postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' } }
 "aqua:owenlamont/ryl" = "0.30.0"
-age = "1.3.2"
+age = "1.4.0"
 agent-browser = "0.45.0"
-aube = { version = "2.11.1", workflow = [
+aube = { version = "2.11.2", workflow = [
   "release-plz.yml@refs/heads/main",
   "release.yml@refs/heads/main",
 ], minimum_release_age = "0s" }
@@ -30,9 +30,9 @@ docker-compose = { version = "5.8.1", os = ["macos"] }
 doppler = "3.77.1"
 editorconfig-checker = "4.0.2"
 fd = "10.5.2"
-fnox = { version = "1.50.0", workflow = "release.yml", minimum_release_age = "0s" }
+fnox = { version = "1.51.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.75.0"
-"github:0xMassi/webclaw" = { version = "0.7.5", minimum_release_age = "0s" }
+"github:0xMassi/webclaw" = { version = "0.7.6", minimum_release_age = "0s" }
 # codebase-memory-mcp on every environment (mac host, pc host, mac/pc containers, Tart VM). Linux uses the portable
 # (static) tarball, the same asset pc's hub:up used to curl by hand. The agent hooks and MCP entries written by the
 # tool's own `install` command call ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp, so the postinstall keeps
@@ -40,22 +40,22 @@ fzf = "0.75.0"
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
 "github:DeusData/codebase-memory-mcp" = { version = "0.12.1", minimum_release_age = "0s", platforms = { macos-arm64 = { asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz" }, linux-arm64 = { asset_pattern = "codebase-memory-mcp-linux-arm64-portable.tar.gz" }, linux-x64 = { asset_pattern = "codebase-memory-mcp-linux-amd64-portable.tar.gz" } }, postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.17.2", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
-"github:agent-sh/agnix" = { version = "0.62.0", minimum_release_age = "0s" }
+"github:agent-sh/agnix" = { version = "0.62.1", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and Renovate bumps
 # the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
 "github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
-"github:kenn-io/agentsview" = { version = "0.48.0", minimum_release_age = "0s" }
-"github:microsoft/vcpkg-tool" = { version = "2026-10-29", additional_asset_patterns = [
+"github:kenn-io/agentsview" = { version = "0.49.1", minimum_release_age = "0s" }
+"github:microsoft/vcpkg-tool" = { version = "2026-11-30", additional_asset_patterns = [
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
-"github:openai/openai-cli" = { version = "1.57.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
+"github:openai/openai-cli" = { version = "1.58.5", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
 "github:ray-manaloto/shipkit" = { version = "0.1.2", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.106.0"
 hadolint = "2.15.1"
-hk = { version = "2.14.0", workflow = "release.yml", minimum_release_age = "0s" }
+hk = { version = "2.15.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
 jactionlint = { version = "2.7.0", minimum_release_age = "0s" }
 jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
@@ -64,7 +64,7 @@ kingfisher = "2.20.0"
 lychee = "0.24.2"
 mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
-node = "26.13.1"
+node = "26.14.0"
 "npm:@vercel/board" = { version = "0.57.0", minimum_release_age = "0s" }
 "npm:apify-cli" = "1.14.0"
 "npm:ctx7" = { version = "0.13.1", minimum_release_age = "0s" }
@@ -72,46 +72,51 @@ node = "26.13.1"
 "npm:openwiki" = { version = "0.9.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.6.4", trust_policy_excludes = [
+"npm:renovate" = { version = "45.12.1", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
-"npm:skills" = { version = "1.9.1", minimum_release_age = "0s" }
+"npm:skills" = { version = "1.10.0", minimum_release_age = "0s" }
 "npm:zcode-app-cli" = { version = "4.0.0-50", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.7.1"
-oxfmt = "0.80.0"
+oxfmt = "0.81.0"
+# The linux builds need libxml2.so.16 (Ubuntu 26.10); they are pinned in config.container.toml because
+# the ubuntu-24.04 CI runners cannot install them (packslip refuses a missing host library).
+"packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
+  "macos/arm64",
+] }
 "packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"
-"pypi:gcovr" = { version = "8.8", python = "3.14" }
+"pypi:gcovr" = { version = "8.9", python = "3.14" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
 # Linux gets swig from apt (config.container-cpp.toml).
 "pypi:swig" = { version = "4.5.1", os = ["macos"] }
-"pypi:ray-manaloto/cpp-standard#subdirectory=python/repo" = "6eec09e90f98d53190662fef4519432c840fde71"
 # linux/arm64 (the mac container) is skipped: dependency tree-sitter-gdscript ships no aarch64 Linux
 # wheel, mise's locked pypi install never builds from source, and the container has no compiler.
 # The repowise guard task falls back to stdlib checks without the CLI.
-"pypi:repowise" = { version = "0.62.0", python = "3.13", minimum_release_age = "0s", os = [
+"pypi:repowise" = { version = "0.63.0", python = "3.13", minimum_release_age = "0s", os = [
   "macos",
   "linux/x64",
 ] }
-pitchfork = { version = "2.36.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+pitchfork = { version = "2.37.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 pkl = "0.33.1"
-pnpm = { version = "12.25.1", os = ["macos"] }
+pnpm = { version = "12.26.0", os = ["macos"] }
 prettier = "3.10.1"
 python = "3.15.2"
+rclone = "1.76.0"
 ripgrep = "16.0.0"
 ruff = "0.17.6"
 rumdl = "v0.3.10"
 sccache = "0.20.1"
 shellcheck = "0.11.0"
-shfmt = "3.14.1"
+shfmt = "3.15.0"
 starship = "1.27.0"
 syft = "1.57.2"
 tart = { version = "2.42.0", os = ["macos"] }
 tombi = "1.11.3"
-ty = "0.0.115"
-typos = "1.52.2"
+ty = "1.0.0"
+typos = "1.53.0"
 usage = { version = "7.5.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
-uv = "0.13.10"
+uv = "0.13.12"
 yt-dlp = "2026.11.23"
 zizmor = "1.33.1"
 zoxide = "0.10.0"
@@ -208,6 +213,7 @@ exclude = ["*"]
 [dotfiles]
 "~/.agents/AGENTS.md" = { main_checkout = true }
 "~/.agents/review-standards.md" = { main_checkout = true }
+"~/.config/agent-secrets/bin/gh" = { main_checkout = true }
 "~/.config/agent-secrets/env.sh" = { main_checkout = true }
 "~/.config/dcg/config.toml" = { main_checkout = true }
 "~/.config/dcg/packs/doppler-owner.yaml" = { main_checkout = true }
@@ -534,12 +540,28 @@ run = '''B="$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"; [ -
 hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp. A dangling link makes every Codex SubagentStart hook exit 127."
 timeout = "15s"
 
+[doctor.checks.project-harness-overrides]
+description = "This project's harness config (.claude/settings*.json, .mcp.json, .codex/config.toml, agy and OpenCode project files) agrees with the dotfiles-v2 global baseline"
+run = '"$(mise -C "$HOME" which python)" -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/project_harness_overrides.py"'
+hint = "Fix the file each diagnostic names. Servers need an approved decision in unix/home/.config/mise/assets/mcp-policy.json; never pin plugins or versions, disable hooks, or commit literal credentials. In checkouts owned by another GitHub owner, unlisted or denied MCP servers only warn; owners are PROJECT_HARNESS_OWNED_OWNERS (comma list, default ray-manaloto) and a repo with no remote counts as yours. Rules: unix/home/.config/mise/lib/project_harness_overrides.py."
+timeout = "30s"
+
 [doctor.checks.gh-ssh]
 description = "SSH to GitHub authenticates"
 os = "macos"
 run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || ssh -T -o BatchMode=yes -o ConnectTimeout=8 git@github.com 2>&1 | grep -q "successfully authenticated"'
 hint = "Check your SSH key in the agent and on GitHub."
 timeout = "15s"
+
+# Host disk (2026-12-02 disk-full incident; docs/disk-watch.md): the fleet disk-pressure rule (fail at the registry's
+# 95%), a warning when Content Caching has no CacheLimit or the monit disk watch is not running, and the Docker.raw
+# allocated size. The repo-scoped `disk-pressure` check in the root mise.toml stays for `mise doctor project`.
+[doctor.checks.disk-host]
+description = "This Mac's data volume is under the fleet fail threshold; Content Caching is capped and monit is watching"
+os = "macos"
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || mise -C ~ run --skip-tools disk:check'
+hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
+timeout = "60s"
 
 [doctor.checks.mise-fallback-dir]
 description = "In containers, mise's fallback data dir is empty and read-only"
@@ -551,6 +573,8 @@ hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a secon
 # mise is pinned (Renovate, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
 disable_update_warning = true
 # ~/.local/bin wrappers (see [wrappers]) own these names; a mise shim would be shadowed and trip `mise doctor`.
+# Containers also exclude the clang-p2996 names: see shims.exclude in config.container.toml, which replaces this
+# list there (settings arrays replace across config layers, so keep both lists in step).
 shims.exclude = ["agentsview", "board", "vb"]
 auto_install_disable_tools = [
   "agy",

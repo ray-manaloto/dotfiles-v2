@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Host disk doctor: data volume vs the fleet fail threshold, Content Caching limit, Docker.raw allocated size, monit running"
+#USAGE flag "--json" help="Emit schema-validated DiskCheckResponse JSON"
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+args=(check)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+# shellcheck disable=SC1091 # sourced from the checkout at run time
+. "${here}/../../lib/disk_watch/launch.sh"
+disk_watch_exec "${here}" "${args[@]}" || {
+	echo "disk:check: missing ${DISK_WATCH_NO_VENV:-.venv/bin/python}; run 'mise deps uv' in the dotfiles-v2 checkout" >&2
+	exit 1
+}

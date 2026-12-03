@@ -332,8 +332,12 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
             # mise writes only a version for commit-pinned PyPI Git subdirectory sources.
             allowed_os = _tool_os_list(spec)
             for plat in platforms:
-                plat_os = "macos" if plat.startswith("macos-") else "linux"
-                if allowed_os and plat_os not in allowed_os:
+                plat_os, _, plat_arch = plat.partition("-")
+                plat_os = "macos" if plat_os == "macos" else "linux"
+                # An os entry is a bare OS or an "os/arch" pair such as macos/arm64.
+                if allowed_os and not {plat_os, f"{plat_os}/{plat_arch}"} & set(
+                    allowed_os
+                ):
                     continue
                 plat_key = f"platforms.{plat}"
                 if not any(plat_key in entry for entry in matching):
@@ -413,15 +417,53 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
     return errors
 
 
+def mise_lock_envs(cfg_dir: Path) -> list[str]:
+    """Environments whose lock `mise lock --global` writes beside `config.toml` (`mise.<env>.lock`).
+
+    An env is relocked when `config.<env>.toml` declares tools or a `mise.<env>.lock` is committed
+    (a lock whose config lost its tools still has to be pruned). Read from the files, never hardcoded,
+    so a new env config is covered by the relock workflow and `mise-lock-fresh` without an edit.
+    """
+    envs: set[str] = set()
+    for config in cfg_dir.glob("config.*.toml"):
+        env = config.name[len("config.") : -len(".toml")]
+        try:
+            tools = tomllib.loads(config.read_text(encoding="utf-8")).get("tools")
+        except OSError, tomllib.TOMLDecodeError:
+            tools = {}
+        if tools:
+            envs.add(env)
+    for lock in cfg_dir.glob("mise.*.lock"):
+        envs.add(lock.name[len("mise.") : -len(".lock")])
+    return sorted(e for e in envs if re.fullmatch(r"[A-Za-z0-9_-]+", e))
+
+
+_MISE_LOCK_NAME = re.compile(r"mise(\.[A-Za-z0-9_-]+)?\.lock")
+
+
+def _read_mise_locks(cfg_dir: Path) -> dict[str, bytes]:
+    return {
+        p.name: p.read_bytes()
+        for p in cfg_dir.iterdir()
+        if p.is_file() and _MISE_LOCK_NAME.fullmatch(p.name)
+    }
+
+
 def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
-    """Regenerate mise.lock with `mise lock --global` in an isolated scratch copy and require no diff.
+    """Regenerate every lock with `mise lock --global` in an isolated scratch copy and require no diff.
 
     `mise lock --check` accepts any entry order, but `mise install` and `mise lock` rewrite
     multi-version tools (two `python` requests) in mise's canonical order, so a committed lock in
     another order turns into an uncommitted rewrite on every host sync.
 
+    The scratch copy is the isolated HOME's `~/.config/mise`: only there does mise treat the
+    directory as the global config and write the env locks (`mise.container.lock`, `mise.pc.lock`)
+    next to `mise.lock`; `MISE_CONFIG_DIR`/`MISE_GLOBAL_CONFIG_FILE` pointing at the copy writes the
+    base lock only. One run per env from `mise_lock_envs`, because `MISE_ENV` selects the env lock.
+    A lock mise would newly create for an env also counts as drift.
+
     Needs network: `MISE_OFFLINE=1 mise lock` fails (it cannot fetch the aube release list), so
-    a lookup failure or timeout fails closed. Covers `mise.lock` only (the file `mise lock --global` writes).
+    a lookup failure or timeout fails closed.
     """
     cfg_dir = repo_root / "unix" / "home" / ".config" / "mise"
     lock_path = cfg_dir / "mise.lock"
@@ -429,9 +471,10 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
         return ["mise-lock-fresh: unix/home/.config/mise/mise.lock is missing"]
     with tempfile.TemporaryDirectory(prefix="mise-lock-fresh-") as tmp:
         root = Path(tmp)
-        for sub in ("home", "data", "cache", "state"):
+        for sub in ("data", "cache", "state"):
             (root / sub).mkdir()
-        scratch = root / "cfg"
+        scratch = root / "home" / ".config" / "mise"
+        scratch.parent.mkdir(parents=True)
         try:
             shutil.copytree(
                 cfg_dir,
@@ -444,7 +487,8 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
                     return [
                         f"mise-lock-fresh: symlink in scratch config: {entry.relative_to(scratch)}"
                     ]
-            committed_bytes = (scratch / "mise.lock").read_bytes()
+            committed = _read_mise_locks(scratch)
+            envs = mise_lock_envs(scratch)
         except (OSError, shutil.Error) as exc:  # fmt: skip
             return [f"mise-lock-fresh: cannot copy {cfg_dir} to scratch: {exc}"]
         keep = {
@@ -452,12 +496,12 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             "MISE_GITHUB_ENTERPRISE_TOKEN",
             "MISE_GITLAB_TOKEN",
         }
-        env = {
+        base_env = {
             k: v
             for k, v in os.environ.items()
             if k in keep or not k.startswith("MISE_")
         }
-        env.update(
+        base_env.update(
             HOME=str(root / "home"),
             XDG_CONFIG_HOME=str(root / "home" / ".config"),
             XDG_DATA_HOME=str(root / "home" / ".local" / "share"),
@@ -466,57 +510,76 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             MISE_DATA_DIR=str(root / "data"),
             MISE_CACHE_DIR=str(root / "cache"),
             MISE_STATE_DIR=str(root / "state"),
-            MISE_CONFIG_DIR=str(scratch),
-            MISE_GLOBAL_CONFIG_FILE=str(scratch / "config.toml"),
             MISE_TRUSTED_CONFIG_PATHS=str(scratch),
             MISE_YES="1",
             MISE_AUTO_INSTALL="0",
             MISE_NOT_FOUND_AUTO_INSTALL="0",
         )
+        deadline = time.monotonic() + 300
+        for env_name in ["", *envs]:
+            env = dict(base_env)
+            if env_name:
+                env["MISE_ENV"] = env_name
+            label = f"MISE_ENV={env_name} " if env_name else ""
+            try:
+                proc = subprocess.run(
+                    [mise_bin, "lock", "--global"],
+                    cwd=scratch,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=max(1.0, deadline - time.monotonic()),
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+                return [
+                    f"mise-lock-fresh: cannot run `{label}mise lock --global`: {exc}"
+                ]
+            if proc.returncode != 0:
+                tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
+                return [
+                    f"mise-lock-fresh: `{label}mise lock --global` exited {proc.returncode}:\n{tail}"
+                ]
         try:
-            proc = subprocess.run(
-                [mise_bin, "lock", "--global"],
-                cwd=scratch,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-            return [f"mise-lock-fresh: cannot run `mise lock --global`: {exc}"]
-        if proc.returncode != 0:
-            tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
-            return [
-                f"mise-lock-fresh: `mise lock --global` exited {proc.returncode}:\n{tail}"
-            ]
-        try:
-            fresh_bytes = (scratch / "mise.lock").read_bytes()
+            fresh = _read_mise_locks(scratch)
         except OSError:
-            return ["mise-lock-fresh: mise lock wrote no mise.lock"]
-    if fresh_bytes == committed_bytes:
-        return []
-    diff = list(
-        difflib.unified_diff(
-            committed_bytes.decode("utf-8", "replace").splitlines(),
-            fresh_bytes.decode("utf-8", "replace").splitlines(),
-            "committed mise.lock",
-            "fresh mise lock",
-            lineterm="",
-            n=1,
+            return ["mise-lock-fresh: cannot read the relocked scratch config"]
+    if "mise.lock" not in fresh:
+        return ["mise-lock-fresh: mise lock wrote no mise.lock"]
+    errors: list[str] = []
+    for name in sorted(fresh):
+        env_hint = "" if name == "mise.lock" else name[len("mise.") : -len(".lock")]
+        env_prefix = f"MISE_ENV={env_hint} " if env_hint else ""
+        if name not in committed:
+            errors.append(
+                f"mise-lock-fresh: `{env_prefix}mise lock --global` writes {name}, which is not committed; "
+                "relock with the isolated per-env loop and commit it"
+            )
+            continue
+        if fresh[name] == committed[name]:
+            continue
+        diff = list(
+            difflib.unified_diff(
+                committed[name].decode("utf-8", "replace").splitlines(),
+                fresh[name].decode("utf-8", "replace").splitlines(),
+                f"committed {name}",
+                f"fresh {name}",
+                lineterm="",
+                n=1,
+            )
         )
-    )
-    shown = "\n".join(diff[:40]) or (
-        "Lock bytes differ despite identical displayed lines. Check line endings and the final newline."
-    )
-    more = f"\n... {len(diff) - 40} more diff lines" if len(diff) > 40 else ""
-    return [
-        "mise-lock-fresh: committed mise.lock differs from an isolated `mise lock --global` "
-        "(mise would rewrite it on the next install/sync); regenerate it with "
-        "`MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise -C unix/home/.config/mise lock --global`:\n"
-        f"{shown}{more}"
-    ]
+        shown = "\n".join(diff[:40]) or (
+            "Lock bytes differ despite identical displayed lines. Check line endings and the final newline."
+        )
+        more = f"\n... {len(diff) - 40} more diff lines" if len(diff) > 40 else ""
+        errors.append(
+            f"mise-lock-fresh: committed {name} differs from an isolated `{env_prefix}mise lock --global` "
+            "(mise would rewrite it on the next install/sync); regenerate it with "
+            f"`{env_prefix}mise lock --global` run in an isolated HOME whose .config/mise is this directory:\n"
+            f"{shown}{more}"
+        )
+    return errors
 
 
 def _is_dotfiles_v2_mise_cutover(
@@ -4377,7 +4440,7 @@ LEAK_GATE_ARGV = [
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
-GATE_INERT_BASELINE_HK = "2.14.0"
+GATE_INERT_BASELINE_HK = "2.15.0"
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -4408,7 +4471,20 @@ GATE_BASELINE_STEP_PKL: dict[str, str] = {
 """,
     "private-paths-outgoing": """
         exclusive = true
-        check = "mise run privacy:scan --outgoing"
+        stdin = "{{hook_stdin}}"
+        check = new CommandSpec {
+          command = new Command {
+            argv = List(
+              "mise",
+              "run",
+              "privacy:scan",
+              "--outgoing",
+              "--hook-args",
+              "{{hook_args}}",
+            )
+          }
+          effect = "read"
+        }
 """,
 }
 
@@ -4447,8 +4523,21 @@ GATE_INERT_BASELINE: dict[str, dict[str, Any]] = {
     "private-paths-outgoing": {
         **_GATE_COMMON,
         "exclusive": True,
+        "stdin": "{{hook_stdin}}",
         "requires_ref_range": False,
-        "check": "mise run privacy:scan --outgoing",
+        "check": {
+            "command": {
+                "argv": [
+                    "mise",
+                    "run",
+                    "privacy:scan",
+                    "--outgoing",
+                    "--hook-args",
+                    "{{hook_args}}",
+                ]
+            },
+            "effect": "read",
+        },
     },
 }
 
@@ -5361,6 +5450,144 @@ def _mcp_live_fix(harness: str, kind: str, name: str, label: str) -> str:
     return f"${{EDITOR:-vi}} {label}"
 
 
+_CLAUDE_PUSH_DENIES = ("Bash(* push *)", "Bash(* push)")
+# Command lines a direct push can take; an allow rule matching any of them re-opens pushing.
+_CLAUDE_PUSH_SAMPLES = (
+    "git push",
+    "git push origin main",
+    "git push -u origin main",
+    "git push --dry-run",
+    "git -C x push origin y",
+    "command git push",
+)
+
+
+def _bash_rule_matches(rule: str, command: str) -> bool:
+    """True when a Claude `Bash` permission rule (bare, `*` or `:*` form) matches a command line."""
+    if rule == "Bash":
+        return True
+    if not (rule.startswith("Bash(") and rule.endswith(")")):
+        return False
+    body = rule[5:-1]
+    tail = ""
+    if body.endswith(":*") or (body.endswith(" *") and "*" not in body[:-2]):
+        body, tail = body[:-2], "( .*)?"
+    pattern = re.escape(body).replace(r"\*", ".*") + tail
+    return re.fullmatch(pattern, command) is not None
+
+
+def _bash_rule_names_git_push(rule: str) -> bool:
+    """True when a Bash rule's literal text names a `git ... push` call (any flags, remote or branch)."""
+    if not (rule.startswith("Bash(") and rule.endswith(")")):
+        return False
+    try:
+        arguments = iter(shlex.split(rule[5:-1].removesuffix(":*")))
+    except ValueError:
+        return False
+    command = next(arguments, "")
+    while command in {"command", "env", "exec", "nice"}:
+        wrapper = command
+        command = next(arguments, "")
+        if wrapper == "nice" and command == "-n":
+            next(arguments, None)
+            command = next(arguments, "")
+        if wrapper == "env":
+            while command in {"-u", "--unset", "-i", "--ignore-environment"} or (
+                command.startswith("-u") or command.startswith("--unset=")
+            ):
+                if command in {"-u", "--unset"}:
+                    next(arguments, None)
+                command = next(arguments, "")
+        if command == "--":
+            command = next(arguments, "")
+        if wrapper == "env":
+            while re.match(r"^[A-Za-z_]\w*=", command):
+                command = next(arguments, "")
+    if not _bash_rule_matches(f"Bash({command})", "git"):
+        return False
+    for token in arguments:
+        if command == "*" and token == "git":
+            # The leading wildcard can supply a command wrapper.
+            command = token
+            continue
+        if token in {
+            "-C",
+            "-c",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--config-env",
+            "--super-prefix",
+            "--attr-source",
+            "--shallow-file",
+        }:
+            next(arguments, None)
+        elif token == "--exec-path":
+            # Without an attached value Git prints the executable path and exits.
+            return False
+        elif not token.startswith("-"):
+            return _bash_rule_matches(f"Bash({token})", "push")
+    return False
+
+
+def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
+    """Validate Claude permission rules in one managed fragment without echoing rule text.
+
+    Flags a malformed declaration, a Bash rule that mixes a mid-pattern `*` with the trailing `:*`
+    prefix form (matched literally, so a deny like `Bash(* push * :*)` blocked nothing, #442), and a
+    Bash allow rule that matches a direct `git push` (pushes go only through pr:ship).
+    """
+    permissions = data.get("permissions")
+    if permissions is None:
+        return []
+    fix = f"fix with `${{EDITOR:-vi}} {label}`"
+    if not isinstance(permissions, dict):
+        return [f"mcp-policy: {label}: permissions is not an object; {fix}"]
+    errors: list[str] = []
+    for kind in ("allow", "deny", "ask"):
+        rules = permissions.get(kind)
+        if rules is None:
+            continue
+        if not isinstance(rules, list):
+            errors.append(
+                f"mcp-policy: {label}: permissions.{kind} is not a list; {fix}"
+            )
+            continue
+        for index, rule in enumerate(rules):
+            where = f"permissions.{kind}[{index}]"
+            if not isinstance(rule, str):
+                errors.append(f"mcp-policy: {label}: {where} is not a string; {fix}")
+                continue
+            if rule.startswith("Bash(") and rule.endswith(":*)") and "*" in rule[:-3]:
+                errors.append(
+                    f"mcp-policy: {label}: {where} mixes `*` with the trailing `:*` prefix "
+                    "syntax and is matched literally; use `*` alone (e.g. `Bash(* push *)`); "
+                    f"{fix}"
+                )
+            if kind == "allow" and (
+                _bash_rule_names_git_push(rule)
+                or any(_bash_rule_matches(rule, c) for c in _CLAUDE_PUSH_SAMPLES)
+            ):
+                errors.append(
+                    f"mcp-policy: {label}: {where} allows a direct git push; pushes go only "
+                    f"through pr:ship; {fix}"
+                )
+    return errors
+
+
+def _claude_push_policy_errors(label: str, data: dict) -> list[str]:
+    """The canonical settings fragment denies direct pushes with and without arguments."""
+    permissions = data.get("permissions")
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
+    deny = deny if isinstance(deny, list) else []
+    return [
+        f"mcp-policy: {label}: permissions.deny is missing {rule!r}; "
+        f"fix with `${{EDITOR:-vi}} {label}`"
+        for rule in _CLAUDE_PUSH_DENIES
+        if rule not in deny
+    ]
+
+
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     """Compare enabled MCP and plugin names against the repository policy."""
     try:
@@ -5418,6 +5645,8 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"mcp-policy: cannot read declarations in {label}; fix with `${{EDITOR:-vi}} {label}`"
             )
             return
+        if harness == "claude" and not live and not manifest:
+            errors.extend(_claude_permission_rule_errors(label, data))
         if (
             harness == "opencode"
             and not manifest
@@ -5432,6 +5661,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"fix with `${{EDITOR:-vi}} {label}`"
             )
         if path == permissions:
+            errors.extend(_claude_push_policy_errors(label, data))
             deny_entries = data.get("deniedMcpServers", [])
             denied = (
                 {
@@ -5669,6 +5899,426 @@ def check_reviewer_plugins_auth(repo_root: Path) -> tuple[list[str], str]:
             "reviewer-plugins-auth: owner action: in Claude Code run /mcp -> <server> -> Authenticate"
         )
     return warnings, "every declared Claude plugin MCP is Connected"
+
+
+_PLUGIN_ALLOWLIST_PATH = "unix/home/.config/mise/assets/plugin-load-allowlist.json"
+_PLUGIN_ALLOWLIST_SCHEMA = "schemas/plugin-load-allowlist.schema.json"
+_PLUGIN_HARNESSES = frozenset({"claude", "codex", "agy"})
+# Keys a harness plugin listing may use to report a load problem. Claude reports `notes` and
+# `noteDetails`; codex and agy listings expose none today, so the scan is a forward guard.
+_PLUGIN_PROBLEM_KEYS = ("errors", "error", "warnings", "warning", "loadErrors", "notes")
+# Typed diagnostics (type, component) that mirror the text keys above.
+_PLUGIN_TYPED_KEYS = ("errorDetails",)
+
+
+def check_plugin_load_allowlist(
+    repo_root: Path,
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Static guard: the allowlist matches its schema and names only declared Claude plugins."""
+    path = repo_root / _PLUGIN_ALLOWLIST_PATH
+    label = "plugin-load-health"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"{label}: cannot read {_PLUGIN_ALLOWLIST_PATH}: {exc}"], []
+    errors: list[str] = []
+    if not isinstance(data, dict) or set(data) != {"$schema", "entries"}:
+        return [f"{label}: allowlist needs exactly $schema and entries"], []
+    if not isinstance(data["$schema"], str) or not data["$schema"]:
+        errors.append(f"{label}: allowlist $schema must be a non-empty string")
+    raw = data["entries"]
+    if not isinstance(raw, list):
+        return [*errors, f"{label}: allowlist entries must be a list"], []
+    declared: dict[str, set[str]] = {}
+    try:
+        manifest = json.loads(
+            (
+                repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+            ).read_text(encoding="utf-8")
+        )
+        for harness in _PLUGIN_HARNESSES:
+            plugins = manifest.get(harness, {}).get("plugins", [])
+            declared[harness] = set(plugins)
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        errors.append(f"{label}: cannot read reviewer-plugins.json: {exc}")
+    entries: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    try:
+        schema = json.loads(
+            (repo_root / _PLUGIN_ALLOWLIST_SCHEMA).read_text(encoding="utf-8")
+        )
+        entry_schema = schema["$defs"]["PluginLoadAllowlistEntry"]
+        props: dict[str, dict[str, Any]] = entry_schema["properties"]
+        harness_enum = schema["$defs"]["PluginLoadHarness"]["enum"]
+        fields = set(entry_schema["required"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [*errors, f"{label}: cannot read {_PLUGIN_ALLOWLIST_SCHEMA}: {exc}"], []
+    for index, entry in enumerate(raw):
+        where = f"{label}: allowlist entry {index}"
+        if not isinstance(entry, dict) or set(entry) != fields:
+            errors.append(f"{where} needs exactly {', '.join(sorted(fields))}")
+            continue
+        if not all(isinstance(entry[k], str) for k in fields):
+            errors.append(f"{where} fields must all be strings")
+            continue
+        if entry["harness"] not in harness_enum:
+            errors.append(f"{where} harness must be one of {', '.join(harness_enum)}")
+        for name, rule in props.items():
+            if name == "harness":
+                continue
+            value = entry[name]
+            if len(value.strip()) < rule.get("minLength", 0):
+                errors.append(
+                    f"{where} {name} needs at least {rule['minLength']} characters"
+                )
+            pattern = rule.get("pattern")
+            if pattern and not re.search(pattern, value):
+                errors.append(f"{where} {name} must match {pattern} (value not echoed)")
+        if entry["type"] == "unknown" or entry["component"] in {"-", "?"}:
+            errors.append(
+                f"{where} must name a typed note; untyped diagnostics cannot be excused"
+            )
+        # Claude and Codex ids are name@marketplace; agy lists a bare plugin name.
+        if entry["harness"] in {"claude", "codex"} and "@" not in entry["plugin"]:
+            errors.append(
+                f"{where} plugin must be name@marketplace for {entry['harness']}"
+            )
+        key = (entry["harness"], entry["plugin"], entry["type"], entry["component"])
+        if key in seen:
+            errors.append(f"{where} duplicates an earlier entry")
+        seen.add(key)
+        if declared and entry["plugin"] not in declared.get(entry["harness"], set()):
+            errors.append(
+                f"{where}: plugin (value not echoed) is not declared for {entry['harness']} in "
+                "reviewer-plugins.json; remove the stale allowlist entry"
+            )
+        entries.append(entry)
+    return errors, entries
+
+
+def _redact_url_credentials(text: str) -> str:
+    """Mask URL userinfo and query strings (both can carry credentials)."""
+    text = re.sub(r"(://)[^/\s@]+@", r"\1***@", text)
+    return re.sub(r"\?[^\s\"'\]]*", "?***", text)
+
+
+def _plugin_json(
+    argv: list[str], runner: Callable[..., Any]
+) -> tuple[Any, str | None, str | None]:
+    """Run one harness listing; returns (parsed JSON, None) or (None, failure text)."""
+    try:
+        proc = runner(argv, capture_output=True, text=True, timeout=30, check=False)
+    except subprocess.TimeoutExpired:
+        return None, f"`{' '.join(argv)}` timed out (unverified)", None
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        return None, f"`{' '.join(argv)}` could not run: {exc}", None
+    if proc.returncode != 0:
+        tail = _redact_url_credentials((proc.stderr or proc.stdout or "").strip())[
+            -200:
+        ]
+        return None, f"`{' '.join(argv)}` exited {proc.returncode}: {tail}", None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError as exc:
+        return None, f"`{' '.join(argv)}` printed invalid JSON: {exc}", None
+    caveat = None
+    if "failed to list" in (proc.stderr or "").lower():
+        # The local inventory parsed fine; only the remote catalog is unverified.
+        tail = _redact_url_credentials(proc.stderr.strip())[-200:]
+        caveat = f"`{' '.join(argv)}` remote catalog unverified: {tail}"
+    return data, None, caveat
+
+
+# Known Claude `/plugins` wordings per note type. A text note is a verified rendering of a typed
+# detail only when it equals one of these (whitespace and case normalized); any other text stays
+# its own, non-allowlistable finding.
+_PLUGIN_NOTE_RENDERINGS = {
+    "folder-shadowed-by-manifest": (
+        'Default {component}/ folder is ignored because the manifest sets "{component}"'
+    ),
+}
+
+
+def _compile_note_renderings() -> dict[str, re.Pattern[str]]:
+    out: dict[str, re.Pattern[str]] = {}
+    for kind, template in _PLUGIN_NOTE_RENDERINGS.items():
+        pattern = re.escape(" ".join(template.split()).casefold())
+        placeholder = re.escape("{component}")
+        pattern = pattern.replace(placeholder, r"(?P<c>[a-z0-9_.-]+)", 1)
+        pattern = pattern.replace(placeholder, r"(?P=c)")
+        out[kind] = re.compile(pattern)
+    return out
+
+
+_PLUGIN_NOTE_PATTERNS = _compile_note_renderings()
+
+
+def _parse_known_note(text: Any) -> tuple[str, str] | None:
+    """(type, component) when `text` is exactly a known Claude rendering, else None."""
+    if not isinstance(text, str):
+        return None
+    normalized = " ".join(text.split()).casefold()
+    for kind, pattern in _PLUGIN_NOTE_PATTERNS.items():
+        match = pattern.fullmatch(normalized)
+        if match:
+            return kind, match.group("c")
+    return None
+
+
+def _plugin_show(value: Any, limit: int = 120) -> str:
+    """Harness-supplied text, made safe to print: credentials redacted, then truncated."""
+    return _redact_url_credentials(str(value))[:limit]
+
+
+def _plugin_findings(
+    harness: str, data: Any
+) -> tuple[set[str], list[dict[str, str]], str | None]:
+    """Installed plugin ids, one finding per load note or error, and a shape failure if any.
+
+    A zero-exit listing that is not a list (or an object with an `installed` list), or a row
+    without a usable id, is a shape failure, never an empty inventory: a clean verdict must
+    come from a recognised payload.
+    """
+    findings: list[dict[str, str]] = []
+    if isinstance(data, dict):
+        # Listing-level diagnostics have no plugin row to attribute to; never drop them.
+        for key in _PLUGIN_PROBLEM_KEYS:
+            if data.get(key):
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": "(listing)",
+                        "type": "unknown",
+                        "component": "-",
+                        "text": _plugin_show(f"{key}: {json.dumps(data[key])}", 200),
+                    }
+                )
+        for key in ("noteDetails", *_PLUGIN_TYPED_KEYS):
+            if data.get(key):
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": "(listing)",
+                        "type": "unknown",
+                        "component": "-",
+                        "text": f"{key}: listing-level diagnostics present",
+                    }
+                )
+        data = data.get("installed")
+    if not isinstance(data, list):
+        return set(), [], f"unrecognised {harness} plugin listing shape"
+    installed: set[str] = set()
+    for item in data:
+        raw_id = (
+            item.get("id") or item.get("pluginId") or item.get("name")
+            if isinstance(item, dict)
+            else None
+        )
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            return (
+                set(),
+                [],
+                f"unrecognised {harness} plugin listing entry: ({type(item).__name__}, payload not echoed)",
+            )
+        name = raw_id
+        installed.add(name)
+        typed_count = {"noteDetails": 0, "errorDetails": 0}
+        typed_by_key: dict[str, list[dict[str, Any]]] = {}
+        for key in ("noteDetails", *_PLUGIN_TYPED_KEYS):
+            details = item.get(key)
+            typed = (
+                [d for d in details if isinstance(d, dict)]
+                if isinstance(details, list)
+                else []
+            )
+            typed_count[key] = len(typed)
+            typed_by_key[key] = typed
+            malformed = details not in (None, []) and (
+                not isinstance(details, list) or len(typed) != len(details)
+            )
+            if malformed:
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": name,
+                        "type": "unknown",
+                        "component": "-",
+                        "text": f"{key}: unrecognised shape ({type(details).__name__}, payload not echoed)",
+                    }
+                )
+            for detail in typed:
+                kind = str(detail.get("type") or "unknown")
+                component = str(detail.get("component") or "(none)")
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": name,
+                        "type": kind,
+                        "component": component,
+                        "text": _plugin_show(f"{component}: {kind}"),
+                    }
+                )
+        # A text note is deduped against a typed detail only when it is a verified rendering of
+        # it; a verified rendering with no typed twin becomes the same typed finding, so one
+        # allowlist entry covers both forms. Every other text stays an untyped finding.
+        for key in _PLUGIN_PROBLEM_KEYS:
+            value = item.get(key)
+            if key == "notes" and isinstance(value, list):
+                pending = [
+                    (
+                        str(d.get("type") or "unknown"),
+                        str(d.get("component") or "(none)").casefold(),
+                    )
+                    for d in typed_by_key.get("noteDetails", [])
+                ]
+                leftover = []
+                for text in value:
+                    parsed = _parse_known_note(text)
+                    if parsed and parsed in pending:
+                        pending.remove(parsed)
+                    elif parsed:
+                        findings.append(
+                            {
+                                "harness": harness,
+                                "plugin": name,
+                                "type": parsed[0],
+                                "component": parsed[1],
+                                "text": _plugin_show(f"{parsed[1]}: {parsed[0]}"),
+                            }
+                        )
+                    else:
+                        leftover.append(text)
+                value = leftover
+            if value:
+                findings.append(
+                    {
+                        "harness": harness,
+                        "plugin": name,
+                        "type": "unknown",
+                        "component": "-",
+                        "text": _plugin_show(f"{key}: {json.dumps(value)}", 200),
+                    }
+                )
+    return installed, findings, None
+
+
+def _plugin_harness_bin(repo_root: Path) -> Callable[[str], str | None]:
+    """Resolve a harness CLI the way reviewer-plugins does: native Claude first, dead shims out."""
+    try:
+        lib = _load_reviewer_plugins_lib(repo_root)
+        resolver = lib._bin
+        home = Path.home()
+        return lambda name: resolver(name, home)
+    except ImportError, AttributeError, OSError, SyntaxError:
+        return shutil.which
+
+
+def check_plugin_load_health(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Live: fail on any harness plugin load note or error not covered by the allowlist.
+
+    Returns (errors, warnings, ok message). Allowlisted notes are warnings; allowlist entries
+    whose note vanished are reported stale (an error when the plugin is still installed, since
+    the exception no longer applies; a warning when the plugin is not installed on this host).
+    """
+    errors, allowed = check_plugin_load_allowlist(repo_root)
+    if errors:
+        # An invalid allowlist never excuses anything and its values are never printed.
+        allowed = []
+    if _live_host_skipped():
+        return errors, [], _skip_reason("live plugin load state not probed")
+    probes = {
+        "claude": ["claude", "plugin", "list", "--json"],
+        "codex": ["codex", "plugin", "list", "--json"],
+        "agy": ["agy", "plugin", "list", "--json"],
+    }
+    resolve = which or _plugin_harness_bin(repo_root)
+    warnings: list[str] = []
+    seen_keys: set[tuple[str, str, str, str]] = set()
+    installed_by: dict[str, set[str]] = {}
+    probed: list[str] = []
+    skipped: list[str] = []
+    for harness, argv in probes.items():
+        binary = resolve(argv[0])
+        if not binary:
+            skipped.append(harness)
+            continue
+        data, failure, caveat = _plugin_json([binary, *argv[1:]], runner)
+        if caveat:
+            warnings.append(f"plugin-load-health: WARN {harness}: {caveat}")
+        if failure:
+            # Only Claude exposes load notes; a slow codex/agy catalog refresh must not
+            # block commits, so its timeout is a visible WARN rather than a failure.
+            if harness != "claude" and failure.endswith("timed out (unverified)"):
+                warnings.append(f"plugin-load-health: WARN {harness}: {failure}")
+            else:
+                errors.append(f"plugin-load-health: {harness}: {failure}")
+            continue
+        installed, findings, shape = _plugin_findings(harness, data)
+        if shape:
+            errors.append(f"plugin-load-health: {harness}: {shape}")
+            continue
+        probed.append(harness)
+        installed_by[harness] = installed
+        for finding in findings:
+            key = (harness, finding["plugin"], finding["type"], finding["component"])
+            entry = next(
+                (
+                    e
+                    for e in allowed
+                    if (e["harness"], e["plugin"], e["type"], e["component"]) == key
+                ),
+                None,
+            )
+            if entry:
+                seen_keys.add(key)
+                warnings.append(
+                    f"plugin-load-health: WARN {harness} {_plugin_show(finding['plugin'])} "
+                    f"{_plugin_show(finding['text'], 200)} (allowlisted: {entry['upstream']})"
+                )
+            else:
+                errors.append(
+                    f"plugin-load-health: {harness} plugin {_plugin_show(finding['plugin'])} "
+                    f"reports {_plugin_show(finding['text'], 200)}. Fix the plugin, or record "
+                    f"an upstream-backed entry "
+                    f"in {_PLUGIN_ALLOWLIST_PATH}"
+                )
+    for entry in allowed:
+        key = (entry["harness"], entry["plugin"], entry["type"], entry["component"])
+        if key in seen_keys or entry["harness"] not in probed:
+            continue
+        # A shared allowlist outlives staggered upgrades, so staleness warns and never blocks.
+        reason = (
+            "the note no longer appears; remove the entry once every host has upgraded"
+            if entry["plugin"] in installed_by.get(entry["harness"], set())
+            else "plugin is not installed on this host"
+        )
+        warnings.append(
+            f"plugin-load-health: WARN stale allowlist entry {key}: {reason}"
+        )
+    if not probed:
+        return (
+            errors,
+            warnings,
+            "SKIP: no plugin harness CLI (claude, codex, agy) on PATH",
+        )
+    if "claude" in skipped:
+        warnings.append(
+            "plugin-load-health: WARN claude not on PATH; the harness with load-note data was not probed"
+        )
+    note = f"; skipped (not on PATH): {', '.join(skipped)}" if skipped else ""
+    if "claude" in probed:
+        # `claude plugin list --json` omits orphaned-marketplace diagnostics; say so explicitly.
+        note += "; claude diagnostics without a listing row (orphaned marketplaces) are not covered"
+    return (
+        errors,
+        warnings,
+        f"no unallowlisted plugin load notes in {', '.join(probed)}{note}",
+    )
 
 
 # A pin in the main checkout has no legitimate long life: every plan lives in a `worktree:new`
@@ -6475,23 +7125,13 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             else:
                 apt_cfg = bootstrap.get("apt")
                 sources = apt_cfg.get("sources") if isinstance(apt_cfg, dict) else None
-                llvm_src = sources.get("llvm") if isinstance(sources, dict) else None
-                if not isinstance(llvm_src, dict):
+                if isinstance(sources, dict) and (
+                    "llvm" in sources or "apt.llvm.org" in str(sources)
+                ):
                     errors.append(
-                        "cpp26-core: config.container-cpp.toml missing [bootstrap.apt.sources.llvm]"
+                        "cpp26-core: config.container-cpp.toml must not add an apt.llvm.org source "
+                        "(LLVM 23 comes from the Dockerfile llvm-tarball stage)"
                     )
-                else:
-                    if (
-                        llvm_src.get("fingerprint")
-                        != "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
-                    ):
-                        errors.append(
-                            "cpp26-core: config.container-cpp.toml LLVM fingerprint mismatch"
-                        )
-                    if "apt.llvm.org/" not in str(llvm_src.get("uris", "")):
-                        errors.append(
-                            "cpp26-core: config.container-cpp.toml LLVM source uris must target apt.llvm.org"
-                        )
                 pkgs = bootstrap.get("packages")
                 if not isinstance(pkgs, dict):
                     errors.append(
@@ -6538,26 +7178,19 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                             errors.append(
                                 f"cpp26-core: config.container-cpp.toml missing Ubuntu package {key!r}"
                             )
-                    required_llvm = (
-                        "bolt-23",
-                        "clang-23",
-                        "clang-format-23",
-                        "clang-tidy-23",
-                        "clang-tools-23",
-                        "libc++-23-dev",
-                        "libc++abi-23-dev",
-                        "libclang-rt-23-dev",
-                        "libfuzzer-23-dev",
-                        "libomp-23-dev",
-                        "lld-23",
-                        "lldb-23",
-                        "llvm-23",
-                        "llvm-23-tools",
-                        "python3-lldb-23",
-                    )
-                    for pkg in required_llvm:
-                        key = f"apt:{pkg}"
-                        ver = pkgs.get(key)
+                    for key in pkgs:
+                        if re.search(r"-23(-|$|:)", key) or re.match(
+                            r"apt:(clang|lld|lldb|llvm|libclang|libomp|bolt|libc\+\+|python3-lldb|libllvm|libfuzzer)",
+                            key,
+                        ):
+                            errors.append(
+                                f"cpp26-core: config.container-cpp.toml must not install apt LLVM package {key!r} "
+                                "(the llvm-tarball stage owns the toolchain)"
+                            )
+                    for key, raw in pkgs.items():
+                        # A pin is an exact string or an inline table whose
+                        # `version` is an exact string (`os` is arch metadata).
+                        ver = raw.get("version") if isinstance(raw, dict) else raw
                         if (
                             not isinstance(ver, str)
                             or ver != ver.strip()
@@ -6578,7 +7211,6 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "/etc/apt/apt.conf.d/39-apt-cache-proxy",
             "/etc/apt/apt.conf.d/40-apt-cache-routes",
             'Acquire::https::Proxy "DIRECT";',
-            "http://HTTPS///apt.llvm.org/",
             'Acquire::Snapshots::URI::Origin::Ubuntu "http://HTTPS///snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";',
             "Acquire::Snapshots::URI::Host::security.ubuntu.com",
         ):
@@ -6586,7 +7218,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                 errors.append(
                     f"cpp26-core: config.ubuntu-cache.toml missing {needle!r}"
                 )
-        for banned in ('Acquire::By-Hash "no"', 'APT::Snapshot "'):
+        for banned in ('Acquire::By-Hash "no"', 'APT::Snapshot "', "apt.llvm.org"):
             if banned in cache_txt:
                 errors.append(
                     f"cpp26-core: config.ubuntu-cache.toml must not set {banned!r}"
@@ -6613,15 +7245,35 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             errors.append(
                 "cpp26-core: Dockerfile org.opencontainers.image.base.digest label missing or mismatches final FROM digest"
             )
+        for arch_var in ("LLVM_SHA256_AMD64", "LLVM_SHA256_ARM64"):
+            if not re.search(rf"^ARG {arch_var}=[a-f0-9]{{64}}$", df_txt, re.MULTILINE):
+                errors.append(
+                    f"cpp26-core: Dockerfile {arch_var} must be a 64-hex sha256"
+                )
+        if not re.search(r"^ARG LLVM_SRC_SHA256=[a-f0-9]{64}$", df_txt, re.MULTILINE):
+            errors.append(
+                "cpp26-core: Dockerfile LLVM_SRC_SHA256 must be a 64-hex sha256"
+            )
         for needle in (
-            "AS clangd-extract",
-            "CLANGD_SHA256_AMD64=",
-            "CLANGD_SHA256_ARM64=",
+            "AS offload-runtimes",
+            "FROM llvm-tarball AS offload-runtimes",
+            "offload-runtimes: pc-cuda is amd64-only",
+            "COPY --from=offload-runtimes --chown=0:0 /offload-out/ /",
+            '-DLIBOMPTARGET_PLUGINS_TO_BUILD="host;cuda"',
+            "-DLLVM_DEFAULT_TARGET_TRIPLE=nvptx64-nvidia-cuda",
+            "unresolved shared libraries in the offload runtimes:",
+            "AS llvm-tarball",
+            "LLVM_SHA256_AMD64=",
+            "LLVM_SHA256_ARM64=",
+            "sha256sum -c -",
             ".tar.zst",
+            "COPY --from=llvm-tarball /out/ /",
+            "/out/etc/ld.so.conf.d/llvm-23.conf",
+            "RUN ldconfig",
+            "unresolved shared libraries in the LLVM tarball:",
             "/etc/apt/sources.list.d/mise-*.sources",
             "setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf",
-            "sed -i 's|http://HTTPS///|https://|g' /etc/apt/sources.list.d/mise-llvm.sources",
-            "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
+            "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
             "/usr/lib/llvm-23/bin",
             "find /tmp/phase1b/locks -type f -exec chmod 0644",
             "COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf",
@@ -6629,14 +7281,44 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             if needle not in df_txt:
                 errors.append(f"cpp26-core: Dockerfile missing {needle!r}")
 
+    # Moby seccomp/v0.3.0 plus only personality(ADDR_NO_RANDOMIZE). Hash
+    # canonical JSON so whitespace changes do not invalidate the audit.
+    profile_path = repo_root / "docker/ubuntu/seccomp.json"
+    try:
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        canonical = json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()
+        if hashlib.sha256(canonical).hexdigest() != (
+            "e02f94bb4ad9b16ec9ae1420778ffa22f69627fdb13a16b7da40780a1e490c73"
+        ):
+            errors.append(
+                "cpp26-core: review changes to the pinned debugger seccomp profile"
+            )
+    except (OSError, ValueError) as exc:
+        errors.append(f"cpp26-core: cannot read debugger seccomp profile: {exc}")
+
     if not container_up_path.is_file():
         errors.append("cpp26-core: missing tasks/container/up")
     else:
         up_txt = container_up_path.read_text(encoding="utf-8")
         if "--privileged" in up_txt:
             errors.append("cpp26-core: tasks/container/up must never use --privileged")
+        if "seccomp=unconfined" in up_txt:
+            errors.append(
+                "cpp26-core: container:up must use the pinned seccomp profile"
+            )
+        for function in ("preflight_image", "up_pc", "up_mac"):
+            body = re.search(
+                rf"^{function}\(\) \{{\n(.*?)^\}}", up_txt, re.MULTILINE | re.DOTALL
+            )
+            if (
+                body is None
+                or '--security-opt "seccomp=${seccomp_profile}"' not in body[1]
+            ):
+                errors.append(
+                    f"cpp26-core: {function} must use the debugger seccomp profile"
+                )
         for needle in (
-            "--security-opt seccomp=unconfined",
+            'seccomp_profile="${root}/docker/ubuntu/seccomp.json"',
             "--cap-add SYS_PTRACE",
             "--cap-add PERFMON",
             "-e container=docker",
@@ -6664,6 +7346,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("packslip-mise-pin")
     sub.add_parser("mise-lock-integrity")
     sub.add_parser("mise-lock-fresh")
+    sub.add_parser("mise-lock-envs")
     p_host = sub.add_parser("host-option-a")
     p_host.add_argument("--strict-host", action="store_true")
     sub.add_parser("mise-doctor-clean")
@@ -6725,6 +7408,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("skills-6harness-parity")
     sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
+    sub.add_parser("plugin-load-health")
 
     args = parser.parse_args(argv)
     repo_root = Path.cwd().resolve()
@@ -6741,11 +7425,21 @@ def main(argv: list[str] | None = None) -> int:
             check_mise_lock_integrity(repo_root),
             "mise.lock and locks/ match config.toml across all platforms",
         )
+    if args.cmd == "mise-lock-envs":
+        sys.stdout.write(
+            "".join(
+                f"{env}\n"
+                for env in mise_lock_envs(
+                    repo_root / "unix" / "home" / ".config" / "mise"
+                )
+            )
+        )
+        return 0
     if args.cmd == "mise-lock-fresh":
         return _report(
             "mise-lock-fresh",
             check_mise_lock_fresh(repo_root),
-            "isolated `mise lock --global` leaves mise.lock unchanged",
+            "isolated `mise lock --global` per env leaves mise.lock and every mise.<env>.lock unchanged",
         )
     if args.cmd == "host-option-a":
         errs, msg = check_host_option_a(repo_root, strict_host=args.strict_host)
@@ -6893,6 +7587,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agy-rc-health":
         errs, msg = check_agy_rc_health(repo_root, strict_host=args.strict_host)
         return _report("agy-rc-health", errs, msg)
+    if args.cmd == "plugin-load-health":
+        errs, warns, msg = check_plugin_load_health(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("plugin-load-health", errs, msg)
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)

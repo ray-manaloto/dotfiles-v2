@@ -132,7 +132,9 @@ ambiguous and has produced live settings without owner approval.
      the proof.
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
-   find or open the PR → wait → bot sweep → verdict.
+   find or open the PR → wait → bot sweep → verdict. Managed Claude settings deny every direct push (`Bash(* push *)`
+   and `Bash(* push)`), matched on the Bash command text: keep the standalone word `push` out of the `pr:ship --title`
+   argument (put detail in the body file), or the deny blocks the `pr:ship` call itself.
    **Receipt gates** (run by `tasks/pr/ship` through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`; `--skip-local-gates` does not skip them; they only judge a `wt/*` branch that already has a receipt, otherwise the pre-push `review-receipts` step refuses as before):
    - *Stale receipt after a merge*: when HEAD has no Stage 1 (or no Stage 2) receipt but an ancestor does, which is normal right after `git merge origin/main`, `pr:ship` refuses up front. When every commit after the receipt's head is a clean merge of `origin/main` (no merge-only conflict resolution), it prints the exact commands: bump the report's `head` (`perl -pi -e 's/<old>/<new>/g' <report>`), `--record --review-report <path> --summary '<recorded summary>'`, and `--verify --run '<recorded run>' [--red-run ...] --proof ...`, reusing what the receipt stored. When this branch has any non-merge commit (or a merge with its own changes) after the receipt's head, it prints no bump command and says a fresh review round is required, because a bumped `head` would attach the old verdict to unreviewed code. A docs-only branch the pre-push step passes is not refused.
    - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
@@ -160,9 +162,10 @@ ambiguous and has produced live settings without owner approval.
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
    `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
+   Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha), records each proposal and the review
-   (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded for the same plan path and sha256 is not recorded
-   twice), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
+   (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded that `pr:land` would accept (same `plan_id`, a finished outcome, timestamp at or after the PR's first commit) is not recorded
+   twice, and after recording it re-checks that predicate and stops before `pr:land` if it fails), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
    and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns each refusal into a warning and prints the rest.
    A re-run after a late failure skips the merge and the gates, and does not record the review twice.
 7. **Learn**: run the `post-task-learn` skill for the worktree and record its review
@@ -207,6 +210,9 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
+  Container sync also checks the live debugger seccomp profile and capabilities. Drift triggers one guarded
+  `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
+  for a container with active work before landing a policy change that requires recreation.
   Exit is fail-closed: a target that left no result counts as failed.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
@@ -232,6 +238,16 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main`, when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
   stays silent on a host that never ran `sync:all`.
+- **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every
+  5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
+  when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,
+  unless that sha is already the last all-target success, calls `sync:all --trigger` (coalesced, CI-gated). The
+  `sync-watch-fallback` cron (every 2 hours) also retriggers when the last success still differs from `main`, which retries a failed
+  run. `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
+  resources, so it cannot see a push to `main`; a GitHub webhook needs a public ingress and a secret (owner step, not done).
+  Subscribe without touching the producer: `tail -F ~/.local/state/dotfiles-v2/events/events.jsonl`, or drop an executable in
+  `~/.config/dotfiles-v2/hooks/dev.dotfiles-v2.main.changed.d/` (or `all.d/`); it gets the event JSON on stdin, a 30 s limit, and
+  a failing hook never blocks the sync (`tasks/py/event_source.py`; the harness release watcher reuses `emit()`).
 - **Known limits (follow-up):** remote target HEADs are not probed (the pinned leaf is trusted, `synced_sha` is run-level); a manual
   `sync:all` pins nothing and takes neither the runner lock nor a gate slot.
 
@@ -308,6 +324,10 @@ gate still runs after their launcher dies).
   A directly gated `pr:ship` holds the lane through local gates and the Git pre-push hook, then explicitly unlocks it on
   successful push. Other worktrees can use the lane during the remote CI wait. A ship nested inside another gate keeps
   the outer command's lane for its usual lifetime.
+- **Disk guard (exit 73):** a gate never starts while the data volume is at or above the fleet registry's `disk_fail_percent`
+  (95%), the threshold `fleet:status` and the `disk-pressure` doctor check use. Waiting frees nothing, so it refuses at once with the
+  free GiB and the `host:reclaim` remediation; a lead grant does not waive it. `--status` shows the disk use. `roll:start --apply`
+  refuses the same way before resuming any agent (2026-12-02 disk-full incident).
 - **Fail closed (exit 70):** an unreadable operating-system pressure signal, a missing or inaccessible lock dir, or any open/flock error
   other than "busy". A command that is not found exits 127 before taking a lane (a late exec failure: 127 not found, 126 not executable);
   a usage error exits 64 and a timeout 75.

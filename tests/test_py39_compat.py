@@ -52,8 +52,10 @@ def test_target_globs_match_ruff_override() -> None:
     block = block[: block.index("check =")]
     globs = re.findall(r'"([^"]+)"', block.split("List(", 1)[1])
     ruff = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["ruff"]
-    assert set(ruff["per-file-target-version"]) == set(globs)
-    assert set(ruff["per-file-target-version"].values()) == {"py39"}
+    targets = ruff["per-file-target-version"]
+    assert {pattern for pattern, target in targets.items() if target == "py39"} == set(
+        globs
+    )
     files = sorted({p for g in globs for p in ROOT.glob(g)})
     assert files
 
@@ -62,6 +64,12 @@ def test_pc_ollama_pin_matches_hub_up() -> None:
     """config.pc.toml declares ollama so prune keeps it (#117); hub:up links that same version."""
     pc = tomllib.loads((ROOT / "unix/home/.config/mise/config.pc.toml").read_text())
     hub = re.search(r'^ollama_ver="([^"]+)"', (ROOT / "tasks/hub/up").read_text(), re.M)
-    assert hub and pc["tools"]["ollama"] == hub.group(1)
+    pc_service = re.search(
+        r'^OLLAMA_VERSION = "([^"]+)"',
+        (ROOT / "unix/home/.config/mise/lib/pc_hub/config.py").read_text(),
+        re.M,
+    )
+    assert hub and pc_service
+    assert pc["tools"]["ollama"] == hub.group(1) == pc_service.group(1)
     lock = tomllib.loads((ROOT / "unix/home/.config/mise/mise.pc.lock").read_text())
     assert lock["tools"]["ollama"][0]["version"] == hub.group(1)
