@@ -1372,7 +1372,7 @@ def test_last30days_browser_fallback(
                     "result": outcome,
                     "note": {
                         "failed": "Chrome connection prompt",
-                        "not-applicable": "Harness cannot load MCP",
+                        "not-applicable": "Load blocker: harness cannot load MCP",
                         "used": "Found related GitHub issues; see visit log",
                         "no-hit": "No relevant results in the visited sources",
                     }[outcome],
@@ -1405,7 +1405,7 @@ def test_degraded_research_browser_order(
         "route": "browser-browse",
         "result": browse_result,
         "query": "browser tools",
-        "note": "No MCP support"
+        "note": "Load blocker: no MCP support"
         if browse_result == "not-applicable"
         else "Read issues",
     }
@@ -1422,6 +1422,27 @@ def test_degraded_research_browser_order(
         assert _record(_load_guard(), repo, _report(data))["open"] == 0
     else:
         _research_fails(repo, entries, "browser-browse first")
+
+
+@pytest.mark.parametrize("note", ["", "Used the CLI instead", "Load blocker:  "])
+def test_unattempted_browse_requires_its_own_load_blocker(
+    repo: Path, note: str
+) -> None:
+    entries = _research(
+        last30days={"result": "failed", "query": "topic", "note": "HTTP 402"}
+    )
+    entries.extend(
+        [
+            {"route": "browser-browse", "result": "not-applicable", "note": note},
+            {
+                "route": "browser-agent-browser",
+                "query": "topic",
+                "result": "used",
+                "note": "Read PRs",
+            },
+        ]
+    )
+    _research_fails(repo, entries, "browser-browse.*Load blocker")
 
 
 def test_stage1_research_gate_rules(repo: Path) -> None:

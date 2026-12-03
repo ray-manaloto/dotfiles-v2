@@ -826,6 +826,19 @@ def _research_problems(research: list[dict[str, Any]]) -> list[str]:
                 "$.research: record browser-browse first, including its load blocker "
                 "when unavailable, before listing any fallback browser route"
             )
+        else:
+            browse = browser_entries[0]
+            note = browse.get("note", "").strip()
+            if browse["result"] == "not-applicable":
+                if not re.match(r"^Load blocker:\s*\S", note, re.I):
+                    problems.append(
+                        "$.research: unattempted browser-browse requires its own "
+                        "'Load blocker: <reason>' note before using a fallback"
+                    )
+            elif not note:
+                problems.append(
+                    "$.research: browser-browse requires its own attempt note"
+                )
         attempted = [
             e for e in browser_entries if e["result"] in {"used", "no-hit", "failed"}
         ]
