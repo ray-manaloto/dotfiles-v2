@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from time import gmtime, strftime
+from time import gmtime, monotonic, sleep, strftime
 
 HC = Path.home() / ".local/bin/hc"
 AGENTS = {"codex", "claude-code", "antigravity"}
@@ -43,43 +43,57 @@ def main() -> int:
             else subprocess.check_output([HC, "get", tab, "--json"])
         )
         info = json.loads(raw)
+        if not isinstance(info, dict):
+            raise ValueError("refused: invalid terminal metadata")
         status = info.get("status") or {}
         agent = status.get("app") if isinstance(status, dict) else None
         if (
             info.get("address") != tab
             or info.get("state") != "live"
+            or not isinstance(agent, str)
             or agent not in AGENTS
         ):
             raise ValueError("refused: target is not a live local agent tab")
         return agent, status.get("state", "")
 
-    def condition(agent: str, state: str) -> str:
-        if state == "idle" or (agent != "antigravity" and state == "working"):
-            return state
-        sys.stderr.write("queued: target busy\n")
-        raise SystemExit(75)
-
     agent, state = recipient()
-    condition(agent, state)
     prefix = "Wake doorbell: read" if agent == "antigravity" else "Read and follow"
     message = f"{prefix} {path}"
     if agent == "antigravity" and len(message) > 220:
         raise ValueError("doorbell exceeds 220 characters")
-    if not dry_run and args.interrupt:
+    interrupted = args.interrupt and state in ("working", "done")
+    if interrupted and dry_run:
+        sys.stdout.write(f"dry-run: interrupt {agent} {tab}, then send if idle\n")
+        return 0
+    if interrupted:
         subprocess.run([HC, "interrupt", tab], check=True)
-    current_agent, state = recipient()
-    if current_agent != agent:
-        raise ValueError("refused: foreground agent changed")
-    expected = condition(agent, state)
+    deadline = monotonic() + 10
+    while True:
+        current_agent, state = recipient()
+        if current_agent != agent:
+            raise ValueError("refused: foreground agent changed")
+        if state == "idle" or (
+            not args.interrupt and agent != "antigravity" and state == "working"
+        ):
+            break
+        if (
+            not interrupted
+            or state not in ("working", "done")
+            or monotonic() >= deadline
+        ):
+            detail = " (interrupt sent; file not sent)" if interrupted else ""
+            sys.stderr.write(f"queued: target busy{detail}\n")
+            return 75
+        sleep(0.25)
     if dry_run:
-        sys.stdout.write(f"dry-run: {agent} {tab} --if {expected}\n")
+        sys.stdout.write(f"dry-run: {agent} {tab} --if {state}\n")
         return 0
     log = Path.home() / ".local/state/dotfiles-v2/agent-send.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with os.fdopen(
         os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab"
     ) as stream:
-        subprocess.run([HC, "send", "--if", expected, tab, message], check=True)
+        subprocess.run([HC, "send", "--if", state, tab, message], check=True)
         record = dict(
             time=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime()),
             sender=os.environ.get("HC_TERMINAL_ID") or "local",
@@ -88,7 +102,11 @@ def main() -> int:
             bytes=len(message.encode()),
             file=str(path),
         )
-        stream.write(json.dumps(record).encode() + b"\n")
+        try:
+            stream.write(json.dumps(record).encode() + b"\n")
+            stream.flush()
+        except OSError as exc:
+            sys.exit(f"file reference sent; audit write failed: {exc}")
     return 0
 
 

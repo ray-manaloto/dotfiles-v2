@@ -10,8 +10,9 @@ hosts, Linux containers, and macOS VMs.
   native `send_message` (include the sender `conversationId` and request explicit
   receipt confirmation), discover live peer tabs dynamically by matching
   `--conversation <uuid>` in `hc ls --json` / `hc get <id> --json` (never
-  hardcode stale tab IDs across `agy` restarts), and use the wrapper for an idle
-  file-reference doorbell (up to 220 characters). Never
+  hardcode stale tab IDs across `agy` restarts), and send a 1-line
+  `hc send <tab-id> "Wake doorbell: ..."` (`<= 220` chars) only when
+  `status.state` is `"idle"` or `"done"` (omit `--if idle` when `"done"`). Never
   send payloads via `hc send`, and never touch `ANTIGRAVITY_CSRF_TOKEN`. When
   reporting peer messages to the owner, name the target as `tab-name (id)`, state
   the channel (`native send_message`, plus `hc send` idle doorbell if sent), and

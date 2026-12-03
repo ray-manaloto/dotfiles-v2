@@ -139,6 +139,13 @@ for app in codex antigravity claude-code zsh; do
   else
     test "$app" = zsh
   fi
+  if [ "$app" != zsh ]; then
+    jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"done"}}' >"$fixture"
+    rc=0
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run || rc=$?
+    test "$rc" = 75
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run --interrupt
+  fi
 done
 '''
 hint = "Check the agent:send usage spec, dry-run recipient checks and managed Claude coordination rule."

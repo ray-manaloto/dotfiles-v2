@@ -54,17 +54,15 @@ description: >-
 
 2. Discover the live peer tab dynamically by matching `--conversation <uuid>` via
    `hc ls --json` and `hc get <tab-id> --json` (do not reuse hardcoded pre-restart
-   tab IDs after `agy` restarts). From dotfiles-v2, send an idle agent a file
-   reference with the wrapper:
+   tab IDs after `agy` restarts). If `status.state` is `"idle"` or `"done"`, send a
+   single 1-line Herdr wake doorbell (`<= 220` chars, omitting `--if idle` when
+   `state == "done"`):
 
    ```sh
-   agent-send <tab-id> --file <path>
+   hc send <tab-id> "Wake doorbell: check incoming native send_message from <sender> (<id>)."
    ```
 
-   The wrapper checks the app again before delivery and uses a status condition.
-   Herdr supports an idle condition but lacks a done condition. A busy or done
-   agy tab leaves delivery to the caller (exit 75). An agent can still exit
-   between the final check and the paste. See [Herdr issue 526](https://github.com/herdrdev/herdr-core/issues/526).
+   If `status.state` is `"working"` (or `"blocked"`), do not send `hc send`.
 
 3. Verify delivery via explicit peer reply or a follow-up `hc get <tab-id> --json`
    turn transition.
@@ -73,6 +71,15 @@ description: >-
    state the channel (`native send_message`, plus `hc send` wake doorbell if
    sent), and distinguish **dispatched (receipt pending)** from **receipt
    confirmed**.
+
+### Lead and shepherd file delivery
+
+Use `agent-send <tab-id> --file <path>`. All three agent types refuse delivery
+while done because Herdr lacks a done condition. The owner can return the tab
+to idle, or the lead can add `--interrupt` to interrupt a working or done agent
+and wait for idle. Exit 75 leaves delivery pending with the caller. Herdr checks
+the send condition, but the foreground program can change between the app check
+and the paste. [Herdr issue 526](https://github.com/herdrdev/herdr-core/issues/526).
 
 ## 3. Hook Self-Checks Before Shipping Changes
 
