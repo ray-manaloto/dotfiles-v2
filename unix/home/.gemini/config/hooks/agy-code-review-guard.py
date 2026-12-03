@@ -815,15 +815,24 @@ def _research_problems(research: list[dict[str, Any]]) -> list[str]:
         )
         for e in research
     )
-    if degraded and not any(
-        re.fullmatch(r"browser-[a-z0-9][a-z0-9_-]*", e["route"])
-        and e["result"] in {"used", "no-hit", "failed"}
-        for e in research
-    ):
-        problems.append(
-            "$.research: degraded last30days requires a browser-<tool> entry naming the "
-            "owner-profile browser route attempted, sites visited and outcome"
-        )
+    if degraded:
+        browser_entries = [
+            e
+            for e in research
+            if re.fullmatch(r"browser-[a-z0-9][a-z0-9_-]*", e["route"])
+        ]
+        if not any(e["route"] == "browser-browse" for e in browser_entries):
+            problems.append(
+                "$.research: record browser-browse first or explain why the harness cannot load it"
+            )
+        attempted = [
+            e for e in browser_entries if e["result"] in {"used", "no-hit", "failed"}
+        ]
+        if not attempted or any(not e.get("note", "").strip() for e in attempted):
+            problems.append(
+                "$.research: degraded last30days requires a browser-<tool> attempt, "
+                "with a note recording owner-profile visits and outcomes or the connection blocker"
+            )
     missing = [r for r in STAGE1_RESEARCH_ROUTES if r not in seen]
     if missing:
         problems.append(

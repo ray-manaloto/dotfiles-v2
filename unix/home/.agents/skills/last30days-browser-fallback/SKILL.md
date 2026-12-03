@@ -43,5 +43,6 @@ the same tab. Continue other sites while individual sources are unavailable.
 
 **Receipt.** Mark the last30days note `Degraded: <source and error>`. Add a
 `browser-<tool>` research entry recording the actual query, visits, results and
-remaining blockers. A failed connection records the attempted tool and error.
+remaining blockers. Always include `browser-browse`. If the harness cannot load it, record why with
+`not-applicable` and add the route actually attempted. A failed connection records the attempted tool and error.
 Use public links where available and describe private surfaces generically.

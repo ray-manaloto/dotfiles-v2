@@ -103,8 +103,9 @@ ambiguous and has produced live settings without owner approval.
       - `result`: `used` (informed the work), `no-hit` (ran, nothing relevant), `failed` (errored), or
         `not-applicable` (cannot bear on this change).
       - If any last30days source degrades, keep its actual result and start its note with
-        `Degraded:` and the source error. A failed run or a note marked degraded requires an extra
-        `browser-<tool>` route. In the owner's Chrome profile, use Browse MCP first, Claude in Chrome second where available,
+        `Degraded:` and the source error. A failed run or a note marked degraded requires a
+        `browser-browse` entry. If the harness cannot load Browse, record why with
+        `not-applicable` and add the browser route actually attempted. In the owner's Chrome profile, use Browse MCP first, Claude in Chrome second where available,
         then `agent-browser --cdp`. Visit X/Twitter, Hacker News,
         Reddit, Discord and GitHub issues, PRs and discussions. Record the query, sites or
         public permalinks visited and outcomes. Keep private channel names and links out of

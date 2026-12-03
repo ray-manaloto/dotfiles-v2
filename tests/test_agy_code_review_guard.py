@@ -1339,34 +1339,45 @@ def _research_fails(repo: Path, research: Any, match: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("result", "note", "browser_result", "valid"),
+    ("result", "note", "primary", "cli", "valid"),
     [
-        ("failed", "Reddit HTTP 402", None, False),
-        ("used", "Degraded: Reddit HTTP 403", None, False),
-        ("used", "Degraded: GitHub rate limited", "not-applicable", False),
-        ("failed", "Reddit HTTP 402", "no-hit", True),
-        ("used", "Degraded: Reddit HTTP 403", "used", True),
-        ("failed", "Reddit HTTP 402", "failed", True),
-        ("used", "Found relevant discussions", None, True),
+        ("failed", "Reddit HTTP 402", None, None, False),
+        ("used", "Degraded: Reddit HTTP 403", None, None, False),
+        ("used", "Degraded: GitHub rate limited", None, "used", False),
+        ("failed", "Reddit HTTP 402", "not-applicable", None, False),
+        ("failed", "Reddit HTTP 402", "not-applicable", "used", True),
+        ("failed", "Reddit HTTP 402", "no-hit", None, True),
+        ("used", "Degraded: Reddit HTTP 403", "used", None, True),
+        ("failed", "Reddit HTTP 402", "failed", "failed", True),
+        ("used", "Found relevant discussions", None, None, True),
     ],
 )
 def test_last30days_browser_fallback(
-    repo: Path, result: str, note: str, browser_result: str | None, valid: bool
+    repo: Path,
+    result: str,
+    note: str,
+    primary: str | None,
+    cli: str | None,
+    valid: bool,
 ) -> None:
     entries = _research(
         last30days={"result": result, "query": "browser tools", "note": note}
     )
-    if browser_result:
-        entries.append(
-            {
-                "route": "browser-agent-browser",
-                "query": "GitHub issues for browser tools",
-                "result": browser_result,
-                "note": "Chrome connection prompt"
-                if browser_result == "failed"
-                else note,
-            }
-        )
+    for tool, outcome in (("browser-browse", primary), ("browser-agent-browser", cli)):
+        if outcome:
+            entries.append(
+                {
+                    "route": tool,
+                    "query": "Browser tools in the owner profile",
+                    "result": outcome,
+                    "note": {
+                        "failed": "Chrome connection prompt",
+                        "not-applicable": "Harness cannot load MCP",
+                        "used": "Found related GitHub issues; see visit log",
+                        "no-hit": "No relevant results in the visited sources",
+                    }[outcome],
+                }
+            )
     if valid:
         data = _block(_head(repo), [])
         data["research"] = entries
