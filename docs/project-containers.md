@@ -37,6 +37,8 @@ On the Mac host, the owner installs the standalone macOS package from the
 [Tailscale release-candidate channel](https://pkgs.tailscale.com/release-candidate/),
 approves the system extension if prompted, and checks the result with `tailscale version`.
 
+For the Mac target, use Docker Desktop 4.34 or later and enable **Settings > Resources > Network > Enable host networking** before running `container:up`. Apply the setting and restart Docker Desktop.
+
 Project and dotfiles-v2 guests share the same runtime requirements. D46 calls for the privileges a
 developer has on the corresponding native host, including those needed for low-level C++ work.
 The normal login is `dev`. Docker launches use `-e container=docker` for guest detection and
@@ -74,7 +76,7 @@ pc mise configuration installs the rr 5.9.0 helper as a root-owned file. The
 A systemd sleep hook restarts the unit after resume. The pc doctor checks the
 unit's last result and whether the hook is executable.
 
-After merge, `pc:apply-system` installs the files and enables the service through the pc mise configuration. Preview the system plan before applying it.
+After merge, `pc:apply-system` installs the files and enables the service through the pc mise configuration. Preview with `mise run pc:apply-system`. The classifier treats new system resources as protected. Once runner slots are idle, use `mise run pc:apply-system --apply --allow-runner-change`. The task checks slot activity and restores previously active slots after the apply.
 
 ## GitHub and Claude logins inside a guest
 

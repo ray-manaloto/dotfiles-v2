@@ -63,6 +63,10 @@ IMAGE_BASE="${IMAGE_BASE:-}"
 HOST_BINFMT_X86="${HOST_BINFMT_X86:-no}"
 HOST_ARCH="${HOST_ARCH:-unknown}"
 ARCH="$(uname -m)"
+probe_target="${CERT_TARGET:-local}"
+if [[ ${probe_target} == local && $(uname -r) == *linuxkit* ]]; then
+	probe_target=mac
+fi
 HOST_THREADS="${HOST_THREADS:-}"
 HK='[host kernel]'
 
@@ -817,7 +821,7 @@ if want R1; then
 		res R1 FAIL "${v:-perf not found} ${HK}"
 fi
 
-if want R2 && [[ ${CERT_TARGET:-} == mac ]]; then
+if want R2 && [[ ${probe_target} == mac ]]; then
 	res R2 N/A "unsupported-on-target: hardware perf on Docker Desktop ${HK}"
 elif want R2 && [[ -z ${PMU// /} ]]; then
 	res R2 FAIL "no hardware PMU cpu-cycles event (${PMU_ALL% }) ${HK}"
@@ -876,7 +880,7 @@ if want R7; then
 fi
 
 if want R8; then
-	if [[ ${CERT_TARGET:-local} != pc ]]; then
+	if [[ ${probe_target} == mac || ${ARCH} != x86_64 ]]; then
 		res R8 N/A "unsupported-on-target: rr certification runs on pc"
 	elif o="$(timeout 30 rr record -o "${PROBE}/rr-trace" /bin/true 2>&1)" && [[ -d ${PROBE}/rr-trace ]]; then
 		res R8 PASS "rr recorded /bin/true"
@@ -888,7 +892,7 @@ if want R8; then
 fi
 
 if want R9; then
-	if [[ ${CERT_TARGET:-} == mac ]]; then
+	if [[ ${probe_target} == mac ]]; then
 		res R9 N/A "unsupported-on-target: eBPF on Docker Desktop"
 	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
 		res R9 FAIL "tracefs is not mounted at /sys/kernel/tracing"
@@ -902,7 +906,7 @@ if want R9; then
 fi
 
 if want R10; then
-	if [[ ${CERT_TARGET:-} == mac ]]; then
+	if [[ ${probe_target} == mac ]]; then
 		res R10 N/A "unsupported-on-target: system-wide perf on Docker Desktop"
 	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
 		res R10 FAIL "tracefs is not mounted at /sys/kernel/tracing"
@@ -1040,7 +1044,9 @@ if want V4; then
 fi
 
 if want V5; then
-	if o="$("${G}" "${PROBE}/mlock.cpp" -o "${PROBE}/mlock" 2>&1 && "${PROBE}/mlock" 2>&1)"; then
+	if [[ $(ulimit -l) != unlimited ]]; then
+		res V5 FAIL "expected unlimited locked memory, got $(ulimit -l) KiB"
+	elif o="$("${G}" "${PROBE}/mlock.cpp" -o "${PROBE}/mlock" 2>&1 && "${PROBE}/mlock" 2>&1)"; then
 		res V5 PASS "mlock and munlock succeeded on a 4 KiB buffer"
 	else
 		res V5 FAIL "memory lock probe: ${o}"

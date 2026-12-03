@@ -61,8 +61,8 @@ restarts. Answer that session's prompt once; new sessions do not ask.
 ## Sandboxed Codex reviews of container work
 
 From the task worktree, run `codex --profile review review --base origin/main`.
-On a guest provisioned with the earlier debugger profile, the first sandboxed
-command can fail because bubblewrap cannot create its namespace. Use the host
+The part 1 development guest seccomp profile blocks creation of a user namespace.
+The V2 probe and bubblewrap's first sandboxed command therefore fail. Use the host
 worktree for that review and record the guest limitation against D46.
 
 To check the review sandbox without starting a model session, run
