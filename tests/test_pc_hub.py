@@ -691,12 +691,17 @@ def test_hub_up_script_invariants() -> None:
     )
     assert up_text.index("# mise-floor-guard:end") < up_text.index('cbm_ver="')
     assert 'cbm_ver="' + CODEBASE_MEMORY_MCP_VERSION + '"' in up_text
+    config = REPO_ROOT / "unix/home/.config/mise/config.toml"
+    board_version = tomllib.loads(config.read_text())["tools"]["npm:@vercel/board"][
+        "version"
+    ]
+    assert f"""grep -Fq '"version": "{board_version}"' "${{board_pkg}}" """ in up_text
     assert (
-        'npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.57.0"'
-        in up_text
+        'npm install --no-audit --no-fund --prefix "${board_prefix}" '
+        f'"@vercel/board@{board_version}"' in up_text
     )
     assert 'ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"' in up_text
-    assert 'mise -C "${REMOTE_HOME}" where "npm:@vercel/board@0.57.0"' not in up_text
+    assert 'mise -C "${REMOTE_HOME}" where "npm:@vercel/board@' not in up_text
     assert (
         'if [[ -x "$HOME/.local/bin/agentsview" ]]; then printf "%s/.local/bin/agentsview" "$HOME";'
         in up_text
@@ -3156,7 +3161,7 @@ def test_qualify_workflow_is_separate_pinned_and_runs_the_boot_fixture() -> None
     assert uses, "the workflow must use actions"
     assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses), uses
     assert "tests/fixtures/otel/lgtm_boot.py" in workflow
-    assert "runs-on: ubuntu-24.04" in workflow  # GitHub-hosted, native amd64
+    assert "runs-on: ubuntu-26.04" in workflow  # GitHub-hosted, native amd64
     parsed = yaml.safe_load(workflow)
     assert parsed["permissions"] == {}  # the top level denies everything
     assert [job.get("permissions") for job in parsed["jobs"].values()] == [
