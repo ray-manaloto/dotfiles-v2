@@ -9,9 +9,12 @@ test "$VERSION_CODENAME" = noble
 test "$(dpkg --print-architecture)" = arm64
 if ! command -v tailscale >/dev/null; then
 	keyring=/usr/share/keyrings/tailscale-archive-keyring.gpg
-	curl -fsSLo "$keyring" https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg
-	echo "3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39  $keyring" | sha256sum -c -
-	chmod 644 "$keyring"
+	pending=$(mktemp "${keyring}.XXXXXX")
+	trap 'rm -f "$pending"' EXIT
+	curl -fsSLo "$pending" https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg
+	echo "3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39  $pending" | sha256sum -c -
+	chmod 644 "$pending"
+	mv "$pending" "$keyring"
 	echo "deb [signed-by=$keyring] https://pkgs.tailscale.com/stable/ubuntu noble main" >/etc/apt/sources.list.d/tailscale.list
 	apt-get update
 	DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale

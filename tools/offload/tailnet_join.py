@@ -1,6 +1,7 @@
 """Join a bootstrapped guest using a short-lived tagged key."""
 
 import json
+import re
 import subprocess
 import time
 import urllib.request
@@ -31,18 +32,22 @@ def mint_join_key(api_key):
 
 
 def join_guest(remote, hostname, api_key):
-    for _ in range(40):
-        if (
-            subprocess.run(
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", hostname):
+        raise ValueError("Invalid guest hostname")
+    deadline = time.monotonic() + 400
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            ready = subprocess.run(
                 [*remote, "test -f /run/offload-ready"],
                 stdin=subprocess.DEVNULL,
-                timeout=45,
+                timeout=min(45, remaining),
                 check=False,
-            ).returncode
-            == 0
-        ):
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        if ready.returncode == 0:
             break
-        time.sleep(10)
+        time.sleep(min(10, max(0, deadline - time.monotonic())))
     else:
         raise TimeoutError(
             f"{hostname} bootstrap incomplete; inspect instance before retrying"

@@ -20,6 +20,9 @@ def probe():
         )
     except FileNotFoundError:
         result["counters"] = "perf_missing"
+    except subprocess.TimeoutExpired:
+        result["counters"] = "unavailable"
+        result["perf_stderr"] = "perf timed out after 15 seconds"
     else:
         measured = all(
             re.search(r"^\s*[\d,]+\s+" + event + r"\b", run.stderr, re.M)
