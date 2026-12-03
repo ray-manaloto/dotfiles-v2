@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -22,6 +23,9 @@ _MISE_FLOOR_TARGETS = (
     Path("unix/home/.config/mise/config.toml"),
 )
 _IMPLEMENTATION_ROOT = Path(__file__).resolve().parents[2]
+_TASKS_PY = Path(__file__).resolve().parent
+if str(_TASKS_PY) not in sys.path:
+    sys.path.insert(0, str(_TASKS_PY))
 _GENERATED_LIB = _IMPLEMENTATION_ROOT / "unix/home/.config/mise/lib"
 if str(_GENERATED_LIB) not in sys.path:
     sys.path.insert(0, str(_GENERATED_LIB))
@@ -182,6 +186,58 @@ def _apply_host_mise_preflight_note(
     return [f"Host mise preflight passed for selected version {selected}."]
 
 
+def _standalone_mise_path() -> Path:
+    """Find the standalone host mise binary used for dependency work."""
+    candidates = (Path.home() / ".local/bin/mise", Path("/usr/local/bin/mise"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError(
+        "Standalone host mise is required at ~/.local/bin/mise or /usr/local/bin/mise"
+    )
+
+
+def _running_mise_version() -> str:
+    """Read the standalone host version outside the candidate checkout."""
+    try:
+        result = subprocess.run(
+            [str(_standalone_mise_path()), "--version"],
+            cwd=Path("/"),
+            check=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        # The host executable's error output can contain arbitrary environment
+        # or config details. Keep the preflight diagnostic safe and actionable.
+        raise RuntimeError("Could not read the standalone host mise version") from exc
+    match = re.search(r"\b(\d+\.\d+\.\d+)\b", result.stdout)
+    if not match:
+        raise RuntimeError("Could not parse the standalone host mise version")
+    return match.group(1)
+
+
+def host_mise_floor_preflight(repo_root: Path) -> str:
+    """Require the standalone host mise to satisfy this checkout's root floor."""
+    import tomllib
+
+    path = repo_root / "mise.toml"
+    if not path.is_file():
+        raise RuntimeError("The proposed checkout has no root mise.toml")
+    config = tomllib.loads(path.read_text(encoding="utf-8"))
+    required = str(config.get("min_version") or "")
+    if not required:
+        raise RuntimeError("The proposed checkout's mise.toml has no min_version")
+    running = _running_mise_version()
+    if _version_tuple(running) < _version_tuple(required):
+        raise RuntimeError(
+            f"Running mise {running} is below required {required}. "
+            f"Run `mise self-update {required}` before deps:bulk."
+        )
+    return f"Host mise {running} satisfies the root floor {required}."
+
+
 def preflight(repo_root: Path, selected_rows: list[dict[str, Any]]) -> list[str]:
     """Require the host mise to meet every current and selected repository floor."""
     fixup = load_registry(repo_root).get("mise")
@@ -208,21 +264,7 @@ def preflight(repo_root: Path, selected_rows: list[dict[str, Any]]) -> list[str]
         if row.get("name") == "mise" and (row.get("new_pin") or row.get("new"))
     ]
     required = max((*floors, *incoming), key=_version_tuple)
-    mise = shutil.which("mise")
-    if not mise:
-        raise RuntimeError("mise is required on PATH for dependency bulk updates")
-    result = subprocess.run(
-        [mise, "--version"],
-        cwd=repo_root,
-        check=True,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    match = re.search(r"\b(\d+\.\d+\.\d+)\b", result.stdout)
-    if not match:
-        raise RuntimeError(f"Cannot parse running mise version from {result.stdout!r}")
-    running = match.group(1)
+    running = _running_mise_version()
     if _version_tuple(running) < _version_tuple(required):
         raise RuntimeError(
             f"Running mise {running} is below required {required}. "
@@ -395,7 +437,7 @@ def _required_files(fixup: dict[str, Any], kind: str) -> list[dict[str, Any]]:
 
 
 def _apply_tailscale_asset_check(
-    _repo_root: Path, row: dict[str, Any], _fixup: dict[str, Any]
+    repo_root: Path, row: dict[str, Any], _fixup: dict[str, Any]
 ) -> list[str]:
     version = str(row.get("new") or "")
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
@@ -403,6 +445,13 @@ def _apply_tailscale_asset_check(
     parts = tuple(int(part) for part in version.split("."))
     if len(parts) != 3 or parts < _TAILSCALE_FLOOR:
         raise RuntimeError("Tailscale version must be numeric and >= 1.104.4")
+    if str(row.get("name") or "") == "http:tailscale":
+        channel = _tailscale_config_channel(repo_root, row)
+        urls = _tailscale_inventory_helpers().tailscale_urls(channel, version)
+        _check_tailscale_urls(urls)
+        return [
+            f"Confirmed Tailscale {channel} archive and checksum URLs for amd64/arm64 v{version}."
+        ]
     release = _github_json(f"repos/tailscale/tailscale/releases/tags/v{version}")
     if release is None:
         raise RuntimeError(f"Tailscale v{version} is not a published GitHub release")
@@ -443,9 +492,83 @@ def _apply_tailscale_asset_check(
 
 
 def _tailscale_note(
-    _repo_root: Path, row: dict[str, Any], _fixup: dict[str, Any]
+    repo_root: Path, row: dict[str, Any], _fixup: dict[str, Any]
 ) -> list[str]:
+    if str(row.get("name") or "") == "http:tailscale":
+        channel = _tailscale_config_channel(
+            repo_root, row, configured_version=str(row.get("new") or "")
+        )
+        return [
+            f"Tailscale {channel} v{row.get('new')} passed archive and checksum checks."
+        ]
     return [f"Tailscale {row.get('new')} passed its pre-apply release check."]
+
+
+def _tailscale_inventory_helpers():
+    """Reuse the canonical Tailscale channel and URL helpers from inventory."""
+    import deps_bulk_mise_inventory
+
+    return deps_bulk_mise_inventory
+
+
+def _tailscale_config_channel(
+    repo_root: Path,
+    row: dict[str, Any],
+    *,
+    configured_version: str | None = None,
+) -> str:
+    relative = str(row.get("location") or "")
+    if not relative:
+        raise RuntimeError("http:tailscale candidate has no owning config location")
+    config_path = _repo_file(repo_root, relative)
+    try:
+        document = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise RuntimeError("cannot read http:tailscale owning config") from exc
+    tools = document.get("tools", {})
+    spec = tools.get("http:tailscale") if isinstance(tools, dict) else None
+    if not isinstance(spec, dict):
+        raise RuntimeError("http:tailscale is missing from its owning config")
+    old = str(configured_version or row.get("old") or "")
+    if spec.get("version") != old:
+        raise RuntimeError("http:tailscale config changed since candidate discovery")
+    channel = _tailscale_inventory_helpers().tailscale_channel_from_spec(spec)
+    if channel is None:
+        raise RuntimeError(
+            "http:tailscale requires matching archive and .sha256 URLs for linux-x64 and linux-arm64 on one stable, release-candidate, or unstable channel"
+        )
+    expected = _tailscale_inventory_helpers().tailscale_urls(channel, old)
+    platforms = spec.get("platforms", {})
+    for platform, fields in expected.items():
+        configured = platforms.get(platform) if isinstance(platforms, dict) else None
+        if not isinstance(configured, dict) or any(
+            configured.get(field) != value for field, value in fields.items()
+        ):
+            raise RuntimeError(
+                f"http:tailscale {platform} archive/checksum URLs do not match channel {channel} and pin {old}"
+            )
+    return channel
+
+
+def _check_tailscale_urls(platform_urls: dict[str, dict[str, str]]) -> None:
+    urls = [
+        field_url for fields in platform_urls.values() for field_url in fields.values()
+    ]
+    for url in urls:
+        request = urllib.request.Request(url, method="HEAD")
+        try:
+            with urllib.request.urlopen(request, timeout=20):
+                pass
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise RuntimeError(
+                    f"Tailscale asset is missing: {url.rsplit('/', 1)[-1]}"
+                ) from exc
+            raise PrerequisiteUnavailable(
+                f"Tailscale asset lookup returned HTTP {exc.code}"
+            ) from exc
+        except (OSError, TimeoutError) as exc:
+            raise PrerequisiteUnavailable("Tailscale asset lookup failed") from exc
 
 
 def _repo_file(repo_root: Path, relative_path: str) -> Path:

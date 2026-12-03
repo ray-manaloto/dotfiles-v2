@@ -87,6 +87,13 @@ Incomplete discovery exits before the task creates a worktree. Majors require
 all held dependencies with `--include-held`. When selecting a new mise version,
 first run `mise self-update <version>` if the host binary is older.
 
+Before discovery and before every gate, `deps:bulk` compares the standalone
+host mise with the proposed checkout's root `mise.toml` `min_version`. If mise
+rejects `mise run deps:bulk` before the task starts, run the standalone binary
+directly with the exact floor shown by the checkout, using
+`~/.local/bin/mise self-update <required-version>` on the host or
+`/usr/local/bin/mise self-update <required-version>` in a container, then retry.
+
 Never approve all items on the Dependency Dashboard. Use `deps:bulk` to make a
 single reviewed batch, and keep dashboard approval for the specific held items
 that require owner review.
@@ -136,9 +143,11 @@ that require owner review.
   pin is separately configured against Tailscale's `release-candidate` track
   with explicit `http:tailscale` URLs. The dependency audit reads that track
   only when the configured amd64 and arm64 URLs name the same channel and
-  pinned version. It matches archive links exactly and requires successful
-  availability checks for both architecture tarballs before reporting an
-  update. A transport failure or ambiguous channel is `unknown`; an older
+  pinned version. For bulk updates, `deps:bulk` also matches archive and `.sha256` sidecar URLs exactly and
+  requires successful availability checks for both architecture tarballs and
+  checksum sidecars before reporting an update. The isolated relock updates
+  both architecture URLs and checksum URLs for the selected channel before
+  writing the lock. A transport failure or ambiguous channel is `unknown`; an older
   channel version is not reported as an update. This avoids comparing a
   release-candidate pin against stale stable-track results.
   This does not change Renovate's stable-track hold policy; revisit that policy

@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
 from email.message import Message
 from pathlib import Path
 from urllib.error import HTTPError
@@ -38,7 +39,7 @@ def test_registry_declares_all_required_special_cases() -> None:
     fixups = deps_bulk_fixups.load_registry(root)
     assert {"ollama", "pypi:*", "mise", "llvm", "hk", "tailscale"} <= fixups.keys()
     assert fixups["ollama"].get("aliases", []) == []
-    assert fixups["tailscale"]["aliases"] == ["brew:tailscale"]
+    assert fixups["tailscale"]["aliases"] == ["brew:tailscale", "http:tailscale"]
 
 
 def test_registry_accepts_a_new_dependency_entry_without_schema_changes(
@@ -317,6 +318,101 @@ def test_tailscale_missing_published_arch_asset_blocks_before_apply(
         )
 
 
+def _write_http_tailscale_config(root: Path, version: str = "1.106.3") -> str:
+    location = "unix/home/.config/mise/config.container.toml"
+    path = root / location
+    path.parent.mkdir(parents=True, exist_ok=True)
+    urls = {
+        "linux-arm64": f"https://pkgs.tailscale.com/release-candidate/tailscale_{version}_arm64.tgz",
+        "linux-x64": f"https://pkgs.tailscale.com/release-candidate/tailscale_{version}_amd64.tgz",
+    }
+    path.write_text(
+        '[tools."http:tailscale"]\n'
+        f'version = "{version}"\n'
+        'os = ["linux"]\n\n'
+        '[tools."http:tailscale".platforms.linux-arm64]\n'
+        f'url = "{urls["linux-arm64"]}"\n'
+        f'checksum_url = "{urls["linux-arm64"]}.sha256"\n\n'
+        '[tools."http:tailscale".platforms.linux-x64]\n'
+        f'url = "{urls["linux-x64"]}"\n'
+        f'checksum_url = "{urls["linux-x64"]}.sha256"\n',
+        encoding="utf-8",
+    )
+    return location
+
+
+def test_http_tailscale_preflight_checks_configured_channel_archives_and_sha_urls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _registry(tmp_path)
+    location = _write_http_tailscale_config(tmp_path)
+    checked: list[str] = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    def urlopen(request: Request, timeout: int) -> Response:
+        assert timeout == 20
+        assert request.get_method() == "HEAD"
+        checked.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr(deps_bulk_fixups.urllib.request, "urlopen", urlopen)
+    notes = deps_bulk_fixups.before_apply(
+        tmp_path,
+        {
+            "name": "http:tailscale",
+            "old": "1.106.3",
+            "new": "1.106.4",
+            "location": location,
+        },
+    )
+
+    assert "release-candidate" in notes[0]
+    assert set(checked) == {
+        "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz",
+        "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz.sha256",
+        "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz",
+        "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz.sha256",
+    }
+
+
+def test_http_tailscale_preflight_rejects_checksum_channel_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _registry(tmp_path)
+    location = _write_http_tailscale_config(tmp_path)
+    config = tmp_path / location
+    original = config.read_text(encoding="utf-8")
+    config.write_text(
+        original.replace(
+            "release-candidate/tailscale_1.106.3_amd64.tgz.sha256",
+            "stable/tailscale_1.106.3_amd64.tgz.sha256",
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        deps_bulk_fixups.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: pytest.fail("invalid config must fail before HTTP"),
+    )
+
+    with pytest.raises(RuntimeError, match=r"matching archive and \.sha256 URLs"):
+        deps_bulk_fixups.before_apply(
+            tmp_path,
+            {
+                "name": "http:tailscale",
+                "old": "1.106.3",
+                "new": "1.106.4",
+                "location": location,
+            },
+        )
+
+
 def test_hk_prerequisite_blocks_before_mutation_until_baseline_matches(
     tmp_path: Path,
 ) -> None:
@@ -373,7 +469,9 @@ def test_mise_preflight_refuses_below_floor_with_actionable_command(
     config = tmp_path / "unix/home/.config/mise/config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text('min_version = "2026.12.0"\n', encoding="utf-8")
-    monkeypatch.setattr(deps_bulk_fixups.shutil, "which", lambda _name: "/bin/mise")
+    monkeypatch.setattr(
+        deps_bulk_fixups, "_standalone_mise_path", lambda: Path("/bin/mise")
+    )
 
     class Result:
         stdout = "mise 2026.11.30 macos-arm64"
@@ -395,7 +493,9 @@ def test_mise_preflight_uses_maximum_current_and_incoming_mise_floor(
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text('min_version = "2026.12.0"\n', encoding="utf-8")
     (tmp_path / "mise.toml").write_text('min_version = "2026.12.2"\n', encoding="utf-8")
-    monkeypatch.setattr(deps_bulk_fixups.shutil, "which", lambda _name: "/bin/mise")
+    monkeypatch.setattr(
+        deps_bulk_fixups, "_standalone_mise_path", lambda: Path("/bin/mise")
+    )
 
     class Result:
         stdout = "mise 2026.12.0 macos-arm64"
@@ -438,7 +538,9 @@ def test_mise_preflight_accepts_floor_and_newer_versions(
     config = tmp_path / "unix/home/.config/mise/config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text('min_version = "2026.12.0"\n', encoding="utf-8")
-    monkeypatch.setattr(deps_bulk_fixups.shutil, "which", lambda _name: "/bin/mise")
+    monkeypatch.setattr(
+        deps_bulk_fixups, "_standalone_mise_path", lambda: Path("/bin/mise")
+    )
 
     class Result:
         stdout = "mise 2027.1.2 macos-arm64"
@@ -449,3 +551,77 @@ def test_mise_preflight_accepts_floor_and_newer_versions(
     assert deps_bulk_fixups.preflight(tmp_path, []) == [
         "Host mise 2027.1.2 satisfies the required floor 2026.12.0."
     ]
+
+
+def test_root_floor_preflight_uses_standalone_mise_from_neutral_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "mise.toml"
+    config.write_text('min_version = "2026.12.1"\n', encoding="utf-8")
+    calls = []
+
+    class Result:
+        stdout = "mise 2026.12.1 macos-arm64"
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return Result()
+
+    monkeypatch.setattr(
+        deps_bulk_fixups,
+        "_standalone_mise_path",
+        lambda: Path("/usr/local/bin/mise"),
+    )
+    monkeypatch.setattr(deps_bulk_fixups.subprocess, "run", run)
+    assert deps_bulk_fixups.host_mise_floor_preflight(tmp_path) == (
+        "Host mise 2026.12.1 satisfies the root floor 2026.12.1."
+    )
+    assert calls[0][0] == ["/usr/local/bin/mise", "--version"]
+    assert calls[0][1]["cwd"] == Path("/")
+
+
+def test_root_floor_preflight_names_self_update_before_bulk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "mise.toml"
+    config.write_text('min_version = "2026.12.1"\n', encoding="utf-8")
+
+    class Result:
+        stdout = "mise 2026.12.0 macos-arm64"
+
+    monkeypatch.setattr(
+        deps_bulk_fixups,
+        "_standalone_mise_path",
+        lambda: Path("/usr/local/bin/mise"),
+    )
+    monkeypatch.setattr(
+        deps_bulk_fixups.subprocess, "run", lambda *_args, **_kwargs: Result()
+    )
+    with pytest.raises(RuntimeError, match=r"mise self-update 2026\.12\.1"):
+        deps_bulk_fixups.host_mise_floor_preflight(tmp_path)
+
+
+def test_root_floor_preflight_sanitizes_host_mise_failure_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "mise.toml"
+    config.write_text('min_version = "2026.12.1"\n', encoding="utf-8")
+    secret = "private" + "-subprocess-output"
+
+    monkeypatch.setattr(
+        deps_bulk_fixups,
+        "_standalone_mise_path",
+        lambda: Path("/usr/local/bin/mise"),
+    )
+
+    def fail(*_args, **_kwargs):
+        raise subprocess.CalledProcessError(
+            1, ["mise", "--version"], output=secret, stderr=secret
+        )
+
+    monkeypatch.setattr(deps_bulk_fixups.subprocess, "run", fail)
+    with pytest.raises(
+        RuntimeError, match="Could not read the standalone host mise version"
+    ) as error:
+        deps_bulk_fixups.host_mise_floor_preflight(tmp_path)
+    assert secret not in str(error.value)

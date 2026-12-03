@@ -428,7 +428,10 @@ def _assert_repository_target(repo_root: Path, target: Path) -> None:
             raise ValueError("mise sidecar target resolves outside the worktree")
 
 
-def cleanup_old_sidecars(target_config: Path, directories: list[str]) -> None:
+def cleanup_old_sidecars(
+    target_config: Path,
+    directories: list[str],
+) -> None:
     """Retire obsolete graphs after replacement locks have been published.
 
     First move every obsolete graph out of its lock path. If any move fails,
@@ -438,8 +441,9 @@ def cleanup_old_sidecars(target_config: Path, directories: list[str]) -> None:
     caller restore the old locks after their graphs have been retired.
     """
     referenced = {ref["path"] for ref in _lock_refs(target_config)}
-    retired: list[tuple[Path, Path]] = []
+    retired: list[tuple[Path, Path, Path]] = []
     staging_root: Path | None = None
+    recovery_root: Path | None = None
     try:
         for directory in sorted(set(directories)):
             if directory in referenced:
@@ -451,18 +455,28 @@ def cleanup_old_sidecars(target_config: Path, directories: list[str]) -> None:
                 continue
             # Keep the move on the same filesystem so this step is atomic.
             if staging_root is None:
+                staging_parent = _retired_staging_parent(target_config)
                 staging_root = Path(
                     tempfile.mkdtemp(
                         prefix="deps-bulk-retired-",
-                        dir=_retired_staging_parent(target_config),
+                        dir=staging_parent,
+                    )
+                )
+                recovery_root = Path(
+                    tempfile.mkdtemp(
+                        prefix="deps-bulk-recovery-",
+                        dir=staging_parent,
                     )
                 )
             staged = staging_root / uuid.uuid4().hex
-            retired.append((path, staged))
+            assert recovery_root is not None
+            backup = recovery_root / uuid.uuid4().hex
+            shutil.copytree(path, backup, symlinks=False)
+            retired.append((path, staged, backup))
             os.replace(path, staged)
     except BaseException as exc:
         restore_errors: list[OSError] = []
-        for original, staged in reversed(retired):
+        for original, staged, _backup in reversed(retired):
             try:
                 if staged.exists():
                     original.parent.mkdir(parents=True, exist_ok=True)
@@ -472,6 +486,9 @@ def cleanup_old_sidecars(target_config: Path, directories: list[str]) -> None:
         if staging_root is not None:
             with suppress(OSError):
                 staging_root.rmdir()
+        if recovery_root is not None:
+            with suppress(OSError):
+                shutil.rmtree(recovery_root)
         if restore_errors:
             exc.add_note(
                 "could not restore every retired sidecar: "
@@ -484,10 +501,41 @@ def cleanup_old_sidecars(target_config: Path, directories: list[str]) -> None:
     if staging_root is not None:
         try:
             shutil.rmtree(staging_root)
+        except InterruptedError as exc:
+            restore_errors: list[OSError] = []
+            for original, _staged, backup in retired:
+                try:
+                    original.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(
+                        backup,
+                        original,
+                        dirs_exist_ok=True,
+                        symlinks=False,
+                    )
+                except OSError as restore_exc:
+                    restore_errors.append(restore_exc)
+            if restore_errors:
+                exc.add_note(
+                    "could not restore every retired sidecar: "
+                    + "; ".join(str(error) for error in restore_errors)
+                )
+            elif recovery_root is not None:
+                with suppress(OSError):
+                    shutil.rmtree(recovery_root)
+            raise
         except OSError:
             warnings.warn(
                 "mise replacement locks were published, but an obsolete sidecar "
                 "could not be fully removed",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+    if recovery_root is not None:
+        try:
+            shutil.rmtree(recovery_root)
+        except OSError:
+            warnings.warn(
+                "mise sidecar recovery copies could not be fully removed",
                 RuntimeWarning,
                 stacklevel=2,
             )

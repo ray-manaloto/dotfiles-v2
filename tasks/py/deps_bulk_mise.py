@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import tomllib
@@ -18,6 +19,12 @@ from pathlib import Path
 from typing import Any
 
 CONFIG_RELATIVE = Path("unix/home/.config/mise")
+_TASKS_PY = Path(__file__).resolve().parent
+if str(_TASKS_PY) not in sys.path:
+    sys.path.insert(0, str(_TASKS_PY))
+_GENERATED_LIB = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+if str(_GENERATED_LIB) not in sys.path:
+    sys.path.insert(0, str(_GENERATED_LIB))
 
 
 class MiseInfrastructureError(RuntimeError):
@@ -477,6 +484,14 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
         scratch_pin = scratch_config / relative_config
         before = _managed_config_files(scratch_config)
         current_request = _requested_version(scratch_pin, name)
+        tailscale_urls = None
+        if name == "http:tailscale":
+            tailscale_urls = _tailscale_target_urls(
+                scratch_pin,
+                name,
+                current_request,
+                resolved_version,
+            )
         if current_request != target_request:
             if current_request != config_request:
                 raise RuntimeError(
@@ -491,6 +506,8 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
                 current_request,
                 child_env,
             )
+        if tailscale_urls is not None:
+            _set_tailscale_urls(mise_bin, scratch_pin, name, tailscale_urls, child_env)
         try:
             result = subprocess.run(
                 command,
@@ -523,6 +540,7 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
             selected_requests={name: target_request},
             planned_scopes={str(env_name or "")},
             repo_root=root,
+            owned_paths=row.setdefault("owned_paths", []),
         )
 
 
@@ -641,6 +659,111 @@ def _set_tool_request(
         raise RuntimeError(f"mise config set did not update {tool} to {version}")
 
 
+def _tailscale_target_urls(
+    config_path: Path,
+    tool: str,
+    current_version: str,
+    target_version: str,
+) -> dict[str, dict[str, str]]:
+    """Bind the selected Tailscale version to the configured channel in scratch."""
+    if tool != "http:tailscale":
+        raise RuntimeError("Tailscale URL rewrite requires the http backend")
+    try:
+        document = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise RuntimeError(
+            "cannot read http:tailscale config in isolated resolver"
+        ) from exc
+    tools = document.get("tools", {})
+    spec = tools.get(tool) if isinstance(tools, dict) else None
+    if not isinstance(spec, dict) or spec.get("version") != current_version:
+        raise RuntimeError("http:tailscale config changed during isolated resolution")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", target_version):
+        raise RuntimeError("Tailscale target must be a numeric x.y.z version")
+    channel = _tailscale_inventory_helpers().tailscale_channel_from_spec(spec)
+    if channel is None:
+        raise RuntimeError(
+            "http:tailscale archive URLs do not define one valid channel"
+        )
+    configured_platforms = spec.get("platforms", {})
+    expected_arches = {"linux-arm64": "arm64", "linux-x64": "amd64"}
+    if not isinstance(configured_platforms, dict) or set(configured_platforms) != set(
+        expected_arches
+    ):
+        raise RuntimeError("http:tailscale must configure linux-arm64 and linux-x64")
+    if target_version != current_version:
+        old_urls = _tailscale_inventory_helpers().tailscale_urls(
+            channel, current_version
+        )
+        for platform, fields in old_urls.items():
+            configured = configured_platforms.get(platform)
+            if not isinstance(configured, dict) or any(
+                configured.get(field) != value for field, value in fields.items()
+            ):
+                raise RuntimeError(
+                    f"http:tailscale {platform} URLs drifted before relock"
+                )
+    return _tailscale_inventory_helpers().tailscale_urls(channel, target_version)
+
+
+def _tailscale_inventory_helpers():
+    """Reuse the canonical Tailscale channel and URL helpers from inventory."""
+    import deps_bulk_mise_inventory
+
+    return deps_bulk_mise_inventory
+
+
+def _set_tailscale_urls(
+    mise_bin: str,
+    config_path: Path,
+    tool: str,
+    platform_urls: dict[str, dict[str, str]],
+    child_env: dict[str, str],
+) -> None:
+    for platform, fields in platform_urls.items():
+        for field, value in fields.items():
+            key = f"tools.{json.dumps(tool)}.platforms.{json.dumps(platform)}.{field}"
+            try:
+                result = subprocess.run(
+                    [
+                        mise_bin,
+                        "config",
+                        "set",
+                        "--file",
+                        str(config_path),
+                        "--type",
+                        "string",
+                        key,
+                        value,
+                    ],
+                    cwd=config_path.parent,
+                    env=child_env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise MiseInfrastructureError(
+                    f"mise config set failed for http:tailscale ({type(exc).__name__})"
+                ) from exc
+            if result.returncode:
+                raise RuntimeError(
+                    f"mise config set failed for http:tailscale {field} (exit {result.returncode})"
+                )
+    document = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    tools = document.get("tools", {})
+    spec = tools.get(tool) if isinstance(tools, dict) else None
+    actual = spec.get("platforms", {}) if isinstance(spec, dict) else {}
+    if any(
+        not isinstance(actual.get(platform), dict)
+        or any(actual[platform].get(field) != value for field, value in fields.items())
+        for platform, fields in platform_urls.items()
+    ):
+        raise RuntimeError("mise config did not update Tailscale archive/checksum URLs")
+
+
 def _effective_config_path(config_dir: Path, env_name: str, tool: str) -> Path:
     env_config = config_dir / f"config.{env_name}.toml" if env_name else None
     if env_config and env_config.is_file():
@@ -732,6 +855,8 @@ def _assert_locked_version(
     selected_entries = [entries[index] for index in selected_indices]
     if any(item.get("version") != expected for item in selected_entries):
         raise RuntimeError(f"{lock_path.name} does not lock {tool}@{expected}")
+    if tool == "http:tailscale":
+        _assert_tailscale_lock(selected_entries, config_path, lock_path.name, expected)
     expected_platforms = _expected_platforms(config_dir, env_name, tool)
     if expected_platforms is not None:
         backend = selected_entries[0].get("backend", "")
@@ -789,6 +914,42 @@ def _assert_locked_version(
         raise RuntimeError(
             f"{lock_path.name} is missing required {required_sidecar} sidecar metadata for {tool}"
         )
+
+
+def _assert_tailscale_lock(
+    entries: list[dict[str, Any]],
+    config_path: Path,
+    lock_name: str,
+    version: str,
+) -> None:
+    expected = _tailscale_target_urls(config_path, "http:tailscale", version, version)
+    platforms: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if entry.get("backend") != "http:tailscale":
+            raise RuntimeError(f"{lock_name} has the wrong backend for http:tailscale")
+        for name, metadata in _lock_platforms(
+            entry, lock_name, "http:tailscale"
+        ).items():
+            if name in platforms:
+                raise RuntimeError(f"{lock_name} duplicates Tailscale platform {name}")
+            platforms[name] = metadata
+    if set(platforms) != set(expected):
+        raise RuntimeError(
+            f"{lock_name} has incomplete http:tailscale platform coverage"
+        )
+    for platform, expected_fields in expected.items():
+        actual = platforms[platform]
+        if actual.get("url") != expected_fields["url"]:
+            raise RuntimeError(
+                f"{lock_name} has the wrong Tailscale archive URL for {platform}"
+            )
+        checksum = actual.get("checksum")
+        if not isinstance(checksum, str) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", checksum
+        ):
+            raise RuntimeError(
+                f"{lock_name} has no valid Tailscale SHA-256 for {platform}"
+            )
 
 
 def _selected_lock_indices(
@@ -1001,6 +1162,7 @@ def _publish_lock_changes(
     selected_requests: dict[str, str] | None = None,
     planned_scopes: set[str] | None = None,
     repo_root: Path | None = None,
+    owned_paths: list[str] | None = None,
 ) -> None:
     """Publish only selected config/lock changes and their immutable sidecars."""
     selected_tools = set(selected_versions)
@@ -1009,6 +1171,56 @@ def _publish_lock_changes(
         for relative, content in after.items()
         if before.get(relative) != content
     }
+    # Record every intended destination and selected sidecar file before the
+    # first live write. A later gate may leave the trial lock malformed, so
+    # rollback must not need to parse that trial lock to discover ownership.
+    if owned_paths is not None and repo_root is not None:
+        for relative in changed:
+            path = (CONFIG_RELATIVE / relative).as_posix()
+            if path not in owned_paths:
+                owned_paths.append(path)
+        try:
+            import deps_bulk_sidecars
+        except ModuleNotFoundError:
+            import importlib.util
+
+            sidecar_path = Path(__file__).with_name("deps_bulk_sidecars.py")
+            spec = importlib.util.spec_from_file_location(
+                "deps_bulk_sidecars", sidecar_path
+            )
+            if spec is not None and spec.loader is not None:
+                deps_bulk_sidecars = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(deps_bulk_sidecars)
+            else:
+                deps_bulk_sidecars = None
+        if deps_bulk_sidecars is not None:
+            for source_dir in (config_dir, scratch_config):
+                try:
+                    refs = deps_bulk_sidecars._lock_refs(source_dir)
+                except (
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    tomllib.TOMLDecodeError,
+                ):
+                    continue
+                for ref in refs:
+                    if ref.get("tool") not in selected_tools:
+                        continue
+                    relative_dir = Path(ref["path"])
+                    sidecar_dir = source_dir / relative_dir
+                    if not sidecar_dir.is_dir() or sidecar_dir.is_symlink():
+                        continue
+                    for path in sidecar_dir.rglob("*"):
+                        if path.is_file() and not path.is_symlink():
+                            repo_path = (
+                                CONFIG_RELATIVE
+                                / relative_dir
+                                / path.relative_to(sidecar_dir)
+                            ).as_posix()
+                            if repo_path not in owned_paths:
+                                owned_paths.append(repo_path)
     removed = sorted(before.keys() - after.keys())
     if removed:
         raise RuntimeError(
@@ -1218,10 +1430,14 @@ def _publish_lock_changes(
                         f"managed mise file changed before publication: {relative}"
                     )
                 _atomic_write(destination, content)
-        # The new lock now references a complete staged graph. Retiring old
-        # graphs can safely leave ignored garbage if the process is terminated.
-        if sidecar_publisher is not None:
-            sidecar_publisher.cleanup_old_sidecars(config_dir, obsolete_sidecars)
+            # Keep SIGTERM transactional through old graph retirement too.
+            # The isolated config retains a complete backup of every old
+            # sidecar so a cancellation during cleanup can restore it.
+            if sidecar_publisher is not None:
+                sidecar_publisher.cleanup_old_sidecars(
+                    config_dir,
+                    obsolete_sidecars,
+                )
     except BaseException as publish_error:
         # Avoid a second SIGTERM interrupting rollback. The prior disposition
         # is restored when the publication context exits.
@@ -1309,6 +1525,14 @@ def _config_projection(
         value = tools[tool]
         if isinstance(value, dict):
             value["version"] = "<selected-version>"
+            if tool == "http:tailscale":
+                platforms = value.get("platforms", {})
+                if isinstance(platforms, dict):
+                    for platform in platforms.values():
+                        if isinstance(platform, dict):
+                            for field in ("url", "checksum_url"):
+                                if field in platform:
+                                    platform[field] = "<selected-tailscale-artifact>"
         else:
             tools[tool] = "<selected-version>"
     return projected
@@ -1434,4 +1658,19 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
                 selected_requests={tool: target_request},
                 planned_scopes={env_name},
                 repo_root=root,
+                owned_paths=_relock_owned_paths(selected_rows, tool),
             )
+
+
+def _relock_owned_paths(rows: list[dict[str, Any]], tool: str) -> list[str]:
+    """Share a mutable ownership list across rows before publishing a relock."""
+    matching = [row for row in rows if row.get("name") == tool]
+    if not matching:
+        return []
+    ownership = matching[0].setdefault("owned_paths", [])
+    if not isinstance(ownership, list):
+        ownership = []
+        matching[0]["owned_paths"] = ownership
+    for row in matching[1:]:
+        row["owned_paths"] = ownership
+    return ownership

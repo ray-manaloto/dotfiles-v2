@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -963,6 +964,127 @@ def test_apt_discovery_classifies_transient_failure_without_json(
     rows = deps_bulk_sources._apt_items(tmp_path)
     assert rows[0]["status"] == "error"
     assert rows[0]["error_code"] == "ERR_SUBPROCESS_FAILED"
+
+
+def test_apt_discovery_classifies_missing_mise_as_subprocess_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("mise executable missing")
+
+    monkeypatch.setattr(deps_bulk_sources.subprocess, "run", missing)
+    process, payload = deps_bulk_sources._run_apt_check_command(tmp_path, "direct")
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_run_apt_check",
+        lambda *_args, **_kwargs: (process, payload, "direct", None),
+    )
+
+    row = deps_bulk_sources._apt_items(tmp_path)[0]
+
+    assert row["status"] == "error"
+    assert row["error_code"] == "ERR_SUBPROCESS_FAILED"
+
+
+def test_gh_missing_executable_keeps_subprocess_class_through_renovate_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("gh executable missing")
+
+    monkeypatch.setattr(deps_bulk_sources.subprocess, "run", missing)
+
+    rows = deps_bulk_sources._renovate_rows(tmp_path)
+
+    assert len(rows) == 2
+    assert all(row["status"] == "error" for row in rows)
+    assert all(row["error_code"] == "ERR_SUBPROCESS_FAILED" for row in rows)
+
+
+def test_gh_malformed_upstream_json_is_precondition_through_renovate_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def malformed(
+        command: list[str], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 0, "{invalid", "")
+
+    monkeypatch.setattr(deps_bulk_sources.subprocess, "run", malformed)
+
+    rows = deps_bulk_sources._renovate_rows(tmp_path)
+
+    assert len(rows) == 2
+    assert all(row["status"] == "error" for row in rows)
+    assert all(row["error_code"] == "ERR_PRECONDITION_FAILED" for row in rows)
+
+
+def test_uv_audit_transient_error_keeps_subprocess_class(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    from deps_audit import auditor
+
+    monkeypatch.setattr(
+        auditor,
+        "audit_dependencies",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            items=[],
+            errors=[SimpleNamespace(code="ERR_NETWORK_FAILED")],
+        ),
+    )
+
+    rows = deps_bulk_sources._uv_items(tmp_path)
+
+    assert rows[0]["status"] == "error"
+    assert rows[0]["error_code"] == "ERR_SUBPROCESS_FAILED"
+
+
+def test_uv_lock_discovery_classifies_missing_executable_as_subprocess_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_uv_project(tmp_path, direct="direct-pkg==1.0", lock_packages="")
+
+    def missing(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("uv executable missing")
+
+    monkeypatch.setattr(deps_bulk_sources.subprocess, "run", missing)
+
+    rows = deps_bulk_sources._uv_lock_items(
+        tmp_path, {"project": {"dependencies": ["direct-pkg==1.0"]}}
+    )
+
+    assert rows[0]["status"] == "error"
+    assert rows[0]["error_code"] == "ERR_SUBPROCESS_FAILED"
+
+
+def test_uv_project_read_failure_is_io_error_in_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text("[project]\n", encoding="utf-8")
+    from deps_audit import auditor
+
+    monkeypatch.setattr(
+        auditor,
+        "audit_dependencies",
+        lambda *_args, **_kwargs: SimpleNamespace(items=[], errors=[]),
+    )
+    monkeypatch.setattr(deps_bulk_sources, "_apt_items", lambda _repo: [])
+    monkeypatch.setattr(deps_bulk_sources, "_renovate_rows", lambda _repo: [])
+    original_read_text = Path.read_text
+
+    def fail_project_read(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == project:
+            raise PermissionError("fixture unreadable pyproject")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_project_read)
+
+    rows = deps_bulk_sources.discover(tmp_path)
+
+    assert len(rows) == 1
+    assert rows[0]["status"] == "error"
+    assert rows[0]["error_code"] == "ERR_IO_FAILURE"
 
 
 def test_dashboard_checked_and_unchecked_rows_are_observations(

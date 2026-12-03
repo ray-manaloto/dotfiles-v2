@@ -430,3 +430,68 @@ def test_reconcile_reports_malformed_lock_tool_records_as_errors(
     assert errors[0]["source_status"] == "error"
     assert "mise.lock" in errors[0]["reason"]
     assert "ghost" in errors[0]["reason"]
+
+
+def test_http_tailscale_candidate_uses_native_release_candidate_channel(
+    monkeypatch,
+) -> None:
+    channel_latest = []
+    checksum_checks = []
+    monkeypatch.setattr(
+        inventory,
+        "_tailscale_channel_latest",
+        lambda channel: channel_latest.append(channel) or "1.106.4",
+    )
+    monkeypatch.setattr(
+        inventory,
+        "_tailscale_tarball_available",
+        lambda version, channel: (
+            version == "1.106.4" and channel == "release-candidate"
+        ),
+    )
+    monkeypatch.setattr(
+        inventory,
+        "_tailscale_http_head_exists",
+        lambda url: checksum_checks.append(url) or True,
+    )
+    record = {
+        "name": "http:tailscale",
+        "request": "1.106.3",
+        "environment": "container",
+        "location": "unix/home/.config/mise/config.container.toml",
+        "platform_sources": inventory.tailscale_urls("release-candidate", "1.106.3"),
+    }
+
+    row = inventory._tailscale_candidate(record)
+
+    assert channel_latest == ["release-candidate"]
+    assert row["status"] == "candidate"
+    assert row["new"] == "1.106.4"
+    assert row["bump_request"] == "1.106.4"
+    assert row["url"] == "https://pkgs.tailscale.com/release-candidate/"
+    assert checksum_checks == [
+        "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz.sha256",
+        "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz.sha256",
+    ]
+
+
+def test_http_tailscale_missing_channel_checksum_is_held(monkeypatch) -> None:
+    monkeypatch.setattr(
+        inventory, "_tailscale_channel_latest", lambda _channel: "1.106.4"
+    )
+    monkeypatch.setattr(
+        inventory, "_tailscale_tarball_available", lambda _version, _channel: True
+    )
+    monkeypatch.setattr(inventory, "_tailscale_http_head_exists", lambda _url: False)
+    record = {
+        "name": "http:tailscale",
+        "request": "1.106.3",
+        "environment": "container",
+        "location": "unix/home/.config/mise/config.container.toml",
+        "platform_sources": inventory.tailscale_urls("release-candidate", "1.106.3"),
+    }
+
+    row = inventory._tailscale_candidate(record)
+
+    assert row["status"] == row["source_status"] == "held"
+    assert row["new"] == "1.106.3"

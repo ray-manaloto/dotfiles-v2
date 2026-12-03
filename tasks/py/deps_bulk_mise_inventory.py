@@ -20,6 +20,18 @@ _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _VERSION_PARTS = re.compile(r"^[v=\s]*(\d+(?:\.\d+)*)(.*)$")
 _DATE_VERSION = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _IMMUTABLE_CPP_STANDARD = "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"
+_IMPLEMENTATION_ROOT = Path(__file__).resolve().parents[2]
+_GENERATED_LIB = _IMPLEMENTATION_ROOT / "unix/home/.config/mise/lib"
+if str(_GENERATED_LIB) not in sys.path:
+    sys.path.insert(0, str(_GENERATED_LIB))
+from deps_audit.auditor import (  # noqa: E402
+    _http_head_exists as _tailscale_http_head_exists,
+)
+from deps_audit.auditor import (  # noqa: E402
+    _tailscale_channel,
+    _tailscale_channel_latest,
+    _tailscale_tarball_available,
+)
 
 
 def _json_toml(path: Path) -> dict[str, Any]:
@@ -90,6 +102,20 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
                     "os": [str(value) for value in os_scope],
                     "arch": [str(value) for value in arch_scope],
                     "platforms": [str(value) for value in platform_scope],
+                    "platform_sources": {
+                        str(platform): {
+                            key: str(platform_spec[key])
+                            for key in ("url", "checksum_url")
+                            if isinstance(platform_spec, dict)
+                            and isinstance(platform_spec.get(key), str)
+                        }
+                        for platform, platform_spec in (
+                            spec.get("platforms", {}).items()
+                            if isinstance(spec, dict)
+                            and isinstance(spec.get("platforms"), dict)
+                            else []
+                        )
+                    },
                     "config_file": config.name,
                     "lock_version": "",
                     "backend": "",
@@ -161,6 +187,13 @@ def _major(old: str, new: str) -> bool:
     if old_match and new_match:
         return old_match[1] != new_match[1]
     return not _same_version(old, new)
+
+
+def _numeric_version(value: str) -> tuple[int, ...]:
+    match = re.fullmatch(r"\d+(?:\.\d+)+", value)
+    if match is None:
+        return ()
+    return tuple(int(part) for part in value.split("."))
 
 
 def _same_version(old: str, new: str) -> bool:
@@ -244,6 +277,160 @@ def _release_url(backend: str, name: str) -> str:
         if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", project):
             return f"https://github.com/{project}/releases"
     return ""
+
+
+def tailscale_urls(channel: str, version: str) -> dict[str, dict[str, str]]:
+    """Build the canonical archive and checksum URLs for supported channels."""
+    if channel not in {"stable", "release-candidate", "unstable"}:
+        raise ValueError(f"unsupported Tailscale channel: {channel}")
+    return {
+        "linux-arm64": {
+            "url": f"https://pkgs.tailscale.com/{channel}/tailscale_{version}_arm64.tgz",
+            "checksum_url": f"https://pkgs.tailscale.com/{channel}/tailscale_{version}_arm64.tgz.sha256",
+        },
+        "linux-x64": {
+            "url": f"https://pkgs.tailscale.com/{channel}/tailscale_{version}_amd64.tgz",
+            "checksum_url": f"https://pkgs.tailscale.com/{channel}/tailscale_{version}_amd64.tgz.sha256",
+        },
+    }
+
+
+def tailscale_channel_from_spec(spec: dict[str, Any]) -> str | None:
+    """Validate archive/checksum URLs with deps_audit's channel parser."""
+    channel = _tailscale_channel(spec)
+    if channel is None:
+        return None
+    expected = {"linux-arm64": "arm64", "linux-x64": "amd64"}
+    sources = spec.get("platforms", {})
+    if not isinstance(sources, dict) or set(sources) != set(expected):
+        return None
+    for platform_name, arch in expected.items():
+        source = sources.get(platform_name)
+        if not isinstance(source, dict):
+            return None
+        archive = (
+            f"https://pkgs.tailscale.com/{channel}/tailscale_"
+            f"{spec.get('version')}_{arch}.tgz"
+        )
+        if (
+            source.get("url") != archive
+            or source.get("checksum_url") != f"{archive}.sha256"
+        ):
+            return None
+    return channel
+
+
+def _tailscale_source_channel(record: dict[str, Any]) -> str | None:
+    """Validate the configured archive and checksum URLs for both Linux arches."""
+    return tailscale_channel_from_spec(
+        {
+            "version": record.get("request"),
+            "platforms": record.get("platform_sources", {}),
+        }
+    )
+
+
+def _tailscale_candidate(record: dict[str, Any]) -> dict[str, Any]:
+    """Use deps_audit's native channel inventory for the exact HTTP backend pin."""
+    old = str(record.get("request") or "")
+    base = {
+        "name": str(record["name"]),
+        "source": "mise-tool",
+        "old": old,
+        "new": old,
+        "config_request": old,
+        "resolved_version": old,
+        "environment": str(record.get("environment") or ""),
+        "location": str(record.get("location") or ""),
+        "url": "",
+        "candidate_kind": "in-range",
+        "requires_bump": False,
+        "major": False,
+    }
+    channel = _tailscale_source_channel(record)
+    if channel is None:
+        return {
+            **base,
+            "status": "unknown",
+            "source_status": "unknown",
+            "reason": "Tailscale config must have matching archive and .sha256 URLs for both Linux architectures and one channel",
+        }
+    base["url"] = f"https://pkgs.tailscale.com/{channel}/"
+    latest = _tailscale_channel_latest(channel)
+    if latest is None:
+        return {
+            **base,
+            "status": "unknown",
+            "source_status": "unknown",
+            "reason": f"could not read {channel} Tailscale listing with both platform archives",
+        }
+    archive_status = _tailscale_tarball_available(latest, channel)
+    if archive_status is None:
+        return {
+            **base,
+            "status": "unknown",
+            "source_status": "unknown",
+            "reason": f"could not verify both {channel} Tailscale platform archives",
+        }
+    if not archive_status:
+        return {
+            **base,
+            "status": "held",
+            "source_status": "held",
+            "reason": f"upstream pkgs.tailscale.com {channel} archive unavailable for {latest}; held at {old}",
+        }
+    checksum_urls = [
+        fields["checksum_url"] for fields in tailscale_urls(channel, latest).values()
+    ]
+    checksum_results = [_tailscale_http_head_exists(url) for url in checksum_urls]
+    if any(result is None for result in checksum_results):
+        return {
+            **base,
+            "status": "unknown",
+            "source_status": "unknown",
+            "reason": f"could not verify both {channel} Tailscale checksum sidecars",
+        }
+    if not all(checksum_results):
+        return {
+            **base,
+            "status": "held",
+            "source_status": "held",
+            "reason": f"upstream pkgs.tailscale.com {channel} checksum sidecar unavailable for {latest}; held at {old}",
+        }
+    if _same_version(old, latest):
+        return {
+            **base,
+            "status": "current",
+            "source_status": "current",
+            "reason": "Tailscale pin matches its configured channel",
+        }
+    old_version = _numeric_version(old)
+    latest_version = _numeric_version(latest)
+    if not old_version or not latest_version:
+        return {
+            **base,
+            "status": "unknown",
+            "source_status": "unknown",
+            "reason": "Tailscale configured and channel versions must be numeric dotted versions",
+        }
+    if old_version > latest_version:
+        return {
+            **base,
+            "status": "current",
+            "source_status": "current",
+            "reason": f"configured channel archive {latest} is older than pinned {old}",
+        }
+    return {
+        **base,
+        "new": latest,
+        "resolved_version": latest,
+        "bump_request": latest,
+        "request_after": latest,
+        "candidate_kind": "bump",
+        "requires_bump": True,
+        "major": _major(old, latest),
+        "status": "candidate",
+    }
 
 
 def _query_environment(
@@ -487,6 +674,70 @@ def reconcile(
         )
         return rows
     records = list(inventory.values())
+    tailscale_records = [
+        record
+        for record in records
+        if record.get("name") == "http:tailscale" and record.get("config_file")
+    ]
+    if tailscale_records:
+        tailscale_locations = {
+            (str(record["environment"]), str(record["location"]))
+            for record in tailscale_records
+        }
+        rows[:] = [
+            row
+            for row in rows
+            if not (
+                row.get("source") == "mise-tool"
+                and row.get("name") == "http:tailscale"
+                and any(
+                    str(row.get("environment", "")) == environment
+                    and (
+                        not row.get("location") or str(row.get("location")) == location
+                    )
+                    for environment, location in tailscale_locations
+                )
+            )
+        ]
+        failed = {
+            str(row.get("environment", ""))
+            for row in rows
+            if row.get("source") == "mise-tool" and row.get("status") == "error"
+        }
+        for record in tailscale_records:
+            if str(record["environment"]) in failed:
+                rows.append(
+                    {
+                        "name": "http:tailscale",
+                        "source": "mise-tool",
+                        "old": record["request"],
+                        "new": "",
+                        "location": record["location"],
+                        "environment": record["environment"],
+                        "url": "",
+                        "status": "unknown",
+                        "source_status": "unknown",
+                        "reason": "mise environment inventory failed; Tailscale candidate is not safe to select",
+                    }
+                )
+                continue
+            try:
+                rows.append(_tailscale_candidate(record))
+            except (OSError, ValueError, RuntimeError) as exc:
+                rows.append(
+                    {
+                        "name": "http:tailscale",
+                        "source": "mise-tool",
+                        "old": record["request"],
+                        "new": "",
+                        "location": record["location"],
+                        "environment": record["environment"],
+                        "url": "",
+                        "status": "unknown",
+                        "source_status": "unknown",
+                        "reason": f"Tailscale channel inventory failed ({type(exc).__name__})",
+                    }
+                )
     immutable_by_key = {
         (record["name"], record["environment"]): observation
         for record in records
@@ -526,9 +777,22 @@ def reconcile(
         for row in rows
         if row.get("source") == "mise-tool" and row.get("status") == "observed"
     )
+    existing.update(
+        (
+            str(row.get("name", "")),
+            str(row.get("environment", "")),
+            str(row.get("candidate_kind", "")),
+        )
+        for row in rows
+        if row.get("source") == "mise-tool"
+        and row.get("name") == "http:tailscale"
+        and row.get("status") in {"current", "held", "unknown"}
+    )
     grouped: dict[str, list[dict[str, Any]]] = {}
     host_os = _host_os()
     for record in records:
+        if record.get("name") == "http:tailscale":
+            continue
         observation = _immutable_observation(record)
         if observation is not None:
             identity = (observation["name"], observation["environment"], "observed")

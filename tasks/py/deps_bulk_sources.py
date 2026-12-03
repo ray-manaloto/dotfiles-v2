@@ -30,6 +30,40 @@ class ResolverInfrastructureError(RuntimeError):
     """A uv command could not run because its execution or transport failed."""
 
 
+class _TypedSourceError(str):
+    """A source adapter error that keeps its public operational category."""
+
+    error_code: str
+
+    def __new__(cls, message: str, error_code: str):
+        instance = super().__new__(cls, message)
+        instance.error_code = error_code
+        return instance
+
+
+def _exception_error_code(exc: BaseException) -> str:
+    if isinstance(exc, subprocess.SubprocessError):
+        return "ERR_SUBPROCESS_FAILED"
+    if isinstance(exc, OSError):
+        return "ERR_IO_FAILURE"
+    if isinstance(exc, ResolverInfrastructureError):
+        return "ERR_SUBPROCESS_FAILED"
+    return "ERR_PRECONDITION_FAILED"
+
+
+def _audit_error_code(error: Any) -> str:
+    code = getattr(error, "code", None)
+    code = getattr(code, "value", code)
+    return {
+        "ERR_COMMAND_FAILED": "ERR_SUBPROCESS_FAILED",
+        "ERR_NETWORK_FAILED": "ERR_SUBPROCESS_FAILED",
+        "ERR_IO_FAILURE": "ERR_IO_FAILURE",
+        "ERR_INVALID_INPUT": "ERR_PRECONDITION_FAILED",
+        "ERR_CONFIG_PARSE": "ERR_PRECONDITION_FAILED",
+        "ERR_UNKNOWN": "ERR_PRECONDITION_FAILED",
+    }.get(code, "ERR_PRECONDITION_FAILED")
+
+
 def _env() -> dict[str, str]:
     env = dict(os.environ)
     env["MISE_AUTO_INSTALL"] = "0"
@@ -86,20 +120,26 @@ def _uv_items(repo: Path) -> list[dict[str, Any]]:
                 "source_status": status,
                 "group": group,
                 "extras": extras,
+                **(
+                    {
+                        "error_code": _audit_error_code(response.errors[0])
+                        if response.errors
+                        else "ERR_PRECONDITION_FAILED"
+                    }
+                    if status == "error"
+                    else {}
+                ),
             }
         )
     for _error in response.errors:
         rows.append(
-            {
-                "name": "uv discovery",
-                "source": "uv-package",
-                "old": None,
-                "new": None,
-                "location": "pyproject.toml",
-                "url": None,
-                "status": "error",
-                "reason": "uv package audit could not complete",
-            }
+            _error_row(
+                "uv-package",
+                "uv discovery",
+                "pyproject.toml",
+                "uv package audit could not complete",
+                error_code=_audit_error_code(_error),
+            )
         )
     return rows
 
@@ -116,8 +156,20 @@ def resolve_uv_closures(
     """Discover independent lock updates, then resolve selected direct closures."""
     if not (repo / "pyproject.toml").is_file() or not (repo / "uv.lock").is_file():
         return
-    pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
-    independent = _uv_lock_items(repo, pyproject)
+    try:
+        pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        independent = _uv_lock_items(repo, pyproject)
+    except Exception as exc:
+        rows.append(
+            _error_row(
+                "uv-lock",
+                "uv lock discovery",
+                "uv.lock",
+                f"uv lock discovery could not read or parse project files ({type(exc).__name__})",
+                error_code=_exception_error_code(exc),
+            )
+        )
+        return
     if independent:
         from deps_bulk_policy import plan
 
@@ -147,7 +199,19 @@ def resolve_uv_closures(
             ).hexdigest()[:16]
         )
         candidate["required_group"] = group
-        closure = _uv_lock_items(repo, pyproject, direct_updates=[candidate])
+        try:
+            closure = _uv_lock_items(repo, pyproject, direct_updates=[candidate])
+        except Exception as exc:
+            error = _error_row(
+                "uv-lock",
+                "uv lock discovery",
+                "uv.lock",
+                f"uv direct candidate closure could not read or parse project files ({type(exc).__name__})",
+                error_code=_exception_error_code(exc),
+            )
+            candidate.update(status="error", reason=error["reason"])
+            rows.append(error)
+            continue
         errors = [item for item in closure if item.get("status") == "error"]
         if errors:
             error = errors[0]
@@ -1108,7 +1172,18 @@ def _json_payload(stdout: str) -> dict[str, Any] | None:
 
 
 def _apt_items(repo: Path) -> list[dict[str, Any]]:
-    process, payload, strategy, strategy_note = _run_apt_check(repo, "direct")
+    try:
+        process, payload, strategy, strategy_note = _run_apt_check(repo, "direct")
+    except Exception as exc:
+        return [
+            _error_row(
+                "apt-pin",
+                "apt-pin discovery",
+                "apt-pin",
+                f"apt-pin discovery failed ({type(exc).__name__})",
+                error_code=_exception_error_code(exc),
+            )
+        ]
     if payload is None:
         return [
             _error_row(
@@ -1414,7 +1489,10 @@ def _run_apt_check_command(
             timeout=_COMMAND_TIMEOUT_SECONDS,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except OSError as exc:
+        failure = subprocess.CompletedProcess(command, 127, "", str(exc))
+        return failure, None
+    except subprocess.SubprocessError as exc:
         failure = subprocess.CompletedProcess(command, 1, "", str(exc))
         return failure, None
     return process, _json_payload(process.stdout)
@@ -1512,16 +1590,24 @@ def _gh_json(repo: Path, args: list[str]) -> tuple[Any | None, str | None]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"gh command could not run ({type(exc).__name__})"
+        return None, _TypedSourceError(
+            f"gh command could not run ({type(exc).__name__})",
+            "ERR_SUBPROCESS_FAILED",
+        )
     if process.returncode:
         return (
             None,
-            f"gh {' '.join(args[:2])} failed with exit code {process.returncode}",
+            _TypedSourceError(
+                f"gh {' '.join(args[:2])} failed with exit code {process.returncode}",
+                _resolver_error_code(process.returncode, process.stderr),
+            ),
         )
     try:
         return json.loads(process.stdout), None
     except json.JSONDecodeError:
-        return None, "gh returned invalid JSON"
+        return None, _TypedSourceError(
+            "gh returned invalid JSON", "ERR_PRECONDITION_FAILED"
+        )
 
 
 def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
@@ -1543,7 +1629,13 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
     )
     if error:
         rows.append(
-            _error_row("renovate-pr", "open Renovate PRs", "renovate-pr", error)
+            _error_row(
+                "renovate-pr",
+                "open Renovate PRs",
+                "renovate-pr",
+                error,
+                error_code=getattr(error, "error_code", "ERR_PRECONDITION_FAILED"),
+            )
         )
     elif not isinstance(prs, list):
         rows.append(
@@ -1618,6 +1710,7 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                 "dependency dashboard",
                 "renovate-dashboard",
                 error,
+                error_code=getattr(error, "error_code", "ERR_PRECONDITION_FAILED"),
             )
         )
     elif not isinstance(issue, dict):
@@ -1732,7 +1825,10 @@ _DASHBOARD_HOLD = re.compile(
 
 
 def _resolver_error_code(returncode: int, stderr: str) -> str:
-    if _resolver_infrastructure_failure(returncode, stderr):
+    if _resolver_infrastructure_failure(returncode, stderr) or re.search(
+        r"(?i)(FileNotFoundError|PermissionError|No such file or directory|cannot execute)",
+        stderr,
+    ):
         return "ERR_SUBPROCESS_FAILED"
     return "ERR_PRECONDITION_FAILED"
 
@@ -1766,7 +1862,13 @@ def discover(repo_root: Path) -> list[dict[str, Any]]:
         rows.extend(_uv_items(root))
     except Exception as exc:
         rows.append(
-            _error_row("uv-package", "uv discovery", "pyproject.toml", str(exc))
+            _error_row(
+                "uv-package",
+                "uv discovery",
+                "pyproject.toml",
+                str(exc),
+                error_code=_exception_error_code(exc),
+            )
         )
     rows.extend(_apt_items(root))
     rows.extend(_renovate_rows(root))
@@ -1885,7 +1987,7 @@ def _apt_snapshot_id(repo: Path) -> str | None:
     path = repo / "unix/home/.config/mise/assets/container/apt-snapshot.conf"
     try:
         content = path.read_text(encoding="utf-8")
-    except OSError:
+    except FileNotFoundError:
         return None
     match = _APT_SNAPSHOT.search(content)
     return match["id"] if match else None
@@ -1987,16 +2089,23 @@ def _run_update(
                     f"uv resolver infrastructure failed ({type(exc).__name__})"
                 ) from exc
     else:
-        process = subprocess.run(
-            command,
-            cwd=repo,
-            env=env,
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=_COMMAND_TIMEOUT_SECONDS,
-            check=False,
-        )
+        try:
+            process = subprocess.run(
+                command,
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=_COMMAND_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            if command[:3] == ["mise", "run", "deps:apt-pin"]:
+                raise ResolverInfrastructureError(
+                    f"apt-pin resolver infrastructure failed ({type(exc).__name__})"
+                ) from exc
+            raise
     if process.returncode:
         if command[0] == "uv" and _resolver_infrastructure_failure(
             process.returncode, process.stderr

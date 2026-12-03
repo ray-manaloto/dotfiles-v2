@@ -648,6 +648,53 @@ def test_publish_lock_changes_preserves_unselected_python_runtime_records(
     assert [entry["version"] for entry in actual] == ["3.15.3", "3.14.10", "3.13.18"]
 
 
+def test_publisher_records_owned_paths_before_malformed_trial_lock(
+    tmp_path: Path,
+) -> None:
+    repo_root = tmp_path
+    config_dir = repo_root / deps_bulk_mise.CONFIG_RELATIVE
+    scratch_dir = tmp_path / "scratch"
+    config_dir.mkdir(parents=True)
+    scratch_dir.mkdir()
+    config = Path("config.toml")
+    lock = Path("mise.lock")
+    before = {
+        config: b'[tools]\npython = "3.15.2"\n',
+        lock: b"lockfile_version = 5\n"
+        + _python_lock_entry("3.15.2", "3.15.2").encode(),
+    }
+    after = {
+        config: b'[tools]\npython = "3.15.3"\n',
+        lock: b"lockfile_version = 5\n"
+        + _python_lock_entry("3.15.3", "3.15.3").encode(),
+    }
+    for relative, content in before.items():
+        (config_dir / relative).write_bytes(content)
+    owned_paths: list[str] = []
+
+    deps_bulk_mise._publish_lock_changes(
+        config_dir,
+        scratch_dir,
+        before,
+        after,
+        {"python": "3.15.3"},
+        selected_requests={"python": "3.15.3"},
+        planned_scopes={""},
+        repo_root=repo_root,
+        owned_paths=owned_paths,
+    )
+    (config_dir / lock).write_text("[tools\nmalformed")
+    import tasks_py_loader
+
+    bulk = tasks_py_loader.load_module("deps_bulk")
+    row = {"name": "python", "source": "mise-tool", "owned_paths": owned_paths}
+    discovered = bulk._row_owned_paths(repo_root, row)
+
+    assert "unix/home/.config/mise/config.toml" in owned_paths
+    assert "unix/home/.config/mise/mise.lock" in owned_paths
+    assert "unix/home/.config/mise/mise.lock" in discovered
+
+
 def test_publish_lock_changes_rolls_back_on_sigterm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -873,6 +920,77 @@ def test_old_graph_cleanup_failure_restores_locks_and_staged_graphs(
     assert before[old_config] == (target / old_config).read_bytes()
 
 
+def test_publisher_rolls_back_sigterm_during_old_sidecar_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    target.mkdir()
+    scratch.mkdir()
+    old_dir = "locks/pypi-ruff/1.0.0"
+    new_dir = "locks/pypi-ruff/1.1.0"
+
+    def write_sidecar(config: Path, relative: str, payload: str) -> str:
+        directory = config / relative
+        directory.mkdir(parents=True)
+        (directory / "pyproject.toml").write_text('[project]\nname = "ruff"\n')
+        lock_path = directory / "uv.lock"
+        lock_path.write_text(payload)
+        return f"sha256:{hashlib.sha256(lock_path.read_bytes()).hexdigest()}"
+
+    old_digest = write_sidecar(target, old_dir, "version = 1\n")
+    new_digest = write_sidecar(scratch, new_dir, "version = 2\n")
+    config = Path("config.toml")
+    lock = Path("mise.lock")
+    old_lock = (
+        'lockfile_version = 5\n[[tools."pypi:ruff"]]\nversion = "1.0.0"\n'
+        'backend = "pypi:ruff"\nspecifiers = ["1.0.0"]\n'
+        f'uv = {{ path = "{old_dir}", digest = "{old_digest}" }}\n'
+    ).encode()
+    new_lock = (
+        'lockfile_version = 5\n[[tools."pypi:ruff"]]\nversion = "1.1.0"\n'
+        'backend = "pypi:ruff"\nspecifiers = ["1.1.0"]\n'
+        f'uv = {{ path = "{new_dir}", digest = "{new_digest}" }}\n'
+    ).encode()
+    before = {config: b'[tools]\n"pypi:ruff" = "1.0.0"\n', lock: old_lock}
+    after = {config: b'[tools]\n"pypi:ruff" = "1.1.0"\n', lock: new_lock}
+    (target / config).write_bytes(before[config])
+    (target / lock).write_bytes(before[lock])
+    (scratch / config).write_bytes(after[config])
+    (scratch / lock).write_bytes(after[lock])
+    assert not (scratch / old_dir).exists()
+
+    import shutil
+
+    original_rmtree = shutil.rmtree
+    interrupted = False
+
+    def interrupt_after_retirement(path: str | os.PathLike[str]) -> None:
+        nonlocal interrupted
+        original_rmtree(path)
+        if not interrupted and Path(path).name.startswith("deps-bulk-retired-"):
+            interrupted = True
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(shutil, "rmtree", interrupt_after_retirement)
+    with pytest.raises(InterruptedError, match="SIGTERM"):
+        deps_bulk_mise._publish_lock_changes(
+            target,
+            scratch,
+            before,
+            after,
+            {"pypi:ruff": "1.1.0"},
+            selected_requests={"pypi:ruff": "1.1.0"},
+            planned_scopes={""},
+        )
+
+    assert interrupted
+    assert (target / old_dir / "uv.lock").read_text() == "version = 1\n"
+    assert not (target / new_dir).exists()
+    assert old_lock == (target / lock).read_bytes()
+    assert before[config] == (target / config).read_bytes()
+
+
 def test_publish_lock_changes_rejects_deleted_managed_lock(tmp_path: Path) -> None:
     config_dir = tmp_path / "target"
     scratch_dir = tmp_path / "scratch"
@@ -1001,3 +1119,70 @@ def test_publish_lock_changes_accepts_a_new_valid_scoped_lock(tmp_path: Path) ->
     )
 
     assert (config_dir / lock).read_bytes() == after[lock]
+
+
+def _http_tailscale_config(path: Path, version: str = "1.106.3") -> None:
+    path.write_text(
+        '[tools."http:tailscale"]\n'
+        f'version = "{version}"\n'
+        '\n[tools."http:tailscale".platforms.linux-arm64]\n'
+        f'url = "https://pkgs.tailscale.com/release-candidate/tailscale_{version}_arm64.tgz"\n'
+        f'checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_{version}_arm64.tgz.sha256"\n'
+        '\n[tools."http:tailscale".platforms.linux-x64]\n'
+        f'url = "https://pkgs.tailscale.com/release-candidate/tailscale_{version}_amd64.tgz"\n'
+        f'checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_{version}_amd64.tgz.sha256"\n',
+        encoding="utf-8",
+    )
+
+
+def test_tailscale_relock_tracks_release_candidate_archives_and_checksum_urls(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "config.container.toml"
+    _http_tailscale_config(config)
+
+    urls = deps_bulk_mise._tailscale_target_urls(
+        config, "http:tailscale", "1.106.3", "1.106.4"
+    )
+
+    assert urls == {
+        "linux-arm64": {
+            "url": "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz",
+            "checksum_url": "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz.sha256",
+        },
+        "linux-x64": {
+            "url": "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz",
+            "checksum_url": "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz.sha256",
+        },
+    }
+
+
+def test_tailscale_lock_requires_matching_urls_and_sha256_per_arch(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "config.container.toml"
+    _http_tailscale_config(config, "1.106.4")
+    urls = deps_bulk_mise._tailscale_target_urls(
+        config, "http:tailscale", "1.106.4", "1.106.4"
+    )
+    entries = [
+        {
+            "backend": "http:tailscale",
+            "platforms": {
+                platform: {
+                    "url": fields["url"],
+                    "checksum": f"sha256:{'a' * 64}",
+                }
+                for platform, fields in urls.items()
+            },
+        }
+    ]
+
+    deps_bulk_mise._assert_tailscale_lock(
+        entries, config, "mise.container.lock", "1.106.4"
+    )
+    entries[0]["platforms"]["linux-x64"]["checksum"] = "sha256:invalid"
+    with pytest.raises(RuntimeError, match="valid Tailscale SHA-256"):
+        deps_bulk_mise._assert_tailscale_lock(
+            entries, config, "mise.container.lock", "1.106.4"
+        )

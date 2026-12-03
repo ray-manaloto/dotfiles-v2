@@ -254,6 +254,34 @@ def _prepare_discovery_python(checkout, scratch):
         raise RuntimeError("locked private discovery Python environment is unavailable")
 
 
+def _gate_environment(root):
+    """Pin uv to the current worktree's environment for every gate invocation."""
+    root = Path(root).resolve()
+    return {
+        "UV_PROJECT_ENVIRONMENT": str(root / ".venv"),
+        "UV_PROJECT": str(root),
+        "UV_CONFIG_FILE": "/dev/null",
+        "UV_NO_CONFIG": "1",
+        "UV_PYTHON_DOWNLOADS": "never",
+    }
+
+
+def _run_shipping_gate(root, *task_args):
+    """Run a final shipping task with the same isolated uv environment as trial gates."""
+    fixups.host_mise_floor_preflight(Path(root).resolve())
+    command(
+        root,
+        "mise",
+        "run",
+        "gate:slot",
+        "--",
+        "mise",
+        "run",
+        *task_args,
+        environment=_gate_environment(root),
+    )
+
+
 @contextmanager
 def _immutable_source_checkout(root, base, output):
     """Expose a clean private clone of base for apply-time discovery."""
@@ -322,6 +350,7 @@ def _immutable_source_checkout(root, base, output):
             )
         if command(checkout, "git", "status", "--porcelain", capture=True):
             raise RuntimeError("private discovery checkout is not clean")
+        fixups.host_mise_floor_preflight(checkout)
         _prepare_discovery_python(checkout, directory)
         with _normalized_discovery_environment(checkout):
             source_snapshot = snapshot_source(checkout)
@@ -330,17 +359,12 @@ def _immutable_source_checkout(root, base, output):
 
 
 def gates(root):
-    gate_environment = {
-        "UV_PROJECT_ENVIRONMENT": str(Path(root).resolve() / ".venv"),
-        "UV_PROJECT": str(Path(root).resolve()),
-        "UV_CONFIG_FILE": "/dev/null",
-        "UV_NO_CONFIG": "1",
-        "UV_PYTHON_DOWNLOADS": "never",
-    }
+    gate_environment = _gate_environment(root)
     if (root / "uv.lock").is_file():
         # The earlier hk and doctor gates inspect the venv. Sync the current
         # trial (or the restored baseline) before asking either gate to run.
         root = Path(root).resolve()
+        fixups.host_mise_floor_preflight(root)
         venv = root / ".venv"
         if venv.is_symlink():
             raise other_sources.ResolverInfrastructureError(
@@ -356,17 +380,23 @@ def gates(root):
                 "mise",
                 "deps",
                 "uv",
+                capture=True,
                 environment=gate_environment,
             )
         except subprocess.CalledProcessError as exc:
-            raise other_sources.ResolverInfrastructureError(
-                f"Cannot synchronize the verification environment (exit {exc.returncode})"
-            ) from exc
+            if other_sources._resolver_infrastructure_failure(
+                exc.returncode, os.fsdecode(exc.stderr or b"")
+            ):
+                raise other_sources.ResolverInfrastructureError(
+                    f"Cannot synchronize the verification environment (exit {exc.returncode})"
+                ) from exc
+            raise
     for args in (
         ("hk", "check", "--all"),
         ("mise", "doctor", "project"),
         ("mise", "run", "py:test"),
     ):
+        fixups.host_mise_floor_preflight(Path(root).resolve())
         command(
             root,
             "mise",
@@ -406,7 +436,9 @@ def _row_owned_paths(root, row):
             path = Path(location)
             if not path.is_absolute() and ".." not in path.parts:
                 owned.add(path.as_posix())
-    owned.update(str(path) for path in row.get("owned_paths", []))
+    explicit_paths = row.get("owned_paths", [])
+    if isinstance(explicit_paths, list):
+        owned.update(path for path in explicit_paths if isinstance(path, str))
 
     source = str(row.get("source") or "")
     name = str(row.get("name") or "")
@@ -429,26 +461,47 @@ def _row_owned_paths(root, row):
                 continue
             try:
                 document = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-            except OSError, tomllib.TOMLDecodeError:
+            except OSError, tomllib.TOMLDecodeError, ValueError, TypeError:
                 continue
-            if name in document.get("tools", {}):
+            tools = document.get("tools", {})
+            if isinstance(tools, dict) and name in tools:
                 owned.add(str(lock_path.relative_to(root)))
         import deps_bulk_sidecars
 
-        for ref in deps_bulk_sidecars._lock_refs(config_dir):
-            if ref.get("tool") != name:
-                continue
-            directory = config_dir / ref["path"]
-            if directory.is_dir() and not directory.is_symlink():
-                owned.update(
-                    str(path.relative_to(root))
-                    for path in directory.rglob("*")
-                    if path.is_file() and not path.is_symlink()
-                )
+        try:
+            refs = deps_bulk_sidecars._lock_refs(config_dir)
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            tomllib.TOMLDecodeError,
+        ):
+            refs = []
+        for ref in refs:
+            if ref.get("tool") == name and isinstance(ref.get("path"), str):
+                directory = config_dir / ref["path"]
+                if directory.is_dir() and not directory.is_symlink():
+                    owned.update(
+                        str(path.relative_to(root))
+                        for path in directory.rglob("*")
+                        if path.is_file() and not path.is_symlink()
+                    )
 
     registry_path = Path(root) / fixups.REGISTRY_PATH
     if registry_path.exists():
-        entries = fixups.load_registry(Path(root))
+        try:
+            entries = fixups.load_registry(Path(root))
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            tomllib.TOMLDecodeError,
+        ):
+            entries = {}
         fixup = entries.get(name)
         if fixup is None:
             fixup = next(
@@ -1046,6 +1099,12 @@ def _error_code(exc):
 
 
 def execute(root, args):
+    try:
+        fixups.host_mise_floor_preflight(Path(root))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        reason = policy.safe_reason(str(exc)) or type(exc).__name__
+        print(f"deps:bulk stopped: {reason}", file=sys.stderr)
+        return 2
     started = policy.timestamp()
     base = command(root, "git", "rev-parse", "HEAD", capture=True).decode().strip()
     state = {"phase": "discovery", "base": base, "gate": "not-run", "ship": "not-run"}
@@ -1214,20 +1273,14 @@ def apply_selected(
             "Dependency commit does not match the verified branch, parent and tree"
         )
     record(phase="committed", head=head, gate="running")
-    command(target, "mise", "run", "gate:slot", "--", "mise", "run", "pr:ship-gates")
+    _run_shipping_gate(target, "pr:ship-gates")
     verify_snapshot(target, committed)
     record(phase="verified", gate="passed")
     print(f"Verified branch in {target}\nPR body {body}", flush=True)
     if args.ship:
         record(phase="shipping", ship="running")
-        command(
+        _run_shipping_gate(
             target,
-            "mise",
-            "run",
-            "gate:slot",
-            "--",
-            "mise",
-            "run",
             "pr:ship",
             "--title",
             "chore(deps): update selected dependencies",

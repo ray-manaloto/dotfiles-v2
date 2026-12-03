@@ -13,6 +13,11 @@ from tasks_py_loader import load_module
 bulk = load_module("deps_bulk")
 
 
+@pytest.fixture(autouse=True)
+def _skip_host_mise_probe_for_temporary_repositories(monkeypatch):
+    monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", lambda _root: None)
+
+
 def _git_repo(root, files):
     subprocess.run(["git", "init", "-q", root], check=True)
     for name, content in files.items():
@@ -67,6 +72,15 @@ def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
     ).stdout.strip()
     real_command = bulk.command
     sync_calls = []
+    preflight_order = []
+    real_prepare = bulk._prepare_discovery_python
+
+    def floor_preflight(checkout):
+        preflight_order.append(("floor", Path(checkout)))
+
+    def prepare(checkout, scratch):
+        preflight_order.append(("prepare", Path(checkout)))
+        return real_prepare(checkout, scratch)
 
     def command(cwd, *args, environment=None, **kwargs):
         if args[:2] == ("uv", "sync"):
@@ -78,6 +92,8 @@ def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
         return real_command(cwd, *args, environment=environment, **kwargs)
 
     monkeypatch.setattr(bulk, "command", command)
+    monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", floor_preflight)
+    monkeypatch.setattr(bulk, "_prepare_discovery_python", prepare)
     with bulk._immutable_source_checkout(root, base, output) as checkout:
         proc = subprocess.run(
             ["bash", "tasks/deps/apt-pin", "--help"],
@@ -99,6 +115,7 @@ def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
     assert environment["UV_PYTHON"] == str(Path(sys.executable).resolve())
     assert environment["UV_CACHE_DIR"].startswith(str(output))
     assert environment["HOME"].startswith(str(output))
+    assert preflight_order == [("floor", checkout), ("prepare", checkout)]
 
 
 def test_failed_bump_restores_only_its_files(tmp_path, monkeypatch):
@@ -708,6 +725,170 @@ def test_gates_sync_the_trial_environment_first(tmp_path, monkeypatch):
         tmp_path / ".venv"
     )
     assert calls[1][0][-3:] == ("hk", "check", "--all")
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        ("resolution failed: no matching distribution", subprocess.CalledProcessError),
+        (
+            "temporary failure resolving package index",
+            bulk.other_sources.ResolverInfrastructureError,
+        ),
+    ],
+)
+def test_gates_classifies_uv_sync_failure_for_baseline_verification(
+    tmp_path, monkeypatch, stderr, expected
+):
+    (tmp_path / "uv.lock").write_text("version = 1")
+    monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", lambda _root: None)
+
+    def fail_sync(root, *args, **kwargs):
+        raise subprocess.CalledProcessError(1, args, stderr=stderr.encode(), output=b"")
+
+    monkeypatch.setattr(bulk, "command", fail_sync)
+    with pytest.raises(expected):
+        bulk.gates(tmp_path)
+
+
+def test_candidate_uv_sync_failure_drops_candidate_after_baseline_gate_passes(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "repo"
+    _git_repo(root, {"version.txt": "1.0\n", "uv.lock": "version = 1\n"})
+    row = {
+        "name": "example",
+        "source": "test-adapter",
+        "status": "candidate",
+        "location": "version.txt",
+        "old": "1.0",
+        "new": "2.0",
+    }
+    sync_calls = []
+    original_command = bulk.command
+
+    def command(repo, *args, **kwargs):
+        if args[:3] == ("mise", "run", "gate:slot"):
+            sync_calls.append(args)
+            if len(sync_calls) == 1:
+                raise subprocess.CalledProcessError(
+                    1, args, stderr=b"candidate resolution failed"
+                )
+            return b""
+        return original_command(repo, *args, **kwargs)
+
+    monkeypatch.setattr(bulk, "command", command)
+    monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", lambda _root: None)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+
+    def apply(_repo, _row):
+        (root / "version.txt").write_text("2.0\n")
+        original_command(root, "git", "add", "--", "version.txt")
+
+    bulk.apply_group(
+        root,
+        [row],
+        {"test-adapter": SimpleNamespace(apply=apply)},
+        lambda: None,
+    )
+
+    assert len(sync_calls) >= 2
+    assert row["status"] == "dropped"
+    assert (root / "version.txt").read_text() == "1.0\n"
+
+
+def test_row_owned_paths_survives_malformed_trial_lock_and_registry(tmp_path):
+    config_dir = tmp_path / "unix/home/.config/mise"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_text('[tools]\nexample = "1.0.0"\n')
+    (config_dir / "mise.lock").write_text("[tools\nmalformed")
+    registry = tmp_path / bulk.fixups.REGISTRY_PATH
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text("{malformed")
+
+    owned = bulk._row_owned_paths(
+        tmp_path,
+        {
+            "name": "example",
+            "source": "mise-tool",
+            "owned_paths": ["unix/home/.config/mise/locks/example/new/file"],
+        },
+    )
+
+    assert "unix/home/.config/mise/config.toml" in owned
+    assert "unix/home/.config/mise/locks/example/new/file" in owned
+
+
+@pytest.mark.parametrize("sync_uv", [True, False])
+def test_gates_check_post_pin_floor_before_gate_command(tmp_path, monkeypatch, sync_uv):
+    if sync_uv:
+        (tmp_path / "uv.lock").touch()
+    events = []
+    monkeypatch.setattr(
+        bulk.fixups,
+        "host_mise_floor_preflight",
+        lambda root: events.append(("floor", root)),
+    )
+    monkeypatch.setattr(
+        bulk, "command", lambda root, *args, **kwargs: events.append((args, kwargs))
+    )
+    bulk.gates(tmp_path)
+    assert events[::2] == [("floor", tmp_path.resolve())] * (4 if sync_uv else 3)
+    for args, kwargs in events[1::2]:
+        assert args[:3] == ("mise", "run", "gate:slot")
+        assert kwargs["environment"] == bulk._gate_environment(tmp_path)
+
+
+@pytest.mark.parametrize("task", [("pr:ship-gates",), ("pr:ship", "--title", "test")])
+def test_final_shipping_gate_checks_floor_and_scopes_uv(tmp_path, monkeypatch, task):
+    checked = []
+    calls = []
+    monkeypatch.setattr(
+        bulk.fixups, "host_mise_floor_preflight", lambda root: checked.append(root)
+    )
+    monkeypatch.setattr(
+        bulk,
+        "command",
+        lambda root, *args, **kwargs: calls.append((root, args, kwargs)),
+    )
+
+    bulk._run_shipping_gate(tmp_path, *task)
+
+    assert checked == [tmp_path.resolve()]
+    assert calls == [
+        (
+            tmp_path,
+            ("mise", "run", "gate:slot", "--", "mise", "run", *task),
+            {"environment": bulk._gate_environment(tmp_path)},
+        )
+    ]
+
+
+def test_execute_stops_before_discovery_when_host_is_below_floor(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        bulk.fixups,
+        "host_mise_floor_preflight",
+        lambda root: (_ for _ in ()).throw(
+            RuntimeError("Run `mise self-update 2026.12.1` before deps:bulk.")
+        ),
+    )
+    monkeypatch.setattr(
+        bulk.mise_tools,
+        "discover",
+        lambda _root: pytest.fail("discovery ran before the host-floor check"),
+    )
+    args = SimpleNamespace(
+        apply=False,
+        only=[],
+        exclude=[],
+        include_majors=False,
+        include_held=False,
+    )
+    assert bulk.execute(tmp_path, args) == 2
+    assert "mise self-update 2026.12.1" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("capture", [False, True])

@@ -44,8 +44,8 @@
     },
     "tailscale": {
       "kind": "tailscale_asset_check",
-      "description": "Require the exact stable Tailscale GitHub release and published amd64/arm64 pkgs.tailscale.com assets before native relocking; preserve the >=1.104.4 floor.",
-      "aliases": ["brew:tailscale"]
+      "description": "Require exact channel-matched Tailscale archives and checksum sidecars for the configured amd64/arm64 artifacts before native relocking; preserve the >=1.104.4 floor.",
+      "aliases": ["brew:tailscale", "http:tailscale"]
     }
   }
 }
