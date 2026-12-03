@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -112,6 +113,7 @@ def _lock_refs(config_dir: Path) -> list[dict[str, str]]:
                     refs.append(
                         {
                             "tool": str(tool),
+                            "backend": backend,
                             "kind": kind,
                             "path": rel.as_posix(),
                             "version": version,
@@ -178,6 +180,30 @@ def _verify_sidecar(config_dir: Path, ref: dict[str, str]) -> None:
         file = path / name
         if file.is_symlink() or not file.is_file():
             raise ValueError(f"missing or linked sidecar file: {ref['path']}/{name}")
+    backend = ref.get("backend", ref["tool"])
+    prefix = "npm:" if ref["kind"] == "aube" else "pypi:"
+    package = backend.removeprefix(prefix)
+    directory_prefix = "npm" if ref["kind"] == "aube" else "pypi"
+    directory_package = package.lstrip("@").replace("/", "-")
+    expected_directories = {f"{directory_prefix}-{directory_package}"}
+    if ref["kind"] == "aube":
+        expected_directories.add(directory_package)
+    if PurePosixPath(ref["path"]).parts[1] not in expected_directories:
+        raise ValueError(
+            f"{ref['kind']} sidecar directory does not match backend {backend}: {ref['path']}"
+        )
+    if ref["kind"] == "aube":
+        _verify_npm_identity(
+            path / "package.json", package, ref["version"], ref["path"]
+        )
+    else:
+        _verify_pypi_identity(
+            path / "pyproject.toml",
+            path / "uv.lock",
+            package,
+            ref["version"],
+            ref["path"],
+        )
     digest_file = path / ("aube-lock.yaml" if ref["kind"] == "aube" else "uv.lock")
     digest_match = _SHA256.fullmatch(ref["digest"])
     if digest_match is None:
@@ -186,6 +212,82 @@ def _verify_sidecar(config_dir: Path, ref: dict[str, str]) -> None:
     actual = hashlib.sha256(digest_file.read_bytes()).hexdigest()
     if actual != expected:
         raise ValueError(f"sidecar digest mismatch: {ref['path']}/{digest_file.name}")
+
+
+def _verify_npm_identity(
+    manifest_path: Path, package: str, version: str, relative: str
+) -> None:
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"cannot read npm sidecar manifest: {relative}/package.json"
+        ) from exc
+    if not isinstance(manifest, dict):
+        raise ValueError(f"invalid npm sidecar manifest: {relative}/package.json")
+    matches = []
+    for section in ("dependencies", "devDependencies", "optionalDependencies"):
+        dependencies = manifest.get(section, {})
+        if not isinstance(dependencies, dict):
+            raise ValueError(f"invalid npm manifest {section}: {relative}/package.json")
+        if package in dependencies:
+            matches.append(dependencies[package])
+    if matches != [version]:
+        raise ValueError(
+            f"npm sidecar manifest identity does not match {package}@{version}: {relative}"
+        )
+
+
+def _normalized_distribution(value: str) -> str:
+    return re.sub(r"[-_.]+", "-", value).lower()
+
+
+def _verify_pypi_identity(
+    manifest_path: Path,
+    lock_path: Path,
+    package: str,
+    version: str,
+    relative: str,
+) -> None:
+    try:
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"cannot read PyPI sidecar manifest: {relative}") from exc
+    project = manifest.get("project", {})
+    dependencies = (
+        project.get("dependencies", []) if isinstance(project, dict) else None
+    )
+    if not isinstance(dependencies, list) or any(
+        not isinstance(item, str) for item in dependencies
+    ):
+        raise ValueError(
+            f"invalid PyPI sidecar dependencies: {relative}/pyproject.toml"
+        )
+    normalized = _normalized_distribution(package)
+    matching = []
+    for dependency in dependencies:
+        match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)", dependency)
+        if match and _normalized_distribution(match.group(1)) == normalized:
+            matching.append(dependency)
+    exact_pin = re.compile(
+        rf"^\s*{re.escape(package)}(?:\[[^]]+\])?\s*===?\s*{re.escape(version)}\s*(?:;.*)?$",
+        re.IGNORECASE,
+    )
+    if len(matching) != 1 or not exact_pin.fullmatch(matching[0]):
+        raise ValueError(
+            f"PyPI sidecar manifest identity does not match {package}=={version}: {relative}"
+        )
+    packages = lock.get("package", [])
+    if not isinstance(packages, list) or not any(
+        isinstance(item, dict)
+        and _normalized_distribution(str(item.get("name", ""))) == normalized
+        and item.get("version") == version
+        for item in packages
+    ):
+        raise ValueError(
+            f"uv sidecar lock does not contain {package}=={version}: {relative}"
+        )
 
 
 def _under(relative: str, directory: str) -> bool:
@@ -392,8 +494,10 @@ def publish_sidecars(
             if destination.exists():
                 raise ValueError(f"sidecar appeared during publication: {directory}")
             destination.parent.mkdir(parents=True, exist_ok=True)
-            os.rename(staged, destination)
+            # Claim rollback ownership before rename: Python may deliver
+            # SIGTERM immediately after the filesystem operation returns.
             created_dirs.append(directory)
+            os.rename(staged, destination)
     except BaseException:
         for directory in reversed(created_dirs):
             path = _directory(target_config, directory)
@@ -486,7 +590,7 @@ def cleanup_old_sidecars(
         if staging_root is not None:
             with suppress(OSError):
                 staging_root.rmdir()
-        if recovery_root is not None:
+        if recovery_root is not None and not restore_errors:
             with suppress(OSError):
                 shutil.rmtree(recovery_root)
         if restore_errors:
@@ -501,7 +605,7 @@ def cleanup_old_sidecars(
     if staging_root is not None:
         try:
             shutil.rmtree(staging_root)
-        except InterruptedError as exc:
+        except (InterruptedError, KeyboardInterrupt) as exc:
             restore_errors: list[OSError] = []
             for original, _staged, backup in retired:
                 try:
@@ -533,7 +637,9 @@ def cleanup_old_sidecars(
     if recovery_root is not None:
         try:
             shutil.rmtree(recovery_root)
-        except OSError:
+        except OSError as exc:
+            if isinstance(exc, InterruptedError):
+                raise
             warnings.warn(
                 "mise sidecar recovery copies could not be fully removed",
                 RuntimeWarning,

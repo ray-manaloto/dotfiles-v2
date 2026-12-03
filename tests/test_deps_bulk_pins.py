@@ -499,6 +499,84 @@ def test_github_release_metadata_requires_assets_list(
         pins.github_releases("example/tool")
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected_code", "expected_message"),
+    [
+        (
+            ValueError("GitHub releases response has an invalid shape"),
+            "ERR_PRECONDITION_FAILED",
+            "invalid shape",
+        ),
+        (
+            subprocess.CalledProcessError(1, ["gh", "api"]),
+            "ERR_SUBPROCESS_FAILED",
+            "upstream lookup failed",
+        ),
+    ],
+)
+def test_pin_discovery_preserves_source_error_category_in_public_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    expected_code: str,
+    expected_message: str,
+) -> None:
+    root = _repo(
+        tmp_path,
+        monkeypatch,
+        [
+            _manager(
+                r"^\.github/workflows/ci\.yml$",
+                r"uses:\s+(?<depName>actions/checkout)@(?<currentDigest>[0-9a-f]{40})",
+                datasourceTemplate="github-actions",
+            )
+        ],
+    )
+    _track(
+        root,
+        ".github/workflows/ci.yml",
+        f"uses: actions/checkout@{SHA} # v4.2.2\n",
+    )
+
+    def fail(_group):
+        raise failure
+
+    monkeypatch.setattr(pins, "resolve", fail)
+    rows = pins.discover(root)
+    row = next(item for item in rows if item.get("error_code") == expected_code)
+    output = tmp_path / "summary.json"
+    summary = pins.policy.write_summary(output, rows, "20261202T120000.000000001-0600")
+
+    assert row["error_code"] == expected_code
+    error = next(item for item in summary["errors"] if item["code"] == expected_code)
+    assert expected_message in error["message"]
+
+
+@pytest.mark.parametrize(
+    ("ref", "old"),
+    [
+        ("docker://alpine:3.19", "3.19"),
+        ("docker://alpine@sha256:" + "a" * 64, "sha256:" + "a" * 64),
+    ],
+)
+def test_docker_based_github_actions_are_reported_as_unsupported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ref: str,
+    old: str,
+) -> None:
+    root = _repo(tmp_path, monkeypatch, [])
+    _track(root, ".github/workflows/ci.yml", f"uses: {ref}\n")
+
+    (row,) = pins.discover(root)
+
+    assert row["name"] == "docker://alpine"
+    assert row["old"] == old
+    assert row["status"] == "error"
+    assert row["error_code"] == "ERR_PRECONDITION_FAILED"
+    assert "Docker-based GitHub Action" in row["reason"]
+
+
 @pytest.mark.parametrize("metadata", [None, [], {"sha": None}, {"sha": "bad"}])
 def test_git_ref_rejects_malformed_commit_metadata(
     monkeypatch: pytest.MonkeyPatch, metadata: object

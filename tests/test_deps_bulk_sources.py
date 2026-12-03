@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import json
 import subprocess
 from pathlib import Path
@@ -86,6 +87,36 @@ def test_apt_check_error_is_preserved_as_a_row(monkeypatch: pytest.MonkeyPatch) 
 
     assert rows[0]["status"] == "error"
     assert rows[0]["reason"] == "keyring unavailable"
+    assert rows[0]["error_code"] == "ERR_SUBPROCESS_FAILED"
+
+
+@pytest.mark.parametrize(
+    ("source_code", "expected_code"),
+    [
+        ("ERR_CONFIG_PARSE", "ERR_PRECONDITION_FAILED"),
+        ("ERR_INDEX_FAILED", "ERR_SUBPROCESS_FAILED"),
+        ("ERR_IO_FAILURE", "ERR_IO_FAILURE"),
+    ],
+)
+def test_apt_structured_failures_keep_public_error_categories(
+    monkeypatch: pytest.MonkeyPatch, source_code: str, expected_code: str
+) -> None:
+    payload = {
+        "items": [],
+        "errors": [{"code": source_code, "message": f"detail: {source_code}"}],
+    }
+    process = subprocess.CompletedProcess(["mise"], 2, "", "")
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_run_apt_check",
+        lambda *_args, **_kwargs: (process, payload, "direct", None),
+    )
+
+    row = deps_bulk_sources._apt_items(Path("/repo"))[0]
+
+    assert row["status"] == "error"
+    assert row["reason"] == f"detail: {source_code}"
+    assert row["error_code"] == expected_code
 
 
 def test_apt_discovery_aggregates_ubuntu_members(
@@ -727,6 +758,7 @@ def test_uv_lock_discovery_pins_direct_candidates_before_transitive_closure(
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(deps_bulk_sources.subprocess, "run", run)
+    monkeypatch.setattr(deps_bulk_sources.cancellation, "run", run)
     rows = deps_bulk_sources._uv_lock_items(
         tmp_path,
         {"project": {"dependencies": ["direct-pkg==1.0"]}},
@@ -786,9 +818,199 @@ def test_uv_closure_resolution_only_probes_selected_direct_candidates(
         include_majors=False,
         include_held=False,
     )
-    assert calls == [[], ["selected-pkg"]]
+    assert calls == [["selected-pkg"]]
     assert selected["status"] == "selected"
     assert held["status"] == "skipped"
+
+
+def test_uv_only_lock_selection_uses_targeted_upgrade_not_global_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy = importlib.import_module("deps_bulk_policy")
+    monkeypatch.setattr(
+        policy,
+        "plan",
+        lambda _repo, rows, *_args: [dict(row, status="selected") for row in rows],
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["direct-pkg==1.0"]\n', encoding="utf-8"
+    )
+    (tmp_path / "uv.lock").write_text(
+        "version = 1\nrevision = 3\n"
+        '[[package]]\nname = "direct-pkg"\nversion = "1.0"\n\n'
+        '[[package]]\nname = "transitive-pkg"\nversion = "2.0"\n',
+        encoding="utf-8",
+    )
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        (Path(kwargs["cwd"]) / "uv.lock").write_text(
+            "version = 1\nrevision = 3\n"
+            '[[package]]\nname = "direct-pkg"\nversion = "1.0"\n\n'
+            '[[package]]\nname = "transitive-pkg"\nversion = "2.1"\n',
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(deps_bulk_sources.subprocess, "run", run)
+    rows: list[dict[str, Any]] = []
+
+    deps_bulk_sources.resolve_uv_closures(
+        tmp_path,
+        rows,
+        only=["transitive-pkg"],
+        exclude=[],
+        include_majors=False,
+        include_held=False,
+    )
+
+    assert commands == [
+        ["uv", "lock", "--no-progress", "--upgrade-package", "transitive-pkg"]
+    ]
+    assert len(rows) == 1
+    assert rows[0]["name"] == "transitive-pkg"
+    assert rows[0]["status"] == "selected"
+    assert rows[0]["required_group"].startswith("uv-closure-")
+
+
+def test_uv_competing_closures_drop_only_the_later_incompatible_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy = importlib.import_module("deps_bulk_policy")
+    monkeypatch.setattr(
+        policy,
+        "plan",
+        lambda _repo, rows, *_args: [dict(row, status="selected") for row in rows],
+    )
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    first = {
+        "name": "first",
+        "source": "uv-package",
+        "old": "1.0",
+        "new": "1.1",
+        "status": "selected",
+        "source_status": "outdated",
+    }
+    second = {
+        "name": "second",
+        "source": "uv-package",
+        "old": "1.0",
+        "new": "1.1",
+        "status": "selected",
+        "source_status": "outdated",
+    }
+
+    def resolve(_repo: Path, _project: dict[str, Any], *, direct_updates=None):
+        if not direct_updates:
+            return []
+        version = "3.0" if direct_updates[0]["name"] == "first" else "4.0"
+        return [
+            {
+                "name": "shared-transitive",
+                "source": "uv-lock",
+                "old": "2.0",
+                "new": version,
+                "status": "outdated",
+                "source_status": "outdated",
+            }
+        ]
+
+    monkeypatch.setattr(deps_bulk_sources, "_uv_lock_items", resolve)
+    rows = [first, second]
+
+    deps_bulk_sources.resolve_uv_closures(
+        tmp_path,
+        rows,
+        only=[],
+        exclude=[],
+        include_majors=True,
+        include_held=False,
+    )
+
+    assert first["status"] == "selected"
+    assert second["status"] == "dropped"
+    assert "shared-transitive" in second["reason"]
+    shared = [row for row in rows if row.get("name") == "shared-transitive"]
+    assert len(shared) == 1
+    assert shared[0]["new"] == "3.0"
+    assert shared[0]["status"] == "selected"
+    assert not any(row.get("status") == "error" for row in rows)
+
+
+def test_uv_competing_lock_only_filters_reconcile_before_returning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy = importlib.import_module("deps_bulk_policy")
+    monkeypatch.setattr(
+        policy,
+        "plan",
+        lambda _repo, rows, *_args: [dict(row, status="selected") for row in rows],
+    )
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (tmp_path / "uv.lock").write_text(
+        "version = 1\n"
+        '[[package]]\nname = "package-a"\nversion = "1.0"\n\n'
+        '[[package]]\nname = "package-b"\nversion = "1.0"\n\n'
+        '[[package]]\nname = "shared"\nversion = "2.0"\n',
+        encoding="utf-8",
+    )
+
+    def resolve(
+        _repo: Path,
+        _project: dict[str, Any],
+        *,
+        direct_updates=None,
+        upgrade_packages=None,
+    ):
+        assert not direct_updates
+        assert upgrade_packages
+        target = upgrade_packages[0]
+        version = "3.0" if target == "package-a" else "4.0"
+        return [
+            {
+                "name": target,
+                "package_name": target,
+                "source": "uv-lock",
+                "old": "1.0",
+                "new": "1.1",
+                "status": "outdated",
+                "source_status": "outdated",
+            },
+            {
+                "name": "shared",
+                "package_name": "shared",
+                "source": "uv-lock",
+                "old": "2.0",
+                "new": version,
+                "status": "outdated",
+                "source_status": "outdated",
+            },
+        ]
+
+    monkeypatch.setattr(deps_bulk_sources, "_uv_lock_items", resolve)
+    rows: list[dict[str, Any]] = []
+
+    deps_bulk_sources.resolve_uv_closures(
+        tmp_path,
+        rows,
+        only=["package-a", "package-b"],
+        exclude=[],
+        include_majors=True,
+        include_held=False,
+    )
+
+    assert (
+        next(row for row in rows if row["name"] == "package-a")["status"] == "selected"
+    )
+    rejected = next(row for row in rows if row["name"] == "package-b")
+    assert rejected["status"] == "dropped"
+    assert "shared" in rejected["reason"]
+    shared = [row for row in rows if row["name"] == "shared"]
+    assert len(shared) == 1
+    assert shared[0]["new"] == "3.0"
+    assert shared[0]["status"] == "selected"
 
 
 def test_uv_candidate_specific_incompatibility_drops_only_that_candidate(
@@ -924,7 +1146,7 @@ def test_uv_apply_classifies_command_launch_failure_as_infrastructure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        deps_bulk_sources.subprocess,
+        deps_bulk_sources.cancellation,
         "run",
         lambda *_args, **_kwargs: subprocess.CompletedProcess(["uv"], 127, "", ""),
     )
@@ -1821,7 +2043,7 @@ def test_update_failure_does_not_expose_command_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        deps_bulk_sources.subprocess,
+        deps_bulk_sources.cancellation,
         "run",
         lambda command, **_kwargs: subprocess.CompletedProcess(
             command, 1, "stdout detail", "sensitive stderr detail"

@@ -600,7 +600,14 @@ def discover(root):
                 if isinstance(exc, subprocess.SubprocessError)
                 else str(exc)
             )
-            rows.append(dict(row, status="error", reason=reason))
+            error_code = (
+                "ERR_SUBPROCESS_FAILED"
+                if isinstance(exc, subprocess.SubprocessError)
+                else "ERR_IO_FAILURE"
+                if isinstance(exc, OSError)
+                else "ERR_PRECONDITION_FAILED"
+            )
+            rows.append(dict(row, status="error", reason=reason, error_code=error_code))
     rows.extend(_unsupported_action_rows(root))
     return rows
 
@@ -623,7 +630,40 @@ def _unsupported_action_rows(root):
         }
         for match in ACTION_USE.finditer(content):
             ref = match.group("ref")
-            if ref.startswith(("./", "docker://")) or "@" not in ref:
+            if ref.startswith("./"):
+                continue
+            if ref.startswith("docker://"):
+                image_ref = ref.removeprefix("docker://")
+                if "@" in image_ref:
+                    image, version = image_ref.rsplit("@", 1)
+                else:
+                    slash = image_ref.rfind("/")
+                    colon = image_ref.rfind(":")
+                    if colon > slash:
+                        image, version = image_ref[:colon], image_ref[colon + 1 :]
+                    else:
+                        image, version = image_ref, ""
+                rows.append(
+                    dict(
+                        name=f"docker://{image}",
+                        old=version,
+                        new=None,
+                        url=None,
+                        location=location,
+                        source="github-action",
+                        status="error",
+                        source_status="error",
+                        error_code="ERR_PRECONDITION_FAILED",
+                        owned_paths=[location],
+                        site_expectations=[(location, match.group(0))],
+                        reason=(
+                            "Docker-based GitHub Action references are unsupported; "
+                            "bulk pin resolution does not resolve image tags or digests"
+                        ),
+                    )
+                )
+                continue
+            if "@" not in ref:
                 continue
             if match.start() in supported_starts:
                 continue
@@ -638,6 +678,7 @@ def _unsupported_action_rows(root):
                     source="github-action",
                     status="error",
                     source_status="error",
+                    error_code="ERR_PRECONDITION_FAILED",
                     owned_paths=[location],
                     site_expectations=[(location, match.group(0))],
                     reason=(

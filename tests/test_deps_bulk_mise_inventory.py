@@ -18,6 +18,7 @@ def _load_module(name: str):
 
 inventory = _load_module("deps_bulk_mise_inventory")
 mise = _load_module("deps_bulk_mise")
+policy = _load_module("deps_bulk_policy")
 CPP_TOOL = "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"
 CPP_SHA = "6eec09e90f98d53190662fef4519432c840fde71"
 
@@ -337,6 +338,46 @@ def test_reconcile_inherits_supplemental_candidate_at_config_owner(
     assert candidates
     assert all(row["environment"] == "" for row in candidates)
     assert all(row["location"].endswith("config.toml") for row in candidates)
+
+
+def test_supplemental_equal_target_prefers_in_range_request(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config = tmp_path / inventory.CONFIG_RELATIVE
+    config.mkdir(parents=True)
+    (config / "config.toml").write_text(
+        '[tools]\npython = { version = "3.14", os = ["windows"] }\n'
+    )
+    monkeypatch.setattr(inventory, "_host_os", lambda: "linux")
+    fake = tmp_path / "mise-equal-target"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "if sys.argv[1] == 'config': raise SystemExit(0)\n"
+        "print(json.dumps({'python': {'requested': '3.14', 'current': '3.14.9', "
+        "'latest': '3.15.0', 'bump': '3.15' if '--bump' in sys.argv else None}}))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+
+    rows = inventory.reconcile(tmp_path, [], str(fake), mise._isolated_config)
+    candidates = [row for row in rows if row.get("name") == "python"]
+
+    assert {(row["candidate_kind"], row["new"]) for row in candidates} == {
+        ("in-range", "3.15.0"),
+        ("bump", "3.15.0"),
+    }
+    for row in candidates:
+        row["status"] = "selected"
+    policy._choose_candidate_rows(candidates)
+
+    assert (
+        next(row for row in candidates if row["candidate_kind"] == "in-range")["status"]
+        == "selected"
+    )
+    bump = next(row for row in candidates if row["candidate_kind"] == "bump")
+    assert bump["status"] == "skipped"
+    assert "superseded by in-range" in bump["reason"]
 
 
 def test_declared_environments_and_bootstrap_packages_are_observed(

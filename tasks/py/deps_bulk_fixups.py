@@ -56,6 +56,12 @@ def load_registry(repo_root: Path) -> dict[str, Any]:
     if not isinstance(fixups, dict):
         raise RuntimeError("Dependency fixup registry has no fixups object")
     for name, fixup in fixups.items():
+        if isinstance(fixup, dict) and any(
+            key in fixup and fixup[key] is None for key in ("aliases", "files")
+        ):
+            raise RuntimeError(
+                f"Dependency fixup {name!r} has a null aliases or files field"
+            )
         if (
             isinstance(fixup, dict)
             and fixup.get("kind") in _FIXUPS_REQUIRING_FILES
@@ -187,13 +193,20 @@ def _apply_host_mise_preflight_note(
 
 
 def _standalone_mise_path() -> Path:
-    """Find the standalone host mise binary used for dependency work."""
+    """Find the supported standalone binary selected by the current PATH."""
     candidates = (Path.home() / ".local/bin/mise", Path("/usr/local/bin/mise"))
+    path_mise = shutil.which("mise")
+    if path_mise is None:
+        raise RuntimeError("mise is required on PATH for dependency bulk updates")
     for candidate in candidates:
-        if candidate.is_file():
-            return candidate
+        try:
+            if candidate.is_file() and Path(path_mise).samefile(candidate):
+                return candidate
+        except OSError:
+            continue
     raise RuntimeError(
-        "Standalone host mise is required at ~/.local/bin/mise or /usr/local/bin/mise"
+        "PATH mise must resolve to the standalone install at ~/.local/bin/mise "
+        "or /usr/local/bin/mise"
     )
 
 

@@ -28,7 +28,8 @@ _SECRET_VALUE = re.compile(
     r"\bBearer\s+[A-Za-z0-9._~+/=-]+|\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,})"
 )
 _AUTHORIZATION_HEADER = re.compile(
-    r"(?im)(\bauthorization[\"']?\s*[:=]\s*[\"']?)[^\r\n,;}\"']+"
+    r"(?i)\bauthorization\b[\"']?[ \t]*[:=].*\Z",
+    re.DOTALL,
 )
 _SAFE_RELEASE_HOSTS = frozenset(
     {
@@ -450,7 +451,7 @@ def _choose_candidate_rows(rows: list[dict[str, Any]]) -> None:
             candidates,
             key=lambda row: (
                 _version_key(row.get("new")),
-                row.get("candidate_kind") == "bump",
+                row.get("candidate_kind") == "in-range",
             ),
         )
         for row in candidates:
@@ -643,7 +644,7 @@ def _clean_public_text(value: Any, *, limit: int = 500) -> str:
     text = "".join(
         char if char in "\t " or char.isprintable() else " " for char in text
     )
-    text = _AUTHORIZATION_HEADER.sub(r"\1[secret omitted]", text)
+    text = _AUTHORIZATION_HEADER.sub("[authorization diagnostic omitted]", text)
     text = _SECRET_VALUE.sub("[secret omitted]", text)
     text = _ABSOLUTE_PATH.sub("[path omitted]", text)
     text = " ".join(text.split())
@@ -751,12 +752,13 @@ def _public_version_records(value: Any) -> list[dict[str, Any]]:
 def _public_string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
-    return [
+    cleaned = [
         cleaned
         for item in value
         if isinstance(item, str)
         if (cleaned := _clean_public_text(item, limit=200))
     ]
+    return list(dict.fromkeys(cleaned))
 
 
 def _validate_summary(summary: dict[str, Any]) -> None:

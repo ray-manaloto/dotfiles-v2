@@ -730,7 +730,22 @@ def test_public_sanitizer_redacts_complete_authorization_header(
 ) -> None:
     sanitized = deps_bulk_policy.safe_reason(f"request failed; {header} {credential}")
     assert credential not in sanitized
-    assert "[secret omitted]" in sanitized
+    assert "[authorization diagnostic omitted]" in sanitized
+    assert sanitized.endswith("[authorization diagnostic omitted]")
+
+
+def test_authorization_redaction_discards_ambiguous_diagnostic_tail() -> None:
+    diagnostic = (
+        'request failed: Authorization: Digest username="fixture", '
+        'nonce="not'
+        + "-a-real-nonce"
+        + '", response="not'
+        + "-a-real-response"
+        + '"\nAuthorization: Bearer not'
+        + "-a-real-bearer"
+    )
+    sanitized = deps_bulk_policy.safe_reason(diagnostic)
+    assert sanitized == "request failed: [authorization diagnostic omitted]"
 
 
 def test_summary_projects_and_sanitizes_coordinated_pin_sites(tmp_path: Path) -> None:
@@ -783,6 +798,7 @@ def test_summary_preserves_execution_and_typed_member_identity(tmp_path: Path) -
                         "new": "amd64=1.1",
                         "location": "config.container.toml",
                         "status": "selected",
+                        "required_by": ["direct-pkg", "direct-pkg"],
                     }
                 ],
             },
@@ -805,7 +821,7 @@ def test_summary_preserves_execution_and_typed_member_identity(tmp_path: Path) -
                 "status": "selected",
                 "major": True,
                 "required_group": "uv-closure-42",
-                "required_by": ["direct-pkg", "another-pkg", 42],
+                "required_by": ["direct-pkg", "another-pkg", "direct-pkg", 42],
                 "version_records_old": [
                     {
                         "version": "1.0.0",
@@ -851,6 +867,7 @@ def test_summary_preserves_execution_and_typed_member_identity(tmp_path: Path) -
     assert summary["items"][0]["snapshot_target"] == "20261202T000000Z"
     assert summary["items"][0]["verification"] == "direct"
     assert summary["items"][0]["members"][0]["location"] == "config.container.toml"
+    assert summary["items"][0]["members"][0]["required_by"] == ["direct-pkg"]
     assert summary["items"][1]["config_request"] == "24"
     assert summary["items"][1]["resolved_version"] == "24.1.0"
     assert summary["items"][1]["bump_request"] == "24.1"
@@ -889,7 +906,7 @@ def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
                 "snapshot_target": "20261202T000000Z",
                 "verification": "direct",
                 "required_group": "uv-closure-test",
-                "required_by": ["direct-pkg"],
+                "required_by": ["direct-pkg", "direct-pkg"],
                 "pin_sites": [
                     {
                         "path": "docker/example/Dockerfile",
@@ -919,6 +936,7 @@ def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
                         "name": "apt:curl",
                         "location": "config.container.toml",
                         "verification": "direct",
+                        "required_by": ["member-pkg", "member-pkg"],
                     }
                 ],
             }
@@ -939,6 +957,8 @@ def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
         common["$id"], referencing.Resource.from_contents(common)
     )
     jsonschema.Draft202012Validator(schema, registry=registry).validate(summary)
+    assert summary["items"][0]["required_by"] == ["direct-pkg"]
+    assert summary["items"][0]["members"][0]["required_by"] == ["member-pkg"]
     assert summary["items"][0]["major"] is False
     assert summary["items"][0]["source_status"] == "outdated"
     assert summary["items"][0]["candidate_kind"] == "in-range"

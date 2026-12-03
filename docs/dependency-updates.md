@@ -89,10 +89,13 @@ first run `mise self-update <version>` if the host binary is older.
 
 Before discovery and before every gate, `deps:bulk` compares the standalone
 host mise with the proposed checkout's root `mise.toml` `min_version`. If mise
-rejects `mise run deps:bulk` before the task starts, run the standalone binary
-directly with the exact floor shown by the checkout, using
-`~/.local/bin/mise self-update <required-version>` on the host or
-`/usr/local/bin/mise self-update <required-version>` in a container, then retry.
+rejects `mise run deps:bulk` before the task starts, invoke the task script
+directly with the same options, for example `tasks/deps/bulk --dry-run`. It
+prints the required `mise self-update <version>` command and stops before
+discovery when the host version is too old. Run that command with the
+standalone binary (`~/.local/bin/mise self-update <version>` on the host or
+`/usr/local/bin/mise self-update <version>` in a container), then retry through
+`mise run deps:bulk`.
 
 Never approve all items on the Dependency Dashboard. Use `deps:bulk` to make a
 single reviewed batch, and keep dashboard approval for the specific held items

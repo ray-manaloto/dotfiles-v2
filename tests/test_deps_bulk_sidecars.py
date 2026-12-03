@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,12 +17,22 @@ sidecars = load_module("deps_bulk_sidecars")
 def _sidecar(config: Path, kind: str, relative: str, payload: str) -> str:
     directory = config / relative
     directory.mkdir(parents=True, exist_ok=True)
+    package_dir = relative.split("/")[1]
+    package = package_dir.removeprefix("npm-").removeprefix("pypi-")
+    version = relative.split("/")[-1].split("~", 1)[0]
     if kind == "aube":
-        (directory / "package.json").write_text('{"name":"fixture"}\n')
+        (directory / "package.json").write_text(
+            json.dumps({"name": "mise-npm-install", "dependencies": {package: version}})
+            + "\n"
+        )
         filename = "aube-lock.yaml"
     else:
-        (directory / "pyproject.toml").write_text('[project]\nname = "fixture"\n')
+        (directory / "pyproject.toml").write_text(
+            '[project]\nname = "mise-pypi-tool-environment"\n'
+            f'dependencies = ["{package}=={version}"]\n'
+        )
         filename = "uv.lock"
+        payload += f'\n[[package]]\nname = "{package}"\nversion = "{version}"\n'
     (directory / filename).write_text(payload)
     digest = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
     return f"sha256:{digest}"
@@ -87,7 +98,11 @@ def test_publish_copies_selected_aube_and_uv_dirs_and_removes_only_old_selected(
     assert not (target / npm_old).exists()
     assert not (target / py_old).exists()
     assert (target / npm_new / "aube-lock.yaml").read_text() == "name: new npm\n"
-    assert (target / py_new / "uv.lock").read_text() == 'version = 1\nname = "new py"\n'
+    assert (
+        (target / py_new / "uv.lock")
+        .read_text()
+        .startswith('version = 1\nname = "new py"\n')
+    )
     assert (target / keep_dir / "aube-lock.yaml").read_text() == "name: kept\n"
 
 
@@ -242,7 +257,7 @@ def test_publish_rejects_mismatched_preexisting_unreferenced_sidecar_before_copy
     _locks(
         scratch,
         _entry("npm:tool", "1.1.0", "aube", npm_new, npm_digest),
-        _entry("pypi:tool", "2.1.0~22222222", "uv", py_new, py_digest),
+        _entry("pypi:tool", "2.1.0", "uv", py_new, py_digest),
         _entry("npm:kept", "3.0.0", "aube", "locks/npm-kept/3.0.0", keep_digest),
     )
     orphan_bytes = (target / py_new / "uv.lock").read_bytes()
@@ -279,7 +294,7 @@ def test_publish_reuses_identical_preexisting_unreferenced_sidecar_without_rewri
     _locks(
         scratch,
         _entry("npm:tool", "1.1.0", "aube", npm_new, scratch_digest),
-        _entry("pypi:tool", "2.0.0~11111111", "uv", pypi_old, pypi_old_digest),
+        _entry("pypi:tool", "2.0.0", "uv", pypi_old, pypi_old_digest),
         _entry("npm:kept", "3.0.0", "aube", "locks/npm-kept/3.0.0", keep_digest),
     )
     before = (target / npm_new / "aube-lock.yaml").read_bytes()
@@ -392,6 +407,7 @@ def test_publish_accepts_aube_version_directory_with_hash_suffix(
     assert refs == [
         {
             "tool": "npm:openwiki",
+            "backend": "npm:openwiki",
             "kind": "aube",
             "path": relative,
             "version": "0.9.0",
@@ -480,7 +496,7 @@ def test_publish_rejects_unselected_owner_of_changed_shared_sidecar(
 ) -> None:
     target = tmp_path / "target"
     scratch = tmp_path / "scratch"
-    shared = "locks/npm-tool/1.0.0"
+    shared = "locks/npm-selected/1.0.0"
     digest = _sidecar(target, "aube", shared, "name: shared old\n")
     _locks(
         target,
@@ -499,3 +515,37 @@ def test_publish_rejects_unselected_owner_of_changed_shared_sidecar(
         sidecars.publish_sidecars(target, scratch, {"npm:selected"})
 
     assert (target / shared / "aube-lock.yaml").read_text() == "name: shared old\n"
+
+
+@pytest.mark.parametrize("kind", ["aube", "uv"])
+def test_publish_rejects_same_version_sidecar_for_a_different_package(
+    tmp_path: Path, kind: str
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    tool = "npm:alpha" if kind == "aube" else "pypi:alpha"
+    relative = f"locks/{'npm' if kind == 'aube' else 'pypi'}-alpha/1.0.0"
+    _sidecar(
+        config,
+        kind,
+        relative,
+        'name = "foreign graph"\n' if kind == "uv" else "name: foreign graph\n",
+    )
+    directory = config / relative
+    if kind == "aube":
+        (directory / "package.json").write_text(
+            '{"name":"mise-npm-install","dependencies":{"beta":"1.0.0"}}\n'
+        )
+        graph = directory / "aube-lock.yaml"
+    else:
+        (directory / "pyproject.toml").write_text(
+            '[project]\nname = "mise-pypi-tool-environment"\n'
+            'dependencies = ["beta==1.0.0"]\n'
+        )
+        graph = directory / "uv.lock"
+        graph.write_text('[[package]]\nname = "beta"\nversion = "1.0.0"\n')
+    digest = "sha256:" + hashlib.sha256(graph.read_bytes()).hexdigest()
+    _locks(config, _entry(tool, "1.0.0", kind, relative, digest))
+
+    with pytest.raises(ValueError, match="manifest identity does not match"):
+        sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])

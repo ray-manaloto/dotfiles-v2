@@ -22,6 +22,8 @@ CONFIG_RELATIVE = Path("unix/home/.config/mise")
 _TASKS_PY = Path(__file__).resolve().parent
 if str(_TASKS_PY) not in sys.path:
     sys.path.insert(0, str(_TASKS_PY))
+import deps_bulk_cancel as cancellation  # noqa: E402
+
 _GENERATED_LIB = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
 if str(_GENERATED_LIB) not in sys.path:
     sys.path.insert(0, str(_GENERATED_LIB))
@@ -509,7 +511,7 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
         if tailscale_urls is not None:
             _set_tailscale_urls(mise_bin, scratch_pin, name, tailscale_urls, child_env)
         try:
-            result = subprocess.run(
+            result = cancellation.run(
                 command,
                 cwd=scratch_config,
                 env=child_env,
@@ -958,15 +960,24 @@ def _selected_lock_indices(
     """Select every partition for the exact configured specifier."""
     matches: list[int] = []
     for index, entry in enumerate(entries):
-        specifiers = entry.get("specifiers")
-        if isinstance(specifiers, list) and all(
-            isinstance(value, str) for value in specifiers
+        if "specifiers" not in entry:
+            continue
+        specifiers = entry["specifiers"]
+        if (
+            isinstance(specifiers, list)
+            and specifiers
+            and all(isinstance(value, str) and value for value in specifiers)
         ):
             if request in specifiers:
                 matches.append(index)
-        elif isinstance(specifiers, str) and specifiers == request:
-            matches.append(index)
-    if not matches and len(entries) == 1:
+        elif isinstance(specifiers, str) and specifiers:
+            if specifiers == request:
+                matches.append(index)
+        else:
+            raise RuntimeError(
+                f"{lock_name} has malformed explicit specifiers for {tool}"
+            )
+    if not matches and len(entries) == 1 and "specifiers" not in entries[0]:
         return [0]
     if not matches:
         raise RuntimeError(
@@ -1404,16 +1415,20 @@ def _publish_lock_changes(
                 raise RuntimeError("mise sidecar publisher is unavailable") from None
             deps_bulk_sidecars = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(deps_bulk_sidecars)
-        with _sigterm_as_exception():
-            obsolete_sidecars, created_sidecars = deps_bulk_sidecars.publish_sidecars(
-                config_dir,
-                scratch_config,
-                selected_tools,
-                repo_root=repo_root,
-            )
         sidecar_publisher = deps_bulk_sidecars
     try:
         with _sigterm_as_exception():
+            # Keep one SIGTERM handler and rollback owner across the entire
+            # sidecar-plus-lock publication window.
+            if sidecar_publisher is not None:
+                obsolete_sidecars, created_sidecars = (
+                    sidecar_publisher.publish_sidecars(
+                        config_dir,
+                        scratch_config,
+                        selected_tools,
+                        repo_root=repo_root,
+                    )
+                )
             # The resolver ran against a disposable copy. Refuse to publish
             # over edits made to the live config while it was running.
             _assert_managed_snapshot(config_dir, before)
@@ -1626,7 +1641,7 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
             target_request, resolved_version = next(iter(targets))
             before = _managed_config_files(scratch_config)
             try:
-                process = subprocess.run(
+                process = cancellation.run(
                     [mise_bin, "lock", "--global", f"{tool}@{target_request}"],
                     cwd=scratch_config,
                     env=child_env,

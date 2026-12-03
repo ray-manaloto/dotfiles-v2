@@ -13,6 +13,11 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+_TASKS_PY = Path(__file__).resolve().parent
+if str(_TASKS_PY) not in sys.path:
+    sys.path.insert(0, str(_TASKS_PY))
+import deps_bulk_cancel as cancellation  # noqa: E402
+
 _LIB = (
     Path(__file__).resolve().parents[1]
     / ".."
@@ -158,7 +163,101 @@ def resolve_uv_closures(
         return
     try:
         pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
-        independent = _uv_lock_items(repo, pyproject)
+        if only:
+            independent = []
+            direct_names = _direct_uv_names(pyproject)
+            lock_data = tomllib.loads((repo / "uv.lock").read_text(encoding="utf-8"))
+            lock_names = {
+                _normalize_name(str(package.get("name")))
+                for package in lock_data.get("package", [])
+                if isinstance(package, dict) and isinstance(package.get("name"), str)
+            }
+            excluded_names = {_normalize_name(name) for name in exclude}
+            scoped_names = set()
+            for requested in only:
+                target = requested.strip()
+                if ":" in target:
+                    prefix, suffix = target.split(":", 1)
+                    if prefix.casefold() in {"uv-lock", "uv-package"}:
+                        target = suffix
+                normalized = _normalize_name(target)
+                if (
+                    normalized in lock_names
+                    and normalized not in direct_names
+                    and normalized not in excluded_names
+                ):
+                    scoped_names.add(normalized)
+            independent_groups: list[list[dict[str, Any]]] = []
+            for target in sorted(scoped_names):
+                scoped_rows = _uv_lock_items(repo, pyproject, upgrade_packages=[target])
+                scoped_errors = [
+                    item for item in scoped_rows if item.get("status") == "error"
+                ]
+                if scoped_errors:
+                    error = scoped_errors[0]
+                    candidate_specific = (
+                        error.get("error_code") == "ERR_PRECONDITION_FAILED"
+                        and "uv lock --upgrade exited " in str(error.get("reason"))
+                    )
+                    if not candidate_specific:
+                        rows.extend(scoped_errors)
+                        continue
+                    rows.append(
+                        {
+                            "name": f"uv lock dependency {target}",
+                            "source": "uv-lock",
+                            "old": None,
+                            "new": None,
+                            "location": "uv.lock",
+                            "url": f"https://pypi.org/project/{target}/",
+                            "status": "dropped",
+                            "source_status": "outdated",
+                            "reason": error.get("reason"),
+                        }
+                    )
+                    continue
+                if not scoped_rows:
+                    continue
+                group = "uv-closure-" + hashlib.sha256(target.encode()).hexdigest()[:16]
+                for item in scoped_rows:
+                    item["required_group"] = group
+                    item["required_by"] = [target]
+                from deps_bulk_policy import plan
+
+                planned = plan(
+                    repo,
+                    scoped_rows,
+                    [],
+                    exclude,
+                    include_majors,
+                    include_held,
+                )
+                blocked = next(
+                    (item for item in planned if item.get("status") != "selected"),
+                    None,
+                )
+                if blocked is not None:
+                    rows.append(
+                        {
+                            "name": f"uv lock dependency {target}",
+                            "source": "uv-lock",
+                            "old": None,
+                            "new": None,
+                            "location": "uv.lock",
+                            "url": f"https://pypi.org/project/{target}/",
+                            "status": "dropped",
+                            "source_status": "outdated",
+                            "reason": (
+                                f"required uv dependency {blocked['name']} is blocked by "
+                                f"policy: {blocked.get('reason', blocked['status'])}"
+                            ),
+                        }
+                    )
+                    continue
+                independent_groups.append(planned)
+            independent = [item for group in independent_groups for item in group]
+        else:
+            independent = _uv_lock_items(repo, pyproject)
     except Exception as exc:
         rows.append(
             _error_row(
@@ -170,7 +269,9 @@ def resolve_uv_closures(
             )
         )
         return
-    if independent:
+    if independent and only:
+        rows.extend(independent)
+    elif independent:
         from deps_bulk_policy import plan
 
         rows.extend(
@@ -188,9 +289,41 @@ def resolve_uv_closures(
         for row in rows
         if row.get("source") == "uv-package" and row.get("status") == "selected"
     ]
-    if not candidates:
+    scoped_selected = [
+        row
+        for row in rows
+        if only and row.get("source") == "uv-lock" and row.get("status") == "selected"
+    ]
+    if not candidates and not scoped_selected:
         return
     closures: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    # Scoped lock-only resolutions are already policy checked. Keep their rows
+    # available for conflict grouping with direct candidate closures.
+    if scoped_selected:
+        grouped_scoped: dict[str, list[dict[str, Any]]] = {}
+        for item in scoped_selected:
+            group = item.get("required_group")
+            if isinstance(group, str):
+                grouped_scoped.setdefault(group, []).append(item)
+        for group, items in grouped_scoped.items():
+            required_by = items[0].get("required_by", [])
+            root_name = (
+                _normalize_name(str(required_by[0]))
+                if isinstance(required_by, list) and required_by
+                else ""
+            )
+            root = next(
+                (
+                    item
+                    for item in items
+                    if _normalize_name(str(item.get("package_name") or item["name"]))
+                    == root_name
+                ),
+                items[0],
+            )
+            root["required_group"] = group
+            root["_uv_candidate_root"] = True
+            closures.append((root, [item for item in items if item is not root]))
     for candidate in candidates:
         group = (
             "uv-closure-"
@@ -256,6 +389,44 @@ def resolve_uv_closures(
                 continue
         closures.append((candidate, closure))
 
+    # Keep the earliest compatible candidate set and drop only the later
+    # candidate whose resolver closure asks for a different version.
+    compatible: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    accepted_versions: dict[str, tuple[Any, dict[str, Any]]] = {}
+    for candidate, closure in closures:
+        requirements: dict[str, Any] = {}
+        if candidate.get("source") == "uv-lock":
+            requirements[_normalize_name(str(candidate.get("name") or ""))] = (
+                candidate.get("new")
+            )
+        for item in closure:
+            requirements[_normalize_name(str(item.get("name") or ""))] = item.get("new")
+        conflict = next(
+            (
+                (name, version, accepted_versions[name][0], accepted_versions[name][1])
+                for name, version in requirements.items()
+                if name in accepted_versions and accepted_versions[name][0] != version
+            ),
+            None,
+        )
+        if conflict is not None:
+            name, requested, retained, owner = conflict
+            candidate.update(
+                status="dropped",
+                reason=(
+                    f"uv candidate closure conflicts on {name}: requested {requested}, "
+                    f"retained {retained} for {owner['name']}"
+                ),
+            )
+            if candidate.get("source") == "uv-lock":
+                for item in closure:
+                    item.update(status="dropped", reason=candidate["reason"])
+            continue
+        compatible.append((candidate, closure))
+        for name, version in requirements.items():
+            accepted_versions.setdefault(name, (version, candidate))
+    closures = compatible
+
     by_name: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
     for candidate, closure in closures:
         for item in closure:
@@ -293,12 +464,6 @@ def resolve_uv_closures(
     for normalized, related in by_name.items():
         versions = {item.get("new") for _, item in related}
         if len(versions) != 1:
-            candidate = related[0][0]
-            candidate.update(
-                status="error",
-                reason=f"selected uv updates require incompatible versions of {related[0][1]['name']}",
-                error_code="ERR_PRECONDITION_FAILED",
-            )
             continue
         candidate, item = related[0]
         item["required_by"] = sorted({str(owner["name"]) for owner, _ in related})
@@ -321,6 +486,7 @@ def resolve_uv_closures(
         if not (
             row.get("source") == "uv-lock"
             and _normalize_name(str(row.get("name") or "")) in closure_names
+            and not (row.get("status") == "dropped" and row.get("_uv_candidate_root"))
         )
     ]
     rows.extend(resolved)
@@ -331,6 +497,7 @@ def _uv_lock_items(
     pyproject: dict[str, Any],
     *,
     direct_updates: list[dict[str, Any]] | None = None,
+    upgrade_packages: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     lockfile = repo / "uv.lock"
     if not lockfile.is_file():
@@ -375,7 +542,7 @@ def _uv_lock_items(
                 command.extend(["--group", group])
             command.append(requirement)
             try:
-                process = subprocess.run(
+                process = cancellation.run(
                     command,
                     cwd=scratch,
                     env=env,
@@ -409,7 +576,11 @@ def _uv_lock_items(
                 ]
         command = ["uv", "lock", "--no-progress"]
         if not updates:
-            command.insert(2, "--upgrade")
+            if upgrade_packages:
+                for package in upgrade_packages:
+                    command.extend(["--upgrade-package", package])
+            else:
+                command.insert(2, "--upgrade")
         else:
             for row in updates:
                 package = row.get("name")
@@ -495,9 +666,22 @@ def _uv_lock_items(
         old_public = [_public_uv_record(before) for before, _after in changed_records]
         new_public = [_public_uv_record(after) for _before, after in changed_records]
         required_by = sorted(
-            str(row["name"]) for row in updates if isinstance(row.get("name"), str)
+            str(name)
+            for name in (
+                [row.get("name") for row in updates]
+                if updates
+                else upgrade_packages or []
+            )
+            if isinstance(name, str)
         )
-        closure = updates[0].get("required_group") if updates else None
+        closure = (
+            updates[0].get("required_group")
+            if updates
+            else "uv-closure-"
+            + hashlib.sha256("\0".join(required_by).encode()).hexdigest()[:16]
+            if required_by
+            else None
+        )
         rows.append(
             {
                 "name": name,
@@ -508,6 +692,7 @@ def _uv_lock_items(
                 "url": f"https://pypi.org/project/{name}/",
                 "status": "outdated",
                 "source_status": "outdated",
+                "package_name": name,
                 "version_records_old": old_public,
                 "version_records_new": new_public,
                 **(
@@ -1344,6 +1529,7 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
         )
     for error in errors:
         if isinstance(error, dict):
+            error_code = _apt_structured_error_code(error.get("code"))
             rows.append(
                 _error_row(
                     "apt-pin",
@@ -1353,6 +1539,7 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                         error.get("message")
                         or f"apt-pin check reported {error.get('code') or 'an error'}"
                     ),
+                    error_code=error_code,
                 )
             )
         else:
@@ -1833,6 +2020,22 @@ def _resolver_error_code(returncode: int, stderr: str) -> str:
     return "ERR_PRECONDITION_FAILED"
 
 
+def _apt_structured_error_code(value: Any) -> str:
+    code = value.value if hasattr(value, "value") else value
+    return {
+        "ERR_DOCKER_FAILED": "ERR_SUBPROCESS_FAILED",
+        "ERR_RESOLVE_FAILED": "ERR_SUBPROCESS_FAILED",
+        "ERR_INDEX_FAILED": "ERR_SUBPROCESS_FAILED",
+        "ERR_IO_FAILURE": "ERR_IO_FAILURE",
+        "ERR_CONFIG_PARSE": "ERR_PRECONDITION_FAILED",
+        "ERR_INVALID_INPUT": "ERR_PRECONDITION_FAILED",
+        "ERR_KEY_FINGERPRINT": "ERR_PRECONDITION_FAILED",
+        "ERR_DOWNGRADE_REFUSED": "ERR_PRECONDITION_FAILED",
+        "ERR_SNAPSHOT_STALE": "ERR_PRECONDITION_FAILED",
+        "ERR_UNKNOWN": "ERR_PRECONDITION_FAILED",
+    }.get(code, "ERR_PRECONDITION_FAILED")
+
+
 def _error_row(
     source: str,
     name: str,
@@ -2074,7 +2277,7 @@ def _run_update(
         with tempfile.TemporaryDirectory(prefix="deps-bulk-uv-apply-") as temporary:
             env = _uv_env(repo, Path(temporary))
             try:
-                process = subprocess.run(
+                process = cancellation.run(
                     command,
                     cwd=repo,
                     env=env,

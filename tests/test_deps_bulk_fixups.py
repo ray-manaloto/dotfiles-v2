@@ -77,6 +77,20 @@ def test_registry_rejects_duplicate_or_colliding_aliases(
         deps_bulk_fixups.load_registry(tmp_path)
 
 
+@pytest.mark.parametrize("field", ["aliases", "files"])
+def test_registry_rejects_explicit_null_aliases_and_files(
+    tmp_path: Path, field: str
+) -> None:
+    _registry(tmp_path)
+    path = tmp_path / REGISTRY_PATH
+    registry = json.loads(path.read_text(encoding="utf-8"))
+    registry["fixups"]["ollama"][field] = None
+    path.write_text(json.dumps(registry), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="null aliases or files"):
+        deps_bulk_fixups.load_registry(tmp_path)
+
+
 @pytest.mark.parametrize(("name", "version"), [("ollama", "0.40.19"), ("hk", "2.15.0")])
 def test_mutating_fixups_reject_missing_file_entries(
     tmp_path: Path, name: str, version: str
@@ -100,6 +114,11 @@ def test_fixup_schema_requires_files_for_mutating_handlers() -> None:
     validator = jsonschema.Draft202012Validator(schema)
     registry = json.loads((REPO / REGISTRY_PATH).read_text(encoding="utf-8"))
     assert validator.is_valid(registry)
+
+    for field in ("aliases", "files"):
+        invalid = json.loads(json.dumps(registry))
+        invalid["fixups"]["tailscale"][field] = None
+        assert not validator.is_valid(invalid)
 
     for name in ("ollama", "hk"):
         invalid = json.loads(json.dumps(registry))
@@ -529,6 +548,41 @@ def test_mise_fixup_note_reports_semver_pin_for_digest_retag() -> None:
         {},
     )
     assert notes == ["Host mise preflight passed for selected version 2026.12.4."]
+
+
+def test_standalone_mise_must_match_nested_path_symlink(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    standalone = home / ".local/bin/mise"
+    standalone.parent.mkdir(parents=True)
+    standalone.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    standalone.chmod(0o755)
+    nested_bin = tmp_path / "tools/normalized/bin"
+    nested_bin.mkdir(parents=True)
+    (nested_bin / "mise").symlink_to(standalone)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", str(nested_bin))
+
+    assert deps_bulk_fixups._standalone_mise_path() == standalone
+
+
+def test_standalone_mise_rejects_different_path_executable(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    standalone = home / ".local/bin/mise"
+    standalone.parent.mkdir(parents=True)
+    standalone.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    standalone.chmod(0o755)
+    path_bin = tmp_path / "other/bin"
+    path_bin.mkdir(parents=True)
+    path_mise = path_bin / "mise"
+    path_mise.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    path_mise.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", str(path_bin))
+
+    with pytest.raises(
+        RuntimeError, match="PATH mise must resolve to the standalone install"
+    ):
+        deps_bulk_fixups._standalone_mise_path()
 
 
 def test_mise_preflight_accepts_floor_and_newer_versions(

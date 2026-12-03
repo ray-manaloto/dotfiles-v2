@@ -25,6 +25,23 @@ def _fixture_root(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def _write_pypi_sidecar(config: Path, relative: str, payload: str) -> str:
+    directory = config / relative
+    directory.mkdir(parents=True)
+    package = relative.split("/")[1].removeprefix("pypi-")
+    version = relative.split("/")[-1].split("~", 1)[0]
+    (directory / "pyproject.toml").write_text(
+        '[project]\nname = "mise-pypi-tool-environment"\n'
+        f'dependencies = ["{package}=={version}"]\n'
+    )
+    lock_path = directory / "uv.lock"
+    lock_path.write_text(
+        payload + f'\n[[package]]\nname = "{package}"\nversion = "{version}"\n'
+    )
+    digest = hashlib.sha256(lock_path.read_bytes()).hexdigest()
+    return f"sha256:{digest}"
+
+
 def _fake_mise(tmp_path: Path) -> Path:
     executable = tmp_path / "mise-fake"
     executable.write_text(
@@ -514,6 +531,46 @@ def test_assert_locked_version_selects_python_record_by_configured_specifier(
     deps_bulk_mise._assert_locked_version(config_dir, "", "python", "3.15.2")
 
 
+@pytest.mark.parametrize(
+    "specifiers",
+    [
+        'specifiers = ["3.14.2"]',
+        'specifiers = "3.14.2"',
+    ],
+)
+def test_selected_lock_record_rejects_a_mismatching_explicit_selector(
+    specifiers: str,
+) -> None:
+    entries = [{"version": "3.15.2", "specifiers": ["3.14.2"]}]
+    if specifiers.startswith('specifiers = "'):
+        entries = [{"version": "3.15.2", "specifiers": "3.14.2"}]
+
+    with pytest.raises(RuntimeError, match="cannot identify the configured"):
+        deps_bulk_mise._selected_lock_indices(entries, "3.15.2", "mise.lock", "python")
+
+
+@pytest.mark.parametrize(
+    "specifiers",
+    [None, [], ["3.14.2", 3], 42],
+)
+def test_selected_lock_record_only_uses_legacy_fallback_when_selector_is_absent(
+    specifiers: object,
+) -> None:
+    entry = {"version": "3.15.2"}
+    if specifiers is not None:
+        entry["specifiers"] = specifiers
+
+    if specifiers is None:
+        assert deps_bulk_mise._selected_lock_indices(
+            [entry], "3.15.2", "mise.lock", "python"
+        ) == [0]
+    else:
+        with pytest.raises(RuntimeError, match="malformed explicit specifiers"):
+            deps_bulk_mise._selected_lock_indices(
+                [entry], "3.15.2", "mise.lock", "python"
+            )
+
+
 def test_assert_locked_version_accepts_platform_partitioned_records(
     tmp_path: Path,
 ) -> None:
@@ -784,17 +841,8 @@ def test_sidecar_publication_keeps_old_graph_if_lock_replace_fails(
     old_dir = "locks/pypi-ruff/1.0.0"
     new_dir = "locks/pypi-ruff/1.1.0"
 
-    def write_sidecar(config: Path, relative: str, payload: str) -> str:
-        directory = config / relative
-        directory.mkdir(parents=True)
-        (directory / "pyproject.toml").write_text('[project]\nname = "ruff"\n')
-        lock_path = directory / "uv.lock"
-        lock_path.write_text(payload)
-        digest = hashlib.sha256(lock_path.read_bytes()).hexdigest()
-        return f"sha256:{digest}"
-
-    old_digest = write_sidecar(target, old_dir, "version = 1\n")
-    new_digest = write_sidecar(scratch, new_dir, "version = 2\n")
+    old_digest = _write_pypi_sidecar(target, old_dir, "version = 1\n")
+    new_digest = _write_pypi_sidecar(scratch, new_dir, "version = 2\n")
     old_config = Path("config.toml")
     lock = Path("mise.lock")
     old_lock_text = (
@@ -841,7 +889,7 @@ def test_sidecar_publication_keeps_old_graph_if_lock_replace_fails(
             planned_scopes={""},
         )
 
-    assert (target / old_dir / "uv.lock").read_text() == "version = 1\n"
+    assert (target / old_dir / "uv.lock").read_text().startswith("version = 1\n")
     assert not (target / new_dir).exists()
     assert old_lock_text.encode() == (target / lock).read_bytes()
     assert before[old_config] == (target / old_config).read_bytes()
@@ -857,17 +905,8 @@ def test_old_graph_cleanup_failure_restores_locks_and_staged_graphs(
     old_dir = "locks/pypi-ruff/1.0.0"
     new_dir = "locks/pypi-ruff/1.1.0"
 
-    def write_sidecar(config: Path, relative: str, payload: str) -> str:
-        directory = config / relative
-        directory.mkdir(parents=True)
-        (directory / "pyproject.toml").write_text('[project]\nname = "ruff"\n')
-        lock_path = directory / "uv.lock"
-        lock_path.write_text(payload)
-        digest = hashlib.sha256(lock_path.read_bytes()).hexdigest()
-        return f"sha256:{digest}"
-
-    old_digest = write_sidecar(target, old_dir, "version = 1\n")
-    new_digest = write_sidecar(scratch, new_dir, "version = 2\n")
+    old_digest = _write_pypi_sidecar(target, old_dir, "version = 1\n")
+    new_digest = _write_pypi_sidecar(scratch, new_dir, "version = 2\n")
     old_config = Path("config.toml")
     lock = Path("mise.lock")
     old_lock_text = (
@@ -914,7 +953,7 @@ def test_old_graph_cleanup_failure_restores_locks_and_staged_graphs(
             planned_scopes={""},
         )
 
-    assert (target / old_dir / "uv.lock").read_text() == "version = 1\n"
+    assert (target / old_dir / "uv.lock").read_text().startswith("version = 1\n")
     assert not (target / new_dir).exists()
     assert old_lock_text.encode() == (target / lock).read_bytes()
     assert before[old_config] == (target / old_config).read_bytes()
@@ -930,16 +969,8 @@ def test_publisher_rolls_back_sigterm_during_old_sidecar_retirement(
     old_dir = "locks/pypi-ruff/1.0.0"
     new_dir = "locks/pypi-ruff/1.1.0"
 
-    def write_sidecar(config: Path, relative: str, payload: str) -> str:
-        directory = config / relative
-        directory.mkdir(parents=True)
-        (directory / "pyproject.toml").write_text('[project]\nname = "ruff"\n')
-        lock_path = directory / "uv.lock"
-        lock_path.write_text(payload)
-        return f"sha256:{hashlib.sha256(lock_path.read_bytes()).hexdigest()}"
-
-    old_digest = write_sidecar(target, old_dir, "version = 1\n")
-    new_digest = write_sidecar(scratch, new_dir, "version = 2\n")
+    old_digest = _write_pypi_sidecar(target, old_dir, "version = 1\n")
+    new_digest = _write_pypi_sidecar(scratch, new_dir, "version = 2\n")
     config = Path("config.toml")
     lock = Path("mise.lock")
     old_lock = (
@@ -985,7 +1016,7 @@ def test_publisher_rolls_back_sigterm_during_old_sidecar_retirement(
         )
 
     assert interrupted
-    assert (target / old_dir / "uv.lock").read_text() == "version = 1\n"
+    assert (target / old_dir / "uv.lock").read_text().startswith("version = 1\n")
     assert not (target / new_dir).exists()
     assert old_lock == (target / lock).read_bytes()
     assert before[config] == (target / config).read_bytes()

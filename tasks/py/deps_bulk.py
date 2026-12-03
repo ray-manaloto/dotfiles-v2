@@ -18,6 +18,7 @@ from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import deps_bulk_cancel as cancellation
 import deps_bulk_fixups as fixups
 import deps_bulk_mise as mise_tools
 import deps_bulk_pins as pins
@@ -48,9 +49,13 @@ def command(root, *args, capture=False, data=None, environment=None):
         DOTFILES_DOCTOR_SCOPE="repo",
     )
     if environment:
-        env.update(environment)
+        for key, value in environment.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
     if capture or data is not None:
-        result = subprocess.run(
+        result = cancellation.run(
             args,
             cwd=root,
             env=env,
@@ -58,11 +63,16 @@ def command(root, *args, capture=False, data=None, environment=None):
             stdin=subprocess.DEVNULL if data is None else None,
             capture_output=True,
         )
+        redacting = False
         for line in result.stderr.splitlines():
-            print(policy.safe_reason(os.fsdecode(line)) or "", file=sys.stderr)
+            text = os.fsdecode(line)
+            if redacting:
+                continue
+            print(policy.safe_reason(text) or "", file=sys.stderr)
+            redacting = bool(policy._AUTHORIZATION_HEADER.search(text))
         result.check_returncode()
         return result.stdout
-    with subprocess.Popen(
+    with cancellation.managed_popen(
         args,
         cwd=root,
         env=env,
@@ -71,8 +81,13 @@ def command(root, *args, capture=False, data=None, environment=None):
         stderr=subprocess.STDOUT,
     ) as child:
         assert child.stdout is not None
+        redacting = False
         for line in child.stdout:
-            print(policy.safe_reason(line.decode(errors="replace")) or "", flush=True)
+            text = line.decode(errors="replace")
+            if redacting:
+                continue
+            print(policy.safe_reason(text) or "", flush=True)
+            redacting = bool(policy._AUTHORIZATION_HEADER.search(text))
         if code := child.wait():
             raise subprocess.CalledProcessError(code, args)
     return None
@@ -86,7 +101,7 @@ def git_paths(root, *args):
     ]
 
 
-def new_worktree(root, base):
+def new_worktree(root, base, record=None):
     for _ in range(8):
         slug = f"deps-bulk-{date.today().isoformat()}-{uuid4().hex[:8]}"
         branch_ref = f"refs/heads/wt/{slug}"
@@ -97,6 +112,8 @@ def new_worktree(root, base):
                 raise
         else:
             continue
+        if record is not None:
+            record(branch=f"wt/{slug}")
         try:
             command(
                 root,
@@ -106,19 +123,31 @@ def new_worktree(root, base):
                 "--base",
                 base,
                 slug,
-                environment={"DOTFILES_SKIP_HOST_TRUST": "1"},
+                environment={
+                    "DOTFILES_BULK_UV_SCOPE": "1",
+                    "DOTFILES_SKIP_HOST_TRUST": "1",
+                },
             )
         except subprocess.CalledProcessError:
             # A ref appearing after our preflight check does not prove that
             # this was a collision: worktree:new may have created it and then
             # failed while setting up the checkout. Preserve that failure and
             # its partial state for inspection instead of trying another name.
+            if record is not None:
+                try:
+                    observed = command(
+                        root, "git", "rev-parse", "--verify", branch_ref, capture=True
+                    )
+                except subprocess.CalledProcessError:
+                    pass  # The allocation may have failed before creating a ref.
+                else:
+                    record(head=observed.decode().strip())
             raise
         listing = command(
             root, "git", "worktree", "list", "--porcelain", "-z", capture=True
         )
-        for record in listing.split(b"\0\0"):
-            fields = record.split(b"\0")
+        for entry in listing.split(b"\0\0"):
+            fields = entry.split(b"\0")
             if f"branch refs/heads/wt/{slug}".encode() in fields:
                 target = Path(os.fsdecode(fields[0].removeprefix(b"worktree ")))
                 identity = branch_identity(target)
@@ -133,6 +162,9 @@ def new_worktree(root, base):
                 raise RuntimeError(
                     "worktree:new did not produce the expected clean branch at the planned commit"
                 )
+        raise RuntimeError(
+            f"worktree:new did not register wt/{slug} in this repository"
+        )
     raise RuntimeError(
         "could not allocate a unique date-prefixed deps:bulk worktree branch"
     )
@@ -230,40 +262,68 @@ def _prepare_discovery_python(checkout, scratch):
         return
     scratch = Path(scratch)
     home = scratch / "runtime-home"
-    environment = {
-        "HOME": str(home),
-        "XDG_CACHE_HOME": str(home / ".cache"),
-        "XDG_CONFIG_HOME": str(home / ".config"),
-        "UV_CACHE_DIR": str(scratch / "uv-cache"),
-        "UV_CONFIG_FILE": "/dev/null",
-        "UV_NO_CONFIG": "1",
-        "UV_NO_PROGRESS": "1",
-        "UV_NO_MANAGED_PYTHON": "1",
-        "UV_PYTHON": str(Path(sys.executable).resolve()),
-        "UV_PYTHON_DOWNLOADS": "never",
-        "UV_PROJECT": str(Path(checkout).resolve()),
-        "UV_PROJECT_ENVIRONMENT": str(Path(checkout) / ".venv"),
-        "MISE_DATA_DIR": str(scratch / "mise-data"),
-        "MISE_CACHE_DIR": str(scratch / "mise-cache"),
-        "MISE_AUTO_INSTALL": "0",
-        "MISE_NOT_FOUND_AUTO_INSTALL": "0",
-    }
+    environment = _uv_scoped_environment(checkout)
+    environment.update(
+        {
+            "HOME": str(home),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "UV_CACHE_DIR": str(scratch / "uv-cache"),
+            "UV_CONFIG_FILE": "/dev/null",
+            "UV_NO_CONFIG": "1",
+            "UV_NO_PROGRESS": "1",
+            "UV_NO_MANAGED_PYTHON": "1",
+            "UV_PYTHON": str(Path(sys.executable).resolve()),
+            "UV_PYTHON_DOWNLOADS": "never",
+            "UV_PROJECT": str(Path(checkout).resolve()),
+            "UV_PROJECT_ENVIRONMENT": str(Path(checkout) / ".venv"),
+            "MISE_DATA_DIR": str(scratch / "mise-data"),
+            "MISE_CACHE_DIR": str(scratch / "mise-cache"),
+            "MISE_AUTO_INSTALL": "0",
+            "MISE_NOT_FOUND_AUTO_INSTALL": "0",
+        }
+    )
     command(checkout, "uv", "sync", "--locked", environment=environment)
     python = Path(checkout) / ".venv" / "bin" / "python"
     if not python.is_file() or not os.access(python, os.X_OK):
         raise RuntimeError("locked private discovery Python environment is unavailable")
 
 
-def _gate_environment(root):
-    """Pin uv to the current worktree's environment for every gate invocation."""
+def _uv_scoped_environment(root):
+    """Clear uv's project and interpreter redirects, then pin this worktree."""
     root = Path(root).resolve()
     return {
+        "UV_WORKING_DIR": None,
+        "UV_ENV_FILE": None,
+        "UV_PYTHON": None,
         "UV_PROJECT_ENVIRONMENT": str(root / ".venv"),
         "UV_PROJECT": str(root),
         "UV_CONFIG_FILE": "/dev/null",
         "UV_NO_CONFIG": "1",
         "UV_PYTHON_DOWNLOADS": "never",
     }
+
+
+def _gate_environment(root):
+    """Pin uv to the current worktree's environment for every gate invocation."""
+    return _uv_scoped_environment(root)
+
+
+def _artifact_parent(root):
+    """Create an artifact directory only through ordinary in-repository parents."""
+    root = Path(root).resolve(strict=True)
+    current = root
+    for name in (".planning", "deps-bulk"):
+        current = current / name
+        current.mkdir(exist_ok=True)
+        if current.is_symlink() or not current.is_dir():
+            raise RuntimeError(
+                f"refusing linked or non-directory artifact path: {current.name}"
+            )
+        resolved = current.resolve(strict=True)
+        if not resolved.is_relative_to(root):
+            raise RuntimeError(f"artifact path escapes worktree: {current.name}")
+    return current
 
 
 def _run_shipping_gate(root, *task_args):
@@ -280,6 +340,23 @@ def _run_shipping_gate(root, *task_args):
         *task_args,
         environment=_gate_environment(root),
     )
+
+
+def _discovery_remote(remote):
+    """Share only the GitHub repository identity with the private checkout."""
+    if remote.startswith("git@github.com:"):
+        path = remote.removeprefix("git@github.com:")
+    else:
+        url = urlsplit(remote)
+        if url.scheme not in {"https", "ssh", "git"} or url.hostname != "github.com":
+            raise ValueError("Discovery requires a GitHub origin")
+        path = url.path.removeprefix("/")
+    slug = path.removesuffix(".git")
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", slug) or slug.split("/")[
+        -1
+    ] in {".", ".."}:
+        raise ValueError("Invalid GitHub repository identity for discovery")
+    return f"https://github.com/{slug}.git"
 
 
 @contextmanager
@@ -319,7 +396,7 @@ def _immutable_source_checkout(root, base, output):
                 "remote",
                 "set-url",
                 "origin",
-                remote,
+                _discovery_remote(remote),
                 capture=True,
             )
         command(
@@ -384,7 +461,9 @@ def gates(root):
                 environment=gate_environment,
             )
         except subprocess.CalledProcessError as exc:
-            if other_sources._resolver_infrastructure_failure(
+            if _infrastructure_error(
+                exc
+            ) or other_sources._resolver_infrastructure_failure(
                 exc.returncode, os.fsdecode(exc.stderr or b"")
             ):
                 raise other_sources.ResolverInfrastructureError(
@@ -791,6 +870,12 @@ def _infrastructure_error(exc):
     if isinstance(exc, (OSError, subprocess.TimeoutExpired, *typed)):
         return True
     if isinstance(exc, subprocess.CalledProcessError):
+        if (
+            exc.returncode == 73
+            and isinstance(exc.cmd, (list, tuple))
+            and list(exc.cmd[1:3]) == ["run", "gate:slot"]
+        ):
+            return True
         return exc.returncode in {70, 75, 126, 127} or exc.returncode < 0
     return False
 
@@ -888,6 +973,11 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
         )
     except mise_tools.MiseManagedFilesDrift:
         raise
+    except InterruptedError:
+        _check_branch(target, identity)
+        owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
+        rollback(target, baseline, owned_before | owned_after)
+        raise
     except KeyboardInterrupt, SystemExit:
         _check_branch(target, identity)
         owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
@@ -946,7 +1036,7 @@ def _verify_gates(target, identity, expected):
     _check_gate_tree(target, identity, expected)
 
 
-def apply_group(target, group, adapters, save, progress=None):
+def _apply_group_inner(target, group, adapters, save, progress=None):
     """Apply owned transactions, verify their combined tree, and bisect bad sets."""
     before = command(target, "git", "write-tree", capture=True).decode().strip()
     identity = branch_identity(target)
@@ -1019,6 +1109,13 @@ def apply_group(target, group, adapters, save, progress=None):
             )
     except mise_tools.MiseManagedFilesDrift:
         raise
+    except InterruptedError:
+        _check_branch(target, identity)
+        owned_after = set().union(
+            *(_row_owned_paths(target, row) for row, _ in pending)
+        )
+        rollback(target, before, owned_before | owned_after)
+        raise
     except KeyboardInterrupt, SystemExit:
         _check_branch(target, identity)
         owned_after = set().union(
@@ -1086,6 +1183,12 @@ def apply_group(target, group, adapters, save, progress=None):
         save()
 
 
+def apply_group(target, group, adapters, save, progress=None):
+    """Run a complete row trial behind the coordinator cancellation boundary."""
+    with cancellation.cancellation_boundary():
+        return _apply_group_inner(target, group, adapters, save, progress=progress)
+
+
 def _error_code(exc):
     if isinstance(exc, subprocess.SubprocessError):
         return "ERR_SUBPROCESS_FAILED"
@@ -1108,8 +1211,13 @@ def execute(root, args):
     started = policy.timestamp()
     base = command(root, "git", "rev-parse", "HEAD", capture=True).decode().strip()
     state = {"phase": "discovery", "base": base, "gate": "not-run", "ship": "not-run"}
-    parent = root / ".planning" / "deps-bulk"
-    parent.mkdir(parents=True, exist_ok=True)
+    root = Path(root).resolve(strict=True)
+    try:
+        parent = _artifact_parent(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        reason = policy.safe_reason(str(exc)) or type(exc).__name__
+        print(f"deps:bulk stopped: {reason}", file=sys.stderr)
+        return 2
     output = Path(mkdtemp(prefix=started + "-", dir=parent))
     summary = output / "summary.json"
     source_snapshot = None
@@ -1198,9 +1306,19 @@ def execute(root, args):
         return 0
     try:
         verify_snapshot(root, source_snapshot)
-        return apply_selected(
-            root, args, base, selected, rows, adapters, output, summary, started, state
-        )
+        with cancellation.cancellation_boundary():
+            return apply_selected(
+                root,
+                args,
+                base,
+                selected,
+                rows,
+                adapters,
+                output,
+                summary,
+                started,
+                state,
+            )
     except (
         KeyboardInterrupt,
         OSError,
@@ -1221,7 +1339,7 @@ def execute(root, args):
             execution=state,
         )
         print(f"deps:bulk stopped: {report['run_error']}", file=sys.stderr)
-        return 130 if isinstance(exc, KeyboardInterrupt) else 1
+        return 130 if isinstance(exc, (KeyboardInterrupt, InterruptedError)) else 1
 
 
 def apply_selected(
@@ -1234,7 +1352,7 @@ def apply_selected(
     selected.sort(key=lambda r: (r["source"], r["name"]) != ("renovate-regex", "mise"))
     record(phase="preflight")
     fixups.preflight(root, selected)
-    target = new_worktree(root, base)
+    target = new_worktree(root, base, record)
     identity = branch_identity(target)
     branch = identity["branch"]
     if identity["head"] != base or not branch.startswith("wt/deps-bulk-"):

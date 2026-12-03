@@ -1,6 +1,7 @@
 """Bulk gate isolation and command-line safety through the orchestration entry point."""
 
 import json
+import os
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -41,6 +42,68 @@ def _git_repo(root, files):
     )
 
 
+@pytest.mark.parametrize(
+    ("argv", "task_env", "expected"),
+    [
+        (
+            ["--apply", "--only", "alpha,beta"],
+            {},
+            ["--apply", "--only", "alpha,beta"],
+        ),
+        (
+            [],
+            {
+                "usage_apply": "true",
+                "usage_dry_run": "false",
+                "usage_ship": "false",
+                "usage_include_majors": "false",
+                "usage_include_held": "false",
+                "usage_only": "alpha,beta",
+            },
+            ["--apply", "--only", "alpha,beta"],
+        ),
+        (
+            ["--dry-run", "--only", "gamma"],
+            {"usage_dry_run": "true", "usage_only": "gamma"},
+            ["--dry-run", "--only", "gamma"],
+        ),
+    ],
+)
+def test_deps_bulk_shell_entry_accepts_direct_and_mise_arguments(
+    tmp_path, argv, task_env, expected
+):
+    root = tmp_path / "repo"
+    task = root / "tasks/deps/bulk"
+    task.parent.mkdir(parents=True)
+    task.write_text(
+        (Path(__file__).resolve().parents[1] / "tasks/deps/bulk").read_text(),
+        encoding="utf-8",
+    )
+    python = root / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$CAPTURE_ARGS"\n', encoding="utf-8"
+    )
+    python.chmod(0o755)
+    capture = tmp_path / "args.txt"
+    result = subprocess.run(
+        ["bash", str(task), *argv],
+        env={
+            "CAPTURE_ARGS": str(capture),
+            "PATH": "/usr/bin:/bin",
+            **task_env,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    forwarded = capture.read_text(encoding="utf-8").splitlines()
+    assert forwarded[:3] == ["-I", "-B", str(root / "tasks/py/deps_bulk.py")]
+    assert forwarded[3:] == expected
+
+
 def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
     tmp_path, monkeypatch
 ):
@@ -63,6 +126,11 @@ def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
             ),
         },
     )
+    fixture_credential = "fixture" + "-only"
+    with (root / ".git/config").open("a") as config:
+        config.write(
+            f'\n[remote "origin"]\n\turl = https://actor:{fixture_credential}@github.com/example/project.git\n'
+        )
     base = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=root,
@@ -83,6 +151,7 @@ def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
         return real_prepare(checkout, scratch)
 
     def command(cwd, *args, environment=None, **kwargs):
+        assert all(fixture_credential not in str(arg) for arg in args)
         if args[:2] == ("uv", "sync"):
             sync_calls.append((Path(cwd), args, environment))
             python = Path(cwd) / ".venv" / "bin" / "python"
@@ -95,6 +164,12 @@ def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
     monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", floor_preflight)
     monkeypatch.setattr(bulk, "_prepare_discovery_python", prepare)
     with bulk._immutable_source_checkout(root, base, output) as checkout:
+        assert (
+            real_command(
+                checkout, "git", "config", "--get", "remote.origin.url", capture=True
+            ).strip()
+            == b"https://github.com/example/project.git"
+        )
         proc = subprocess.run(
             ["bash", "tasks/deps/apt-pin", "--help"],
             cwd=checkout,
@@ -449,9 +524,12 @@ def test_new_worktree_does_not_retry_a_failed_setup_that_created_its_ref(
         return original_command(root, *args, **kwargs)
 
     monkeypatch.setattr(bulk, "command", run)
+    recorded = []
+    base = bulk.branch_identity(tmp_path)["head"]
     with pytest.raises(subprocess.CalledProcessError):
-        bulk.new_worktree(tmp_path, bulk.branch_identity(tmp_path)["head"])
+        bulk.new_worktree(tmp_path, base, lambda **updates: recorded.append(updates))
     assert len(calls) == 1
+    assert recorded == [{"branch": f"wt/{calls[0]}"}, {"head": base}]
 
 
 def test_uv_bisection_keeps_required_resolver_closure_together():
@@ -552,7 +630,7 @@ def test_commit_hook_failure_leaves_a_durable_exact_retry_point(
     base = bulk.branch_identity(tmp_path)["head"]
     target = tmp_path / ".planning" / "retry-target"
 
-    def allocate(root, requested_base):
+    def allocate(root, requested_base, _record):
         subprocess.run(
             [
                 "git",
@@ -640,7 +718,7 @@ def test_command_resolves_mise_config_from_command_worktree(tmp_path, monkeypatc
         return subprocess.CompletedProcess([], 0, stdout=b"ok", stderr=b"")
 
     monkeypatch.setenv("MISE_CONFIG_DIR", "/stale/source/config")
-    monkeypatch.setattr(bulk.subprocess, "run", run)
+    monkeypatch.setattr(bulk.cancellation, "run", run)
     assert (
         bulk.command(tmp_path, "mise", "run", "doctor:project", capture=True) == b"ok"
     )
@@ -727,6 +805,131 @@ def test_gates_sync_the_trial_environment_first(tmp_path, monkeypatch):
     assert calls[1][0][-3:] == ("hk", "check", "--all")
 
 
+def test_command_removes_inherited_uv_redirects_for_scoped_environment(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("UV_WORKING_DIR", "/outside/project")
+    monkeypatch.setenv("UV_ENV_FILE", "/outside/uv.env")
+    monkeypatch.setenv("UV_PYTHON", "/outside/python")
+    monkeypatch.setenv("UV_INDEX_URL", "https://index.invalid/simple")
+    observed = {}
+
+    def run(*_args, env, **_kwargs):
+        observed.update(env)
+        return subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(bulk.cancellation, "run", run)
+    bulk.command(
+        tmp_path,
+        "mise",
+        "deps",
+        "uv",
+        capture=True,
+        environment=bulk._gate_environment(tmp_path),
+    )
+
+    assert "UV_WORKING_DIR" not in observed
+    assert "UV_ENV_FILE" not in observed
+    assert "UV_PYTHON" not in observed
+    assert observed["UV_INDEX_URL"] == "https://index.invalid/simple"
+    assert observed["UV_PROJECT"] == str(tmp_path.resolve())
+    assert observed["UV_PROJECT_ENVIRONMENT"] == str(tmp_path.resolve() / ".venv")
+
+
+def test_artifact_parent_rejects_linked_planning_directory(tmp_path):
+    root = tmp_path / "repo"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / ".planning").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(RuntimeError, match="refusing linked or non-directory"):
+        bulk._artifact_parent(root)
+
+    assert list(outside.iterdir()) == []
+
+
+def test_worktree_post_hook_clears_uv_redirects_for_initial_sync(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capture = tmp_path / "captured.txt"
+    mise = bin_dir / "mise"
+    mise.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf \'%s\\n\' "${UV_WORKING_DIR-unset}" "${UV_ENV_FILE-unset}" '
+        '"${UV_PYTHON-unset}" "${UV_PROJECT-unset}" '
+        '"${UV_PROJECT_ENVIRONMENT-unset}" > "${CAPTURE}"\n',
+        encoding="utf-8",
+    )
+    mise.chmod(0o755)
+    environment = os.environ.copy()
+    environment.update(
+        PATH=f"{bin_dir}{os.pathsep}{environment['PATH']}",
+        CAPTURE=str(capture),
+        DOTFILES_BULK_UV_SCOPE="1",
+        DOTFILES_SKIP_HOST_TRUST="1",
+        UV_WORKING_DIR="/outside/project",
+        UV_ENV_FILE="/outside/uv.env",
+        UV_PYTHON="/outside/python",
+    )
+
+    subprocess.run(
+        ["bash", str(Path(__file__).resolve().parents[1] / "tasks/worktree/new-post")],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+
+    assert capture.read_text(encoding="utf-8").splitlines() == [
+        "unset",
+        "unset",
+        "unset",
+        str(tmp_path),
+        str(tmp_path / ".venv"),
+    ]
+
+
+def test_worktree_post_hook_preserves_uv_environment_for_ordinary_worktrees(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capture = tmp_path / "captured.txt"
+    mise = bin_dir / "mise"
+    mise.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf \'%s\\n\' "${UV_WORKING_DIR-unset}" "${UV_ENV_FILE-unset}" '
+        '"${UV_PYTHON-unset}" "${UV_PROJECT-unset}" '
+        '"${UV_PROJECT_ENVIRONMENT-unset}" > "${CAPTURE}"\n',
+        encoding="utf-8",
+    )
+    mise.chmod(0o755)
+    environment = os.environ.copy()
+    environment.update(
+        PATH=f"{bin_dir}{os.pathsep}{environment['PATH']}",
+        CAPTURE=str(capture),
+        DOTFILES_SKIP_HOST_TRUST="1",
+        UV_WORKING_DIR="/outside/project",
+        UV_ENV_FILE="/outside/uv.env",
+        UV_PYTHON="/outside/python",
+    )
+
+    subprocess.run(
+        ["bash", str(Path(__file__).resolve().parents[1] / "tasks/worktree/new-post")],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+
+    assert capture.read_text(encoding="utf-8").splitlines() == [
+        "/outside/project",
+        "/outside/uv.env",
+        "/outside/python",
+        "unset",
+        "unset",
+    ]
+
+
 @pytest.mark.parametrize(
     ("stderr", "expected"),
     [
@@ -751,8 +954,9 @@ def test_gates_classifies_uv_sync_failure_for_baseline_verification(
         bulk.gates(tmp_path)
 
 
-def test_candidate_uv_sync_failure_drops_candidate_after_baseline_gate_passes(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("exit_code", [1, 73])
+def test_candidate_uv_sync_failure_or_gate_slot_refusal(
+    tmp_path, monkeypatch, exit_code
 ):
     root = tmp_path / "repo"
     _git_repo(root, {"version.txt": "1.0\n", "uv.lock": "version = 1\n"})
@@ -772,7 +976,7 @@ def test_candidate_uv_sync_failure_drops_candidate_after_baseline_gate_passes(
             sync_calls.append(args)
             if len(sync_calls) == 1:
                 raise subprocess.CalledProcessError(
-                    1, args, stderr=b"candidate resolution failed"
+                    exit_code, args, stderr=b"trial command failed"
                 )
             return b""
         return original_command(repo, *args, **kwargs)
@@ -786,15 +990,21 @@ def test_candidate_uv_sync_failure_drops_candidate_after_baseline_gate_passes(
         (root / "version.txt").write_text("2.0\n")
         original_command(root, "git", "add", "--", "version.txt")
 
-    bulk.apply_group(
-        root,
-        [row],
-        {"test-adapter": SimpleNamespace(apply=apply)},
-        lambda: None,
+    failure = (
+        pytest.raises(bulk.other_sources.ResolverInfrastructureError)
+        if exit_code == 73
+        else nullcontext()
     )
-
-    assert len(sync_calls) >= 2
-    assert row["status"] == "dropped"
+    with failure:
+        bulk.apply_group(
+            root, [row], {"test-adapter": SimpleNamespace(apply=apply)}, lambda: None
+        )
+    if exit_code == 73:
+        assert len(sync_calls) == 1
+        assert row["status"] != "dropped"
+    else:
+        assert len(sync_calls) >= 2
+        assert row["status"] == "dropped"
     assert (root / "version.txt").read_text() == "1.0\n"
 
 
@@ -900,6 +1110,62 @@ def test_child_diagnostic_is_sanitized_before_display(tmp_path, capsys, capture)
     bulk.command(tmp_path, sys.executable, "-c", code, secret, capture=capture)
     out, err = capsys.readouterr()
     assert secret not in out + err and "omitted" in out + err
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_child_authorization_header_tail_is_redacted(tmp_path, capsys, capture):
+    import sys
+
+    nonce = "not" + "-a-real-nonce"
+    response = "not" + "-a-real-response"
+    second_response = "not" + "-a-real-second-response"
+    diagnostic = (
+        'Authorization: Digest username="fixture", nonce="'
+        + nonce
+        + '", response="'
+        + response
+        + '"\ncontinuation '
+        + response
+        + '\nAuthorization: Digest username="second", response="'
+        + second_response
+        + '"'
+    )
+    code = "import sys; print(sys.argv[1], file=sys.stderr)"
+    bulk.command(tmp_path, sys.executable, "-c", code, diagnostic, capture=capture)
+    out, err = capsys.readouterr()
+    assert nonce not in out + err
+    assert response not in out + err
+    assert second_response not in out + err
+    assert "[authorization diagnostic omitted]" in out + err
+
+
+def test_authorization_header_tail_is_redacted_in_summary_and_pr_body(tmp_path):
+    tools = tmp_path / "unix/home/.config/mise/assets/release-review-tools.json"
+    tools.parent.mkdir(parents=True)
+    tools.write_text('{"tools":[]}')
+    nonce = "not" + "-a-real-nonce"
+    response = "not" + "-a-real-response"
+    row = {
+        "name": "tool",
+        "source": "mise-tool",
+        "old": "1",
+        "new": "2",
+        "status": "failed",
+        "reason": (
+            'Authorization: Digest username="fixture", nonce="'
+            + nonce
+            + '", response="'
+            + response
+            + '"'
+        ),
+    }
+    summary = bulk.policy.write_summary(
+        tmp_path / "summary.json", [row], "20261202T120000.000000001-0600"
+    )
+    body = bulk.pr_body(tmp_path, [row])
+    assert nonce not in (json.dumps(summary) + body)
+    assert response not in (json.dumps(summary) + body)
+    assert "[authorization diagnostic omitted]" in json.dumps(summary) + body
 
 
 def test_generic_release_index_uses_verified_tag(monkeypatch):
@@ -1083,7 +1349,7 @@ def test_empty_or_dropped_apply_never_commits_or_ships(tmp_path, monkeypatch, se
     monkeypatch.setattr(bulk.fixups, "preflight", lambda root, rows: None)
     target = tmp_path / ".planning" / "target"
 
-    def allocate(root, base):
+    def allocate(root, base, _record):
         assert selected and base == head
         subprocess.run(
             [
