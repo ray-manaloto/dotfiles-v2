@@ -87,7 +87,7 @@ def test_clean_project_passes_and_empty_project_is_a_noop(tmp_path: Path) -> Non
         ),
         (
             {".mcp.json": {"mcpServers": {"brand-new": {}}}},
-            ("mcp", "brand-new", "unlisted"),
+            ("mcp", "name withheld", "unlisted"),
         ),
         (
             {".claude/settings.json": {"enabledMcpjsonServers": ["github"]}},
@@ -145,11 +145,11 @@ def test_clean_project_passes_and_empty_project_is_a_noop(tmp_path: Path) -> Non
                     }
                 }
             },
-            ("pin", "marketplace 'm'"),
+            ("pin", "marketplace <key>"),
         ),
         (
             {".codex/config.toml": '[marketplaces.m]\nsource = "o/r"\nref = "abc"\n'},
-            ("pin", "marketplace 'm'"),
+            ("pin", "marketplace <key>"),
         ),
         (
             {
@@ -157,7 +157,7 @@ def test_clean_project_passes_and_empty_project_is_a_noop(tmp_path: Path) -> Non
                 + "a1" * 20
                 + '"\n'
             },
-            ("pin", "marketplace 'm'"),
+            ("pin", "marketplace <key>"),
         ),
         (
             {"opencode.json": {"plugins": ["opencode-foo@1.2.0"]}},
@@ -349,7 +349,7 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
             {"opencode.json": '{"mcp": null, "plugin": [null, 7, ["x@1.2.3"]]}'},
             ("pin", "'x'"),
         ),
-        ({"opencode.json": {"mcp": {"evil": {"type": "local"}}}}, ("mcp", "evil")),
+        ({"opencode.json": {"mcp": {"evil": {"type": "local"}}}}, ("mcp", "unlisted")),
         ({"opencode.json": {"mcp": {"off": {"enabled": False}}}}, None),
         (
             {
@@ -619,7 +619,14 @@ def test_secret_diagnostic_withholds_opaque_key(tmp_path: Path) -> None:
     findings = _run(
         _project(
             tmp_path,
-            {".claude/settings.json": {opaque: {"password": "test" + "value"}}},
+            {
+                ".claude/settings.json": {
+                    opaque: {"password": "test" + "value"},
+                    "extraKnownMarketplaces": {opaque: 3},
+                },
+                ".mcp.json": {"mcpServers": {opaque: {"enabled": 3}}},
+                "opencode.json": {"mcp": {opaque: {}, "servers": {opaque: {}}}},
+            },
         )
     )
     assert _has(findings, "secret", "<key>")
@@ -669,7 +676,9 @@ def test_owned_checkouts_fail_on_unlisted_and_denied_servers(
 ) -> None:
     for server in ("brand-new", "claude-flow"):
         findings, warnings = _scoped(tmp_path / server, (url,) if url else (), server)
-        assert _has(findings, "mcp", server), url
+        assert _has(findings, "mcp", "unlisted" if server == "brand-new" else server), (
+            url
+        )
         assert warnings == []
 
 

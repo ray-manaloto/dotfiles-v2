@@ -323,13 +323,13 @@ def expect(out: Findings, rel: str, value: Any, kind: type, where: str) -> bool:
 
 def tables_only(out: Findings, rel: str, servers: dict, where: str) -> None:
     """A server definition that is not a table is a parse failure in every checkout."""
-    for name, spec in servers.items():
+    for spec in servers.values():
         if not isinstance(spec, dict):
-            out.add(rel, "parse", f"`{where}.{name}` must be a table or object")
+            out.add(rel, "parse", f"`{where}.<key>` must be a table or object")
             continue
         for flag in ("enabled", "disabled"):
             if flag in spec and not isinstance(spec[flag], bool):
-                out.add(rel, "parse", f"`{where}.{name}.{flag}` must be a boolean")
+                out.add(rel, "parse", f"`{where}.<key>.{flag}` must be a boolean")
 
 
 def decision(
@@ -351,13 +351,12 @@ def check_servers(
             warn = not out.owned and verdict in WARN_DECISIONS
             note = ""
             shown = repr(_safe_name(name))
+            if verdict == "unlisted":
+                shown = f"#{index} (name withheld; see the file)"
             if warn:
                 note = "; warning only because this checkout belongs to another owner"
                 if verdict == "deny":
                     note += " (the dotfiles-v2 policy denies this server)"
-                if verdict == "unlisted":
-                    # An unlisted name is untrusted text that may be a pasted credential.
-                    shown = f"#{index} (name withheld; see the file)"
             out.add(
                 rel,
                 "mcp",
@@ -498,10 +497,10 @@ def check_claude_settings(
                 out.add(rel, "pin", f"`env.{var}` freezes the harness version")
     markets = data.get("extraKnownMarketplaces")
     if expect(out, rel, markets, dict, "extraKnownMarketplaces") and markets:
-        for name, spec in sorted(markets.items()):
+        for spec in markets.values():
             if not isinstance(spec, dict):
                 out.add(
-                    rel, "parse", f"`extraKnownMarketplaces.{name}` must be an object"
+                    rel, "parse", "`extraKnownMarketplaces.<key>` must be an object"
                 )
                 continue
             source = spec.get("source")
@@ -512,7 +511,7 @@ def check_claude_settings(
                 out.add(
                     rel,
                     "pin",
-                    f"marketplace {_safe_name(name)!r} is pinned or has autoUpdate off",
+                    "marketplace <key> is pinned or has autoUpdate off",
                 )
     perms = data.get("permissions")
     if (
@@ -589,7 +588,7 @@ def check_codex(
         check_plugins(out, rel, rules, manifest, "codex", states)
     markets = _opt(data, "marketplaces", {})
     if expect(out, rel, markets, dict, "marketplaces"):
-        for name, spec in sorted(markets.items()):
+        for spec in markets.values():
             if not isinstance(spec, dict):
                 continue
             source = str(spec.get("source", ""))
@@ -597,7 +596,7 @@ def check_codex(
                 out.add(
                     rel,
                     "pin",
-                    f"marketplace {_safe_name(name)!r} is pinned (ref or @version in source)",
+                    "marketplace <key> is pinned (ref or @version in source)",
                 )
     desktop = data.get("desktop", {})
     if isinstance(desktop, dict):
@@ -650,11 +649,11 @@ def check_opencode(
         nested = servers.get("servers")
         if isinstance(nested, dict) and not {"type", "command", "url"} & set(nested):
             del servers["servers"]
-            for dup in sorted(set(servers) & set(nested)):
+            if servers.keys() & nested.keys():
                 out.add(
                     rel,
                     "parse",
-                    f"`mcp.{dup}` is defined both directly and under `mcp.servers`",
+                    "`mcp.<key>` is defined both directly and under `mcp.servers`",
                 )
             servers = {**nested, **servers}
         tables_only(out, rel, servers, "mcp")
