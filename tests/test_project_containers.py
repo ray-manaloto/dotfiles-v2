@@ -849,6 +849,50 @@ def test_project_reuse_keeps_rollback_through_setup(
     assert (tmp_path / "workspace").read_text().strip() == expected
 
 
+@pytest.mark.parametrize("failed_command", ["rename", "stop"])
+def test_candidate_cleanup_restores_workspace_after_stop(
+    tmp_path: Path, failed_command: str
+) -> None:
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            _function_source("finish_project"),
+            _function_source("restart_stopped_guest"),
+            """
+            name=proj-fixture candidate_id=candidate stopped_guest_id=original
+            reused_guest_id= previous_id= workspace_before=prior
+            profile_tmp_dir=$PWD/profile pc_docker=(docker_stub)
+            docker_stub() { echo "$*" >>calls; [[ $1 != "$FAILED_COMMAND" ]]; }
+            restore_workspace() { echo "$workspace_before" >workspace; echo restore >>calls; }
+            release_project_lock() { :; }
+            cleanup_build_metadata() { :; }
+            echo updated >workspace
+            trap finish_project EXIT
+            exit 1
+            """,
+        ]
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "FAILED_COMMAND": failed_command},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    calls = ["stop candidate"]
+    if failed_command == "rename":
+        assert "could not archive stopped candidate candidate" in result.stderr
+        calls += [
+            "rename candidate proj-fixture-failed-candidate",
+            "restore",
+            "start original",
+        ]
+    assert (tmp_path / "calls").read_text().splitlines() == calls
+    expected = "prior" if failed_command == "rename" else "updated"
+    assert (tmp_path / "workspace").read_text().strip() == expected
+
+
 @pytest.mark.parametrize("start_ok", [True, False])
 def test_a_failed_project_recreate_restarts_the_stopped_old_guest(
     tmp_path: Path, start_ok: bool

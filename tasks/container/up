@@ -375,7 +375,10 @@ finish_project() {
 	if [[ -n ${candidate_id} ]]; then
 		# Retain the failed candidate for recovery, including its writable layer.
 		if "${pc_docker[@]}" stop "${candidate_id}" >/dev/null; then
-			"${pc_docker[@]}" rename "${candidate_id}" "${name}-failed-${candidate_id:0:12}" || recovered=false
+			"${pc_docker[@]}" rename "${candidate_id}" "${name}-failed-${candidate_id:0:12}" || {
+				echo "container:up: could not archive stopped candidate ${candidate_id}" >&2
+				rc=1
+			}
 		else
 			recovered=false
 		fi
