@@ -60,6 +60,10 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/usr/local/sbin/h1-pump-full",
     "file:/usr/local/sbin/h1-radfan-curve",
     "file:/usr/local/sbin/hw-watch",
+    "file:/etc/systemd/system/rr-zen.service",
+    "file:/usr/lib/systemd/system-sleep/rr-zen",
+    "file:/usr/local/lib/rr/zen_workaround.py",
+    "service:rr-zen.service",
     "file:/etc/disk-health.conf",
     "file:/etc/sysctl.d/90-dotfiles-dev.conf",
     "file:/etc/smartd.conf",
@@ -258,6 +262,16 @@ def kernel_watch() -> str:
     if changed:
         raise ValueError("kernel settings differ: " + ", ".join(changed))
     return f"{len(KERNEL)} kernel settings match"
+
+
+def rr_zen() -> str:
+    run("systemctl", "is-enabled", "--quiet", "rr-zen.service")
+    run("systemctl", "is-active", "--quiet", "rr-zen.service")
+    if not os.access("/usr/lib/systemd/system-sleep/rr-zen", os.X_OK):
+        raise ValueError("rr Zen resume hook missing or not executable")
+    return (
+        "rr-zen.service passed its last MSR readback and the resume hook is installed"
+    )
 
 
 def privileged() -> str:
@@ -535,6 +549,7 @@ def main() -> int:
         ("dead-mise-shims", dead_shims),
         ("reviewer-plugins", reviewer_plugins),
         ("kernel-watch", kernel_watch),
+        ("rr-zen", rr_zen),
         ("docker-privileged-flag", privileged),
         ("gpu-cdi", gpu_cdi),
         ("cooling", cooling),

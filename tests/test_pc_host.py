@@ -1,3 +1,4 @@
+import hashlib
 import http.client
 import importlib.util
 import json
@@ -491,6 +492,13 @@ def test_workstation_sysctls_match_doctor(pc_stack_doctor: ModuleType) -> None:
         "kernel.io_uring_disabled",
     )
     assert settings == {key: pc_stack_doctor.KERNEL[key] for key in keys}
+
+
+def test_rr_zen_helper_matches_upstream_release() -> None:
+    helper = MISE / "assets/pc/rr-5.9.0/zen_workaround.upstream"
+    assert hashlib.sha256(helper.read_bytes()).hexdigest() == (
+        "99e062372a7aa00237495a6c8b53c1c5ac2badd5bb31ad9aca1a12e13b0c2727"
+    )
 
 
 def test_pc_reviewer_plugins_match_manifest(pc_stack_doctor: ModuleType) -> None:
