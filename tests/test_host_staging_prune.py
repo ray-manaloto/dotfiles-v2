@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from tasks_py_loader import load_module
 
 
@@ -19,6 +21,44 @@ def _repo_root() -> Path:
 def _write_exec(path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
+
+
+def test_resolver_without_allow_missing(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    root = tmp_path.resolve(strict=True)
+    link = root / "alias"
+    link.symlink_to("missing/target")
+    cycle = root / "cycle"
+    cycle.symlink_to("cycle")
+    denied = root / "denied"
+    original = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if Path(path) == denied:
+            raise PermissionError("denied")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.delattr(os.path, "ALLOW_MISSING", raising=False)
+        patch.setattr(os, "readlink", readlink)
+        assert staging._resolved(link / "bin") == root / "missing/target/bin"
+        with pytest.raises(OSError) as caught:
+            staging._resolved(cycle)
+        assert caught.value.errno == errno.ELOOP
+        with pytest.raises(PermissionError):
+            staging._resolved(denied / "bin")
+
+
+@pytest.fixture
+def isolated_processes(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune
+
+    monkeypatch.setattr(mise_staging_prune, "_worktree_refs", lambda: iter(()))
+    monkeypatch.setattr(mise_staging_prune, "_linux_process_refs", lambda _: iter(()))
+    monkeypatch.setattr(mise_staging_prune, "_mac_process_refs", lambda: iter(()))
 
 
 def _setup_mise_fixture(tmp_path: Path) -> dict[str, Path]:
@@ -106,7 +146,7 @@ def _fake_ls_payload(fx: dict[str, Path]) -> dict[str, object]:
 
 
 def test_find_orphaned_staging_dirs_and_host_hygiene(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, isolated_processes
 ) -> None:
     doc_mod = load_module("doctor_checks")
     fx = _setup_mise_fixture(tmp_path)
@@ -121,7 +161,7 @@ def test_find_orphaned_staging_dirs_and_host_hygiene(
     def fake_run(cmd, **_kw):
         if "ls" in cmd and "--installed" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout=ls_payload, stderr="")
-        if cmd[:2] == ["ps", "-axo"]:
+        if cmd[:2] == ["ps", "-U"]:
             return subprocess.CompletedProcess(cmd, 0, stdout=ps_stdout, stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -157,7 +197,7 @@ def test_find_orphaned_staging_dirs_and_host_hygiene(
 
 
 def test_find_orphaned_staging_dirs_fails_closed_on_probe_errors(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, isolated_processes
 ) -> None:
     doc_mod = load_module("doctor_checks")
     fx = _setup_mise_fixture(tmp_path)
@@ -187,7 +227,7 @@ def test_find_orphaned_staging_dirs_fails_closed_on_probe_errors(
         fx["installs_dir"], fx["home"]
     )
     assert orphans2 == []
-    assert any("ps -axo args=" in e for e in probe_errs2)
+    assert any("same-uid ps command-line scan" in e for e in probe_errs2)
 
     # Top-level os.scandir failure must fail closed with probe error.
     orig_scandir = os.scandir
@@ -232,6 +272,28 @@ def test_host_prune_dry_run_apply_and_fail_closed(tmp_path: Path) -> None:
     fx = _setup_mise_fixture(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    worktree = tmp_path / "linked checkout"
+    interpreter = worktree / ".venv" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    staging = fx["installs_dir"] / "python-2say6xtg"
+    (staging / "bin").mkdir(parents=True)
+    (staging / "bin" / "python3").symlink_to(sys.executable)
+    interpreter.symlink_to(staging / "bin" / "python3")
+    cfg_install = fx["installs_dir"] / "python-abcdefgh"
+    (cfg_install / "bin").mkdir(parents=True)
+    cfg = worktree / ".venv" / "pyvenv.cfg"
+    cfg.write_text(f"home = {cfg_install}/bin\n", encoding="utf-8")
+    _write_exec(
+        bin_dir / "lsof",
+        f"#!/bin/sh\nprintf 'p{os.getpid()}\\0\\nfcwd\\0n/\\0\\nftxt\\0n/bin/sh\\0\\n'\n",
+    )
+    _write_exec(
+        bin_dir / "git",
+        f"""#!/bin/sh
+[ -z "${{GIT_DIR+x}}" ] || exit 1
+printf 'worktree %s\\0HEAD test\\0detached\\0\\0' '{worktree}'
+""",
+    )
     ls_json_file = tmp_path / "ls.json"
     ls_json_file.write_text(json.dumps(_fake_ls_payload(fx)), encoding="utf-8")
 
@@ -239,6 +301,12 @@ def test_host_prune_dry_run_apply_and_fail_closed(tmp_path: Path) -> None:
         bin_dir / "mise",
         f"""#!/bin/sh
 case " $* " in
+  *" ls --prunable --json "*)
+    printf '%s' '{json.dumps({"python": [{"install_path": str(staging)}]})}'
+    ;;
+  *" prune --yes "*)
+    exit 42
+    ;;
   *" ls --installed --json "*)
     cat "{ls_json_file}"
     ;;
@@ -260,6 +328,10 @@ esac
 if [ "${{FAIL_PS:-0}}" = "1" ]; then
   exit 1
 fi
+if [ "$2" = "pid=,uid=,stat=" ]; then
+  echo "{os.getpid()} {os.getuid()} S"
+  exit 0
+fi
 printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
 """,
     )
@@ -267,6 +339,7 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
     sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
     base_env = {
         "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
+        "GIT_DIR": str(tmp_path / "other.git"),
         "HOME": str(fx["home"]),
         "MISE_DATA_DIR": str(fx["data_dir"]),
         "MISE_STATE_DIR": str(fx["state_dir"]),
@@ -324,6 +397,10 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
         check=False,
     )
     assert applied.returncode == 0, applied.stderr
+    assert interpreter.is_file(), applied.stdout
+    assert cfg_install.is_dir()
+    assert str(cfg) in applied.stdout
+    assert str(interpreter) in applied.stdout
     assert f"REMOVED orphaned staging dir: {fx['orphan_dir']}" in applied.stdout
     assert not fx["orphan_dir"].exists()
     for kept in (
@@ -337,7 +414,7 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
 
 
 def test_find_orphaned_staging_dirs_launchagents_and_fail_closed(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, isolated_processes
 ) -> None:
     import plistlib
 
@@ -388,32 +465,130 @@ def test_find_orphaned_staging_dirs_launchagents_and_fail_closed(
     assert any("staging-dir-check-failed:" in e for e in bad_errs)
 
 
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_kernel_process_paths(tmp_path, monkeypatch, platform):
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    cwd = tmp_path / "working directory"
+    exe = tmp_path / "binary"
+    monkeypatch.setattr(staging, "_live_pids", lambda: {"123"})
+    if platform == "linux":
+        pid = tmp_path / "proc" / "123"
+        pid.mkdir(parents=True)
+        (pid / "cwd").symlink_to(cwd)
+        (pid / "exe").symlink_to(exe)
+        paths = staging._linux_process_refs(pid.parent)
+    else:
+        output = f"p123\0\nfcwd\0n{cwd}\0\nftxt\0n{exe}\0\n".encode()
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, output, b""),
+        )
+        paths = staging._mac_process_refs()
+    assert {target for _, target in paths} == {cwd, exe}
+
+
+@pytest.mark.parametrize("same_uid", [False, True])
+def test_process_permission_scope(tmp_path, monkeypatch, same_uid):
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    fx = _setup_mise_fixture(tmp_path)
+    uid = os.getuid()
+    rows = f"101 {uid} S\n102 {uid if same_uid else uid + 1} S\n"
+
+    def fake_run(cmd, **kw):
+        output = rows if "pid=,uid=,stat=" in cmd else "/bin/sh"
+        if cmd[0] == "mise":
+            output = "{}"
+        return subprocess.CompletedProcess(cmd, 0, output, "")
+
+    original = Path.readlink
+
+    def readlink(path):
+        if path.parent == Path("/proc/102"):
+            raise PermissionError("process 102 denied")
+        if path.parent == Path("/proc/101"):
+            return Path("/bin/sh")
+        return original(path)
+
+    monkeypatch.setattr(staging.sys, "platform", "linux")
+    monkeypatch.setattr(staging, "_worktree_refs", lambda: iter(()))
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(Path, "readlink", readlink)
+    orphans, errors = staging.find_orphaned_mise_staging_dirs(
+        fx["installs_dir"], fx["home"]
+    )
+    if same_uid:
+        assert orphans == []
+        assert "process 102 denied" in errors[0]
+    else:
+        assert errors == []
+        assert fx["orphan_dir"] in orphans
+
+
+@pytest.mark.parametrize("protected_version", [False, True])
 def test_host_prune_disabled_backend_cache_and_conda_dotnet_dirs(
     tmp_path: Path,
+    protected_version: bool,
 ) -> None:
-    fx = _setup_mise_fixture(tmp_path)
-    mise_dir = fx["home"] / ".config" / "mise"
+    home = tmp_path / "home"
+    data = home / ".local/share/mise"
+    data.mkdir(parents=True)
+    mise_dir = home / ".config" / "mise"
     mise_dir.mkdir(parents=True)
     (mise_dir / "config.toml").write_text(
         '[settings]\nenable_backends = ["core", "aqua", "github", "npm", "packslip"]\n',
         encoding="utf-8",
     )
-    conda_pkg_dir = fx["data_dir"] / "conda-packages"
-    dotnet_root_dir = fx["data_dir"] / "dotnet-root"
+    conda_pkg_dir = data / "conda-packages"
+    dotnet_root_dir = data / "dotnet-root"
     conda_pkg_dir.mkdir()
     dotnet_root_dir.mkdir()
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    version = data / "installs" / "python" / "3.15.2"
+    real_python = version / "bin/python3"
+    real_python.parent.mkdir(parents=True)
+    real_python.touch()
+    interpreter = tmp_path / ".venv/bin/python"
+    if protected_version:
+        interpreter.parent.mkdir(parents=True)
+        interpreter.symlink_to(real_python)
     log_file = tmp_path / "mise-calls.log"
+    _write_exec(
+        bin_dir / "lsof",
+        f"#!/bin/sh\nprintf 'p{os.getpid()}\\0\\nfcwd\\0n/\\0\\nftxt\\0n/bin/sh\\0\\n'\n",
+    )
+    _write_exec(
+        bin_dir / "git", f"#!/bin/sh\nprintf 'worktree %s\\0\\0' '{tmp_path}'\n"
+    )
     ls_json_file = tmp_path / "ls.json"
-    ls_json_file.write_text(json.dumps(_fake_ls_payload(fx)), encoding="utf-8")
+    ls_json_file.write_text(
+        json.dumps({"python": [{"install_path": str(version)}]}), encoding="utf-8"
+    )
+
+    warning = "tool 'python' installed with explicit backend 'legacy' differs from registry recommendation"
+    doctor = tmp_path / "doctor.json"
+    doctor.write_text(json.dumps({"warnings": [warning]}), encoding="utf-8")
 
     _write_exec(
         bin_dir / "mise",
         f"""#!/bin/sh
 printf 'ENABLE_BACKENDS=%s ARGS=%s\\n' "${{MISE_ENABLE_BACKENDS-<unset>}}" "$*" >> "{log_file}"
 case " $* " in
+  *" ls --prunable --json "*)
+    printf '%s' '{json.dumps({"python": [{"install_path": str(version)}]})}'
+    ;;
+  *" prune --yes "*|*" uninstall --all --yes python "*)
+    unlink "{real_python}" 2>/dev/null || test ! -e "{real_python}"
+    ;;
+  *" ls --json python "*)
+    printf '%s' '{json.dumps([{"install_path": str(version), "active": False}])}'
+    ;;
   *" ls --installed --json "*)
     cat "{ls_json_file}"
     ;;
@@ -421,7 +596,7 @@ case " $* " in
     exit 0
     ;;
   *" doctor --json "*)
-    printf '{{}}'
+    cat "{doctor}"
     ;;
   *)
     exit 0
@@ -429,14 +604,17 @@ case " $* " in
 esac
 """,
     )
-    _write_exec(bin_dir / "ps", "#!/bin/sh\nprintf '%s\\n' '/bin/zsh -i'\n")
+    _write_exec(
+        bin_dir / "ps",
+        f"#!/bin/sh\nif [ \"$2\" = 'pid=,uid=,stat=' ]; then echo '{os.getpid()} {os.getuid()} S'; else echo '/bin/zsh -i'; fi\n",
+    )
 
     sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
     base_env = {
         "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
-        "HOME": str(fx["home"]),
-        "MISE_DATA_DIR": str(fx["data_dir"]),
-        "MISE_STATE_DIR": str(fx["state_dir"]),
+        "HOME": str(home),
+        "MISE_DATA_DIR": str(data),
+        "MISE_STATE_DIR": str(home / ".local/state/mise"),
     }
     prune_script = (
         _repo_root() / "unix" / "home" / ".config" / "mise" / "tasks" / "host" / "prune"
@@ -470,7 +648,16 @@ esac
     calls = log_file.read_text(encoding="utf-8")
     assert "ENABLE_BACKENDS= ARGS=-C " in calls
     assert " prune --dry-run" in calls
-    assert " prune --yes" in calls
+    if protected_version:
+        assert interpreter.is_file(), applied.stdout
+        assert str(interpreter) in applied.stdout
+        assert "deps uv --force" in applied.stdout
+        assert " prune --yes" not in calls
+        assert " uninstall --all --yes python" not in calls
+    else:
+        assert not real_python.exists()
+        assert " prune --yes" in calls
+        assert " uninstall --all --yes python" in calls
     assert " cache prune --dry-run" in calls
     assert " cache prune\n" in calls
 
