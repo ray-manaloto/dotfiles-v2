@@ -10,6 +10,7 @@ import pytest
 from test_container_up_preflight import (
     CONTAINER_UP,
     REPO_ROOT,
+    _function_source,
     _harness,
     _records,
     _write_executable,
@@ -19,6 +20,61 @@ GH_WRAPPER = REPO_ROOT / "unix/home/.config/agent-secrets/bin/gh"
 CONTAINER_DOWN = REPO_ROOT / "tasks/container/down"
 # Split so secret scanners never see a token-shaped literal.
 FAKE_TOKEN = "ghs" + "_" + "not-a-real-one"
+
+
+@pytest.mark.parametrize("start", ["absent", "existing", "same", "detached", "moved"])
+def test_failed_upgrade_restores_workspace_refs(tmp_path: Path, start: str) -> None:
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'project_workspace_git() { git -c core.hooksPath=/dev/null "$@"; }',
+            *map(
+                _function_source,
+                ["workspace_target_tip", "remember_workspace", "restore_workspace"],
+            ),
+            """
+            git init -q -b original
+            git config user.name fixture
+            git config user.email fixture@example.invalid
+            git commit -qm original --allow-empty
+            before=$(git rev-parse HEAD)
+            git checkout -qb upstream
+            git commit -qm upgrade --allow-empty
+            upgrade=$(git rev-parse HEAD)
+            git checkout -q original
+            ref=release
+            case "$1" in
+                existing) git branch release "$before" ;;
+                same) git checkout -qb release ;;
+                detached) git checkout -q --detach ;;
+            esac
+            old_head=$(git rev-parse --symbolic-full-name HEAD)
+            workspace_sha=$upgrade
+            remember_workspace fixture
+            git checkout -q -B release "$upgrade"
+            if [[ $1 == moved ]]; then
+                git commit -qm unexpected --allow-empty
+                moved=$(git rev-parse HEAD)
+                if restore_workspace; then exit 1; fi
+                [[ $(git rev-parse refs/heads/release) == "$moved" ]]
+            else
+                restore_workspace
+                [[ $(git rev-parse HEAD) == "$before" ]]
+                [[ $(git rev-parse --symbolic-full-name HEAD) == "$old_head" ]]
+                case "$1" in
+                    existing|same) [[ $(git rev-parse refs/heads/release) == "$before" ]] ;;
+                    *) if git show-ref --verify --quiet refs/heads/release; then exit 1; fi ;;
+                esac
+            fi
+            """,
+        ]
+    )
+    subprocess.run(
+        ["bash", "-c", script, "fixture", start],
+        cwd=tmp_path,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+        check=True,
+    )
 
 
 def _run_up(env: dict[str, str], **usage: str) -> subprocess.CompletedProcess[str]:
@@ -68,7 +124,7 @@ case "$*" in
     if [ -n "${VOL_LABEL:-}" ]; then label="$VOL_LABEL"
     elif label="$(sed -n "s|^$vol ||p" "$VOL_CREATED" 2>/dev/null)" && [ -n "$label" ]; then :
     else exit 1; fi
-    case "$*" in *--format*) printf '%s\\n' "$label" ;; esac
+    case "$*" in *'.Driver'*'.Options'*) printf '%s|%s|%s\\n' "${VOL_DRIVER:-local}" "${VOL_OPTIONS:-default}" "$label" ;; esac
     exit 0 ;;
   *'volume create'*)
     printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"
@@ -95,14 +151,21 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert result.returncode != 0
     pc = [args for host, args in _records(log) if host == "ssh://pc"]
     build = next(args for args in pc if "buildx build" in args)
-    launch = next(args for args in pc if "run -d" in args)
+    launch = next(args for args in pc if args.startswith("create --init"))
     name = "proj-cpp-core"
     assert "-t dotfiles-v2:proj-cpp-core " in build
     assert f"--name {name} " in launch
     assert f"--hostname {name}-pc " in launch
     assert "-e container=docker" in launch
     assert "--privileged" not in launch
-    assert f"-v {name}-project:/project" in launch
+
+    def mount(suffix: str, destination: str) -> str:
+        return (
+            f"--mount type=volume,src={name}-{suffix},dst={destination},"
+            "volume-driver=local,volume-opt=dotfiles-v2.require-existing=true"
+        )
+
+    assert mount("project", "/project") in launch
     # One spelling everywhere: the lease is gh-cpp-core, so the slug is lowercased.
     assert "--label io.dotfiles-v2.project=ray-manaloto/cpp-core" in launch
     created = [args for args in pc if "volume create" in args]
@@ -116,6 +179,7 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
         "zcode",
         "tailscale",
         "project",
+        "agy",
     ):
         assert (
             f"volume create --label io.dotfiles-v2.project=ray-manaloto/cpp-core {name}-{vol}"
@@ -129,26 +193,30 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
         ("tailscale", "/home/dev/.local/state/tailscale"),
         ("build", "/build"),
     ):
-        assert f"-v {name}-{vol}:{dst}" in launch
+        assert mount(vol, dst) in launch
+    assert (
+        mount("agy", "/home/dev/.gemini/antigravity-cli") + ",volume-nocopy" in launch
+    )
+    assert "-e DOTFILES_AGY_GUEST_LOGIN=1" in launch
     # The guest's dotfiles-v2 checkout is its own volume, filled by a throwaway container, never a
     # host checkout the guest could write.
-    assert f"-v {name}-workspace:/workspace" in launch
+    assert mount("workspace", "/workspace") in launch
     assert "/tmp/pc-home/dev/containers" not in launch
-    helpers = [
-        args
-        for args in pc
-        if f"-v {name}-workspace:/workspace" in args and "run --rm" in args
-    ]
-    assert any(a.rstrip().endswith("/bin/bash -euo pipefail -c") for a in helpers)
-    assert any("-u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin" in a for a in helpers)
+    # The candidate stub returns no ID. Fail before touching its workspace.
+    assert not any(
+        "run --rm" in a and mount("workspace", "/workspace") in a for a in pc
+    )
     assert "dotfiles-v2-" not in launch.replace("dotfiles-v2:", "")
     ssh_calls = ssh_log.read_text(encoding="utf-8")
     assert f"agents:register '{name}' 'ray-manaloto/cpp-core'" in ssh_calls
     assert "dotfiles-v2.project" not in ssh_calls
-    assert "mkdir '.local/state/dotfiles-v2/project-locks/proj-cpp-core'" in ssh_calls
+    assert "ln -sT -- " in ssh_calls
+    lock = ".local/state/dotfiles-v2/project-locks/fixture-daemon/proj-cpp-core"
+    assert f"'{lock}'" in ssh_calls
     assert "dotfiles-v2/.git" not in ssh_calls
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
-    assert (state / f"buildx-{name}.metadata.json").is_file()
+    assert not (state / f"buildx-{name}.metadata.json").exists()
+    assert not list(state.glob(".buildx-pc.metadata.*"))
     assert not (state / "buildx-pc.metadata.json").exists()
 
 
@@ -172,7 +240,7 @@ def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
     # No project lock (or its EXIT trap, which would clobber --target all's shared cleanup).
     assert "project-locks" not in ssh_log.read_text(encoding="utf-8")
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
-    assert (state / "buildx-pc.metadata.json").is_file()
+    assert not (state / "buildx-pc.metadata.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -259,6 +327,7 @@ def test_container_down_refuses_an_unlabelled_or_foreign_container(
             tmp_path / "docker",
             f"""#!/bin/sh
 case "$*" in
+  info*) echo fixture-daemon ;;
   *'container ls'*) printf 'abc123\\n' ;;
   *'container inspect --format'*) printf '%s\\n' '{label or "<no value>"}' ;;
   *) echo docker-mutated >&2; exit 9 ;;
@@ -342,13 +411,24 @@ def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     subprocess.run(["gh", "auth", "git-credential", "get"], env=env, check=True)
     assert _seen(out)["token"] == FAKE_TOKEN + "-rotated"
 
+    explicit = "explicit" + "-fixture"
+    subprocess.run(["gh", "api", "user"], env={**env, "GH_TOKEN": explicit}, check=True)
+    assert _seen(out)["token"] == FAKE_TOKEN + "-rotated"
+    subprocess.run(
+        ["gh", "api", "user"],
+        env={**env, "GH_TOKEN": explicit, "DOTFILES_GH_TOKEN_OVERRIDE": "1"},
+        check=True,
+    )
+    assert _seen(out)["token"] == explicit
+    assert _seen(out)["github"] == "<unset>"
+
 
 @pytest.mark.skipif(
     Path("/run/agent-secrets/gh-token").exists(),
     reason="inside a guest the real token folder is found",
 )
 def test_gh_wrapper_without_a_token_file_is_plain_gh(tmp_path: Path) -> None:
-    env, out = _wrapper_env(tmp_path, tmp_path / "missing")
+    env, out = _wrapper_env(tmp_path, None)
     subprocess.run(["gh", "--version"], env=env, check=True)
     seen = _seen(out)
     assert seen["token"] == "<unset>"
@@ -370,7 +450,7 @@ def test_gh_wrapper_before_managed_cli_install(tmp_path: Path, has_token: bool) 
         )
     ):
         pytest.skip("the guest has an actual token mount")
-    env, out = _wrapper_env(tmp_path, secrets)
+    env, out = _wrapper_env(tmp_path, secrets if has_token else None)
     mise = tmp_path / "real/mise"
     _write_executable(mise, "#!/bin/sh\nexit 1\n")
     dispatch = tmp_path / ".local/share/mise/command-wrappers/bin"
@@ -407,6 +487,31 @@ def test_gh_wrapper_rejects_empty_mounted_token(tmp_path: Path, content: str) ->
     assert not out.exists()
 
 
+@pytest.mark.parametrize("override", [False, True])
+def test_vm_missing_mount_requires_explicit_override(
+    tmp_path: Path, override: bool
+) -> None:
+    env, out = _wrapper_env(tmp_path, None)
+    wrapper = tmp_path / "wrap/gh"
+    wrapper.write_text(
+        wrapper.read_text()
+        .replace("/run/agent-secrets", str(tmp_path / "missing-run"))
+        .replace("/Volumes/My Shared Files/agent-secrets", str(tmp_path / "missing-vm"))
+    )
+    env.update(MISE_ENV="vm", GH_TOKEN="explicit" + "-fixture")
+    if override:
+        env["DOTFILES_GH_TOKEN_OVERRIDE"] = "1"
+    res = subprocess.run(["gh", "--version"], env=env, capture_output=True, check=False)
+    if override:
+        assert res.returncode == 0
+        assert _seen(out)["token"] == env["GH_TOKEN"]
+        assert _seen(out)["github"] == "<unset>"
+    else:
+        assert res.returncode == 1
+        assert b"missing VM lease mount" in res.stderr
+        assert not out.exists()
+
+
 def test_gh_wrapper_fails_cleanly_when_no_real_gh(tmp_path: Path) -> None:
     wrapper_dir = tmp_path / "wrap"
     wrapper_dir.mkdir()
@@ -441,7 +546,6 @@ def test_container_down_aborts_when_docker_cannot_answer(tmp_path: Path) -> None
             "PATH": f"{tmp_path}:{os.defpath}",
             "usage_project": "ray-manaloto/r",
             "usage_yes": "true",
-            "usage_volumes": "true",
         },
         text=True,
         capture_output=True,
@@ -472,10 +576,15 @@ def test_env_sh_moves_the_wrapper_ahead_of_shims_again(tmp_path: Path) -> None:
     copy.write_text(text, encoding="utf-8")
     shims = "/opt/mise/shims"
     res = subprocess.run(
-        ["/bin/sh", "-c", f'. "{copy}"; printf %s "$PATH"'],
+        [
+            "/bin/sh",
+            "-ec",
+            f'. "{copy}"; test -z "${{CLAUDE_CODE_OAUTH_TOKEN:-}}"; printf %s "$PATH"',
+        ],
         env={
             "HOME": str(tmp_path),
             "PATH": f"{shims}:{wrapper}:/usr/bin:/bin:{wrapper}",
+            "CLAUDE_CODE_OAUTH_TOKEN": "stale" + "-fixture",
         },
         text=True,
         capture_output=True,
@@ -485,6 +594,44 @@ def test_env_sh_moves_the_wrapper_ahead_of_shims_again(tmp_path: Path) -> None:
     assert parts[0] == str(wrapper)
     assert parts.count(str(wrapper)) == 1
     assert parts[1:] == [shims, "/usr/bin", "/bin"]
+
+
+@pytest.mark.parametrize("login", [None, "", "mounted-fixture"])
+def test_claude_launch_requires_the_current_guest_login(
+    tmp_path: Path, login: str | None
+) -> None:
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    if login is not None:
+        (secrets / "claude-oauth-token").write_text(login)
+    launcher = tmp_path / "claude"
+    _write_executable(
+        launcher,
+        GH_WRAPPER.with_name("claude")
+        .read_text()
+        .replace("/run/agent-secrets", str(secrets)),
+    )
+    native = tmp_path / ".local/bin/claude"
+    native.parent.mkdir(parents=True)
+    _write_executable(
+        native,
+        '#!/bin/sh\ntest "$CLAUDE_CODE_OAUTH_TOKEN" = mounted-fixture && test "$1" = probe\n',
+    )
+    proc = subprocess.run(
+        [launcher, "probe"],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": os.defpath,
+            "container": "docker",
+            "CLAUDE_CODE_OAUTH_TOKEN": "stale-fixture",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == (0 if login else 1)
+    if not login:
+        assert "guest Claude login unavailable" in proc.stderr
 
 
 def test_project_up_never_touches_a_foreign_container_or_volume(tmp_path: Path) -> None:
@@ -505,37 +652,37 @@ def test_project_up_never_touches_a_foreign_container_or_volume(tmp_path: Path) 
     )
     assert "agents:register" not in ssh_log.read_text(encoding="utf-8")
 
-    # A same-named volume labelled for another project: refused before the build.
-    (tmp_path / "v").mkdir()
-    env, log = _harness(tmp_path / "v")
-    _with_ssh_log(env, tmp_path / "v")
-    _with_volume_stub(env, volume_label="ray-manaloto/other")
-    res = _run_up(env, target="pc", project="ray-manaloto/cpp-core")
+
+@pytest.mark.parametrize(
+    ("label", "driver", "options", "expected_error"),
+    [
+        ("ray-manaloto/other", "local", "default", "must be labelled"),
+        ("ray-manaloto/cpp-core", "local", "configured", "must use the local driver"),
+        ("ray-manaloto/cpp-core", "external", "default", "must use the local driver"),
+    ],
+)
+def test_project_refuses_unexpected_volume(
+    tmp_path: Path, label: str, driver: str, options: str, expected_error: str
+) -> None:
+    env, log = _harness(tmp_path)
+    _with_ssh_log(env, tmp_path)
+    _with_volume_stub(env, volume_label=label)
+    res = _run_up(
+        {**env, "VOL_DRIVER": driver, "VOL_OPTIONS": options},
+        target="pc",
+        project="ray-manaloto/cpp-core",
+    )
     assert res.returncode != 0
-    assert "volume proj-cpp-core-workspace is not labelled" in res.stderr
+    assert f"volume proj-cpp-core-workspace {expected_error}" in res.stderr
     assert not any("buildx build" in args for _, args in _records(log))
 
 
-def test_container_down_volumes_removes_only_labelled_ones_and_reports_the_rest(
+def test_container_down_volume_purge_refuses_before_contacting_host(
     tmp_path: Path,
 ) -> None:
-    rm_log = tmp_path / "rm.log"
-    _write_executable(
-        tmp_path / "docker",
-        f"""#!/bin/sh
-case "$*" in
-  *'container ls'*) exit 0 ;;
-  *'volume ls --quiet --filter label='*) printf 'proj-r-claude\\nproj-r-project\\nproj-r-x-build\\n' ;;
-  *'volume ls --quiet --filter name='*) printf 'proj-r-claude\\nproj-r-project\\nproj-r-build\\nproj-r-x-build\\n' ;;
-  *'volume rm'*) printf '%s\\n' "$*" >>"{rm_log}" ;;
-  *) echo "unexpected docker $*" >&2; exit 9 ;;
-esac
-""",
-    )
-    _write_executable(
-        tmp_path / "ssh",
-        "#!/bin/sh\ncase \"$*\" in *agents:register*) exit 0 ;; *) printf '<absent>\\n' ;; esac\n",
-    )
+    calls = tmp_path / "calls"
+    for tool in ("ssh", "docker"):
+        _write_executable(tmp_path / tool, f'#!/bin/sh\ntouch "{calls}"\nexit 9\n')
     res = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
         env={
@@ -549,15 +696,9 @@ esac
         capture_output=True,
         check=False,
     )
-    removed = rm_log.read_text(encoding="utf-8").split()
-    assert "proj-r-claude" in removed
-    assert "proj-r-project" in removed
-    # Unlabelled proj-r-build stays and makes the run fail; proj-r-x-build is another guest's.
-    assert "proj-r-build" not in removed
-    assert "proj-r-x-build" not in removed
+    assert not calls.exists()
     assert res.returncode == 1
-    assert "volume proj-r-build is not labelled" in res.stderr
-    assert "teardown of proj-r is incomplete" in res.stderr
+    assert "guest and volumes retained" in res.stderr
 
 
 def test_project_up_waits_for_no_one_when_the_project_lock_is_held(
@@ -576,7 +717,10 @@ def test_project_up_waits_for_no_one_when_the_project_lock_is_held(
     )
     res = _run_up(env, target="pc", project="ray-manaloto/cpp-core")
     assert res.returncode != 0
-    assert "holds ~/.local/state/dotfiles-v2/project-locks/proj-cpp-core" in res.stderr
+    assert (
+        "could not acquire .local/state/dotfiles-v2/project-locks/fixture-daemon/proj-cpp-core"
+        in res.stderr
+    )
     assert "agents:register" not in ssh_log.read_text(encoding="utf-8")
     records = [args for _, args in _records(log)] if log.exists() else []
     assert not any("buildx build" in a or "volume create" in a for a in records)
@@ -586,7 +730,10 @@ def test_container_down_keeps_a_registration_for_another_repository(
     tmp_path: Path,
 ) -> None:
     ssh_log = tmp_path / "ssh.log"
-    _write_executable(tmp_path / "docker", "#!/bin/sh\nexit 0\n")
+    _write_executable(
+        tmp_path / "docker",
+        '#!/bin/sh\ncase "$1" in info) echo fixture-daemon ;; esac\n',
+    )
     _write_executable(
         tmp_path / "ssh",
         f"""#!/bin/sh
@@ -629,6 +776,123 @@ def test_every_root_exec_in_container_up_uses_a_system_path() -> None:
         assert "-u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin " in line, (name, line)
 
 
+@pytest.mark.parametrize("was_running", [False, True])
+@pytest.mark.parametrize("outcome", ["success", "setup_failure", "stop_failure"])
+def test_project_reuse_keeps_rollback_through_setup(
+    tmp_path: Path, was_running: bool, outcome: str
+) -> None:
+    functions = (
+        "up_pc",
+        "start_existing_container",
+        "finish_project",
+        "restart_stopped_guest",
+    )
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            *map(_function_source, functions),
+            """
+            name=proj-fixture host=pc project_repo=fixture/project slug_repo=$project_repo
+            root=$PWD inventory_state_dir=$PWD profile_tmp_dir=$(mktemp -d)
+            previous_id= candidate_id= stopped_guest_id= reused_guest_id= workspace_before=
+            pc_docker=(docker_stub) build_args=(docker buildx build) project_mount_options=fixture
+            ssh() { echo /fixture; }
+            snapshot_container() { echo "guest-id|false|$WAS_RUNNING"; }
+            take_project_lock() { :; }
+            release_project_lock() { :; }
+            require_project_owner() { :; }
+            ensure_project_volumes() { :; }
+            require_unchanged_container() { :; }
+            needs_recreate() { return 1; }
+            read_build_image_id() { echo image; }
+            cleanup_build_metadata() { :; }
+            remember_workspace() { workspace_before=original; }
+            sync_project_workspace() { echo updated >workspace; }
+            restore_workspace() {
+                [[ $(cat state) == false ]] || return 1
+                echo "$workspace_before" >workspace
+                echo restore >>calls
+            }
+            ensure_tailscale_container() { :; }
+            run_phase2_bootstrap() { :; }
+            ensure_project_checkout() { [[ $OUTCOME == success ]]; }
+            docker_stub() {
+                case "$1" in
+                    start) echo start >>calls; echo true >state ;;
+                    stop)
+                        echo stop >>calls
+                        if [[ $OUTCOME == stop_failure && -f workspace ]]; then return 1; fi
+                        echo false >state ;;
+                    inspect) cat state ;;
+                esac
+            }
+            echo "$WAS_RUNNING" >state
+            up_pc
+            """,
+        ]
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "OUTCOME": outcome, "WAS_RUNNING": str(was_running).lower()},
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) == (outcome == "success"), result.stderr
+    calls = (["stop"] if was_running else []) + ["start"]
+    if outcome != "success":
+        calls.append("stop")
+    if outcome == "setup_failure":
+        calls += ["restore", "start"] if was_running else ["restore"]
+    assert (tmp_path / "calls").read_text().splitlines() == calls
+    expected = "original" if outcome == "setup_failure" else "updated"
+    assert (tmp_path / "workspace").read_text().strip() == expected
+
+
+@pytest.mark.parametrize("failed_command", ["rename", "stop"])
+def test_candidate_cleanup_restores_workspace_after_stop(
+    tmp_path: Path, failed_command: str
+) -> None:
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            _function_source("finish_project"),
+            _function_source("restart_stopped_guest"),
+            """
+            name=proj-fixture candidate_id=candidate stopped_guest_id=original
+            reused_guest_id= previous_id= workspace_before=prior
+            profile_tmp_dir=$PWD/profile pc_docker=(docker_stub)
+            docker_stub() { echo "$*" >>calls; [[ $1 != "$FAILED_COMMAND" ]]; }
+            restore_workspace() { echo "$workspace_before" >workspace; echo restore >>calls; }
+            release_project_lock() { :; }
+            cleanup_build_metadata() { :; }
+            echo updated >workspace
+            trap finish_project EXIT
+            exit 1
+            """,
+        ]
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "FAILED_COMMAND": failed_command},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    calls = ["stop candidate"]
+    if failed_command == "rename":
+        assert "could not archive stopped candidate candidate" in result.stderr
+        calls += [
+            "rename candidate proj-fixture-failed-candidate",
+            "restore",
+            "start original",
+        ]
+    assert (tmp_path / "calls").read_text().splitlines() == calls
+    expected = "prior" if failed_command == "rename" else "updated"
+    assert (tmp_path / "workspace").read_text().strip() == expected
+
+
 @pytest.mark.parametrize("start_ok", [True, False])
 def test_a_failed_project_recreate_restarts_the_stopped_old_guest(
     tmp_path: Path, start_ok: bool
@@ -648,6 +912,7 @@ printf '%s\\n' "$*" >>"$CALLS"
         [
             "set -euo pipefail",
             'name=proj-cpp-core; host=pc; export PATH="$TOOLS:$PATH"',
+            (REPO_ROOT / "tasks/lib/pc-docker.sh").read_text(),
             _function_source("restart_stopped_guest"),
             'stopped_guest_id=""',
             "trap restart_stopped_guest EXIT",
@@ -675,9 +940,9 @@ printf '%s\\n' "$*" >>"$CALLS"
     # The wiring: the project trap restarts it, the ID is recorded before `docker stop`, and it is
     # cleared only once the old guest has been removed.
     up = CONTAINER_UP.read_text(encoding="utf-8")
-    assert "trap 'restart_stopped_guest; release_project_lock;" in up
+    assert "trap finish_project EXIT" in up
     assert up.index('stopped_guest_id="${old_id}"') < up.index(
-        'docker stop "${old_id}"'
+        '"${pc_docker[@]}" stop "${old_id}"'
     )
-    removal = up.index('remove_container_for_recreate "${existing_snapshot}"')
-    assert up.index('stopped_guest_id=""', removal) == up.index("\n", removal) + 3
+    removal = up.index('"${pc_docker[@]}" rm "${old_id}"')
+    assert up.index('ensure_project_checkout "${pc_docker[@]}"') < removal
