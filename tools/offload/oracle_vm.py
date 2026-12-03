@@ -58,26 +58,30 @@ def oracle(startup):
     raise RuntimeError("OCI reported out of host capacity on all five attempts")
 
 
+def private_address(instance):
+    query = [
+        "oci",
+        "compute",
+        "instance",
+        "list-vnics",
+        "--instance-id",
+        instance,
+        "--query",
+        'data[?"is-primary"]."private-ip"',
+    ]
+    for _ in range(30):
+        addresses = json.loads(subprocess.check_output(query, text=True, timeout=30))
+        if addresses:
+            return ipaddress.ip_address(addresses[0])
+        time.sleep(10)
+    raise TimeoutError(f"Primary VNIC unavailable; inspect OCI instance {instance}")
+
+
 def main():
     api_key = os.environ.pop("TAILSCALE_API_KEY")
     startup = Path(__file__).with_name("guest-bootstrap.sh")
     instance = oracle(startup)
-    addresses = json.loads(
-        subprocess.check_output(
-            [
-                "oci",
-                "compute",
-                "instance",
-                "list-vnics",
-                "--instance-id",
-                instance,
-                "--query",
-                'data[*]."private-ip"',
-            ],
-            text=True,
-        )
-    )
-    address = ipaddress.ip_address(addresses[0])
+    address = private_address(instance)
     remote = [
         "ssh",
         "-o",
