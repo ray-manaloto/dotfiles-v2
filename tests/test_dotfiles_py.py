@@ -23,9 +23,11 @@ from dotfiles_py import (
     get_logger,
     now_ns_pair,
 )
-from dotfiles_py.generated import (
+from dotfiles_py.generated.common.envelope_schema import (
     CommonErrorCode,
     CommonReturnCode,
+)
+from dotfiles_py.generated.herdr_roll_schema import (
     HarnessKind,
 )
 from herdr_roll.models import make_session_outcome

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from dotfiles_py.generated import LockstepReceipt
+from dotfiles_py.generated.lockstep_receipt_schema import LockstepReceipt
 
 REPO = Path(__file__).resolve().parents[1]
 LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
