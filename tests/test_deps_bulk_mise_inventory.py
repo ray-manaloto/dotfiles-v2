@@ -249,11 +249,37 @@ def test_inventory_host_filter_normalizes_os_and_arch_aliases(
     )
     assert (
         inventory._is_host_only(
-            {"os": [], "arch": [], "platforms": ["linux-arm64"], "environment": ""},
+            {
+                "os": [],
+                "arch": [],
+                "platform_sources": {"linux-arm64": {"asset_pattern": "linux"}},
+                "environment": "",
+            },
             "macos",
         )
-        is True
+        is False
     )
+
+
+def test_inventory_linux_asset_override_does_not_make_tool_host_only(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.toml").write_text(
+        '[tools."github:org/tool"]\n'
+        'version = "1.2.0"\n'
+        '\n[tools."github:org/tool".platforms.linux-arm64]\n'
+        'asset_pattern = "tool-linux-arm64.tar.gz"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(inventory, "_host_arch", lambda: "arm64")
+
+    record = inventory._inventory(config_dir)["\0github:org/tool"]
+
+    assert set(record["platform_sources"]) == {"linux-arm64"}
+    assert inventory._is_host_only(record, "macos") is False
 
 
 def test_inventory_major_policy_excludes_date_tag_transitions() -> None:

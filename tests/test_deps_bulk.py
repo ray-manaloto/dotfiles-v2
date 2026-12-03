@@ -482,6 +482,129 @@ def test_mise_lock_drift_escapes_coordinator_rollback(
         )
 
 
+@pytest.mark.parametrize(
+    "ordering",
+    [
+        "drift-before-sigterm",
+        "sigterm-before-drift",
+        "publish-error-before-sigterm",
+        "publish-error-no-signal",
+    ],
+)
+def test_cancelled_mise_publication_preserves_concurrent_lock_edit(
+    tmp_path, monkeypatch, ordering
+):
+    config_relative = "unix/home/.config/mise/config.toml"
+    lock_relative = "unix/home/.config/mise/mise.lock"
+    _git_repo(
+        tmp_path,
+        {
+            config_relative: '[tools]\npython = "3.14.0"\n',
+            lock_relative: 'lockfile_version = 5\n[tools.python]\nversion = "3.14.0"\n',
+        },
+    )
+    config_dir = tmp_path / "unix/home/.config/mise"
+    scratch = tmp_path.with_name(tmp_path.name + "-scratch")
+    scratch.mkdir(exist_ok=True)
+    before = bulk.mise_tools._managed_config_files(config_dir)
+    after = {
+        Path(config_relative).relative_to("unix/home/.config/mise"): (
+            b'[tools]\npython = "3.14.2"\n'
+        ),
+        Path(lock_relative).relative_to("unix/home/.config/mise"): (
+            b'lockfile_version = 5\n[tools.python]\nversion = "3.14.2"\n'
+        ),
+    }
+    for relative, content in after.items():
+        (scratch / relative).write_bytes(content)
+    concurrent_edit = b'lockfile_version = 5\n[tools.python]\nversion = "3.14.9"\n'
+    sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    if ordering == "drift-before-sigterm":
+
+        def publish_with_drift(*_args, **_kwargs):
+            (config_dir / "mise.lock").write_bytes(concurrent_edit)
+            return [], []
+
+        def discard_then_sigterm(*_args, **_kwargs):
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        monkeypatch.setattr(sidecars, "publish_sidecars", publish_with_drift)
+        monkeypatch.setattr(sidecars, "discard_staged_sidecars", discard_then_sigterm)
+    elif ordering.startswith("publish-error"):
+
+        def publish_error_after_drift(*_args, **_kwargs):
+            (config_dir / "mise.lock").write_bytes(concurrent_edit)
+            raise ValueError("injected sidecar publication failure")
+
+        def discard_staged(*_args, **_kwargs):
+            if ordering == "publish-error-before-sigterm":
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        monkeypatch.setattr(sidecars, "publish_sidecars", publish_error_after_drift)
+        monkeypatch.setattr(sidecars, "discard_staged_sidecars", discard_staged)
+    else:
+        original_write = bulk.mise_tools._atomic_write
+        interrupted = False
+
+        def write_edit_and_sigterm(path, content):
+            nonlocal interrupted
+            original_write(path, content)
+            if not interrupted:
+                interrupted = True
+                (config_dir / "mise.lock").write_bytes(concurrent_edit)
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        monkeypatch.setattr(bulk.mise_tools, "_atomic_write", write_edit_and_sigterm)
+
+    row = {
+        "name": "python",
+        "source": "mise-tool",
+        "location": config_relative,
+        "owned_paths": [config_relative, lock_relative],
+        "environment": "",
+        "status": "selected",
+    }
+
+    def apply(root, _row):
+        bulk.mise_tools._publish_lock_changes(
+            config_dir,
+            scratch,
+            before,
+            after,
+            {"python": "3.14.2"},
+            planned_scopes={""},
+            repo_root=root,
+            owned_paths=row["owned_paths"],
+        )
+
+    error_type = (
+        bulk.mise_tools.MiseManagedFilesDrift
+        if ordering == "publish-error-no-signal"
+        else bulk.cancellation.CancellationRequested
+    )
+    with pytest.raises(error_type) as captured:
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {"mise-tool": SimpleNamespace(apply=apply)},
+            lambda: None,
+        )
+
+    assert (config_dir / "mise.lock").read_bytes() == concurrent_edit
+    assert (config_dir / "config.toml").read_bytes() == before[Path("config.toml")]
+    if ordering == "publish-error-no-signal":
+        assert lock_relative in captured.value.paths
+    else:
+        assert lock_relative in captured.value.preserve_paths
+        assert any(
+            lock_relative in note for note in getattr(captured.value, "__notes__", ())
+        )
+    assert row["status"] == "selected"
+
+
 def test_checkpoint_rejects_staged_out_of_scope_change_and_preserves_it_on_rollback(
     tmp_path,
 ):
@@ -1224,6 +1347,7 @@ def test_candidate_uv_sync_failure_or_gate_slot_refusal(
             "for url (https://pypi.org/simple/tool)",
             True,
         ),
+        ("failed to initialize cache: Permission denied (os error 13)", True),
     ],
 )
 def test_real_sync_wrapper_distinguishes_candidate_conflict_from_outage(
@@ -1274,7 +1398,12 @@ def test_real_sync_wrapper_distinguishes_candidate_conflict_from_outage(
         bulk.command(repo, "git", "add", "--", row["location"])
 
     if infrastructure:
-        with pytest.raises(bulk.other_sources.ResolverInfrastructureError):
+        expected_error = (
+            bulk.other_sources.ResolverFilesystemError
+            if bulk.other_sources._resolver_filesystem_failure(diagnostic)
+            else bulk.other_sources.ResolverInfrastructureError
+        )
+        with pytest.raises(expected_error):
             bulk.apply_group(
                 root,
                 rows,

@@ -47,6 +47,7 @@ _RESOLVER_TRANSPORT_FAILURE = re.compile(
     r"|client\s+error\s*\(connect\)"
     r"|proxy\s+(?:error|connect\s+failed|connection\s+failed|unreachable|timed?\s*out)"
     r"|request\s+timed?\s*out"
+    r"|network\s+(?:timed?\s*out|timeout)(?=$|[\s:.,;])"
     r"|failed\s+to\s+download\s+distribution\s+due\s+to\s+network\s+timeout"
     r"|timed?\s*out\s+(?:while|after)\s+(?:connecting|waiting|reading)"
     r"|too\s+many\s+requests"
@@ -60,10 +61,22 @@ _TRANSIENT_HTTP_STATUS = re.compile(
     r"\bHTTP\s+status\s+(?:client|server)\s+error\s*\(\s*"
     r"(?:408|425|429|5\d\d)\b"
 )
+_RESOLVER_FILESYSTEM_FAILURE = re.compile(
+    r"(?ix)(?:"
+    r"(?:no\s+space\s+left\s+on\s+device|disk\s+is\s+full)"
+    r"|(?:permission\s+denied|read-only\s+file\s+system)"
+    r"|(?:input/output\s+error|i/o\s+error|os\s+error\s+(?:5|13|28))"
+    r"|(?:failed\s+to\s+(?:create|write|initialize|init)\s+(?:cache|directory|file))"
+    r")"
+)
 
 
 class ResolverInfrastructureError(RuntimeError):
     """A uv command could not run because its execution or transport failed."""
+
+
+class ResolverFilesystemError(OSError):
+    """A uv command could not continue because of a local filesystem failure."""
 
 
 class _TypedSourceError(str):
@@ -2183,6 +2196,8 @@ _DASHBOARD_HOLD = re.compile(
 
 
 def _resolver_error_code(returncode: int, stderr: str) -> str:
+    if _resolver_filesystem_failure(stderr):
+        return "ERR_IO_FAILURE"
     if _resolver_infrastructure_failure(returncode, stderr) or re.search(
         r"(?i)(FileNotFoundError|PermissionError|No such file or directory|cannot execute)",
         stderr,
@@ -2205,6 +2220,21 @@ def _apt_structured_error_code(value: Any) -> str:
         "ERR_SNAPSHOT_STALE": "ERR_PRECONDITION_FAILED",
         "ERR_UNKNOWN": "ERR_PRECONDITION_FAILED",
     }.get(code, "ERR_PRECONDITION_FAILED")
+
+
+def _apt_payload_infrastructure_failure(payload: dict[str, Any] | None) -> bool:
+    if payload is None:
+        return False
+    errors = payload.get("errors")
+    if not isinstance(errors, list):
+        return False
+    return any(
+        isinstance(error, dict)
+        and isinstance(error.get("code"), str)
+        and _apt_structured_error_code(error["code"])
+        in {"ERR_SUBPROCESS_FAILED", "ERR_IO_FAILURE"}
+        for error in errors
+    )
 
 
 def _error_row(
@@ -2293,6 +2323,7 @@ def apply(repo_root: Path, row: dict[str, Any]) -> None:
                     "ubuntu",
                     "--repo",
                     str(root),
+                    "--json",
                 ],
             )
             _verify_apt_row(root, row)
@@ -2315,6 +2346,7 @@ def apply(repo_root: Path, row: dict[str, Any]) -> None:
                 location,
                 "--repo",
                 str(root),
+                "--json",
             ],
         )
         _verify_apt_row(root, row)
@@ -2383,13 +2415,7 @@ def _verify_apt_row(repo: Path, row: dict[str, Any]) -> None:
             + (f": {note}" if note else f" (exit {process.returncode})")
         )
     errors = payload.get("errors", [])
-    if any(
-        isinstance(error, dict)
-        and isinstance(error.get("code"), str)
-        and _apt_structured_error_code(error.get("code"))
-        in {"ERR_SUBPROCESS_FAILED", "ERR_IO_FAILURE"}
-        for error in errors
-    ):
+    if _apt_payload_infrastructure_failure(payload):
         raise ResolverInfrastructureError(
             "signed apt verification reported an infrastructure failure"
         )
@@ -2495,7 +2521,20 @@ def _run_update(
                     f"apt-pin resolver infrastructure failed ({type(exc).__name__})"
                 ) from exc
             raise
+    apt_update = command[:3] == ["mise", "run", "deps:apt-pin"]
+    if apt_update and _apt_payload_infrastructure_failure(
+        _json_payload(process.stdout or "")
+    ):
+        raise ResolverInfrastructureError(
+            "apt-pin update reported a structured infrastructure failure"
+        )
     if process.returncode:
+        if command[0] == "uv" and _resolver_filesystem_failure(
+            f"{process.stdout or ''}\n{process.stderr or ''}"
+        ):
+            raise ResolverFilesystemError(
+                f"uv resolver filesystem failure with exit code {process.returncode}"
+            )
         if command[0] == "uv" and _resolver_infrastructure_failure(
             process.returncode, process.stderr
         ):
@@ -2520,3 +2559,7 @@ def _resolver_infrastructure_failure(returncode: int, stderr: str) -> bool:
         or _RESOLVER_TRANSPORT_FAILURE.search(stderr)
         or _TRANSIENT_HTTP_STATUS.search(stderr)
     )
+
+
+def _resolver_filesystem_failure(stderr: str) -> bool:
+    return bool(_RESOLVER_FILESYSTEM_FAILURE.search(stderr))

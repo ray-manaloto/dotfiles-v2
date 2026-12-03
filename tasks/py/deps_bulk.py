@@ -489,6 +489,12 @@ def gates(root):
                 environment=gate_environment,
             )
         except subprocess.CalledProcessError as exc:
+            if other_sources._resolver_filesystem_failure(
+                os.fsdecode(exc.stderr or b"")
+            ):
+                raise other_sources.ResolverFilesystemError(
+                    "Cannot synchronize the verification environment because of a local filesystem failure"
+                ) from exc
             if _infrastructure_error(
                 exc
             ) or other_sources._resolver_infrastructure_failure(
@@ -659,7 +665,7 @@ def checkpoint(root, baseline_tree=None, owned_paths=None, expected_identity=Non
     )
 
 
-def _rollback_inner(root, baseline_tree=None, owned_paths=None):
+def _rollback_inner(root, baseline_tree=None, owned_paths=None, preserve_paths=None):
     """Restore selected trial files to their last accepted index snapshot."""
     if baseline_tree is None:
         baseline_tree = (
@@ -669,10 +675,11 @@ def _rollback_inner(root, baseline_tree=None, owned_paths=None):
     untracked = set(git_paths(root, "ls-files", "--others", "--exclude-standard"))
     tracked = [path for path in changed if path not in untracked]
     new = [path for path in changed if path in untracked]
-    allowed = set(owned_paths or ())
+    preserved = set(preserve_paths or ())
+    allowed = set(owned_paths or ()) - preserved
     owned_tracked = [path for path in tracked if path in allowed]
     owned_new = [path for path in new if path in allowed]
-    unexpected = sorted(set(changed) - allowed)
+    unexpected = sorted(set(changed) - allowed - preserved)
     if owned_tracked:
         command(
             root,
@@ -702,10 +709,10 @@ def _rollback_inner(root, baseline_tree=None, owned_paths=None):
         )
 
 
-def rollback(root, baseline_tree=None, owned_paths=None):
+def rollback(root, baseline_tree=None, owned_paths=None, preserve_paths=None):
     """Restore owned trial paths while deferring repeated termination signals."""
     with cancellation.rollback_boundary():
-        return _rollback_inner(root, baseline_tree, owned_paths)
+        return _rollback_inner(root, baseline_tree, owned_paths, preserve_paths)
 
 
 def release_reference(item, delta_url=None):
@@ -916,6 +923,8 @@ def _infrastructure_error(exc):
     if isinstance(exc, (OSError, subprocess.TimeoutExpired, *typed)):
         return True
     if isinstance(exc, subprocess.CalledProcessError):
+        if other_sources._resolver_filesystem_failure(os.fsdecode(exc.stderr or b"")):
+            return True
         if (
             exc.returncode == 73
             and isinstance(exc.cmd, (list, tuple))
@@ -940,8 +949,19 @@ def _rollback_cancelled_trial(target, identity, baseline, rows, owned_before, ex
     """Keep cancellation primary when restoring a cancelled candidate fails."""
     try:
         _check_branch(target, identity)
+        preserve_paths = set(getattr(exc, "preserve_paths", ()))
+        if preserve_paths:
+            exc.add_note(
+                "preserved concurrent edits for inspection: "
+                + ", ".join(sorted(preserve_paths))
+            )
         owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
-        rollback(target, baseline, owned_before | owned_after)
+        rollback(
+            target,
+            baseline,
+            owned_before | owned_after,
+            preserve_paths=preserve_paths,
+        )
     except BaseException as rollback_error:
         detail = (
             policy.safe_reason(str(rollback_error)) or type(rollback_error).__name__
@@ -1256,9 +1276,20 @@ def _restore_cancelled_trial(
 ):
     try:
         _check_branch(target, identity)
+        preserve_paths = set(getattr(exc, "preserve_paths", ()))
+        if preserve_paths:
+            exc.add_note(
+                "preserved concurrent edits for inspection: "
+                + ", ".join(sorted(preserve_paths))
+            )
         owned_after = set().union(*(_row_owned_paths(target, row) for row in group))
         with cancellation.rollback_boundary():
-            rollback(target, baseline, owned_before | owned_after)
+            rollback(
+                target,
+                baseline,
+                owned_before | owned_after,
+                preserve_paths=preserve_paths,
+            )
             for row, snapshot in zip(group, row_snapshots, strict=True):
                 row.clear()
                 row.update(snapshot)

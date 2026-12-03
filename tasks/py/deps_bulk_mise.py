@@ -21,6 +21,7 @@ _TASKS_PY = Path(__file__).resolve().parent
 if str(_TASKS_PY) not in sys.path:
     sys.path.insert(0, str(_TASKS_PY))
 import deps_bulk_cancel as cancellation  # noqa: E402
+import deps_bulk_sources as source_classifiers  # noqa: E402
 
 _GENERATED_LIB = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
 if str(_GENERATED_LIB) not in sys.path:
@@ -34,14 +35,13 @@ class MiseInfrastructureError(RuntimeError):
 class MiseManagedFilesDrift(RuntimeError):
     """Managed mise files changed while an isolated lock was being resolved."""
 
+    def __init__(self, message: str, *, paths: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.paths = tuple(sorted(set(paths)))
 
-_TRANSIENT_RESOLVER_OUTPUT = re.compile(
-    r"(?:timed? out|timeout|temporary failure|connection (?:reset|refused|closed)|"
-    r"network is unreachable|could not resolve|name or service not known|"
-    r"tls handshake|certificate verify failed|proxy error|too many requests|"
-    r"service unavailable|bad gateway|gateway timeout)",
-    re.IGNORECASE,
-)
+
+class MiseFilesystemError(OSError):
+    """A mise resolver could not continue because of a local filesystem failure."""
 
 
 def _lock_failure(
@@ -50,10 +50,14 @@ def _lock_failure(
     """Classify a failed native lock as candidate-specific or infrastructure."""
     detail = f"mise {operation} failed for {name} (exit {result.returncode})"
     diagnostic = f"{result.stdout or ''}\n{result.stderr or ''}"
+    if source_classifiers._resolver_filesystem_failure(diagnostic):
+        return MiseFilesystemError(detail)
     if (
         result.returncode in {70, 75, 126, 127}
         or result.returncode < 0
-        or _TRANSIENT_RESOLVER_OUTPUT.search(diagnostic)
+        or source_classifiers._resolver_infrastructure_failure(
+            result.returncode, diagnostic
+        )
     ):
         return MiseInfrastructureError(detail)
     return RuntimeError(detail)
@@ -551,7 +555,8 @@ def _assert_managed_snapshot(config_dir: Path, expected: dict[Path, bytes]) -> N
     )
     raise MiseManagedFilesDrift(
         "managed mise files changed during isolated lock operation: "
-        + ", ".join(map(str, changed))
+        + ", ".join(map(str, changed)),
+        paths=tuple((CONFIG_RELATIVE / path).as_posix() for path in changed),
     )
 
 
@@ -570,10 +575,12 @@ def _config_relative_for_row(row: dict[str, Any]) -> Path:
 def _requested_version(config_path: Path, tool: str) -> str:
     try:
         document = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RuntimeError(
-            f"cannot read mise pin in {config_path.name}: {exc}"
+    except OSError as exc:
+        raise MiseFilesystemError(
+            f"cannot read mise pin in {config_path.name} ({type(exc).__name__})"
         ) from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise RuntimeError(f"cannot parse mise pin in {config_path.name}") from exc
     tools = document.get("tools", {})
     if not isinstance(tools, dict) or tool not in tools:
         raise RuntimeError(f"{tool} is missing from [tools] in {config_path.name}")
@@ -597,10 +604,12 @@ def _set_tool_request(
     """Use mise's config editor to change only the selected version field."""
     try:
         document = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RuntimeError(
-            f"cannot read mise pin in {config_path.name}: {exc}"
+    except OSError as exc:
+        raise MiseFilesystemError(
+            f"cannot read mise pin in {config_path.name} ({type(exc).__name__})"
         ) from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise RuntimeError(f"cannot parse mise pin in {config_path.name}") from exc
     tool_value = document.get("tools", {}).get(tool)
     if isinstance(tool_value, dict):
         if tool_value.get("version") != current:
@@ -775,8 +784,12 @@ def _lock_owners(config_dir: Path, tool: str) -> set[str]:
             )
         try:
             document = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise RuntimeError(f"cannot inspect {lock_path.name}: {exc}") from exc
+        except OSError as exc:
+            raise MiseFilesystemError(
+                f"cannot inspect {lock_path.name} ({type(exc).__name__})"
+            ) from exc
+        except tomllib.TOMLDecodeError as exc:
+            raise RuntimeError(f"cannot parse {lock_path.name}") from exc
         tools = document.get("tools", {})
         if not isinstance(tools, dict):
             raise RuntimeError(
@@ -798,10 +811,12 @@ def _lock_owners(config_dir: Path, tool: str) -> set[str]:
                     env_tools = tomllib.loads(
                         env_config.read_text(encoding="utf-8")
                     ).get("tools", {})
-                except (OSError, tomllib.TOMLDecodeError) as exc:
-                    raise RuntimeError(
-                        f"cannot inspect {env_config.name}: {exc}"
+                except OSError as exc:
+                    raise MiseFilesystemError(
+                        f"cannot inspect {env_config.name} ({type(exc).__name__})"
                     ) from exc
+                except tomllib.TOMLDecodeError as exc:
+                    raise RuntimeError(f"cannot parse {env_config.name}") from exc
                 if not isinstance(env_tools, dict):
                     raise RuntimeError(
                         f"cannot inspect malformed tools table in {env_config.name}"
@@ -818,8 +833,12 @@ def _assert_locked_version(
     lock_path = config_dir / (f"mise.{env_name}.lock" if env_name else "mise.lock")
     try:
         document = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RuntimeError(f"cannot verify {lock_path.name}: {exc}") from exc
+    except OSError as exc:
+        raise MiseFilesystemError(
+            f"cannot verify {lock_path.name} ({type(exc).__name__})"
+        ) from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise RuntimeError(f"cannot parse {lock_path.name}") from exc
     tools = document.get("tools", {})
     if not isinstance(tools, dict) or tool not in tools:
         raise RuntimeError(f"{lock_path.name} does not lock {tool}@{expected}")
@@ -1069,16 +1088,6 @@ def _expected_platforms(config_dir: Path, env_name: str, tool: str) -> set[str] 
         )
         for value in os_values
     }
-    platform_map = options.get("platforms")
-    if platform_map is not None and not isinstance(platform_map, dict):
-        raise RuntimeError(
-            f"invalid platforms restriction for {tool} in {config_path.name}"
-        )
-    allowed_platforms = (
-        {_normalize_platform(value) for value in platform_map}
-        if isinstance(platform_map, dict)
-        else set()
-    )
     arch_value = options.get("arch")
     if isinstance(arch_value, str):
         allowed_arch = {_normalize_arch(arch_value)}
@@ -1096,11 +1105,7 @@ def _expected_platforms(config_dir: Path, env_name: str, tool: str) -> set[str] 
             and (candidate_arch is None or candidate_arch == arch)
             for candidate_os, candidate_arch in os_platforms
         )
-        return (
-            os_matches
-            and (not allowed_arch or arch in allowed_arch)
-            and (not allowed_platforms or platform in allowed_platforms)
-        )
+        return os_matches and (not allowed_arch or arch in allowed_arch)
 
     return {platform for platform in requested_platforms if allowed(platform)}
 
@@ -1420,7 +1425,8 @@ def _publish_lock_changes(
                     current = None
                 if current != original:
                     raise MiseManagedFilesDrift(
-                        f"managed mise file changed before publication: {relative}"
+                        f"managed mise file changed before publication: {relative}",
+                        paths=((CONFIG_RELATIVE / relative).as_posix(),),
                     )
                 _atomic_write(destination, content)
     except BaseException as publish_error:
@@ -1438,9 +1444,19 @@ def _publish_lock_changes(
                         if current == original:
                             continue
                         if current != changed[relative]:
-                            restore_errors.append(
-                                OSError(f"{relative} changed since lock publication")
+                            conflicting_path = (CONFIG_RELATIVE / relative).as_posix()
+                            conflict = MiseManagedFilesDrift(
+                                f"managed mise file changed since lock publication: {relative}",
+                                paths=(conflicting_path,),
                             )
+                            if isinstance(
+                                publish_error, cancellation.CancellationRequested
+                            ):
+                                cancellation.add_preserved_paths(
+                                    publish_error, (conflicting_path,)
+                                )
+                            else:
+                                restore_errors.append(conflict)
                             continue
                         if relative in before:
                             _atomic_write(destination, before[relative])
@@ -1460,12 +1476,22 @@ def _publish_lock_changes(
                     except BaseException as cleanup_error:
                         restore_errors.append(cleanup_error)
         except cancellation.CancellationRequested as rollback_cancel:
+            if isinstance(publish_error, MiseManagedFilesDrift):
+                cancellation.add_preserved_paths(rollback_cancel, publish_error.paths)
+            for restore_error in restore_errors:
+                if isinstance(restore_error, MiseManagedFilesDrift):
+                    cancellation.add_preserved_paths(
+                        rollback_cancel, restore_error.paths
+                    )
             if restore_errors:
                 rollback_cancel.add_note(
                     "publication rollback cleanup failed: "
                     + "; ".join(str(error) for error in restore_errors)
                 )
             if isinstance(publish_error, cancellation.CancellationRequested):
+                cancellation.add_preserved_paths(
+                    publish_error, rollback_cancel.preserve_paths
+                )
                 publish_error.add_note(
                     "additional cancellation arrived during publication rollback"
                 )
@@ -1480,6 +1506,22 @@ def _publish_lock_changes(
                 "publication rollback was incomplete: "
                 + "; ".join(str(error) for error in restore_errors)
             )
+        conflicting_paths = {
+            path
+            for error in restore_errors
+            if isinstance(error, MiseManagedFilesDrift)
+            for path in error.paths
+        }
+        if conflicting_paths:
+            if isinstance(publish_error, MiseManagedFilesDrift):
+                publish_error.paths = tuple(
+                    sorted(set(publish_error.paths) | conflicting_paths)
+                )
+            else:
+                raise MiseManagedFilesDrift(
+                    "concurrent managed mise edits prevented publication rollback",
+                    paths=tuple(sorted(conflicting_paths)),
+                ) from publish_error
         raise
     # Retire old graphs only after the lock transaction has committed. An
     # interrupted or failed cleanup leaves an unreferenced graph behind.

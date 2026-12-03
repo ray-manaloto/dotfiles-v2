@@ -7,7 +7,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from typing import Any
 
@@ -20,6 +20,19 @@ _GROUP_TERM_GRACE_SECONDS = 2.0
 
 class CancellationRequested(KeyboardInterrupt):
     """Cancellation that cannot be mistaken for a resolver or I/O failure."""
+
+    preserve_paths: tuple[str, ...]
+
+    def __init__(self, message: str, *, preserve_paths: Iterable[str] = ()) -> None:
+        super().__init__(message)
+        self.preserve_paths = tuple(sorted({str(path) for path in preserve_paths}))
+
+
+def add_preserved_paths(exc: CancellationRequested, paths: Iterable[str]) -> None:
+    """Attach paths changed outside the trial to a cancellation exception."""
+    current: set[str] = set(getattr(exc, "preserve_paths", ()))
+    current.update(str(path) for path in paths)
+    exc.preserve_paths = tuple(sorted(current))
 
 
 def _signal_children() -> None:

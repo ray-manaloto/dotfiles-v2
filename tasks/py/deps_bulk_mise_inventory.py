@@ -86,7 +86,7 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
                 not isinstance(value, str) for value in platform_scope
             ):
                 raise ValueError(
-                    f"invalid platforms restriction for {name} in {config.name}"
+                    f"invalid platform asset override for {name} in {config.name}"
                 )
             arch_scope = spec.get("arch", []) if isinstance(spec, dict) else []
             if isinstance(arch_scope, str):
@@ -106,7 +106,6 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
                     "location": str(CONFIG_RELATIVE / config.name),
                     "os": [str(value) for value in os_scope],
                     "arch": [str(value) for value in arch_scope],
-                    "platforms": [str(value) for value in platform_scope],
                     "platform_sources": {
                         str(platform): {
                             key: str(platform_spec[key])
@@ -166,7 +165,6 @@ def _inventory(config_dir: Path) -> dict[str, dict[str, Any]]:
                         "request": "",
                         "location": str(CONFIG_RELATIVE / lock.name),
                         "os": [],
-                        "platforms": [],
                         "config_file": "",
                         "lock_version": "",
                         "backend": "",
@@ -243,11 +241,6 @@ def _is_host_only(record: dict[str, Any], host_os: str) -> bool:
         return True
     arch_scopes = {_normalize_platform(str(value)) for value in record.get("arch", [])}
     if arch_scopes and host_arch not in arch_scopes:
-        return True
-    platforms = record.get("platforms", [])
-    platform_names = {_normalize_platform(str(value)) for value in platforms}
-    host_platform = _normalize_platform(f"{host_os}/{host_arch}")
-    if platform_names and host_platform not in platform_names:
         return True
     return bool(
         host_os != "linux"

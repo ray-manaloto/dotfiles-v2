@@ -716,6 +716,103 @@ def test_apt_apply_aborts_on_signed_resolver_infrastructure_failures(
         )
 
 
+@pytest.mark.parametrize("group", ["ubuntu", "llvm"])
+def test_apt_apply_updates_request_json_and_abort_on_index_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, group: str
+) -> None:
+    keyring = tmp_path / "ubuntu.gpg"
+    keyring.touch()
+    monkeypatch.setattr(deps_bulk_sources, "_ubuntu_host_keyring", lambda: keyring)
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_apt_snapshot_id",
+        lambda _repo: "20261201T120000Z",
+    )
+    commands: list[list[str]] = []
+    output = json.dumps(
+        {
+            "items": [],
+            "errors": [
+                {
+                    "code": "ERR_INDEX_FAILED",
+                    "message": "HTTP Error 503 while fetching signed package index",
+                }
+            ],
+        }
+    )
+
+    def run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 2, output, "")
+
+    monkeypatch.setattr(deps_bulk_sources.cancellation, "run", run)
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_run_apt_check",
+        lambda *_args, **_kwargs: pytest.fail(
+            "verification must not follow failed update"
+        ),
+    )
+    row: dict[str, Any] = {
+        "name": f"apt:{group}",
+        "source": "apt-pin",
+        "group": group,
+        "status": "selected",
+        "source_status": "drifted",
+        "new": "amd64=2, arm64=2",
+    }
+    if group == "ubuntu":
+        row.update(
+            aggregate=True,
+            snapshot_current="20261201T120000Z",
+            members=[
+                {
+                    "package": "curl",
+                    "location": "config.container.toml",
+                    "new": "amd64=2, arm64=2",
+                }
+            ],
+        )
+    else:
+        row.update(package="llvm", location="config.container.toml")
+
+    with pytest.raises(deps_bulk_sources.ResolverInfrastructureError):
+        deps_bulk_sources.apply(tmp_path, row)
+
+    assert len(commands) == 1
+    assert "--json" in commands[0]
+    assert commands[0][commands[0].index("--group") + 1] == group
+
+
+@pytest.mark.parametrize("code", ["ERR_SNAPSHOT_STALE", "ERR_DOWNGRADE_REFUSED"])
+def test_apt_apply_keeps_expected_structured_refusals_candidate_specific(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    output = json.dumps({"items": [], "errors": [{"code": code}]})
+    monkeypatch.setattr(
+        deps_bulk_sources.cancellation,
+        "run",
+        lambda command, **_kwargs: subprocess.CompletedProcess(command, 2, output, ""),
+    )
+
+    with pytest.raises(RuntimeError, match="update exited 2") as error:
+        deps_bulk_sources.apply(
+            tmp_path,
+            {
+                "source": "apt-pin",
+                "name": "apt:llvm",
+                "group": "llvm",
+                "package": "llvm",
+                "location": "config.container.toml",
+                "new": "amd64=2",
+                "status": "drifted",
+                "source_status": "drifted",
+            },
+        )
+
+    assert not isinstance(error.value, deps_bulk_sources.ResolverInfrastructureError)
+
+
 def test_uv_lock_discovery_uses_isolated_scratch_and_lists_transitive_changes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1433,6 +1530,52 @@ def test_resolver_classifier_recognizes_transport_and_retryable_http_failures(
     stderr: str,
 ) -> None:
     assert deps_bulk_sources._resolver_infrastructure_failure(1, stderr)
+
+
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        "error: failed to initialize cache: Permission denied (os error 13)",
+        "No space left on device while writing cache entry",
+        "failed to write cache: Input/output error",
+    ],
+)
+def test_uv_resolver_classifies_local_filesystem_failures_as_io(
+    diagnostic: str,
+) -> None:
+    assert deps_bulk_sources._resolver_filesystem_failure(diagnostic)
+    assert deps_bulk_sources._resolver_error_code(1, diagnostic) == "ERR_IO_FAILURE"
+
+
+def test_uv_apply_aborts_on_local_filesystem_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    diagnostic = "failed to initialize cache: Permission denied (os error 13)"
+    monkeypatch.setattr(
+        deps_bulk_sources.cancellation,
+        "run",
+        lambda args, **_kwargs: subprocess.CompletedProcess(args, 2, "", diagnostic),
+    )
+
+    with pytest.raises(deps_bulk_sources.ResolverFilesystemError):
+        deps_bulk_sources._run_update(tmp_path, ["uv", "lock"])
+
+
+def test_uv_lock_read_preserves_filesystem_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text("version = 1\n", encoding="utf-8")
+    read_text = Path.read_text
+
+    def fail_lock_read(path: Path, *args, **kwargs):
+        if path == lock:
+            raise OSError(5, "input/output error")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_lock_read)
+    with pytest.raises(OSError):
+        deps_bulk_sources._uv_lock_state(tmp_path)
 
 
 def test_apt_apply_classifies_transient_resolver_failure_as_infrastructure(

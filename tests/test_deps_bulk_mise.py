@@ -603,6 +603,63 @@ def test_assert_locked_version_accepts_platform_partitioned_records(
     deps_bulk_mise._assert_locked_version(config_dir, "", "github:org/tool", "1.2.0")
 
 
+def test_platform_asset_override_does_not_narrow_lock_coverage(
+    tmp_path: Path,
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    digest = "a" * 64
+    (config_dir / "config.toml").write_text(
+        "[settings]\n"
+        'lockfile_platforms = ["linux-arm64", "macos-arm64"]\n'
+        '\n[tools."github:org/tool"]\n'
+        'version = "1.2.0"\n'
+        '\n[tools."github:org/tool".platforms.linux-arm64]\n'
+        'asset_pattern = "tool-linux-arm64.tar.gz"\n',
+        encoding="utf-8",
+    )
+    (config_dir / "mise.lock").write_text(
+        '[[tools."github:org/tool"]]\nversion = "1.2.0"\n'
+        'backend = "github:org/tool"\nspecifiers = ["1.2.0"]\n'
+        '[tools."github:org/tool"."platforms.linux-arm64"]\n'
+        f'checksum = "sha256:{digest}"\nurl = "https://example.invalid/linux.tar.gz"\n'
+        '[tools."github:org/tool"."platforms.macos-arm64"]\n'
+        f'checksum = "sha256:{digest}"\nurl = "https://example.invalid/macos.tar.gz"\n',
+        encoding="utf-8",
+    )
+
+    deps_bulk_mise._assert_locked_version(config_dir, "", "github:org/tool", "1.2.0")
+
+
+def test_platform_asset_override_still_requires_backend_default_platform_lock(
+    tmp_path: Path,
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    digest = "a" * 64
+    (config_dir / "config.toml").write_text(
+        "[settings]\n"
+        'lockfile_platforms = ["linux-arm64", "macos-arm64"]\n'
+        '\n[tools."github:org/tool"]\n'
+        'version = "1.2.0"\n'
+        '\n[tools."github:org/tool".platforms.linux-arm64]\n'
+        'asset_pattern = "tool-linux-arm64.tar.gz"\n',
+        encoding="utf-8",
+    )
+    (config_dir / "mise.lock").write_text(
+        '[[tools."github:org/tool"]]\nversion = "1.2.0"\n'
+        'backend = "github:org/tool"\nspecifiers = ["1.2.0"]\n'
+        '[tools."github:org/tool"."platforms.linux-arm64"]\n'
+        f'checksum = "sha256:{digest}"\nurl = "https://example.invalid/linux.tar.gz"\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeError, match="missing macos-arm64"):
+        deps_bulk_mise._assert_locked_version(
+            config_dir, "", "github:org/tool", "1.2.0"
+        )
+
+
 def test_assert_locked_version_accepts_native_bun_variants(tmp_path: Path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -635,10 +692,22 @@ def test_assert_locked_version_accepts_native_bun_variants(tmp_path: Path) -> No
     ("returncode", "stderr", "expected"),
     [
         (1, "version not found for selected request", RuntimeError),
+        (1, "tool async-timeout has no compatible release", RuntimeError),
+        (1, "could not resolve version 9.9 for tool", RuntimeError),
         (
             1,
             "network timeout while fetching registry",
             deps_bulk_mise.MiseInfrastructureError,
+        ),
+        (
+            2,
+            "failed to initialize cache: Permission denied (os error 13)",
+            deps_bulk_mise.MiseFilesystemError,
+        ),
+        (
+            2,
+            "No space left on device while writing lock",
+            deps_bulk_mise.MiseFilesystemError,
         ),
         (75, "", deps_bulk_mise.MiseInfrastructureError),
     ],
@@ -650,6 +719,23 @@ def test_mise_lock_failure_classifies_candidate_and_infrastructure(
         args=["mise", "lock"], returncode=returncode, stdout="", stderr=stderr
     )
     assert isinstance(deps_bulk_mise._lock_failure("lock", "tool", result), expected)
+
+
+def test_mise_lock_read_preserves_filesystem_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = tmp_path / "mise.lock"
+    lock.write_text('[tools.python]\nversion = "3.14.2"\n', encoding="utf-8")
+    read_text = Path.read_text
+
+    def fail_lock_read(path: Path, *args, **kwargs):
+        if path == lock:
+            raise OSError(5, "input/output error")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_lock_read)
+    with pytest.raises(deps_bulk_mise.MiseFilesystemError):
+        deps_bulk_mise._assert_locked_version(tmp_path, "", "python", "3.14.2")
 
 
 @pytest.mark.parametrize(
@@ -1487,7 +1573,7 @@ def test_publish_rollback_preserves_concurrent_managed_file_drift(
         path.write_bytes(concurrent_edit)
 
     monkeypatch.setattr(deps_bulk_mise, "_atomic_write", drift_then_fail_lock)
-    with pytest.raises(OSError, match="lock replace failure"):
+    with pytest.raises(deps_bulk_mise.MiseManagedFilesDrift) as conflict:
         deps_bulk_mise._publish_lock_changes(
             config_dir,
             scratch_dir,
@@ -1498,6 +1584,9 @@ def test_publish_rollback_preserves_concurrent_managed_file_drift(
             planned_scopes={""},
         )
 
+    assert conflict.value.paths == ("unix/home/.config/mise/config.toml",)
+    assert isinstance(conflict.value.__cause__, OSError)
+    assert str(conflict.value.__cause__) == "injected lock replace failure"
     assert (config_dir / config).read_bytes() == concurrent_edit
     assert (config_dir / lock).read_bytes() == before[lock]
 

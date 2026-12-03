@@ -736,16 +736,18 @@ def publish_sidecars(
             parent_fd = -1
             stage_fd = -1
             graph_fd = -1
-            stage_root = Path(
-                tempfile.mkdtemp(prefix=".deps-bulk-stage-", dir=destination.parent)
-            )
-            stage_identity = stage_root.stat(follow_symlinks=False)
+            stage_root = None
+            stage_identity = None
             graph_name = "graph"
             previous_mask = signal.pthread_sigmask(
                 signal.SIG_BLOCK,
                 {signal.SIGTERM, signal.SIGINT, signal.SIGHUP},
             )
             try:
+                stage_root = Path(
+                    tempfile.mkdtemp(prefix=".deps-bulk-stage-", dir=destination.parent)
+                )
+                stage_identity = stage_root.stat(follow_symlinks=False)
                 stage_fd = os.open(stage_root, directory_flags)
                 opened_stage = os.fstat(stage_fd)
                 if (opened_stage.st_dev, opened_stage.st_ino) != (
@@ -789,20 +791,26 @@ def publish_sidecars(
                         _verify_sidecar(target_config, ref)
                 created_dirs.append(directory)
             finally:
-                if graph_fd >= 0:
-                    os.close(graph_fd)
-                if parent_fd >= 0:
-                    os.close(parent_fd)
-                if stage_fd >= 0:
-                    os.close(stage_fd)
-                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-                if stage_root.exists():
-                    current_root = stage_root.stat(follow_symlinks=False)
-                    if (current_root.st_dev, current_root.st_ino) == (
-                        stage_identity.st_dev,
-                        stage_identity.st_ino,
+                try:
+                    if graph_fd >= 0:
+                        os.close(graph_fd)
+                    if parent_fd >= 0:
+                        os.close(parent_fd)
+                    if stage_fd >= 0:
+                        os.close(stage_fd)
+                    if (
+                        stage_root is not None
+                        and stage_identity is not None
+                        and stage_root.exists()
                     ):
-                        shutil.rmtree(stage_root)
+                        current_root = stage_root.stat(follow_symlinks=False)
+                        if (current_root.st_dev, current_root.st_ino) == (
+                            stage_identity.st_dev,
+                            stage_identity.st_ino,
+                        ):
+                            shutil.rmtree(stage_root)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
     except BaseException as publish_error:
         try:
             with cancellation.rollback_boundary():

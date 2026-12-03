@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -348,8 +349,9 @@ def test_publish_reuses_identical_preexisting_unreferenced_sidecar_without_rewri
     assert (target / npm_new / "aube-lock.yaml").read_bytes() == before
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
 def test_publish_rolls_back_partially_copied_new_sidecars(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: bool
 ) -> None:
     target = tmp_path / "target"
     scratch = tmp_path / "scratch"
@@ -373,12 +375,16 @@ def test_publish_rolls_back_partially_copied_new_sidecars(
         calls += 1
         original(source, destination_fd)
         if calls == 2:
+            if interrupted:
+                signal.raise_signal(signal.SIGTERM)
             raise OSError("copy failed")
 
     monkeypatch.setattr(sidecars, "_copy_directory_into_fd", fail_after_copy)
-    with pytest.raises(OSError, match="copy failed"):
+    expected = sidecars.cancellation.CancellationRequested if interrupted else OSError
+    with pytest.raises(expected), sidecars.cancellation.cancellation_boundary():
         sidecars.publish_sidecars(target, scratch, {"npm:tool", "pypi:tool"})
 
+    assert not list(target.rglob(".deps-bulk-stage-*"))
     assert (target / npm_old).exists()
     assert (target / py_old).exists()
     assert not (target / npm_new).exists()
