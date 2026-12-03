@@ -14,7 +14,7 @@ import orjson
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, ValidationError
 
-from dotfiles_py.generated import (
+from dotfiles_py.generated.agy_learn_schema import (
     EnforcementTier,
     LearnErrorCode,
     LearnErrorEntry,
