@@ -281,11 +281,14 @@ Owner rollout sequence:
 
 7. Keep normal workflow dispatches hosted until the owner accepts both canary
    records and confirms the group is empty after one-shot cleanup. To promote,
-   use a separate reviewed workflow change to route the normal build job to
-   `toolchains-ci` and `toolchains-build-v1`, then change the managed service
-   declaration in `config.pc.toml` to `state = "running"` and `enabled = true`
-   and apply it through the guarded path above. Verify the service state and
-   group membership before treating the runner as promoted.
+   first merge a reviewed change setting the managed toolchains service in
+   `config.pc.toml` to `state = "running"` and `enabled = true`. Apply it
+   through the guarded path above while ordinary builds still use hosted CI.
+   Verify that `gha-slot@toolchains.service` is enabled and active. Match the
+   service's current JIT runner ID to the sole member of `toolchains-ci` and
+   confirm it is online, idle, and carries `toolchains-build-v1`. Only then
+   merge the separate workflow change routing ordinary builds to this group
+   and label. Keep ordinary builds hosted if any readiness check fails.
 
 8. To roll back, first remove the dedicated label from workflow routing and
    wait for any active job to finish. If a job cannot finish, cancel that exact
