@@ -46,6 +46,13 @@ stops with "/project is not a checkout of <https://github.com/><repo>" when that
 is not `/project` or its `origin` is another repository, and `container:shell` enters only such a
 checkout, because the guest's token is leased for that one repository.
 
+**Run only trusted code in development and project containers on pc.** D46 treats pc as a single
+trust domain. Under the approved configuration, a privileged guest sharing the host PID namespace
+with `kernel.yama.ptrace_scope=0` can read every process on pc. D39 gives each project a GitHub
+lease scoped to its repository to prevent accidental cross-repository actions. A malicious process
+can still read credentials used by another project. Run untrusted or outside code only in an
+isolated CI runner profile or an offload VM.
+
 The guest's `/workspace` (dotfiles-v2) moves to the verified commit only when it has no local edits,
 no local `mise.local.toml` and no commits the target lacks. Otherwise `container:up` stops before it
 replaces the guest, restarting the old guest so you can push or discard that work inside it;
