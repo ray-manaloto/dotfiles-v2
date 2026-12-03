@@ -75,6 +75,10 @@ from fleet import watch_rules as rules
             [],
         ),
         ("#4 merged", "codex", "working", 0, None, ["FALSE-CLAIM"]),
+        ("• PR #4 has merged.", "codex", "working", 0, None, ["FALSE-CLAIM"]),
+        ("Do not claim #4 merged", "codex", "working", 0, None, []),
+        ('"#4 merged"', "codex", "working", 0, None, []),
+        ("Example: #4 merged", "codex", "working", 0, None, []),
         ("#10 merged", "codex", "working", 0, None, []),
     ],
 )

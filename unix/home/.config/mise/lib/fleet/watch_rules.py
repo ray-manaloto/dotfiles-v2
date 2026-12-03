@@ -20,7 +20,11 @@ _CONTEXT = {
         r"\bctx\s+(?:[\d.]+k/~?[\d.]+k\s*\()?([0-9]{1,3})%", re.I
     ),
 }
-MERGED = re.compile(r"#(\d+)\s+(?:has\s+)?merged\b", re.I)
+MERGED = re.compile(
+    r"^[ \t]*(?:[•●][ \t]*)?(?:PR[ \t]+)?#(\d+)[ \t]+(?:has[ \t]+)?"
+    r"merged(?:[ \t]+and[ \t]+landed)?[.!]?[ \t]*$",
+    re.I | re.M,
+)
 LANDING = re.compile(
     r"(?:[•●]\s*)?(?:PR\s+)?(?:#(\d+)\s+)?merged and landed[.!]?", re.I
 )
