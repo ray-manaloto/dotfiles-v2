@@ -1135,10 +1135,17 @@ def _expected_platforms(config_dir: Path, env_name: str, tool: str) -> set[str] 
     lock's platform set cannot be inferred from the plan.
     """
     config_paths = _validated_global_config_paths(config_dir)
-    config_data = merged_config(config_paths)
     env_config = config_dir / f"config.{env_name}.toml" if env_name else None
     if env_config and env_config.is_file():
-        config_data = merged_config([*config_paths, env_config])
+        config_paths.append(env_config)
+    try:
+        config_data = merged_config(config_paths)
+    except OSError as exc:
+        raise MiseFilesystemError(
+            f"cannot inspect global mise configs ({type(exc).__name__})"
+        ) from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise RuntimeError("cannot parse global mise config") from exc
     settings = config_data.get("settings", {})
     if settings is not None and not isinstance(settings, dict):
         raise RuntimeError("settings table is malformed in global mise configs")
