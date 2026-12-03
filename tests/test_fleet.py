@@ -145,7 +145,7 @@ def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str,
         ),
         "tart list --source local --format json": (
             0,
-            json.dumps([{"Name": "cs-guest", "State": "stopped"}]),
+            json.dumps([{"Name": "owner-guest", "State": "stopped"}]),
             "",
         ),
     }
@@ -171,15 +171,32 @@ def mac_docker_table(**extra: tuple[int, str, str]) -> dict[str, tuple[int, str,
 # ------------------------------------------------------------------ registry
 
 
-def test_shipped_registry_validates_and_protects_cs_guest(registry) -> None:
-    vm = [
-        w
-        for w in registry.workloads
-        if w.kind is FleetKind.TART_VM and w.name == "cs-guest"
-    ]
-    assert vm and vm[0].lifecycle is FleetLifecycle.PROTECTED
+def protected_vm(registry, name: str = "owner-guest"):
+    """The registry plus one protected Tart VM, the way an owner VM outside dotfiles-v2 is declared."""
+    vm = registry.workloads[0].model_copy(
+        update={
+            "host": FleetHost.MAC,
+            "kind": FleetKind.TART_VM,
+            "name": name,
+            "lifecycle": FleetLifecycle.PROTECTED,
+            "source": None,
+        }
+    )
+    return registry.model_copy(update={"workloads": [*registry.workloads, vm]})
+
+
+def test_shipped_registry_validates_with_thresholds(registry) -> None:
+    # The cs-guest VM was deleted (owner, 2026-12-02), so no protected workload ships today.
+    assert not any(w.name == "cs-guest" for w in registry.workloads)
     r = registry.retention
     assert (r.disk_warn_percent, r.disk_fail_percent) == (85, 95)
+
+
+def test_protected_vm_shields_and_counts_as_present(registry) -> None:
+    reg = protected_vm(registry)
+    found = core.declared(reg, FleetHost.MAC, FleetKind.TART_VM, "owner-guest")
+    assert found is not None and found.lifecycle is FleetLifecycle.PROTECTED
+    assert core.shields(found)
 
 
 def test_registry_rejects_warn_not_below_fail(tmp_path: Path) -> None:
@@ -222,13 +239,13 @@ def test_observe_reports_undeclared_stopped_and_missing(registry, monkeypatch) -
     monkeypatch.setattr(core.shutil, "which", lambda t: f"/bin/{t}")
     target = core.Target(FleetHost.MAC, [], local=True)
     obs = core.observe(
-        registry, target, FakeRunner(mac_docker_table()), with_docker=True
+        protected_vm(registry), target, FakeRunner(mac_docker_table()), with_docker=True
     )
     by = {(o.kind, o.name): o.drift for o in obs}
     assert by[(FleetKind.CONTAINER, "dotfiles-v2")] is FleetDrift.OK
     assert by[(FleetKind.CONTAINER, "rogue")] is FleetDrift.UNDECLARED
     assert by[(FleetKind.CONTAINER, "old-probe")] is FleetDrift.STOPPED_UNDECLARED
-    assert by[(FleetKind.TART_VM, "cs-guest")] is FleetDrift.OK
+    assert by[(FleetKind.TART_VM, "owner-guest")] is FleetDrift.OK
     # Declared persistent but absent: the VM and the socket proxy.
     assert by[(FleetKind.TART_VM, "dotfiles-v2-macos")] is FleetDrift.MISSING
     assert (
@@ -405,7 +422,9 @@ def test_plan_never_prunes_vms_mise_installs_or_forces_uv(
     (tart,) = by_source(actions, ReclaimSource.TART_CACHES)
     assert tart.argv == ["tart", "prune", "--entries", "caches", "--older-than", "14"]
     (uv,) = by_source(actions, ReclaimSource.UV_CACHE)
-    assert uv.argv == ["env", "UV_LOCK_TIMEOUT=60", "uv", "cache", "prune"]
+    assert uv.argv == ["env", "UV_LOCK_TIMEOUT=300", "uv", "cache", "prune"]
+    (mc,) = by_source(actions, ReclaimSource.MISE_CACHE)
+    assert mc.argv == ["mise", "cache", "prune", "-v"]
 
 
 def test_plan_skips_missing_tools(registry, monkeypatch) -> None:
@@ -718,7 +737,7 @@ def test_docker_endpoint_and_builder_are_pinned(registry, monkeypatch) -> None:
 
 def test_detect_local_host_requires_provisioned_markers(tmp_path: Path) -> None:
     vm_sysctl = FakeRunner({"kern.hv_vmm_present": (0, "1\n", "")})
-    # A macOS guest without the provisioned vm-env.sh (e.g. cs-guest) is never the managed VM.
+    # A macOS guest without the provisioned vm-env.sh (any other guest) is never the managed VM.
     assert core.detect_local_host(vm_sysctl, "darwin", home=tmp_path) is None
     assert (
         core.detect_local_host(FakeRunner({}), "linux", home=tmp_path, root=tmp_path)
@@ -1223,3 +1242,231 @@ def test_lead_confirmed_pc_workloads_are_shielded(registry) -> None:
         ),
     ):
         assert core.shields(core.declared(registry, FleetHost.PC, kind, name)), name
+
+
+# ------------------------------------------------------------------ reclaim diagnostics (2026-12-02)
+
+
+def _planned(source: ReclaimSource, argv: list[str]):
+    from dotfiles_py.generated.host_reclaim_schema import ReclaimAction
+
+    return ReclaimAction(
+        source=source, argv=argv, items=[], status=ReclaimStatus.PLANNED
+    )
+
+
+MISE_FAIL = (
+    "INFO  pruning ~/.cache/mise/node/x\n"
+    "mise ERROR failed to remove ~/.cache/mise/node: Directory not empty (os error 66)\n"
+    "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
+)
+
+
+def test_failure_keeps_the_real_error_and_the_tail_not_the_footer() -> None:
+    runner = FakeRunner({"mise cache prune": (1, "", MISE_FAIL)})
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
+        runner,
+    )
+    assert done.status is ReclaimStatus.FAILED
+    assert "Directory not empty" in (done.note or "")
+    assert "Run with --verbose" not in (done.note or "")
+    assert done.output_tail[-1].endswith("for more information")
+    assert len(done.output_tail) == 3
+    assert len(runner.calls) == 1
+
+
+def test_tail_is_bounded() -> None:
+    noisy = "\n".join(f"line {i}" for i in range(50)) + "\nerror: boom\n"
+    runner = FakeRunner({"npm": (1, "", noisy)})
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.NPM_CACHE, ["npm", "cache", "verify"])],
+        runner,
+    )
+    assert len(runner.calls) == 1
+    assert len(done.output_tail) == reclaim.TAIL_LINES
+    assert done.note == "error: boom"
+
+
+def test_freed_bytes_per_action_and_per_report() -> None:
+    frees = iter([100, 160, 160, 150])
+    actions = reclaim.apply_actions(
+        [
+            _planned(ReclaimSource.NPM_CACHE, ["npm", "cache", "verify"]),
+            _planned(ReclaimSource.UV_CACHE, ["uv", "cache", "prune"]),
+        ],
+        FakeRunner({"npm": (0, "", ""), "uv": (0, "", "")}),
+        free=lambda: next(frees),
+    )
+    assert [a.freed_bytes for a in actions] == [60, -10]
+    target = core.Target(FleetHost.MAC, [], local=True)
+    reading = core._reading
+    r = core.load_registry().retention
+    before = reading("/x", 1000, 900, 100, r)
+    after = reading("/x", 1000, 850, 150, r)
+    rep = reclaim.report(
+        target, actions, apply=True, disk_before=before, disk_after=after
+    )
+    assert rep.freed_bytes == 50
+    dry = reclaim.report(
+        target, actions, apply=False, disk_before=before, disk_after=after
+    )
+    assert dry.freed_bytes is None
+    lines, _ = cli.render_reclaim(
+        HostReclaimResponse.model_validate(
+            {
+                "reports": [rep.model_dump(mode="json")],
+                "timestamp": "20261202T120000.000000000+0000",
+                "timestamp_unix_ns": 1,
+                "errors": [],
+                "returns": [],
+            }
+        )
+    )
+    assert any(ln.strip().startswith("freed:") for ln in lines)
+
+
+def test_unmeasurable_free_space_leaves_freed_bytes_null() -> None:
+    def broken() -> int:
+        raise RuntimeError("df failed")
+
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.NPM_CACHE, ["npm", "cache", "verify"])],
+        FakeRunner({"npm": (0, "", "")}),
+        free=broken,
+    )
+    assert done.status is ReclaimStatus.APPLIED and done.freed_bytes is None
+
+
+def test_disk_full_refusal_uses_the_registry_fail_threshold(registry) -> None:
+    gib = 1024**3
+    full = Usage(total=100 * gib, used=95 * gib, free=5 * gib)
+    msg = core.disk_full_refusal(registry, usage=lambda p: full, platform="darwin")
+    assert msg and "95% used" in msg and "5.0 GiB free" in msg and "host:reclaim" in msg
+    assert "/System/Volumes/Data" in msg
+    ok = Usage(total=100 * gib, used=94 * gib, free=6 * gib)
+    assert (
+        core.disk_full_refusal(registry, usage=lambda p: ok, platform="linux") is None
+    )
+
+
+def test_roll_start_apply_refuses_on_a_full_disk(monkeypatch, capsys) -> None:
+    from herdr_roll import cli as roll_cli
+
+    called: list[bool] = []
+    monkeypatch.setattr(roll_cli, "cmd_start", lambda **kw: called.append(True) or 0)
+    monkeypatch.setattr(core, "disk_full_refusal", lambda: "disk is 96% used")
+    assert roll_cli.main(["start", "--all", "--apply"]) == 73
+    assert not called and "96% used" in capsys.readouterr().err
+    # A dry run never checks the disk and still plans.
+    assert roll_cli.main(["start", "--all"]) == 0 and called
+
+
+def test_failure_note_reads_the_whole_output_and_never_the_footer() -> None:
+    progress = "\n".join(f"INFO pruning {i}" for i in range(30))
+    note = reclaim._failure_note(
+        "mise ERROR Permission denied (os error 13)\n", progress, 1
+    )
+    assert note.startswith("mise ERROR Permission denied")
+    footer_only = reclaim._failure_note(
+        "denied here\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n",
+        "",
+        1,
+    )
+    assert footer_only == "denied here"
+    assert reclaim._failure_note("", "", 3) == "exit 3"
+
+
+def test_uv_busy_is_classified_from_the_full_output() -> None:
+    noisy = "error: Timed out waiting for the cache lock\n" + "\n".join(
+        f"x{i}" for i in range(40)
+    )
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.UV_CACHE, ["uv", "cache", "prune"])],
+        FakeRunner({"uv": (2, "", noisy)}),
+    )
+    assert done.status is ReclaimStatus.SKIPPED
+
+
+def test_tail_keeps_stderr_ahead_of_verbose_stdout() -> None:
+    progress = "\n".join(f"INFO pruning {i}" for i in range(25))
+    tail = reclaim._tail("mise ERROR Permission denied (os error 13)\n", progress)
+    assert len(tail) == reclaim.TAIL_LINES
+    assert tail[0].startswith("mise ERROR Permission denied")
+    assert tail[-1] == "INFO pruning 24"
+
+
+def test_default_runner_keeps_output_printed_before_a_timeout() -> None:
+    rc, out, err = core.default_runner(
+        ["sh", "-c", "echo progress; echo 'real error' >&2; sleep 5"], 0.5
+    )
+    assert rc == 124 and "progress" in out
+    assert (
+        err.splitlines()[0] == "real error"
+        and "timed out after" in err.splitlines()[-1]
+    )
+
+
+def test_no_usable_capacity_reads_as_full(registry) -> None:
+    for usage in (
+        Usage(total=0, used=0, free=0),
+        Usage(total=100 * 1024**3, used=0, free=0),
+    ):
+        refusal = core.disk_full_refusal(
+            registry, usage=lambda p, u=usage: u, platform="darwin"
+        )
+        assert refusal is not None and "100% used" in refusal
+
+
+def test_output_masks_url_credentials() -> None:
+    secret = "hunter" + "2-not-real"
+    err = f"error: fetch https://bob:{secret}@example.com/x failed\n"
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.NPM_CACHE, ["npm", "cache", "verify"])],
+        FakeRunner({"npm": (1, "", err)}),
+    )
+    text = "\n".join([done.note or "", *done.output_tail])
+    assert secret not in text and "https://***@example.com/x" in text
+
+
+def test_roll_start_uv_fallback_refuses_on_a_full_disk(tmp_path: Path) -> None:
+    """Without a venv, roll:start --apply would `uv run` (which can write); gate:slot's disk rule refuses first."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "repo"
+    tasks = repo / "unix/home/.config/mise/tasks/roll"
+    assets = repo / "unix/home/.config/mise/assets"
+    (repo / "unix/home/.config/mise/lib").mkdir(parents=True)
+    (repo / "tasks/py").mkdir(parents=True)
+    tasks.mkdir(parents=True)
+    assets.mkdir(parents=True)
+    (tasks / "start").write_text(
+        (root / "unix/home/.config/mise/tasks/roll/start").read_text()
+    )
+    (repo / "tasks/py/gate_slot.py").write_text(
+        (root / "tasks/py/gate_slot.py").read_text()
+    )
+    # A 1% fail threshold makes any real disk full.
+    (assets / "fleet-registry.json").write_text(
+        '{"retention": {"disk_fail_percent": 1}}'
+    )
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    marker = tmp_path / "uv-ran"
+    (bindir / "uv").write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+    (bindir / "uv").chmod(0o755)
+    res = subprocess.run(
+        ["bash", str(tasks / "start")],
+        env={
+            "PATH": f"{bindir}:/usr/bin:/bin",
+            "usage_apply": "true",
+            "HOME": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert res.returncode == 73, res.stderr
+    assert "host:reclaim" in res.stderr and not marker.exists()

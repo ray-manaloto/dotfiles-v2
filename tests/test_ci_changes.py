@@ -532,6 +532,34 @@ def test_diff_adds_links_chunks_large_path_lists(tmp_path, monkeypatch):
     assert ci.classify(many, base="HEAD~1")["docs_only"] is False
 
 
+def test_image_cache_only_exports_on_push_to_main():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert (
+        "\n  merge_group:\n    types: [checks_requested]"
+        in workflow.split("\njobs:")[0]
+    )
+    job = workflow.split("\n  image-build:\n", 1)[1].split("\n  compose-config:", 1)[0]
+    matrix, steps = job.split("\n    steps:", 1)
+    rows = matrix.split("          - platform: ")
+    assert {
+        (row.splitlines()[0], row.split("scope: ", 1)[1].splitlines()[0])
+        for row in rows[1:]
+    } == {("linux/amd64", "image-amd64"), ("linux/arm64", "image-arm64")}
+    build = steps.split("uses: docker/build-push-action@", 1)[1].split("\n      - ", 1)[
+        0
+    ]
+    inputs = [line.strip() for line in build.splitlines()]
+    assert "cache-from: type=gha,scope=${{ matrix.scope }}" in inputs
+    assert (
+        sum(line.lstrip().startswith("cache-to:") for line in workflow.splitlines())
+        == 1
+    )
+    assert [line for line in inputs if line.startswith("cache-to:")] == [
+        "cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
+        "&& format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"
+    ]
+
+
 def test_push_runs_never_cancel_each_other():
     """A skipped docs-only push must not supersede an unverified code push."""
     wf = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
