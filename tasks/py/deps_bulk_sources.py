@@ -47,6 +47,7 @@ _RESOLVER_TRANSPORT_FAILURE = re.compile(
     r"|client\s+error\s*\(connect\)"
     r"|proxy\s+(?:error|connect\s+failed|connection\s+failed|unreachable|timed?\s*out)"
     r"|request\s+timed?\s*out"
+    r"|failed\s+to\s+download\s+distribution\s+due\s+to\s+network\s+timeout"
     r"|timed?\s*out\s+(?:while|after)\s+(?:connecting|waiting|reading)"
     r"|too\s+many\s+requests"
     r"|rate\s+limit\s+exceeded"
@@ -2377,9 +2378,20 @@ def _verify_apt_row(repo: Path, row: dict[str, Any]) -> None:
         repo, "direct", group=group if isinstance(group, str) else None
     )
     if strategy != "direct" or payload is None:
-        raise RuntimeError(
+        raise ResolverInfrastructureError(
             "signed apt verification could not complete"
             + (f": {note}" if note else f" (exit {process.returncode})")
+        )
+    errors = payload.get("errors", [])
+    if any(
+        isinstance(error, dict)
+        and isinstance(error.get("code"), str)
+        and _apt_structured_error_code(error.get("code"))
+        in {"ERR_SUBPROCESS_FAILED", "ERR_IO_FAILURE"}
+        for error in errors
+    ):
+        raise ResolverInfrastructureError(
+            "signed apt verification reported an infrastructure failure"
         )
     if process.returncode != 0:
         if _resolver_infrastructure_failure(process.returncode, process.stderr):
@@ -2389,7 +2401,6 @@ def _verify_apt_row(repo: Path, row: dict[str, Any]) -> None:
         raise RuntimeError(
             f"signed apt verification exited {process.returncode}; selected group is not current"
         )
-    errors = payload.get("errors", [])
     if errors:
         raise RuntimeError("signed apt verification reported errors")
     snapshot = payload.get("snapshot")

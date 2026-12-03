@@ -936,6 +936,19 @@ def _failure_reason(target, exc):
     )
 
 
+def _rollback_cancelled_trial(target, identity, baseline, rows, owned_before, exc):
+    """Keep cancellation primary when restoring a cancelled candidate fails."""
+    try:
+        _check_branch(target, identity)
+        owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
+        rollback(target, baseline, owned_before | owned_after)
+    except BaseException as rollback_error:
+        detail = (
+            policy.safe_reason(str(rollback_error)) or type(rollback_error).__name__
+        )
+        exc.add_note("coordinator rollback failed: " + detail)
+
+
 def _bisect_units(rows):
     """Split rows without separating uv candidates from one resolver closure."""
     units = []
@@ -1019,12 +1032,14 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
         )
     except mise_tools.MiseManagedFilesDrift:
         raise
-    except InterruptedError:
-        _check_branch(target, identity)
-        owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
-        rollback(target, baseline, owned_before | owned_after)
+    except (
+        cancellation.CancellationRequested,
+        KeyboardInterrupt,
+        InterruptedError,
+    ) as exc:
+        _rollback_cancelled_trial(target, identity, baseline, rows, owned_before, exc)
         raise
-    except KeyboardInterrupt, SystemExit:
+    except SystemExit:
         _check_branch(target, identity)
         owned_after = set().union(*(_row_owned_paths(target, row) for row in rows))
         rollback(target, baseline, owned_before | owned_after)
@@ -1102,7 +1117,15 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
             )
     except mise_tools.MiseManagedFilesDrift:
         raise
-    except BaseException:
+    except BaseException as exc:
+        if isinstance(
+            exc,
+            (cancellation.CancellationRequested, KeyboardInterrupt, InterruptedError),
+        ):
+            _rollback_cancelled_trial(
+                target, identity, before, group, owned_before, exc
+            )
+            raise
         _check_branch(target, identity)
         owned_after = set().union(*(_row_owned_paths(target, row) for row in group))
         rollback(target, before, owned_before | owned_after)
@@ -1147,14 +1170,21 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
             )
     except mise_tools.MiseManagedFilesDrift:
         raise
-    except InterruptedError:
-        _check_branch(target, identity)
-        owned_after = set().union(
-            *(_row_owned_paths(target, row) for row, _ in pending)
+    except (
+        cancellation.CancellationRequested,
+        KeyboardInterrupt,
+        InterruptedError,
+    ) as exc:
+        _rollback_cancelled_trial(
+            target,
+            identity,
+            before,
+            [row for row, _ in pending],
+            owned_before,
+            exc,
         )
-        rollback(target, before, owned_before | owned_after)
         raise
-    except KeyboardInterrupt, SystemExit:
+    except SystemExit:
         _check_branch(target, identity)
         owned_after = set().union(
             *(_row_owned_paths(target, row) for row, _ in pending)
@@ -1240,9 +1270,11 @@ def _restore_cancelled_trial(
             else:
                 save()
     except BaseException as rollback_error:
+        detail = (
+            policy.safe_reason(str(rollback_error)) or type(rollback_error).__name__
+        )
         exc.add_note(
-            "coordinator rollback or restored-tree recording failed: "
-            + str(rollback_error)
+            "coordinator rollback or restored-tree recording failed: " + detail
         )
 
 

@@ -18,6 +18,11 @@ from typing import Any
 
 import yaml
 
+_TASKS_PY = Path(__file__).resolve().parent
+if str(_TASKS_PY) not in sys.path:
+    sys.path.insert(0, str(_TASKS_PY))
+import deps_bulk_cancel as cancellation  # noqa: E402
+
 _LOCK_FILE = re.compile(r"mise(?:\.[A-Za-z0-9_-]+)?\.lock\Z")
 _SHA256 = re.compile(r"sha256:([0-9a-f]{64})\Z")
 _VERSION_DIR = re.compile(r"(?P<version>.+?)(?:~[0-9a-f]{8})?\Z")
@@ -800,10 +805,16 @@ def publish_sidecars(
                         shutil.rmtree(stage_root)
     except BaseException as publish_error:
         try:
-            discard_staged_sidecars(
-                target_config,
-                owned_directories[owned_start:],
+            with cancellation.rollback_boundary():
+                discard_staged_sidecars(
+                    target_config,
+                    owned_directories[owned_start:],
+                )
+        except cancellation.CancellationRequested as cleanup_cancellation:
+            cleanup_cancellation.add_note(
+                "sidecar staging rollback was interrupted; staged sidecars may remain"
             )
+            raise cleanup_cancellation from publish_error
         except BaseException as cleanup_error:
             publish_error.add_note(
                 "sidecar staging rollback failed "

@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -1217,6 +1218,7 @@ def test_candidate_uv_sync_failure_or_gate_slot_refusal(
     ("diagnostic", "infrastructure"),
     [
         ("No solution: failed to resolve hostname-tools==3.0", False),
+        ("Failed to download distribution due to network timeout", True),
         (
             "Caused by: HTTP status server error (503 Service Unavailable) "
             "for url (https://pypi.org/simple/tool)",
@@ -1879,3 +1881,104 @@ def test_mise_floor_refusal_precedes_worktree_and_all_bumps(tmp_path, monkeypatc
             bulk.policy.timestamp(),
             {},
         )
+
+
+def test_execute_keeps_cancellation_primary_when_trial_rollback_fails(
+    tmp_path, monkeypatch
+):
+    _git_repo(
+        tmp_path,
+        {
+            ".gitignore": ".planning/\n",
+            "pyproject.toml": "[project]\n",
+            "uv.lock": "base\n",
+        },
+    )
+    candidates = [
+        dict(
+            name=name,
+            source="uv-package",
+            old="1.0",
+            new="1.1",
+            required_group=f"closure-{name}",
+            status="selected",
+        )
+        for name in ("first", "second")
+    ]
+    monkeypatch.setattr(
+        bulk, "_immutable_source_checkout", lambda *_args: nullcontext(tmp_path)
+    )
+    monkeypatch.setattr(bulk.mise_tools, "discover", lambda _root: candidates)
+    monkeypatch.setattr(bulk.other_sources, "discover", lambda _root: [])
+    monkeypatch.setattr(bulk.pins, "discover", lambda _root: [])
+    monkeypatch.setattr(
+        bulk.policy,
+        "plan",
+        lambda _root, rows, *_args: [dict(row, reason="") for row in rows],
+    )
+    monkeypatch.setattr(
+        bulk.other_sources, "resolve_uv_closures", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(bulk.fixups, "preflight", lambda *_args: None)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+
+    def allocate(root, base, _record):
+        target = root / "trial-worktree"
+        subprocess.run(
+            [
+                "git",
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt/deps-bulk-test",
+                str(target),
+                base,
+            ],
+            cwd=root,
+            check=True,
+        )
+        return target
+
+    monkeypatch.setattr(bulk, "new_worktree", allocate)
+    trials = []
+    published = []
+
+    def apply_uv(root, rows):
+        names = tuple(row["name"] for row in rows)
+        trials.append(names)
+        if len(names) > 1:
+            raise RuntimeError("competing resolver closures")
+        (root / "uv.lock").write_text(f"candidate-{names[0]}\n", encoding="utf-8")
+        bulk.command(root, "git", "add", "--", "uv.lock")
+
+    def gate(root):
+        if (root / "uv.lock").read_text(encoding="utf-8") == "candidate-first\n":
+            (root / "gate-left-unowned.txt").write_text(
+                "preserve me\n", encoding="utf-8"
+            )
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(bulk.other_sources, "apply_group", apply_uv)
+    monkeypatch.setattr(bulk, "gates", gate)
+
+    monkeypatch.setattr(
+        bulk, "_run_shipping_gate", lambda *_args: published.append("ship")
+    )
+    args = SimpleNamespace(
+        apply=True,
+        ship=True,
+        only=[],
+        exclude=[],
+        include_majors=False,
+        include_held=False,
+    )
+
+    assert bulk.execute(tmp_path, args) == 130
+    assert trials == [("first", "second"), ("first",)]
+    assert published == []
+    summary_path = next(tmp_path.glob(".planning/deps-bulk/*/summary.json"))
+    report = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert report["run_error"].startswith("dependency update cancelled by SIGTERM")
+    assert "coordinator rollback failed" in report["run_error"]

@@ -652,6 +652,76 @@ def test_mise_lock_failure_classifies_candidate_and_infrastructure(
     assert isinstance(deps_bulk_mise._lock_failure("lock", "tool", result), expected)
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("timeout", deps_bulk_mise.MiseInfrastructureError),
+        ("signal", deps_bulk_mise.MiseInfrastructureError),
+        ("network", deps_bulk_mise.MiseInfrastructureError),
+        ("candidate", RuntimeError),
+    ],
+)
+def test_mise_config_set_failure_classifies_infrastructure_and_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    expected: type[Exception],
+) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('[tools.sample]\nversion = "1.0.0"\n', encoding="utf-8")
+
+    def fail_config_set(*_args, **_kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired("mise config set", timeout=60)
+        result = subprocess.CompletedProcess(
+            args=["mise", "config", "set"],
+            returncode=-15 if failure == "signal" else 1,
+            stdout="",
+            stderr=(
+                "network timeout while writing config"
+                if failure == "network"
+                else "version not found"
+            ),
+        )
+        return result
+
+    monkeypatch.setattr(deps_bulk_mise.cancellation, "run", fail_config_set)
+
+    with pytest.raises(expected) as caught:
+        deps_bulk_mise._set_tool_request("mise", config, "sample", "1.1.0", "1.0.0", {})
+    assert type(caught.value) is expected
+
+
+@pytest.mark.parametrize("failure", ["timeout", "signal"])
+def test_tailscale_config_set_failure_is_infrastructure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    config = tmp_path / "config.toml"
+
+    def fail_config_set(*_args, **_kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired("mise config set", timeout=60)
+        return subprocess.CompletedProcess(
+            args=["mise", "config", "set"],
+            returncode=-15,
+            stdout="",
+            stderr="",
+        )
+
+    monkeypatch.setattr(deps_bulk_mise.cancellation, "run", fail_config_set)
+
+    with pytest.raises(deps_bulk_mise.MiseInfrastructureError):
+        deps_bulk_mise._set_tailscale_urls(
+            "mise",
+            config,
+            "http:tailscale",
+            {"linux-arm64": {"url": "https://example.invalid/archive.tgz"}},
+            {},
+        )
+
+
 def test_assert_locked_version_rejects_missing_platform_artifact_metadata(
     tmp_path: Path,
 ) -> None:
@@ -791,7 +861,9 @@ def test_publish_lock_changes_rolls_back_on_sigterm(
             os.kill(os.getpid(), signal.SIGTERM)
 
     monkeypatch.setattr(deps_bulk_mise, "_atomic_write", interrupt)
-    with pytest.raises(InterruptedError, match="SIGTERM"):
+    with pytest.raises(
+        deps_bulk_mise.cancellation.CancellationRequested, match="SIGTERM"
+    ):
         deps_bulk_mise._publish_lock_changes(
             config_dir, scratch_dir, before, after, {"python": "3.14.2"}
         )
@@ -843,7 +915,9 @@ def test_publish_sigterm_survives_sidecar_discard_identity_error(
             os.kill(os.getpid(), signal.SIGTERM)
 
     monkeypatch.setattr(deps_bulk_mise, "_atomic_write", write_then_sigterm)
-    with pytest.raises(InterruptedError, match="SIGTERM") as captured:
+    with pytest.raises(
+        deps_bulk_mise.cancellation.CancellationRequested, match="SIGTERM"
+    ) as captured:
         deps_bulk_mise._publish_lock_changes(
             config_dir,
             scratch_dir,
@@ -917,23 +991,27 @@ def test_nested_sidecar_sigterm_preserves_interruption_when_discard_fails(
     (target / lock).write_bytes(before[lock])
     (scratch / config).write_bytes(after[config])
     (scratch / lock).write_bytes(after[lock])
-    original_copy = deps_bulk_sidecars._copy_directory_into_fd
+    original_verify = deps_bulk_sidecars._verify_sidecar
     interrupted = False
 
-    def corrupt_live_lock_during_copy(source_fd: int, destination_fd: int) -> None:
+    def corrupt_lock_and_sigterm_after_install(
+        config_dir: Path, ref: dict[str, str]
+    ) -> None:
         nonlocal interrupted
-        original_copy(source_fd, destination_fd)
-        if not interrupted:
+        if config_dir == target and ref["path"] == new_dir and not interrupted:
             interrupted = True
             (target / lock).write_bytes(b"[tools\nmalformed")
             os.kill(os.getpid(), signal.SIGTERM)
+        original_verify(config_dir, ref)
 
     monkeypatch.setattr(
         deps_bulk_sidecars,
-        "_copy_directory_into_fd",
-        corrupt_live_lock_during_copy,
+        "_verify_sidecar",
+        corrupt_lock_and_sigterm_after_install,
     )
-    with pytest.raises(InterruptedError, match="SIGTERM") as captured:
+    with pytest.raises(
+        deps_bulk_mise.cancellation.CancellationRequested, match="SIGTERM"
+    ) as captured:
         deps_bulk_mise._publish_lock_changes(
             target,
             scratch,
@@ -950,6 +1028,88 @@ def test_nested_sidecar_sigterm_preserves_interruption_when_discard_fails(
     assert "publication rollback was incomplete" in notes
     assert (target / config).read_bytes() == before[config]
     assert (target / lock).read_bytes() == b"[tools\nmalformed"
+    assert (target / old_dir / "uv.lock").is_file()
+    assert (target / new_dir / "uv.lock").is_file()
+    assert signal.getsignal(signal.SIGTERM) != signal.SIG_IGN
+
+
+def test_sidecar_cleanup_sigterm_overrides_candidate_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps_bulk_sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", deps_bulk_sidecars)
+
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    target.mkdir()
+    scratch.mkdir()
+    old_dir = "locks/pypi-ruff/1.0.0"
+    new_dir = "locks/pypi-ruff/1.1.0"
+    old_digest = _write_pypi_sidecar(target, old_dir, "version = 1\n")
+    new_digest = _write_pypi_sidecar(scratch, new_dir, "version = 2\n")
+    config = Path("config.toml")
+    lock = Path("mise.lock")
+    before = {
+        config: b'[tools]\n"pypi:ruff" = "1.0.0"\n',
+        lock: (
+            'lockfile_version = 5\n[[tools."pypi:ruff"]]\nversion = "1.0.0"\n'
+            'backend = "pypi:ruff"\nspecifiers = ["1.0.0"]\n'
+            f'uv = {{ path = "{old_dir}", digest = "{old_digest}" }}\n'
+        ).encode(),
+    }
+    after = {
+        config: b'[tools]\n"pypi:ruff" = "1.1.0"\n',
+        lock: (
+            'lockfile_version = 5\n[[tools."pypi:ruff"]]\nversion = "1.1.0"\n'
+            'backend = "pypi:ruff"\nspecifiers = ["1.1.0"]\n'
+            f'uv = {{ path = "{new_dir}", digest = "{new_digest}" }}\n'
+        ).encode(),
+    }
+    for relative, content in before.items():
+        (target / relative).write_bytes(content)
+    for relative, content in after.items():
+        (scratch / relative).write_bytes(content)
+
+    original_verify = deps_bulk_sidecars._verify_sidecar
+
+    def fail_after_install(config_dir: Path, ref: dict[str, str]) -> None:
+        if config_dir == target and ref["path"] == new_dir:
+            raise ValueError("injected installed graph verification failure")
+        original_verify(config_dir, ref)
+
+    original_discard = deps_bulk_sidecars.discard_staged_sidecars
+    signalled = False
+
+    def sigterm_during_discard(
+        config_dir: Path, owned: list[tuple[str, int, int]]
+    ) -> None:
+        nonlocal signalled
+        if not signalled:
+            signalled = True
+            os.kill(os.getpid(), signal.SIGTERM)
+        original_discard(config_dir, owned)
+
+    monkeypatch.setattr(deps_bulk_sidecars, "_verify_sidecar", fail_after_install)
+    monkeypatch.setattr(
+        deps_bulk_sidecars, "discard_staged_sidecars", sigterm_during_discard
+    )
+    with pytest.raises(deps_bulk_mise.cancellation.CancellationRequested) as captured:
+        deps_bulk_mise._publish_lock_changes(
+            target,
+            scratch,
+            before,
+            after,
+            {"pypi:ruff": "1.1.0"},
+            selected_requests={"pypi:ruff": "1.1.0"},
+            planned_scopes={""},
+        )
+
+    assert signalled
+    assert isinstance(captured.value.__cause__, ValueError)
+    assert "injected installed graph verification failure" in str(
+        captured.value.__cause__
+    )
+    assert {path: (target / path).read_bytes() for path in before} == before
     assert (target / old_dir / "uv.lock").is_file()
     assert not (target / new_dir).exists()
     assert signal.getsignal(signal.SIGTERM) != signal.SIG_IGN

@@ -6,11 +6,9 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import tomllib
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -59,24 +57,6 @@ def _lock_failure(
     ):
         return MiseInfrastructureError(detail)
     return RuntimeError(detail)
-
-
-@contextmanager
-def _sigterm_as_exception():
-    """Let publication unwind and restore its recorded files on SIGTERM."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-    previous = signal.getsignal(signal.SIGTERM)
-
-    def terminate(signum: int, frame: Any) -> None:
-        raise InterruptedError("mise lock publication interrupted by SIGTERM")
-
-    signal.signal(signal.SIGTERM, terminate)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGTERM, previous)
 
 
 _CHILD_ENV_ALLOWLIST = {
@@ -650,13 +630,11 @@ def _set_tool_request(
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(
+        raise MiseInfrastructureError(
             f"mise config set failed for {tool} ({type(exc).__name__})"
         ) from exc
     if result.returncode != 0:
-        raise RuntimeError(
-            f"mise config set failed for {tool} (exit {result.returncode})"
-        )
+        raise _lock_failure("config set", tool, result)
     if _requested_version(config_path, tool) != version:
         raise RuntimeError(f"mise config set did not update {tool} to {version}")
 
@@ -751,9 +729,7 @@ def _set_tailscale_urls(
                     f"mise config set failed for http:tailscale ({type(exc).__name__})"
                 ) from exc
             if result.returncode:
-                raise RuntimeError(
-                    f"mise config set failed for http:tailscale {field} (exit {result.returncode})"
-                )
+                raise _lock_failure("config set", "http:tailscale", result)
     document = tomllib.loads(config_path.read_text(encoding="utf-8"))
     tools = document.get("tools", {})
     spec = tools.get(tool) if isinstance(tools, dict) else None
@@ -1417,7 +1393,7 @@ def _publish_lock_changes(
             spec.loader.exec_module(deps_bulk_sidecars)
         sidecar_publisher = deps_bulk_sidecars
     try:
-        with _sigterm_as_exception():
+        with cancellation.cancellation_boundary():
             # Keep one SIGTERM handler and rollback owner across the entire
             # sidecar-plus-lock publication window.
             if sidecar_publisher is not None:
@@ -1448,36 +1424,57 @@ def _publish_lock_changes(
                     )
                 _atomic_write(destination, content)
     except BaseException as publish_error:
-        restore_errors: list[OSError | ValueError] = []
-        with cancellation.rollback_boundary():
-            for relative in reversed(list(changed)):
-                destination = config_dir / relative
-                try:
+        restore_errors: list[BaseException] = []
+        try:
+            with cancellation.rollback_boundary():
+                for relative in reversed(list(changed)):
+                    destination = config_dir / relative
                     try:
-                        current = destination.read_bytes()
-                    except FileNotFoundError:
-                        current = None
-                    original = before.get(relative)
-                    if current == original:
-                        continue
-                    if current != changed[relative]:
-                        restore_errors.append(
-                            OSError(f"{relative} changed since lock publication")
+                        try:
+                            current = destination.read_bytes()
+                        except FileNotFoundError:
+                            current = None
+                        original = before.get(relative)
+                        if current == original:
+                            continue
+                        if current != changed[relative]:
+                            restore_errors.append(
+                                OSError(f"{relative} changed since lock publication")
+                            )
+                            continue
+                        if relative in before:
+                            _atomic_write(destination, before[relative])
+                        else:
+                            destination.unlink(missing_ok=True)
+                    except cancellation.CancellationRequested:
+                        raise
+                    except BaseException as restore_error:
+                        restore_errors.append(restore_error)
+                if sidecar_publisher is not None:
+                    try:
+                        sidecar_publisher.discard_staged_sidecars(
+                            config_dir, owned_sidecars
                         )
-                        continue
-                    if relative in before:
-                        _atomic_write(destination, before[relative])
-                    else:
-                        destination.unlink(missing_ok=True)
-                except OSError as restore_error:
-                    restore_errors.append(restore_error)
-            if sidecar_publisher is not None:
-                try:
-                    sidecar_publisher.discard_staged_sidecars(
-                        config_dir, owned_sidecars
-                    )
-                except (OSError, ValueError) as cleanup_error:
-                    restore_errors.append(cleanup_error)
+                    except cancellation.CancellationRequested:
+                        raise
+                    except BaseException as cleanup_error:
+                        restore_errors.append(cleanup_error)
+        except cancellation.CancellationRequested as rollback_cancel:
+            if restore_errors:
+                rollback_cancel.add_note(
+                    "publication rollback cleanup failed: "
+                    + "; ".join(str(error) for error in restore_errors)
+                )
+            if isinstance(publish_error, cancellation.CancellationRequested):
+                publish_error.add_note(
+                    "additional cancellation arrived during publication rollback"
+                )
+                raise publish_error from None
+            rollback_cancel.add_note(
+                "publication rollback was interrupted after "
+                f"{type(publish_error).__name__}"
+            )
+            raise rollback_cancel from publish_error
         if restore_errors:
             publish_error.add_note(
                 "publication rollback was incomplete: "

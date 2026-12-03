@@ -669,6 +669,53 @@ def test_apt_apply_verification_rejects_nonzero_exit_and_unplanned_pin(
         deps_bulk_sources._verify_apt_row(Path("/repo"), row)
 
 
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "payload", "strategy"),
+    [
+        (127, "mise executable missing", None, "direct"),
+        (1, "TLS connection timed out", None, "direct"),
+        (
+            1,
+            "",
+            {"items": [], "errors": [{"code": "ERR_INDEX_FAILED"}]},
+            "direct",
+        ),
+    ],
+)
+def test_apt_apply_aborts_on_signed_resolver_infrastructure_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    returncode: int,
+    stderr: str,
+    payload: dict[str, Any] | None,
+    strategy: str,
+) -> None:
+    monkeypatch.setattr(
+        deps_bulk_sources, "_run_update", lambda *_args, **_kwargs: None
+    )
+    process = subprocess.CompletedProcess(["mise"], returncode, "", stderr)
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_run_apt_check",
+        lambda *_args, **_kwargs: (process, payload, strategy, None),
+    )
+
+    with pytest.raises(deps_bulk_sources.ResolverInfrastructureError):
+        deps_bulk_sources.apply(
+            tmp_path,
+            {
+                "source": "apt-pin",
+                "name": "apt:libfoo",
+                "status": "drifted",
+                "source_status": "drifted",
+                "group": "llvm",
+                "package": "libfoo",
+                "location": "config.llvm.toml",
+                "new": "amd64=2",
+            },
+        )
+
+
 def test_uv_lock_discovery_uses_isolated_scratch_and_lists_transitive_changes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2280,6 +2327,41 @@ def test_uv_apply_group_realizes_selected_direct_and_transitive_updates_together
         "--upgrade-package",
         "transitive-pkg",
     ]
+
+
+def test_uv_apply_aborts_on_network_download_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_uv_project(
+        tmp_path,
+        direct="direct-pkg==1.0",
+        lock_packages=('[[package]]\nname = "transitive-pkg"\nversion = "2.0"\n'),
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_uv = bin_dir / "uv"
+    fake_uv.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "print('Failed to download distribution due to network timeout', file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+
+    with pytest.raises(deps_bulk_sources.ResolverInfrastructureError):
+        deps_bulk_sources.apply(
+            tmp_path,
+            {
+                "source": "uv-lock",
+                "name": "transitive-pkg",
+                "old": "2.0",
+                "new": "2.1",
+                "status": "selected",
+                "source_status": "outdated",
+            },
+        )
 
 
 def test_uv_apply_group_rejects_unselected_full_lock_record_changes(
