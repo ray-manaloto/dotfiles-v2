@@ -1,0 +1,52 @@
+{
+  "github": {
+    "owner": "ray-manaloto",
+    "api": "https://api.github.com"
+  },
+  "image": "local/gha-runner:latest",
+  "defaults": {
+    "cpus": 8,
+    "memory": "6g",
+    "pids_limit": 8192,
+    "shm_size": "2g",
+    "labels": ["self-hosted", "linux", "x64", "pc-x86", "zen3", "container"],
+    "max_job_minutes": 180,
+    "scope": "org",
+    "app": "main",
+    "sccache_size": "20G",
+    "cache_max_age_days": 7
+  },
+  "slots": {
+    "glaze": {
+      "repo": "glaze",
+      "cpus": 10,
+      "jobs": 8,
+      "memory": "12g",
+      "labels_extra": ["glaze"]
+    },
+    "cpp-utilities": {
+      "repo": "cpp-utilities",
+      "labels_extra": ["cpp-utilities"]
+    },
+    "hft-challenges-prototype": {
+      "repo": "hft-challenges-prototype",
+      "cpus": 8,
+      "memory": "6g",
+      "labels_extra": ["hft-challenges-prototype"]
+    },
+    "knowledge-base-v2": {
+      "repo": "knowledge-base-v2",
+      "labels_extra": ["knowledge-base-v2"],
+      "scope": "org",
+      "cpus": 8,
+      "memory": "8g"
+    }
+  },
+  "apps": {
+    "main": {
+      "app_id": "5698513",
+      "installation_id": "180565088",
+      "private_key_path": "/etc/gha-runner/app.pem"
+    }
+  }
+}
