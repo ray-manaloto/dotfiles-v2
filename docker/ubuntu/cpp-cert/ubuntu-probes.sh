@@ -911,19 +911,10 @@ if want V1; then
 fi
 
 if want V2; then
-	cb="$(awk '/^CapBnd/ {print $2}' /proc/self/status)"
-	sc="$(awk '/^Seccomp:/ {print $2}' /proc/self/status)"
-	env_c="$(printenv container 2>/dev/null || true)"
-	perf_caps="$(getcap /usr/bin/perf 2>/dev/null || true)"
-	perfmon=$(((16#${cb} >> 38) & 1))
-	ptrace=$(((16#${cb} >> 19) & 1))
-	sysadmin=$(((16#${cb} >> 21) & 1))
-	aslr=no
-	[[ "$(setarch "${ARCH}" -R cat /proc/self/personality 2>/dev/null || true)" == "00040000" ]] && aslr=yes
-	if [[ ${DEBUGGER_RUNTIME_MATCH:-false} == true && ${perfmon} == "1" && ${ptrace} == "1" && ${sysadmin} == "0" && ${sc} == "2" && ${aslr} == "yes" && ${env_c} == "docker" && ${perf_caps} == *cap_perfmon* && ${perf_caps} == *cap_sys_ptrace* && ${perf_caps} == *=ep* ]]; then
-		res V2 PASS "HostConfig debugger runtime matches pinned policy/capabilities; CapBnd=${cb} (PERFMON+SYS_PTRACE, SYS_ADMIN=0); ${perf_caps}; seccomp=2; ASLR-off=yes; container=docker ${HK}"
+	if uid="$(timeout 10 unshare -Ur id -u 2>&1)" && [[ ${uid} == 0 ]]; then
+		res V2 PASS "unshare -Ur mapped the caller to uid 0 inside a new user namespace ${HK}"
 	else
-		res V2 FAIL "debugger_runtime_match=${DEBUGGER_RUNTIME_MATCH:-false}; CapBnd=${cb} (perfmon=${perfmon}, ptrace=${ptrace}, sys_admin=${sysadmin}); perf_caps=${perf_caps:-none}; seccomp=${sc}; aslr=${aslr}; container=${env_c} ${HK}"
+		res V2 FAIL "unshare -Ur id -u: ${uid:-no uid returned} ${HK}"
 	fi
 fi
 

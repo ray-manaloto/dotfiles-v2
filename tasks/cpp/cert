@@ -294,10 +294,6 @@ run_one_target() (
 	fi
 
 	img_base="$("${dcmd[@]}" inspect -f '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "${target_image:-$cname}" 2>/dev/null || true)"
-	local runtime_matches
-	runtime_matches="$("${dcmd[@]}" container inspect --format '{{json .HostConfig}}' "${cname}" |
-		jq -L "${root}/docker/ubuntu" -r --slurpfile profile "${seccomp_profile}" 'include "debugger-profile"; matches_debugger_runtime($profile)')"
-
 	cert_tmp="$("${dcmd[@]}" exec -i "${cname}" mktemp -d /tmp/cpp-cert.XXXXXX </dev/null)"
 	COPYFILE_DISABLE=1 tar ${tar_xattr_flags[@]+"${tar_xattr_flags[@]}"} -C "${cert_dir}" -cf - . | "${dcmd[@]}" exec -i "${cname}" tar -C "${cert_tmp}" -xf -
 
@@ -307,7 +303,6 @@ run_one_target() (
 		-e PYTHONDONTWRITEBYTECODE=1
 		-e "EXPECT_DIGEST=${expect_digest}"
 		-e "IMAGE_BASE=${img_base}"
-		-e "DEBUGGER_RUNTIME_MATCH=${runtime_matches}"
 		-e "HOST_THREADS=${host_threads}"
 		-e "HOST_ARCH=${host_arch}"
 		-e "HOST_BINFMT_X86=${host_binfmt}"

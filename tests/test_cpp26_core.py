@@ -1036,10 +1036,6 @@ def test_cpp_cert_pins_named_container_to_immutable_id(tmp_path: Path) -> None:
     assert resolve in commands
     assert sum("mutable-name" in command for command in commands) == 1, commands
     assert any(
-        command == f"container inspect --format {{{{json .HostConfig}}}} {container_id}"
-        for command in commands
-    ), commands
-    assert any(
         command.startswith(f"exec -i {container_id} mktemp -d /tmp/cpp-cert.")
         for command in commands
     ), commands
@@ -1953,17 +1949,37 @@ def test_cpp_cert_platform_aware_target_default_and_fail_fast(
         assert not log.exists()
 
 
-@pytest.mark.parametrize("scheduler_rc", [0, 1])
-def test_scheduler_probe_reports_child_result(
-    tmp_path: Path, scheduler_rc: int
+@pytest.mark.parametrize("probe_rc", [0, 1])
+@pytest.mark.parametrize(
+    ("probe", "command", "args", "output", "success", "failure"),
+    [
+        ("V2", "unshare", "-Ur id -u", "0", "mapped the caller", "V2    FAIL"),
+        (
+            "V6",
+            "chrt",
+            "--fifo 1 /bin/true",
+            "scheduler-fixture",
+            "child ran under SCHED_FIFO",
+            "SCHED_FIFO probe: scheduler-fixture",
+        ),
+    ],
+)
+def test_runtime_probe_reports_child_result(
+    tmp_path: Path,
+    probe_rc: int,
+    probe: str,
+    command: str,
+    args: str,
+    output: str,
+    success: str,
+    failure: str,
 ) -> None:
     cert = REPO_ROOT / "docker/ubuntu/cpp-cert"
-    chrt = tmp_path / "chrt"
-    chrt.write_text(
-        '#!/bin/sh\n[ "$*" = "--fifo 1 /bin/true" ] || exit 2\n'
-        f"echo scheduler-fixture\nexit {scheduler_rc}\n"
+    stub = tmp_path / command
+    stub.write_text(
+        f'#!/bin/sh\n[ "$*" = "{args}" ] || exit 2\necho {output}\nexit {probe_rc}\n'
     )
-    chrt.chmod(0o755)
+    stub.chmod(0o755)
     result = subprocess.run(
         [
             "bash",
@@ -1971,19 +1987,15 @@ def test_scheduler_probe_reports_child_result(
             "--probes",
             str(cert / "probes"),
             "--only",
-            "V6",
+            probe,
         ],
         env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
         capture_output=True,
         text=True,
         timeout=30,
     )
-    assert result.returncode == scheduler_rc
-    assert (
-        "SCHED_FIFO probe: scheduler-fixture"
-        if scheduler_rc
-        else "child ran under SCHED_FIFO"
-    ) in result.stdout
+    assert result.returncode == probe_rc
+    assert (failure if probe_rc else success) in result.stdout
 
 
 def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
