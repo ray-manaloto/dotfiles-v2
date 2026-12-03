@@ -487,6 +487,31 @@ def test_gh_wrapper_rejects_empty_mounted_token(tmp_path: Path, content: str) ->
     assert not out.exists()
 
 
+@pytest.mark.parametrize("override", [False, True])
+def test_vm_missing_mount_requires_explicit_override(
+    tmp_path: Path, override: bool
+) -> None:
+    env, out = _wrapper_env(tmp_path, None)
+    wrapper = tmp_path / "wrap/gh"
+    wrapper.write_text(
+        wrapper.read_text()
+        .replace("/run/agent-secrets", str(tmp_path / "missing-run"))
+        .replace("/Volumes/My Shared Files/agent-secrets", str(tmp_path / "missing-vm"))
+    )
+    env.update(MISE_ENV="vm", GH_TOKEN="explicit" + "-fixture")
+    if override:
+        env["DOTFILES_GH_TOKEN_OVERRIDE"] = "1"
+    res = subprocess.run(["gh", "--version"], env=env, capture_output=True, check=False)
+    if override:
+        assert res.returncode == 0
+        assert _seen(out)["token"] == env["GH_TOKEN"]
+        assert _seen(out)["github"] == "<unset>"
+    else:
+        assert res.returncode == 1
+        assert b"missing VM lease mount" in res.stderr
+        assert not out.exists()
+
+
 def test_gh_wrapper_fails_cleanly_when_no_real_gh(tmp_path: Path) -> None:
     wrapper_dir = tmp_path / "wrap"
     wrapper_dir.mkdir()

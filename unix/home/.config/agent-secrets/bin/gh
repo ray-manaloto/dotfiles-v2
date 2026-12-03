@@ -22,6 +22,10 @@ else
 		fi
 		break
 	done
+	if [ "${MISE_ENV:-}" = vm ] && [ -z "${_as_tok}" ]; then
+		echo "gh: guest GitHub lease unavailable (missing VM lease mount)" >&2
+		exit 1
+	fi
 fi
 # Only the managed executable receives the rotating token.
 if _as_real="$(mise -C "${HOME}" which --tool github-cli gh 2>/dev/null)" && [ -x "${_as_real}" ]; then
