@@ -752,6 +752,7 @@ def test_host_mise_parity_reports_shared_reader_value_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_live_host_skipped", lambda: False)
     mise_dir = tmp_path / "unix/home/.config/mise"
     mise_dir.mkdir(parents=True)
     (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
@@ -779,6 +780,7 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_live_host_skipped", lambda: False)
     mise_dir = tmp_path / "unix/home/.config/mise"
     fragment = mise_dir / "conf.d/runtime/mise.toml"
     fragment.parent.mkdir(parents=True)
