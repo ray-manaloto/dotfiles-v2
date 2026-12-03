@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run a command (normally `mise install --locked` or `mise bootstrap`) and
-# re-run it only when it failed with a download-integrity signature:
+# retry a retired Tailscale RC archive (HTTP 404/410) from stable, or retry these packslip failures:
 #   - `sha256 is <hex>, the packslip says <hex>` or `document says <hex>` (packslip backend)
 #   - `bundle is not valid JSON` in a packslip verification error
 #

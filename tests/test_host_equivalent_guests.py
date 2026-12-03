@@ -327,7 +327,11 @@ esac
 
 
 def test_r8_failure_reports_the_seccomp_mode(tmp_path: Path) -> None:
-    tools = {"rr": "#!/bin/sh\necho 'tracer communication failed' >&2\nexit 1\n"}
+    tools = {
+        "rr": "#!/bin/sh\necho 'tracer communication failed' >&2\nexit 1\n",
+        # R8 runs on x86_64 only; present this host as one.
+        "uname": '#!/bin/sh\n[ "$1" = -m ] && { echo x86_64; exit 0; }\nexec /usr/bin/uname "$@"\n',
+    }
     checks = _probe(tmp_path, "R8", tools)
     assert checks[0]["status"] == "FAIL"
     assert "Seccomp:" in checks[0]["evidence"]

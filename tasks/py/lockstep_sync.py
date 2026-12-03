@@ -360,7 +360,7 @@ def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
             flag, rest = parts
             if flag.startswith("--from="):
                 stage = flag.removeprefix("--from=")
-            elif not flag.startswith("--chown="):
+            elif not flag.startswith(("--chown=", "--chmod=")):
                 return None
         if stage and stage in stages:
             continue

@@ -125,7 +125,7 @@ REVIEWER_CLAUDE_PLUGINS = (
 )
 MISE = "/usr/local/bin/mise"
 # pc:sync applies only dotfiles, tools and task; declared files, services and firewall need this task.
-APPLY_HINT = "preview with `mise run pc:apply-system`, apply with `mise run pc:apply-system --apply`"
+APPLY_HINT = "preview with `mise run pc:apply-system`, apply with `mise run pc:apply-system --apply` (protected changes require idle slots and --allow-runner-change)"
 UPDATE = re.compile(r"\S+ \S+ -> \S+(?: \[(?:-?\d+[dhm]){1,2}\])?")
 
 
