@@ -226,14 +226,11 @@ ensure_tailscale_container() {
 
 run_phase2_bootstrap() {
 	local -a dcmd=("$@")
+	local rollback
+	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${guest_id:?}" /bin/bash -euo pipefail -c '
-		if [ -e /home/dev/.config/mise ] && [ ! -L /home/dev/.config/mise ]; then
-			backup="$(mktemp -d /build/mise-before-bootstrap.XXXXXXXX)"
-			mv /home/dev/.config/mise "$backup/mise"
-			printf "Previous mise configuration saved in %s/mise\n" "$backup" >&2
-		fi
-		MISE_LOCKED=1 mise -E container,linux bootstrap \
+		MISE_LOCKED=1 /bin/bash -c "$2" bash mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \
@@ -244,7 +241,7 @@ run_phase2_bootstrap() {
 		# container never prompts (container:sync does the same).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		MISE_YES=1 mise -C /workspace deps uv
-	' bash "${repo_url}"
+	' bash "${repo_url}" "${rollback}"
 }
 
 # Project guests: clone the project into /project inside the guest, over https with the guest's own
@@ -302,6 +299,7 @@ source "${root}/tasks/lib/pc-docker.sh"
 # shellcheck source=tasks/lib/project-lock.sh
 source "${root}/tasks/lib/project-lock.sh"
 stopped_guest_id=""
+reused_guest_id=""
 candidate_id=""
 previous_id=""
 workspace_before=""
@@ -368,6 +366,12 @@ restart_stopped_guest() {
 
 finish_project() {
 	local rc=$? recovered=true
+	if [[ -n ${reused_guest_id} ]]; then
+		"${pc_docker[@]}" stop "${reused_guest_id}" >/dev/null || {
+			echo "could not stop reused guest ${reused_guest_id}; workspace rollback skipped" >&2
+			recovered=false
+		}
+	fi
 	if [[ -n ${candidate_id} ]]; then
 		# Retain the failed candidate for recovery, including its writable layer.
 		if "${pc_docker[@]}" stop "${candidate_id}" >/dev/null; then
@@ -542,6 +546,7 @@ start_existing_container() {
 		return 1
 	}
 	require_unchanged_container "${expected}" "$@" || return 1
+	if [[ -n ${project_repo:-} ]]; then reused_guest_id="${expected_id}"; fi
 	"$@" start "${expected_id}" >/dev/null
 }
 
@@ -791,8 +796,6 @@ up_pc() {
 			sync_project_workspace apply "${want_image}" "${pc_docker[@]}" || return 1
 		fi
 		start_existing_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
-		workspace_before=""
-		stopped_guest_id=""
 	fi
 
 	if [[ -n ${project_repo} ]]; then
@@ -809,6 +812,7 @@ up_pc() {
 		"${pc_docker[@]}" rename "${guest_id}" "${name}" || return 1
 	fi
 	workspace_before=""
+	reused_guest_id=""
 	candidate_id=""
 	previous_id=""
 	stopped_guest_id=""

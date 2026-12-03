@@ -198,6 +198,7 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
             **os.environ,
             "PATH": f"{tools}:{os.environ['PATH']}",
             "CALLS": str(calls),
+            "root": str(CONTAINER_UP.parents[2]),
             "HOME": str(tmp_path),
         },
         text=True,

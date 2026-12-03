@@ -693,6 +693,79 @@ def test_every_root_exec_in_container_up_uses_a_system_path() -> None:
         assert "-u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin " in line, (name, line)
 
 
+@pytest.mark.parametrize("was_running", [False, True])
+@pytest.mark.parametrize("outcome", ["success", "setup_failure", "stop_failure"])
+def test_project_reuse_keeps_rollback_through_setup(
+    tmp_path: Path, was_running: bool, outcome: str
+) -> None:
+    functions = (
+        "up_pc",
+        "start_existing_container",
+        "finish_project",
+        "restart_stopped_guest",
+    )
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            *map(_function_source, functions),
+            """
+            name=proj-fixture host=pc project_repo=fixture/project slug_repo=$project_repo
+            root=$PWD inventory_state_dir=$PWD profile_tmp_dir=$(mktemp -d)
+            previous_id= candidate_id= stopped_guest_id= reused_guest_id= workspace_before=
+            pc_docker=(docker_stub) build_args=(docker buildx build) project_mount_options=fixture
+            ssh() { echo /fixture; }
+            snapshot_container() { echo "guest-id|false|$WAS_RUNNING"; }
+            take_project_lock() { :; }
+            release_project_lock() { :; }
+            require_project_owner() { :; }
+            ensure_project_volumes() { :; }
+            require_unchanged_container() { :; }
+            needs_recreate() { return 1; }
+            read_build_image_id() { echo image; }
+            cleanup_build_metadata() { :; }
+            remember_workspace() { workspace_before=original; }
+            sync_project_workspace() { echo updated >workspace; }
+            restore_workspace() {
+                [[ $(cat state) == false ]] || return 1
+                echo "$workspace_before" >workspace
+                echo restore >>calls
+            }
+            ensure_tailscale_container() { :; }
+            run_phase2_bootstrap() { :; }
+            ensure_project_checkout() { [[ $OUTCOME == success ]]; }
+            docker_stub() {
+                case "$1" in
+                    start) echo start >>calls; echo true >state ;;
+                    stop)
+                        echo stop >>calls
+                        if [[ $OUTCOME == stop_failure && -f workspace ]]; then return 1; fi
+                        echo false >state ;;
+                    inspect) cat state ;;
+                esac
+            }
+            echo "$WAS_RUNNING" >state
+            up_pc
+            """,
+        ]
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "OUTCOME": outcome, "WAS_RUNNING": str(was_running).lower()},
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) == (outcome == "success"), result.stderr
+    calls = (["stop"] if was_running else []) + ["start"]
+    if outcome != "success":
+        calls.append("stop")
+    if outcome == "setup_failure":
+        calls += ["restore", "start"] if was_running else ["restore"]
+    assert (tmp_path / "calls").read_text().splitlines() == calls
+    expected = "original" if outcome == "setup_failure" else "updated"
+    assert (tmp_path / "workspace").read_text().strip() == expected
+
+
 @pytest.mark.parametrize("start_ok", [True, False])
 def test_a_failed_project_recreate_restarts_the_stopped_old_guest(
     tmp_path: Path, start_ok: bool
