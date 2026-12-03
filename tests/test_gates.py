@@ -1356,8 +1356,11 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
     assets = mise_dir / "assets/codex"
     profile_file = assets / "profiles/egm-deep.config.toml"
     profile = tomllib.loads(profile_file.read_text())
-    shutil.copy(profile_file, tmp_path)
-    shutil.copytree(assets / "egm-deep", tmp_path / "egm-deep")
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    shutil.copy(profile_file, home)
+    shutil.copytree(assets / "egm-deep", home / "egm-deep")
+    (tmp_path / "managed").symlink_to(mise_dir, target_is_directory=True)
     stub = tmp_path / "codex"
     stub.write_text(
         "#!/usr/bin/env python3\n"
@@ -1372,11 +1375,12 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
     )
     stub.chmod(0o755)
     run = subprocess.run(
-        [mise_dir / "tasks/codex/egm-deep"],
+        ["managed/tasks/codex/egm-deep"],
         env={
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "CODEX_HOME": ".",
+            "CODEX_HOME": home.name,
+            "CDPATH": str(tmp_path),
             "usage_prompt": "review",
             "usage_batch": str(batch).lower(),
         },

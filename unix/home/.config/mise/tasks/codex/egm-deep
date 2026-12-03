@@ -4,6 +4,7 @@
 #USAGE arg "[prompt]" help="Review request; include the artifact path and ask for all eight deep roles"
 #USAGE flag "--batch" help="Run codex exec instead of the interactive reviewer"
 set -euo pipefail
+unset CDPATH
 
 assets="$(cd "$(dirname "$0")/../../assets/codex" && pwd -P)"
 codex_dir="$(cd "${CODEX_HOME:-${HOME}/.codex}" && pwd -P)"
