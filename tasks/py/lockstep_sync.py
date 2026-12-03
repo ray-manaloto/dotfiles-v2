@@ -405,7 +405,15 @@ def image_matches(root: Path, target: str, sha: str, image_id: str | None) -> bo
         return False
     inventory = state_dir().parent / "inventory"
     meta = read_json(inventory / f"buildx-{target.removeprefix('ctr-')}.metadata.json")
-    if not meta or meta.get("containerimage.digest") != image_id:
+    if not meta:
+        return False
+    manifest = meta.get("containerimage.digest")
+    if not isinstance(manifest, str) or not re.fullmatch(
+        r"sha256:[a-f0-9]{64}", manifest
+    ):
+        return False
+    # The containerd image store reports a manifest/index ID; classic Docker reports the config ID.
+    if image_id != manifest and image_id != meta.get("containerimage.config.digest"):
         return False
     try:
         invocation = meta["buildx.build.provenance"]["invocation"]
@@ -468,6 +476,7 @@ def cmd_target(args: argparse.Namespace) -> int:
     started = time.time_ns()
     steps: list[dict] = []
     up_ran = False
+    cleanup_rc = 0
     rc = 0
 
     with log_path.open("w", encoding="utf-8") as log:
@@ -489,12 +498,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             else None
         )
 
-        def up() -> int:
-            nonlocal up_ran
-            up_ran = True
-            code = step("up", plan["up"])
-            if code or args.name != "ctr-mac":
-                return code
+        def clean_mac_build() -> int:
             code = step(
                 "prune build cache",
                 [*engine, "buildx", "prune", "--force", "--max-used-space", "20gb"],
@@ -517,12 +521,24 @@ def cmd_target(args: argparse.Namespace) -> int:
                 ]
             )
             if dangling is None:
+                log.write("sync:all: cannot list dangling images after Mac build\n")
+                steps.append(
+                    {"name": "inspect superseded image", "rc": 1, "seconds": 0}
+                )
                 return 1
             if previous in dangling.splitlines():
                 return step(
                     "remove superseded image", [*engine, "image", "rm", previous]
                 )
             return 0
+
+        def up() -> int:
+            nonlocal up_ran, cleanup_rc
+            up_ran = True
+            code = step("up", plan["up"])
+            if not code and args.name == "ctr-mac":
+                cleanup_rc = clean_mac_build()
+            return code
 
         if engine and image_matches(
             root, args.name, args.sha or f"origin/{args.ref}", previous
@@ -544,6 +560,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 break
         if rc == 0:
             rc = step(*plan["doctor"])
+        rc = rc or cleanup_rc
 
     result = {
         "status": "ok" if rc == 0 else "failed",

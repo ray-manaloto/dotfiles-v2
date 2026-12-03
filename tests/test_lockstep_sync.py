@@ -106,7 +106,7 @@ class Env:
             + "1" * 64
             + '|false" ;; *"image inspect"*) echo "sha256:'
             + "1" * 64
-            + '" ;; esac',
+            + '" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
             "ssh": 'echo "hostname pc"',
             "curl": "exit 1",
         }.items():
@@ -277,6 +277,29 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
         labels = [step["name"] for step in result["steps"]]
         assert "container:sync" in labels
         assert any("build skipped" in label for label in labels) is (not rebuild)
+
+
+def test_classic_image_store_matches_build_config_digest(lk: Env) -> None:
+    lk.record_build()
+    path = lk.state / "dotfiles-v2/inventory/buildx-mac.metadata.json"
+    meta = json.loads(path.read_text())
+    meta["containerimage.config.digest"] = meta["containerimage.digest"]
+    meta["containerimage.digest"] = "sha256:" + "2" * 64
+    path.write_text(json.dumps(meta))
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert not lk.last()["targets"]["ctr-mac"]["up_ran"]
+
+
+def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
+    assert lk.run("run", "--targets", "ctr-mac", FAKE_PRUNE_RC="9").returncode == 1
+    result = lk.last()["targets"]["ctr-mac"]
+    assert result["rc"] == 9
+    assert [(step["name"], step["rc"]) for step in result["steps"]] == [
+        ("up", 0),
+        ("prune build cache", 9),
+        ("container:sync", 0),
+        ("env:doctor", 0),
+    ]
 
 
 def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:
