@@ -230,7 +230,9 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
     )
     parts = out.split(":")
     assert len(parts) == len(set(parts)), f"duplicate PATH entries: {parts}"
-    assert parts[:5] == [
+    assert parts[:6] == [
+        # The agent-secrets gh wrapper (rotating guest GitHub token) precedes the shims.
+        "/home/dev/.config/agent-secrets/bin",
         "/opt/mise/shims",
         "/home/dev/.opencode/bin",
         "/home/dev/.local/bin",
@@ -242,8 +244,13 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
 def test_container_up_flags_and_recreate_without_privileged() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
     assert "--privileged" not in up_txt
-    assert up_txt.count("--ipc private") == 3
-    assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 3
+    # Preflight, pc launch, mac launch, and the project guests' throwaway workspace container.
+    assert up_txt.count("--ipc private") == 4
+    assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 4
+    assert (
+        'run --rm --init -e container=docker --ipc private --security-opt "seccomp=${seccomp_profile}"'
+        in up_txt
+    )
     for needle in (
         "--cap-add SYS_PTRACE",
         "--cap-add PERFMON",
@@ -529,8 +536,11 @@ def test_glob_discovery_picks_up_extra_configs_and_locks(tmp_path: Path) -> None
     _wrappers, used = doc._collect_host_tools_and_wrappers(mise_dir, tmp_path / "state")
     assert "customtool" in used
 
-    locked = auditor._load_locked_versions(mise_dir)
-    assert locked == {"basetool": {"1.0.0"}, "customtool": {"2.0.0"}}
+    locked = auditor._load_locked_entries(mise_dir)
+    assert locked == {
+        "mise.lock": {"basetool": [{"version": "1.0.0"}]},
+        "mise.custom.lock": {"customtool": [{"version": "2.0.0"}]},
+    }
 
 
 def test_check_cpp26_core_detects_final_stage_digest_mismatch(tmp_path: Path) -> None:

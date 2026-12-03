@@ -28,7 +28,7 @@ FIRST_MISE = {
     "tasks/pc/sync": 'target="$checkout/',
     "tasks/vm/sync": 'if [[ -e "${HOME}/.config/mise"',
     "tasks/container/sync": "if [ -e /home/dev/.config/mise ]",
-    "tasks/hub/up": 'if [[ ! -x "${REMOTE_HOME}/.local/bin/agentsview" ]]',
+    "tasks/hub/up": 'MISE_YES=1 mise -C "${REMOTE_HOME}" install',
 }
 BLOCK = re.compile(r"# mise-floor-guard:begin\n(.*?)# mise-floor-guard:end", re.S)
 

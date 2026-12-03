@@ -253,6 +253,11 @@ def _gib(n: int) -> str:
     return f"{n / 1024**3:.0f} GiB"
 
 
+def _signed_gib(n: int) -> str:
+    """Freed space with two decimals and a sign: a prune often frees well under 1 GiB."""
+    return f"{n / 1024**3:+.2f} GiB"
+
+
 def _reclaim_hint(report: FleetTargetReport) -> str:
     ranked = sorted(
         (r for r in report.reclaimable if core.size_bytes(r.reclaimable) > 0),
@@ -409,7 +414,11 @@ def run_local_leaf(
         return reclaim.report(target, [], apply=apply, disk_before=before), errors
     after = None
     if apply:
-        actions = reclaim.apply_actions(actions, runner)
+
+        def free() -> int:
+            return core.read_disk(target, runner, registry.retention, **kw).free_bytes
+
+        actions = reclaim.apply_actions(actions, runner, free=free)
         try:
             after = core.read_disk(target, runner, registry.retention, **kw)
         except RuntimeError as exc:
@@ -578,16 +587,24 @@ def render_reclaim(resp: HostReclaimResponse) -> tuple[list[str], int]:
                 else ""
             )
             note = f" ({a.note})" if a.note else ""
+            freed = (
+                f" [freed {_signed_gib(a.freed_bytes)}]"
+                if a.freed_bytes is not None
+                else ""
+            )
             lines.append(
-                f"   {a.status.value.upper():8} {a.source.value}: {cmd}{tail}{note}"
+                f"   {a.status.value.upper():8} {a.source.value}: {cmd}{tail}{note}{freed}"
             )
             if a.status is ReclaimStatus.FAILED:
                 rc = 1
+                lines.extend(f"      | {ln}" for ln in a.output_tail)
         if report.disk_after is not None:
             d = report.disk_after
             lines.append(
                 f"   disk after:  {d.path} {d.used_percent}% used, {_gib(d.free_bytes)} free"
             )
+        if report.freed_bytes is not None:
+            lines.append(f"   freed:       {_signed_gib(report.freed_bytes)}")
     for e in resp.errors:
         lines.append(f"FAIL  {e.message}")
         rc = 1

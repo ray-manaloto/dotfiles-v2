@@ -4337,7 +4337,7 @@ LEAK_GATE_ARGV = [
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
-GATE_INERT_BASELINE_HK = "2.14.0"
+GATE_INERT_BASELINE_HK = "2.15.0"
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -4368,7 +4368,20 @@ GATE_BASELINE_STEP_PKL: dict[str, str] = {
 """,
     "private-paths-outgoing": """
         exclusive = true
-        check = "mise run privacy:scan --outgoing"
+        stdin = "{{hook_stdin}}"
+        check = new CommandSpec {
+          command = new Command {
+            argv = List(
+              "mise",
+              "run",
+              "privacy:scan",
+              "--outgoing",
+              "--hook-args",
+              "{{hook_args}}",
+            )
+          }
+          effect = "read"
+        }
 """,
 }
 
@@ -4407,8 +4420,21 @@ GATE_INERT_BASELINE: dict[str, dict[str, Any]] = {
     "private-paths-outgoing": {
         **_GATE_COMMON,
         "exclusive": True,
+        "stdin": "{{hook_stdin}}",
         "requires_ref_range": False,
-        "check": "mise run privacy:scan --outgoing",
+        "check": {
+            "command": {
+                "argv": [
+                    "mise",
+                    "run",
+                    "privacy:scan",
+                    "--outgoing",
+                    "--hook-args",
+                    "{{hook_args}}",
+                ]
+            },
+            "effect": "read",
+        },
     },
 }
 
@@ -5321,6 +5347,144 @@ def _mcp_live_fix(harness: str, kind: str, name: str, label: str) -> str:
     return f"${{EDITOR:-vi}} {label}"
 
 
+_CLAUDE_PUSH_DENIES = ("Bash(* push *)", "Bash(* push)")
+# Command lines a direct push can take; an allow rule matching any of them re-opens pushing.
+_CLAUDE_PUSH_SAMPLES = (
+    "git push",
+    "git push origin main",
+    "git push -u origin main",
+    "git push --dry-run",
+    "git -C x push origin y",
+    "command git push",
+)
+
+
+def _bash_rule_matches(rule: str, command: str) -> bool:
+    """True when a Claude `Bash` permission rule (bare, `*` or `:*` form) matches a command line."""
+    if rule == "Bash":
+        return True
+    if not (rule.startswith("Bash(") and rule.endswith(")")):
+        return False
+    body = rule[5:-1]
+    tail = ""
+    if body.endswith(":*") or (body.endswith(" *") and "*" not in body[:-2]):
+        body, tail = body[:-2], "( .*)?"
+    pattern = re.escape(body).replace(r"\*", ".*") + tail
+    return re.fullmatch(pattern, command) is not None
+
+
+def _bash_rule_names_git_push(rule: str) -> bool:
+    """True when a Bash rule's literal text names a `git ... push` call (any flags, remote or branch)."""
+    if not (rule.startswith("Bash(") and rule.endswith(")")):
+        return False
+    try:
+        arguments = iter(shlex.split(rule[5:-1].removesuffix(":*")))
+    except ValueError:
+        return False
+    command = next(arguments, "")
+    while command in {"command", "env", "exec", "nice"}:
+        wrapper = command
+        command = next(arguments, "")
+        if wrapper == "nice" and command == "-n":
+            next(arguments, None)
+            command = next(arguments, "")
+        if wrapper == "env":
+            while command in {"-u", "--unset", "-i", "--ignore-environment"} or (
+                command.startswith("-u") or command.startswith("--unset=")
+            ):
+                if command in {"-u", "--unset"}:
+                    next(arguments, None)
+                command = next(arguments, "")
+        if command == "--":
+            command = next(arguments, "")
+        if wrapper == "env":
+            while re.match(r"^[A-Za-z_]\w*=", command):
+                command = next(arguments, "")
+    if not _bash_rule_matches(f"Bash({command})", "git"):
+        return False
+    for token in arguments:
+        if command == "*" and token == "git":
+            # The leading wildcard can supply a command wrapper.
+            command = token
+            continue
+        if token in {
+            "-C",
+            "-c",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--config-env",
+            "--super-prefix",
+            "--attr-source",
+            "--shallow-file",
+        }:
+            next(arguments, None)
+        elif token == "--exec-path":
+            # Without an attached value Git prints the executable path and exits.
+            return False
+        elif not token.startswith("-"):
+            return _bash_rule_matches(f"Bash({token})", "push")
+    return False
+
+
+def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
+    """Validate Claude permission rules in one managed fragment without echoing rule text.
+
+    Flags a malformed declaration, a Bash rule that mixes a mid-pattern `*` with the trailing `:*`
+    prefix form (matched literally, so a deny like `Bash(* push * :*)` blocked nothing, #442), and a
+    Bash allow rule that matches a direct `git push` (pushes go only through pr:ship).
+    """
+    permissions = data.get("permissions")
+    if permissions is None:
+        return []
+    fix = f"fix with `${{EDITOR:-vi}} {label}`"
+    if not isinstance(permissions, dict):
+        return [f"mcp-policy: {label}: permissions is not an object; {fix}"]
+    errors: list[str] = []
+    for kind in ("allow", "deny", "ask"):
+        rules = permissions.get(kind)
+        if rules is None:
+            continue
+        if not isinstance(rules, list):
+            errors.append(
+                f"mcp-policy: {label}: permissions.{kind} is not a list; {fix}"
+            )
+            continue
+        for index, rule in enumerate(rules):
+            where = f"permissions.{kind}[{index}]"
+            if not isinstance(rule, str):
+                errors.append(f"mcp-policy: {label}: {where} is not a string; {fix}")
+                continue
+            if rule.startswith("Bash(") and rule.endswith(":*)") and "*" in rule[:-3]:
+                errors.append(
+                    f"mcp-policy: {label}: {where} mixes `*` with the trailing `:*` prefix "
+                    "syntax and is matched literally; use `*` alone (e.g. `Bash(* push *)`); "
+                    f"{fix}"
+                )
+            if kind == "allow" and (
+                _bash_rule_names_git_push(rule)
+                or any(_bash_rule_matches(rule, c) for c in _CLAUDE_PUSH_SAMPLES)
+            ):
+                errors.append(
+                    f"mcp-policy: {label}: {where} allows a direct git push; pushes go only "
+                    f"through pr:ship; {fix}"
+                )
+    return errors
+
+
+def _claude_push_policy_errors(label: str, data: dict) -> list[str]:
+    """The canonical settings fragment denies direct pushes with and without arguments."""
+    permissions = data.get("permissions")
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
+    deny = deny if isinstance(deny, list) else []
+    return [
+        f"mcp-policy: {label}: permissions.deny is missing {rule!r}; "
+        f"fix with `${{EDITOR:-vi}} {label}`"
+        for rule in _CLAUDE_PUSH_DENIES
+        if rule not in deny
+    ]
+
+
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     """Compare enabled MCP and plugin names against the repository policy."""
     try:
@@ -5378,6 +5542,8 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"mcp-policy: cannot read declarations in {label}; fix with `${{EDITOR:-vi}} {label}`"
             )
             return
+        if harness == "claude" and not live and not manifest:
+            errors.extend(_claude_permission_rule_errors(label, data))
         if (
             harness == "opencode"
             and not manifest
@@ -5392,6 +5558,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"fix with `${{EDITOR:-vi}} {label}`"
             )
         if path == permissions:
+            errors.extend(_claude_push_policy_errors(label, data))
             deny_entries = data.get("deniedMcpServers", [])
             denied = (
                 {
@@ -7003,7 +7170,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "unresolved shared libraries in the LLVM tarball:",
             "/etc/apt/sources.list.d/mise-*.sources",
             "setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf",
-            "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
+            "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
             "/usr/lib/llvm-23/bin",
             "find /tmp/phase1b/locks -type f -exec chmod 0644",
             "COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf",

@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+#MISE description="Remove a project guest (proj-<repo>) from pc: its container, secrets registration and, with --volumes, its data volumes"
+#USAGE flag "--project <ray-manaloto/repo>" required=#true help="Repository whose project guest to remove (never the dotfiles-v2 container)"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
+#USAGE flag "--volumes" help="Also delete the guest's labelled volumes (its /workspace and /project checkouts, agent state and Tailscale identity)"
+#USAGE flag "--yes" help="Required: confirm the removal"
+set -euo pipefail
+# Counterpart of `container:up --project` (docs/project-containers.md). Interactive use only: no unattended
+# job removes or recreates containers. The dotfiles-v2 container is never a target.
+host="${usage_host:-pc}"
+project="${usage_project:?}"
+# Same rule as container:up: proj-<lowercase repo> is one-to-one with ray-manaloto/<repo>.
+if [[ ! ${project} =~ ^ray-manaloto/[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+	echo "container:down: --project must be ray-manaloto/<repo> (letters, digits, '-'), got '${project}'" >&2
+	exit 1
+fi
+project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
+if [[ ${project} == ray-manaloto/dotfiles-v2 ]]; then
+	echo "container:down: the dotfiles-v2 container is never a target" >&2
+	exit 1
+fi
+name="proj-${project#*/}"
+if [[ ${usage_yes:-false} != true ]]; then
+	echo "container:down: would remove ${name} on ${host}$([[ ${usage_volumes:-false} == true ]] && printf ' with its volumes'); pass --yes" >&2
+	exit 1
+fi
+dcmd=(env "DOCKER_HOST=ssh://${host}" docker)
+
+# The same per-project lock as container:up, so teardown never races a bring-up of this guest.
+lock=".local/state/dotfiles-v2/project-locks/${name}"
+rc=0
+ssh -o BatchMode=yes "${host}" "mkdir -p .local/state/dotfiles-v2/project-locks && mkdir '${lock}'" </dev/null || rc=$?
+if ((rc == 255)); then
+	echo "container:down: could not reach ${host} over ssh; nothing changed" >&2
+	exit 1
+elif ((rc)); then
+	echo "container:down: another container:up or container:down holds ~/${lock} on ${host}; if none is running, remove that folder" >&2
+	exit 1
+fi
+trap 'ssh -o BatchMode=yes "${host}" "rmdir '"'"'${lock}'"'"'" </dev/null || true' EXIT
+
+# A Docker error must never read as "no container": `ls` fails when the daemon is unreachable and prints
+# nothing only when the container is really absent.
+if ! ids="$("${dcmd[@]}" container ls --all --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')"; then
+	echo "container:down: could not list containers on ${host}; nothing changed" >&2
+	exit 1
+fi
+if [[ ${ids} == *$'\n'* ]]; then
+	echo "container:down: more than one container matches ${name}; nothing changed" >&2
+	exit 1
+fi
+if [[ -n ${ids} ]]; then
+	# Only a container this task's counterpart made: the label names the same repository. Inspect and
+	# remove by the listed ID, so a container replaced in between is never the one removed.
+	label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${ids}")" || {
+		echo "container:down: could not inspect ${name}; nothing changed" >&2
+		exit 1
+	}
+	if [[ -z ${label} || ${label} == "<no value>" ]]; then
+		echo "container:down: ${name} has no io.dotfiles-v2.project label; refusing" >&2
+		exit 1
+	fi
+	if [[ ${label} != "${project}" ]]; then
+		echo "container:down: ${name} belongs to ${label}, not ${project}; refusing" >&2
+		exit 1
+	fi
+	"${dcmd[@]}" rm -f "${ids}" >/dev/null
+	echo "container:down: removed container ${name}"
+else
+	echo "container:down: no container ${name}"
+fi
+
+# The guest's token folder (host-written copies only; register mints new ones next time), only when it is
+# registered for this repository. Its `repo` file holds the slug, not a secret.
+# Absent only when the state folder is searchable and holds no folder for this guest; anything unreadable
+# is an error.
+if ! reg="$(ssh -o BatchMode=yes "${host}" "d=\"\${HOME}/.local/state/agent-secrets\"; if [ ! -e \"\$d\" ] || { [ -x \"\$d\" ] && [ ! -e \"\$d/${name}\" ]; }; then echo '<absent>'; elif [ -r \"\$d/${name}/repo\" ]; then cat \"\$d/${name}/repo\"; else exit 3; fi" </dev/null)"; then
+	echo "container:down: could not read the agent-secrets registration of ${name} on ${host}; it is left in place" >&2
+	exit 1
+fi
+if [[ ${reg} == "${project}" ]]; then
+	ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:register '${name}' --unregister" </dev/null
+	echo "container:down: unregistered ${name} from agent-secrets"
+elif [[ ${reg} == "<absent>" ]]; then
+	echo "container:down: ${name} has no agent-secrets registration"
+else
+	echo "container:down: ${name} is registered for '${reg}', not ${project}; registration left in place" >&2
+	exit 1
+fi
+
+if [[ ${usage_volumes:-false} == true ]]; then
+	incomplete=0
+	# Only volumes container:up created and labelled for this project; a failed lookup is reported,
+	# never read as "absent".
+	# (`volume ls --filter name=` matches substrings, so names are compared exactly here.)
+	if ! owned="$("${dcmd[@]}" volume ls --quiet --filter "label=io.dotfiles-v2.project=${project}")" ||
+		! named="$("${dcmd[@]}" volume ls --quiet --filter "name=${name}-")"; then
+		echo "container:down: could not list volumes on ${host}; no volume removed" >&2
+		incomplete=1
+	else
+		for v in workspace build board claude codex opencode zcode tailscale project; do
+			vol="${name}-${v}"
+			if grep -qxF -- "${vol}" <<<"${owned}"; then
+				if "${dcmd[@]}" volume rm "${vol}" >/dev/null; then
+					echo "container:down: removed volume ${vol}"
+				else
+					echo "container:down: could not remove volume ${vol}" >&2
+					incomplete=1
+				fi
+			elif grep -qxF -- "${vol}" <<<"${named}"; then
+				echo "container:down: volume ${vol} is not labelled io.dotfiles-v2.project=${project}; not removed" >&2
+				incomplete=1
+			fi
+		done
+	fi
+	if ((incomplete)); then
+		echo "container:down: teardown of ${name} is incomplete (see above)" >&2
+		exit 1
+	fi
+fi

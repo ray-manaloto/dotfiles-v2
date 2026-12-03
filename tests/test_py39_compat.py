@@ -62,6 +62,12 @@ def test_pc_ollama_pin_matches_hub_up() -> None:
     """config.pc.toml declares ollama so prune keeps it (#117); hub:up links that same version."""
     pc = tomllib.loads((ROOT / "unix/home/.config/mise/config.pc.toml").read_text())
     hub = re.search(r'^ollama_ver="([^"]+)"', (ROOT / "tasks/hub/up").read_text(), re.M)
-    assert hub and pc["tools"]["ollama"] == hub.group(1)
+    pc_service = re.search(
+        r'^OLLAMA_VERSION = "([^"]+)"',
+        (ROOT / "unix/home/.config/mise/lib/pc_hub/config.py").read_text(),
+        re.M,
+    )
+    assert hub and pc_service
+    assert pc["tools"]["ollama"] == hub.group(1) == pc_service.group(1)
     lock = tomllib.loads((ROOT / "unix/home/.config/mise/mise.pc.lock").read_text())
     assert lock["tools"]["ollama"][0]["version"] == hub.group(1)

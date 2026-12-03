@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Record what fills the data volume (biggest folders, ps, big and deleted-but-open files) in ~/.local/state/dotfiles-v2/disk-watch/snapshots"
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck disable=SC1091 # sourced from the checkout at run time
+. "${here}/../../lib/disk_watch/launch.sh"
+disk_watch_exec "${here}" snapshot || {
+	echo "disk:snapshot: missing ${DISK_WATCH_NO_VENV:-.venv/bin/python}; run 'mise deps uv' in the dotfiles-v2 checkout" >&2
+	exit 1
+}

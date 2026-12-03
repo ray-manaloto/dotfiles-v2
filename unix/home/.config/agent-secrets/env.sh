@@ -4,6 +4,24 @@
 # On the Mac and pc hosts neither path exists, so this file does nothing there.
 for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 	[ -d "${_as_dir}" ] || continue
+	# gh (and git, through `!gh auth git-credential`) use the guest's GitHub App token through the gh
+	# wrapper in ~/.config/agent-secrets/bin, which reads gh-token at each call. Put it ahead of the mise
+	# shims, moving it to the front when it is already listed: a nested VM shell inherits it, then
+	# vm-env.sh puts the shims first again. Containers also set it in the image PATH and profile.d.
+	if [ -s "${_as_dir}/gh-token" ] && [ -x "${HOME:-/nonexistent}/.config/agent-secrets/bin/gh" ]; then
+		_as_bin="${HOME}/.config/agent-secrets/bin"
+		_as_rest=":${PATH}:"
+		while :; do
+			case "${_as_rest}" in
+			*":${_as_bin}:"*) _as_rest="${_as_rest%%":${_as_bin}:"*}:${_as_rest#*":${_as_bin}:"}" ;;
+			*) break ;;
+			esac
+		done
+		_as_rest="${_as_rest#:}"
+		_as_rest="${_as_rest%:}"
+		PATH="${_as_bin}${_as_rest:+:${_as_rest}}"
+		export PATH
+	fi
 	if [ -s "${_as_dir}/claude-oauth-token" ]; then
 		CLAUDE_CODE_OAUTH_TOKEN="$(cat "${_as_dir}/claude-oauth-token")"
 		export CLAUDE_CODE_OAUTH_TOKEN
@@ -30,4 +48,4 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 	fi
 	break
 done
-unset _as_dir _as_agy _as_sum
+unset _as_dir _as_agy _as_sum _as_bin _as_rest
