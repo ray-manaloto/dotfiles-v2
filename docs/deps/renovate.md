@@ -103,7 +103,7 @@ that require owner review.
 
 ## Known behaviours
 
-- There is no schedule window and no `timezone`; `minimumReleaseAge` is the settling guard. Merging is not time-limited
+- The overnight schedule applies to branch updates. `minimumReleaseAge` is the settling guard. Merging is not time-limited
   (`automergeSchedule` defaults to any time).
 - The `hk-config` commit pins in `hk.pkl` follow `main` of
   `ray-manaloto/hk-config`, not its releases; only the SHA is bumped, so the
