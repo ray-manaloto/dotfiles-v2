@@ -54,7 +54,7 @@
           "note": "keeps mise pypi:* tool bumps out of the automerged group because Renovate's mise lock runs without uv and drops their locks/pypi-* uv graph"
         },
         {
-          "path": "docs/deps/lockfiles.md",
+          "path": "docs/deps/renovate.md",
           "note": "documents relocking a Renovate pypi branch with uv on PATH"
         }
       ]

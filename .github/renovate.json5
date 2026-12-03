@@ -262,7 +262,7 @@
       automerge: false,
     },
     {
-      description: "All mise pypi: tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/deps/lockfiles.md). Remove once #47884 ships in Mend-hosted Renovate.",
+      description: "All mise pypi: tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/deps/renovate.md#known-behaviours). Remove once #47884 ships in Mend-hosted Renovate.",
       matchManagers: ["mise"],
       matchDepNames: ["/^pypi:/"],
       groupName: null,
