@@ -380,3 +380,12 @@
     - [ ] `tests/test_container_up_preflight.py`: assert that each recorded
       preflight and launch uses the image for its own GPU flags (CodeRabbit
       `4783917431`).
+    - [ ] Retire legacy non-owner bindings (OpenAI advisory `7385051986` F3).
+      `agents:register` now accepts only `ray-manaloto/<repo>`, and its
+      `--unregister` path applies the same check. So does
+      `agents:secrets-write --unregister`. A guest registered earlier under
+      another owner therefore can't be unregistered. Keep the owner
+      restriction for new registrations. For removal, validate the stored
+      binding's repository and accept it, so legacy bindings can be retired.
+      Add a test that a legacy non-owner binding unregisters cleanly and a new
+      non-owner registration is still refused.
