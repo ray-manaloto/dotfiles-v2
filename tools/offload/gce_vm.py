@@ -415,7 +415,7 @@ def create_and_join() -> None:
     here = str(Path(__file__).resolve().parent)
     if here not in sys.path:
         sys.path.insert(0, here)
-    from tailnet_join import join_guest  # ty: ignore[import-not-found]
+    from tailnet_join import join_guest
 
     api_key = os.environ.pop("TAILSCALE_API_KEY")
     project = os.environ["OFFLOAD_GCE_PROJECT"]
