@@ -230,7 +230,9 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
     )
     parts = out.split(":")
     assert len(parts) == len(set(parts)), f"duplicate PATH entries: {parts}"
-    assert parts[:5] == [
+    assert parts[:6] == [
+        # The agent-secrets gh wrapper (rotating guest GitHub token) precedes the shims.
+        "/home/dev/.config/agent-secrets/bin",
         "/opt/mise/shims",
         "/home/dev/.opencode/bin",
         "/home/dev/.local/bin",
@@ -242,8 +244,13 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
 def test_container_up_flags_and_recreate_without_privileged() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
     assert "--privileged" not in up_txt
-    assert up_txt.count("--ipc private") == 3
-    assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 3
+    # Preflight, pc launch, mac launch, and the project guests' throwaway workspace container.
+    assert up_txt.count("--ipc private") == 4
+    assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 4
+    assert (
+        'run --rm --init -e container=docker --ipc private --security-opt "seccomp=${seccomp_profile}"'
+        in up_txt
+    )
     for needle in (
         "--cap-add SYS_PTRACE",
         "--cap-add PERFMON",
