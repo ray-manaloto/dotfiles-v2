@@ -20,6 +20,25 @@ from dotfiles_py.generated import LockstepReceipt
 
 REPO = Path(__file__).resolve().parents[1]
 LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
+REAL_LIB = REPO / "unix/home/.config/mise/lib/reviewer_plugins.py"
+REAL_MANIFEST = REPO / "unix/home/.config/mise/assets/reviewer-plugins.json"
+
+# Prints an in-parity env:inventory: every manifest-declared plugin on all four targets.
+PARITY_OK = """
+import json, pathlib
+m = json.loads(pathlib.Path(REPO_MANIFEST).read_text())
+def h(ids): return {"installed": True, "plugins": [{"id": i, "version": "1"} for i in ids]}
+hs = {"claude": h(m["claude"]["plugins"]), "codex": h(m["codex"]["plugins"]), "agy": h(m["agy"]["plugins"])}
+print(json.dumps({"inventories": [{"target": t, "reachable": True, "harnesses": hs} for t in ("host", "vm", "mac", "pc", "pc-host")]}))
+""".replace(
+    "REPO_MANIFEST",
+    repr(
+        str(
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/reviewer-plugins.json"
+        )
+    ),
+)
 
 FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR run TASK ARGS...` or `-C DIR dot status`; records every call.
@@ -38,6 +57,13 @@ case "$task" in
   vm:sync|vm:up) key=vm ;;
   container:sync|container:up) [ "$1" = --target ] && key="ctr-$2" ;;
   env:doctor) exit 0 ;;
+  env:inventory)
+    if [ -e "$FAKE_DIR/parity-drift" ]; then
+      echo '{"inventories":[{"target":"host","reachable":true,"harnesses":{"agy":{"installed":true,"plugins":[]}}}]}'
+    else
+      python3 -I -B -c "$FAKE_PARITY_OK"
+    fi
+    exit 0 ;;
   *) exit 0 ;;
 esac
 if [ "$task" = container:up ]; then
@@ -123,9 +149,16 @@ class Env:
         plugins = self.root / "unix/home/.config/mise/lib/reviewer_plugins.py"
         plugins.parent.mkdir(parents=True)
         plugins.write_text(
-            "import os, pathlib\npathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n",
+            "import os, pathlib\n"
+            "if __name__ == '__main__':\n"
+            "    pathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n"
+            "else:  # plugin parity loads the real helpers from --root\n"
+            f"    exec(compile(open({str(REAL_LIB)!r}).read(), {str(REAL_LIB)!r}, 'exec'))\n",
             encoding="utf-8",
         )
+        manifest = self.root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(REAL_MANIFEST.read_text(encoding="utf-8"), encoding="utf-8")
         (self.root / "docker/ubuntu").mkdir(parents=True)
         self.set_pin("2026.12.0")
         self.env = {
@@ -134,6 +167,7 @@ class Env:
             "HOME": str(self.home),
             "XDG_STATE_HOME": str(self.state),
             "FAKE_DIR": str(self.fake),
+            "FAKE_PARITY_OK": PARITY_OK,
             "FAKE_ROOT": str(self.root),
             "DOTFILES_GATE_SLOTS_DIR": str(tmp / "no-slots"),
             "DOTFILES_LOCKSTEP_CI_POLL": "0.1",
@@ -1024,3 +1058,20 @@ def test_a_malformed_sha_is_rejected_before_any_remote_call(tmp_path: Path) -> N
             task,
             res.stderr,
         )
+
+
+def test_plugin_drift_after_a_clean_sync_fails_the_receipt(lk: Env) -> None:
+    (lk.fake / "parity-drift").write_text("")
+    proc = lk.run("run")
+    assert proc.returncode == 1, proc.stdout
+    receipt = lk.last()
+    assert receipt["status"] == "failed"
+    assert receipt["error"].startswith("plugin parity drift:")
+    assert {r["status"] for r in receipt["targets"].values()} == {"ok"}
+
+
+def test_parity_failure_is_printed_with_the_log_path(lk: Env) -> None:
+    (lk.fake / "parity-drift").write_text("")
+    proc = lk.run("run")
+    assert "sync:all: ERROR plugin parity drift:" in proc.stdout
+    assert "plugin-parity.log" in proc.stdout

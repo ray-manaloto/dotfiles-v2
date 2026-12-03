@@ -6,6 +6,7 @@ import getpass
 import os
 import platform
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -41,6 +42,9 @@ from dotfiles_py.generated import (
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
+
+# Remote Codex catalogs the unfiltered `codex plugin list` omits (mirrors reviewer_plugins.CODEX_REMOTE_MARKETPLACES).
+CODEX_REMOTE_MARKETPLACES = ("openai-curated-remote",)
 
 type CommandRunner = Callable[
     [list[str], float, dict[str, str] | None], tuple[int, str, str]
@@ -946,6 +950,21 @@ def _probe_version_cmd(
     return bool(ver), ver
 
 
+def _pc_host_argv(ssh_host: str, cmd: list[str]) -> list[str]:
+    """`ssh <alias> bash -lc 'exec "$@"' bash <cmd>` so the login PATH finds the harness CLIs."""
+    remote = shlex.join(["bash", "-lc", 'exec "$@"', "bash", *cmd])
+    return [
+        "ssh",
+        "-n",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        ssh_host,
+        remote,
+    ]
+
+
 def _probe_harnesses(
     target: InventoryTargetKind,
     run_target: Callable[[list[str], float], tuple[int, str, str]],
@@ -985,10 +1004,41 @@ def _probe_harnesses(
                     errors, "skills probe", rc_sk, "expected JSON object"
                 )
 
+    agy_plugins: list[HarnessPluginEntry] = []
+    if agy_installed:
+        rc_ap, out_ap, err_ap = run_target(["agy", "plugin", "list", "--json"], 15.0)
+        if rc_ap != 0:
+            _record_probe_failure(
+                errors, "agy plugin list --json", rc_ap, err_ap or out_ap
+            )
+        else:
+            ap_parsed = _parse_json_output(out_ap)
+            if not isinstance(ap_parsed, list):
+                _record_probe_failure(
+                    errors, "agy plugin list --json", rc_ap, "expected JSON list"
+                )
+            else:
+                for p in ap_parsed:
+                    if not isinstance(p, dict) or not p.get("name"):
+                        continue
+                    agy_plugins.append(
+                        HarnessPluginEntry(
+                            id=str(p["name"]),
+                            name=str(p["name"]),
+                            version=(
+                                str(p["version"])
+                                if p.get("version") is not None
+                                else None
+                            ),
+                            enabled=p.get("enabled") is not False,
+                        )
+                    )
+                agy_plugins.sort(key=lambda e: e.id)
     agy_status = HarnessStatus(
         name="agy",
         installed=agy_installed,
         version=agy_ver,
+        plugins=agy_plugins,
         skills=skills_list,
         mise_skill_links=mise_skill_links,
     )
@@ -1054,58 +1104,57 @@ def _probe_harnesses(
     cx_plugins: list[HarnessPluginEntry] = []
     cx_mcps: list[HarnessMcpEntry] = []
     if cx_installed:
-        rc_cxp, out_cxp, err_cxp = run_target(
-            ["codex", "plugin", "list", "--json"], 15.0
-        )
-        if rc_cxp != 0:
-            _record_probe_failure(
-                errors, "codex plugin list --json", rc_cxp, err_cxp or out_cxp
-            )
-        else:
+        # The unfiltered list omits the remote catalogs, so read each of those by name too.
+        cx_lists: list[dict] = []
+        for mp_args in ([], *(["-m", mp] for mp in CODEX_REMOTE_MARKETPLACES)):
+            cx_cmd = ["codex", "plugin", "list", *mp_args, "--json"]
+            cx_label = " ".join(cx_cmd)
+            rc_cxp, out_cxp, err_cxp = run_target(cx_cmd, 15.0)
+            if rc_cxp != 0:
+                _record_probe_failure(errors, cx_label, rc_cxp, err_cxp or out_cxp)
+                continue
             cxp_parsed = _parse_json_output(out_cxp)
             if not isinstance(cxp_parsed, dict):
-                _record_probe_failure(
-                    errors, "codex plugin list --json", rc_cxp, "expected JSON object"
+                _record_probe_failure(errors, cx_label, rc_cxp, "expected JSON object")
+                continue
+            cx_lists.append(cxp_parsed)
+        cx_seen: set[str] = set()
+        for cxp_parsed in cx_lists:
+            for p in cxp_parsed.get("installed") or []:
+                if not isinstance(p, dict):
+                    continue
+                pid = str(p.get("pluginId") or p.get("name") or "").strip()
+                if not pid or pid in cx_seen:
+                    continue
+                cx_seen.add(pid)
+                src = p.get("source")
+                install_path = (
+                    str(src["path"])
+                    if isinstance(src, dict) and src.get("path") is not None
+                    else None
                 )
-            else:
-                for p in cxp_parsed.get("installed") or []:
-                    if not isinstance(p, dict):
-                        continue
-                    pid = str(p.get("pluginId") or p.get("name") or "").strip()
-                    if not pid:
-                        continue
-                    src = p.get("source")
-                    install_path = (
-                        str(src["path"])
-                        if isinstance(src, dict) and src.get("path") is not None
-                        else None
+                cx_plugins.append(
+                    HarnessPluginEntry(
+                        id=pid,
+                        name=(str(p["name"]) if p.get("name") is not None else None),
+                        version=(
+                            str(p["version"]) if p.get("version") is not None else None
+                        ),
+                        marketplace=(
+                            str(p["marketplaceName"])
+                            if p.get("marketplaceName") is not None
+                            else None
+                        ),
+                        enabled=bool(p.get("enabled", False)),
+                        installed=(
+                            bool(p["installed"])
+                            if isinstance(p.get("installed"), bool)
+                            else None
+                        ),
+                        install_path=install_path,
                     )
-                    cx_plugins.append(
-                        HarnessPluginEntry(
-                            id=pid,
-                            name=(
-                                str(p["name"]) if p.get("name") is not None else None
-                            ),
-                            version=(
-                                str(p["version"])
-                                if p.get("version") is not None
-                                else None
-                            ),
-                            marketplace=(
-                                str(p["marketplaceName"])
-                                if p.get("marketplaceName") is not None
-                                else None
-                            ),
-                            enabled=bool(p.get("enabled", False)),
-                            installed=(
-                                bool(p["installed"])
-                                if isinstance(p.get("installed"), bool)
-                                else None
-                            ),
-                            install_path=install_path,
-                        )
-                    )
-                cx_plugins.sort(key=lambda e: (e.id, e.version or ""))
+                )
+        cx_plugins.sort(key=lambda e: (e.id, e.version or ""))
 
         rc_cxm, out_cxm, err_cxm = run_target(["codex", "mcp", "list", "--json"], 15.0)
         if rc_cxm != 0:
@@ -1356,6 +1405,50 @@ def _collect_target_inventory_with_discovered(
                 )
             )
 
+    elif target is InventoryTargetKind.PC_HOST:
+        # The pc machine itself (not its container), probed over `ssh <alias>` like the guests.
+        rc_ph, _, err_ph = active_runner(_pc_host_argv(ssh_host, ["true"]), 10.0, None)
+        if rc_ph == 0:
+            reachable = True
+
+            def run_pc_host(cmd: list[str], timeout: float) -> tuple[int, str, str]:
+                return active_runner(_pc_host_argv(ssh_host, cmd), timeout, None)
+
+            rc_home, out_home, _ = run_pc_host(["printenv", "HOME"], 10.0)
+            target_home = out_home.strip() if rc_home == 0 and out_home.strip() else ""
+            if target_home:
+                extra_homes.append(target_home)
+                extra_users.append(Path(target_home).name)
+            os_name = "linux"
+            rc_un, out_un, _ = run_pc_host(["uname", "-m"], 10.0)
+            if rc_un == 0 and out_un.strip():
+                arch = _normalize_container_arch(out_un.strip())
+            mise_inv = _probe_mise(run_pc_host, target_home, errors)
+            harnesses = _probe_harnesses(target, run_pc_host, target_home, errors)
+            returns.append(
+                InventoryReturnEntry(
+                    code=(
+                        InventoryReturnCode.RET_PARTIAL
+                        if errors
+                        else InventoryReturnCode.RET_OK
+                    ),
+                    message="collected pc-host inventory",
+                )
+            )
+        else:
+            errors.append(
+                InventoryErrorEntry(
+                    code=InventoryErrorCode.ERR_TARGET_UNREACHABLE,
+                    message=f"pc host unreachable over ssh: {err_ph.strip()[:200] or 'no route'}",
+                )
+            )
+            returns.append(
+                InventoryReturnEntry(
+                    code=InventoryReturnCode.RET_SKIPPED,
+                    message="pc-host unreachable",
+                )
+            )
+
     elif target is InventoryTargetKind.VM:
         rc_vm, _, err_vm = active_runner(["tart", "exec", VM_NAME, "true"], 10.0, None)
         if rc_vm == 0:
@@ -1561,7 +1654,7 @@ def collect_inventory(
     runner: CommandRunner | None = None,
     privacy_ctx: Mapping[str, Any] | None = None,
 ) -> EnvInventoryResponse:
-    """Collect inventory for `host|pc|mac|vm|all`, sanitize, and optionally write sanitized files."""
+    """Collect inventory for `host|pc|mac|vm|pc-host|all`, sanitize, and optionally write sanitized files."""
     active_runner = default_run_command if runner is None else runner
     resolved_repo = (repo_root or Path.cwd()).resolve()
     resolved_state = resolve_inventory_state_dir(state_dir)
@@ -1581,7 +1674,7 @@ def collect_inventory(
             ts, ns = now_ns_pair()
             err = InventoryErrorEntry(
                 code=InventoryErrorCode.ERR_INVALID_INPUT,
-                message=f"Unsupported target {requested_target!r} (expected host, pc, mac, vm, or all)",
+                message=f"Unsupported target {requested_target!r} (expected host, pc, mac, vm, pc-host, or all)",
             )
             ret = InventoryReturnEntry(
                 code=InventoryReturnCode.RET_SKIPPED,

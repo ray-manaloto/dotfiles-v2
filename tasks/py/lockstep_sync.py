@@ -80,6 +80,8 @@ PIN_SOURCES = (
     ("tasks/pc/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
 )
 HERE = Path(__file__).resolve()
+PARITY = HERE.parent / "plugin_parity.py"
+PARITY_TIMEOUT_S = 1500  # two env:inventory collections of up to 600 s each, plus slack
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -722,6 +724,10 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
     out.write(
         f"sync:all: {receipt['status'].upper()} sha={receipt['sha'][:12]} run={receipt['run_id']}\n"
     )
+    if receipt.get("error"):
+        out.write(f"sync:all: ERROR {receipt['error']}\n")
+        if run_dir is not None and (run_dir / "plugin-parity.log").exists():
+            out.write(f"sync:all: full parity log: {run_dir / 'plugin-parity.log'}\n")
     if receipt["status"] == "synced-unverified":
         out.write(
             f"sync:all: WARNING main moved to {receipt['synced_sha'][:12]} during the run; targets may run it "
@@ -854,6 +860,33 @@ def cmd_run(args: argparse.Namespace) -> int:
             tmp = state_dir() / f".dirty.{os.getpid()}"
             tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
             os.replace(tmp, dirty_path())
+    parity_error = ""
+    if set(wanted) == set(TARGETS) and all(
+        r["status"] == "ok" for r in ordered.values()
+    ):
+        # Every target synced to the latest plugins; they must now agree with the Mac host.
+        try:
+            parity = subprocess.run(
+                [sys.executable, "-I", "-B", str(PARITY), "--root", str(root)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=PARITY_TIMEOUT_S,
+                check=False,
+            )
+            parity_out = parity.stdout + (
+                f"\n--- stderr ---\n{parity.stderr}" if parity.stderr.strip() else ""
+            )
+            parity_rc = parity.returncode
+        except subprocess.TimeoutExpired:
+            parity_out, parity_rc = (
+                f"plugin parity timed out after {PARITY_TIMEOUT_S}s\n",
+                1,
+            )
+        (run_dir / "plugin-parity.log").write_text(parity_out, encoding="utf-8")
+        if parity_rc != 0:
+            detail = parity_out.strip().splitlines()[:8] or [f"parity rc={parity_rc}"]
+            parity_error = "plugin parity drift: " + "; ".join(detail)
     receipt = make_receipt(
         run_id,
         sha,
@@ -862,6 +895,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         started,
         ordered,
         args.gate,
+        error=parity_error,
         ci_gate=args.ci_gate,
         synced_sha=synced_sha,
     )
