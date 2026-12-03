@@ -700,7 +700,10 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                             )
                             and lock_platform.get("url") == platform_url
                             and isinstance(lock_platform.get("checksum"), str)
-                            and lock_platform["checksum"].startswith("sha256:")
+                            and re.fullmatch(
+                                r"sha256:[0-9a-fA-F]{64}",
+                                lock_platform["checksum"],
+                            )
                             for platform_name, platform_url in required_platform_urls.items()
                         )
                     ]

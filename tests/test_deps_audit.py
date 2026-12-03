@@ -433,10 +433,10 @@ def test_tailscale_literal_backend_uses_display_identity_and_lock_key(
         '[[tools."http:tailscale"]]\n'
         'version = "1.106.3"\nbackend = "http:tailscale"\n'
         '[tools."http:tailscale"."platforms.linux-arm64"]\n'
-        'checksum = "sha256:arm64"\n'
+        'checksum = "sha256:' + "a" * 64 + '"\n'
         'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"\n'
         '[tools."http:tailscale"."platforms.linux-x64"]\n'
-        'checksum = "sha256:amd64"\n'
+        'checksum = "sha256:' + "b" * 64 + '"\n'
         'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"\n',
         encoding="utf-8",
     )
@@ -449,6 +449,38 @@ def test_tailscale_literal_backend_uses_display_identity_and_lock_key(
 
     assert item.current_version == "1.106.3"
     assert item.status == DepsAuditStatus.CURRENT
+
+
+@pytest.mark.parametrize(
+    "checksum",
+    ["sha256:", "sha256:" + "a" * 63, "sha256:" + "g" * 64, "sha256:" + "a" * 65],
+)
+def test_tailscale_offline_audit_rejects_malformed_checksum(
+    tmp_path: Path, checksum: str
+) -> None:
+    _write_tailscale_config(tmp_path)
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.container.lock").write_text(
+        '[[tools."http:tailscale"]]\n'
+        'version = "1.106.3"\nbackend = "http:tailscale"\n'
+        '[tools."http:tailscale"."platforms.linux-arm64"]\n'
+        f'checksum = "{checksum}"\n'
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"\n'
+        '[tools."http:tailscale"."platforms.linux-x64"]\n'
+        'checksum = "sha256:' + "b" * 64 + '"\n'
+        'url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"\n',
+        encoding="utf-8",
+    )
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=True)
+        if item.name == "tailscale"
+    )
+
+    assert item.current_version == "1.106.3"
+    assert item.status == DepsAuditStatus.OUTDATED
 
 
 @pytest.mark.parametrize(

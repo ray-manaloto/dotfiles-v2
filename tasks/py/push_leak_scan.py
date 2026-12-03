@@ -51,7 +51,21 @@ def is_zero(oid: str) -> bool:
 
 
 def parse_hook_args(hook_args: str) -> tuple[str, str]:
-    """Split hk's remote name from the complete push destination field."""
+    """Split flattened Git hook arguments without truncating direct destinations.
+
+    Git passes the destination as both arguments when invoked directly by path or
+    URL. If that destination contains spaces, hk's single string argument contains
+    the same field twice; detect that exact form before splitting a named remote.
+    """
+    midpoint = len(hook_args) // 2
+    if (
+        len(hook_args) % 2 == 1
+        and hook_args[midpoint] == " "
+        and hook_args[:midpoint] == hook_args[midpoint + 1 :]
+        and hook_args[:midpoint]
+    ):
+        destination = hook_args[:midpoint]
+        return destination, destination
     remote_name, separator, destination = hook_args.partition(" ")
     if not separator or not remote_name or not destination:
         raise ValueError("missing pre-push remote name and destination")

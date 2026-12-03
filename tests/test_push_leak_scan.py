@@ -146,10 +146,33 @@ def test_fallback_range_and_delete() -> None:
 def test_hook_args_preserves_the_complete_destination() -> None:
     destination = "/tmp/remote repository with spaces.git"
     assert scan.parse_hook_args(f"origin {destination}") == ("origin", destination)
+    assert scan.parse_hook_args(f"{destination} {destination}") == (
+        destination,
+        destination,
+    )
     assert scan.parse_hook_args("origin  /tmp/leading space.git") == (
         "origin",
         " /tmp/leading space.git",
     )
+
+
+def test_main_preserves_a_spaced_direct_destination(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class HookInput:
+        buffer = io.BytesIO(line(A, Z40))
+
+    destination = "/tmp/direct push repository.git"
+    received: list[tuple[bytes, str]] = []
+
+    def push_log_opts(hook_stdin: bytes, remote: str) -> None:
+        received.append((hook_stdin, remote))
+        return None
+
+    monkeypatch.setattr(scan.sys, "stdin", HookInput())
+    monkeypatch.setattr(scan, "push_log_opts", push_log_opts)
+    assert scan.main([f"{destination} {destination}"]) == 0
+    assert received == [(line(A, Z40), destination)]
 
 
 PASSWORD = "not" + "-a-real-one"
