@@ -2334,7 +2334,7 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         "fnox --non-interactive"
     )
     assert up_text.index("fnox --non-interactive") < up_text.index(
-        "python3 -I -B '${state_dir}/lifecycle.py' activate-b2-locked"
+        "activate-b2-locked", up_text.index("fnox --non-interactive")
     )
     # The values only exist in the fnox child environment; the task writes paths and ids to .env, never values.
     assert "PC_HUB_SECRETS_DIR=%s" in up_text
@@ -2393,8 +2393,25 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
                 path = secrets / file
                 assert path.read_text(encoding="utf-8") == names[key]
                 assert oct(path.stat().st_mode & 0o777) == "0o400"
-    # A rotated value rewrites the same inode (bind mounts follow it) and flags a restart.
+    # Matching contents still get their restrictive mode repaired without marking a rotation.
     secrets = tmp_path / "good" / "secrets"
+    mode_only = secrets / "otel_ingest_token"
+    mode_only_inode = mode_only.stat().st_ino
+    (secrets / ".rotated").unlink()
+    mode_only.chmod(0o440)
+    res = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script],
+        env={"SECRETS_DIR": str(secrets), "PATH": "/usr/bin:/bin", **names},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert mode_only.read_text(encoding="utf-8") == names[spec[0][0]]
+    assert mode_only.stat().st_ino == mode_only_inode
+    assert oct(mode_only.stat().st_mode & 0o777) == "0o400"
+    assert not (secrets / ".rotated").exists()
+    # A rotated value rewrites the same inode (bind mounts follow it) and flags a restart.
     inode = (secrets / "otel_ingest_token").stat().st_ino
     rotated = dict(names, **{spec[0][0]: "d4" * 32})
     res = subprocess.run(
@@ -2594,8 +2611,13 @@ def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
     (bindir / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (bindir / "python3").write_text(
         "#!/bin/bash\n"
+        "[[ -f $3 && -f ${EXPECTED_LIFECYCLE} ]] || exit 98\n"
+        'cmp -s "$3" "${EXPECTED_LIFECYCLE}" || exit 97\n'
+        # Model another checkout replacing the shared helper between the two calls.
+        'if [[ $4 == preflight-activate-b2-locked ]]; then printf "other checkout" >"$5/lifecycle.py"; fi\n'
         'case "$*" in *preflight-activate-b2-locked*) printf "preflight\\n" >>"$LIFECYCLE_RECEIPT"; [[ ${FAIL_PREFLIGHT:-0} != 1 ]] || exit 17 ;; esac\n'
-        'case " $* " in *" activate-b2-locked "*) printf "activate\\n" >>"$LIFECYCLE_RECEIPT"; printf "%s\\n" "$*" >>"$LIFECYCLE_ARGS" ;; esac\n'
+        'case " $* " in *" activate-b2-locked "*) printf "activate\\n" >>"$LIFECYCLE_RECEIPT" ;; esac\n'
+        'printf "%s\\n" "$*" >>"$LIFECYCLE_ARGS"\n'
         "exit 0\n",
         encoding="utf-8",
     )
@@ -2608,6 +2630,9 @@ def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
         **os.environ,
         "HOME": str(home),
         "PATH": f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "EXPECTED_LIFECYCLE": str(
+            REPO_ROOT / "unix/home/.config/mise/lib/pc_hub/lifecycle.py"
+        ),
         "LIFECYCLE_RECEIPT": str(receipt),
         "LIFECYCLE_ARGS": str(lifecycle_args_receipt),
         "FNOX_RECEIPT": str(fnox_receipt),
@@ -2626,15 +2651,22 @@ def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
     lifecycle_calls = receipt.read_text(encoding="utf-8").splitlines()
     assert lifecycle_calls == ["preflight", "activate"]
     assert fnox_receipt.read_text(encoding="utf-8").splitlines() == ["fetch"]
-    lifecycle_args = lifecycle_args_receipt.read_text(encoding="utf-8").strip()
-    assert "activate-b2-locked" in lifecycle_args
-    assert str(state) in lifecycle_args
-    assert " 9 8880" in lifecycle_args
+    lifecycle_args = lifecycle_args_receipt.read_text(encoding="utf-8").splitlines()
+    assert len(lifecycle_args) == 2
+    helper_paths = [line.split()[2] for line in lifecycle_args]
+    assert helper_paths[0] == helper_paths[1]
+    assert helper_paths[0].startswith(str(state / ".lifecycle."))
+    assert not Path(helper_paths[0]).exists()
+    activation_args = lifecycle_args[1]
+    assert "activate-b2-locked" in activation_args
+    assert str(state) in activation_args
+    assert " 9 8880" in activation_args
     assert (
         state / "telemetry-secrets/otel_ingest_token"
     ).stat().st_mode & 0o777 == 0o400
     assert (state / "telemetry-secrets/otel_hop_token").stat().st_mode & 0o777 == 0o400
     assert not list(state.glob("lifecycle.py.new.*"))
+    assert not list(state.glob(".lifecycle.*"))
     assert not list(state.glob(".env.new.*"))
     env_text = (state / ".env").read_text(encoding="utf-8")
     assert "PC_HUB_SECRETS_DIR=" in env_text
@@ -2656,6 +2688,26 @@ def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
     assert receipt.read_text(encoding="utf-8").splitlines() == ["preflight"]
     assert not fnox_receipt.exists()
     assert not (state / "telemetry-secrets").exists()
+    assert not list(state.glob(".lifecycle.*"))
+
+    # B1 also runs from a private invocation copy and removes it after rollback.
+    receipt.unlink()
+    lifecycle_args_receipt.unlink()
+    rollback = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "telemetry")],
+        env={**env, "usage_mode": "b1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert rollback.returncode == 0, rollback.stderr
+    assert "B1 active on pc" in rollback.stdout
+    rollback_args = lifecycle_args_receipt.read_text(encoding="utf-8").strip()
+    rollback_helper = rollback_args.split()[2]
+    assert rollback_args.endswith("rollback-b1 " + str(state) + " 8880")
+    assert rollback_helper.startswith(str(state / ".lifecycle."))
+    assert rollback_helper != helper_paths[0]
+    assert not list(state.glob(".lifecycle.*"))
 
 
 def test_hub_telemetry_fetch_uses_strict_fnox_profile() -> None:

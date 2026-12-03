@@ -52,11 +52,16 @@ if ! ssh -o BatchMode=yes "${host}" "test -f '${stack_dir}/compose.yaml' && test
 	exit 1
 fi
 
-ssh -o BatchMode=yes "${host}" "umask 077; tmp=\$(mktemp '${state_dir}/lifecycle.py.new.XXXXXXXX') || exit; trap 'rm -f -- \"\$tmp\"' EXIT; cat >\"\$tmp\" && chmod 0600 \"\$tmp\" && mv -f \"\$tmp\" '${state_dir}/lifecycle.py'; rc=\$?; [ \$rc -eq 0 ] && trap - EXIT; exit \$rc" <"${lib_dir}/pc_hub/lifecycle.py"
+remote_lifecycle_path="$(ssh -o BatchMode=yes "${host}" "umask 077; tmp=\$(mktemp '${state_dir}/.lifecycle.XXXXXXXX') || exit; trap 'rm -f -- \"\$tmp\"' EXIT; cat >\"\$tmp\" && chmod 0600 \"\$tmp\" && printf '%s\\n' \"\$tmp\" && trap - EXIT" <"${lib_dir}/pc_hub/lifecycle.py")"
+cleanup_remote_lifecycle() {
+	ssh -o BatchMode=yes "${host}" "rm -f -- '${remote_lifecycle_path}'" || true
+}
+trap cleanup_remote_lifecycle EXIT
+
 remote_lifecycle() {
 	local args
 	printf -v args '%q ' "$@"
-	ssh -o BatchMode=yes "${host}" "python3 -I -B '${state_dir}/lifecycle.py' ${args}"
+	ssh -o BatchMode=yes "${host}" "python3 -I -B '${remote_lifecycle_path}' ${args}"
 }
 
 if [[ ${mode} == "b1" ]]; then
@@ -149,6 +154,7 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 			key="${pair##*/}"
 			value="${!key-}"
 			path="${SECRETS_DIR}/${file}"
+			mode=""
 			printf "%s" "${value}" >"${tmp}/new.${file}"
 			if [[ -e ${path} ]]; then
 				cp -p "${path}" "${tmp}/old.${file}"
@@ -157,9 +163,10 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 			else
 				: >"${tmp}/absent.${file}"
 			fi
-			if [[ ! -e ${path} ]] || ! cmp -s "${tmp}/new.${file}" "${path}"; then touch "${tmp}/changed"; fi
+			if [[ ! -e ${path} ]] || ! cmp -s "${tmp}/new.${file}" "${path}"; then touch "${tmp}/content-changed"; fi
+			if [[ -e ${path} && ${mode} != 400 ]]; then touch "${tmp}/mode-changed"; fi
 		done
-		if [[ -f ${tmp}/changed ]]; then
+		if [[ -f ${tmp}/content-changed || -f ${tmp}/mode-changed ]]; then
 			trap rollback EXIT
 			for pair in ${pairs}; do
 				file="${pair%%/*}"
@@ -181,7 +188,7 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 				fi
 				chmod 0400 "${path}"
 			done
-			touch "${SECRETS_DIR}/.rotated"
+			if [[ -f ${tmp}/content-changed ]]; then touch "${SECRETS_DIR}/.rotated"; fi
 		fi'
 
 # One deploy lock covers secret publication, env replacement, activation and any required restart. B1/B2
@@ -191,7 +198,7 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 remote_b2_cmd=$(cat <<EOF
 exec 9>'${state_dir}/deploy.lock'
 flock -w 600 -x 9
-python3 -I -B '${state_dir}/lifecycle.py' preflight-activate-b2-locked '${state_dir}' 9
+python3 -I -B '${remote_lifecycle_path}' preflight-activate-b2-locked '${state_dir}' 9
 fnox --non-interactive -c "\$HOME/.config/fnox/config.pc.toml" -P hub-telemetry --no-defaults exec -- ${fetch_cmd}
 rc=0
 env_tmp=\$(mktemp '${state_dir}/.env.new.XXXXXXXX')
@@ -202,7 +209,7 @@ printf 'PC_HUB_SECRETS_DIR=%s\\nPC_HUB_UID=%s\\nPC_HUB_GID=%s\\n' '${secrets_dir
 chmod 0600 "\$env_tmp"
 mv -f "\$env_tmp" '${state_dir}/.env'
 trap - EXIT
-python3 -I -B '${state_dir}/lifecycle.py' activate-b2-locked '${state_dir}' 9 '${caddy_port}'
+python3 -I -B '${remote_lifecycle_path}' activate-b2-locked '${state_dir}' 9 '${caddy_port}'
 EOF
 )
 ssh -o BatchMode=yes "${host}" /bin/bash -euo pipefail -s <<<"${remote_b2_cmd}"
