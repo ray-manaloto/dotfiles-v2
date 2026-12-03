@@ -46,3 +46,9 @@ cron = { schedule = "0 23 */2 * * *", retrigger = "finish" }
 run = "mise -C ~ run bootstrap:upgrade --scheduled"
 mise = true
 cron = { schedule = "0 47 3 * * *", retrigger = "finish" }
+
+# Refresh the snapshot consumed by the advisory doctor check every Monday.
+[daemons.actions-audit]
+run = "test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || mise -C ~/dev/github/ray-manaloto/dotfiles-v2 run gh:actions-audit --weekly"
+mise = true
+cron = { schedule = "0 11 6 * * MON", retrigger = "finish" }

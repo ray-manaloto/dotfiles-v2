@@ -1,0 +1,244 @@
+{
+  "$id": "https://dotfiles-v2.local/schemas/actions_audit.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ActionsAuditSnapshot",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "timestamp": {
+      "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+    },
+    "organization": {
+      "type": "string"
+    },
+    "total_cache_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "runners": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AuditRunner"
+      }
+    },
+    "repositories": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AuditRepository"
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AuditError"
+      }
+    },
+    "returns": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AuditReturn"
+      }
+    },
+    "timestamp_unix_ns": {
+      "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+    }
+  },
+  "required": [
+    "timestamp",
+    "organization",
+    "total_cache_bytes",
+    "runners",
+    "repositories",
+    "errors",
+    "returns",
+    "timestamp_unix_ns"
+  ],
+  "$defs": {
+    "AuditRunner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "busy": {
+          "type": "boolean"
+        }
+      },
+      "required": ["name", "status", "busy"]
+    },
+    "AuditCache": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ref": {
+          "type": "string"
+        },
+        "pull_request": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": ["id", "ref", "pull_request", "size_bytes"]
+    },
+    "AuditWorkflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "scheduled": {
+          "type": ["boolean", "null"]
+        }
+      },
+      "required": ["name", "path", "scheduled"]
+    },
+    "AuditRunCount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": ["event", "actor", "count"]
+    },
+    "AuditRepository": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "pushed_at": {
+          "type": ["string", "null"]
+        },
+        "cache_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reported_limit_gb": {
+          "type": ["integer", "null"]
+        },
+        "effective_limit_gb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit_note": {
+          "type": "string"
+        },
+        "closed_pr_caches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AuditCache"
+          }
+        },
+        "active_workflows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AuditWorkflow"
+          }
+        },
+        "recent_runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AuditRunCount"
+          }
+        },
+        "queued": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "in_progress": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "sunset-unarchived",
+              "cache-over-90-percent",
+              "closed-pr-caches",
+              "inactive-schedule"
+            ]
+          }
+        }
+      },
+      "required": [
+        "name",
+        "archived",
+        "pushed_at",
+        "cache_bytes",
+        "cache_count",
+        "reported_limit_gb",
+        "effective_limit_gb",
+        "limit_note",
+        "closed_pr_caches",
+        "active_workflows",
+        "recent_runs",
+        "queued",
+        "in_progress",
+        "findings"
+      ]
+    },
+    "AuditError": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": ["collection-failed", "prune-failed"]
+        },
+        "scope": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": ["code", "scope", "message"]
+    },
+    "AuditReturn": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": ["ok", "partial"]
+        }
+      },
+      "required": ["code"]
+    }
+  }
+}
