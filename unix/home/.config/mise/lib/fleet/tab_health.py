@@ -8,6 +8,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+# Shared threshold contract with fleet-watch (to be extracted into one shared
+# module once fleet-watch merges): watcher alerts early at 85% agy context
+# used, while doctor warns at 90% used for imminent exhaustion; both use 15%
+# Codex context left and 25% weekly quota left.
+AGY_WATCHER_CONTEXT_USED = 85
 AGY_DOCTOR_CONTEXT_USED = 90
 CODEX_CONTEXT_LEFT = 15
 LOW_WEEKLY_LEFT = 25
@@ -58,13 +63,13 @@ def tab_health(agent: str, cwd: str | None, screen: str) -> tuple[list[str], lis
             )
     elif agent == "antigravity":
         values = re.findall(
-            r"(?:^|\|)\s*ctx\s+(?:[\d.]+k/~?[\d.]+k\s*\()?([0-9]{1,3})%",
+            r"(?:^|\|)\s*ctx\s+(?:[\d.]+[km]?/~?[\d.]+[km]?\s*\()?([0-9]{1,3})%",
             footer,
             re.M | re.I,
         )
         if values and AGY_DOCTOR_CONTEXT_USED <= int(values[-1]) <= 100:
             warnings.append(
-                f"agy context {values[-1]}% used; checkpoint and restart the reviewer"
+                f"agy context {values[-1]}% used; checkpoint and restart this tab"
             )
     return errors, warnings
 
@@ -95,19 +100,39 @@ def weekly_quota() -> list[str]:
                 timeout=90,
             )
         )
-        readings = {row["harness"]: row["quota"] for row in payload["readings"]}
+        if not isinstance(payload, dict) or not isinstance(
+            payload.get("readings"), list
+        ):
+            raise TypeError("expected quota readings list")
+        readings = {
+            row["harness"]: row["quota"]
+            for row in payload["readings"]
+            if isinstance(row, dict)
+            and isinstance(row.get("harness"), str)
+            and isinstance(row.get("quota"), dict)
+        }
         for name in harnesses:
             quota = readings.get(name, {})
+            raw_windows = quota.get("windows", [])
+            if not isinstance(raw_windows, list):
+                raw_windows = []
             windows = [
                 w
-                for w in quota.get("windows", [])
-                if "Weekly" in w["label"].split(" · ")
+                for w in raw_windows
+                if isinstance(w, dict)
+                and isinstance(w.get("label"), str)
+                and "Weekly" in w["label"].split(" · ")
             ]
             if not quota.get("probe_ok") or not windows:
                 warnings.append(f"{name} weekly quota unavailable; inspect env:quota")
                 continue
             for window in windows:
-                left = window["remaining_percent"]
+                left = window.get("remaining_percent")
+                if isinstance(left, bool) or not isinstance(left, (int, float)):
+                    warnings.append(
+                        f"{name} {window['label']} quota unavailable; inspect env:quota"
+                    )
+                    continue
                 if left <= LOW_WEEKLY_LEFT:
                     warnings.append(
                         f"{name} {window['label']} quota {left:.1f}% left; check capacity before assigning reviews"
@@ -119,7 +144,11 @@ def weekly_quota() -> list[str]:
 
 def check() -> tuple[list[str], list[str], str]:
     if not shutil.which("hc"):
-        return [], ["Herdr hc unavailable; live tabs could not be inspected"], ""
+        return (
+            [],
+            ["Herdr hc unavailable; live tabs could not be inspected"],
+            "Herdr hc unavailable; skipped live tab inspection",
+        )
     errors: list[str] = []
     warnings: list[str] = []
     count = 0

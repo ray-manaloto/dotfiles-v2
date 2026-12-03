@@ -7559,6 +7559,12 @@ ADVISORY_CHECKS = {
     "stale-workaround": check_stale_workaround,
 }
 
+# Mixed-severity checks: fail non-zero on hard errors and exit 0 with WARN
+# stdout on advisories (which `mise doctor project` hides on pass).
+# `list-advisories` includes them so `doctor:matrix` replays their WARN lines
+# once while preserving non-zero failure propagation.
+MIXED_ADVISORY_CHECKS: tuple[str, ...] = ("agent-tab-health",)
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fast deterministic dotfiles-v2 gates")
@@ -7631,7 +7637,9 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = Path.cwd().resolve()
 
     if args.cmd == "list-advisories":
-        sys.stdout.write("".join(f"{name}\n" for name in ADVISORY_CHECKS))
+        sys.stdout.write(
+            "".join(f"{name}\n" for name in (*ADVISORY_CHECKS, *MIXED_ADVISORY_CHECKS))
+        )
         return 0
 
     if args.cmd == "no-project-tools":
