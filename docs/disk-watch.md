@@ -1,0 +1,84 @@
+# Disk watch on the Mac host
+
+On 2026-12-02 the Mac's data volume filled and every agent and gate failed on ENOSPC. The warning that should
+have fired was the sunset repository's monit disk watch, which had been stopped on 2026-11-23 and never ported.
+This page covers its port and the guards added around it. The owner's ruling (2026-12-02): reuse the existing
+monitoring; do not build a new cron or alerting script.
+
+## Layers
+
+| Layer | What | Where |
+|---|---|---|
+| On-host alarm | monit checks the data volume every minute and runs `monit:alert` (macOS notification plus `monit-alert.json` for agents) | `config.macos.toml`: `[bootstrap.files."~/.config/monit/monitrc"]`, `[bootstrap.macos.launchd.agents.monit]`, `"brew:monit"` |
+| Writer record | `disk:log` appends free space and the processes that wrote most since the previous minute | `~/.local/state/dotfiles-v2/disk-watch/samples.jsonl` |
+| Snapshot | `disk:snapshot` records the biggest folders (`du -k`, allocated blocks), `ps` and big or deleted-but-open files | `~/.local/state/dotfiles-v2/disk-watch/snapshots/<time>/` |
+| Off-host alarm | Beszel hub Disk alert for the `Mac` system at 85% for 10 minutes | `mise run hub:alerts` (repo task) |
+| Doctor | `disk-host` in the global `mise doctor` runs `disk:check` | `config.toml` |
+| Guards | `gate:slot` (exit 73) and `roll:start --apply` refuse to start at the fail threshold | `docs/pr-shipping-protocol.md`, Shared gate slots |
+
+## Thresholds
+
+All of them come from the fleet registry's `retention` block (`unix/home/.config/mise/assets/fleet-registry.json`):
+warn at 85% used, fail at 95%. `tests/test_disk_watch.py` keeps the monitrc percentages equal to the registry.
+The sunset monitrc's absolute floors stay as well: alerts under 150 and 100 GiB free.
+
+| Rule (monitrc) | Action | Repeats while it holds |
+|---|---|---|
+| `space usage >= 85 %` | `monit:alert` | every 240 cycles (4 h) |
+| `space usage >= 95 %` | `monit:alert`, `disk:snapshot` | every 60 and 30 cycles |
+| `space free < 150 GB`, `< 100 GB` | `monit:alert` (and `disk:snapshot` under 100) | every 240 (and 30) cycles |
+| `check program disk-log` | `disk:log` every cycle; `monit:alert` if it fails | every 240 cycles |
+| `swap usage > 25% for 5 cycles` | `monit:alert` (swap lives on the data volume; it held 40 GB on 2026-12-02) | every 240 cycles |
+
+monit's `GB` is 1024^3 bytes. Its `space free` is `f_bavail`, the space a normal user can write
+(`src/device/sysdep_DARWIN.c`). Its percent can differ from `df`'s `used/(used+avail)` by the volume's reserved blocks.
+`disk:log` also starts `disk:snapshot` on a drop of 20 GiB or more between two lines, so a write-then-delete that is
+back within minutes still gets named.
+
+## What disk:log can and cannot see
+
+macOS gives a normal user the byte counters of their own processes (`proc_pid_rusage`). Root daemons such as the
+Content Caching server, kernel swap and `fseventsd` are invisible to it. Each sample counts them in `unreadable_pids`.
+For those writers, run `sudo powermetrics --samplers tasks --show-process-io` by hand.
+
+## Doctor: disk:check
+
+`mise run disk:check` (and `mise doctor`'s `disk-host`) on the Mac host reports:
+
+- `disk_pressure`: fails at the registry's fail percent and warns at the warn percent.
+- `content_cache_limit`: warns when Content Caching is on with no `CacheLimit`. On 2026-12-02 it held 156 GB.
+- `docker_raw`: Docker.raw allocated vs logical size, the same numbers as `ls -ls`. The file is sparse and only grows.
+- `monit`: warns when the disk watch is not answering.
+
+It skips in the Tart VM and in dev containers. It needs no root.
+
+## Applying it on the Mac host
+
+`mise run host:services` applies `[bootstrap.files]`, `[bootstrap.packages]`, the services and the launchd agents.
+That writes the 0600 monitrc, replacing the stale one the sunset repo generated, installs `brew:monit`, and starts
+`dev.mise.monit`. The files part also enforces every declared directory mode in `config.toml`. On first apply it
+tightens `~/.claude`, `~/.codex`, `~/.codex/agents` and `~/.codex/rules` from 0755 to the declared 0700. Check
+with `mise run host:services --check` and `mise run disk:check`. After a monitrc change, restart monit with
+`launchctl kickstart -k gui/$(id -u)/dev.mise.monit`.
+
+## Beszel (off-host second alarm)
+
+`mise run hub:alerts` reads the hub through the tailnet and shows the current Disk alert for the `Mac` system.
+`--apply` upserts it at 85% for 10 minutes. The hub trusts Tailscale Serve's `Tailscale-User-Login` header, so no
+Beszel credential is involved, and a rerun converges. Beszel 0.21.2 keeps one Disk alert per system and user
+(unique index on user, system and name; declarative alerts are henrygd/beszel#2527), so the 95% line is monit's job.
+Beszel's Disk alert is not per-filesystem (henrygd/beszel#889).
+
+Owner steps (owner-only; they touch credentials or the root-only ntfy topic on pc):
+
+1. `mise run hub:alerts` (preview), then `mise run hub:alerts --apply`.
+2. In the hub UI (Settings > Notifications), add the ntfy URL `ntfy://ntfy.sh/<topic>`. `<topic>` is the value in
+   pc's root-only `/etc/hw-watch/ntfy-topic` (read it with `sudo cat` on pc; never paste it into the repo). Press
+   **Test** to confirm a notification arrives.
+3. Rerun `mise run hub:alerts`: the no-notification warning is gone.
+
+## Tools considered (2026-11-12 research, still valid)
+
+monit (C, Homebrew 6.0.0, not in the mise registry) is the only maintained native daemon that alerts on low disk
+space by itself. dust, dua, gdu and duf are viewers (dust, dua and gdu are in the mise registry for interactive
+use). Beszel needs its hub (already on pc). `disk:snapshot` uses `du` rather than `dust` so the watch adds no tool.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Apply this host's declared background services (mise [bootstrap.services] and launchd agents or systemd user units)"
+#MISE description="Apply this host's declared background services (mise [bootstrap.services] and launchd agents or systemd user units; on macOS also the files and packages they need)"
 #USAGE flag "--check" help="Report drift only (exit 1 if a declared service is missing or differs); change nothing"
 # Services, LaunchAgents and systemd user units are declared in config*.toml, never written by hand
 # (docs/mise-services.md). Full `mise bootstrap` (pc:sync, vm:up) applies them as part of setup;
@@ -11,11 +11,18 @@ rc=0
 
 # Each part runs its own `mise bootstrap <kind> status` call; tests/test_native_status_probes.py asserts the argv
 # (the native-status-coverage doctor check relies on it).
+# On the Mac host the files and packages parts are applied here too: the monit disk watch needs its 0600
+# monitrc ([bootstrap.files]) and brew:monit ([bootstrap.packages]) before its LaunchAgent can start
+# (docs/disk-watch.md). The files part also enforces every declared [bootstrap.directories] mode.
 darwin() {
 	if [[ ${check} == true ]]; then
+		mise -C ~ bootstrap files status --missing || rc=1
+		mise -C ~ bootstrap packages status --missing || rc=1
 		mise -C ~ bootstrap services status --missing || rc=1
 		mise -C ~ bootstrap macos launchd-agents status --missing || rc=1
 	else
+		mise -C ~ bootstrap files apply --yes || rc=1
+		mise -C ~ bootstrap packages apply --yes || rc=1
 		mise -C ~ bootstrap services apply --yes || rc=1
 		mise -C ~ bootstrap services status
 		mise -C ~ bootstrap macos launchd-agents apply --yes || rc=1

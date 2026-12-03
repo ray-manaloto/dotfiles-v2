@@ -80,6 +80,12 @@ Two details matter:
 | The lock-step sync runner (`sync:all --trigger`, started by `pr:land`) | A transient child of one land, not a service or timer: it holds a kernel `flock` for its life, exits when nothing is dirty, and a missed run is re-triggered by the next land. Nothing is written to launchd, systemd or crontab. State and hold switch: `~/.local/state/dotfiles-v2/lockstep/` (`mise run sync:hold`). |
 | Claude session crons and cloud scheduled tasks | They run a model, so they live in Claude, not on a host. |
 
+## monit disk watch (Mac host)
+
+`dev.mise.monit` is declared in `config.macos.toml` with its 0600 monitrc (`[bootstrap.files]`) and `brew:monit`
+(`[bootstrap.packages]`); `host:services` applies all three on the Mac host. In the Tart VM the agent exits 0. See
+`docs/disk-watch.md`.
+
 ## beszel-agent (Mac host and VM)
 
 `dev.mise.beszel-agent` is declared in `config.macos.toml`. Its hub URL names pc's tailnet host, so

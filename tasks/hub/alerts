@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+#MISE description="Declare the Beszel hub Disk alert (default 85% for 10 min) for one system through the tailnet; dry run unless --apply"
+#USAGE flag "--system <name>" default="Mac" help="Beszel system name the alert is for"
+#USAGE flag "--value <percent>" default="85" help="Disk usage percent that triggers the alert (the fleet registry warn percent)"
+#USAGE flag "--min <minutes>" default="10" help="Minutes the usage must stay above the value (Beszel averages over this window)"
+#USAGE flag "--host <ssh_host>" default="pc" help="SSH alias of the pc hub host (only to learn its tailnet name)"
+#USAGE flag "--hub-url <url>" help="Override the Beszel hub URL (default: https://<pc-ts-host>/beszel)"
+#USAGE flag "--apply" help="Upsert the alert (default: read-only preview)"
+# The off-host second alarm of the disk watch (docs/disk-watch.md). The hub trusts the Tailscale-User-Login header
+# that Tailscale Serve adds for tailnet requests (docker/pc-hub/compose.yaml TRUSTED_AUTH_HEADER, Caddyfile), so this
+# needs no Beszel password or token. POST /api/beszel/user-alerts upserts by (user, system, name) with overwrite, so a
+# rerun converges (Beszel 0.21.2 internal/alerts/alerts_api.go). Beszel keeps one Disk alert per system and user, so the
+# 95% line lives in monit on the Mac, not here. Notifications go to the channels in Beszel's Settings > Notifications;
+# this task only reports whether one exists (adding the ntfy URL is an owner step: docs/disk-watch.md).
+set -euo pipefail
+
+system="${usage_system:-Mac}"
+value="${usage_value:-85}"
+minutes="${usage_min:-10}"
+host="${usage_host:-pc}"
+hub_url="${usage_hub_url:-}"
+apply="${usage_apply:-false}"
+
+[[ ${value} =~ ^[0-9]+$ && ${value} -ge 1 && ${value} -le 100 ]] || {
+	echo "hub:alerts: --value must be 1-100" >&2
+	exit 2
+}
+[[ ${minutes} =~ ^[0-9]+$ && ${minutes} -ge 1 && ${minutes} -le 60 ]] || {
+	echo "hub:alerts: --min must be 1-60" >&2
+	exit 2
+}
+
+if [[ -z ${hub_url} ]]; then
+	ts_host="$(ssh -o BatchMode=yes "${host}" 'tailscale status --json | jq -er ".Self.DNSName // empty | sub(\"\\\\.$\"; \"\")"' </dev/null)"
+	hub_url="https://${ts_host}/beszel"
+fi
+api="${hub_url%/}/api"
+
+get() { curl -fsS --max-time 20 "$@"; }
+
+systems="$(get --get "${api}/collections/systems/records" --data-urlencode "filter=name=\"${system}\"" --data-urlencode "fields=id,name")"
+count="$(jq -r '.items | length' <<<"${systems}")"
+if [[ ${count} != "1" ]]; then
+	echo "hub:alerts: expected exactly one Beszel system named '${system}', found ${count}" >&2
+	exit 1
+fi
+system_id="$(jq -r '.items[0].id' <<<"${systems}")"
+
+current="$(get --get "${api}/collections/alerts/records" --data-urlencode "filter=system=\"${system_id}\" && name=\"Disk\"" --data-urlencode "fields=value,min")"
+have="$(jq -r 'if (.items | length) == 0 then "none" else "\(.items[0].value)% for \(.items[0].min) min" end' <<<"${current}")"
+channels="$(get --get "${api}/collections/user_settings/records" | jq -r '[.items[] | ((.settings.webhooks // []) | length)] | add // 0')"
+
+printf 'hub:alerts: system %s (%s), Disk alert now: %s, wanted: %s%% for %s min\n' "${system}" "${system_id}" "${have}" "${value}" "${minutes}"
+if [[ ${channels} == "0" ]]; then
+	echo "hub:alerts: WARN no notification URL is set in Beszel (Settings > Notifications); alerts will only show in the hub UI. Owner step: docs/disk-watch.md" >&2
+fi
+
+if [[ ${have} == "${value}% for ${minutes} min" ]]; then
+	echo "hub:alerts: already in place"
+	exit 0
+fi
+if [[ ${apply} != "true" ]]; then
+	echo "hub:alerts: DRY-RUN; pass --apply to upsert"
+	exit 0
+fi
+body="$(jq -nc --arg sys "${system_id}" --argjson value "${value}" --argjson min "${minutes}" \
+	'{name: "Disk", value: $value, min: $min, systems: [$sys], overwrite: true}')"
+get -X POST -H 'Content-Type: application/json' --data "${body}" "${api}/beszel/user-alerts" >/dev/null
+after="$(get --get "${api}/collections/alerts/records" --data-urlencode "filter=system=\"${system_id}\" && name=\"Disk\"" --data-urlencode "fields=value,min" |
+	jq -r 'if (.items | length) == 0 then "none" else "\(.items[0].value)% for \(.items[0].min) min" end')"
+if [[ ${after} != "${value}% for ${minutes} min" ]]; then
+	echo "hub:alerts: upsert did not take: Disk alert is ${after}" >&2
+	exit 1
+fi
+echo "hub:alerts: Disk alert set: ${after}"

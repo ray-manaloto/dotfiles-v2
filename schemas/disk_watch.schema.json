@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/disk_watch.schema.json",
+  "title": "DiskWatchDefs",
+  "description": "Records of the Mac host disk watch: monit:alert, disk:log, disk:snapshot and disk:check (docs/disk-watch.md).",
+  "$defs": {
+    "DiskWriter": {
+      "type": "object",
+      "description": "A process that wrote to disk since the previous disk:log sample (its own byte counter, unprivileged).",
+      "additionalProperties": false,
+      "required": ["pid", "path", "written_mib"],
+      "properties": {
+        "pid": { "type": "integer", "minimum": 0 },
+        "path": {
+          "type": "string",
+          "description": "Executable path, or empty when macOS hides it."
+        },
+        "written_mib": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "DiskSample": {
+      "type": "object",
+      "description": "One disk:log line: free space on the data volume and the processes that wrote most since the last line.",
+      "additionalProperties": false,
+      "required": [
+        "timestamp",
+        "timestamp_unix_ns",
+        "path",
+        "free_bytes",
+        "used_percent",
+        "writers",
+        "snapshot"
+      ],
+      "properties": {
+        "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+        "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "path": { "type": "string" },
+        "free_bytes": { "type": "integer", "minimum": 0 },
+        "used_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "drop_bytes": {
+          "type": ["integer", "null"],
+          "default": null,
+          "description": "Free space lost since the previous sample (negative when space came back); null for the first sample."
+        },
+        "writers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DiskWriter" },
+          "maxItems": 10
+        },
+        "unreadable_pids": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Processes whose counters macOS refused to a normal user (root daemons, kernel swap): their writes are not in writers."
+        },
+        "snapshot": {
+          "type": "boolean",
+          "description": "True when this sample started a disk:snapshot (a drop of 20 GiB or more)."
+        }
+      }
+    },
+    "DiskSnapshot": {
+      "type": "object",
+      "description": "Result of one disk:snapshot run.",
+      "additionalProperties": false,
+      "required": ["folder", "timed_out"],
+      "properties": {
+        "folder": {
+          "type": ["string", "null"],
+          "description": "The new snapshot folder, or null when another run held the lock."
+        },
+        "timed_out": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Roots whose size scan stopped at its time limit."
+        }
+      }
+    },
+    "MonitAlert": {
+      "type": "object",
+      "description": "The last monit alert, as monit:alert records it for agents to read.",
+      "additionalProperties": false,
+      "required": ["timestamp", "timestamp_unix_ns", "service", "event", "description", "notified"],
+      "properties": {
+        "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+        "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "service": { "type": "string", "minLength": 1 },
+        "event": { "type": "string" },
+        "description": { "type": "string", "minLength": 1 },
+        "notified": {
+          "type": "boolean",
+          "description": "True when the macOS notification was posted."
+        }
+      }
+    },
+    "DiskCheckName": {
+      "type": "string",
+      "description": "One host disk check run by disk:check (the global mise doctor).",
+      "enum": ["disk_pressure", "content_cache_limit", "docker_raw", "monit"]
+    },
+    "DiskCheckLevel": {
+      "type": "string",
+      "description": "ok, warn (reported, passes), fail (doctor fails) or skip (not applicable on this machine).",
+      "enum": ["ok", "warn", "fail", "skip"]
+    },
+    "DiskCheckFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "level", "message"],
+      "properties": {
+        "name": { "$ref": "#/$defs/DiskCheckName" },
+        "level": { "$ref": "#/$defs/DiskCheckLevel" },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    },
+    "DiskCheckResponse": {
+      "type": "object",
+      "description": "disk:check --json output.",
+      "additionalProperties": false,
+      "required": ["findings", "timestamp", "timestamp_unix_ns", "errors", "returns"],
+      "properties": {
+        "findings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DiskCheckFinding" }
+        },
+        "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+        "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "errors": {
+          "type": "array",
+          "items": { "$ref": "common/envelope.schema.json#/$defs/ErrorEntry" }
+        },
+        "returns": {
+          "type": "array",
+          "items": { "$ref": "common/envelope.schema.json#/$defs/ReturnEntry" }
+        }
+      }
+    }
+  }
+}

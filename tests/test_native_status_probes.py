@@ -54,3 +54,28 @@ def test_host_services_runs_the_native_status_call(
     wanted = f"-C {tmp_path} {kind_status}"
     assert any(c == wanted or c.startswith(wanted + " ") for c in calls), calls
     assert os.access(HOST_SERVICES, os.R_OK)
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_host_services_applies_files_and_packages_on_darwin(
+    tmp_path: Path, check: bool
+) -> None:
+    """The monit disk watch needs its monitrc ([bootstrap.files]) and brew:monit before its LaunchAgent."""
+    bindir, log = _fake_bin(tmp_path, "Darwin")
+    env = {
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "usage_check": "true" if check else "false",
+    }
+    result = subprocess.run(
+        ["bash", str(HOST_SERVICES)], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    verb = "status --missing" if check else "apply --yes"
+    for part in ("files", "packages"):
+        assert f"-C {tmp_path} bootstrap {part} {verb}" in calls, calls
+    # files and packages come before the launchd agents that need them
+    first = next(i for i, c in enumerate(calls) if " bootstrap files " in c)
+    agents = next(i for i, c in enumerate(calls) if "launchd-agents" in c)
+    assert first < agents
