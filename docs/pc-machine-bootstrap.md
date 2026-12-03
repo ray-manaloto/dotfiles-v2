@@ -200,7 +200,7 @@ Owner rollout sequence:
    # Copy the exact ID printed by pc:qualify-once and the ID of this dispatch.
    RUNNER_ID="123456789"
    NON_MAIN_REF="existing-non-main-ref"
-   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" --jq \
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" \
      | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
    gh workflow run build.yml --repo ray-manaloto/toolchains --ref "$NON_MAIN_REF"
    gh run list --repo ray-manaloto/toolchains --workflow build.yml \
@@ -209,7 +209,7 @@ Owner rollout sequence:
    # Set NEGATIVE_RUN_ID from the exact dispatch row; do not select an unrelated latest run.
    NEGATIVE_RUN_ID="123456789"
    gh run view "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,headBranch,headSha,status,jobs
-   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" --jq \
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" \
      | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
    gh run cancel "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains
    gh run view "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,status,conclusion
