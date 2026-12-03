@@ -296,9 +296,36 @@
     review only.
   - [ ] Lift the lockstep sync hold after the wave (pc stays held while the
     AgentsView embedding runs).
-  - [ ] Resume the paused Mac compiler build; clean up leaked Mac helper
-    processes (fleet session).
+  - [ ] Clean up leaked Mac helper processes (fleet session). The paused Mac
+    `clang-p2996` build is retired: both `arm64` tarballs match the published
+    release, and its sources are bundled on `pc` (2026-12-02).
   - [ ] Delete the toolchain build volumes on pc after the toolchain archives
     publish (fleet registry now marks them persistent).
   - [ ] `vm-disk`: the `dotfiles-v2-macos` Tart VM disk is 82% full.
   - [ ] Owner decision: delete the superseded `review-pipeline-drift` branch.
+- [ ] **Backlog (2026-12-03 lead tracker):**
+  - [ ] `codex-auto-restart` (PR `#398`, in progress): `codex:restart-stale`
+    restarts Codex sessions that hold a stale plugin-hook snapshot after a
+    plugin update ("Hook failed: plugin contents changed"). It restarts at a
+    turn-safe point via `hc send --if idle`, and runs after `codex:hook-trust
+    --repair`, `codex:plugin-update` and post-merge.
+  - [ ] `dcg-secret-path-anchor`: anchor the `custom.doppler_owner` rules
+    (`secret-set-obfuscated` and its siblings) to the repo's `tasks/secret/`
+    directory. Today they fire on any globbed path containing `secret/`, such
+    as the `dotfiles-v2-telemetry-hop-secret` worktree, and on grouped paths
+    containing `agent-secrets`. This has recurred at least 3 times, so it
+    needs a `/learn` escalation. (`#467` fixed only the inline `bash -c 'set …'`
+    form.)
+  - [ ] `codex-brief-plan-format`: new Codex tabs repeatedly fail the
+    `pwf-worktree-plan` pre-commit right after `worktree:new` (3 times). State
+    the native `## Phases` / `### Phase N:` / `**Status:**` format and the
+    `attest-plan.sh --target` step in `task-agent-brief`.
+  - [ ] `guest-mise-floor`: when the `mise` `min_version` rises (`#468`), the
+    running guests fail lockstep before bootstrap. Running containers and the
+    VM need a sanctioned no-rebuild upgrade path, the digest-pinned packslip
+    install that `tasks/pc/up` and `tasks/vm/up` use, inside `container:sync`
+    and `vm:sync`, so no ad-hoc `dcg allow-once` is needed. The project
+    containers (`proj-*`) are included.
+  - [ ] `proj-gh-shim-shadow`: the project containers on `pc` warn that the
+    `gh` shim is shadowed by `~/.config/agent-secrets/bin/gh`. Verify that it
+    clears after `#469` and the next project sync.
