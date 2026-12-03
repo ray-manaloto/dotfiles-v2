@@ -101,25 +101,165 @@ def _uv_items(repo: Path) -> list[dict[str, Any]]:
                 "reason": "uv package audit could not complete",
             }
         )
-    direct_updates = [
+    return rows
+
+
+def resolve_uv_closures(
+    repo: Path,
+    rows: list[dict[str, Any]],
+    *,
+    only: list[str],
+    exclude: list[str],
+    include_majors: bool,
+    include_held: bool,
+) -> None:
+    """Discover independent lock updates, then resolve selected direct closures."""
+    if not (repo / "pyproject.toml").is_file() or not (repo / "uv.lock").is_file():
+        return
+    pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    independent = _uv_lock_items(repo, pyproject)
+    if independent:
+        from deps_bulk_policy import plan
+
+        rows.extend(
+            plan(
+                repo,
+                independent,
+                only,
+                exclude,
+                include_majors,
+                include_held,
+            )
+        )
+    candidates = [
         row
         for row in rows
-        if row.get("source") == "uv-package"
-        and row.get("status") == "outdated"
-        and isinstance(row.get("old"), str)
-        and isinstance(row.get("new"), str)
+        if row.get("source") == "uv-package" and row.get("status") == "selected"
     ]
-    if direct_updates:
-        closure = hashlib.sha256(
-            json.dumps(
-                sorted((row["name"], row["new"]) for row in direct_updates),
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()[:16]
-        for row in direct_updates:
-            row["required_group"] = f"uv-closure-{closure}"
-    rows.extend(_uv_lock_items(repo, pyproject, direct_updates=direct_updates))
-    return rows
+    if not candidates:
+        return
+    closures: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for candidate in candidates:
+        group = (
+            "uv-closure-"
+            + hashlib.sha256(
+                f"{_normalize_name(candidate['name'])}={candidate['new']}".encode()
+            ).hexdigest()[:16]
+        )
+        candidate["required_group"] = group
+        closure = _uv_lock_items(repo, pyproject, direct_updates=[candidate])
+        errors = [item for item in closure if item.get("status") == "error"]
+        if errors:
+            error = errors[0]
+            candidate_specific = error.get("error_code") == "ERR_PRECONDITION_FAILED"
+            candidate.update(
+                status="dropped" if candidate_specific else "error",
+                reason=error.get(
+                    "reason", "uv candidate closure could not be resolved"
+                ),
+                **(
+                    {}
+                    if candidate_specific
+                    else {
+                        "error_code": error.get("error_code", "ERR_SUBPROCESS_FAILED")
+                    }
+                ),
+            )
+            continue
+        if closure:
+            from deps_bulk_policy import plan
+
+            closure = plan(
+                repo,
+                closure,
+                [],
+                exclude,
+                include_majors,
+                include_held,
+            )
+            blocked = next(
+                (item for item in closure if item.get("status") != "selected"),
+                None,
+            )
+            if blocked is not None:
+                candidate.update(
+                    status="dropped",
+                    reason=(
+                        f"required uv dependency {blocked['name']} is blocked by "
+                        f"policy: {blocked.get('reason', blocked['status'])}"
+                    ),
+                )
+                continue
+        closures.append((candidate, closure))
+
+    by_name: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+    for candidate, closure in closures:
+        for item in closure:
+            by_name.setdefault(_normalize_name(item["name"]), []).append(
+                (candidate, item)
+            )
+
+    parents = {
+        _normalize_name(row["name"]): _normalize_name(row["name"])
+        for row, _ in closures
+    }
+
+    def find(name: str) -> str:
+        while parents[name] != name:
+            parents[name] = parents[parents[name]]
+            name = parents[name]
+        return name
+
+    for related in by_name.values():
+        owners = [find(_normalize_name(row["name"])) for row, _ in related]
+        for owner in owners[1:]:
+            parents[owner] = owners[0]
+
+    groups: dict[str, str] = {}
+    for candidate, _ in closures:
+        root_name = find(_normalize_name(candidate["name"]))
+        groups[root_name] = (
+            "uv-closure-" + hashlib.sha256(root_name.encode()).hexdigest()[:16]
+        )
+    for candidate, _ in closures:
+        candidate["required_group"] = groups[find(_normalize_name(candidate["name"]))]
+
+    excluded = {name.casefold() for name in exclude}
+    resolved: list[dict[str, Any]] = []
+    for normalized, related in by_name.items():
+        versions = {item.get("new") for _, item in related}
+        if len(versions) != 1:
+            candidate = related[0][0]
+            candidate.update(
+                status="error",
+                reason=f"selected uv updates require incompatible versions of {related[0][1]['name']}",
+                error_code="ERR_PRECONDITION_FAILED",
+            )
+            continue
+        candidate, item = related[0]
+        item["required_by"] = sorted({str(owner["name"]) for owner, _ in related})
+        root_name = find(_normalize_name(candidate["name"]))
+        item["required_group"] = groups[root_name]
+        if normalized in excluded:
+            item.update(
+                status="error",
+                reason=f"required by selected uv update {candidate['name']} but excluded by --exclude",
+                error_code="ERR_PRECONDITION_FAILED",
+            )
+        else:
+            item["status"] = "selected"
+            item["source_status"] = "outdated"
+        resolved.append(item)
+    closure_names = {_normalize_name(row["name"]) for row in resolved}
+    rows[:] = [
+        row
+        for row in rows
+        if not (
+            row.get("source") == "uv-lock"
+            and _normalize_name(str(row.get("name") or "")) in closure_names
+        )
+    ]
+    rows.extend(resolved)
 
 
 def _uv_lock_items(
@@ -151,6 +291,7 @@ def _uv_lock_items(
                         "uv lock discovery",
                         "uv.lock",
                         f"uv direct candidate for {package} is not an exact version",
+                        error_code="ERR_PRECONDITION_FAILED",
                     )
                 ]
             requirement = package
@@ -187,6 +328,7 @@ def _uv_lock_items(
                         "uv lock discovery",
                         "uv.lock",
                         f"uv direct candidate closure could not run ({type(exc).__name__})",
+                        error_code="ERR_SUBPROCESS_FAILED",
                     )
                 ]
             if process.returncode:
@@ -196,9 +338,19 @@ def _uv_lock_items(
                         "uv lock discovery",
                         "uv.lock",
                         f"uv direct candidate closure exited {process.returncode}",
+                        error_code=_resolver_error_code(
+                            process.returncode, process.stderr
+                        ),
                     )
                 ]
-        command = ["uv", "lock", "--upgrade", "--no-progress"]
+        command = ["uv", "lock", "--no-progress"]
+        if not updates:
+            command.insert(2, "--upgrade")
+        else:
+            for row in updates:
+                package = row.get("name")
+                if isinstance(package, str) and package:
+                    command.extend(["--upgrade-package", package])
         try:
             process = subprocess.run(
                 command,
@@ -217,6 +369,7 @@ def _uv_lock_items(
                     "uv lock discovery",
                     "uv.lock",
                     f"uv lock --upgrade could not run ({type(exc).__name__})",
+                    error_code="ERR_SUBPROCESS_FAILED",
                 )
             ]
         if process.returncode:
@@ -226,6 +379,7 @@ def _uv_lock_items(
                     "uv lock discovery",
                     "uv.lock",
                     f"uv lock --upgrade exited {process.returncode}",
+                    error_code=_resolver_error_code(process.returncode, process.stderr),
                 )
             ]
         old_packages = _locked_records(
@@ -663,6 +817,7 @@ def _validate_uv_transaction(
     before_metadata: dict[str, Any],
     before_pyproject: dict[str, Any],
     selected: dict[str, tuple[str, set[str], Any, str, str | None]],
+    selected_rows: list[dict[str, Any]],
 ) -> None:
     after_records, after_versions = _uv_lock_state(repo)
     normalized_selected = {
@@ -670,6 +825,11 @@ def _validate_uv_transaction(
     }
     normalized_after = {
         _normalize_name(name): versions for name, versions in after_versions.items()
+    }
+    lock_selected = {
+        _normalize_name(str(row.get("name") or ""))
+        for row in selected_rows
+        if row.get("source") == "uv-lock"
     }
     for normalized_name, (
         package,
@@ -679,7 +839,7 @@ def _validate_uv_transaction(
         _old_version,
     ) in normalized_selected.items():
         actual = normalized_after.get(normalized_name, set())
-        if actual != expected:
+        if actual != expected and normalized_name not in lock_selected:
             raise RuntimeError(
                 f"uv update did not resolve {package} to the selected version set"
             )
@@ -706,6 +866,7 @@ def _validate_uv_transaction(
 
     before = _record_map(before_records)
     after = _record_map(after_records)
+    _validate_selected_lock_records(before, after, selected_rows)
     changed = {
         name
         for name in before.keys() | after.keys()
@@ -731,6 +892,95 @@ def _validate_uv_transaction(
         raise RuntimeError(f"uv update changed collateral lock records: {names}")
     if _uv_lock_metadata(repo) != before_metadata:
         raise RuntimeError("uv update changed collateral lock metadata")
+
+
+def _identity_from_public_record(record: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        record.get("marker"),
+        record.get("source_id"),
+        record.get("requires_python"),
+    )
+
+
+def _identity_from_lock_record(record: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        record.get("marker"),
+        _uv_source_id(record.get("source")),
+        record.get("requires-python"),
+    )
+
+
+def _validate_selected_lock_records(
+    before: dict[str, list[str]],
+    after: dict[str, list[str]],
+    selected_rows: list[dict[str, Any]],
+) -> None:
+    for row in selected_rows:
+        if row.get("source") != "uv-lock":
+            continue
+        package = _normalize_name(str(row.get("name") or ""))
+        old_records = row.get("version_records_old")
+        new_records = row.get("version_records_new")
+        original = [json.loads(value) for value in before.get(package, [])]
+        actual = [json.loads(value) for value in after.get(package, [])]
+        original_by_identity = {
+            _identity_from_lock_record(item): item for item in original
+        }
+        actual_by_identity = {_identity_from_lock_record(item): item for item in actual}
+        if (
+            len(original_by_identity) != len(original)
+            or len(actual_by_identity) != len(actual)
+            or original_by_identity.keys() != actual_by_identity.keys()
+        ):
+            raise RuntimeError(
+                f"uv update changed marker or source identities for {package}"
+            )
+        if not isinstance(old_records, list) or not isinstance(new_records, list):
+            expected_versions = {
+                part.strip()
+                for part in str(row.get("new") or "").split(",")
+                if part.strip()
+            }
+            actual_versions = {
+                str(item.get("version")) for item in actual if item.get("version")
+            }
+            if not expected_versions or not expected_versions.issubset(actual_versions):
+                raise RuntimeError(
+                    f"uv update did not resolve the selected lock versions for {package}"
+                )
+            continue
+        planned_old = {
+            _identity_from_public_record(item): item.get("version")
+            for item in old_records
+            if isinstance(item, dict)
+        }
+        planned_new = {
+            _identity_from_public_record(item): item.get("version")
+            for item in new_records
+            if isinstance(item, dict)
+        }
+        if (
+            len(planned_old) != len(old_records)
+            or len(planned_new) != len(new_records)
+            or not planned_old
+            or planned_old.keys() != planned_new.keys()
+            or any(not isinstance(value, str) for value in planned_old.values())
+            or any(not isinstance(value, str) for value in planned_new.values())
+        ):
+            raise RuntimeError(f"uv lock plan has invalid marker records for {package}")
+        for identity, original_record in original_by_identity.items():
+            planned_version = planned_new.get(identity)
+            expected_version = planned_version or original_record.get("version")
+            if planned_version is not None and original_record.get(
+                "version"
+            ) != planned_old.get(identity):
+                raise RuntimeError(
+                    f"uv lock plan no longer matches the source records for {package}"
+                )
+            if actual_by_identity[identity].get("version") != expected_version:
+                raise RuntimeError(
+                    f"uv update did not preserve planned marker records for {package}"
+                )
 
 
 def _virtual_record_from_records(
@@ -830,7 +1080,7 @@ def apply_group(repo_root: Path, rows: list[dict[str, Any]]) -> None:
         ],
     )
     _validate_uv_transaction(
-        root, before_records, before_metadata, before_pyproject, selected
+        root, before_records, before_metadata, before_pyproject, selected, rows
     )
 
 
@@ -867,6 +1117,7 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                 "apt-pin",
                 strategy_note
                 or f"mise deps:apt-pin check produced no JSON (exit {process.returncode})",
+                error_code=_resolver_error_code(process.returncode, process.stderr),
             )
         ]
 
@@ -1398,7 +1649,7 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
         else:
             body = issue["body"]
             awaiting_approval = False
-            parsed_entries = 0
+            dependency_entries = 0
             for line in body.splitlines():
                 heading = re.match(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$", line)
                 if heading:
@@ -1415,11 +1666,13 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                 match = _DASHBOARD_CHECKBOX.match(line.strip())
                 if not match:
                     continue
-                parsed_entries += 1
                 checked, entry = match.groups()
                 entry = _DASHBOARD_HTML_COMMENT.sub("", entry).strip()
-                if not entry or _DASHBOARD_CONTROL_ENTRY.match(entry):
+                if not entry:
                     continue
+                if _DASHBOARD_CONTROL_ENTRY.match(entry):
+                    continue
+                dependency_entries += 1
                 explicit_hold = bool(_DASHBOARD_HOLD.match(entry))
                 is_hold = explicit_hold or awaiting_approval
                 rows.append(
@@ -1446,7 +1699,13 @@ def _renovate_rows(repo: Path) -> list[dict[str, Any]]:
                         ),
                     }
                 )
-            if parsed_entries == 0:
+            explicitly_empty = bool(
+                re.search(
+                    r"(?im)^\s*(?:no pending updates|no dependency updates|there are no dependency updates)\s*[.!]?\s*$",
+                    body,
+                )
+            )
+            if dependency_entries == 0 and not explicitly_empty:
                 rows.append(
                     _error_row(
                         "renovate-dashboard",
@@ -1472,7 +1731,20 @@ _DASHBOARD_HOLD = re.compile(
 )
 
 
-def _error_row(source: str, name: str, location: str, reason: str) -> dict[str, Any]:
+def _resolver_error_code(returncode: int, stderr: str) -> str:
+    if _resolver_infrastructure_failure(returncode, stderr):
+        return "ERR_SUBPROCESS_FAILED"
+    return "ERR_PRECONDITION_FAILED"
+
+
+def _error_row(
+    source: str,
+    name: str,
+    location: str,
+    reason: str,
+    *,
+    error_code: str = "ERR_PRECONDITION_FAILED",
+) -> dict[str, Any]:
     return {
         "name": name,
         "source": source,
@@ -1482,6 +1754,7 @@ def _error_row(source: str, name: str, location: str, reason: str) -> dict[str, 
         "url": None,
         "status": "error",
         "reason": reason,
+        "error_code": error_code,
     }
 
 

@@ -227,6 +227,76 @@ def test_git_backed_pypi_entry_survives_unrelated_uv_publication(
     assert f'specifiers = ["{commit}"]' in lock_text
 
 
+def test_publish_rejects_mismatched_preexisting_unreferenced_sidecar_before_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    _seed_old(target, scratch)
+    npm_new = "locks/npm-tool/1.1.0"
+    py_new = "locks/pypi-tool/2.1.0~22222222"
+    py_orphan = _sidecar(target, "uv", py_new, 'version = 1\nname = "local orphan"\n')
+    npm_digest = _sidecar(scratch, "aube", npm_new, "name: new npm\n")
+    py_digest = _sidecar(scratch, "uv", py_new, 'version = 1\nname = "new py"\n')
+    keep_digest = _sidecar(scratch, "aube", "locks/npm-kept/3.0.0", "name: kept\n")
+    _locks(
+        scratch,
+        _entry("npm:tool", "1.1.0", "aube", npm_new, npm_digest),
+        _entry("pypi:tool", "2.1.0~22222222", "uv", py_new, py_digest),
+        _entry("npm:kept", "3.0.0", "aube", "locks/npm-kept/3.0.0", keep_digest),
+    )
+    orphan_bytes = (target / py_new / "uv.lock").read_bytes()
+    calls: list[str] = []
+
+    def record_copy(_source: Path, destination: Path) -> None:
+        calls.append(str(destination))
+
+    monkeypatch.setattr(sidecars, "_copy_directory", record_copy)
+    with pytest.raises(ValueError, match="pre-existing unreferenced sidecar"):
+        sidecars.publish_sidecars(target, scratch, {"npm:tool", "pypi:tool"})
+
+    assert calls == []
+    assert (target / py_new / "uv.lock").read_bytes() == orphan_bytes
+    assert not (target / npm_new).exists()
+    assert py_orphan != py_digest
+
+
+def test_publish_reuses_identical_preexisting_unreferenced_sidecar_without_rewrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    npm_old, pypi_old, _keep_dir = _seed_old(target, scratch)
+    npm_new = "locks/npm-tool/1.1.0"
+    payload = "name: new npm\n"
+    target_digest = _sidecar(target, "aube", npm_new, payload)
+    scratch_digest = _sidecar(scratch, "aube", npm_new, payload)
+    keep_digest = _sidecar(scratch, "aube", "locks/npm-kept/3.0.0", "name: kept\n")
+    pypi_old_digest = (
+        "sha256:"
+        + hashlib.sha256((scratch / pypi_old / "uv.lock").read_bytes()).hexdigest()
+    )
+    _locks(
+        scratch,
+        _entry("npm:tool", "1.1.0", "aube", npm_new, scratch_digest),
+        _entry("pypi:tool", "2.0.0~11111111", "uv", pypi_old, pypi_old_digest),
+        _entry("npm:kept", "3.0.0", "aube", "locks/npm-kept/3.0.0", keep_digest),
+    )
+    before = (target / npm_new / "aube-lock.yaml").read_bytes()
+
+    def fail_copy(*_args: Path) -> None:
+        raise AssertionError("identical graph was rewritten")
+
+    monkeypatch.setattr(sidecars, "_copy_directory", fail_copy)
+
+    obsolete, created = sidecars.publish_sidecars(target, scratch, {"npm:tool"})
+
+    assert target_digest == scratch_digest
+    assert obsolete == [npm_old]
+    assert created == []
+    assert (target / npm_new / "aube-lock.yaml").read_bytes() == before
+
+
 def test_publish_rolls_back_partially_copied_new_sidecars(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

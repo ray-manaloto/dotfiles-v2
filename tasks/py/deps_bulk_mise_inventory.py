@@ -305,12 +305,9 @@ def _query_environment(
                             [],
                             "mise config set could not widen isolated arch selector",
                         )
-                if record.get("platforms") and _normalize_platform(
-                    f"{_host_os()}/{_host_arch()}"
-                ) not in {
-                    _normalize_platform(str(value)) for value in record["platforms"]
-                }:
-                    return [], "cannot safely widen isolated mise platforms restriction"
+                # `platforms` is a map of per-platform source overrides in mise.
+                # It does not limit the resolver to those platforms. The isolated
+                # query below uses the native host while preserving that map.
                 os_key = f"{key_prefix}.os"
                 os_value = f"{host_os}/{_host_arch()}"
                 command = [
@@ -620,7 +617,7 @@ def reconcile(
                 row["environment"] = ""
             row["location"] = record["location"]
             row["url"] = _release_url(str(record.get("backend") or ""), row["name"])
-            identity = (row["name"], env_name, row["candidate_kind"])
+            identity = (row["name"], row["environment"], row["candidate_kind"])
             if identity not in existing:
                 supplements.append(row)
                 existing.add(identity)

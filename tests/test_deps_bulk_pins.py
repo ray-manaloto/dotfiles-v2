@@ -36,6 +36,14 @@ def test_retag_preserves_release_and_reports_both_commits(tmp_path, monkeypatch)
     )
     (row,) = pins.discover(root)
     assert (row["old"], row["new"]) == (SHA, NEXT_SHA)
+    assert row["pin_sites"] == [
+        {
+            "path": ".github/workflows/ci.yml",
+            "datasource": "github-actions",
+            "old_pin": f"- uses: actions/checkout@{SHA} # v4.2.2",
+            "target_pin": f"- uses: actions/checkout@{NEXT_SHA} # v4.2.2",
+        }
+    ]
     pins.apply(root, row)
     assert path.read_text() == f"- uses: actions/checkout@{NEXT_SHA} # v4.2.2\n"
 
@@ -421,10 +429,62 @@ def test_ghcr_pagination_rejects_out_of_repository_next_link_before_auth(
             {"Link": f'<{next_link}>; rel="next"'},
         )
 
+    class Opener:
+        def open(self, request, timeout):
+            return urlopen(request, timeout)
+
     monkeypatch.setattr(pins.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(
+        pins.urllib.request,
+        "build_opener",
+        lambda *_handlers: Opener(),
+    )
     with pytest.raises(ValueError, match="out-of-scope"):
         pins._registry_tags("ghcr.io/analogj/scrutiny")
     assert len(seen) == 2
+
+
+@pytest.mark.parametrize(
+    "redirect_url",
+    [
+        "https://evil.example/v2/analogj/scrutiny/tags/list?n=1000",
+        "https://ghcr.io/v2/other/tags/list?n=1000",
+        "http://ghcr.io/v2/analogj/scrutiny/tags/list?n=1000",
+        "https://ghcr.io/v2/analogj/scrutiny/manifests/latest",
+    ],
+)
+def test_ghcr_authenticated_redirect_rejects_out_of_scope_before_following(
+    redirect_url: str,
+) -> None:
+    request = pins.urllib.request.Request(
+        "https://ghcr.io/v2/analogj/scrutiny/tags/list?n=1000",
+        headers={"Authorization": "Bearer opaque"},
+    )
+    handler = pins._GHCRRedirectHandler("/v2/analogj/scrutiny/tags/list")
+
+    with pytest.raises(ValueError, match="out-of-scope"):
+        handler.redirect_request(request, None, 302, "Found", {}, redirect_url)
+
+
+def test_ghcr_authenticated_redirect_allows_same_scoped_endpoint() -> None:
+    request = pins.urllib.request.Request(
+        "https://ghcr.io/v2/analogj/scrutiny/tags/list?n=1000",
+        headers={"Authorization": "Bearer opaque"},
+    )
+    handler = pins._GHCRRedirectHandler("/v2/analogj/scrutiny/tags/list")
+
+    redirected = handler.redirect_request(
+        request,
+        None,
+        302,
+        "Found",
+        {},
+        "https://ghcr.io/v2/analogj/scrutiny/tags/list?n=500",
+    )
+
+    assert redirected is not None
+    assert redirected.full_url.endswith("n=500")
+    assert redirected.get_header("Authorization") == "Bearer opaque"
 
 
 def test_github_release_metadata_requires_assets_list(

@@ -75,6 +75,33 @@ class VersionRecord(BaseModel):
     marker: StrictStr | None = None
 
 
+class PinSite(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    path: Annotated[StrictStr, Field(max_length=500, min_length=1)]
+    datasource: Annotated[StrictStr, Field(max_length=100, min_length=1)]
+    old_pin: Annotated[StrictStr, Field(max_length=500, min_length=1)]
+    target_pin: Annotated[StrictStr, Field(max_length=500, min_length=1)]
+
+
+class ExecutionState(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    phase: ExecutionPhase | None
+    base: StrictStr | None
+    head: StrictStr | None
+    branch: StrictStr | None
+    index_tree: StrictStr | None
+    gate: GateStatus
+    ship: GateStatus
+
+
 class DependencyMember(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -113,21 +140,7 @@ class DependencyMember(BaseModel):
         ]
         | None
     ) = None
-
-
-class ExecutionState(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        frozen=True,
-    )
-    phase: ExecutionPhase | None
-    base: StrictStr | None
-    head: StrictStr | None
-    branch: StrictStr | None
-    index_tree: StrictStr | None
-    gate: GateStatus
-    ship: GateStatus
+    error_code: envelope_schema.CommonErrorCode | None = None
 
 
 class DependencyItem(BaseModel):
@@ -163,6 +176,8 @@ class DependencyItem(BaseModel):
         ]
         | None
     ) = None
+    error_code: envelope_schema.CommonErrorCode | None = None
+    pin_sites: list[PinSite] | None = None
     status: Status
     reason: StrictStr | None = None
     source_status: StrictStr | None = None

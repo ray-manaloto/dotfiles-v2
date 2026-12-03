@@ -25,6 +25,31 @@ REGISTRY_PAGE_LIMIT = 10
 _GIT_ENV_KEYS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
 
 
+class _GHCRRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Keep authenticated registry requests on their exact GHCR endpoint."""
+
+    def __init__(self, expected_path):
+        super().__init__()
+        self.expected_path = expected_path
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        source = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(newurl)
+        if (
+            source.scheme != "https"
+            or source.netloc != "ghcr.io"
+            or source.path != self.expected_path
+            or target.scheme != source.scheme
+            or target.netloc != source.netloc
+            or target.path != self.expected_path
+            or target.username is not None
+            or target.password is not None
+            or target.fragment
+        ):
+            raise ValueError("GHCR returned an out-of-scope redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _git_env():
     """Match coordinator Git calls instead of inheriting caller index overrides."""
     env = os.environ.copy()
@@ -197,7 +222,8 @@ def _registry_tags(image):
                     "User-Agent": "dotfiles-v2-deps-bulk",
                 },
             )
-            with urllib.request.urlopen(request, timeout=30) as response:
+            opener = urllib.request.build_opener(_GHCRRedirectHandler(expected_path))
+            with opener.open(request, timeout=30) as response:
                 body = json.loads(response.read())
                 link = response.headers.get("Link")
             if (
@@ -354,6 +380,20 @@ def replacements(site, new, metadata):
         key = _digest_key(site)
         if key in metadata:
             yield (*match.span("currentDigest"), metadata[key])
+
+
+def _target_pin(site, new, metadata):
+    """Render the complete expected pin text for one coordinated site."""
+    match = site["match"]
+    text = match.group(0)
+    start = match.start()
+    edits = [
+        (edit_start - start, edit_end - start, value)
+        for edit_start, edit_end, value in replacements(site, new, metadata)
+    ]
+    for edit_start, edit_end, value in sorted(edits, reverse=True):
+        text = text[:edit_start] + value + text[edit_end:]
+    return text
 
 
 def _digest_key(site):
@@ -530,6 +570,15 @@ def discover(root):
                         new_pin=new,
                         url=url,
                         metadata=metadata,
+                        pin_sites=[
+                            {
+                                "path": site["location"],
+                                "datasource": site["kind"],
+                                "old_pin": site["match"].group(0),
+                                "target_pin": _target_pin(site, new, metadata),
+                            }
+                            for site in group
+                        ],
                         datasource=(
                             resolutions[0][0]
                             if len(resolutions) == 1

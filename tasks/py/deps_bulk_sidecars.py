@@ -46,7 +46,9 @@ def _relative_lock_path(raw: Any, version: str, kind: str) -> PurePosixPath:
         )
     name = path.name
     version_match = _VERSION_DIR.fullmatch(name)
-    valid_version = version_match is not None and version_match["version"] == version
+    valid_version = name == version or (
+        version_match is not None and version_match["version"] == version
+    )
     if not version or not valid_version:
         raise ValueError(
             f"{kind}.path version directory does not match lock entry {version!r}: {raw!r}"
@@ -248,7 +250,11 @@ def _retired_staging_parent(config_dir: Path) -> Path:
 
 
 def publish_sidecars(
-    target_config: Path, scratch_config: Path, selected_tools: set[str]
+    target_config: Path,
+    scratch_config: Path,
+    selected_tools: set[str],
+    *,
+    repo_root: Path | None = None,
 ) -> tuple[list[str], list[str]]:
     """Copy selected lock sidecars from the resolved scratch config to the target.
 
@@ -260,6 +266,8 @@ def publish_sidecars(
     """
     target_config = Path(target_config)
     scratch_config = Path(scratch_config)
+    if repo_root is not None:
+        _assert_repository_target(repo_root, target_config)
     if target_config.resolve(strict=False) == scratch_config.resolve(strict=False):
         raise ValueError("target and scratch mise config directories must differ")
     if not target_config.is_dir() or not scratch_config.is_dir():
@@ -341,29 +349,83 @@ def publish_sidecars(
                 f"refusing in-place change to sidecar still referenced by old lock: {directory}"
             )
 
-    # New directories are not referenced by the live lock yet. If copying any
-    # of them fails, remove every planned new path so rollback does not mistake
-    # partially copied files for unrelated state.
-    created_dirs = sorted(
-        directory
-        for directory in new_dirs - old_dirs
-        if not _directory(target_config, directory).exists()
-    )
+    # A pre-existing path not referenced by the live lock may be residue from
+    # an interrupted earlier run or local state. Reuse it only when it exactly
+    # matches the verified scratch graph; reject every mismatch before copying
+    # any selected sidecar.
+    new_only_dirs = new_dirs - old_dirs
+    for directory in sorted(new_only_dirs):
+        destination = _directory(target_config, directory)
+        if not destination.exists():
+            continue
+        existing_content = {
+            path: data for path, data in old_files.items() if _under(path, directory)
+        }
+        planned_content = {
+            path: data for path, data in new_files.items() if _under(path, directory)
+        }
+        if existing_content != planned_content:
+            raise ValueError(
+                f"refusing to overwrite pre-existing unreferenced sidecar: {directory}"
+            )
+
+    # Build every new graph away from its published path. A process exit can
+    # leave disposable staging files, while each final directory rename stays
+    # atomic and a completed graph is safe to reuse on retry.
+    created_dirs: list[str] = []
+    staging_root: Path | None = None
     try:
         for directory in sorted(new_dirs):
             source = _directory(scratch_config, directory)
             destination = _directory(target_config, directory)
-            if directory in old_dirs:
+            if directory in old_dirs or destination.exists():
                 continue
-            _copy_directory(source, destination)
+            if staging_root is None:
+                staging_root = Path(
+                    tempfile.mkdtemp(
+                        prefix="deps-bulk-staged-",
+                        dir=_retired_staging_parent(target_config),
+                    )
+                )
+            staged = staging_root / str(len(created_dirs))
+            _copy_directory(source, staged)
+            if destination.exists():
+                raise ValueError(f"sidecar appeared during publication: {directory}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(staged, destination)
+            created_dirs.append(directory)
     except BaseException:
-        for directory in created_dirs:
+        for directory in reversed(created_dirs):
             path = _directory(target_config, directory)
             if path.exists():
                 shutil.rmtree(path)
+        if staging_root is not None:
+            with suppress(OSError):
+                shutil.rmtree(staging_root)
         raise
+    if staging_root is not None:
+        with suppress(OSError):
+            staging_root.rmdir()
 
     return sorted(delete_dirs), created_dirs
+
+
+def _assert_repository_target(repo_root: Path, target: Path) -> None:
+    """Reject linked components below the worktree before publishing sidecars."""
+    lexical_root = Path(repo_root).absolute()
+    lexical_target = Path(target).absolute()
+    try:
+        relative = lexical_target.relative_to(lexical_root)
+    except ValueError as exc:
+        raise ValueError("mise sidecar target is outside the worktree") from exc
+    repository = lexical_root.resolve(strict=True)
+    current = repository
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("refusing symlinked mise sidecar target ancestor")
+        if not current.resolve(strict=False).is_relative_to(repository):
+            raise ValueError("mise sidecar target resolves outside the worktree")
 
 
 def cleanup_old_sidecars(target_config: Path, directories: list[str]) -> None:

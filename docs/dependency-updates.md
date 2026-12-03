@@ -74,7 +74,9 @@ Each `--apply` starts a new batch. If a run stops in `pending-commit`, do not
 start another batch. The JSON summary records the existing `branch`, expected
 parent `head`, and accepted `index_tree`. In that worktree, confirm
 `git rev-parse HEAD` equals `head`, `git symbolic-ref --short HEAD` equals
-`branch`, and `git write-tree` equals `index_tree` before retrying the commit:
+`branch`, and `git write-tree` equals `index_tree`. Confirm `git diff --quiet` succeeds,
+`git ls-files --others --exclude-standard` lists no paths and the run directory
+contains a readable `pr-body.md` before retrying the commit:
 `git -C <worktree> commit -m "chore(deps): update selected dependencies"`.
 Afterward, confirm the commit has parent `head` and tree `index_tree` before
 running `mise run gate:slot -- mise run pr:ship-gates` from that worktree.

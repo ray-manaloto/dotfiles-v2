@@ -124,6 +124,17 @@
       "minLength": 1,
       "maxLength": 200
     },
+    "PinSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "datasource", "old_pin", "target_pin"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "datasource": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "old_pin": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "target_pin": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
     "DependencyItem": {
       "type": "object",
       "additionalProperties": false,
@@ -160,6 +171,11 @@
           "type": "array",
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/RequiredDependencyName" }
+        },
+        "error_code": { "$ref": "common/envelope.schema.json#/$defs/CommonErrorCode" },
+        "pin_sites": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PinSite" }
         },
         "status": { "$ref": "#/$defs/Status" },
         "reason": { "type": ["string", "null"] },
@@ -213,7 +229,8 @@
           "type": "array",
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/RequiredDependencyName" }
-        }
+        },
+        "error_code": { "$ref": "common/envelope.schema.json#/$defs/CommonErrorCode" }
       }
     }
   }

@@ -2,7 +2,9 @@
 
 import json
 import subprocess
+import sys
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +34,71 @@ def _git_repo(root, files):
         cwd=root,
         check=True,
     )
+
+
+def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "source"
+    output = tmp_path / "output"
+    output.mkdir()
+    _git_repo(
+        root,
+        {
+            ".gitignore": ".venv/\n",
+            "pyproject.toml": "[project]\nname = 'fixture'\nversion = '0.1.0'\n",
+            "uv.lock": "version = 1\n",
+            "tasks/deps/apt-pin": (
+                Path(__file__).resolve().parents[1] / "tasks" / "deps" / "apt-pin"
+            ).read_text(),
+            "unix/home/.config/mise/lib/deps_apt_pin/cli.py": (
+                "def main(args):\n"
+                "    print('private apt-pin entrypoint reached')\n"
+                "    return 0\n"
+            ),
+        },
+    )
+    base = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    real_command = bulk.command
+    sync_calls = []
+
+    def command(cwd, *args, environment=None, **kwargs):
+        if args[:2] == ("uv", "sync"):
+            sync_calls.append((Path(cwd), args, environment))
+            python = Path(cwd) / ".venv" / "bin" / "python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(Path(sys.executable).resolve())
+            return None
+        return real_command(cwd, *args, environment=environment, **kwargs)
+
+    monkeypatch.setattr(bulk, "command", command)
+    with bulk._immutable_source_checkout(root, base, output) as checkout:
+        proc = subprocess.run(
+            ["bash", "tasks/deps/apt-pin", "--help"],
+            cwd=checkout,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "private apt-pin entrypoint reached" in proc.stdout
+        assert Path(checkout) != root
+    assert len(sync_calls) == 1
+    sync_root, args, environment = sync_calls[0]
+    assert sync_root == checkout
+    assert args == ("uv", "sync", "--locked")
+    assert environment["UV_PROJECT"] == str(checkout)
+    assert environment["UV_PROJECT_ENVIRONMENT"] == str(checkout / ".venv")
+    assert environment["UV_PYTHON_DOWNLOADS"] == "never"
+    assert environment["UV_PYTHON"] == str(Path(sys.executable).resolve())
+    assert environment["UV_CACHE_DIR"].startswith(str(output))
+    assert environment["HOME"].startswith(str(output))
 
 
 def test_failed_bump_restores_only_its_files(tmp_path, monkeypatch):
@@ -188,6 +255,74 @@ def test_controlled_abort_restores_earlier_units_but_keeps_prior_accepted_index(
     assert [row["status"] for row in rows] == ["selected", "selected"]
 
 
+@pytest.mark.parametrize("drift_phase", ["apply", "relock"])
+def test_mise_lock_drift_escapes_coordinator_rollback(
+    tmp_path, monkeypatch, drift_phase
+):
+    config_relative = "unix/home/.config/mise/config.toml"
+    lock_relative = "unix/home/.config/mise/mise.lock"
+    _git_repo(
+        tmp_path,
+        {
+            config_relative: '[tools]\npython = "3.14.0"\n',
+            lock_relative: 'lockfile_version = 5\n[tools.python]\nversion = "3.14.0"\n',
+        },
+    )
+    config = tmp_path / config_relative
+    selected = b'[tools]\npython = "3.14.2"\n'
+    concurrent_edit = b'[tools]\npython = "3.14.2"\nruff = "0.15.0"\n'
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+
+    if drift_phase == "apply":
+
+        def apply_with_drift(root, row):
+            config.write_bytes(concurrent_edit)
+            raise bulk.mise_tools.MiseManagedFilesDrift("managed config drift")
+
+        monkeypatch.setattr(
+            bulk.mise_tools,
+            "relock",
+            lambda *args: pytest.fail("relock ran after apply drift"),
+        )
+    else:
+
+        def apply_candidate(root, row):
+            config.write_bytes(selected)
+
+        def relock_with_drift(root, rows):
+            config.write_bytes(concurrent_edit)
+            raise bulk.mise_tools.MiseManagedFilesDrift("managed config drift")
+
+        monkeypatch.setattr(bulk.mise_tools, "relock", relock_with_drift)
+        apply_with_drift = apply_candidate
+
+    row = {
+        "name": "python",
+        "source": "mise-tool",
+        "location": config_relative,
+        "environment": "",
+        "status": "selected",
+    }
+    with pytest.raises(bulk.mise_tools.MiseManagedFilesDrift):
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {"mise-tool": SimpleNamespace(apply=apply_with_drift)},
+            lambda: None,
+        )
+
+    assert config.read_bytes() == concurrent_edit
+    assert row["status"] == "selected"
+    assert config_relative in bulk.git_paths(
+        tmp_path, "diff", "--name-only", "--no-renames"
+    )
+    if drift_phase == "relock":
+        assert config_relative in bulk.git_paths(
+            tmp_path, "diff", "--cached", "--name-only", "--no-renames"
+        )
+
+
 def test_checkpoint_rejects_staged_out_of_scope_change_and_preserves_it_on_rollback(
     tmp_path,
 ):
@@ -236,6 +371,7 @@ def test_new_worktree_allocates_distinct_date_prefixed_branches(tmp_path, monkey
 
     def run(root, *args, **kwargs):
         if args[:3] == ("mise", "run", "worktree:new"):
+            assert kwargs["environment"]["DOTFILES_SKIP_HOST_TRUST"] == "1"
             slug = args[-1]
             target = tmp_path.parent / f"{slug}-checkout"
             subprocess.run(
@@ -391,7 +527,10 @@ def test_gate_cannot_change_the_staged_tree_after_it_was_tested(tmp_path, monkey
     assert phases[-1]["phase"] == "applying"
 
 
-def test_commit_hook_failure_leaves_a_durable_exact_retry_point(tmp_path, monkeypatch):
+@pytest.mark.parametrize("body_failure", [False, True])
+def test_commit_hook_failure_leaves_a_durable_exact_retry_point(
+    tmp_path, monkeypatch, body_failure
+):
     _git_repo(tmp_path, {"pin.txt": "base\n"})
     base = bulk.branch_identity(tmp_path)["head"]
     target = tmp_path / ".planning" / "retry-target"
@@ -437,9 +576,13 @@ def test_commit_hook_failure_leaves_a_durable_exact_retry_point(tmp_path, monkey
     )
     rows = [row]
     summary = tmp_path / "summary.json"
+    if body_failure:
+        (tmp_path / "pr-body.md.tmp").mkdir()
     state = {"phase": "discovery", "base": base, "gate": "not-run", "ship": "not-run"}
 
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(
+        IsADirectoryError if body_failure else subprocess.CalledProcessError
+    ):
         bulk.apply_selected(
             tmp_path,
             None,
@@ -453,12 +596,16 @@ def test_commit_hook_failure_leaves_a_durable_exact_retry_point(tmp_path, monkey
             },
             tmp_path,
             summary,
-            "",
+            bulk.policy.timestamp(),
             state,
         )
 
     report = json.loads(summary.read_text())
     execution = report["execution"]
+    if body_failure:
+        assert execution["phase"] == "applying"
+        assert not (tmp_path / "pr-body.md").exists()
+        return
     assert execution["phase"] == "pending-commit"
     assert execution["branch"] == "wt/deps-bulk-test"
     assert execution["head"] == base
@@ -555,6 +702,11 @@ def test_gates_sync_the_trial_environment_first(tmp_path, monkeypatch):
     assert calls[0][1]["environment"]["UV_PROJECT_ENVIRONMENT"] == str(
         tmp_path / ".venv"
     )
+    assert calls[0][1]["environment"]["UV_CONFIG_FILE"] == "/dev/null"
+    assert calls[0][1]["environment"]["UV_NO_CONFIG"] == "1"
+    assert calls[1][1]["environment"]["UV_PROJECT_ENVIRONMENT"] == str(
+        tmp_path / ".venv"
+    )
     assert calls[1][0][-3:] == ("hk", "check", "--all")
 
 
@@ -580,6 +732,76 @@ def test_generic_release_index_uses_verified_tag(monkeypatch):
     monkeypatch.setattr(bulk.pins, "gh", release)
     assert bulk.release_reference({"url": url, "new": "1.2"}) == f"(<{url}/tag/v1.2>)"
     assert "notes unavailable" in bulk.release_reference({"url": url, "new": "2.0"})
+
+
+@pytest.mark.parametrize(
+    "suffix", ["releases/tag/v1", "compare/v0...v1", "commit/deadbee"]
+)
+def test_release_link_must_identify_the_selected_target(suffix):
+    result = bulk.release_reference(
+        {"url": "https://github.com/org/tool/" + suffix, "new": "2"}
+    )
+    assert "notes unavailable" in result
+
+
+@pytest.mark.parametrize(
+    "payload", [b'{"items":null}', b'{"items":[{"releases":null}]}']
+)
+def test_pr_body_uses_each_uv_target_when_release_delta_is_malformed(
+    tmp_path, monkeypatch, payload
+):
+    tools = tmp_path / "unix/home/.config/mise/assets/release-review-tools.json"
+    tools.parent.mkdir(parents=True)
+    tools.write_text('{"tools":[{"id":"tool"}]}')
+    monkeypatch.setattr(bulk, "command", lambda *args, **kwargs: payload)
+    row = dict(
+        name="tool",
+        source="uv-lock",
+        old="1",
+        new="2, 3",
+        status="applied",
+        url="https://pypi.org/project/tool/",
+        version_records_old=[
+            dict(marker=k, version="1", source_id="pypi") for k in ("a", "b")
+        ],
+        version_records_new=[
+            dict(marker=k, version=v, source_id="pypi")
+            for k, v in (("a", "2"), ("b", "3"))
+        ],
+    )
+    body = bulk.pr_body(tmp_path, [row])
+    for version in ("2", "3"):
+        assert (
+            f"tool 1 → {version} (<https://pypi.org/project/tool/{version}/>)" in body
+        )
+
+
+def test_singleton_gate_rejects_a_modified_baseline(tmp_path, monkeypatch):
+    _git_repo(tmp_path, {"pin.txt": "base\n"})
+    pin = tmp_path / "pin.txt"
+
+    def gate(root):
+        if pin.read_text() == "candidate":
+            raise subprocess.CalledProcessError(1, ["hk", "check"])
+        pin.write_text("modified baseline")
+        bulk.command(root, "git", "add", "--", "pin.txt")
+
+    monkeypatch.setattr(bulk, "gates", gate)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    row = dict(name="tool", source="fixture", location="pin.txt", status="selected")
+    with pytest.raises(RuntimeError, match="staged dependency tree"):
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {
+                "fixture": SimpleNamespace(
+                    apply=lambda *args: pin.write_text("candidate")
+                )
+            },
+            lambda: None,
+        )
+    assert row["status"] == "selected"
 
 
 def test_pr_body_prefers_release_delta_for_selected_version(tmp_path, monkeypatch):
@@ -753,8 +975,8 @@ def test_default_dry_run_writes_summary_without_creating_branch(tmp_path, monkey
 
 def test_mise_floor_refusal_precedes_worktree_and_all_bumps(tmp_path, monkeypatch):
     selected = [
-        dict(name="ollama", source="mise-tool"),
-        dict(name="mise", source="renovate-regex", new="2026.12.1"),
+        dict(name="ollama", source="mise-tool", status="selected"),
+        dict(name="mise", source="renovate-regex", new="2026.12.1", status="selected"),
     ]
 
     def refuse(root, rows):
@@ -776,6 +998,6 @@ def test_mise_floor_refusal_precedes_worktree_and_all_bumps(tmp_path, monkeypatc
             {},
             tmp_path,
             tmp_path / "summary.json",
-            "",
+            bulk.policy.timestamp(),
             {},
         )

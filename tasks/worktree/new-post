@@ -2,5 +2,14 @@
 #MISE description="Post-creation hook invoked by shipkit worktree new"
 set -euo pipefail
 
-MISE_YES=1 mise deps uv || echo "warn: mise deps uv failed in ${PWD}; run it there before hk check" >&2
-mise -C "${HOME}" run -q host:trust </dev/null || echo "warn: host:trust failed; run 'mise run host:trust'" >&2
+worktree_root="$(pwd -P)"
+if [[ ${DOTFILES_SKIP_HOST_TRUST:-0} != "1" ]]; then
+	MISE_YES=1 mise deps uv || echo "warn: mise deps uv failed in ${worktree_root}; run it there before hk check" >&2
+	mise -C "${HOME}" run -q host:trust </dev/null || echo "warn: host:trust failed; run 'mise run host:trust'" >&2
+else
+	UV_PROJECT="${worktree_root}" \
+		UV_PROJECT_ENVIRONMENT="${worktree_root}/.venv" \
+		UV_CONFIG_FILE=/dev/null \
+		UV_NO_CONFIG=1 \
+		MISE_YES=1 mise deps uv || echo "warn: mise deps uv failed in ${worktree_root}; run it there before hk check" >&2
+fi

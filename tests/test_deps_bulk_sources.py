@@ -733,12 +733,112 @@ def test_uv_lock_discovery_pins_direct_candidates_before_transitive_closure(
     )
 
     assert calls[0][-1] == "direct-pkg==1.1"
-    assert calls[1][1:4] == ["lock", "--upgrade", "--no-progress"]
+    assert calls[1] == [
+        "uv",
+        "lock",
+        "--no-progress",
+        "--upgrade-package",
+        "direct-pkg",
+    ]
     assert [(row["name"], row["old"], row["new"]) for row in rows] == [
         ("transitive-pkg", "1.0", "2.0")
     ]
     assert rows[0]["required_by"] == ["direct-pkg"]
     assert rows[0]["required_group"] == direct["required_group"]
+
+
+def test_uv_closure_resolution_only_probes_selected_direct_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    selected = {
+        "name": "selected-pkg",
+        "source": "uv-package",
+        "old": "1.0",
+        "new": "1.1",
+        "status": "selected",
+        "source_status": "outdated",
+    }
+    held = {
+        "name": "held-pkg",
+        "source": "uv-package",
+        "old": "1.0",
+        "new": "2.0",
+        "status": "skipped",
+        "source_status": "outdated",
+    }
+    calls: list[list[str]] = []
+
+    def resolve(_repo: Path, _project: dict[str, Any], *, direct_updates=None):
+        names = [row["name"] for row in direct_updates or []]
+        calls.append(names)
+        return []
+
+    monkeypatch.setattr(deps_bulk_sources, "_uv_lock_items", resolve)
+    rows = [selected, held]
+    deps_bulk_sources.resolve_uv_closures(
+        tmp_path,
+        rows,
+        only=["selected-pkg"],
+        exclude=[],
+        include_majors=False,
+        include_held=False,
+    )
+    assert calls == [[], ["selected-pkg"]]
+    assert selected["status"] == "selected"
+    assert held["status"] == "skipped"
+
+
+def test_uv_candidate_specific_incompatibility_drops_only_that_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    bad = {
+        "name": "bad",
+        "source": "uv-package",
+        "old": "1",
+        "new": "2",
+        "status": "selected",
+    }
+    good = {
+        "name": "good",
+        "source": "uv-package",
+        "old": "1",
+        "new": "2",
+        "status": "selected",
+    }
+
+    def resolve(_repo: Path, _project: dict[str, Any], *, direct_updates=None):
+        if direct_updates:
+            if direct_updates[0]["name"] == "bad":
+                return [
+                    {
+                        "name": "uv lock discovery",
+                        "source": "uv-lock",
+                        "old": None,
+                        "new": None,
+                        "status": "error",
+                        "error_code": "ERR_PRECONDITION_FAILED",
+                        "reason": "candidate cannot resolve",
+                    }
+                ]
+            return []
+        return []
+
+    monkeypatch.setattr(deps_bulk_sources, "_uv_lock_items", resolve)
+    rows = [bad, good]
+    deps_bulk_sources.resolve_uv_closures(
+        tmp_path,
+        rows,
+        only=[],
+        exclude=[],
+        include_majors=False,
+        include_held=False,
+    )
+    assert bad["status"] == "dropped"
+    assert good["status"] == "selected"
 
 
 def test_uv_lock_discovery_pairs_major_versions_by_marker_and_source(
@@ -847,6 +947,22 @@ def test_apt_apply_classifies_transient_resolver_failure_as_infrastructure(
         deps_bulk_sources._run_update(
             tmp_path, ["mise", "run", "deps:apt-pin", "--group", "ubuntu"]
         )
+
+
+def test_apt_discovery_classifies_transient_failure_without_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = subprocess.CompletedProcess(
+        ["mise", "run", "deps:apt-pin"], 1, "", "TLS connection timed out"
+    )
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_run_apt_check",
+        lambda *_args, **_kwargs: (process, None, "direct", None),
+    )
+    rows = deps_bulk_sources._apt_items(tmp_path)
+    assert rows[0]["status"] == "error"
+    assert rows[0]["error_code"] == "ERR_SUBPROCESS_FAILED"
 
 
 def test_dashboard_checked_and_unchecked_rows_are_observations(
@@ -1037,6 +1153,44 @@ def test_dashboard_with_canonical_identity_but_no_checklist_is_incomplete(
     assert "no definitive checklist entries" in rows[0]["reason"]
 
 
+def test_dashboard_with_controls_only_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def gh_json(_repo: Path, args: list[str]) -> tuple[Any, str | None]:
+        if args[0] == "pr":
+            return [], None
+        return {
+            "number": 279,
+            "title": "Dependency Dashboard",
+            "url": "https://github.com/ray-manaloto/dotfiles-v2/issues/279",
+            "state": "OPEN",
+            "body": "- [ ] Rebase all\n- [ ] Manual job",
+        }, None
+
+    monkeypatch.setattr(deps_bulk_sources, "_gh_json", gh_json)
+    rows = deps_bulk_sources._renovate_rows(Path("/repo"))
+    assert len(rows) == 1
+    assert rows[0]["status"] == "error"
+
+
+def test_dashboard_accepts_recognized_empty_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def gh_json(_repo: Path, args: list[str]) -> tuple[Any, str | None]:
+        if args[0] == "pr":
+            return [], None
+        return {
+            "number": 279,
+            "title": "Dependency Dashboard",
+            "url": "https://github.com/ray-manaloto/dotfiles-v2/issues/279",
+            "state": "OPEN",
+            "body": "No pending updates.",
+        }, None
+
+    monkeypatch.setattr(deps_bulk_sources, "_gh_json", gh_json)
+    assert deps_bulk_sources._renovate_rows(Path("/repo")) == []
+
+
 def _write_uv_project(tmp_path: Path, *, direct: str, lock_packages: str) -> None:
     (tmp_path / "pyproject.toml").write_text(
         f'[project]\ndependencies = ["{direct}"]\n'
@@ -1223,6 +1377,22 @@ def test_uv_apply_group_realizes_selected_direct_and_transitive_updates_together
                 "new": "2.1",
                 "status": "selected",
                 "source_status": "outdated",
+                "version_records_old": [
+                    {
+                        "version": "2.0",
+                        "marker": None,
+                        "source_id": None,
+                        "requires_python": None,
+                    }
+                ],
+                "version_records_new": [
+                    {
+                        "version": "2.1",
+                        "marker": None,
+                        "source_id": None,
+                        "requires_python": None,
+                    }
+                ],
             },
         ],
     )
@@ -1280,6 +1450,68 @@ def test_uv_apply_group_rejects_unselected_full_lock_record_changes(
                 }
             ],
         )
+
+
+@pytest.mark.parametrize("change_windows_source", [False, True])
+def test_uv_apply_validates_changed_record_identity_and_preserves_other_markers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change_windows_source: bool,
+) -> None:
+    linux = "sys_platform == 'linux'"
+    windows = "sys_platform == 'win32'"
+    source = "https://pypi.org/simple"
+    _write_uv_project(
+        tmp_path,
+        direct="",
+        lock_packages=(
+            f'[[package]]\nname = "marker-pkg"\nversion = "1.0"\nsource = {{ registry = "{source}" }}\nmarker = "{linux}"\n\n'
+            f'[[package]]\nname = "marker-pkg"\nversion = "2.1"\nsource = {{ registry = "{source}" }}\nmarker = "{windows}"\n'
+        ),
+    )
+    source_id = deps_bulk_sources._uv_source_id({"registry": source})
+    row = {
+        "source": "uv-lock",
+        "name": "marker-pkg",
+        "old": "1.0",
+        "new": "1.1",
+        "status": "selected",
+        "source_status": "outdated",
+        "version_records_old": [
+            {
+                "version": "1.0",
+                "marker": linux,
+                "source_id": source_id,
+                "requires_python": None,
+            }
+        ],
+        "version_records_new": [
+            {
+                "version": "1.1",
+                "marker": linux,
+                "source_id": source_id,
+                "requires_python": None,
+            }
+        ],
+    }
+
+    def run(repo: Path, _command: list[str]) -> None:
+        windows_source = (
+            "https://alternate.invalid/simple" if change_windows_source else source
+        )
+        (repo / "uv.lock").write_text(
+            "version = 1\nrevision = 3\n"
+            f'[[package]]\nname = "marker-pkg"\nversion = "1.1"\nsource = {{ registry = "{source}" }}\nmarker = "{linux}"\n\n'
+            f'[[package]]\nname = "marker-pkg"\nversion = "2.1"\nsource = {{ registry = "{windows_source}" }}\nmarker = "{windows}"\n',
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(deps_bulk_sources, "_run_update", run)
+    if change_windows_source:
+        with pytest.raises(RuntimeError, match="marker or source identities"):
+            deps_bulk_sources.apply_group(tmp_path, [row])
+    else:
+        deps_bulk_sources.apply_group(tmp_path, [row])
 
 
 def test_uv_apply_allows_selected_specifier_in_real_virtual_lock_shape(

@@ -538,17 +538,36 @@ def test_coordinator_error_makes_summary_incomplete(tmp_path: Path) -> None:
         [],
         "20261202T120000.000000001-0600",
         run_error="worktree creation failed",
+        run_error_code="ERR_PRECONDITION_FAILED",
     )
 
     assert summary["complete"] is False
     assert summary["run_error"] == "worktree creation failed"
     assert summary["errors"] == [
         {
-            "code": "ERR_INVALID_INPUT",
+            "code": "ERR_PRECONDITION_FAILED",
             "message": "worktree creation failed",
             "detail": {"name": "deps:bulk", "source": "coordinator"},
         }
     ]
+
+
+def test_summary_uses_typed_discovery_error_code(tmp_path: Path) -> None:
+    summary = deps_bulk_policy.write_summary(
+        tmp_path / "summary.json",
+        [
+            {
+                "name": "apt:ubuntu",
+                "source": "apt-pin",
+                "status": "error",
+                "error_code": "ERR_IO_FAILURE",
+                "reason": "index cache could not be read",
+            }
+        ],
+        "20261202T120000.000000001-0600",
+    )
+    assert summary["errors"][0]["code"] == "ERR_IO_FAILURE"
+    assert summary["items"][0]["error_code"] == "ERR_IO_FAILURE"
 
 
 def test_read_only_dashboard_statuses_survive_filters(tmp_path: Path) -> None:
@@ -698,6 +717,50 @@ def test_public_outputs_sanitize_reasons_and_allowlist_release_links(
     assert deps_bulk_policy.safe_url("https://example.invalid/release") is None
 
 
+@pytest.mark.parametrize(
+    "header,credential",
+    [
+        ("Authorization: Basic", "not" + "-a-real-basic-secret"),
+        ("authorization: Bearer", "not" + "-a-real-bearer-secret"),
+        ('{"Authorization": "Basic', "not" + "-a-real-json-secret"),
+    ],
+)
+def test_public_sanitizer_redacts_complete_authorization_header(
+    header: str, credential: str
+) -> None:
+    sanitized = deps_bulk_policy.safe_reason(f"request failed; {header} {credential}")
+    assert credential not in sanitized
+    assert "[secret omitted]" in sanitized
+
+
+def test_summary_projects_and_sanitizes_coordinated_pin_sites(tmp_path: Path) -> None:
+    digest = "a" * 64
+    summary = deps_bulk_policy.write_summary(
+        tmp_path / "summary.json",
+        [
+            {
+                "name": "mise",
+                "source": "mise-tool",
+                "status": "selected",
+                "pin_sites": [
+                    {
+                        "path": "docker/tool/Dockerfile",
+                        "datasource": "docker",
+                        "old_pin": "1.0@sha256:old",
+                        "target_pin": f"2.0@sha256:{digest}",
+                    },
+                    {"path": "bad", "datasource": "invalid"},
+                ],
+            }
+        ],
+        "20261202T120000.000000001-0600",
+    )
+    sites = summary["items"][0]["pin_sites"]
+    assert len(sites) == 1
+    assert sites[0]["path"] == "docker/tool/Dockerfile"
+    assert f"sha256:{digest}" in json.dumps(sites)
+
+
 def test_summary_preserves_execution_and_typed_member_identity(tmp_path: Path) -> None:
     summary = deps_bulk_policy.write_summary(
         tmp_path / "summary.json",
@@ -827,6 +890,14 @@ def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
                 "verification": "direct",
                 "required_group": "uv-closure-test",
                 "required_by": ["direct-pkg"],
+                "pin_sites": [
+                    {
+                        "path": "docker/example/Dockerfile",
+                        "datasource": "docker",
+                        "old_pin": "1.0@sha256:" + "a" * 64,
+                        "target_pin": "1.1@sha256:" + "b" * 64,
+                    }
+                ],
                 "version_records_old": [
                     {
                         "version": "1.0.0",
@@ -871,3 +942,21 @@ def test_summary_schema_accepts_written_summary(tmp_path: Path) -> None:
     assert summary["items"][0]["major"] is False
     assert summary["items"][0]["source_status"] == "outdated"
     assert summary["items"][0]["candidate_kind"] == "in-range"
+
+
+@pytest.mark.parametrize(
+    ("location", "field"),
+    [("item", "members"), ("item", "required_group"), ("summary", "execution")],
+)
+def test_summary_generated_validation_rejects_explicit_null_for_nonnullable_fields(
+    tmp_path: Path, location: str, field: str
+) -> None:
+    summary = deps_bulk_policy.write_summary(
+        tmp_path / "summary.json",
+        [{"name": "tool", "source": "mise", "status": "selected"}],
+        "20261202T120000.000000001-0600",
+    )
+    target = summary["items"][0] if location == "item" else summary
+    target[field] = None
+    with pytest.raises(ValueError, match="cannot be null"):
+        deps_bulk_policy._validate_summary(summary)

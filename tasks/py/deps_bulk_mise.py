@@ -6,8 +6,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import tomllib
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -20,6 +22,52 @@ CONFIG_RELATIVE = Path("unix/home/.config/mise")
 
 class MiseInfrastructureError(RuntimeError):
     """A mise resolver process could not complete because its runtime failed."""
+
+
+class MiseManagedFilesDrift(RuntimeError):
+    """Managed mise files changed while an isolated lock was being resolved."""
+
+
+_TRANSIENT_RESOLVER_OUTPUT = re.compile(
+    r"(?:timed? out|timeout|temporary failure|connection (?:reset|refused|closed)|"
+    r"network is unreachable|could not resolve|name or service not known|"
+    r"tls handshake|certificate verify failed|proxy error|too many requests|"
+    r"service unavailable|bad gateway|gateway timeout)",
+    re.IGNORECASE,
+)
+
+
+def _lock_failure(
+    operation: str, name: str, result: subprocess.CompletedProcess[str]
+) -> Exception:
+    """Classify a failed native lock as candidate-specific or infrastructure."""
+    detail = f"mise {operation} failed for {name} (exit {result.returncode})"
+    diagnostic = f"{result.stdout or ''}\n{result.stderr or ''}"
+    if (
+        result.returncode in {70, 75, 126, 127}
+        or result.returncode < 0
+        or _TRANSIENT_RESOLVER_OUTPUT.search(diagnostic)
+    ):
+        return MiseInfrastructureError(detail)
+    return RuntimeError(detail)
+
+
+@contextmanager
+def _sigterm_as_exception():
+    """Let publication unwind and restore its recorded files on SIGTERM."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def terminate(signum: int, frame: Any) -> None:
+        raise InterruptedError("mise lock publication interrupted by SIGTERM")
+
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 _CHILD_ENV_ALLOWLIST = {
@@ -204,10 +252,11 @@ def discover(root: Path, mise_bin: str = "mise") -> list[dict[str, Any]]:
                         CONFIG_RELATIVE
                         / effective_config.relative_to(scratch_config).as_posix()
                     )
-                    if env_name and effective_config.name == "config.toml":
-                        # An inherited request is discovered once at its config
-                        # owner. Applying that row relocks every inheriting scope.
-                        continue
+                    owner_environment = (
+                        ""
+                        if env_name and effective_config.name == "config.toml"
+                        else env_name
+                    )
                     requested = _string_value(item.get("requested"))
                     current = _string_value(item.get("current"))
                     latest = _string_value(item.get("latest"))
@@ -243,7 +292,7 @@ def discover(root: Path, mise_bin: str = "mise") -> list[dict[str, Any]]:
                             "requested": requested,
                             "current": current,
                             "request_after": bump_request if use_bump else "",
-                            "environment": env_name,
+                            "environment": owner_environment,
                             "location": relative,
                             "url": str(item.get("url") or ""),
                             "status": "candidate",
@@ -418,6 +467,7 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
     config_request, target_request, resolved_version = _request_targets(row)
     command = [mise_bin, "lock", "--global", f"{name}@{target_request}"]
     config_dir = root / CONFIG_RELATIVE
+    _assert_repository_config_path(root, CONFIG_RELATIVE)
     if not config_dir.is_dir():
         raise RuntimeError(f"mise config directory is missing: {CONFIG_RELATIVE}")
     with _isolated_config(config_dir, env_name, "deps-bulk-apply-") as (
@@ -457,9 +507,7 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
                 f"mise lock failed for {name} ({type(exc).__name__})"
             ) from exc
         if result.returncode != 0:
-            raise MiseInfrastructureError(
-                f"mise lock failed for {name} (exit {result.returncode})"
-            )
+            raise _lock_failure("lock", name, result)
         after = _managed_config_files(scratch_config)
         if _requested_version(scratch_pin, name) != target_request:
             raise RuntimeError(f"mise config did not retain {name}@{target_request}")
@@ -474,6 +522,7 @@ def apply(root: Path, row: dict[str, Any], mise_bin: str = "mise") -> None:
             {name: resolved_version},
             selected_requests={name: target_request},
             planned_scopes={str(env_name or "")},
+            repo_root=root,
         )
 
 
@@ -488,6 +537,22 @@ def _managed_config_files(config_dir: Path) -> dict[Path, bytes]:
         if path.is_file()
         and (_CONFIG_FILE.fullmatch(path.name) or _LOCK_FILE.fullmatch(path.name))
     }
+
+
+def _assert_managed_snapshot(config_dir: Path, expected: dict[Path, bytes]) -> None:
+    """Reject publication if managed config or lock bytes drifted since copy."""
+    actual = _managed_config_files(config_dir)
+    if actual == expected:
+        return
+    changed = sorted(
+        path
+        for path in expected.keys() | actual.keys()
+        if expected.get(path) != actual.get(path)
+    )
+    raise MiseManagedFilesDrift(
+        "managed mise files changed during isolated lock operation: "
+        + ", ".join(map(str, changed))
+    )
 
 
 def _config_relative_for_row(row: dict[str, Any]) -> Path:
@@ -663,17 +728,35 @@ def _assert_locked_version(
         raise RuntimeError(f"{lock_path.name} has malformed entries for {tool}")
     config_path = _effective_config_path(config_dir, env_name, tool)
     request = _requested_version(config_path, tool)
-    selected_index = _selected_lock_index(entries, request, lock_path.name, tool)
-    selected = entries[selected_index]
-    if selected.get("version") != expected:
+    selected_indices = _selected_lock_indices(entries, request, lock_path.name, tool)
+    selected_entries = [entries[index] for index in selected_indices]
+    if any(item.get("version") != expected for item in selected_entries):
         raise RuntimeError(f"{lock_path.name} does not lock {tool}@{expected}")
     expected_platforms = _expected_platforms(config_dir, env_name, tool)
     if expected_platforms is not None:
-        platforms = _lock_platforms(selected, lock_path.name, tool)
-        actual_platforms = {_normalize_platform(value) for value in platforms}
+        backend = selected_entries[0].get("backend", "")
+        sidecar_backend = backend.startswith(("npm:", "pypi:"))
+        platform_records = [
+            (_lock_platforms(item, lock_path.name, tool), item)
+            for item in selected_entries
+        ]
+        platform_names = [
+            _normalize_platform(platform)
+            for platforms, _ in platform_records
+            for platform in platforms
+        ]
+        if len(platform_names) != len(set(platform_names)):
+            raise RuntimeError(
+                f"{lock_path.name} has duplicate platform partitions for {tool}"
+            )
+        actual_platforms = {
+            _platform_family(platform)
+            for platforms, _ in platform_records
+            for platform in platforms
+        }
         missing = expected_platforms - actual_platforms
         unexpected = actual_platforms - expected_platforms
-        if missing or unexpected:
+        if not sidecar_backend and (missing or unexpected):
             details = []
             if missing:
                 details.append("missing " + ", ".join(sorted(missing)))
@@ -683,20 +766,16 @@ def _assert_locked_version(
                 f"{lock_path.name} platform coverage for {tool} is incomplete: "
                 + "; ".join(details)
             )
-        backend = selected.get("backend")
         if not isinstance(backend, str) or not backend:
             raise RuntimeError(f"{lock_path.name} has no backend metadata for {tool}")
-        for platform in expected_platforms:
-            metadata = next(
-                (
-                    value
-                    for name, value in platforms.items()
-                    if _normalize_platform(name) == platform
-                ),
-                None,
-            )
-            _assert_platform_artifact(lock_path.name, tool, backend, platform, metadata)
-    backend = selected.get("backend", "")
+        if not sidecar_backend:
+            for platforms, _ in platform_records:
+                for platform, metadata in platforms.items():
+                    if _platform_family(platform) in expected_platforms:
+                        _assert_platform_artifact(
+                            lock_path.name, tool, backend, platform, metadata
+                        )
+    backend = selected_entries[0].get("backend", "")
     required_sidecar = (
         "aube"
         if backend.startswith("npm:")
@@ -704,16 +783,18 @@ def _assert_locked_version(
         if backend.startswith("pypi:")
         else None
     )
-    if required_sidecar and required_sidecar not in selected:
+    if required_sidecar and any(
+        required_sidecar not in selected for selected in selected_entries
+    ):
         raise RuntimeError(
             f"{lock_path.name} is missing required {required_sidecar} sidecar metadata for {tool}"
         )
 
 
-def _selected_lock_index(
+def _selected_lock_indices(
     entries: list[dict[str, Any]], request: str, lock_name: str, tool: str
-) -> int:
-    """Select a lock record by the exact configured specifier, not tool name."""
+) -> list[int]:
+    """Select every partition for the exact configured specifier."""
     matches: list[int] = []
     for index, entry in enumerate(entries):
         specifiers = entry.get("specifiers")
@@ -725,10 +806,22 @@ def _selected_lock_index(
         elif isinstance(specifiers, str) and specifiers == request:
             matches.append(index)
     if not matches and len(entries) == 1:
-        return 0
-    if len(matches) != 1:
+        return [0]
+    if not matches:
         raise RuntimeError(
             f"{lock_name} cannot identify the configured {tool}@{request} lock record"
+        )
+    return matches
+
+
+def _selected_lock_index(
+    entries: list[dict[str, Any]], request: str, lock_name: str, tool: str
+) -> int:
+    """Return the unique record where a caller needs one platform partition."""
+    matches = _selected_lock_indices(entries, request, lock_name, tool)
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"{lock_name} has multiple platform partitions for {tool}@{request}"
         )
     return matches[0]
 
@@ -880,6 +973,13 @@ def _normalize_platform(value: str) -> str:
     return normalized
 
 
+def _platform_family(value: str) -> str:
+    normalized = _normalize_platform(value)
+    while re.search(r"-(?:musl|baseline)$", normalized):
+        normalized = re.sub(r"-(?:musl|baseline)$", "", normalized)
+    return normalized
+
+
 @contextmanager
 def _isolated_config(
     config_dir: Path, env_name: str, prefix: str
@@ -900,6 +1000,7 @@ def _publish_lock_changes(
     selected_versions: dict[str, str],
     selected_requests: dict[str, str] | None = None,
     planned_scopes: set[str] | None = None,
+    repo_root: Path | None = None,
 ) -> None:
     """Publish only selected config/lock changes and their immutable sidecars."""
     selected_tools = set(selected_versions)
@@ -1006,12 +1107,12 @@ def _publish_lock_changes(
                     )
                 requested_values = selected_requests or selected_versions
                 target_request = requested_values[tool]
-                new_selected_index = _selected_lock_index(
+                new_selected_indices = _selected_lock_indices(
                     entries, target_request, relative.name, tool
                 )
-                if (
-                    entries[new_selected_index].get("version")
-                    != selected_versions[tool]
+                if any(
+                    entries[index].get("version") != selected_versions[tool]
+                    for index in new_selected_indices
                 ):
                     raise RuntimeError(
                         f"mise lock {relative.name} does not contain "
@@ -1026,11 +1127,13 @@ def _publish_lock_changes(
                     old_config = _config_for_lock(relative, before)
                     old_request = _request_from_files(before, old_config, tool)
                     if old_request is not None:
-                        old_selected_index = _selected_lock_index(
-                            old_entries, old_request, relative.name, tool
+                        old_selected_indices = set(
+                            _selected_lock_indices(
+                                old_entries, old_request, relative.name, tool
+                            )
                         )
                     elif len(old_entries) == 1:
-                        old_selected_index = 0
+                        old_selected_indices = {0}
                     else:
                         raise RuntimeError(
                             f"cannot identify previous {tool} lock record in {relative.name}"
@@ -1038,12 +1141,12 @@ def _publish_lock_changes(
                     old_unselected = [
                         item
                         for index, item in enumerate(old_entries)
-                        if index != old_selected_index
+                        if index not in old_selected_indices
                     ]
                     new_unselected = [
                         item
                         for index, item in enumerate(entries)
-                        if index != new_selected_index
+                        if index not in new_selected_indices
                     ]
                     if old_unselected != new_unselected:
                         raise RuntimeError(
@@ -1072,6 +1175,9 @@ def _publish_lock_changes(
     obsolete_sidecars: list[str] = []
     created_sidecars: list[str] = []
     sidecar_publisher: Any | None = None
+    # Check managed bytes before staging any sidecar. A later check catches
+    # edits made while sidecars were copied.
+    _assert_managed_snapshot(config_dir, before)
     if changed:
         try:
             import deps_bulk_sidecars
@@ -1086,42 +1192,90 @@ def _publish_lock_changes(
                 raise RuntimeError("mise sidecar publisher is unavailable") from None
             deps_bulk_sidecars = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(deps_bulk_sidecars)
-        obsolete_sidecars, created_sidecars = deps_bulk_sidecars.publish_sidecars(
-            config_dir, scratch_config, selected_tools
-        )
+        with _sigterm_as_exception():
+            obsolete_sidecars, created_sidecars = deps_bulk_sidecars.publish_sidecars(
+                config_dir,
+                scratch_config,
+                selected_tools,
+                repo_root=repo_root,
+            )
         sidecar_publisher = deps_bulk_sidecars
     try:
-        for relative, content in changed.items():
-            destination = config_dir / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write(destination, content)
+        with _sigterm_as_exception():
+            # The resolver ran against a disposable copy. Refuse to publish
+            # over edits made to the live config while it was running.
+            _assert_managed_snapshot(config_dir, before)
+            for relative, content in changed.items():
+                destination = config_dir / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                original = before.get(relative)
+                try:
+                    current = destination.read_bytes()
+                except FileNotFoundError:
+                    current = None
+                if current != original:
+                    raise MiseManagedFilesDrift(
+                        f"managed mise file changed before publication: {relative}"
+                    )
+                _atomic_write(destination, content)
+        # The new lock now references a complete staged graph. Retiring old
+        # graphs can safely leave ignored garbage if the process is terminated.
         if sidecar_publisher is not None:
             sidecar_publisher.cleanup_old_sidecars(config_dir, obsolete_sidecars)
     except BaseException as publish_error:
-        # A lock/config replacement or an obsolete-graph staging failure must
-        # not leave the trial pointing at a partial lock graph. Restore every
-        # managed file first, then discard only sidecars created by this call.
+        # Avoid a second SIGTERM interrupting rollback. The prior disposition
+        # is restored when the publication context exits.
+        previous_sigterm = signal.getsignal(signal.SIGTERM)
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
         restore_errors: list[OSError] = []
         for relative in reversed(list(changed)):
             destination = config_dir / relative
             try:
+                try:
+                    current = destination.read_bytes()
+                except FileNotFoundError:
+                    current = None
+                original = before.get(relative)
+                if current == original:
+                    continue
+                if current != changed[relative]:
+                    restore_errors.append(
+                        OSError(f"{relative} changed since lock publication")
+                    )
+                    continue
                 if relative in before:
                     _atomic_write(destination, before[relative])
                 else:
                     destination.unlink(missing_ok=True)
             except OSError as restore_error:
                 restore_errors.append(restore_error)
-        if not restore_errors and sidecar_publisher is not None:
+        if sidecar_publisher is not None:
             try:
                 sidecar_publisher.discard_staged_sidecars(config_dir, created_sidecars)
             except OSError as cleanup_error:
                 restore_errors.append(cleanup_error)
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, previous_sigterm)
         if restore_errors:
             publish_error.add_note(
                 "publication rollback was incomplete: "
                 + "; ".join(str(error) for error in restore_errors)
             )
         raise
+
+
+def _assert_repository_config_path(root: Path, relative: Path) -> None:
+    """Reject linked config ancestors that could redirect a worktree write."""
+    repository = Path(root).resolve(strict=True)
+    current = repository
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("refusing symlinked mise config path component")
+        resolved = current.resolve(strict=False)
+        if not resolved.is_relative_to(repository):
+            raise ValueError("mise config path resolves outside the worktree")
 
 
 def _atomic_write(path: Path, content: bytes) -> None:
@@ -1196,6 +1350,7 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
     if not selected_rows:
         return
     config_dir = root / CONFIG_RELATIVE
+    _assert_repository_config_path(root, CONFIG_RELATIVE)
     scopes: dict[tuple[str, str], set[tuple[str, str]]] = {}
     for row in selected_rows:
         name = str(row["name"])
@@ -1262,9 +1417,7 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
                     f"mise targeted lock failed for {tool} ({type(exc).__name__})"
                 ) from exc
             if process.returncode != 0:
-                raise MiseInfrastructureError(
-                    f"mise targeted lock failed for {tool} (exit {process.returncode})"
-                )
+                raise _lock_failure("targeted lock", tool, process)
             after = _managed_config_files(scratch_config)
             pin_path = _effective_config_path(scratch_config, env_name, tool)
             if _requested_version(pin_path, tool) != target_request:
@@ -1280,4 +1433,5 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
                 {tool: resolved_version},
                 selected_requests={tool: target_request},
                 planned_scopes={env_name},
+                repo_root=root,
             )

@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,6 +26,9 @@ _ABSOLUTE_PATH = re.compile(
 _SECRET_VALUE = re.compile(
     r"(?i)\b(?:authorization|token|password|passwd|secret|api[_-]?key)\b\s*[:=]\s*[^\s,;]+|"
     r"\bBearer\s+[A-Za-z0-9._~+/=-]+|\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,})"
+)
+_AUTHORIZATION_HEADER = re.compile(
+    r"(?im)(\bauthorization[\"']?\s*[:=]\s*[\"']?)[^\r\n,;}\"']+"
 )
 _SAFE_RELEASE_HOSTS = frozenset(
     {
@@ -639,6 +643,7 @@ def _clean_public_text(value: Any, *, limit: int = 500) -> str:
     text = "".join(
         char if char in "\t " or char.isprintable() else " " for char in text
     )
+    text = _AUTHORIZATION_HEADER.sub(r"\1[secret omitted]", text)
     text = _SECRET_VALUE.sub("[secret omitted]", text)
     text = _ABSOLUTE_PATH.sub("[path omitted]", text)
     text = " ".join(text.split())
@@ -710,6 +715,17 @@ _PUBLIC_ROW_FIELDS = (
     "version_records_new",
     "required_group",
     "required_by",
+    "pin_sites",
+    "error_code",
+)
+
+_ERROR_CODES = frozenset(
+    {
+        "ERR_SUBPROCESS_FAILED",
+        "ERR_IO_FAILURE",
+        "ERR_PRECONDITION_FAILED",
+        "ERR_INVALID_INPUT",
+    }
 )
 
 
@@ -743,16 +759,91 @@ def _public_string_list(value: Any) -> list[str]:
     ]
 
 
-def _public_member(member: dict[str, Any]) -> dict[str, Any]:
+def _validate_summary(summary: dict[str, Any]) -> None:
+    """Validate public output with generated models and preserve schema nullability."""
+    generated_lib = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+    if str(generated_lib) not in sys.path:
+        sys.path.insert(0, str(generated_lib))
+    from dotfiles_py.generated.deps_bulk_schema import DepsBulkSummary
+
+    DepsBulkSummary.model_validate(summary)
+    non_nullable_arrays = (
+        "members",
+        "version_records_old",
+        "version_records_new",
+        "required_by",
+        "pin_sites",
+    )
+    non_nullable_item_fields = ("candidate_kind", "required_group", "error_code")
+    for index, item in enumerate(summary["items"]):
+        for field in non_nullable_arrays:
+            if field in item and item[field] is None:
+                raise ValueError(f"items[{index}].{field} cannot be null")
+        for field in non_nullable_item_fields:
+            if field in item and item[field] is None:
+                raise ValueError(f"items[{index}].{field} cannot be null")
+        if item.get("members"):
+            for member_index, member in enumerate(item["members"]):
+                for field in non_nullable_arrays[1:4]:
+                    if field in member and member[field] is None:
+                        raise ValueError(
+                            f"items[{index}].members[{member_index}].{field} cannot be null"
+                        )
+                for field in ("required_group", "error_code"):
+                    if field in member and member[field] is None:
+                        raise ValueError(
+                            f"items[{index}].members[{member_index}].{field} cannot be null"
+                        )
+    if "execution" in summary and summary["execution"] is None:
+        raise ValueError("execution cannot be null")
+
+
+def _public_pin_sites(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    sites = []
+    for site in value:
+        if not isinstance(site, dict):
+            continue
+        path = site.get("path")
+        datasource = site.get("datasource")
+        old_pin = site.get("old_pin")
+        target_pin = site.get("target_pin")
+        if not all(
+            isinstance(item, str) and item
+            for item in (path, datasource, old_pin, target_pin)
+        ):
+            continue
+        sites.append(
+            {
+                "path": _clean_public_text(path, limit=500),
+                "datasource": _clean_public_text(datasource, limit=100),
+                "old_pin": _clean_public_text(old_pin, limit=500),
+                "target_pin": _clean_public_text(target_pin, limit=500),
+            }
+        )
+    return sites
+
+
+def _public_member(
+    member: dict[str, Any], *, include_pin_sites: bool = False
+) -> dict[str, Any]:
     public: dict[str, Any] = {}
     for key in _PUBLIC_ROW_FIELDS:
         if key not in member:
+            continue
+        if key == "pin_sites" and not include_pin_sites:
             continue
         value = member[key]
         if key == "url":
             public[key] = safe_url(value)
         elif key == "reason":
             public[key] = safe_reason(value)
+        elif key == "pin_sites":
+            public[key] = _public_pin_sites(value)
+        elif key == "error_code":
+            if value in _ERROR_CODES:
+                public[key] = value
         elif key in {"version_records_old", "version_records_new"}:
             public[key] = _public_version_records(value)
         elif key == "required_by":
@@ -766,7 +857,7 @@ def _public_member(member: dict[str, Any]) -> dict[str, Any]:
 
 def public_row(row: dict[str, Any]) -> dict[str, Any]:
     """Project arbitrary adapter data into the safe, schema-owned public shape."""
-    public = _public_member(row)
+    public = _public_member(row, include_pin_sites=True)
     members = row.get("members")
     if isinstance(members, list):
         public["members"] = [
@@ -781,6 +872,7 @@ def write_summary(
     started: str,
     *,
     run_error: str | None = None,
+    run_error_code: str | None = None,
     execution: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write the machine-readable run summary and return its public contents."""
@@ -795,12 +887,13 @@ def write_summary(
                 "source": "coordinator",
                 "status": "error",
                 "reason": safe_reason(run_error),
+                "error_code": run_error_code,
             }
         )
     error_codes = {
-        "error": "ERR_INVALID_INPUT",
+        "error": "ERR_SUBPROCESS_FAILED",
         "failed": "ERR_SUBPROCESS_FAILED",
-        "unknown": "ERR_UNKNOWN",
+        "unknown": "ERR_PRECONDITION_FAILED",
     }
     summary = {
         "timestamp": _format_timestamp(finished_ns),
@@ -812,7 +905,9 @@ def write_summary(
         "items": [public_row(row) for row in rows],
         "errors": [
             {
-                "code": error_codes[row["status"]],
+                "code": row.get("error_code")
+                if row.get("error_code") in _ERROR_CODES
+                else error_codes[row["status"]],
                 "message": safe_reason(
                     row.get("reason") or row.get("name") or row["status"]
                 )
@@ -850,6 +945,7 @@ def write_summary(
             else None
             for key in allowed
         }
+    _validate_summary(summary)
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")

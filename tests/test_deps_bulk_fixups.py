@@ -56,6 +56,26 @@ def test_registry_accepts_a_new_dependency_entry_without_schema_changes(
     assert "example-tool" in deps_bulk_fixups.load_registry(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("second_name", "second_alias"),
+    [("other", "brew:tailscale"), ("brew:tailscale", "alternate:tailscale")],
+)
+def test_registry_rejects_duplicate_or_colliding_aliases(
+    tmp_path: Path, second_name: str, second_alias: str
+) -> None:
+    _registry(tmp_path)
+    path = tmp_path / REGISTRY_PATH
+    registry = json.loads(path.read_text(encoding="utf-8"))
+    registry["fixups"][second_name] = {
+        "kind": "tailscale_asset_check",
+        "description": "A conflicting alias fixture.",
+        "aliases": [second_alias],
+    }
+    path.write_text(json.dumps(registry), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="alias"):
+        deps_bulk_fixups.load_registry(tmp_path)
+
+
 @pytest.mark.parametrize(("name", "version"), [("ollama", "0.40.19"), ("hk", "2.15.0")])
 def test_mutating_fixups_reject_missing_file_entries(
     tmp_path: Path, name: str, version: str

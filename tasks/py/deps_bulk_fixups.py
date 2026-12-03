@@ -66,6 +66,19 @@ def load_registry(repo_root: Path) -> dict[str, Any]:
         )
     except Exception as exc:
         raise RuntimeError(f"Invalid dependency fixup registry: {path}") from exc
+    alias_owners: dict[str, str] = {}
+    for name, fixup in fixups.items():
+        for alias in fixup.get("aliases", []):
+            if alias in fixups:
+                raise RuntimeError(
+                    f"Dependency fixup alias {alias!r} conflicts with registry entry {alias!r}"
+                )
+            owner = alias_owners.get(alias)
+            if owner is not None:
+                raise RuntimeError(
+                    f"Dependency fixup alias {alias!r} is declared by both {owner!r} and {name!r}"
+                )
+            alias_owners[alias] = name
     return fixups
 
 
