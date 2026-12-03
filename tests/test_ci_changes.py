@@ -562,10 +562,14 @@ def test_image_cache_only_exports_on_push_to_main():
         sum(line.lstrip().startswith("cache-to:") for line in workflow.splitlines())
         == 1
     )
+    export_condition = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     assert [line for line in inputs if line.startswith("cache-to:")] == [
-        "cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
+        "cache-to: ${{ " + export_condition + " "
         "&& format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"
     ]
+    history = steps.split("id: history-report", 1)[1].split("\n      - ", 1)[0]
+    assert "CACHE_EXPORT_CONFIGURED: ${{ " + export_condition + " }}" in history
+    assert '--cache-export-configured "${CACHE_EXPORT_CONFIGURED}"' in history
 
 
 def test_push_runs_never_cancel_each_other():
