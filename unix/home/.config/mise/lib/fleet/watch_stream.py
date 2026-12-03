@@ -175,7 +175,14 @@ def follow() -> int:
                 lines = pending.split(b"\n")
                 pending = lines.pop()
                 for line in lines:
-                    refresh, changed = changed_fact(json.loads(line))
+                    message = json.loads(line)
+                    refresh, changed = changed_fact(message)
+                    if refresh:
+                        history.clear()
+                    elif changed:
+                        for entry in list(history):
+                            if entry[0] == changed:
+                                del history[entry]
                     inventory_changed |= refresh
                     if changed:
                         statuses.add(changed)

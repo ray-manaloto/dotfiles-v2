@@ -60,6 +60,8 @@ from fleet import watch_rules as rules
             None,
             [],
         ),
+        ("<USER_REQUEST>incomplete", "antigravity", "working", 0, "other", []),
+        ("<USER_REQUEST>complete</USER_REQUEST>", "antigravity", "working", 0, "", []),
         ("Commit abcd1234", "codex", "working", 0, None, ["UNKNOWN-SHA"]),
         ("checksum abcd1234", "codex", "working", 0, None, []),
         ("session …-abcd12345678", "codex", "working", 0, None, []),
@@ -121,6 +123,8 @@ def test_queue(tmp_path, age, depth, breach):
     [
         ("landed", "LANDED"),
         ("merged", None),
+        ("negated", None),
+        ("wrong_pr", None),
         ("gone", "CWD-GONE"),
         ("green", "MERGEABLE-NOW"),
         ("pending", None),
@@ -132,6 +136,7 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
     monkeypatch.setenv("HOME", str(tmp_path))
     live = SimpleNamespace(
         listed=True,
+        inventory_valid=True,
         terminals={
             "t1": {"agent": "codex", "status": "working", "where": "space / demo"}
         },
@@ -143,6 +148,10 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
     monkeypatch.setattr(watch, "LiveClient", lambda: live)
     monkeypatch.setattr(watch, "build_terminal", lambda *_: term)
     screen = "#1 merged and landed" if mode == "landed" else "Waiting on #1"
+    screen = {
+        "negated": "not merged and landed",
+        "wrong_pr": "#2 merged and landed",
+    }.get(mode, screen)
     monkeypatch.setattr(watch, "hc_read", lambda _: screen)
     pr = dict(
         number=1,
@@ -150,6 +159,7 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
         headRefOid="abc1234",
         isCrossRepository=False,
         isDraft=False,
+        state="OPEN",
         mergeStateStatus="CLEAN",
         statusCheckRollup=[{"state": "SUCCESS" if mode == "green" else "PENDING"}],
     )
@@ -159,8 +169,12 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
             if "--git-common-dir" in args:
                 return "/test/repo"
             return "wt/demo" if "branch" in args else "abc1234"
+        if "view" in args:
+            return "MERGED"
         if "merged" in args:
-            return json.dumps([pr] if mode in {"landed", "merged"} else [])
+            return json.dumps(
+                [pr] if mode in {"landed", "merged", "wrong_pr", "negated"} else []
+            )
         return json.dumps([pr] if mode in {"pending", "green"} else [])
 
     monkeypatch.setattr(watch, "output", output)
@@ -280,3 +294,31 @@ def test_follow_reads_only_repainted_tab_and_closes_children(monkeypatch):
         ("hc", "attach", "--observe", "t2"),
     }
     assert all(p.stopped and p.stdout.closed for p in children.values())
+
+
+def test_conflicting_queue_claims(tmp_path):
+    (tmp_path / "request.json").touch()
+    (tmp_path / "request.claimed-agent.json").touch()
+    with pytest.raises(OSError, match="Conflicting claims"):
+        rules.queue_signals(tmp_path, 1, 2000)
+    (tmp_path / "request.result.json").touch()
+    assert [event for event, _ in rules.queue_signals(tmp_path, 1, 2000)] == [
+        "REVIEW-QUEUE"
+    ]
+
+
+def test_queue_retries_rename(tmp_path, monkeypatch):
+    readings = iter([{"request.json": (1, 0)}, {}, {}, {}])
+    monkeypatch.setattr(rules, "queue_entries", lambda _: next(readings))
+    assert [event for event, _ in rules.queue_signals(tmp_path, 1, 2000)] == [
+        "REVIEW-QUEUE"
+    ]
+
+
+def test_partial_snapshot_exit(monkeypatch, capsys):
+    snapshot = SimpleNamespace(
+        errors=["missing input"], model_dump_json=lambda: '{"errors":["missing input"]}'
+    )
+    monkeypatch.setattr(watch, "collect", lambda _: snapshot)
+    assert watch.main(True) == 2
+    assert json.loads(capsys.readouterr().out)["errors"] == snapshot.errors

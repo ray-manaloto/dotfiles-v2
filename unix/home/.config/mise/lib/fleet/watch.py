@@ -25,6 +25,7 @@ from dotfiles_py.generated.fleet_watch_snapshot_schema import (
 )
 from dotfiles_py.time_ns import now_ns_pair
 from fleet.watch_rules import (
+    LANDING,
     context,
     elapsed_screen,
     green,
@@ -50,6 +51,17 @@ def output(*args: str, cwd: str | None = None) -> str:
     ).stdout.strip()
 
 
+def valid_pr_identity(row) -> bool:
+    return (
+        isinstance(row, dict)
+        and type(row.get("number")) is int
+        and row["number"] > 0
+        and isinstance(row.get("headRefOid"), str)
+        and bool(re.fullmatch(r"[a-fA-F0-9]{7,40}", row["headRefOid"]))
+        and isinstance(row.get("isCrossRepository"), bool)
+    )
+
+
 def agy_inputs(live, term) -> str | None:
     proof = inspect_agy_cli_log(
         live.tree(term.address), term.session_id, fg_argv=term.fg_argv
@@ -57,7 +69,8 @@ def agy_inputs(live, term) -> str | None:
     if (
         not proof.pid_matched
         or not proof.log_path
-        or (term.session_id and not proof.conversation_matched)
+        or not term.session_id
+        or not proof.conversation_matched
     ):
         return None
     with Path(proof.log_path).open(errors="replace") as stream:
@@ -66,7 +79,10 @@ def agy_inputs(live, term) -> str | None:
             for line in stream
             if "HandleUserInput" in line
         )
-        return " ".join(" ".join(lines).replace(r"\n", " ").replace(r"\"", '"').split())
+        return (
+            " ".join(" ".join(lines).replace(r"\n", " ").replace(r"\"", '"').split())
+            or None
+        )
 
 
 class Sources:
@@ -119,15 +135,19 @@ def collect(
     @cache
     def pr_state(number: int) -> str | None:
         try:
-            return command(
+            state = output(
                 "gh", "pr", "view", str(number), "--json", "state", "-q", ".state"
             )
+            if state not in {"OPEN", "CLOSED", "MERGED"}:
+                error(f"Invalid state for PR #{number}")
+                return None
+            return state
         except OSError, subprocess.SubprocessError:
             error(f"Could not resolve PR #{number}")
             return None
 
-    if not live.listed:
-        error("hc ls unavailable")
+    if not live.listed or not live.inventory_valid:
+        error("hc ls unavailable or malformed")
     try:
         prs = json.loads(
             command(
@@ -145,6 +165,22 @@ def collect(
     except OSError, ValueError, subprocess.SubprocessError:
         error("Open PR inventory unavailable")
         prs = []
+    required = set(PR_FIELDS.split(","))
+    if not isinstance(prs, list) or not all(
+        valid_pr_identity(pr)
+        and required <= pr.keys()
+        and pr["state"] == "OPEN"
+        and isinstance(pr["isDraft"], bool)
+        and isinstance(pr["mergeStateStatus"], str)
+        and isinstance(pr["headRefName"], str)
+        and isinstance(pr["statusCheckRollup"], list)
+        and all(isinstance(check, dict) for check in pr["statusCheckRollup"])
+        for pr in prs
+    ):
+        error("Malformed open PR inventory")
+        prs = []
+    if len(prs) == 1000:
+        error("Open PR inventory reached the 1000-row limit")
     branches = {p["headRefName"]: p for p in prs if not p["isCrossRepository"]}
     repo = command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
 
@@ -156,11 +192,23 @@ def collect(
     @cache
     def in_repo(value: str, directory: str) -> bool | None:
         try:
-            command("git", "cat-file", "-e", value + "^{commit}", cwd=directory)
+            command(
+                "git",
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                value + "^{commit}",
+                cwd=directory,
+            )
             return True
-        except subprocess.CalledProcessError:
-            return False
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode == 1 and not exc.stderr:
+                return False
+            if "ambiguous" not in (exc.stderr or ""):
+                error(f"Git object lookup failed for {value}")
+            return None
         except OSError, subprocess.TimeoutExpired:
+            error(f"Git object lookup unavailable for {value}")
             return None
 
     reviewers = 0
@@ -229,13 +277,21 @@ def collect(
                         "number,headRefOid,isCrossRepository",
                     )
                 )
+                if not isinstance(previous, list) or not all(
+                    valid_pr_identity(row) for row in previous
+                ):
+                    raise ValueError("Malformed merged PR inventory")
                 if (
                     previous
                     and not previous[0]["isCrossRepository"]
                     and previous[0]["headRefOid"] == head
                 ):
                     pr = previous[0]
-                    if re.search(r"\bmerged and landed\b", screen, re.I):
+                    if any(
+                        (match := LANDING.fullmatch(line.strip()))
+                        and match[1] in {None, str(pr["number"])}
+                        for line in screen.splitlines()
+                    ):
                         emit(
                             Kind.LANDED,
                             address,
@@ -314,8 +370,8 @@ def collect(
                 Path.home() / "dev/tmp/agy-review-queue", reviewers, now
             ):
                 emit(kind, "reviewers", detail)
-        except OSError:
-            error("Review queue unavailable")
+        except OSError as exc:
+            error(f"Review queue unavailable: {exc}")
         inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox"
         for path in sorted(inbox.glob("*/*.md")):
             emit(Kind.DELIVERY_DEFERRED, path.parent.name, path.name)
@@ -337,7 +393,7 @@ def main(once: bool) -> int:
     if once:
         snapshot = collect({})
         sys.stdout.write(snapshot.model_dump_json() + "\n")
-        return int(bool(snapshot.errors))
+        return 2 if snapshot.errors else 0
     from fleet.watch_stream import follow
 
     return follow()

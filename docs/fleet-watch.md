@@ -18,10 +18,13 @@ in `ListAgents`. Codex and Antigravity expose conversation identifiers.
 
 GitHub events concern this checkout's repository. Check the head of a green
 PR against the listed worktrees before asking the lead to merge. Check the
-snapshot's `errors` for unavailable sources. Follow mode reports these on stderr.
+snapshot's `errors` for unavailable sources. A partial snapshot exits with code 2.
+Follow mode reports these errors on stderr. A landing requires a standalone
+landing report and a merged PR whose head matches the worktree.
 The watcher only reads local state, agent screens and GitHub metadata.
 
 An outstanding unclaimed request emits `NEW-REVIEW-REQUEST` with its queue name.
+Concurrent claims trigger a fresh queue read. Conflicting claims produce a partial snapshot.
 The review queue lists ages in minutes and completed results in the past hour.
 The oldest unclaimed request should be under 30 minutes. The pool needs
 another reviewer when depth exceeds three times the live reviewer count.

@@ -21,6 +21,9 @@ _CONTEXT = {
     ),
 }
 MERGED = re.compile(r"#(\d+)\s+(?:has\s+)?merged\b", re.I)
+LANDING = re.compile(
+    r"(?:[•●]\s*)?(?:PR\s+)?(?:#(\d+)\s+)?merged and landed[.!]?", re.I
+)
 BACKGROUND = re.compile(
     r"waiting for background (?:terminal|task)|watching (?:CI|checks)", re.I
 )
@@ -70,9 +73,9 @@ def screen_signals(
         (agent == "codex" and pct <= 15) or (agent == "antigravity" and pct >= 85)
     ):
         signals.append((Kind.CONTEXT_HIGH, "Context threshold reached"))
-    if agent == "antigravity" and inputs is not None:
+    if agent == "antigravity" and inputs:
         for block in re.findall(
-            r"<USER_REQUEST>(.*?)(?:</USER_REQUEST>|\Z)", screen, re.S
+            r"<USER_REQUEST>((?:(?!<USER_REQUEST>).)*?)</USER_REQUEST>", screen, re.S
         ):
             if (request := " ".join(block.split())) and request not in inputs:
                 signals.append(
@@ -114,20 +117,44 @@ def green(pr: dict) -> bool:
     )
 
 
+def queue_entries(queue: Path) -> dict[str, tuple[int, int]]:
+    entries = {}
+    for path in queue.iterdir():
+        if not path.name.endswith(".json"):
+            continue
+        stat = path.stat()
+        entries[path.name] = (stat.st_ino, stat.st_mtime_ns)
+    return entries
+
+
 def queue_signals(queue: Path, reviewers: int, now: float) -> list[Signal]:
-    files = {p.name: p for p in queue.iterdir() if p.name.endswith(".json")}
+    if not queue.is_dir():
+        raise FileNotFoundError(queue)
+    for _attempt in range(3):
+        try:
+            files = queue_entries(queue)
+            if files == queue_entries(queue):
+                break
+        except FileNotFoundError:
+            continue
+    else:
+        raise OSError("Review queue changed during collection")
     claimed, unclaimed = [], []
+    seen = set()
     requests: list[Signal] = []
     recent = 0
     oldest = 0.0
-    for name, path in sorted(files.items()):
-        age = max(0.0, now - path.stat().st_mtime)
+    for name, (_inode, mtime_ns) in sorted(files.items()):
+        age = max(0.0, now - mtime_ns / 1e9)
         if name.endswith(".result.json"):
             recent += int(age < 3600)
             continue
         base, _, who = name[:-5].partition(".claimed-")
         if base + ".result.json" in files:
             continue
+        if base in seen:
+            raise OSError("Conflicting claims in review queue")
+        seen.add(base)
         if not who:
             oldest = max(oldest, age)
             requests.append((Kind.NEW_REVIEW_REQUEST, base))
