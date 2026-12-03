@@ -295,7 +295,7 @@ def test_classic_image_store_matches_build_config_digest(lk: Env) -> None:
     assert not lk.last()["targets"]["ctr-mac"]["up_ran"]
 
 
-@pytest.mark.parametrize("case", ["manual-drift", "stopped"])
+@pytest.mark.parametrize("case", ["manual-drift", "stopped", "dirty-context"])
 def test_lockstep_build_record_requires_own_image_and_running_container(
     lk: Env, case: str
 ) -> None:
@@ -309,8 +309,12 @@ def test_lockstep_build_record_requires_own_image_and_running_container(
         meta["containerimage.digest"] = replacement
         path.write_text(json.dumps(meta))
         env = {"FAKE_IMAGE": replacement}
-    else:
+    elif case == "stopped":
         env = {"FAKE_RUNNING": "false"}
+    else:
+        with (lk.root / "docker/ubuntu/Dockerfile").open("a") as file:
+            file.write("ENV CHANGED=true\n")
+        env = {}
     assert lk.run("run", "--targets", "ctr-pc", **env).returncode == 0
     assert lk.last()["targets"]["ctr-pc"]["up_ran"]
 

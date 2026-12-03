@@ -510,6 +510,13 @@ def cmd_target(args: argparse.Namespace) -> int:
         ]
         previous = probe(image_query) if engine else None
         record_path = state_dir() / f"build-{args.name}.json"
+        clean_main = (
+            bool(engine)
+            and args.ref == "main"
+            and bool(args.sha)
+            and git(root, "rev-parse", "HEAD") == args.sha
+            and git(root, "status", "--porcelain", "--untracked-files=all") == ""
+        )
 
         def clean_mac_build() -> int:
             code = step(
@@ -548,15 +555,8 @@ def cmd_target(args: argparse.Namespace) -> int:
         def up() -> int:
             nonlocal up_ran, cleanup_rc
             up_ran = True
-            eligible = (
-                engine
-                and args.ref == "main"
-                and args.sha
-                and git(root, "rev-parse", "HEAD") == args.sha
-                and git(root, "status", "--porcelain", "--untracked-files=all") == ""
-            )
             code = step("up", plan["up"])
-            if not code and eligible:
+            if not code and clean_main:
                 inventory = state_dir().parent / "inventory"
                 metadata = read_json(
                     inventory / f"buildx-{args.name.removeprefix('ctr-')}.metadata.json"
@@ -574,7 +574,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 cleanup_rc = clean_mac_build()
             return code
 
-        if engine and image_matches(
+        if clean_main and image_matches(
             root,
             args.name,
             args.sha or f"origin/{args.ref}",

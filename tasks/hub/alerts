@@ -77,6 +77,12 @@ if ! have="$(disk_alert)"; then
 	echo "hub:alerts: cannot read the current Disk alert for ${system}; nothing was changed" >&2
 	exit 1
 fi
+if [[ ${usage_notify_from_pc:-false} == true && ${apply} == true ]]; then
+	topic="$(ssh -o BatchMode=yes pc 'sudo -n cat /etc/hw-watch/ntfy-topic' </dev/null)"
+	[[ ${topic} =~ ^[A-Za-z0-9_-]+$ ]] || {
+		echo 'hub:alerts: invalid pc topic' >&2; exit 1
+	}
+fi
 settings="$(get --get "${api}/collections/user_settings/records")"
 channels="$(jq -r '[.items[] | ((.settings.webhooks // []) | length)] | add // 0' <<<"${settings}")"
 
@@ -84,10 +90,6 @@ if [[ ${usage_notify_from_pc:-false} == true && ${apply} == true ]]; then
 	id="$(jq -er 'select(.totalItems == 1 and (.items | length) == 1) | .items[0].id | select(test("^[a-z0-9]{15}$"))' <<<"${settings}")" || {
 		echo 'hub:alerts: expected exactly one accessible user settings record' >&2
 		exit 1
-	}
-	topic="$(ssh -o BatchMode=yes pc 'sudo -n cat /etc/hw-watch/ntfy-topic' </dev/null)"
-	[[ ${topic} =~ ^[A-Za-z0-9_-]+$ ]] || {
-		echo 'hub:alerts: invalid pc topic' >&2; exit 1
 	}
 	# Secret-bearing data travels on stdin. Discard API bodies and parse diagnostics that could echo it.
 	url_json="$(jq -Rn '{url: ("ntfy://ntfy.sh/" + input)}' <<<"${topic}")"
