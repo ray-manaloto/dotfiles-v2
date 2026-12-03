@@ -309,26 +309,47 @@
     plugin update ("Hook failed: plugin contents changed"). It restarts at a
     turn-safe point via `hc send --if idle`, and runs after `codex:hook-trust
     --repair`, `codex:plugin-update` and post-merge.
+
   - [ ] `dcg-secret-path-anchor`: anchor the `custom.doppler_owner` rules
     (`secret-set-obfuscated` and its siblings) to the repo's `tasks/secret/`
     directory. Today they fire on any globbed path containing `secret/`, such
     as the `dotfiles-v2-telemetry-hop-secret` worktree, and on grouped paths
     containing `agent-secrets`. This has recurred at least 3 times, so it
     needs a `/learn` escalation. (`#467` fixed only the inline `bash -c 'set …'`
-    form.)
+    form.) To reproduce (2026-12-03): a read-only
+    `ls -t …/dotfiles-v2-telemetry-hop-secret/*.log` was blocked as
+    `custom.doppler_owner:secret-set-obfuscated`. The rule should match only
+    the repo's own `tasks/secret/` path, not any `*secret/*` glob.
+
+  - [ ] `pr-ship-docs-only-flaky`: `pr:ship`'s verdict on docs-only PRs
+    depends on timing. Its required-check verdict comes from shipkit 0.1.2,
+    which reads `skipped` required jobs inconsistently:
+    - `#471` and `#475` went RED (`required … failed: Lint, Gates, and Tests;
+      Bootstrap Convergence`) while GitHub reported them `MERGEABLE CLEAN`.
+    - `#476` went READY.
+
+    Fix it upstream with an exact-run docs-only verdict: a skipped required
+    check passes only if the same run's `Changes` job succeeded with
+    `docs_only=true`, and everything else fails closed. Then shipkit `v0.1.3`,
+    the pin bump and a `pr:ship` test table (owner request; shipkit-guest and
+    pr-ship-skips tabs).
+
   - [ ] `codex-brief-plan-format`: new Codex tabs repeatedly fail the
     `pwf-worktree-plan` pre-commit right after `worktree:new` (3 times). State
     the native `## Phases` / `### Phase N:` / `**Status:**` format and the
     `attest-plan.sh --target` step in `task-agent-brief`.
+
   - [ ] `guest-mise-floor`: when the `mise` `min_version` rises (`#468`), the
     running guests fail lockstep before bootstrap. Running containers and the
     VM need a sanctioned no-rebuild upgrade path, the digest-pinned packslip
     install that `tasks/pc/up` and `tasks/vm/up` use, inside `container:sync`
     and `vm:sync`, so no ad-hoc `dcg allow-once` is needed. The project
     containers (`proj-*`) are included.
+
   - [ ] `proj-gh-shim-shadow`: the project containers on `pc` warn that the
     `gh` shim is shadowed by `~/.config/agent-secrets/bin/gh`. Verify that it
     clears after `#469` and the next project sync.
+
   - [ ] `sec-runner-fixture-quoting` (follow-up from `#473`, advisory
     `7383761537`, owner-accepted). Two problems in the budget test fixture,
     neither in runtime code:
@@ -339,6 +360,7 @@
     - (medium) The Linux fixture also runs the Bash-compatibility rewrite for
       associative arrays. It should run the native script on Linux and
       rewrite only on macOS's Bash 3.2. The native Linux replay passes 35/35.
+
   - [ ] `project-containers-followups` (from `#462`, accepted by the lead):
     - [ ] [#464](https://github.com/ray-manaloto/dotfiles-v2/issues/464)
       `tasks/cpp/ready`: pass the build configuration to both
