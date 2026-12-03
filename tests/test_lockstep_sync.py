@@ -102,11 +102,11 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *"container inspect"*) echo "sha256:'
+            "docker": 'case "$*" in *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_IMAGE:-sha256:'
             + "1" * 64
-            + '|false" ;; *"image inspect"*) echo "sha256:'
+            + '}|false" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
-            + '" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
+            + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
             "ssh": 'echo "hostname pc"',
             "curl": "exit 1",
         }.items():
@@ -266,6 +266,9 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
     git(lk.root, "add", "docker/ubuntu/Dockerfile", "payload")
     git(lk.root, "commit", "-qm", "build inputs")
     lk.record_build()
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    assert all(result["up_ran"] for result in lk.last()["targets"].values())
     with (lk.root / change).open("a") as out:
         out.write("# change\n")
     git(lk.root, "add", change)
@@ -287,7 +290,29 @@ def test_classic_image_store_matches_build_config_digest(lk: Env) -> None:
     meta["containerimage.digest"] = "sha256:" + "2" * 64
     path.write_text(json.dumps(meta))
     assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"]
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
     assert not lk.last()["targets"]["ctr-mac"]["up_ran"]
+
+
+@pytest.mark.parametrize("case", ["manual-drift", "stopped"])
+def test_lockstep_build_record_requires_own_image_and_running_container(
+    lk: Env, case: str
+) -> None:
+    lk.record_build()
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+    if case == "manual-drift":
+        replacement = "sha256:" + "2" * 64
+        path = lk.state / "dotfiles-v2/inventory/buildx-pc.metadata.json"
+        meta = json.loads(path.read_text())
+        meta["containerimage.digest"] = replacement
+        path.write_text(json.dumps(meta))
+        env = {"FAKE_IMAGE": replacement}
+    else:
+        env = {"FAKE_RUNNING": "false"}
+    assert lk.run("run", "--targets", "ctr-pc", **env).returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"]
 
 
 def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
@@ -341,6 +366,7 @@ def test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit(lk: Env) -> N
     assert lk.last()["targets"]["pc"]["up_ran"] is True
     # Same pin again: no up. A guest below the floor exits 5: up once, then the sync is retried.
     lk.record_build()
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
     (lk.fake / "calls").unlink()
     (lk.fake / "floor-vm").write_text("")
     (lk.fake / "floor-ctr-pc").write_text(

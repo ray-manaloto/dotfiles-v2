@@ -399,13 +399,18 @@ def docker_target(name: str) -> list[str]:
     return ["docker", "--host", "ssh://pc"]
 
 
-def image_matches(root: Path, target: str, sha: str, image_id: str | None) -> bool:
-    """Bind the last build's revision and context to the image actually tagged on this engine."""
+def image_matches(
+    root: Path, target: str, sha: str, image_id: str | None, record: dict
+) -> bool:
+    """Check a lockstep build against the requested inputs and the running container."""
     if not image_id or not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
         return False
-    inventory = state_dir().parent / "inventory"
-    meta = read_json(inventory / f"buildx-{target.removeprefix('ctr-')}.metadata.json")
-    if not meta:
+    meta = record.get("metadata")
+    if (
+        record.get("target") != target
+        or record.get("image_id") != image_id
+        or not isinstance(meta, dict)
+    ):
         return False
     manifest = meta.get("containerimage.digest")
     if not isinstance(manifest, str) or not re.fullmatch(
@@ -420,7 +425,8 @@ def image_matches(root: Path, target: str, sha: str, image_id: str | None) -> bo
         args = invocation["parameters"]["root"]["request"]["args"]
         old = args["vcs:revision"]
         if (
-            not re.fullmatch(r"[a-f0-9]{40}", old)
+            old != record.get("sha")
+            or not re.fullmatch(r"[a-f0-9]{40}", old)
             or args["vcs:localdir:context"] != "."
         ):
             return False
@@ -435,15 +441,19 @@ def image_matches(root: Path, target: str, sha: str, image_id: str | None) -> bo
                 "container",
                 "inspect",
                 "--format",
-                '{{.Image}}|{{index .Config.Labels "io.dotfiles-v2.cuda"}}',
+                '{{.State.Running}}|{{.Image}}|{{index .Config.Labels "io.dotfiles-v2.cuda"}}',
                 "dotfiles-v2",
             ]
         )
         if not live:
             return False
-        running, _, cuda = live.partition("|")
+        running, running_image, cuda = live.split("|")
         expected_target = "pc-cuda" if target == "ctr-pc" and cuda == "true" else None
-        if running != image_id or args.get("target") != expected_target:
+        if (
+            running != "true"
+            or running_image != image_id
+            or args.get("target") != expected_target
+        ):
             return False
         ssh_config = probe(["ssh", "-G", "pc"])
         hostname = re.search(r"^hostname (\S+)$", ssh_config or "", re.M)
@@ -490,13 +500,16 @@ def cmd_target(args: argparse.Namespace) -> int:
             return code
 
         engine = docker_target(args.name) if args.name in {"ctr-mac", "ctr-pc"} else []
-        previous = (
-            probe(
-                [*engine, "image", "inspect", "--format", "{{.Id}}", "dotfiles-v2:dev"]
-            )
-            if engine
-            else None
-        )
+        image_query = [
+            *engine,
+            "image",
+            "inspect",
+            "--format",
+            "{{.Id}}",
+            "dotfiles-v2:dev",
+        ]
+        previous = probe(image_query) if engine else None
+        record_path = state_dir() / f"build-{args.name}.json"
 
         def clean_mac_build() -> int:
             code = step(
@@ -535,13 +548,38 @@ def cmd_target(args: argparse.Namespace) -> int:
         def up() -> int:
             nonlocal up_ran, cleanup_rc
             up_ran = True
+            eligible = (
+                engine
+                and args.ref == "main"
+                and args.sha
+                and git(root, "rev-parse", "HEAD") == args.sha
+                and git(root, "status", "--porcelain", "--untracked-files=all") == ""
+            )
             code = step("up", plan["up"])
+            if not code and eligible:
+                inventory = state_dir().parent / "inventory"
+                metadata = read_json(
+                    inventory / f"buildx-{args.name.removeprefix('ctr-')}.metadata.json"
+                )
+                image_id = probe(image_query)
+                record = {
+                    "sha": args.sha,
+                    "target": args.name,
+                    "image_id": image_id,
+                    "metadata": metadata,
+                }
+                if image_matches(root, args.name, args.sha, image_id, record):
+                    write_json(record_path, record)
             if not code and args.name == "ctr-mac":
                 cleanup_rc = clean_mac_build()
             return code
 
         if engine and image_matches(
-            root, args.name, args.sha or f"origin/{args.ref}", previous
+            root,
+            args.name,
+            args.sha or f"origin/{args.ref}",
+            previous,
+            read_json(record_path) or {},
         ):
             steps.append(
                 {
