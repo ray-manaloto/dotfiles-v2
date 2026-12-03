@@ -10,7 +10,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PULL_GATE = REPO_ROOT / "unix/home/.config/mise/assets/agentsview/pull-gate.sh"
 
-# AgentsView 0.48.0 internal/sshremote: probeScript, serveScript and installScript, sent as `sh -c '<script>'`.
+# AgentsView 0.49.1 internal/sshremote: probeScript, serveScript and installScript, sent as `sh -c '<script>'`.
 _AV_BIN = "$HOME/.cache/agentsview/bin"
 _AV_MISSING = 'echo "agentsview is no longer installed on the remote" >&2; exit 69'
 _AV_CASE = (
@@ -87,7 +87,7 @@ def gate_home(tmp_path: Path) -> Path:
     bin_dir.mkdir()
     stub = bin_dir / "agentsview"
     stub.write_text(
-        '#!/bin/sh\nif [ "$1" = version ]; then echo "agentsview v0.48.0"; exit 0; fi\n'
+        '#!/bin/sh\nif [ "$1" = version ]; then echo "agentsview v0.49.1"; exit 0; fi\n'
         'echo "STUB $*"\n',
         encoding="utf-8",
     )
@@ -100,7 +100,7 @@ def test_pull_gate_is_executable() -> None:
 
 
 def test_pull_gate_allows_exactly_the_agentsview_sync_commands(gate_home: Path) -> None:
-    probe = _gate(_av_probe(["v0.48.0", "v0.48.0-abcdef0123456789"]), home=gate_home)
+    probe = _gate(_av_probe(["v0.49.1", "v0.49.1-abcdef0123456789"]), home=gate_home)
     assert probe.returncode == 0, probe.stderr
     assert "os=" in probe.stdout
     assert "arch=" in probe.stdout
@@ -110,7 +110,7 @@ def test_pull_gate_allows_exactly_the_agentsview_sync_commands(gate_home: Path) 
         assert served.returncode == 0, served.stderr
         assert served.stdout.strip() == f"STUB remote-sync serve --op {op}"
     # Cached form is accepted (the binary is absent here, so the script's own exit 69 shows).
-    cached = _gate(_av_serve("targets", "v0.48.0"), home=gate_home)
+    cached = _gate(_av_serve("targets", "v0.49.1"), home=gate_home)
     assert cached.returncode == 69
     assert "no longer installed" in cached.stderr
 
@@ -121,17 +121,17 @@ def test_pull_gate_allows_exactly_the_agentsview_sync_commands(gate_home: Path) 
         "echo PWNED",
         "id",
         "uname -s",
-        _av_install("v0.48.0"),
+        _av_install("v0.49.1"),
         _av_serve("targets", None) + "; id",
         _av_serve("evil", None),
         _av_serve("targets", "../../../tmp/x"),
-        _av_serve("targets", "v0.48.0/../x"),
+        _av_serve("targets", "v0.49.1/../x"),
         _av_serve("targets", ".hidden"),
-        _av_probe(["v0.48.0; id"]),
+        _av_probe(["v0.49.1; id"]),
         _av_probe(["a", "b", "c", "d", "e"]),
         _av_probe(["$(id)"]),
         _av_probe([]),
-        _av_probe(["v0.48.0"]) + "; id",
+        _av_probe(["v0.49.1"]) + "; id",
         "exec agentsview remote-sync serve --op targets",
     ],
 )

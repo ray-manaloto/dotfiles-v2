@@ -34,8 +34,9 @@ enforced by an `hk` step or a `mise` doctor check.
   - Phase 1a (`root`) runs `container-prune-ubuntu` (removes stock `ubuntu`
     1000:1000) then `container,linux` (creates `dev` 1000:1000, installs pinned
     `apt` packages, creates directories and `/etc/profile.d/*` files). Phase 1b
-    (`dev`) installs locked `[tools]` (including `tailscale = "1.104.7"` with
-    `os = ["linux"]`) and runs `[tasks.bootstrap]` (`bootstrap:claude`,
+    (`dev`) installs locked `[tools]` (including container Tailscale `1.106.3`
+    from the release-candidate channel via the `http:tailscale` alias) and runs
+    `[tasks.bootstrap]` (`bootstrap:claude`,
     `bootstrap:opencode`).
   - Container sync (`container:up` / `container:sync`) and Tart VM
     (`vm:up` / `vm:sync`) run Option A
@@ -44,7 +45,8 @@ enforced by an `hk` step or a `mise` doctor check.
 - **Tailscale SSH & VM boundaries:** Pin Tailscale `>= 1.104.4` (Tailworm
   `TS-2026-014` forwarding fix). Containers run non-root
   `tailscaled --tun=userspace-networking` (`--init`, state dir `0700`) via
-  `mise`'s Linux `aqua:tailscale/tailscale` shim and accept SSH only as `dev`.
+  the `http:tailscale` alias and the release-candidate tarballs configured in
+  `config.container.toml`; accept SSH only as `dev`.
   Source `/etc/profile.d/{dotfiles-v2-env,agent-secrets}.sh` at line 1 of
   `~/.bashrc` (via prepended `line` dotfile edit above Ubuntu's interactive
   guard) so non-login Tailscale SSH (`SSH_SOURCE_BASHRC`) matches login shells
