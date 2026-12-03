@@ -92,4 +92,11 @@ if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^(s1|s2|s3
 	fi
 fi
 
+# Shipkit 0.1.3 owns creation and retries. Scope draft creation and promotion
+# to its direct gh calls, including when resuming an existing draft.
+export DOTFILES_DRAFT_PARENT=$$
+DOTFILES_DRAFT_GH="$(command -v gh)"
+DOTFILES_DRAFT_HEAD="$(git rev-parse HEAD)"
+export DOTFILES_DRAFT_GH DOTFILES_DRAFT_HEAD
+export PATH="${here}/../../libexec/pr-draft:${PATH}"
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}

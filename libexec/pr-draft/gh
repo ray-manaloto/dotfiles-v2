@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Apply the repository draft policy to Shipkit's direct PR calls."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def promote(gh, number, repo, view):
+    head = output("git", "rev-parse", "HEAD")
+    if head != os.environ["DOTFILES_DRAFT_HEAD"]:
+        raise SystemExit("pr:ship: local HEAD moved before draft promotion")
+    # Shipkit waits for GitHub to return the pushed head and repeats pr view.
+    if view["headRefOid"] != head:
+        return
+    if (
+        view["isCrossRepository"]
+        or view["state"] != "OPEN"
+        or view["baseRefName"] != os.environ["DOTFILES_PR_BASE"]
+        or view["headRefName"] != output("git", "branch", "--show-current")
+        or view["autoMergeRequest"] is not None
+    ):
+        raise SystemExit("pr:ship: draft PR identity or auto-merge state changed")
+    common = Path(
+        output("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+    )
+    receipt = common / "agy-code-review-receipt.json"
+    entries = json.loads(receipt.read_bytes())["receipts"] if receipt.is_file() else {}
+    entry = entries.get(head, {})
+    report = entry.get("review_report") or {}
+    path = Path(report.get("path", ""))
+    if (
+        entry.get("commit_sha") != head
+        or entry.get("tree_sha") != output("git", "rev-parse", "HEAD^{tree}")
+        or not path.is_file()
+        or hashlib.sha256(path.read_bytes()).hexdigest() != report.get("sha256")
+    ):
+        raise SystemExit(
+            f"pr:ship: record Stage 1 for {head} before marking the draft ready"
+        )
+    subprocess.run(
+        [gh, "pr", "ready", number, "-R", repo], check=True, stdout=sys.stderr
+    )
+
+
+def main():
+    args = sys.argv[1:]
+    gh = os.environ["DOTFILES_DRAFT_GH"]
+    if str(os.getppid()) == os.environ["DOTFILES_DRAFT_PARENT"]:
+        if args[:2] == ["pr", "create"]:
+            args.append("--draft")
+        elif (
+            args[:2] == ["pr", "view"]
+            and args[3:4] == ["-R"]
+            and args[5:6] == ["--json"]
+        ):
+            view = json.loads(
+                output(gh, *args[:-1], args[-1] + ",isDraft,isCrossRepository")
+            )
+            if view.pop("isDraft"):
+                promote(gh, args[2], args[4], view)
+            view.pop("isCrossRepository")
+            sys.stdout.write(json.dumps(view) + "\n")
+            return
+    os.execv(gh, [gh, *args])
+
+
+if __name__ == "__main__":
+    main()

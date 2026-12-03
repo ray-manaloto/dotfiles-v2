@@ -156,6 +156,9 @@ case "$*" in
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
   "api"*pulls/9) cat "$FX/premerge.json" ;;
+  "api"*workflows/openai-pr-review.yml/dispatches*) cat "$FX/dispatch.json" ;;
+  "api"*actions/runs/81) cat "$FX/dispatched-run.json" ;;
+  "api"*actions/runs/77) jq '.workflow_runs[0]' "$FX/runs.json" ;;
   "api"*workflows/openai-pr-review.yml/runs*) cat "$FX/runs.json" ;;
   "api"*actions/runs/*/artifacts*) cat "$FX/artifacts.json" ;;
   "pr merge"*) : > "$FX/merged" ;;
@@ -624,8 +627,9 @@ def test_openai_failed_run_refuses_then_skip_is_recorded(tmp_path):
 def test_openai_missing_run_refuses_then_skip_works(tmp_path):
     f = make_fx(tmp_path)
     f.put("runs.json", {"workflow_runs": []})
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "OpenAI review missing" in r.stderr
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0 and "OpenAI review missing" in r.stdout
+    assert "/dispatches" not in f.log()
     r = finish(f, *NO_NEW, "--skip-openai-review", "--openai-review-reason", OVERRIDE)
     assert r.returncode == 0, r.stderr
 
@@ -635,7 +639,32 @@ def test_openai_run_for_other_sha_does_not_count(tmp_path):
     runs = json.loads((f.fx / "runs.json").read_text())
     runs["workflow_runs"][0]["head_sha"] = "d" * 40
     f.put("runs.json", runs)
-    assert "OpenAI review missing" in finish(f, *NO_NEW).stderr
+    assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
+
+
+@pytest.mark.parametrize("existing", ["none", "manual", "automatic"])
+def test_finish_requests_only_missing_review(tmp_path, existing):
+    f = make_fx(tmp_path)
+    completed = {
+        "id": 81,
+        "status": "completed",
+        "conclusion": "success",
+        "head_branch": "main",
+        "display_title": f"OpenAI review PR 9 head {f.sha}",
+    }
+    if existing != "automatic":
+        f.put(
+            "runs.json", {"workflow_runs": [completed] if existing == "manual" else []}
+        )
+    f.put("dispatch.json", {"workflow_run_id": 81})
+    f.put("dispatched-run.json", completed)
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 0, r.stderr
+    assert f.log().count("/dispatches") == int(existing == "none")
+    assert ("gh:watch-run" in f.log()) == (existing == "none")
+    if existing == "none":
+        assert f"inputs[expected_head]={f.sha}" in f.log()
+        assert f.log().index("gh:watch-run") < f.log().index("pr merge")
 
 
 def test_openai_untriaged_artifact_needs_allow(tmp_path):
@@ -688,7 +717,7 @@ def test_openai_agent_instruction_markdown_is_still_reviewed(tmp_path):
     f.put(
         "view.json", {**view, "files": [{"path": "docs/a.md"}, {"path": "AGENTS.md"}]}
     )
-    assert "OpenAI review missing" in finish(f, *NO_NEW).stderr
+    assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
 
 
 # ------------------------------------------------------------------ bot comments
@@ -1044,8 +1073,8 @@ def test_openai_artifact_from_another_pr_does_not_satisfy_the_gate(tmp_path):
         {"artifacts": [{"name": f"openai-review-auto-88-main-{f.sha}-empty"}]},
     )
     f.put("issues.json", [])
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "missing" in r.stderr and not merged(f)
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0 and "OpenAI review missing" in r.stdout and not merged(f)
 
 
 def test_openai_run_listing_another_pr_is_ignored(tmp_path):
@@ -1065,8 +1094,8 @@ def test_openai_run_listing_another_pr_is_ignored(tmp_path):
             ]
         },
     )
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "no openai-pr-review.yml run" in r.stderr
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0 and "no openai-pr-review.yml run" in r.stdout
     assert not merged(f)
 
 

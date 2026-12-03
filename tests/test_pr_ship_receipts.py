@@ -161,6 +161,56 @@ def repo(tmp_path: Path) -> Repo:
     return Repo(tmp_path)
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+def test_ship_creates_draft_and_promotes_only_reviewed_head(repo, tmp_path, recorded):
+    head = repo.commit("f.txt", "reviewed content")
+    repo.plan(EMPTY_TABLE)
+    if recorded:
+        repo.record(head, None)
+    calls = tmp_path / "gh.log"
+    gh = tmp_path / "gh"
+    view = {
+        "state": "OPEN",
+        "headRefName": "wt/demo",
+        "headRefOid": head,
+        "baseRefName": "main",
+        "autoMergeRequest": None,
+        "isDraft": True,
+        "isCrossRepository": False,
+    }
+    gh.write_text(
+        "#!/bin/sh\n"
+        + f'echo "$*" >> "{calls}"\n'
+        + f"""if [ "$2" = view ]; then echo '{json.dumps(view)}'; fi\n"""
+    )
+    gh.chmod(0o755)
+    shipkit = tmp_path / "shipkit"
+    shipkit.write_text("""#!/bin/sh
+set -eu
+if [ "$3" = --help ]; then echo --allow-docs-only-skips; exit 0; fi
+gh pr create -R org/repo --base main --head wt/demo --title test --body-file body
+gh pr view 9 -R org/repo --json state,url,headRefName,baseRefName,headRefOid,autoMergeRequest
+echo READY
+""")
+    shipkit.chmod(0o755)
+    result = subprocess.run(
+        [str(ROOT / "tasks/pr/ship")],
+        cwd=repo.work,
+        env={
+            **repo.env,
+            "PATH": f"{tmp_path}:{repo.env['PATH']}",
+            "DOTFILES_SHIPKIT_BIN": str(shipkit),
+        },
+        text=True,
+        capture_output=True,
+    )
+    commands = calls.read_text().splitlines()
+    assert commands[0].startswith("pr create ") and "--draft" in commands[0].split()
+    assert commands[1].startswith("pr view ")
+    assert commands[2:] == (["pr ready 9 -R org/repo"] if recorded else [])
+    assert (result.returncode == 0) == recorded, result.stderr
+
+
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     repo: Repo, tmp_path: Path
 ) -> None:

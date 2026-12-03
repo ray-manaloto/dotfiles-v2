@@ -761,6 +761,7 @@ def run(env, send=None):
         if (
             pr["state"] != "open"
             or pr["base"]["ref"] != branch
+            or (expected_head and expected_head != head)
             or (
                 automatic
                 and (

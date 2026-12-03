@@ -48,6 +48,8 @@ reviewer; either way the reviewer is read-only and not the implementer. The brie
 - a request for findings as JSON with severity critical, high, medium, low or nit;
 - `~/.agents/review-standards.md` as the rule set to apply.
 
+Batch review fixes into one push. The standing agy reviewer can supply Stage 1 via the
+queue protocol in `docs/pr-shipping-protocol.md` step 3.
 Loop: commit, review that exact sha, fix every critical, high and medium finding,
 commit the fixes, review again. For a diff over ~1,000 lines, fan out across read-only reviewers per the
 global "Large reviews fan out" rule. Done when a round reports zero open critical, high or medium.

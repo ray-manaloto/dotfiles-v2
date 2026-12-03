@@ -25,6 +25,7 @@ Runs under mise's `python3` (>= 3.11 for tomllib); stdlib only.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -582,12 +583,99 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         for r in out.get("workflow_runs") or []
         if r.get("head_sha") == args.sha and run_targets_pr(r, args.pr)
     ]
-    if not runs:
-        return {
+    if runs:
+        latest = max(
+            runs, key=lambda r: r.get("run_started_at") or r.get("created_at", "")
+        )
+        if latest["status"] != "completed" and not args.dry_run:
+            return wait_for_review(args, repo, latest["id"])
+        verdict = classify_review_run(args, repo, issue_comments, latest)
+        if verdict["kind"] != "missing":
+            return verdict
+    else:
+        verdict = {
             "kind": "missing",
-            "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]} (not started yet, or it never triggered)",
+            "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]}",
         }
-    latest = max(runs, key=lambda r: r.get("run_started_at") or r.get("created_at", ""))
+
+    # Dispatches execute trusted main, so GitHub's run head_sha is main's
+    # commit. Identify the request by PR and requested head instead.
+    workflow = f"repos/{repo['name']}/actions/workflows/{OPENAI_WORKFLOW}"
+    title = f"OpenAI review PR {args.pr} head {args.sha}"
+    endpoint = f"{workflow}/runs?event=workflow_dispatch&branch=main&per_page=100"
+    for page in gh_pages(endpoint):
+        for candidate in page["workflow_runs"]:
+            if (
+                candidate.get("display_title") == title
+                and candidate.get("head_branch") == "main"
+            ):
+                if candidate["status"] == "completed" or args.dry_run:
+                    return classify_review_run(args, repo, issue_comments, candidate)
+                return wait_for_review(args, repo, candidate["id"])
+
+    if args.dry_run or args.skip_openai_review:
+        return verdict
+    # The run list can lag the dispatch response. Concurrent finishers and
+    # retries in this checkout must watch the same run through that window.
+    git_dir = Path(
+        run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
+    )
+    marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
+    with marker.open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.seek(0)
+        saved = handle.read().strip()
+        if saved:
+            if not saved.isdecimal():
+                raise Fail("invalid saved OpenAI review run ID")
+            run_id = int(saved)
+        else:
+            response = gh_json(
+                [
+                    "api",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "X-GitHub-Api-Version: 2026-03-10",
+                    f"{workflow}/dispatches",
+                    "-f",
+                    "ref=main",
+                    "-f",
+                    f"inputs[pr_number]={args.pr}",
+                    "-f",
+                    f"inputs[expected_head]={args.sha}",
+                ]
+            )
+            run_id = response.get("workflow_run_id")
+            if type(run_id) is not int or run_id <= 0:
+                raise Fail("dispatch did not return a review run ID")
+            handle.write(str(run_id))
+            handle.flush()
+    return wait_for_review(args, repo, run_id)
+
+
+def wait_for_review(args, repo, run_id):
+    if type(run_id) is not int or run_id <= 0:
+        raise Fail("GitHub returned no valid review run ID")
+    say(f"waiting for OpenAI review run {run_id} of {args.sha[:12]}")
+    run(
+        [
+            "mise",
+            "run",
+            "gh:watch-run",
+            "--repo",
+            repo["name"],
+            "--run-id",
+            str(run_id),
+            "--no-exit-status",
+        ]
+    )
+    latest = gh_json(["api", f"repos/{repo['name']}/actions/runs/{run_id}"])
+    comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
+    return classify_review_run(args, repo, comments, latest)
+
+
+def classify_review_run(args, repo, issue_comments, latest):
     if latest.get("status") != "completed":
         return {
             "kind": "running",
