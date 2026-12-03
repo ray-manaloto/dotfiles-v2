@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Collection, Iterator
@@ -111,6 +112,8 @@ def _worktree_refs() -> Iterator[tuple[Path, Path]]:
             yield venv, venv
         yield from _link_refs(venv / "bin")
         cfg = venv / "pyvenv.cfg"
+        if cfg.is_symlink():
+            yield cfg, cfg
         try:
             content = cfg.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -201,29 +204,31 @@ def _mac_process_refs() -> Iterator[tuple[str, Path]]:
         )
 
 
-def _reference_reasons(
+def install_reference_reasons(
     installs: Path, home: Path, candidates: list[Path]
 ) -> dict[Path, str]:
+    """Find external references to removal candidates supplied by the caller."""
     by_path = {_resolved(candidate): candidate for candidate in candidates}
     reasons: dict[Path, str] = {}
 
-    def record(source: str | Path, target: Path) -> None:
+    def record(source: str | Path, target: Path, hint: str = "") -> None:
         for path in (target, *target.parents):
             if path in by_path:
                 if isinstance(source, Path) and source.is_relative_to(by_path[path]):
                     break
-                reasons.setdefault(by_path[path], str(source))
-                break
+                reasons.setdefault(by_path[path], f"{source}{hint}")
 
     trace = _path_tracer(by_path.keys())
 
-    def record_link(source: Path, target: Path) -> None:
+    def record_link(source: Path, target: Path, hint: str = "") -> None:
         _, touched = trace(target)
         for candidate in touched:
-            record(source, candidate)
+            record(source, candidate, hint)
 
     for source, target in _worktree_refs():
-        record_link(source, target)
+        venv = next(p for p in (source, *source.parents) if p.name == ".venv")
+        hint = f"; repoint with mise -C {shlex.quote(str(venv.parent))} deps uv --force"
+        record_link(source, target, hint)
     for root in (home / ".local/bin", installs.parent / "shims", installs):
         for source, target in _link_refs(root):
             record_link(source, target)
@@ -235,6 +240,18 @@ def _reference_reasons(
         raise ValueError(f"unsupported process scan on {sys.platform}")
     for process, target in processes:
         record(process, target)
+    ps_lines, ps_err = _collect_ps_cmdlines()
+    if ps_lines is None:
+        raise ValueError(ps_err)
+    launch_refs, la_err = _collect_launchagent_refs(home)
+    if launch_refs is None:
+        raise ValueError(la_err)
+    for real, candidate in by_path.items():
+        variants = (str(candidate), str(real))
+        if any(path in line for line in ps_lines for path in variants):
+            reasons.setdefault(candidate, "running process command line")
+        if any(path in ref for ref in launch_refs for path in variants):
+            reasons.setdefault(candidate, "LaunchAgent configuration")
     return reasons
 
 
@@ -412,14 +429,8 @@ def find_orphaned_mise_staging_dirs(
     ls_refs, ls_err = _collect_mise_ls_install_refs(home)
     if ls_refs is None:
         return [], [f"staging-dir-check-failed: {ls_err}"]
-    ps_lines, ps_err = _collect_ps_cmdlines()
-    if ps_lines is None:
-        return [], [f"staging-dir-check-failed: {ps_err}"]
-    launch_refs, la_err = _collect_launchagent_refs(home)
-    if launch_refs is None:
-        return [], [f"staging-dir-check-failed: {la_err}"]
     try:
-        reasons = _reference_reasons(installs_dir, home, candidates)
+        reasons = install_reference_reasons(installs_dir, home, candidates)
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         return [], [f"staging-dir-check-failed: {exc}"]
 
@@ -444,18 +455,6 @@ def find_orphaned_mise_staging_dirs(
             )
         ):
             reasons[cand] = "mise ls --installed"
-            continue
-        if any(
-            cand_real in line or cand_str in line or cand_norm in line
-            for line in ps_lines
-        ):
-            reasons[cand] = "running process command line"
-            continue
-        if any(
-            cand_real in ref or cand_str in ref or cand_norm in ref
-            for ref in launch_refs
-        ):
-            reasons[cand] = "LaunchAgent configuration"
             continue
         orphans.append(cand)
     if kept is not None:

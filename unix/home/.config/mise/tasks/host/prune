@@ -115,8 +115,8 @@ if lib_dir not in sys.path:
 from mise_staging_prune import (
     _collect_launchagent_refs,
     _collect_ps_cmdlines,
-    _resolved,
     find_orphaned_mise_staging_dirs,
+    install_reference_reasons,
 )
 
 mise_dir = home / ".config" / "mise"
@@ -126,42 +126,39 @@ ts_tag = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
 
 def touches_kept(rows):
+    candidates = []
     for row in rows:
         raw = row["install_path"]
         if not isinstance(raw, str) or not os.path.isabs(raw):
             raise ValueError("invalid mise install_path")
-        target = _resolved(Path(raw))
-        if any(target.is_relative_to(path) or path.is_relative_to(target) for path in kept_paths):
-            return True
-    return False
+        candidates.append(Path(raw))
+    if not candidates:
+        return False
+    kept = install_reference_reasons(installs_dir, home, candidates)
+    for install, reference in kept.items():
+        print(f"KEEP  installation: {install} (referenced by {reference})")
+    return bool(kept)
 
 
-# Native prune and backend uninstall can remove an identity installation too.
-kept_paths = set()
-scan_errors = []
 if apply:
-    kept = {}
-    _, scan_errors = find_orphaned_mise_staging_dirs(installs_dir, home, kept=kept)
-    kept_paths = {path.resolve(strict=True) for path in kept}
     for env in (os.environ, {**os.environ, "MISE_ENABLE_BACKENDS": ""}):
-        if scan_errors:
-            print(f"SKIP  native tool prune: {scan_errors[0]}")
-            continue
         mise = ["mise", "-C", str(home)]
-        if kept_paths:
-            try:
-                preview = subprocess.check_output(
-                    [*mise, "ls", "--prunable", "--json"], env=env, timeout=120
-                )
-                tools = json.loads(preview)
-                if not isinstance(tools, dict) or not all(isinstance(rows, list) for rows in tools.values()):
-                    raise ValueError("invalid mise ls --prunable response")
-                if any(touches_kept(rows) for rows in tools.values()):
-                    print("SKIP  native tool prune: prunable versions include a kept installation")
-                    continue
-            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
-                print(f"SKIP  native tool prune: {exc}")
+        try:
+            preview = subprocess.check_output(
+                [*mise, "ls", "--prunable", "--json"], env=env, timeout=120
+            )
+            tools = json.loads(preview)
+            if not isinstance(tools, dict) or not all(isinstance(rows, list) for rows in tools.values()):
+                raise ValueError("invalid mise ls --prunable response")
+            candidates = [row for rows in tools.values() for row in rows]
+            if not candidates:
                 continue
+            if touches_kept(candidates):
+                print("SKIP  native tool prune: prunable versions include a kept installation")
+                continue
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
+            print(f"SKIP  native tool prune: {exc}")
+            continue
         subprocess.run([*mise, "prune", "--yes"], env=env, check=True)
     subprocess.run(["mise", "-C", str(home), "cache", "prune"], check=True)
     subprocess.run(["mise", "-C", str(home), "reshim", "--force"], check=True)
@@ -331,10 +328,10 @@ if isinstance(doc_warnings, list):
             continue
         if apply:
             try:
-                if scan_errors or touches_kept(ls_rows):
+                if touches_kept(ls_rows):
                     print(f"SKIP  backend uninstall: reference check protected {tool_name}")
                     continue
-            except (OSError, ValueError, TypeError, KeyError) as exc:
+            except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
                 print(f"SKIP  backend uninstall: {exc}")
                 continue
             res = subprocess.run(

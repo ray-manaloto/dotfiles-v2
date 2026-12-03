@@ -529,23 +529,35 @@ def test_process_permission_scope(tmp_path, monkeypatch, same_uid):
         assert fx["orphan_dir"] in orphans
 
 
+@pytest.mark.parametrize("protected_version", [False, True])
 def test_host_prune_disabled_backend_cache_and_conda_dotnet_dirs(
     tmp_path: Path,
+    protected_version: bool,
 ) -> None:
-    fx = _setup_mise_fixture(tmp_path)
-    mise_dir = fx["home"] / ".config" / "mise"
+    home = tmp_path / "home"
+    data = home / ".local/share/mise"
+    data.mkdir(parents=True)
+    mise_dir = home / ".config" / "mise"
     mise_dir.mkdir(parents=True)
     (mise_dir / "config.toml").write_text(
         '[settings]\nenable_backends = ["core", "aqua", "github", "npm", "packslip"]\n',
         encoding="utf-8",
     )
-    conda_pkg_dir = fx["data_dir"] / "conda-packages"
-    dotnet_root_dir = fx["data_dir"] / "dotnet-root"
+    conda_pkg_dir = data / "conda-packages"
+    dotnet_root_dir = data / "dotnet-root"
     conda_pkg_dir.mkdir()
     dotnet_root_dir.mkdir()
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    version = data / "installs" / "python" / "3.15.2"
+    real_python = version / "bin/python3"
+    real_python.parent.mkdir(parents=True)
+    real_python.touch()
+    interpreter = tmp_path / ".venv/bin/python"
+    if protected_version:
+        interpreter.parent.mkdir(parents=True)
+        interpreter.symlink_to(real_python)
     log_file = tmp_path / "mise-calls.log"
     _write_exec(
         bin_dir / "lsof",
@@ -555,7 +567,13 @@ def test_host_prune_disabled_backend_cache_and_conda_dotnet_dirs(
         bin_dir / "git", f"#!/bin/sh\nprintf 'worktree %s\\0\\0' '{tmp_path}'\n"
     )
     ls_json_file = tmp_path / "ls.json"
-    ls_json_file.write_text(json.dumps(_fake_ls_payload(fx)), encoding="utf-8")
+    ls_json_file.write_text(
+        json.dumps({"python": [{"install_path": str(version)}]}), encoding="utf-8"
+    )
+
+    warning = "tool 'python' installed with explicit backend 'legacy' differs from registry recommendation"
+    doctor = tmp_path / "doctor.json"
+    doctor.write_text(json.dumps({"warnings": [warning]}), encoding="utf-8")
 
     _write_exec(
         bin_dir / "mise",
@@ -563,7 +581,13 @@ def test_host_prune_disabled_backend_cache_and_conda_dotnet_dirs(
 printf 'ENABLE_BACKENDS=%s ARGS=%s\\n' "${{MISE_ENABLE_BACKENDS-<unset>}}" "$*" >> "{log_file}"
 case " $* " in
   *" ls --prunable --json "*)
-    printf '{{}}'
+    printf '%s' '{json.dumps({"python": [{"install_path": str(version)}]})}'
+    ;;
+  *" prune --yes "*|*" uninstall --all --yes python "*)
+    unlink "{real_python}" 2>/dev/null || test ! -e "{real_python}"
+    ;;
+  *" ls --json python "*)
+    printf '%s' '{json.dumps([{"install_path": str(version), "active": False}])}'
     ;;
   *" ls --installed --json "*)
     cat "{ls_json_file}"
@@ -572,7 +596,7 @@ case " $* " in
     exit 0
     ;;
   *" doctor --json "*)
-    printf '{{}}'
+    cat "{doctor}"
     ;;
   *)
     exit 0
@@ -588,9 +612,9 @@ esac
     sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
     base_env = {
         "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
-        "HOME": str(fx["home"]),
-        "MISE_DATA_DIR": str(fx["data_dir"]),
-        "MISE_STATE_DIR": str(fx["state_dir"]),
+        "HOME": str(home),
+        "MISE_DATA_DIR": str(data),
+        "MISE_STATE_DIR": str(home / ".local/state/mise"),
     }
     prune_script = (
         _repo_root() / "unix" / "home" / ".config" / "mise" / "tasks" / "host" / "prune"
@@ -624,7 +648,16 @@ esac
     calls = log_file.read_text(encoding="utf-8")
     assert "ENABLE_BACKENDS= ARGS=-C " in calls
     assert " prune --dry-run" in calls
-    assert " prune --yes" in calls
+    if protected_version:
+        assert interpreter.is_file(), applied.stdout
+        assert str(interpreter) in applied.stdout
+        assert "deps uv --force" in applied.stdout
+        assert " prune --yes" not in calls
+        assert " uninstall --all --yes python" not in calls
+    else:
+        assert not real_python.exists()
+        assert " prune --yes" in calls
+        assert " uninstall --all --yes python" in calls
     assert " cache prune --dry-run" in calls
     assert " cache prune\n" in calls
 
