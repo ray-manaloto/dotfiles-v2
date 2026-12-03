@@ -42,6 +42,10 @@ case "$task" in
 esac
 if [ "$task" = container:up ]; then
   [ "$BUILDX_GIT_CHECK_DIRTY" = 1 ] || exit 97
+  if [ "$key" = ctr-mac ] && [ -e "$FAKE_DIR/failed-mac-up" ]; then
+    cp "$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-mac.metadata.json" "$DOTFILES_LOCKSTEP_BUILD_METADATA"
+    exit 17
+  fi
 fi
 case "$task" in *:up) exit 0 ;; esac
 : > "$FAKE_DIR/started-$key"
@@ -247,6 +251,7 @@ def test_fans_out_concurrently_and_writes_a_valid_receipt(lk: Env) -> None:
         "env:doctor --target pc-host",
         "env:doctor --target vm",
         "dot status",
+        "run host:trust",
     ):
         assert any(token in c for c in calls), token
     assert (lk.fake / "plugins").exists()
@@ -311,6 +316,24 @@ def test_classic_image_store_matches_build_config_digest(lk: Env) -> None:
     assert lk.last()["targets"]["ctr-mac"]["up_ran"]
     assert lk.run("run", "--targets", "ctr-mac").returncode == 0
     assert not lk.last()["targets"]["ctr-mac"]["up_ran"]
+
+
+def test_failed_mac_up_can_retry_deployment_with_the_built_image(lk: Env) -> None:
+    lk.record_build()
+    (lk.fake / "failed-mac-up").touch()
+    assert lk.run("run", "--targets", "ctr-mac", FAKE_RUNNING="false").returncode == 1
+    record = lk.last("build-ctr-mac")
+    assert record["up_failed"] and lk.last()["targets"]["ctr-mac"]["rc"] == 17
+    metadata = lk.tmp / "retry.json"
+    retry = lk.run("retry-image", "--metadata", str(metadata), FAKE_RUNNING="false")
+    assert retry.stdout.strip() == record["image_id"]
+    assert json.loads(metadata.read_text()) == record["metadata"]
+    assert (
+        lk.run(
+            "retry-image", "--metadata", str(metadata), FAKE_IMAGE="sha256:" + "2" * 64
+        ).stdout
+        == ""
+    )
 
 
 def test_non_main_sync_only_does_not_build(lk: Env) -> None:
@@ -659,7 +682,12 @@ def test_the_sync_runs_under_gate_slot_with_argv_elements(lk: Env) -> None:
         "lockstep-sync",
         "--",
     ]  # task args reach gate:slot as separate elements
-    assert argv[3] == sys.executable and "run" in argv and "--sha" in argv
+    assert argv[-6:-1] == ["container:up", "--target", "mac", "--ref", "main"]
+    assert (
+        f"DOTFILES_LOCKSTEP_EXPECTED_SHA={git(lk.root, 'rev-parse', 'origin/main')}"
+        in argv
+    )
+    assert sum("run gate:slot" in call for call in lk.calls()) == 1
 
 
 def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
@@ -669,7 +697,12 @@ def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
     lk.run("trigger", "--sha", "a")
     lk.idle()
     receipt = lk.last()
-    assert receipt["status"] == "failed" and "did not run (rc=75)" in receipt["error"]
+    assert receipt["status"] == "failed" and receipt["targets"]["ctr-mac"]["rc"] == 75
+    assert all(
+        target["status"] == "ok"
+        for name, target in receipt["targets"].items()
+        if name != "ctr-mac"
+    )
 
 
 def test_a_packslip_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
