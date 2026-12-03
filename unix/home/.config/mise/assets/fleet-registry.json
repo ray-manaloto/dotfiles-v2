@@ -13,13 +13,6 @@
     {
       "host": "mac",
       "kind": "tart_vm",
-      "name": "cs-guest",
-      "lifecycle": "protected",
-      "purpose": "Owner's Tart VM outside dotfiles-v2. Never touched by any automation."
-    },
-    {
-      "host": "mac",
-      "kind": "tart_vm",
       "name": "dotfiles-v2-macos",
       "lifecycle": "persistent",
       "purpose": "Environment vm: the macOS guest that vm:up and vm:sync manage.",

@@ -225,6 +225,19 @@ def _build_app(raw_argv: tuple[str, ...]) -> cyclopts.App:
         settle: Annotated[float, cyclopts.Parameter(name="--settle")] = 45.0,
     ) -> int:
         """Resume sessions from saved graph.json."""
+        if apply:
+            from fleet.core import disk_full_refusal
+
+            try:
+                refusal = disk_full_refusal()
+            except (RuntimeError, ValueError) as exc:
+                sys.stderr.write(
+                    f"herdr-roll start: cannot check free disk space ({exc}); refusing to start agents\n"
+                )
+                return 70
+            if refusal:
+                sys.stderr.write(f"herdr-roll start: {refusal}\n")
+                return 73
         return cmd_start(
             run_id=run_id,
             graph_path=graph,

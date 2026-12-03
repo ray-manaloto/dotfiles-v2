@@ -13,7 +13,7 @@ fnmatch glob (`pc-x86-*`). For an image, the name is a repository, optionally wi
 |---|---|
 | `persistent` | Should exist. Its absence is drift. |
 | `ephemeral` | Comes and goes, such as CI runners, throwaway builds and base images. Never drift. Old, unused copies are still reclaimed. |
-| `protected` | Never touched by any automation. Its absence is drift. `cs-guest` is the only one. |
+| `protected` | Never touched by any automation. Its absence is drift. None is declared today (the owner deleted the last one, the `cs-guest` VM, on 2026-12-02). |
 
 Anything the registry does not declare is drift. An interactive `host:reclaim --apply` may remove it,
 or an ephemeral object, when the per-type rule below allows it. Persistent and protected
@@ -35,7 +35,7 @@ are covered by their own doctor checks (`docs/mise-services.md`), not by this re
 fleet host: the Mac is bare metal (`kern.hv_vmm_present` is 0); the VM is a macOS guest that also
 has `~/.config/dotfiles-v2/vm-env.sh`; pc is a non-container Linux host that also has
 `~/.config/dotfiles-v2/pc-env.sh`. Both markers are written by their bootstraps. Any other machine,
-including another macOS guest such as `cs-guest`, is not a fleet host, and a scheduled run there
+including any other macOS guest, is not a fleet host, and a scheduled run there
 skips.
 
 ## Commands
@@ -76,9 +76,17 @@ are candidates only in the `exited`, `dead` or `created` state with a real name 
 - **BuildKit cache:** `docker buildx prune` runs twice with `--filter type!=exec.cachemount`, so the apt and downloads-cas cache mounts always survive. The first run applies `--filter until=<build_cache_keep_hours>h`. The second applies the size cap `--max-used-space <build_cache_max_used_gb>gb`. The cap is a hard bound: when the cache is still over it, BuildKit removes the least recently used records, which can include records younger than the age window.
 - **Volumes:** removed only with `--include-volumes`, and only when unused and undeclared. There is no age test, which is why this needs the explicit flag.
 - **Tart:** `tart prune --entries caches --older-than <tart_cache_older_than_days>`. Local VMs (`--entries vms`) are never pruned.
-- **mise:** `mise cache prune`. There is no `mise prune`: `host:prune` owns it, and a running build may use an undeclared tool.
-- **uv:** `uv cache prune` with `UV_LOCK_TIMEOUT=60`. A busy cache is skipped until the next run. It never runs with `--force`.
+- **mise:** `mise cache prune -v`. A failure keeps the first real error line as the note and the stderr tail
+  (stderr first, URL credentials masked), so the cause of the next failure is on record; the 2026-12-02
+  failure kept only mise's closing hint, so its root cause is not proven. There is no `mise prune`: `host:prune` owns it, and a running build may use an undeclared tool.
+- **uv:** `uv cache prune` with `UV_LOCK_TIMEOUT=300` (uv's own default; 60 seconds skipped the 2026-12-02 run). A cache still busy after that is skipped until the next run. It never runs with `--force`.
 - **npm:** `npm cache verify`.
+
+**What an applied run reports.** Each action that ran records `freed_bytes`, the change in the data volume's free
+space across it (negative when something else wrote meanwhile), and the report records the total from `disk_before` to
+`disk_after`; the text output prints both. A failed action keeps the last 20 lines of its output (`output_tail`, printed
+under the action) and uses the first real error line as its note. Before 2026-12-02 the note was the output's last line,
+which for mise is always its `Run with --verbose` footer, so the 04:41 `mise cache prune` failure that day lost its cause.
 
 ## Schedule
 
@@ -108,6 +116,8 @@ pc, then check the next run's JSONL log.
 ## Doctor checks (live host only, skipped under `DOTFILES_DOCTOR_SCOPE=repo`)
 
 - **`disk-pressure`** warns at `disk_warn_percent` (85%) and fails at `disk_fail_percent` (95%). It checks the data volume: `/System/Volumes/Data` on macOS, `/` on pc. It reads only the disk (and `docker system df` when the level is not OK), never the full workload inventory, so a slow probe cannot push it past its doctor timeout. The message names the three largest Docker reclaimable categories, largest first, and the exact `host:reclaim` command. These are Docker's own engine totals, which can include bytes the registry shields; the per-object plan from `host:reclaim` is authoritative, and the Tart and tool caches publish no size estimate.
+- **Resume guard:** `gate:slot` (exit 73) and `roll:start --apply` refuse to start at or above `disk_fail_percent`, naming the
+  free GiB and the `host:reclaim` steps (`docs/pr-shipping-protocol.md`, Shared gate slots).
 - **`fleet-drift`** is warn-only and always passes. It lists undeclared workloads and declared ones that are missing.
 
 ## Docker Desktop: how freed space returns to the Mac

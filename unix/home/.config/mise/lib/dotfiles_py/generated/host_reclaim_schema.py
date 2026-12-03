@@ -58,6 +58,14 @@ class ReclaimAction(BaseModel):
     status: ReclaimStatus
     rc: StrictInt | None = None
     note: Annotated[StrictStr | None, Field(min_length=1)] = None
+    output_tail: Annotated[list[StrictStr], Field(max_length=20)] = []
+    """
+    Last lines of the command's stderr then stdout when it failed (each cut to 300 characters), so a failure keeps its real error and not only the tool's footer line.
+    """
+    freed_bytes: StrictInt | None = None
+    """
+    Change in the data volume's free space across this action, in bytes (negative when something else wrote meanwhile); null when not applied or not measurable.
+    """
 
 
 class HostReclaimTargetReport(BaseModel):
@@ -75,6 +83,10 @@ class HostReclaimTargetReport(BaseModel):
     actions: list[ReclaimAction]
     disk_before: fleet_status_schema.FleetDiskReading | None = None
     disk_after: fleet_status_schema.FleetDiskReading | None = None
+    freed_bytes: StrictInt | None = None
+    """
+    disk_after.free_bytes minus disk_before.free_bytes on an applied run (negative when the volume filled meanwhile); null on a dry run or when either reading is missing.
+    """
 
 
 class HostReclaimResponse(BaseModel):
